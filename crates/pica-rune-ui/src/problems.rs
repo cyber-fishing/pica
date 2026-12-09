@@ -21,8 +21,8 @@ use pica_markdown::{
 };
 use pica_workbench::PanelGate;
 use pica_workspace::{
-    DocumentId, WorkspaceDiagnosticReport, WorkspaceDiagnosticsCancel, WorkspaceFixError,
-    WorkspaceFixOutcome, WorkspaceFixReport, WorkspacePath, WorkspaceSession,
+    DocumentId, ScanCancel, WorkspaceDiagnosticReport, WorkspaceDiagnosticsCancel,
+    WorkspaceFixError, WorkspaceFixOutcome, WorkspaceFixReport, WorkspacePath, WorkspaceSession,
     safe_workspace_fix_edits,
 };
 use rune::{
@@ -334,6 +334,17 @@ fn prepare_lint_fixes(
     Ok((Transaction::new(edits), current))
 }
 
+/// Top-level block threshold above which full active-document lint & resource
+/// checks run asynchronously off the UI thread via `AnalysisSnapshot`.
+const ASYNC_ACTIVE_DIAG_THRESHOLD: usize = 64;
+
+struct ActiveDocDiagOutcome {
+    generation: u64,
+    document: DocumentId,
+    revision: Revision,
+    diagnostics: Vec<Diagnostic>,
+}
+
 struct ScanOutcome {
     generation: u64,
     report: WorkspaceDiagnosticReport,
@@ -388,6 +399,9 @@ pub(crate) struct ProblemsState {
     scan_cancel: Option<WorkspaceDiagnosticsCancel>,
     debounced_scan: Latest<ScanOutcome>,
     immediate_scan: Latest<ScanOutcome>,
+    active_scan_generation: u64,
+    active_scan_cancel: Option<ScanCancel>,
+    active_scan: Latest<Option<ActiveDocDiagOutcome>>,
     display_rows: Vec<DisplayRow>,
 }
 
@@ -431,6 +445,9 @@ impl ProblemsState {
             scan_cancel: None,
             debounced_scan: Latest::default().debounce(debounce),
             immediate_scan: Latest::default(),
+            active_scan_generation: 0,
+            active_scan_cancel: None,
+            active_scan: Latest::default().debounce(Duration::from_millis(200)),
             display_rows: Vec::new(),
         }
     }
@@ -438,7 +455,8 @@ impl ProblemsState {
     /// Attaches the Rune runtime waker so finished scans wake `poll`.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
         self.debounced_scan.set_waker(waker.clone());
-        self.immediate_scan.set_waker(waker);
+        self.immediate_scan.set_waker(waker.clone());
+        self.active_scan.set_waker(waker);
     }
 
     /// Whether the `markdown_checks` plugin is currently active.
@@ -460,6 +478,7 @@ impl ProblemsState {
     /// Tears down active scans and cached reports when `markdown_checks` is disabled.
     pub(crate) fn stop_checks(&mut self) {
         self.invalidate_scan();
+        self.cancel_active_doc_scan();
         self.active_rows.clear();
         self.active_revision = None;
         self.workspace = None;
@@ -535,9 +554,10 @@ impl ProblemsState {
                 .active_doc
                 .and_then(|id| workspace.document(id))
                 .map(DocumentSession::revision);
-            self.recompute_active_rows(workspace);
             if self.gate.admit(self.active_doc, rev) {
                 self.recompute_active(workspace);
+            } else {
+                self.recompute_active_rows(workspace);
             }
         }
         if self.gate.is_visible() {
@@ -566,6 +586,19 @@ impl ProblemsState {
             return;
         };
         let revision = document.revision();
+        if document.syntax().top_level_count() > ASYNC_ACTIVE_DIAG_THRESHOLD {
+            // Offload full syntax, lint, embedded-language, and resource checks
+            // for large (> 64 block) documents to the debounced background
+            // `AnalysisSnapshot` worker so typing never blocks the UI thread.
+            if self.active_revision != Some(revision) {
+                self.active_rows.clear();
+                self.active_revision = None;
+            }
+            self.error = None;
+            self.schedule_active_doc_scan(id, workspace);
+            return;
+        }
+        self.cancel_active_doc_scan();
         let mut diagnostics = workspace.diagnostics_with_resources(id).as_slice().to_vec();
         diagnostics.sort_by(|a, b| {
             (a.severity, a.code, a.span.start, a.span.end).cmp(&(
@@ -736,6 +769,46 @@ impl ProblemsState {
         self.apply_workspace_report(report);
     }
 
+    fn cancel_active_doc_scan(&mut self) {
+        self.active_scan_generation = self.active_scan_generation.wrapping_add(1);
+        if let Some(cancel) = self.active_scan_cancel.take() {
+            cancel.cancel();
+        }
+        self.active_scan.cancel();
+    }
+
+    fn schedule_active_doc_scan(&mut self, id: DocumentId, workspace: &WorkspaceSession) {
+        self.cancel_active_doc_scan();
+        let Some(snapshot) = workspace.analysis_snapshot(id) else {
+            return;
+        };
+        let lint = workspace.lint_config().clone();
+        let cancel = ScanCancel::new();
+        let generation = self.active_scan_generation;
+        self.active_scan_cancel = Some(cancel.clone());
+        self.active_scan.request(
+            (generation, id, snapshot, lint, cancel),
+            |(generation, document, snapshot, lint, cancel)| {
+                let res = snapshot.check_cancellable(&lint, &cancel)?;
+                let mut diagnostics = res.diagnostics.as_slice().to_vec();
+                diagnostics.sort_by(|a, b| {
+                    (a.severity, a.code, a.span.start, a.span.end).cmp(&(
+                        b.severity,
+                        b.code,
+                        b.span.start,
+                        b.span.end,
+                    ))
+                });
+                Some(ActiveDocDiagOutcome {
+                    generation,
+                    document,
+                    revision: res.revision,
+                    diagnostics,
+                })
+            },
+        );
+    }
+
     /// Cancels any running or debounced workspace scan and discards its result.
     pub(crate) fn cancel_workspace_scan(&mut self) {
         self.invalidate_scan();
@@ -745,6 +818,35 @@ impl ProblemsState {
     /// Stale open-document revisions discard the report and reschedule a debounced scan.
     pub(crate) fn poll(&mut self, workspace: &WorkspaceSession) -> bool {
         let mut changed = false;
+        if let Some(Some(outcome)) = self.active_scan.take()
+            && outcome.generation == self.active_scan_generation
+            && self.enabled
+            && self.active_doc == Some(outcome.document)
+            && workspace
+                .document(outcome.document)
+                .is_some_and(|doc| doc.revision() == outcome.revision)
+        {
+            self.active_scan_cancel = None;
+            let same = self.active_revision == Some(outcome.revision)
+                && self
+                    .active_rows
+                    .iter()
+                    .map(|r| &r.diagnostic)
+                    .eq(outcome.diagnostics.iter());
+            if !same {
+                self.active_rows = outcome
+                    .diagnostics
+                    .into_iter()
+                    .map(|diagnostic| ProblemRow {
+                        diagnostic,
+                        revision: outcome.revision,
+                    })
+                    .collect();
+                self.active_revision = Some(outcome.revision);
+                self.error = None;
+                changed = true;
+            }
+        }
         for outcome in [self.immediate_scan.take(), self.debounced_scan.take()]
             .into_iter()
             .flatten()

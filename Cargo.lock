@@ -3958,6 +3958,7 @@ dependencies = [
  "ab_glyph",
  "bitflags 2.13.2",
  "chrono",
+ "criterion",
  "pica-buffer",
  "pica-editor",
  "pica-export",

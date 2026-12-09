@@ -95,6 +95,31 @@ pub(crate) struct MediaEmbed {
     pub range: Range<BufferOffset>,
 }
 
+/// Fast zero-allocation prefilter: a Markdown block can contain an image or
+/// HTML media embed only if its raw source contains `!` (inline or reference
+/// image `![...]`) or an ASCII `<img` / `<video` / `<audio` tag.
+fn slice_may_contain_media(rope: &Rope, range: &Range<BufferOffset>) -> bool {
+    let raw = rope.slice(range.clone());
+    let bytes = raw.as_bytes();
+    if bytes.contains(&b'!') {
+        return true;
+    }
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'<'
+            && let Some(rest) = bytes.get(idx + 1..)
+            && (rest
+                .get(..3)
+                .is_some_and(|s| s.eq_ignore_ascii_case(b"img"))
+                || rest.get(..5).is_some_and(|s| {
+                    s.eq_ignore_ascii_case(b"video") || s.eq_ignore_ascii_case(b"audio")
+                }))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Detects all media embeds (`![alt](destination)`, `![](destination)`,
 /// reference images `![alt][ref]`, inline images inside multi-line paragraphs such
 /// as `如图所示：\n![](fig.png)`, and `<img src="...">` HTML embeds) in `document`
@@ -110,12 +135,20 @@ pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) 
         return Vec::new();
     }
     let revision = document.revision();
-    let projection = ViewportProjection::new(document.text(), document.syntax(), policy, &[], None);
+    let mut projection: Option<ViewportProjection> = None;
 
     let mut embeds = Vec::new();
     for index in 0..document.syntax().top_level_count() {
-        let Some(block) = present_block(document.text(), document.syntax(), &projection, index)
-        else {
+        let Some(top_range) = document.syntax().top_level_range(index) else {
+            continue;
+        };
+        if !slice_may_contain_media(document.text(), &top_range) {
+            continue;
+        }
+        let proj = projection.get_or_insert_with(|| {
+            ViewportProjection::new(document.text(), document.syntax(), policy, &[], None)
+        });
+        let Some(block) = present_block(document.text(), document.syntax(), proj, index) else {
             continue;
         };
         for leaf in &block.leaves {
@@ -183,6 +216,9 @@ fn media_embeds_in_cst(
     kind: &LeafKind,
     content_range: &Range<BufferOffset>,
 ) -> Vec<(String, String)> {
+    if !slice_may_contain_media(rope, content_range) {
+        return Vec::new();
+    }
     match kind {
         LeafKind::HtmlBlock => {
             let raw = rope.slice(content_range.clone()).into_owned();

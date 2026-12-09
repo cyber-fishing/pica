@@ -107,8 +107,7 @@ pub(crate) fn session_at(path: impl Into<std::path::PathBuf>) -> SharedSettings 
     Rc::new(RefCell::new(SettingsSession::load(path)))
 }
 
-/// A test session without a durable file, for UI tests that never save.
-#[cfg(test)]
+/// An isolated session without a durable file, for UI tests and benchmarks.
 pub(crate) fn in_memory_session() -> SharedSettings {
     Rc::new(RefCell::new(SettingsSession::in_memory()))
 }
@@ -143,7 +142,6 @@ impl SettingsSession {
         Self::from_store(SettingsStore::load(path))
     }
 
-    #[cfg(test)]
     fn in_memory() -> Self {
         Self::from_store(SettingsStore::in_memory())
     }
@@ -1033,6 +1031,16 @@ impl SettingsPanel {
     /// Mutates the draft's `[styles]` table and previews immediately.
     pub(crate) fn update_styles(&mut self, mutate: impl FnOnce(&mut SyntaxStylesSettings)) -> bool {
         mutate(&mut self.draft.styles);
+        self.preview_draft()
+    }
+
+    /// Mutates the draft's `[typography]` table and previews immediately (tests only).
+    #[cfg(test)]
+    pub(crate) fn update_typography(
+        &mut self,
+        mutate: impl FnOnce(&mut pica_settings::TypographySettings),
+    ) -> bool {
+        mutate(&mut self.draft.typography);
         self.preview_draft()
     }
 

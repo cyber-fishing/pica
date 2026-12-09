@@ -5,6 +5,8 @@
 //! opened relative to that workspace. Use `--` to separate optional Rune
 //! headless tooling arguments, for example `-- --snap /tmp/pica.png --settle`.
 
+#[doc(hidden)]
+pub mod bench_support;
 mod clipboard;
 mod commands;
 mod comparison;
@@ -37,12 +39,16 @@ mod input_runtime;
 #[allow(dead_code)] // Complete multi-window IPC & Live MCP host API exercised by unit tests.
 mod ipc_mcp_host;
 mod keybindings;
+#[cfg(test)]
+mod layout_audit;
 mod layout_engine;
 #[allow(dead_code)] // Complete media import host API exercised by unit tests.
 mod media_import;
 mod menus;
 #[allow(dead_code)] // Complete PDF reader API surface exercised by unit tests.
 mod pdf_viewer;
+#[cfg(test)]
+mod perf_tests;
 #[allow(dead_code)] // Complete persistence, autosave, and recovery API exercised by unit tests.
 mod persistence;
 mod plugins;

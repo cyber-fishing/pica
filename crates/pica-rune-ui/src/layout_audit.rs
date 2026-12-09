@@ -1,0 +1,1730 @@
+//! Automated layout & rendering geometry auditor for the Rune typesetting engine.
+//!
+//! Operates directly on real laid-out `rune::Runtime<WorkbenchState>` frames
+//! (`rt.elements()`, Parley text boxes, Taffy flex/grid boxes, `PaintKeep` strict
+//! self-checks, and `live_only` stale-view checks) to automatically detect:
+//!
+//! 1. Non-finite (`NaN`/`Inf`) or negative-sized layout rects.
+//! 2. Chrome region collisions (`workspace-titlebar`, `activity-bar`,
+//!    `navigation-column`, `document-stage-card`, `outline-inspector`, `status-bar`).
+//! 3. Titlebar tab overlap and close-button placement invariants.
+//! 4. Document block vertical overlap or horizontal overflow (both standard and
+//!    `El::virtual_rows` virtualized paths, plus split-pane docks).
+//! 5. Intra-block leaf collisions and container/border/card clearance violations.
+//! 6. 2D GFM table row stacking, column non-overlap, and cell math containment.
+//! 7. Inline and display RaTeX math box sizing, containment, and sibling non-overlap.
+//! 8. Right Outline inspector row stacking and horizontal containment.
+//! 9. Settings Appearance swatch & Syntax Block Style Studio non-overlap.
+//! 10. Single-Source-of-Truth chrome uniqueness, zero `PaintKeep` mismatches,
+//!     and zero `live_only` stale-view warnings.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::HashMap;
+use std::fs;
+use std::time::{Duration, Instant};
+
+use pica_settings::{AccentPalette, BlockStyleOverride, InlineStyleOverride, SyntaxStylesSettings};
+use rune::{ElementInfo, Env, Key, KeyEvent, Mods, Runtime};
+use tempfile::TempDir;
+
+use crate::state::{MAIN_WINDOW_KEY, WorkbenchState};
+use crate::status_chrome::{STATUS_BAR_KEY, STATUS_PROBLEMS_KEY, STATUS_REVIEW_KEY};
+use crate::workbench_chrome::ACTIVITY_SETTINGS_KEY;
+
+/// Tolerance in logical points for sub-pixel rounding between Taffy/Parley boxes.
+const GEO_TOL: f32 = 0.75;
+
+/// Axis-aligned bounding box in logical window points.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AuditRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl AuditRect {
+    #[must_use]
+    pub(crate) fn from_raw(r: [f32; 4]) -> Self {
+        Self {
+            x: r[0],
+            y: r[1],
+            w: r[2],
+            h: r[3],
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn right(self) -> f32 {
+        self.x + self.w
+    }
+
+    #[must_use]
+    pub(crate) fn bottom(self) -> f32 {
+        self.y + self.h
+    }
+
+    #[must_use]
+    pub(crate) fn is_finite_non_negative(self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.w.is_finite()
+            && self.h.is_finite()
+            && self.w >= -0.01
+            && self.h >= -0.01
+    }
+
+    /// Returns true when `self` and `other` strictly overlap by more than `tol`
+    /// along BOTH the horizontal and vertical axes.
+    #[must_use]
+    pub(crate) fn overlaps(self, other: Self, tol: f32) -> bool {
+        let ox = self.right().min(other.right()) - self.x.max(other.x);
+        let oy = self.bottom().min(other.bottom()) - self.y.max(other.y);
+        ox > tol && oy > tol
+    }
+
+    #[must_use]
+    pub(crate) fn overlap_dims(self, other: Self) -> (f32, f32) {
+        let ox = (self.right().min(other.right()) - self.x.max(other.x)).max(0.0);
+        let oy = (self.bottom().min(other.bottom()) - self.y.max(other.y)).max(0.0);
+        (ox, oy)
+    }
+
+    #[must_use]
+    pub(crate) fn contains_horizontally(self, inner: Self, tol: f32) -> bool {
+        inner.x >= self.x - tol && inner.right() <= self.right() + tol
+    }
+
+    #[must_use]
+    pub(crate) fn contains(self, inner: Self, tol: f32) -> bool {
+        inner.x >= self.x - tol
+            && inner.y >= self.y - tol
+            && inner.right() <= self.right() + tol
+            && inner.bottom() <= self.bottom() + tol
+    }
+}
+
+/// One concrete layout or rendering invariant violation discovered by [`audit_runtime`].
+#[derive(Clone, Debug)]
+pub(crate) struct LayoutViolation {
+    pub check: &'static str,
+    pub detail: String,
+}
+
+/// Full geometric & rendering audit summary for a single rendered Rune frame.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LayoutAuditReport {
+    pub violations: Vec<LayoutViolation>,
+    pub total_elements: usize,
+    pub checked_chrome_regions: usize,
+    pub checked_tabs: usize,
+    pub checked_blocks: usize,
+    pub checked_leaves: usize,
+    pub checked_tables: usize,
+    pub checked_table_rows: usize,
+    pub checked_table_cells: usize,
+    pub checked_math_imgs: usize,
+    pub checked_outline_rows: usize,
+    pub checked_settings_controls: usize,
+}
+
+impl LayoutAuditReport {
+    fn push(&mut self, check: &'static str, detail: impl Into<String>) {
+        self.violations.push(LayoutViolation {
+            check,
+            detail: detail.into(),
+        });
+    }
+
+    /// Panics with a human-readable dump of every violation if any check failed.
+    #[track_caller]
+    pub(crate) fn assert_clean(&self, scenario: &str) {
+        if !self.violations.is_empty() {
+            let mut msg = format!(
+                "Layout/Rendering audit FAILED for '{scenario}' ({} violation(s); \
+                 total={}, blocks={}, leaves={}, tables={}, cells={}, math={}, outline={}, tabs={}):\n",
+                self.violations.len(),
+                self.total_elements,
+                self.checked_blocks,
+                self.checked_leaves,
+                self.checked_tables,
+                self.checked_table_cells,
+                self.checked_math_imgs,
+                self.checked_outline_rows,
+                self.checked_tabs,
+            );
+            for (idx, v) in self.violations.iter().take(25).enumerate() {
+                msg.push_str(&format!("  {}. [{}] {}\n", idx + 1, v.check, v.detail));
+            }
+            if self.violations.len() > 25 {
+                msg.push_str(&format!(
+                    "  ... and {} more violation(s)\n",
+                    self.violations.len() - 25
+                ));
+            }
+            panic!("{msg}");
+        }
+    }
+}
+
+/// Runs the complete automated layout & rendering audit against a settled `Runtime` frame.
+#[must_use]
+pub(crate) fn audit_runtime(rt: &Runtime<WorkbenchState>) -> LayoutAuditReport {
+    let elements = rt.elements();
+    let (vw, vh) = rt.window_viewport();
+    let mut report = audit_elements(&elements, (vw, vh));
+
+    let pk = rt.paint_keep_mismatches();
+    if pk > 0 {
+        report.push(
+            "paint_keep",
+            format!("Rune PaintKeep self-check reported {pk} mismatch(es)"),
+        );
+    }
+    let live_warns = rt.live_only_warnings();
+    if !live_warns.is_empty() {
+        report.push(
+            "live_only",
+            format!(
+                "Rune live_only check reported {} stale-view warning(s): {:?}",
+                live_warns.len(),
+                live_warns
+            ),
+        );
+    }
+    report
+}
+
+/// Pure geometric & structural audit over a snapshot of laid-out Rune `ElementInfo`s.
+#[must_use]
+pub(crate) fn audit_elements(elements: &[ElementInfo], viewport: (f32, f32)) -> LayoutAuditReport {
+    let mut report = LayoutAuditReport {
+        total_elements: elements.len(),
+        ..LayoutAuditReport::default()
+    };
+
+    let live: Vec<&ElementInfo> = elements
+        .iter()
+        .filter(|el| !el.exiting && el.opacity > 0.01)
+        .collect();
+    let by_path: HashMap<&str, &ElementInfo> =
+        live.iter().map(|el| (el.path.as_str(), *el)).collect();
+    let vp_rect = AuditRect {
+        x: 0.0,
+        y: 0.0,
+        w: viewport.0,
+        h: viewport.1,
+    };
+
+    audit_finite_and_non_degenerate(&live, &mut report);
+    audit_chrome_partition(&live, vp_rect, &mut report);
+    audit_single_source_of_truth(&live, &mut report);
+    audit_tab_strip(&live, &mut report);
+    audit_split_panes(&live, &mut report);
+    audit_document_blocks_and_leaves(&live, &by_path, &mut report);
+    audit_tables(&live, &mut report);
+    audit_math_boxes(&live, &by_path, &mut report);
+    audit_outline_rows(&live, &mut report);
+    audit_settings_studio(&live, &mut report);
+
+    report
+}
+
+fn key_of(el: &ElementInfo) -> &str {
+    el.key.as_deref().unwrap_or("")
+}
+
+fn is_descendant_of(child_path: &str, ancestor_path: &str) -> bool {
+    child_path
+        .strip_prefix(ancestor_path)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn parent_path(path: &str) -> Option<&str> {
+    path.rsplit_once('/').map(|(p, _)| p)
+}
+
+fn rect_fmt(r: AuditRect) -> String {
+    format!(
+        "[{:.1}, {:.1}, {:.1}x{:.1} -> ({:.1}, {:.1})]",
+        r.x,
+        r.y,
+        r.w,
+        r.h,
+        r.right(),
+        r.bottom()
+    )
+}
+
+/// 1. Every live element must have finite, non-negative dimensions.
+fn audit_finite_and_non_degenerate(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+    for el in live {
+        let r = AuditRect::from_raw(el.rect);
+        if !r.is_finite_non_negative() {
+            report.push(
+                "finite_rect",
+                format!(
+                    "non-finite or negative rect {:?} on path '{}' (key='{}', role='{}')",
+                    el.rect,
+                    el.path,
+                    key_of(el),
+                    el.role
+                ),
+            );
+        }
+    }
+}
+
+/// 2. Top-level workbench chrome regions must form a strictly disjoint partition inside the viewport.
+fn audit_chrome_partition(
+    live: &[&ElementInfo],
+    vp_rect: AuditRect,
+    report: &mut LayoutAuditReport,
+) {
+    const CHROME_KEYS: &[&str] = &[
+        "workspace-titlebar",
+        "workbench-menubar-bar",
+        "activity-bar",
+        "navigation-column",
+        "document-stage-card",
+        "outline-inspector",
+        STATUS_BAR_KEY,
+    ];
+
+    let mut found: Vec<(&str, AuditRect)> = Vec::new();
+    for &key in CHROME_KEYS {
+        let matches: Vec<&ElementInfo> =
+            live.iter().copied().filter(|e| key_of(e) == key).collect();
+        if matches.len() > 1 {
+            report.push(
+                "duplicate_chrome_region",
+                format!("chrome region '{key}' mounted {} times", matches.len()),
+            );
+        }
+        if let Some(el) = matches.first() {
+            let r = AuditRect::from_raw(el.rect);
+            report.checked_chrome_regions += 1;
+            if r.w < 1.0 || r.h < 1.0 {
+                report.push(
+                    "degenerate_chrome_region",
+                    format!("chrome region '{key}' has degenerate rect {}", rect_fmt(r)),
+                );
+            }
+            if !vp_rect.contains(r, GEO_TOL) {
+                report.push(
+                    "chrome_out_of_viewport",
+                    format!(
+                        "chrome region '{key}' {} overflows viewport {}",
+                        rect_fmt(r),
+                        rect_fmt(vp_rect)
+                    ),
+                );
+            }
+            found.push((key, r));
+        }
+    }
+
+    for i in 0..found.len() {
+        for j in (i + 1)..found.len() {
+            let (ka, ra) = found[i];
+            let (kb, rb) = found[j];
+            if ra.overlaps(rb, GEO_TOL) {
+                let (ox, oy) = ra.overlap_dims(rb);
+                report.push(
+                    "chrome_overlap",
+                    format!(
+                        "chrome regions '{ka}' {} and '{kb}' {} overlap by {:.1}x{:.1}px",
+                        rect_fmt(ra),
+                        rect_fmt(rb),
+                        ox,
+                        oy
+                    ),
+                );
+            }
+        }
+    }
+
+    // Check left-to-right monotonic order of body columns when present.
+    let rect_of = |name: &str| found.iter().find(|(k, _)| *k == name).map(|(_, r)| *r);
+    let body_chain = [
+        "activity-bar",
+        "navigation-column",
+        "document-stage-card",
+        "outline-inspector",
+    ];
+    let present_body: Vec<(&str, AuditRect)> = body_chain
+        .iter()
+        .filter_map(|&k| rect_of(k).map(|r| (k, r)))
+        .collect();
+    for pair in present_body.windows(2) {
+        let (ka, ra) = pair[0];
+        let (kb, rb) = pair[1];
+        if ra.right() > rb.x + GEO_TOL {
+            report.push(
+                "chrome_column_order",
+                format!(
+                    "left-to-right chrome order violated: '{ka}'.right ({:.1}) > '{kb}'.left ({:.1})",
+                    ra.right(),
+                    rb.x
+                ),
+            );
+        }
+    }
+}
+
+/// 3. Single Source of Truth chrome uniqueness invariants.
+fn audit_single_source_of_truth(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+    for unique_key in [STATUS_PROBLEMS_KEY, STATUS_REVIEW_KEY, "outline-inspector"] {
+        let count = live.iter().filter(|e| key_of(e) == unique_key).count();
+        if count > 1 {
+            report.push(
+                "single_source_of_truth",
+                format!("key '{unique_key}' appeared {count} times (must be <= 1)"),
+            );
+        }
+    }
+    // Outline list must never be mounted twice simultaneously (left sidebar + right inspector).
+    let outline_lists = live
+        .iter()
+        .filter(|e| key_of(e) == crate::workspace_search::OUTLINE_LIST_KEY)
+        .count();
+    if outline_lists > 1 {
+        report.push(
+            "single_source_of_truth",
+            format!("outline list mounted {outline_lists} times simultaneously"),
+        );
+    }
+}
+
+/// 4. Titlebar tab items must never overlap and each tab's close button must sit on its left.
+fn audit_tab_strip(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+    let Some(strip) = live.iter().copied().find(|e| key_of(e) == "document-tabs") else {
+        return;
+    };
+    let strip_rect = AuditRect::from_raw(strip.rect);
+
+    let mut tabs: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|e| {
+            is_descendant_of(&e.path, &strip.path)
+                && (key_of(e).starts_with("tab-item-") || key_of(e).starts_with("surface-tab-"))
+        })
+        .collect();
+    tabs.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+
+    for tab in &tabs {
+        let r = AuditRect::from_raw(tab.rect);
+        report.checked_tabs += 1;
+        if r.w < 24.0 || r.h < 18.0 {
+            report.push(
+                "tab_degenerate",
+                format!("tab '{}' has degenerate rect {}", key_of(tab), rect_fmt(r)),
+            );
+        }
+        // Vertically contained in the tab strip.
+        if r.y < strip_rect.y - 2.0 || r.bottom() > strip_rect.bottom() + 2.0 {
+            report.push(
+                "tab_vertical_overflow",
+                format!(
+                    "tab '{}' {} overflows tab strip {}",
+                    key_of(tab),
+                    rect_fmt(r),
+                    rect_fmt(strip_rect)
+                ),
+            );
+        }
+        // Verify Chrome-style left close button lies strictly to the left of the tab label.
+        let close_btn = live
+            .iter()
+            .copied()
+            .find(|e| is_descendant_of(&e.path, &tab.path) && e.role == "button");
+        let tab_label = live
+            .iter()
+            .copied()
+            .find(|e| is_descendant_of(&e.path, &tab.path) && e.role == "tab");
+        if let (Some(close), Some(lbl)) = (close_btn, tab_label) {
+            let cr = AuditRect::from_raw(close.rect);
+            let lr = AuditRect::from_raw(lbl.rect);
+            if cr.right() > lr.x + GEO_TOL {
+                report.push(
+                    "tab_close_overlap",
+                    format!(
+                        "tab '{}' close button {} overlaps or sits right of label {}",
+                        key_of(tab),
+                        rect_fmt(cr),
+                        rect_fmt(lr)
+                    ),
+                );
+            }
+            if !r.contains(cr, GEO_TOL) || !r.contains(lr, GEO_TOL) {
+                report.push(
+                    "tab_child_overflow",
+                    format!(
+                        "tab '{}' children close={} label={} escape tab box {}",
+                        key_of(tab),
+                        rect_fmt(cr),
+                        rect_fmt(lr),
+                        rect_fmt(r)
+                    ),
+                );
+            }
+        }
+    }
+
+    for pair in tabs.windows(2) {
+        let ra = AuditRect::from_raw(pair[0].rect);
+        let rb = AuditRect::from_raw(pair[1].rect);
+        if ra.right() > rb.x + GEO_TOL {
+            report.push(
+                "tab_overlap",
+                format!(
+                    "tabs '{}' {} and '{}' {} overlap by {:.1}px",
+                    key_of(pair[0]),
+                    rect_fmt(ra),
+                    key_of(pair[1]),
+                    rect_fmt(rb),
+                    ra.right() - rb.x
+                ),
+            );
+        }
+    }
+}
+
+/// 5. In split-pane dock mode, all mounted document scroll viewports must be pairwise disjoint
+///    and stay inside `document-stage-card`.
+fn audit_split_panes(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+    let scrolls: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|e| key_of(e) == "document-scroll" || key_of(e).ends_with("-document-scroll"))
+        .collect();
+    if let Some(stage) = live
+        .iter()
+        .copied()
+        .find(|e| key_of(e) == "document-stage-card")
+    {
+        let stage_r = AuditRect::from_raw(stage.rect);
+        for sc in &scrolls {
+            let r = AuditRect::from_raw(sc.rect);
+            if !stage_r.contains(r, 1.5) {
+                report.push(
+                    "pane_out_of_stage",
+                    format!(
+                        "document scroll '{}' {} escapes stage card {}",
+                        key_of(sc),
+                        rect_fmt(r),
+                        rect_fmt(stage_r)
+                    ),
+                );
+            }
+        }
+    }
+    for i in 0..scrolls.len() {
+        for j in (i + 1)..scrolls.len() {
+            let ra = AuditRect::from_raw(scrolls[i].rect);
+            let rb = AuditRect::from_raw(scrolls[j].rect);
+            if ra.overlaps(rb, GEO_TOL) {
+                let (ox, oy) = ra.overlap_dims(rb);
+                report.push(
+                    "split_pane_overlap",
+                    format!(
+                        "split panes '{}' {} and '{}' {} overlap by {:.1}x{:.1}px",
+                        key_of(scrolls[i]),
+                        rect_fmt(ra),
+                        key_of(scrolls[j]),
+                        rect_fmt(rb),
+                        ox,
+                        oy
+                    ),
+                );
+            }
+        }
+    }
+}
+
+fn parse_block_index(key: &str) -> Option<usize> {
+    // Keys have shape `[pane-N-]block-DocumentId(0)-r0-12`
+    let idx = key.find("block-")?;
+    let suffix = &key[idx..];
+    suffix.rsplit_once('-')?.1.parse::<usize>().ok()
+}
+
+/// 6. Document blocks must stack strictly top-to-bottom without overlap and fit horizontally
+///    inside their `document-scroll` container; leaves inside each block must never overlap
+///    and must stay inside their parent block & card/border containers.
+fn audit_document_blocks_and_leaves(
+    live: &[&ElementInfo],
+    by_path: &HashMap<&str, &ElementInfo>,
+    report: &mut LayoutAuditReport,
+) {
+    let scrolls: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|e| key_of(e) == "document-scroll" || key_of(e).ends_with("-document-scroll"))
+        .collect();
+
+    for scroll in scrolls {
+        let scroll_r = AuditRect::from_raw(scroll.rect);
+        let mut blocks: Vec<(usize, &ElementInfo)> = live
+            .iter()
+            .copied()
+            .filter(|e| is_descendant_of(&e.path, &scroll.path))
+            .filter_map(|e| parse_block_index(key_of(e)).map(|idx| (idx, e)))
+            .collect();
+        blocks.sort_by_key(|(idx, _)| *idx);
+
+        // Also check top-level `vrow-*` containers if virtualized.
+        let mut vrows: Vec<(usize, &ElementInfo)> = live
+            .iter()
+            .copied()
+            .filter(|e| is_descendant_of(&e.path, &scroll.path))
+            .filter_map(|e| {
+                let k = key_of(e);
+                let pos = k.find("vrow-")?;
+                let idx = k[pos..].rsplit_once('-')?.1.parse::<usize>().ok()?;
+                Some((idx, e))
+            })
+            .collect();
+        vrows.sort_by_key(|(idx, _)| *idx);
+        for pair in vrows.windows(2) {
+            let (ia, ea) = pair[0];
+            let (ib, eb) = pair[1];
+            let ra = AuditRect::from_raw(ea.rect);
+            let rb = AuditRect::from_raw(eb.rect);
+            if ra.bottom() > rb.y + GEO_TOL {
+                report.push(
+                    "virtual_row_overlap",
+                    format!(
+                        "virtual rows #{ia} '{}' {} and #{ib} '{}' {} overlap by {:.1}px",
+                        key_of(ea),
+                        rect_fmt(ra),
+                        key_of(eb),
+                        rect_fmt(rb),
+                        ra.bottom() - rb.y
+                    ),
+                );
+            }
+        }
+
+        // Check block-to-block non-overlap & horizontal containment.
+        for (idx, blk) in &blocks {
+            let br = AuditRect::from_raw(blk.rect);
+            report.checked_blocks += 1;
+            if !scroll_r.contains_horizontally(br, 1.5) {
+                report.push(
+                    "block_horizontal_overflow",
+                    format!(
+                        "block #{idx} '{}' {} overflows document-scroll {} horizontally",
+                        key_of(blk),
+                        rect_fmt(br),
+                        rect_fmt(scroll_r)
+                    ),
+                );
+            }
+            // Also check parent card/quote/callout wrapper (when immediate parent is inside scroll).
+            if let Some(pp) = parent_path(&blk.path)
+                && let Some(parent_el) = by_path.get(pp)
+                && is_descendant_of(parent_el.path.as_str(), &scroll.path)
+            {
+                let pr = AuditRect::from_raw(parent_el.rect);
+                if pr.w > 0.0 && pr.h > 0.0 && !pr.contains(br, 1.0) {
+                    report.push(
+                        "block_escapes_card",
+                        format!(
+                            "block #{idx} '{}' {} escapes its wrapper container {}",
+                            key_of(blk),
+                            rect_fmt(br),
+                            rect_fmt(pr)
+                        ),
+                    );
+                }
+            }
+
+            // Audit all leaves inside this block.
+            let mut leaves: Vec<&ElementInfo> = live
+                .iter()
+                .copied()
+                .filter(|e| {
+                    let k = key_of(e);
+                    is_descendant_of(&e.path, &blk.path)
+                        && !k.starts_with("code-scroll-x-")
+                        && (k.starts_with("leaf-") || k.contains("-leaf-"))
+                })
+                .collect();
+            leaves.sort_by(|a, b| {
+                a.rect[1]
+                    .total_cmp(&b.rect[1])
+                    .then_with(|| a.rect[0].total_cmp(&b.rect[0]))
+            });
+
+            for leaf in &leaves {
+                let lr = AuditRect::from_raw(leaf.rect);
+                report.checked_leaves += 1;
+                if lr.w < 0.5 || lr.h < 1.0 {
+                    report.push(
+                        "leaf_degenerate",
+                        format!(
+                            "leaf '{}' in block #{idx} has degenerate rect {}",
+                            key_of(leaf),
+                            rect_fmt(lr)
+                        ),
+                    );
+                }
+                let parent_is_scroll_x = parent_path(&leaf.path)
+                    .and_then(|pp| by_path.get(pp))
+                    .is_some_and(|p| key_of(p).starts_with("code-scroll-x-"));
+                if parent_is_scroll_x {
+                    // Horizontally scrollable code block: the scroll-x viewport itself must
+                    // stay strictly inside `block`, and the inner code leaf must stay inside
+                    // vertically and never escape leftward.
+                    if lr.x < br.x - 1.5 || lr.y < br.y - 1.5 || lr.bottom() > br.bottom() + 1.5 {
+                        report.push(
+                            "leaf_escapes_block",
+                            format!(
+                                "scroll-x code leaf '{}' {} escapes enclosing block '{}' {}",
+                                key_of(leaf),
+                                rect_fmt(lr),
+                                key_of(blk),
+                                rect_fmt(br)
+                            ),
+                        );
+                    }
+                    if let Some(pp) = parent_path(&leaf.path)
+                        && let Some(parent_el) = by_path.get(pp)
+                    {
+                        let pr = AuditRect::from_raw(parent_el.rect);
+                        if !br.contains(pr, 1.5) {
+                            report.push(
+                                "scroll_viewport_escapes_block",
+                                format!(
+                                    "scroll-x container '{}' {} escapes enclosing block '{}' {}",
+                                    key_of(parent_el),
+                                    rect_fmt(pr),
+                                    key_of(blk),
+                                    rect_fmt(br)
+                                ),
+                            );
+                        }
+                        if lr.x < pr.x - 1.5 || lr.y < pr.y - 1.5 || lr.bottom() > pr.bottom() + 1.5
+                        {
+                            report.push(
+                                "leaf_escapes_parent_box",
+                                format!(
+                                    "scroll-x code leaf '{}' {} escapes vertical/left bounds of {}",
+                                    key_of(leaf),
+                                    rect_fmt(lr),
+                                    rect_fmt(pr)
+                                ),
+                            );
+                        }
+                    }
+                } else {
+                    if !br.contains(lr, 1.5) {
+                        report.push(
+                            "leaf_escapes_block",
+                            format!(
+                                "leaf '{}' {} escapes enclosing block '{}' {}",
+                                key_of(leaf),
+                                rect_fmt(lr),
+                                key_of(blk),
+                                rect_fmt(br)
+                            ),
+                        );
+                    }
+                    if let Some(pp) = parent_path(&leaf.path)
+                        && let Some(parent_el) = by_path.get(pp)
+                        && is_descendant_of(parent_el.path.as_str(), &scroll.path)
+                    {
+                        let pr = AuditRect::from_raw(parent_el.rect);
+                        if pr.w > 0.0 && pr.h > 0.0 && !pr.contains(lr, 1.5) {
+                            report.push(
+                                "leaf_escapes_parent_box",
+                                format!(
+                                    "leaf '{}' {} escapes immediate parent box {} (path='{}')",
+                                    key_of(leaf),
+                                    rect_fmt(lr),
+                                    rect_fmt(pr),
+                                    parent_el.path
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+
+            for pair in leaves.windows(2) {
+                let ra = AuditRect::from_raw(pair[0].rect);
+                let rb = AuditRect::from_raw(pair[1].rect);
+                if ra.overlaps(rb, GEO_TOL) {
+                    let (ox, oy) = ra.overlap_dims(rb);
+                    report.push(
+                        "leaf_overlap",
+                        format!(
+                            "leaves '{}' {} and '{}' {} in block #{idx} overlap by {:.1}x{:.1}px",
+                            key_of(pair[0]),
+                            rect_fmt(ra),
+                            key_of(pair[1]),
+                            rect_fmt(rb),
+                            ox,
+                            oy
+                        ),
+                    );
+                }
+            }
+        }
+
+        for pair in blocks.windows(2) {
+            let (ia, ba) = pair[0];
+            let (ib, bb) = pair[1];
+            let ra = AuditRect::from_raw(ba.rect);
+            let rb = AuditRect::from_raw(bb.rect);
+            // Skip hidden empty frontmatter blocks (height == 0).
+            if ra.h < 0.5 || rb.h < 0.5 {
+                continue;
+            }
+            if ra.bottom() > rb.y + GEO_TOL {
+                report.push(
+                    "block_overlap",
+                    format!(
+                        "blocks #{ia} '{}' {} and #{ib} '{}' {} overlap vertically by {:.1}px",
+                        key_of(ba),
+                        rect_fmt(ra),
+                        key_of(bb),
+                        rect_fmt(rb),
+                        ra.bottom() - rb.y
+                    ),
+                );
+            }
+        }
+    }
+}
+
+/// 7. 2D GFM table grid invariants: stacked rows, left-to-right non-overlapping cells,
+///    and every text/math element inside a cell strictly contained within its cell box.
+fn audit_tables(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+    let tables: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|e| e.role == "table" && key_of(e).starts_with("rich-table-"))
+        .collect();
+
+    for table in tables {
+        let tr = AuditRect::from_raw(table.rect);
+        report.checked_tables += 1;
+        if tr.w < 20.0 || tr.h < 20.0 {
+            report.push(
+                "table_degenerate",
+                format!(
+                    "table '{}' has degenerate rect {}",
+                    key_of(table),
+                    rect_fmt(tr)
+                ),
+            );
+        }
+
+        let mut rows: Vec<&ElementInfo> = live
+            .iter()
+            .copied()
+            .filter(|e| is_descendant_of(&e.path, &table.path) && e.role == "row")
+            .collect();
+        rows.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+
+        for pair in rows.windows(2) {
+            let ra = AuditRect::from_raw(pair[0].rect);
+            let rb = AuditRect::from_raw(pair[1].rect);
+            if ra.bottom() > rb.y + GEO_TOL {
+                report.push(
+                    "table_row_overlap",
+                    format!(
+                        "table '{}' rows '{}' {} and '{}' {} overlap vertically by {:.1}px",
+                        key_of(table),
+                        key_of(pair[0]),
+                        rect_fmt(ra),
+                        key_of(pair[1]),
+                        rect_fmt(rb),
+                        ra.bottom() - rb.y
+                    ),
+                );
+            }
+        }
+
+        for row_el in rows {
+            let rr = AuditRect::from_raw(row_el.rect);
+            report.checked_table_rows += 1;
+            if rr.y < tr.y - 1.5 || rr.bottom() > tr.bottom() + 1.5 {
+                report.push(
+                    "table_row_overflow",
+                    format!(
+                        "table row '{}' {} escapes table vertical bounds {}",
+                        key_of(row_el),
+                        rect_fmt(rr),
+                        rect_fmt(tr)
+                    ),
+                );
+            }
+
+            let mut cells: Vec<&ElementInfo> = live
+                .iter()
+                .copied()
+                .filter(|e| {
+                    is_descendant_of(&e.path, &row_el.path)
+                        && (e.role == "columnheader" || e.role == "cell")
+                })
+                .collect();
+            cells.sort_by(|a, b| a.rect[0].total_cmp(&b.rect[0]));
+
+            for pair in cells.windows(2) {
+                let ca = AuditRect::from_raw(pair[0].rect);
+                let cb = AuditRect::from_raw(pair[1].rect);
+                if ca.right() > cb.x + GEO_TOL {
+                    report.push(
+                        "table_cell_overlap",
+                        format!(
+                            "table cells '{}' {} and '{}' {} overlap horizontally by {:.1}px",
+                            key_of(pair[0]),
+                            rect_fmt(ca),
+                            key_of(pair[1]),
+                            rect_fmt(cb),
+                            ca.right() - cb.x
+                        ),
+                    );
+                }
+            }
+
+            for cell in cells {
+                let cr = AuditRect::from_raw(cell.rect);
+                report.checked_table_cells += 1;
+                if cr.w < 10.0 || cr.h < 16.0 {
+                    report.push(
+                        "table_cell_degenerate",
+                        format!(
+                            "table cell '{}' has degenerate rect {}",
+                            key_of(cell),
+                            rect_fmt(cr)
+                        ),
+                    );
+                }
+                if cr.y < rr.y - 1.5 || cr.bottom() > rr.bottom() + 1.5 {
+                    report.push(
+                        "table_cell_vertical_overflow",
+                        format!(
+                            "table cell '{}' {} escapes its row {}",
+                            key_of(cell),
+                            rect_fmt(cr),
+                            rect_fmt(rr)
+                        ),
+                    );
+                }
+                // Check every text / inline math img descendant stays within the cell box.
+                for child in live
+                    .iter()
+                    .copied()
+                    .filter(|e| is_descendant_of(&e.path, &cell.path))
+                {
+                    if child.role == "img" || child.text.is_some() {
+                        let xr = AuditRect::from_raw(child.rect);
+                        if xr.w > 0.0 && xr.h > 0.0 && !cr.contains(xr, 2.0) {
+                            report.push(
+                                "table_cell_content_overflow",
+                                format!(
+                                    "table cell '{}' {} content (role='{}', label={:?}) {} escapes cell",
+                                    key_of(cell),
+                                    rect_fmt(cr),
+                                    child.role,
+                                    child.label,
+                                    rect_fmt(xr)
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// 8. Inline & display math `role == "img"` elements must have positive dimensions,
+///    stay inside their host container, and never collide with sibling inline math boxes.
+fn audit_math_boxes(
+    live: &[&ElementInfo],
+    by_path: &HashMap<&str, &ElementInfo>,
+    report: &mut LayoutAuditReport,
+) {
+    let mut by_parent: HashMap<&str, Vec<&ElementInfo>> = HashMap::new();
+    for el in live.iter().copied().filter(|e| e.role == "img") {
+        // Focus on math rasters (either display "Math formula: ..." or inline math inside
+        // document-scroll or outline-inspector).
+        let is_display_math = el
+            .label
+            .as_deref()
+            .is_some_and(|l| l.starts_with("Math formula:") || l.starts_with("Typesetting math"));
+        let in_doc_or_outline = el.path.contains("document-scroll")
+            || el.path.contains("outline-inspector")
+            || el.path.contains("document-outline-list");
+        if !is_display_math && !in_doc_or_outline {
+            continue;
+        }
+        let r = AuditRect::from_raw(el.rect);
+        report.checked_math_imgs += 1;
+        if r.w < 3.0 || r.h < 6.0 {
+            report.push(
+                "math_box_degenerate",
+                format!(
+                    "math img {:?} at '{}' has degenerate rect {}",
+                    el.label,
+                    el.path,
+                    rect_fmt(r)
+                ),
+            );
+        }
+        if let Some(pp) = parent_path(&el.path) {
+            if let Some(parent) = by_path.get(pp) {
+                let pr = AuditRect::from_raw(parent.rect);
+                // Allow slight 2.0px vertical baseline overhang for tall inline integrals/fractions.
+                if pr.w > 0.0 && pr.h > 0.0 && !pr.contains(r, 2.5) {
+                    report.push(
+                        "math_box_escapes_host",
+                        format!(
+                            "math img {:?} {} escapes parent '{}' {}",
+                            el.label,
+                            rect_fmt(r),
+                            parent.path,
+                            rect_fmt(pr)
+                        ),
+                    );
+                }
+            }
+            by_parent.entry(pp).or_default().push(el);
+        }
+    }
+
+    for (pp, imgs) in by_parent {
+        for i in 0..imgs.len() {
+            for j in (i + 1)..imgs.len() {
+                let ra = AuditRect::from_raw(imgs[i].rect);
+                let rb = AuditRect::from_raw(imgs[j].rect);
+                if ra.overlaps(rb, GEO_TOL) {
+                    let (ox, oy) = ra.overlap_dims(rb);
+                    report.push(
+                        "math_sibling_overlap",
+                        format!(
+                            "sibling math imgs {:?} {} and {:?} {} under '{}' overlap by {:.1}x{:.1}px",
+                            imgs[i].label,
+                            rect_fmt(ra),
+                            imgs[j].label,
+                            rect_fmt(rb),
+                            pp,
+                            ox,
+                            oy
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// 9. Outline rows inside `outline-inspector` must stack strictly without overlap
+///    and stay horizontally inside the inspector rail.
+fn audit_outline_rows(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+    let Some(inspector) = live
+        .iter()
+        .copied()
+        .find(|e| key_of(e) == "outline-inspector")
+    else {
+        return;
+    };
+    let ir = AuditRect::from_raw(inspector.rect);
+    let mut rows: Vec<&ElementInfo> = live
+        .iter()
+        .copied()
+        .filter(|e| is_descendant_of(&e.path, &inspector.path) && e.role == "option")
+        .collect();
+    rows.sort_by(|a, b| a.rect[1].total_cmp(&b.rect[1]));
+
+    for row_el in &rows {
+        let rr = AuditRect::from_raw(row_el.rect);
+        report.checked_outline_rows += 1;
+        if rr.w < 20.0 || rr.h < 14.0 {
+            report.push(
+                "outline_row_degenerate",
+                format!(
+                    "outline row {:?} has degenerate rect {}",
+                    row_el.label,
+                    rect_fmt(rr)
+                ),
+            );
+        }
+        if !ir.contains_horizontally(rr, 1.5) {
+            report.push(
+                "outline_row_overflow",
+                format!(
+                    "outline row {:?} {} overflows outline-inspector {}",
+                    row_el.label,
+                    rect_fmt(rr),
+                    rect_fmt(ir)
+                ),
+            );
+        }
+    }
+
+    for pair in rows.windows(2) {
+        let ra = AuditRect::from_raw(pair[0].rect);
+        let rb = AuditRect::from_raw(pair[1].rect);
+        if ra.bottom() > rb.y + GEO_TOL {
+            report.push(
+                "outline_row_overlap",
+                format!(
+                    "outline rows {:?} {} and {:?} {} overlap vertically by {:.1}px",
+                    pair[0].label,
+                    rect_fmt(ra),
+                    pair[1].label,
+                    rect_fmt(rb),
+                    ra.bottom() - rb.y
+                ),
+            );
+        }
+    }
+}
+
+/// 10. Settings Appearance swatches and Syntax Style Studio tabs must never overlap
+///     and must remain horizontally contained inside `settings-panel`.
+fn audit_settings_studio(live: &[&ElementInfo], report: &mut LayoutAuditReport) {
+    let Some(panel) = live
+        .iter()
+        .copied()
+        .find(|e| key_of(e) == crate::settings::PANEL_KEY)
+    else {
+        return;
+    };
+    let pr = AuditRect::from_raw(panel.rect);
+
+    let check_disjoint_group =
+        |prefix: &str, kind: &'static str, report: &mut LayoutAuditReport| {
+            let group: Vec<&ElementInfo> = live
+                .iter()
+                .copied()
+                .filter(|e| is_descendant_of(&e.path, &panel.path) && key_of(e).starts_with(prefix))
+                .collect();
+            for el in &group {
+                let r = AuditRect::from_raw(el.rect);
+                report.checked_settings_controls += 1;
+                if r.w < 16.0 || r.h < 16.0 {
+                    report.push(
+                        kind,
+                        format!(
+                            "settings control '{}' has degenerate rect {}",
+                            key_of(el),
+                            rect_fmt(r)
+                        ),
+                    );
+                }
+                if !pr.contains_horizontally(r, 1.5) {
+                    report.push(
+                        kind,
+                        format!(
+                            "settings control '{}' {} overflows settings-panel {}",
+                            key_of(el),
+                            rect_fmt(r),
+                            rect_fmt(pr)
+                        ),
+                    );
+                }
+            }
+            for i in 0..group.len() {
+                for j in (i + 1)..group.len() {
+                    let ra = AuditRect::from_raw(group[i].rect);
+                    let rb = AuditRect::from_raw(group[j].rect);
+                    if ra.overlaps(rb, GEO_TOL) {
+                        let (ox, oy) = ra.overlap_dims(rb);
+                        report.push(
+                            kind,
+                            format!(
+                                "settings controls '{}' {} and '{}' {} overlap by {:.1}x{:.1}px",
+                                key_of(group[i]),
+                                rect_fmt(ra),
+                                key_of(group[j]),
+                                rect_fmt(rb),
+                                ox,
+                                oy
+                            ),
+                        );
+                    }
+                }
+            }
+        };
+
+    check_disjoint_group("settings-accent-", "settings_accent_overlap", report);
+    check_disjoint_group("settings-style-tab-", "settings_style_tab_overlap", report);
+}
+
+// ---------------------------------------------------------------------------
+// Test harness & comprehensive rendering regression matrix
+// ---------------------------------------------------------------------------
+
+const RICH_AUDIT_MD: &str = "\
+---
+title: 排版引擎审计文档
+draft: false
+---
+
+# 矩阵分解与谱定理 $\\lambda_i \\ge 0$
+
+本段包含 **醒目粗体强调**、*斜体*、`inline_code()`、~~删除线~~、[参考链接](https://example.com) 以及行内公式 $E = mc^2$ 和 $\\sum_{i=1}^n x_i^2$，用于验证中文与英文混排、换行和行高余量绝对不会重叠。
+
+## 2. 表格内的公式与粗体 $\\det(A - \\lambda I) = 0$
+
+| 算法名称 | 复杂度表达式 | 备注说明 |
+| :--- | :---: | ---: |
+| **快速傅里叶变换** | $O(n \\log n)$ | 频域卷积 |
+| 奇异值分解 `SVD` | $A = U \\Sigma V^T$ | 低秩逼近 |
+| 高斯积分 | $\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}$ | 正态归一化 |
+
+### 2.1 引用块与提示卡片
+
+> 排版引擎必须为左边框与内边距预留安全距离，即使正文包含 **长粗体片段** 和公式 $\\alpha + \\beta = \\gamma$ 也不允许撞边或重叠。
+>
+> 第二段引用正文同样需要清晰的垂直间距。
+
+> [!NOTE]
+> 这是一个多行 Callout 提示卡片，带有 **强调关键词**、`LayoutEngine` 和公式 $\\nabla \\cdot \\mathbf{E} = \\rho / \\varepsilon_0$。
+>
+> 第二行内容验证卡片内叶节点绝不重叠。
+
+## 3. 列表、代码与块级公式
+
+- [x] **零重叠排版约束**：行高随最大行内缩放自动扩张
+- [ ] 支持块级公式、表格公式与大纲公式同步渲染
+  - 嵌套子项验证缩进与行距
+
+```rust
+fn solve_block_metrics(base_size: f32, scale: f32) -> f32 {
+    (base_size * scale).clamp(10.0, 56.0)
+}
+```
+
+$$
+\\mathcal{F}\\{f\\}(\\omega) = \\int_{-\\infty}^{\\infty} f(t)\\,e^{-i\\omega t}\\,dt
+$$
+
+---
+
+收尾段落验证分隔线后的垂直节奏与底边距。
+";
+
+fn make_audit_workspace(
+    files: &[(&str, &str)],
+    active: &str,
+    configure_settings: impl FnOnce(&mut pica_settings::Settings),
+) -> (TempDir, WorkbenchState) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    for (rel, content) in files {
+        let full = root.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(full, content).unwrap();
+    }
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    {
+        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        let all = pica_workbench::plugins::all_plugins_enabled();
+        for plugin in pica_workbench::plugins::OFFICIAL_PLUGINS {
+            w.settings_panel
+                .set_plugin_enabled(plugin.id, all.enabled(plugin.id));
+        }
+        let mut custom = w.settings_panel.draft().clone();
+        configure_settings(&mut custom);
+        w.settings_panel.set_accent(custom.appearance.accent);
+        w.settings_panel.update_typography(|t| {
+            *t = custom.typography;
+        });
+        w.settings_panel.update_styles(|s| {
+            *s = custom.styles.clone();
+        });
+        assert!(w.settings_panel.save());
+    }
+    state.open_markdown(active).unwrap();
+    {
+        use crate::state::WindowHost as _;
+        let _ = state.route(MAIN_WINDOW_KEY, |w| {
+            w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+        });
+    }
+    (temp, state)
+}
+
+fn boot_strict(state: WorkbenchState, size: (f32, f32), dark: bool) -> Runtime<WorkbenchState> {
+    let mut rt = crate::window::app(state).headless_runtime(size, Env::new(dark, 1.0));
+    rt.set_paint_keep_strict(true);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+/// Polls until RaTeX background workers settle and promotes all ready math rasters
+/// into the live Rune element tree so the geometric auditor inspects real math boxes.
+pub(crate) fn settle_math_and_layout(rt: &mut Runtime<WorkbenchState>) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut settled_streak = 0_u8;
+    while Instant::now() < deadline {
+        rt.frame(1.0 / 60.0);
+        let math_ready = rt.state.app.islands.math.is_settled();
+        let math_changed = rt.state.app.islands.math.poll();
+        if math_changed {
+            rt.invalidate();
+            settled_streak = 0;
+            continue;
+        }
+        if math_ready {
+            settled_streak += 1;
+            if settled_streak >= 3 {
+                break;
+            }
+        } else {
+            settled_streak = 0;
+            std::thread::sleep(Duration::from_millis(12));
+        }
+    }
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn rich_document_passes_full_layout_audit_across_themes_and_viewports() {
+    for (dark, size, label) in [
+        (true, (1440.0, 900.0), "rich-dark-1440x900"),
+        (false, (1440.0, 900.0), "rich-light-1440x900"),
+        (true, (1280.0, 800.0), "rich-dark-1280x800"),
+        (true, (640.0, 700.0), "rich-dark-compact-640x700"),
+    ] {
+        let (_tmp, state) =
+            make_audit_workspace(&[("audit.md", RICH_AUDIT_MD)], "audit.md", |_| {});
+        let mut rt = boot_strict(state, size, dark);
+        settle_math_and_layout(&mut rt);
+
+        let report = audit_runtime(&rt);
+        report.assert_clean(label);
+
+        assert!(
+            report.checked_blocks >= 8,
+            "{label}: expected >= 8 blocks, got {}",
+            report.checked_blocks
+        );
+        assert!(
+            report.checked_tables >= 1 && report.checked_table_cells >= 12,
+            "{label}: expected 2D table cells audited, got tables={} cells={}",
+            report.checked_tables,
+            report.checked_table_cells
+        );
+        assert!(
+            report.checked_math_imgs >= 5,
+            "{label}: expected real settled math img boxes audited, got {}",
+            report.checked_math_imgs
+        );
+        if size.0 >= 1000.0 {
+            assert!(
+                report.checked_outline_rows >= 3,
+                "{label}: expected outline rail rows audited, got {}",
+                report.checked_outline_rows
+            );
+        }
+    }
+}
+
+#[test]
+fn extreme_hostile_custom_syntax_styles_never_overlap_or_clip() {
+    let (_tmp, state) = make_audit_workspace(&[("audit.md", RICH_AUDIT_MD)], "audit.md", |cfg| {
+        cfg.appearance.accent = AccentPalette::Amber;
+        cfg.typography.font_size = 22.0;
+        cfg.typography.line_height = 1.2; // minimum legal line height
+        cfg.typography.paragraph_spacing = 0.0; // tightest paragraph spacing
+
+        cfg.styles = SyntaxStylesSettings {
+            strong: InlineStyleOverride {
+                color: Some("#FF6B4A".to_owned()),
+                background: Some("amber".to_owned()),
+                font_scale: Some(1.25),
+                weight: Some(800),
+                italic: Some(false),
+                underline: Some(true),
+                radius: Some(8.0),
+            },
+            inline_code: InlineStyleOverride {
+                color: Some("cyan".to_owned()),
+                background: Some("indigo".to_owned()),
+                font_scale: Some(1.15),
+                ..InlineStyleOverride::default()
+            },
+            h1: BlockStyleOverride {
+                color: Some("accent".to_owned()),
+                background: Some("indigo".to_owned()),
+                accent_color: Some("coral".to_owned()),
+                font_scale: Some(2.5),
+                line_height: Some(1.15), // hostile tight lh
+                weight: Some(800),
+                margin_top: Some(0.0),
+                margin_bottom: Some(0.0),
+                padding_x: Some(0.0), // hostile zero padding despite border+bg!
+                padding_y: Some(0.0),
+                border_left: Some(6.0),
+                border_bottom: Some(3.0),
+                radius: Some(16.0),
+                ..BlockStyleOverride::default()
+            },
+            h2: BlockStyleOverride {
+                color: Some("violet".to_owned()),
+                background: Some("violet".to_owned()),
+                font_scale: Some(1.9),
+                line_height: Some(1.15),
+                padding_x: Some(0.0),
+                padding_y: Some(0.0),
+                border_left: Some(5.0),
+                ..BlockStyleOverride::default()
+            },
+            quote: BlockStyleOverride {
+                background: Some("amber".to_owned()),
+                accent_color: Some("amber".to_owned()),
+                font_scale: Some(1.2),
+                line_height: Some(1.15),
+                padding_x: Some(0.0), // hostile zero padding with 6px left bar
+                padding_y: Some(0.0),
+                border_left: Some(6.0),
+                ..BlockStyleOverride::default()
+            },
+            table: BlockStyleOverride {
+                font_scale: Some(1.35),
+                padding_x: Some(18.0),
+                padding_y: Some(12.0),
+                border_bottom: Some(2.0),
+                ..BlockStyleOverride::default()
+            },
+            math_block: BlockStyleOverride {
+                font_scale: Some(1.8),
+                padding_x: Some(20.0),
+                padding_y: Some(16.0),
+                ..BlockStyleOverride::default()
+            },
+            ..SyntaxStylesSettings::default()
+        };
+    });
+
+    let mut rt = boot_strict(state, (1440.0, 900.0), true);
+    settle_math_and_layout(&mut rt);
+
+    let report = audit_runtime(&rt);
+    report.assert_clean("extreme-hostile-custom-styles-dark");
+    assert!(report.checked_blocks >= 8);
+    assert!(report.checked_tables >= 1);
+    assert!(report.checked_math_imgs >= 5);
+
+    // Verify rendered Taffy pixels actually enforce >= 14px left-border clearance
+    // on both hostile H1 (border_left=6, requested padding_x=0) and hostile Quote!
+    let els = rt.elements();
+    let by_path: HashMap<&str, &ElementInfo> = els.iter().map(|e| (e.path.as_str(), e)).collect();
+    let h1_leaf = els
+        .iter()
+        .find(|e| {
+            e.label
+                .as_deref()
+                .is_some_and(|l| l.contains("Heading { level: 1 }"))
+        })
+        .expect("H1 leaf must be mounted");
+    let h1_box = by_path[parent_path(&h1_leaf.path).unwrap()];
+    let h1_left_inset = h1_leaf.rect[0] - h1_box.rect[0];
+    assert!(
+        h1_left_inset >= 13.5,
+        "hostile H1 (border_left=6, padding_x=0) must enforce >= 14px rendered left clearance, got {h1_left_inset:.1}px"
+    );
+
+    let quote_leaf = els
+        .iter()
+        .find(|e| {
+            e.label
+                .as_deref()
+                .is_some_and(|l| l.contains("排版引擎必须为左边框"))
+        })
+        .expect("Quote leaf must be mounted");
+    let quote_block = by_path[parent_path(&quote_leaf.path).unwrap()];
+    let quote_card = by_path[parent_path(&quote_block.path).unwrap()];
+    let quote_left_inset = quote_leaf.rect[0] - quote_card.rect[0];
+    assert!(
+        quote_left_inset >= 13.5,
+        "hostile Quote (border_left=6, padding_x=0) must enforce >= 14px rendered left clearance, got {quote_left_inset:.1}px"
+    );
+}
+
+#[test]
+fn multi_tab_titlebar_never_overlaps_and_keeps_close_button_left() {
+    let files = [
+        ("01-词法分析与自动机理论.md", "# 词法分析\n\n正文内容。\n"),
+        (
+            "02-语法分析与上下文无关文法.md",
+            "# 语法分析\n\n正文内容。\n",
+        ),
+        ("03-中间代码生成与SSA形式.md", "# 中间代码\n\n正文内容。\n"),
+        ("04-运行时环境与内存管理.md", "# 运行时环境\n\n正文内容。\n"),
+        (
+            "05-目标代码生成与寄存器分配.md",
+            "# 目标代码\n\n正文内容。\n",
+        ),
+    ];
+    let (_tmp, mut state) = make_audit_workspace(&files, "01-词法分析与自动机理论.md", |_| {});
+    for (rel, _) in &files[1..] {
+        state.open_markdown(rel).unwrap();
+    }
+
+    let mut rt = boot_strict(state, (1280.0, 800.0), true);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+
+    let report = audit_runtime(&rt);
+    report.assert_clean("multi-tab-titlebar-5-cjk-tabs");
+    assert_eq!(
+        report.checked_tabs, 5,
+        "all 5 CJK tabs must be audited in the titlebar tab strip"
+    );
+}
+
+#[test]
+fn virtualized_large_document_passes_layout_audit_across_scroll_positions() {
+    let mut md = String::with_capacity(96 * 1024);
+    md.push_str("# 大型虚拟化文档排版测试\n\n");
+    for section in 0..40 {
+        md.push_str(&format!(
+            "## 第 {} 章 性能与排版稳定性 $f_{{{}}}(x) = x^2 + {}$\n\n",
+            section + 1,
+            section + 1,
+            section
+        ));
+        md.push_str(&format!(
+            "这是第 {} 节正文，包含 **粗体重点词汇**、`virtual_rows` 虚拟滚动以及行内公式 $\\alpha_{{{}}} = \\frac{{1}}{{{}}}$，用来验证虚拟化窗口切换时块与块之间绝对没有重叠。\n\n",
+            section + 1,
+            section,
+            section + 2
+        ));
+        if section % 8 == 0 {
+            md.push_str("| 指标 | 目标 | 说明 |\n| --- | :---: | --- |\n| 帧预算 | $< 8\\text{ms}$ | **稳定** |\n| 内存 | $O(V)$ | 虚拟化 |\n\n");
+        } else if section % 5 == 0 {
+            md.push_str("> 章节引述：块级高度与外边距必须与非虚拟化路径完全一致。\n\n");
+        }
+    }
+
+    let (_tmp, state) = make_audit_workspace(&[("large.md", &md)], "large.md", |_| {});
+    let mut rt = boot_strict(state, (1440.0, 900.0), true);
+    settle_math_and_layout(&mut rt);
+
+    // Top of virtualized document
+    let top_report = audit_runtime(&rt);
+    top_report.assert_clean("virtualized-large-doc-top");
+    assert!(top_report.checked_blocks > 0);
+    assert!(
+        top_report.checked_blocks < 60,
+        "virtualization must keep mounted blocks bounded, got {}",
+        top_report.checked_blocks
+    );
+
+    // Scroll into the middle of the document
+    let (sx, sy) = rt.find("document-scroll").expect("document-scroll present");
+    for _ in 0..18 {
+        rt.wheel(sx, sy, -320.0);
+        rt.frame(1.0 / 60.0);
+    }
+    settle_math_and_layout(&mut rt);
+    let mid_report = audit_runtime(&rt);
+    mid_report.assert_clean("virtualized-large-doc-middle");
+    assert!(mid_report.checked_blocks > 0);
+
+    // Scroll deep toward the bottom
+    for _ in 0..35 {
+        rt.wheel(sx, sy, -480.0);
+        rt.frame(1.0 / 60.0);
+    }
+    settle_math_and_layout(&mut rt);
+    let bot_report = audit_runtime(&rt);
+    bot_report.assert_clean("virtualized-large-doc-bottom");
+    assert!(bot_report.checked_blocks > 0);
+}
+
+#[test]
+fn split_pane_and_settings_style_studio_pass_layout_audit() {
+    let (_tmp, state) = make_audit_workspace(
+        &[
+            ("audit.md", RICH_AUDIT_MD),
+            (
+                "second.md",
+                "# Second Pane\n\n**Bold** and $a^2 + b^2 = c^2$.\n",
+            ),
+        ],
+        "audit.md",
+        |_| {},
+    );
+    let mut rt = boot_strict(state, (1440.0, 900.0), true);
+    settle_math_and_layout(&mut rt);
+
+    // 1. Split pane via Mod+\
+    let mods = if cfg!(target_os = "macos") {
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        }
+    } else {
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        }
+    };
+    rt.key(KeyEvent {
+        key: Key::Command('\\'),
+        mods,
+    });
+    rt.frame(1.0 / 60.0);
+    settle_math_and_layout(&mut rt);
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.pane_count() >= 2,
+        "Mod+\\ should open a side-by-side split pane"
+    );
+    audit_runtime(&rt).assert_clean("split-pane-side-by-side");
+
+    // 2. Open Settings -> Appearance (Accent Palette picker)
+    rt.click(ACTIVITY_SETTINGS_KEY);
+    rt.frame(1.0 / 60.0);
+    rt.click("settings-nav-appearance");
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    let app_report = audit_runtime(&rt);
+    app_report.assert_clean("settings-appearance-accent-picker");
+    assert!(
+        app_report.checked_settings_controls >= 6,
+        "expected >= 6 accent swatches audited, got {}",
+        app_report.checked_settings_controls
+    );
+
+    // 3. Switch to Settings -> Typography (Syntax Block Style Studio)
+    rt.click("settings-nav-typography");
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    let typo_report = audit_runtime(&rt);
+    typo_report.assert_clean("settings-typography-style-studio");
+    assert!(
+        typo_report.checked_settings_controls >= 12,
+        "expected >= 12 syntax style tabs audited, got {}",
+        typo_report.checked_settings_controls
+    );
+}
+
+#[test]
+fn auditor_detects_injected_block_overlap_table_collision_overflow_and_zero_math() {
+    let (_tmp, state) = make_audit_workspace(&[("audit.md", RICH_AUDIT_MD)], "audit.md", |_| {});
+    let mut rt = boot_strict(state, (1440.0, 900.0), true);
+    settle_math_and_layout(&mut rt);
+
+    let baseline = rt.elements();
+    let vp = rt.window_viewport();
+    audit_elements(&baseline, vp).assert_clean("fault-injection-baseline");
+
+    // Fault 1: Inject vertical overlap between two adjacent document blocks.
+    {
+        let mut mutated = baseline.clone();
+        let mut block_indices: Vec<usize> = mutated
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.key.as_deref().and_then(parse_block_index).is_some() && e.rect[3] > 10.0
+            })
+            .map(|(i, _)| i)
+            .collect();
+        block_indices.sort_by_key(|&i| parse_block_index(mutated[i].key.as_deref().unwrap()));
+        assert!(block_indices.len() >= 2);
+        let a = block_indices[0];
+        let b = block_indices[1];
+        mutated[b].rect[1] = mutated[a].rect[1] + 2.0;
+        let rep = audit_elements(&mutated, vp);
+        assert!(
+            rep.violations.iter().any(|v| v.check == "block_overlap"),
+            "auditor must catch injected block overlap; got {:?}",
+            rep.violations
+        );
+    }
+
+    // Fault 2: Inject horizontal overflow of a document block past `document-scroll`.
+    {
+        let mut mutated = baseline.clone();
+        let blk = mutated
+            .iter_mut()
+            .find(|e| e.key.as_deref().and_then(parse_block_index).is_some() && e.rect[3] > 10.0)
+            .unwrap();
+        blk.rect[2] += 400.0;
+        let rep = audit_elements(&mutated, vp);
+        assert!(
+            rep.violations
+                .iter()
+                .any(|v| v.check == "block_horizontal_overflow"),
+            "auditor must catch injected block horizontal overflow; got {:?}",
+            rep.violations
+        );
+    }
+
+    // Fault 3: Inject horizontal overlap between adjacent 2D table cells.
+    {
+        let mut mutated = baseline.clone();
+        let cells: Vec<usize> = mutated
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.role == "columnheader")
+            .map(|(i, _)| i)
+            .collect();
+        assert!(cells.len() >= 2);
+        let c0 = cells[0];
+        let c1 = cells[1];
+        mutated[c1].rect[0] = mutated[c0].rect[0] + 10.0;
+        let rep = audit_elements(&mutated, vp);
+        assert!(
+            rep.violations
+                .iter()
+                .any(|v| v.check == "table_cell_overlap"),
+            "auditor must catch injected table cell overlap; got {:?}",
+            rep.violations
+        );
+    }
+
+    // Fault 4: Inject degenerate 0x0 math raster box.
+    {
+        let mut mutated = baseline.clone();
+        let img = mutated
+            .iter_mut()
+            .find(|e| e.role == "img" && e.path.contains("document-scroll"))
+            .unwrap();
+        img.rect[2] = 0.0;
+        img.rect[3] = 0.0;
+        let rep = audit_elements(&mutated, vp);
+        assert!(
+            rep.violations
+                .iter()
+                .any(|v| v.check == "math_box_degenerate"),
+            "auditor must catch injected 0x0 math box; got {:?}",
+            rep.violations
+        );
+    }
+
+    // Fault 5: Inject chrome region collision between sidebar and stage card.
+    {
+        let mut mutated = baseline.clone();
+        let nav = mutated
+            .iter_mut()
+            .find(|e| e.key.as_deref() == Some("navigation-column"))
+            .unwrap();
+        nav.rect[2] += 80.0;
+        let rep = audit_elements(&mutated, vp);
+        assert!(
+            rep.violations.iter().any(|v| v.check == "chrome_overlap"),
+            "auditor must catch injected chrome collision; got {:?}",
+            rep.violations
+        );
+    }
+}

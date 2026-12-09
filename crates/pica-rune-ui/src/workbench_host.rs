@@ -356,9 +356,9 @@ pub(crate) struct WindowSubsystems {
         u64,
         pica_editor::ProjectionPolicy,
     )>,
-    /// Last `(doc_id, revision, theme_epoch, scale_bits)` whose document-wide
+    /// Last `(doc_id, theme_epoch, scale_bits)` whose document-wide
     /// background LaTeX CST pre-warm was scheduled.
-    pub(crate) last_math_warmup: Option<(pica_workspace::DocumentId, u64, u64, u32)>,
+    pub(crate) last_math_warmup: Option<(pica_workspace::DocumentId, u64, u32)>,
     /// Last `(doc_id, revision, start_bucket)` prefetched from `on_visible_rows`.
     pub(crate) last_math_prefetch: Option<(pica_workspace::DocumentId, u64, usize)>,
     /// Last observed first visible virtual row index (used to bias prefetch in scroll direction).
@@ -973,7 +973,7 @@ pub(crate) fn poll_all(
                     let math_theme = crate::settings_host::theme_for_settings(&applied, sys_dark);
                     let math_sheet =
                         crate::settings_host::stylesheet_for_settings(&applied, sys_dark);
-                    let warmup_key = (id, rev_u64, window.sub.theme_epoch, scale.to_bits());
+                    let warmup_key = (id, window.sub.theme_epoch, scale.to_bits());
                     if window.sub.last_math_warmup != Some(warmup_key) {
                         window.sub.last_math_warmup = Some(warmup_key);
                         window.sub.last_math_prefetch = None;

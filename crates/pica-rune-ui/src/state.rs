@@ -603,9 +603,8 @@ impl WorkbenchState {
         )
     }
 
-    /// Opens a workspace over an explicit settings session, so tests never
-    /// touch the platform user configuration.
-    #[cfg(test)]
+    /// Opens a workspace over an isolated in-memory settings session, so tests
+    /// and benchmarks never touch the platform user configuration.
     pub(crate) fn open_for_tests(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
         Self::open_with_settings(root, crate::settings::in_memory_session(), true, None)
     }

@@ -68,8 +68,12 @@ cargo test --locked -p pica-editor --test session -- <name>
 # A crate without the optional Tree-sitter highlighting backend
 cargo test --locked -p pica-rune-ui --no-default-features
 
-# Automated headless Rune visual & macOS chrome check
+# Automated headless Rune visual, pixel-integrity & performance check
 python3 scripts/rune-visual-check.py --build
+
+# Automated layout engine geometry/overlap audit & headless performance regression tests
+cargo test --locked -p pica-rune-ui --lib layout_audit
+cargo test --locked -p pica-rune-ui --lib perf_tests
 
 # Dependency graph as the policy checker sees it
 scripts/check-boundaries.sh --graph
@@ -100,10 +104,11 @@ cargo run -p pica-cli -- check --workspace /path/to/notes --format json note.md
 
 ### Benchmarks
 
-Criterion benches exist for `pica-buffer` (`buffer`), `pica-markdown` (`markdown`, `rope_read`), `pica-editor` (`display_map`, `find`, `height`, `presentation`), and `pica-workspace` (`workspace`). The fixed acceptance form is:
+Criterion benches exist for `pica-buffer` (`buffer`), `pica-markdown` (`markdown`, `rope_read`), `pica-editor` (`display_map`, `find`, `height`, `presentation`), `pica-workspace` (`workspace`), and `pica-rune-ui` (`layout_and_render`). The fixed acceptance form is:
 
 ```bash
 cargo bench -p pica-buffer --bench buffer --locked -- --measurement-time 1 --warm-up-time 0.2 --sample-size 10
+cargo bench -p pica-rune-ui --bench layout_and_render --locked -- --measurement-time 1 --warm-up-time 0.2 --sample-size 10
 ```
 
 ## Non-negotiable architectural invariants

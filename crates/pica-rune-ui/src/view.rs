@@ -902,57 +902,112 @@ pub(crate) fn search_section<S: WindowHost>(
         ))
 }
 
+/// Fast non-cryptographic fingerprint for memoizing unchanged blocks and outline rows.
+fn fast_hash_bytes(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
 /// The outline section: tracks the active document and renders inline LaTeX math
 /// inside headings using the active document's canonical CST when `MATH_PREVIEW` is on.
 pub(crate) fn outline_section(
     host: &WorkbenchState,
     state: &WindowView<'_>,
     cx: &mut Cx<WorkbenchState>,
-    _key: &str,
+    window_key: &str,
 ) -> El {
     let outline = state.window.search_host.outline();
     let applied = state.window.settings_panel.applied_settings();
     let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
+    let dark = crate::settings::resolved_dark(
+        crate::settings_host::applied_theme_preference(state),
+        cx.system_dark(),
+    );
+    let scale = state.window.display_scale.max(1.0);
     let active_doc = state.active_document().and_then(|id| {
         let path = state.document_path(id)?;
         (outline.path() == Some(path)).then(|| state.workspace.document(id))?
     });
-    let math_ctx =
-        active_doc
-            .filter(|_| math_enabled)
-            .map(|doc| workspace_search::OutlineMathContext {
-                rope: doc.text(),
-                tree: doc.syntax(),
-                math: &host.app.islands.math,
-                scale: state.window.display_scale.max(1.0),
-            });
-    el().key("outline-section")
-        .grow(1.0)
-        .min_h(0.0)
-        .w_full()
-        .child(workspace_search::outline_view_with_math(
-            outline,
-            crate::settings::resolved_dark(
-                crate::settings_host::applied_theme_preference(state),
-                cx.system_dark(),
-            ),
-            math_ctx,
-            |state: &mut WorkbenchState, tx| {
-                let key = WorkbenchState::event_key(tx).to_owned();
-                state.route(&key, |window| {
-                    let active = window
-                        .active_document()
-                        .and_then(|id| window.document_path(id))
-                        .cloned();
-                    window
-                        .window
-                        .search_host
-                        .refresh_outline(window.workspace, active.as_ref());
+
+    // Fingerprint the outline entries + math readiness so unrelated body edits,
+    // scrolls, and caret moves skip rebuilding & re-shaping every heading row.
+    let mut entries_hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for entry in outline.entries() {
+        entries_hash ^= u64::from(entry.level);
+        entries_hash = entries_hash.wrapping_mul(0x0100_0000_01b3);
+        entries_hash ^= entry.range.start.get() as u64;
+        entries_hash = entries_hash.wrapping_mul(0x0100_0000_01b3);
+        entries_hash ^= entry.range.end.get() as u64;
+        entries_hash = entries_hash.wrapping_mul(0x0100_0000_01b3);
+        entries_hash ^= fast_hash_bytes(entry.title.as_bytes());
+        entries_hash = entries_hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let phase_tag: u8 = match outline.phase() {
+        workspace_search::OutlinePhase::Idle => 0,
+        workspace_search::OutlinePhase::Loading => 1,
+        workspace_search::OutlinePhase::Ready => 2,
+        workspace_search::OutlinePhase::Failed(_) => 3,
+        workspace_search::OutlinePhase::Cancelled => 4,
+    };
+    let path_hash = outline
+        .path()
+        .map_or(0_u64, |p| fast_hash_bytes(p.as_str().as_bytes()));
+    let math_epoch = if math_enabled && active_doc.is_some() {
+        Some(host.app.islands.math.ready_epoch())
+    } else {
+        None
+    };
+    let memo_id = format!("outline-section-memo-{window_key}");
+    let memo_ver = (
+        path_hash,
+        phase_tag,
+        outline.entries().len(),
+        entries_hash,
+        dark,
+        state.window.sub.theme_epoch,
+        math_epoch,
+        scale.to_bits(),
+    );
+
+    memo(&memo_id, memo_ver, || {
+        let math_ctx =
+            active_doc
+                .filter(|_| math_enabled)
+                .map(|doc| workspace_search::OutlineMathContext {
+                    rope: doc.text(),
+                    tree: doc.syntax(),
+                    math: &host.app.islands.math,
+                    scale,
                 });
-            },
-            open_request::<WorkbenchState>,
-            report::<WorkbenchState>,
-        ))
+        el().key("outline-section")
+            .grow(1.0)
+            .min_h(0.0)
+            .w_full()
+            .child(workspace_search::outline_view_with_math(
+                outline,
+                dark,
+                math_ctx,
+                |state: &mut WorkbenchState, tx| {
+                    let key = WorkbenchState::event_key(tx).to_owned();
+                    state.route(&key, |window| {
+                        let active = window
+                            .active_document()
+                            .and_then(|id| window.document_path(id))
+                            .cloned();
+                        window
+                            .window
+                            .search_host
+                            .refresh_outline(window.workspace, active.as_ref());
+                    });
+                },
+                open_request::<WorkbenchState>,
+                report::<WorkbenchState>,
+            ))
+    })
 }
 
 /// Fixed tab width so adjacent tabs never overlap and left-aligned close buttons
@@ -1643,7 +1698,6 @@ struct BlockRenderCtx<'a> {
     id: DocumentId,
     document: &'a pica_editor::DocumentSession,
     pane: &'a pica_editor::PaneState,
-    revision: u64,
     policy: ProjectionPolicy,
     is_live: bool,
     reveal: &'a [Range<BufferOffset>],
@@ -1827,7 +1881,6 @@ impl<'a> BlockRenderCtx<'a> {
             id,
             document,
             pane,
-            revision: document.revision().get(),
             policy,
             is_live: policy == ProjectionPolicy::LiveWysiwyg,
             reveal,
@@ -2304,9 +2357,13 @@ fn virtualized_document(
                         })
                         .count();
                     let width_bucket = (shared_for_build.avail_width / 16.0).round() as i32;
+                    let block_raw = doc.text().slice(block.range.clone());
+                    let block_hash = fast_hash_bytes(block_raw.as_bytes());
                     let memo_id = format!("{pfx_build}mblk-{}-{index}", document_key(id));
                     let memo_ver = (
-                        revision,
+                        block.range.start.get(),
+                        block.range.end.get(),
+                        block_hash,
                         is_live,
                         shared_for_build.theme_epoch,
                         has_math.then_some(shared_for_build.math_epoch),
@@ -2453,7 +2510,7 @@ fn render_semantic_block(
         .key(format!(
             "{}{}",
             ctx.key_prefix,
-            block_key(ctx.id, ctx.revision, block.index)
+            block_key(ctx.id, block.index)
         ))
         .w_full()
         .gap(ctx.typography.leaf_spacing.max(0.0));
@@ -3702,7 +3759,8 @@ fn leaf_element(
                 .py(cb.padding_y)
                 .child(element)
         } else {
-            el().w_full()
+            el().key(format!("code-scroll-x-{leaf_k}"))
+                .w_full()
                 .px(cb.padding_x)
                 .py(cb.padding_y)
                 .scroll_x()
@@ -4027,8 +4085,8 @@ fn tab_dirty_key(id: DocumentId) -> String {
 fn close_key(id: DocumentId) -> String {
     format!("close-{}", document_key(id))
 }
-fn block_key(id: DocumentId, revision: u64, index: usize) -> String {
-    format!("block-{}-r{revision}-{index}", document_key(id))
+fn block_key(id: DocumentId, index: usize) -> String {
+    format!("block-{}-{index}", document_key(id))
 }
 
 #[cfg(test)]
@@ -4114,14 +4172,14 @@ mod tests {
             element(&runtime, &close_key(second)).label.as_deref(),
             Some("Close nested/second.markdown")
         );
-        assert!(has_key(&runtime, &block_key(second, 0, 0)));
+        assert!(has_key(&runtime, &block_key(second, 0)));
         assert!(element(&runtime, EDITOR_KEY).focusable);
 
         runtime.click(&tab_key(first));
         assert_eq!(runtime.state.active_document(), Some(first));
         assert!(element(&runtime, EDITOR_KEY).focused);
-        assert!(has_key(&runtime, &block_key(first, 0, 0)));
-        let removed = block_key(second, 0, 0);
+        assert!(has_key(&runtime, &block_key(first, 0)));
+        let removed = block_key(second, 0);
         assert!(runtime.find(&removed).is_none());
         assert!(
             runtime
@@ -4556,7 +4614,7 @@ mod tests {
                 .is_open()
         );
         assert!(has_key(&runtime, crate::settings::PANEL_KEY));
-        assert!(runtime.find(&block_key(id, 0, 0)).is_none());
+        assert!(runtime.find(&block_key(id, 0)).is_none());
 
         // Focus a control inside the page; Escape still arrives through the
         // preview walk and returns focus to the editor.
@@ -4575,7 +4633,7 @@ mod tests {
         assert!(!has_key(&runtime, crate::settings::PANEL_KEY));
         // The document came back. Closing the page is not Cancel: the Dark
         // preview stays applied until Cancel or window close releases it.
-        assert!(has_key(&runtime, &block_key(id, 0, 0)));
+        assert!(has_key(&runtime, &block_key(id, 0)));
         assert_eq!(
             element(&runtime, "workbench").fill,
             crate::theme::WorkbenchTheme::new(true).canvas

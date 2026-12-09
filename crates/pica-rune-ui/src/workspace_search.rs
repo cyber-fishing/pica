@@ -1618,9 +1618,11 @@ fn outline_row<S: 'static>(
         .min_h(24.0)
         .pl(8.0 + indent)
         .pr(10.0)
+        .py(3.0)
         .gap(8.0)
         .items_center()
         .radius(5.0)
+        .clip_rounded(5.0)
         .cursor(Cursor::Pointer)
         .hover(palette.hover)
         .press(palette.active)
@@ -1647,21 +1649,37 @@ fn build_outline_title(
     {
         let mut display = String::new();
         let mut inline_boxes: Vec<(usize, rune::InlineBox, El)> = Vec::new();
+        // Keep inline math boxes strictly inside even minimum-width outline rails
+        // while preserving their exact aspect ratio.
+        const OUTLINE_MATH_MAX_W: f32 = 152.0;
         for (piece_idx, piece) in pieces.into_iter().enumerate() {
             match piece {
                 crate::rich_islands::HeadingPiece::Text(t) => display.push_str(&t),
                 crate::rich_islands::HeadingPiece::InlineMath(latex) => {
-                    if let Some((w, h, baseline, math_el)) =
+                    if let Some((raw_w, raw_h, raw_baseline, math_el)) =
                         crate::rich_islands::inline_math_box_sized(
                             mc.math, &latex, font.size, ink, mc.scale,
                         )
                     {
+                        let scale_fit = if raw_w > OUTLINE_MATH_MAX_W {
+                            OUTLINE_MATH_MAX_W / raw_w
+                        } else {
+                            1.0
+                        };
+                        let w = (raw_w * scale_fit).max(4.0);
+                        let h = (raw_h * scale_fit).max(8.0);
+                        let baseline = (raw_baseline * scale_fit).clamp(0.0, h);
+                        let fitted_el = if scale_fit < 0.999 {
+                            math_el.w(w).h(h)
+                        } else {
+                            math_el
+                        };
                         let at = display.len();
                         let key = format!("outline-math-{index}-{piece_idx}");
                         inline_boxes.push((
                             at,
                             rune::InlineBox::new(w + 3.0, h).baseline(baseline),
-                            row().key(key).px(1.5).items_center().child(math_el),
+                            row().key(key).px(1.5).items_center().child(fitted_el),
                         ));
                     } else {
                         // Keep raw LaTeX readable while typesetting (~2-10ms).
@@ -1670,14 +1688,13 @@ fn build_outline_title(
                 }
             }
         }
-        let mut t = text(display)
-            .font(font)
-            .color(ink)
-            .grow(1.0)
-            .min_w(0.0)
-            .truncate();
+        let mut t = text(display).font(font).color(ink).grow(1.0).min_w(0.0);
         if inline_boxes.is_empty() {
-            t = t.a11y_hidden();
+            t = t.truncate().a11y_hidden();
+        } else {
+            // Wrap headings that contain rasterized inline math so Parley never
+            // elides trailing math boxes to 0x0 under single-line ellipsis truncation.
+            t = t.wrap();
         }
         for (at, slot, widget) in inline_boxes {
             t = t.inline(at, slot, widget);
