@@ -68,8 +68,10 @@ pub(crate) fn press<S: WindowHost>(
     let key = S::event_key(tx).to_owned();
     let now = std::time::Instant::now();
     let pos = [event.window_x, event.window_y];
+    let clock = tx.clock();
     let clicks = state
         .route(&key, |window| {
+            window.touch_caret(clock);
             window.window.pointer_anchor = None;
             let next_clicks = match window.window.last_pointer_press {
                 Some((prev_time, prev_pos, count))
@@ -106,16 +108,72 @@ pub(crate) fn press<S: WindowHost>(
 }
 
 /// The pointer-move handler for the editor column: a held press extends the
-/// selection from its anchor to the hit on every move.
+/// selection from its anchor to the hit on every move (with edge autoscroll),
+/// and hovering a link while holding `Mod` (Cmd/Ctrl) switches the cursor to a pointer.
 pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut Tx) {
-    let dragging = {
-        let key = S::event_key(tx).to_owned();
+    let key = S::event_key(tx).to_owned();
+    let (dragging, scroll_rect, scroll_y, was_mod_link) =
         state
             .view(Some(key.as_str()))
-            .is_some_and(|view| view.window.pointer_anchor.is_some())
-    };
+            .map_or((false, None, 0.0, false), |view| {
+                (
+                    view.window.pointer_anchor.is_some(),
+                    view.window.editor_scroll_rect,
+                    view.window.editor_scroll_y.get(),
+                    view.window.mod_hovering_link,
+                )
+            });
     if event.pressing && dragging {
+        // Auto-scroll when dragging near or beyond the top/bottom edge of the viewport.
+        if let Some(rect) = scroll_rect {
+            const EDGE_PX: f32 = 36.0;
+            let top_edge = rect[1] + EDGE_PX;
+            let bottom_edge = rect[1] + rect[3] - EDGE_PX;
+            let delta = if event.window_y < top_edge {
+                -((top_edge - event.window_y) * 0.6).clamp(8.0, 48.0)
+            } else if event.window_y > bottom_edge {
+                ((event.window_y - bottom_edge) * 0.6).clamp(8.0, 48.0)
+            } else {
+                0.0
+            };
+            if delta != 0.0 {
+                tx.scroll_to_y("document-scroll", (scroll_y + delta).max(0.0));
+            }
+        }
         hit::<S>(tx, event.window_x, event.window_y, Hit::Drag);
+        return;
+    }
+
+    let mods = tx.mods();
+    let mod_down = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        mods.cmd && !mods.ctrl
+    } else {
+        mods.ctrl
+    };
+    if mod_down {
+        let (x, y) = (event.window_x, event.window_y);
+        tx.elements_at(x, y, move |state: &mut S, picks, tx| {
+            let Some((elem_key, range)) = picks.iter().find_map(|pick| {
+                let k = pick.key()?;
+                leaf_range(k).map(|range| (k.to_owned(), range))
+            }) else {
+                let wkey = S::event_key(tx).to_owned();
+                state.route(&wkey, |w| w.window.mod_hovering_link = false);
+                return;
+            };
+            tx.text_offset_at(elem_key, x, y, move |state: &mut S, at, tx| {
+                let wkey = S::event_key(tx).to_owned();
+                state.route(&wkey, |w| {
+                    let hovering = at
+                        .and_then(|local| resolve(w, range, local))
+                        .and_then(|hit| link_target_at(w, hit))
+                        .is_some();
+                    w.window.mod_hovering_link = hovering;
+                });
+            });
+        });
+    } else if was_mod_link {
+        state.route(&key, |w| w.window.mod_hovering_link = false);
     }
 }
 

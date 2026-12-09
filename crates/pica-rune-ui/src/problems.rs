@@ -498,6 +498,12 @@ impl ProblemsState {
         }
     }
 
+    /// Currently tracked active document for inline squiggles and QuickFix popovers.
+    #[must_use]
+    pub(crate) fn active_document(&self) -> Option<DocumentId> {
+        self.active_doc
+    }
+
     /// Updates the focused document tracked for active QuickFixes and hidden badge counts.
     pub(crate) fn set_active_document(
         &mut self,
@@ -513,8 +519,9 @@ impl ProblemsState {
         self.notify_document_changed(doc, workspace);
     }
 
-    /// Notifies the Problems page of a document change, gating work through [`PanelGate`]
-    /// and scheduling a 250 ms debounced workspace rescan while visible.
+    /// Notifies the Problems page of a document change: refreshes inline active-document
+    /// diagnostics immediately for editor squiggles, gates full Problems page rebuilds
+    /// through [`PanelGate`], and schedules a debounced workspace rescan while visible.
     pub(crate) fn notify_document_changed(
         &mut self,
         changed: Option<DocumentId>,
@@ -528,6 +535,7 @@ impl ProblemsState {
                 .active_doc
                 .and_then(|id| workspace.document(id))
                 .map(DocumentSession::revision);
+            self.recompute_active_rows(workspace);
             if self.gate.admit(self.active_doc, rev) {
                 self.recompute_active(workspace);
             }
@@ -537,9 +545,16 @@ impl ProblemsState {
         }
     }
 
-    /// Recomputes active-document diagnostic rows when its revision changed.
+    /// Recomputes active-document diagnostic rows when its revision changed and records
+    /// a Problems page rebuild in [`PanelGate`].
     pub(crate) fn recompute_active(&mut self, workspace: &WorkspaceSession) {
         self.gate.ran();
+        self.recompute_active_rows(workspace);
+    }
+
+    /// Refreshes inline active-document diagnostics for the focused editor without
+    /// advancing the hidden Problems page's [`PanelGate`] counter.
+    pub(crate) fn recompute_active_rows(&mut self, workspace: &WorkspaceSession) {
         let Some(id) = self.enabled.then_some(self.active_doc).flatten() else {
             self.active_rows.clear();
             self.active_revision = None;

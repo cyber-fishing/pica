@@ -1025,7 +1025,7 @@ fn render_surface(
                     window_key,
                     doc_id,
                     theme,
-                    1.0,
+                    window.display_scale.max(1.0),
                     overlays,
                 ))
         }

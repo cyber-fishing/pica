@@ -43,7 +43,31 @@ impl WorkspacePane {
         if !path.is_markdown() {
             return Err(WorkspacePaneError::NotMarkdown { path });
         }
-        let id = workspace.open_document(&path)?;
+        self.open_resolved_document(workspace, &path)
+            .map_err(WorkspacePaneError::Workspace)
+    }
+
+    /// Opens any UTF-8 text or source file in this window, attaching a new
+    /// independent pane in [`ProjectionPolicy::RawSource`].
+    /// Reopening a path already present in this window activates its existing tab.
+    ///
+    /// # Errors
+    /// Returns sandbox, file identity, I/O or decoding errors.
+    pub fn open_document(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        relative: &str,
+    ) -> Result<DocumentId, WorkspaceError> {
+        let path = workspace.resolve(relative)?;
+        self.open_resolved_document(workspace, &path)
+    }
+
+    fn open_resolved_document(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        path: &WorkspacePath,
+    ) -> Result<DocumentId, WorkspaceError> {
+        let id = workspace.open_document(path)?;
         if self.panes.contains_key(&id) {
             self.tabs.open(id);
             return Ok(id);

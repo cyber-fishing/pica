@@ -440,6 +440,7 @@ impl WindowSubsystems {
             }
         } else if transition.is_enabled(plugin_ids::MARKDOWN_CHECKS) {
             self.problems.set_enabled(true);
+            self.problems.recompute_active_rows(workspace);
         }
         if transition.is_disabled(plugin_ids::AGENT_REVIEW) {
             self.review.stop_review();
@@ -510,7 +511,18 @@ pub(crate) fn poll_all(
     }
 
     // 1. Poll shared app-level hosts (islands, GitHub, IPC/MCP).
-    changed |= state.app.islands.poll(tx.scale().max(1.0));
+    let scale = tx.scale().max(1.0);
+    if let Some(w) = state.windows.get_mut(window_key)
+        && (w.display_scale - scale).abs() > f32::EPSILON
+    {
+        w.display_scale = scale;
+        changed = true;
+    }
+    changed |= state.app.islands.poll(scale);
+    if state.app.islands.media.has_active_player() {
+        tx.wake_at(now + 1.0 / 30.0);
+        changed = true;
+    }
     changed |= state.app.github.poll(now, Some(tx));
     let gh_notices = state.app.github.take_notices();
     let gh_actions = state.app.github.take_actions();
@@ -685,6 +697,35 @@ pub(crate) fn poll_all(
                 };
         } else {
             window.sub.cached_feishu_status = None;
+        }
+
+        // Keep inline active-document diagnostics synchronized with tab switches.
+        if window.sub.problems.active_document() != active_id {
+            window
+                .sub
+                .problems
+                .set_active_document(active_id, &state.workspace);
+            changed = true;
+        }
+
+        // Caret blink cadence while the editor has focus (disabled in headless runs for determinism).
+        if window.editor_focused
+            && !rune::is_headless()
+            && window.sub.active_surface == ActiveSurface::Document
+            && active_id.is_some()
+        {
+            const BLINK_PERIOD: f64 = 0.55;
+            let elapsed = (now - window.caret_activity_at).max(0.0);
+            let step = (elapsed / BLINK_PERIOD).floor();
+            let visible = (step as u64).is_multiple_of(2);
+            if window.caret_blink_visible != visible {
+                window.caret_blink_visible = visible;
+                changed = true;
+            }
+            let next_edge = window.caret_activity_at + (step + 1.0) * BLINK_PERIOD;
+            tx.wake_at(next_edge.max(now + 0.05));
+        } else if !window.caret_blink_visible {
+            window.caret_blink_visible = true;
         }
 
         // Quick Open, Folder Browser, Problems, Review.
@@ -893,17 +934,31 @@ pub(crate) fn poll_all(
                 let raw_ts = state.next_timestamp;
                 state.next_timestamp = state.next_timestamp.checked_add(1).unwrap_or(1);
                 let ts = pica_buffer::Timestamp::from_millis(raw_ts);
-                if let Some(doc) = state.workspace.document_mut(batch.document)
-                    && let Err(err) =
-                        commit_imported_references(doc, batch.pane, batch.track, &batch.stored, ts)
-                {
-                    deferred_toasts.push(ToastItem {
-                        severity: ToastSeverity::Warning,
-                        title: err,
-                        description: None,
-                        action: None,
-                        duration_secs: None,
-                    });
+                if let Some(doc) = state.workspace.document_mut(batch.document) {
+                    match commit_imported_references(
+                        doc,
+                        batch.pane,
+                        batch.track,
+                        &batch.stored,
+                        ts,
+                    ) {
+                        Ok(_) => {
+                            window
+                                .sub
+                                .problems
+                                .notify_document_changed(Some(batch.document), &state.workspace);
+                            window.sub.files_panel.sync_open_documents(&state.workspace);
+                        }
+                        Err(err) => {
+                            deferred_toasts.push(ToastItem {
+                                severity: ToastSeverity::Warning,
+                                title: err,
+                                description: None,
+                                action: None,
+                                duration_secs: None,
+                            });
+                        }
+                    }
                 }
                 for err in batch.errors {
                     deferred_toasts.push(ToastItem {
@@ -917,12 +972,16 @@ pub(crate) fn poll_all(
             }
         }
 
-        // Prune expired 5s Agent edit highlights.
+        // Prune expired 5s Agent edit highlights and schedule wake for the next expiry.
         if let Some(doc_id) = active_id
             && let Some(doc) = state.workspace.document_mut(doc_id)
             && window.sub.agent_decorations.prune_expired(doc, now_inst)
         {
             changed = true;
+        }
+        if let Some(expiry) = window.sub.agent_decorations.next_expiry() {
+            let remaining = expiry.saturating_duration_since(now_inst).as_secs_f64();
+            tx.wake_at(now + remaining.max(0.01));
         }
 
         // Drain Toast timers.
@@ -1004,6 +1063,16 @@ pub(crate) fn open_workspace_path(
         .unwrap_or_default();
 
     if resolved.is_markdown() {
+        let already_open = state
+            .workspace
+            .open_documents()
+            .find_map(|(doc_id, path)| (path == &resolved).then_some(doc_id))
+            .is_some_and(|doc_id| {
+                state
+                    .windows
+                    .get(window_key)
+                    .is_some_and(|w| w.pane.tabs().contains(doc_id))
+            });
         let id = state
             .route(window_key, |window| window.open_markdown(resolved.as_str()))
             .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))??;
@@ -1011,6 +1080,11 @@ pub(crate) fn open_workspace_path(
             MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
             MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
         };
+        if !already_open {
+            state.route(window_key, |window| {
+                window.set_projection(default_policy);
+            });
+        }
         if let Some(window) = state.windows.get_mut(window_key) {
             window.settings_panel.set_open(false);
             window.sub.active_surface = ActiveSurface::Document;
@@ -1041,7 +1115,6 @@ pub(crate) fn open_workspace_path(
                 .sub
                 .sync_visibility(&state.workspace, &mut state.app.mcp_server);
         }
-        let _ = default_policy;
         tx.focus(crate::view::EDITOR_KEY, false);
         return Ok(());
     }
@@ -1344,6 +1417,9 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::OpenPublish => {
             select_sidebar_tab(state, window_key, SidebarTab::Publish, tx)
         }
+        CommandEffect::InsertMedia => {
+            open_insert_media_dialog(state, window_key, tx);
+        }
         CommandEffect::ExportDocument => open_export_for_active(state, window_key),
         CommandEffect::ExportSite => start_site_export(state, window_key, tx),
         CommandEffect::ManageSiteVisibility => {
@@ -1645,9 +1721,35 @@ pub(crate) fn dispatch_action_id(
             });
         }
         actions::TABLE_OPERATIONS_ID => {
+            let mut inside_table = false;
             if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.table_menu.open = !window.sub.table_menu.open;
+                if let Some(id) = window.pane.tabs().active()
+                    && let Some(pane_id) = window.pane.pane(id)
+                    && let Some(doc) = state.workspace.document(id)
+                    && let Some(pane) = doc.pane(pane_id)
+                {
+                    window.sub.table_menu.sync_from_pane(doc, pane);
+                }
+                if let (Some(range), Some(cell)) = (
+                    window.sub.table_menu.table_range.clone(),
+                    window.sub.table_menu.active_cell,
+                ) {
+                    window.sub.table_menu.toggle_for(range, cell);
+                    inside_table = true;
+                } else {
+                    window.sub.table_menu.close();
+                }
             }
+            if !inside_table && let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.toasts.push_info(
+                    crate::i18n::tr("table.current_scope"),
+                    tx.clock(),
+                    Some(tx),
+                );
+            }
+        }
+        actions::INSERT_MEDIA_ID => {
+            open_insert_media_dialog(state, window_key, tx);
         }
         actions::EXPORT_DOCUMENT_ID => {
             dispatch_command_effect(state, window_key, CommandEffect::ExportDocument, tx);
@@ -1883,8 +1985,17 @@ pub(crate) fn dispatch_resource_action(
     tx: &mut Tx,
 ) {
     match action {
-        ResourceAction::BrowseImage(path) | ResourceAction::ReopenAsText(path) => {
+        ResourceAction::BrowseImage(path) => {
             let _ = open_workspace_path(state, window_key, path.as_str(), false, tx);
+        }
+        ResourceAction::ReopenAsText(path) => {
+            if let Err(err) = open_source_text_path(state, window_key, &path, false, tx)
+                && let Some(w) = state.windows.get_mut(window_key)
+            {
+                w.sub
+                    .toasts
+                    .push_error(err.to_string(), tx.clock(), Some(tx));
+            }
         }
         ResourceAction::OpenExternally(abs) => {
             let _ = tx.open_path(&abs);
@@ -1894,6 +2005,111 @@ pub(crate) fn dispatch_resource_action(
         }
         ResourceAction::Retry => {}
     }
+}
+
+/// Opens a validated UTF-8 non-Markdown source/text file in the editor in `RawSource` mode,
+/// retiring any temporary [`ResourceTabState`] tab created during async classification.
+pub(crate) fn open_source_text_path(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    resolved: &WorkspacePath,
+    preview: bool,
+    tx: &mut Tx,
+) -> Result<(), WorkbenchError> {
+    let abs = state.workspace.absolute(resolved);
+    let id = state
+        .route(window_key, |window| {
+            window.open_text_document(resolved.as_str())
+        })
+        .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))??;
+    state.route(window_key, |window| {
+        window.set_projection(pica_editor::ProjectionPolicy::RawSource);
+    });
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.resource_tabs.remove(resolved);
+        for pane in window.sub.dock.panes.values_mut() {
+            pane.close_tab(&PaneTab::Resource(resolved.clone()));
+        }
+        window.settings_panel.set_open(false);
+        window.sub.active_surface = ActiveSurface::Document;
+        if let Some(pane) = window.sub.dock.active_mut() {
+            pane.open_tab(PaneTab::Document(id), preview, None);
+        }
+        window
+            .sub
+            .dock
+            .history
+            .visit(crate::dock::NavPlace::Document {
+                path: resolved.as_str().to_owned(),
+                offset: 0,
+            });
+        window
+            .sub
+            .session_persistence
+            .record_recent(abs, pica_settings::RecentKind::File);
+        window
+            .sub
+            .files_panel
+            .follow_active(Some(resolved), &state.workspace);
+        window
+            .sub
+            .problems
+            .set_active_document(Some(id), &state.workspace);
+        window
+            .sub
+            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+    }
+    tx.focus(crate::view::EDITOR_KEY, false);
+    Ok(())
+}
+
+/// Opens a native file dialog to pick images/audio/video and imports them into the active Markdown note.
+pub(crate) fn open_insert_media_dialog(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    let can_insert = state.windows.get(window_key).is_some_and(|w| {
+        let enabled = w
+            .settings_panel
+            .applied_settings()
+            .plugins
+            .enabled(plugin_ids::NOTE_MEDIA);
+        let is_md = w
+            .pane
+            .tabs()
+            .active()
+            .and_then(|id| state.workspace.document_path(id))
+            .is_some_and(WorkspacePath::is_markdown);
+        enabled && is_md
+    });
+    if !can_insert {
+        return;
+    }
+    let key = window_key.to_owned();
+    let options = rune::FileDialogOptions {
+        title: crate::i18n::tr("menu.insert_media"),
+        ..Default::default()
+    }
+    .filter(
+        "Media",
+        &[
+            "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "mp3", "wav", "ogg", "flac",
+            "m4a", "aac", "mp4", "webm", "mov", "mkv",
+        ],
+    );
+    tx.open_files(
+        options,
+        move |s: &mut WorkbenchState, result, tx| match result {
+            Ok(Some(paths)) if !paths.is_empty() => {
+                handle_editor_file_drop(s, &key, &paths, tx);
+            }
+            Ok(_) => {}
+            Err(err) => {
+                if let Some(w) = s.windows.get_mut(&key) {
+                    w.sub
+                        .toasts
+                        .push_error(err.to_string(), tx.clock(), Some(tx));
+                }
+            }
+        },
+    );
 }
 
 /// Dispatches a [`ProblemsCommand`] and handles resulting [`ProblemsAction`]s.
@@ -2688,41 +2904,179 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
     tx.instant();
 }
 
-/// Follows a Markdown link clicked with `Mod+Click`: opens `http(s)://`/`mailto:`
-/// externally via `tx.open_url`, or resolves a workspace-relative path against
-/// the active document's folder.
+/// Follows a Markdown link clicked with `Mod+Click` through `pica_workbench::links::link_action`:
+/// supports external `http(s)://`/`mailto:`/`tel:` URLs, in-document `#heading` anchors,
+/// `other.md#heading`, `file.pdf#page=N` (opening beside the active note), workspace resources,
+/// percent-decoding, `..` path folding, `is_safe_url` screening, and localized refusal notices.
 pub(crate) fn follow_document_link(
     state: &mut WorkbenchState,
     window_key: &str,
     target: &str,
     tx: &mut Tx,
 ) {
-    let trimmed = target.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return;
-    }
-    if trimmed.starts_with("http://")
-        || trimmed.starts_with("https://")
-        || trimmed.starts_with("mailto:")
-    {
-        let _ = tx.open_url(trimmed);
-        return;
-    }
-    let clean = trimmed.split('#').next().unwrap_or(trimmed);
-    let base_dir = state
+    use pica_workbench::links::{LinkAction, link_action};
+
+    let current = state
         .windows
         .get(window_key)
         .and_then(|w| w.pane.tabs().active())
         .and_then(|id| state.workspace.document_path(id))
-        .and_then(|p| p.as_str().rsplit_once('/').map(|(dir, _)| dir.to_owned()));
-    let candidate = if let Some(dir) = base_dir
-        && !clean.starts_with('/')
-    {
-        format!("{dir}/{clean}")
-    } else {
-        clean.trim_start_matches('/').to_owned()
+        .cloned();
+    match link_action(target, current.as_ref(), &state.workspace) {
+        LinkAction::OpenUrl(url) => {
+            let _ = tx.open_url(&url);
+        }
+        LinkAction::JumpToFragment(fragment) => {
+            jump_active_document_to_heading(state, window_key, &fragment, tx);
+        }
+        LinkAction::OpenDocument { path, fragment } => {
+            if open_workspace_path(state, window_key, path.as_str(), false, tx).is_ok()
+                && let Some(fragment) = fragment
+            {
+                jump_active_document_to_heading(state, window_key, &fragment, tx);
+            }
+        }
+        LinkAction::OpenPdf { path, page } => {
+            let pdf_enabled = state.windows.get(window_key).is_some_and(|w| {
+                w.settings_panel
+                    .applied_settings()
+                    .plugins
+                    .enabled(plugin_ids::PDF_READER)
+            });
+            if !pdf_enabled {
+                let _ = open_workspace_path(state, window_key, path.as_str(), false, tx);
+                return;
+            }
+            // Match GPUI's beside-pane behavior when following a PDF citation from a Markdown note.
+            if let Some(window) = state.windows.get_mut(window_key)
+                && window.sub.active_surface == ActiveSurface::Document
+                && window.sub.dock.panes.len() == 1
+            {
+                let active = window.sub.dock.active_pane;
+                let _ = window
+                    .sub
+                    .dock
+                    .split_pane(active, rune_kit::DockEdge::Right);
+            }
+            if open_workspace_path(state, window_key, path.as_str(), false, tx).is_ok()
+                && let Some(page) = page
+                && let Some(window) = state.windows.get_mut(window_key)
+                && let Some(pdf) = window.sub.pdf_tabs.get_mut(&path)
+            {
+                let _ = pdf.jump_to_page_tx(page, tx);
+            }
+        }
+        LinkAction::OpenResource { path } => {
+            let _ = open_workspace_path(state, window_key, path.as_str(), false, tx);
+        }
+        LinkAction::Refuse(reason) => {
+            let reason_text = if reason.starts_with("links.") {
+                crate::i18n::tr(&reason)
+            } else {
+                reason
+            };
+            let msg = crate::i18n::text(
+                "links.not_opened",
+                &[
+                    ("destination".to_owned(), target.trim().to_owned()),
+                    ("reason".to_owned(), reason_text),
+                ],
+                &format!("Link not opened: {}", target.trim()),
+            );
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.toasts.push_warning(msg, tx.clock(), Some(tx));
+            }
+        }
+    }
+}
+
+fn jump_active_document_to_heading(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    fragment: &str,
+    tx: &mut Tx,
+) {
+    let target_offset = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.pane.tabs().active())
+        .and_then(|id| state.workspace.document(id))
+        .and_then(|doc| {
+            let outline = pica_markdown::outline(doc.syntax(), doc.text());
+            pica_workbench::links::heading_for_fragment(&outline, fragment)
+                .map(|item| item.range.start)
+        });
+    if let Some(offset) = target_offset {
+        state.route(window_key, |w| {
+            w.select_buffer_range(offset..offset, false);
+        });
+        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.scroll_into_view(crate::view::EDITOR_CARET);
+    } else if let Some(window) = state.windows.get_mut(window_key) {
+        let msg = crate::i18n::text(
+            "links.no_heading",
+            &[("fragment".to_owned(), fragment.to_owned())],
+            &format!("No heading #{fragment} in this document."),
+        );
+        window.sub.toasts.push_warning(msg, tx.clock(), Some(tx));
+    }
+}
+
+/// Cycles keyboard focus across ready embedded audio/video players (`F6` / `Shift+F6`)
+/// in the active document, returning focus to the editor after the last player.
+pub(crate) fn cycle_embedded_media_player(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    reverse: bool,
+    tx: &mut Tx,
+) -> bool {
+    let Some(window) = state.windows.get(window_key) else {
+        return false;
     };
-    let _ = open_workspace_path(state, window_key, &candidate, false, tx);
+    let Some(id) = window.pane.tabs().active() else {
+        return false;
+    };
+    let Some(path) = state.workspace.document_path(id) else {
+        return false;
+    };
+    let Some(pane_id) = window.pane.pane(id) else {
+        return false;
+    };
+    let Some(doc) = state.workspace.document(id) else {
+        return false;
+    };
+    let Some(pane) = doc.pane(pane_id) else {
+        return false;
+    };
+    let embeds = crate::rich_islands::media::detect_media_embeds(doc, pane);
+    let keys = state
+        .app
+        .islands
+        .media
+        .player_element_keys(path.as_str(), &embeds);
+    if keys.is_empty() {
+        return false;
+    }
+    let Some(window) = state.windows.get_mut(window_key) else {
+        return false;
+    };
+    let next = match (window.media_player_focus_index, reverse) {
+        (None, false) => Some(0),
+        (None, true) => Some(keys.len() - 1),
+        (Some(i), false) if i + 1 < keys.len() => Some(i + 1),
+        (Some(i), true) if i > 0 => Some(i - 1),
+        _ => None,
+    };
+    window.media_player_focus_index = next;
+    if let Some(idx) = next {
+        let target = &keys[idx];
+        tx.focus(target.clone(), false);
+        tx.scroll_into_view(target.clone());
+    } else {
+        tx.focus(crate::view::EDITOR_KEY, false);
+        tx.scroll_into_view(crate::view::EDITOR_CARET);
+    }
+    true
 }
 
 /// Synchronizes `window.sub.active_surface` and `window.pane` active tab from

@@ -20,17 +20,60 @@ use crate::state::{WindowHost, WindowViewMut};
 /// Routes a focused editor event through its originating Rune window.
 pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool {
     let key = S::event_key(tx).to_owned();
-    // Unmodified Up/Down move by the wrap layout's visual rows, which only
-    // the window's presented geometry can answer; the handler queues pick
-    // reads against `tx` instead of resolving synchronously.
     let has_shortcut_modifier =
         event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo;
+
+    // F6 / Shift+F6 cycles focus across embedded media players in the active document.
+    if matches!(event.key, Key::Function(6)) && !has_shortcut_modifier {
+        return state.cycle_media_player(event.mods.shift, tx);
+    }
+
+    // Unmodified Up/Down navigate table cells when a lone caret is inside a Live 2D table,
+    // otherwise move by the wrap layout's visual rows via Rune pick reads.
     if matches!(event.key, Key::Up | Key::Down) && !has_shortcut_modifier {
         let up = matches!(event.key, Key::Up);
+        if !event.mods.shift {
+            let table_handled = state
+                .route(&key, |window| {
+                    window.touch_caret(tx.clock());
+                    let id = window.active_document()?;
+                    let pane_id = window.window.pane.pane(id)?;
+                    let document = window.workspace.document_mut(id)?;
+                    let dir = if up {
+                        pica_editor::TableNavigation::Above
+                    } else {
+                        pica_editor::TableNavigation::Below
+                    };
+                    if matches!(
+                        crate::rich_islands::table::navigate_table(document, pane_id, dir),
+                        Ok(true)
+                    ) {
+                        window.note_document_mutated(id);
+                        Some(true)
+                    } else {
+                        None
+                    }
+                })
+                .flatten()
+                .unwrap_or(false);
+            if table_handled {
+                reveal_caret(tx);
+                return true;
+            }
+        }
+        let clock = tx.clock();
+        state.route(&key, |window| window.touch_caret(clock));
         return crate::editor_motion::visual_key_motion(state, up, event.mods.shift, tx);
     }
+    let clock = tx.clock();
     state
-        .route(&key, |state| key_window(state, event, tx))
+        .route(&key, |state| {
+            let handled = key_window(state, event, tx);
+            if handled {
+                state.touch_caret(clock);
+            }
+            handled
+        })
         .unwrap_or(false)
 }
 
@@ -154,6 +197,9 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     let has_shortcut_modifier =
         event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo;
     let mac = cfg!(any(target_os = "macos", target_os = "ios"));
+    let page_lines = state.window.editor_scroll_rect.map_or(20_usize, |rect| {
+        ((rect[3] / 24.0).floor() as usize).clamp(5, 40)
+    });
     let motion = match event.key {
         Key::Left if event.mods.alt || !mac && event.mods.ctrl => Some(Motion::WordLeft),
         Key::Right if event.mods.alt || !mac && event.mods.ctrl => Some(Motion::WordRight),
@@ -169,6 +215,8 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         Key::End if !mac && event.mods.ctrl => Some(Motion::DocEnd),
         Key::Home if !has_shortcut_modifier => Some(Motion::LineStart),
         Key::End if !has_shortcut_modifier => Some(Motion::LineEnd),
+        Key::PageUp if !has_shortcut_modifier => Some(Motion::PageUp(page_lines)),
+        Key::PageDown if !has_shortcut_modifier => Some(Motion::PageDown(page_lines)),
         _ => None,
     };
     let handled = if let Some(motion) = motion {
@@ -192,11 +240,10 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             Key::Left => state.move_caret(Direction::Left, event.mods.shift),
             Key::Right => state.move_caret(Direction::Right, event.mods.shift),
             Key::Tab if !has_shortcut_modifier => state.structural_tab(event.mods.shift),
-            Key::Tab | Key::PageUp | Key::PageDown => false,
-            // Left/Right are claimed by the arms above; unmapped Up/Down/Home/End
-            // chords (e.g. Cmd+Up off macOS) still claim the key so Rune's focus
-            // ring and page scrolling never react to it.
-            Key::Up | Key::Down | Key::Home | Key::End => true,
+            Key::Tab => false,
+            // Left/Right/PageUp/PageDown are claimed by the arms above; unmapped chords
+            // still claim navigation keys so Rune's focus ring never reacts unexpectedly.
+            Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown => true,
             Key::Escape if state.composition_text().is_some() => {
                 state.ime_cancel();
                 true

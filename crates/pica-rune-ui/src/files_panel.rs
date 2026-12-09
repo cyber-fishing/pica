@@ -1957,7 +1957,7 @@ impl FilesPanel {
         };
     }
 
-    fn sync_open_documents(&mut self, session: &WorkspaceSession) {
+    pub(crate) fn sync_open_documents(&mut self, session: &WorkspaceSession) {
         self.dirty_paths.clear();
         for (id, path) in session.open_documents() {
             if session.document(id).is_some_and(|doc| doc.is_dirty()) {

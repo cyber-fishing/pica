@@ -196,6 +196,15 @@ frontmatter:
   draft:
     en: "Draft"
     zh-CN: "草稿"
+  status_published:
+    en: "Published"
+    zh-CN: "可发布"
+  status_hidden:
+    en: "Hidden"
+    zh-CN: "已隐藏"
+  status_unclear:
+    en: "Unclear"
+    zh-CN: "状态不明确"
   toggle_draft:
     en: "Toggle Draft Status"
     zh-CN: "切换草稿状态"

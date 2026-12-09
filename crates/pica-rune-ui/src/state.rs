@@ -98,12 +98,14 @@ struct Composition {
 
 /// Cached semantic document projection keyed by `(document, revision, policy, reveal)`
 /// so chrome repaints and unrelated state updates skip redundant CST projection.
+/// For large virtualized documents (> 64 blocks), `snapshot` stays `None` while
+/// `display_map` is still cached so `El::virtual_rows` remains O(visible).
 pub(crate) struct CachedSnapshot {
     pub(crate) id: DocumentId,
     pub(crate) revision: u64,
     pub(crate) policy: ProjectionPolicy,
     pub(crate) reveal: Vec<Range<BufferOffset>>,
-    pub(crate) snapshot: crate::document::DocumentSnapshot,
+    pub(crate) snapshot: Option<crate::document::DocumentSnapshot>,
     pub(crate) display_map: pica_editor::DisplayMap,
 }
 
@@ -136,6 +138,22 @@ pub(crate) struct WindowState {
     pub(crate) pointer_anchor: Option<pica_buffer::BufferOffset>,
     /// Tracks recent primary press time, window position, and multi-click count (1..=3).
     pub(crate) last_pointer_press: Option<(std::time::Instant, [f32; 2], u8)>,
+    /// Whether the main editor surface currently has keyboard focus (for caret hiding/blink).
+    pub(crate) editor_focused: bool,
+    /// Rune clock timestamp of the last caret activity (typing, navigation, click, focus).
+    pub(crate) caret_activity_at: f64,
+    /// Current caret blink phase (`true` = visible; always `true` in headless mode).
+    pub(crate) caret_blink_visible: bool,
+    /// Measured window rect `[x, y, w, h]` of the document scroll viewport for drag autoscroll and paging.
+    pub(crate) editor_scroll_rect: Option<[f32; 4]>,
+    /// Current vertical scroll offset of `"document-scroll"` for drag autoscroll.
+    pub(crate) editor_scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Whether the pointer is hovering a link while `Mod` (Cmd/Ctrl) is held.
+    pub(crate) mod_hovering_link: bool,
+    /// Index of the last `F6`-focused embedded media player in the active document.
+    pub(crate) media_player_focus_index: Option<usize>,
+    /// Display scale factor reported by Rune (`tx.scale()`), used for HiDPI math rasterization.
+    pub(crate) display_scale: f32,
     /// Cached derived document snapshot & DisplayMap to avoid per-frame CST rebuilds.
     pub(crate) snapshot_cache: RefCell<Option<CachedSnapshot>>,
     /// Full-parity workbench subsystems (Files, Folders, PDF, Resource, Problems,
@@ -167,6 +185,14 @@ impl WindowState {
             settings_panel: crate::settings::SettingsPanel::new(key, settings),
             pointer_anchor: None,
             last_pointer_press: None,
+            editor_focused: true,
+            caret_activity_at: 0.0,
+            caret_blink_visible: true,
+            editor_scroll_rect: None,
+            editor_scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            mod_hovering_link: false,
+            media_player_focus_index: None,
+            display_scale: 1.0,
             snapshot_cache: RefCell::new(None),
             sub: crate::workbench_host::WindowSubsystems::new(
                 workspace, &applied, isolated, auxiliary,
@@ -223,6 +249,10 @@ pub(crate) trait WindowHost: 'static {
     fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx);
     /// Follows an inline Markdown link target (`http(s)://` or workspace-relative path).
     fn follow_link(&mut self, _target: &str, _tx: &mut rune::Tx) {}
+    /// Cycles keyboard focus across embedded audio/video players (`F6`/`Shift+F6`).
+    fn cycle_media_player(&mut self, _reverse: bool, _tx: &mut rune::Tx) -> bool {
+        false
+    }
     fn route<R>(
         &mut self,
         key: &str,
@@ -267,6 +297,11 @@ impl WindowHost for WorkbenchState {
     fn follow_link(&mut self, target: &str, tx: &mut rune::Tx) {
         let key = Self::event_key(tx).to_owned();
         crate::workbench_host::follow_document_link(self, &key, target, tx);
+    }
+
+    fn cycle_media_player(&mut self, reverse: bool, tx: &mut rune::Tx) -> bool {
+        let key = Self::event_key(tx).to_owned();
+        crate::workbench_host::cycle_embedded_media_player(self, &key, reverse, tx)
     }
 
     fn route<R>(
@@ -778,6 +813,38 @@ impl WindowViewMut<'_> {
         if let Some(pane) = self.window.sub.dock.active_mut() {
             pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
         }
+        self.window
+            .sub
+            .problems
+            .set_active_document(Some(id), self.workspace);
+        self.window
+            .sub
+            .files_panel
+            .sync_open_documents(self.workspace);
+        self.sync_table_menu(id);
+        Ok(id)
+    }
+
+    /// Opens any valid UTF-8 plain-text or source file inside this window in `RawSource` mode.
+    ///
+    /// # Errors
+    /// Returns workspace sandbox, I/O, or UTF-8 decoding errors.
+    pub fn open_text_document(&mut self, relative: &str) -> Result<DocumentId, WorkbenchError> {
+        self.ime_cancel();
+        let id = self.window.pane.open_document(self.workspace, relative)?;
+        self.window.status = None;
+        if let Some(pane) = self.window.sub.dock.active_mut() {
+            pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
+        }
+        self.window
+            .sub
+            .problems
+            .set_active_document(Some(id), self.workspace);
+        self.window
+            .sub
+            .files_panel
+            .sync_open_documents(self.workspace);
+        self.sync_table_menu(id);
         Ok(id)
     }
 
@@ -815,7 +882,16 @@ impl WindowViewMut<'_> {
         if known && self.window.pane.tabs().active() != Some(id) {
             self.ime_cancel();
         }
-        self.window.pane.activate(id)
+        let changed = self.window.pane.activate(id);
+        if known {
+            self.window
+                .sub
+                .problems
+                .set_active_document(Some(id), self.workspace);
+            self.sync_table_menu(id);
+            self.window.media_player_focus_index = None;
+        }
+        changed
     }
 
     /// Closes a tab and returns the active document afterwards.
@@ -852,6 +928,21 @@ impl WindowViewMut<'_> {
         let active = self.window.pane.tabs().active();
         debug_assert!(self.document_and_pane(id).is_none());
         self.window.status = None;
+        self.window
+            .sub
+            .problems
+            .set_active_document(active, self.workspace);
+        self.window
+            .sub
+            .files_panel
+            .sync_open_documents(self.workspace);
+        if let Some(next_id) = active {
+            self.sync_table_menu(next_id);
+        } else {
+            self.window.sub.table_menu.close();
+            self.window.sub.table_menu.table_range = None;
+            self.window.sub.table_menu.active_cell = None;
+        }
         Ok(active)
     }
 
@@ -872,6 +963,10 @@ impl WindowViewMut<'_> {
             return Err(error.into());
         }
         self.window.status = Some(format!("Saved {}", self.path_text(id)));
+        self.window
+            .sub
+            .files_panel
+            .sync_open_documents(self.workspace);
         self.refresh_close_notice();
         Ok(())
     }
@@ -968,6 +1063,7 @@ impl WindowViewMut<'_> {
                 crate::rich_islands::table::navigate_table(document, pane_id, dir),
                 Ok(true)
             ) {
+                self.note_document_mutated(id);
                 return true;
             }
         }
@@ -1022,7 +1118,12 @@ impl WindowViewMut<'_> {
             Some(pane_id),
             next_draft,
         ) {
-            Ok(changed) => changed,
+            Ok(changed) => {
+                if changed {
+                    self.note_document_mutated(id);
+                }
+                changed
+            }
             Err(error) => {
                 self.window.status = Some(error.user_message());
                 false
@@ -1087,6 +1188,7 @@ impl WindowViewMut<'_> {
                     match document.commit(Some(pane_id), &transaction, Some(expected), timestamp) {
                         Ok(_) => {
                             self.window.status = warning;
+                            self.note_document_mutated(id);
                         }
                         Err(error) => {
                             self.window.status =
@@ -1214,6 +1316,9 @@ impl WindowViewMut<'_> {
         if changed && let Some(pane) = self.active_pane_mut(id) {
             pane.set_selections(moved);
         }
+        if changed {
+            self.sync_table_menu(id);
+        }
         changed
     }
 
@@ -1256,6 +1361,9 @@ impl WindowViewMut<'_> {
         let changed = pane.selections() != &selections;
         if changed && let Some(pane) = self.active_pane_mut(id) {
             pane.set_selections(selections);
+        }
+        if changed {
+            self.sync_table_menu(id);
         }
         changed
     }
@@ -1344,7 +1452,10 @@ impl WindowViewMut<'_> {
             Some(edit.revision),
             timestamp,
         ) {
-            Ok(_) => self.find(FindStep::Next),
+            Ok(_) => {
+                self.note_document_mutated(id);
+                self.find(FindStep::Next)
+            }
             Err(error) => {
                 self.record_session_error(error);
                 false
@@ -1474,10 +1585,7 @@ impl WindowViewMut<'_> {
         match document.commit(Some(pane_id), &transaction, Some(expected), timestamp) {
             Ok(_) => {
                 self.window.status = None;
-                let now = std::time::Instant::now();
-                let files = self.window.settings_panel.applied_settings().files;
-                self.window.sub.autosave.note_edit(id, &files, now);
-                self.window.sub.recovery.schedule(id, now);
+                self.note_document_mutated(id);
                 true
             }
             Err(error) => {
@@ -1486,6 +1594,41 @@ impl WindowViewMut<'_> {
                 false
             }
         }
+    }
+
+    /// Notifies autosave, crash recovery, inline diagnostics, Files dirty badges,
+    /// and table menu tracking after any mutation to `id`.
+    pub(crate) fn note_document_mutated(&mut self, id: DocumentId) {
+        let now = std::time::Instant::now();
+        let files = self.window.settings_panel.applied_settings().files;
+        self.window.sub.autosave.note_edit(id, &files, now);
+        self.window.sub.recovery.schedule(id, now);
+        self.window
+            .sub
+            .problems
+            .notify_document_changed(Some(id), self.workspace);
+        self.window
+            .sub
+            .files_panel
+            .sync_open_documents(self.workspace);
+        self.window.caret_blink_visible = true;
+        self.sync_table_menu(id);
+    }
+
+    /// Synchronizes [`TableMenuState`] with the active pane's caret inside `id`.
+    pub(crate) fn sync_table_menu(&mut self, id: DocumentId) {
+        if let Some(pane_id) = self.window.pane.pane(id)
+            && let Some(doc) = self.workspace.document(id)
+            && let Some(pane) = doc.pane(pane_id)
+        {
+            self.window.sub.table_menu.sync_from_pane(doc, pane);
+        }
+    }
+
+    /// Resets the caret blink phase on user interaction so the caret stays solid while active.
+    pub(crate) fn touch_caret(&mut self, clock: f64) {
+        self.window.caret_activity_at = clock;
+        self.window.caret_blink_visible = true;
     }
 
     fn history(
@@ -1508,6 +1651,7 @@ impl WindowViewMut<'_> {
         match operation(document, Some(pane)) {
             Ok(Some(_)) => {
                 self.window.status = None;
+                self.note_document_mutated(id);
                 true
             }
             Ok(None) => false,

@@ -94,6 +94,10 @@ pub enum Motion {
     Up,
     /// One logical row down, keeping the vertical goal.
     Down,
+    /// One viewport page up, keeping the vertical goal.
+    PageUp(usize),
+    /// One viewport page down, keeping the vertical goal.
+    PageDown(usize),
 }
 
 /// Where vertical motion aims inside every row: a grapheme cluster index from
@@ -225,7 +229,7 @@ pub fn horizontal_target(
         }
         Motion::DocStart => BufferOffset::ZERO,
         Motion::DocEnd => text.end(),
-        Motion::Up | Motion::Down => return None,
+        Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_) => return None,
     })
 }
 
@@ -248,6 +252,31 @@ fn word_chars_between(text: &Rope, from: BufferOffset, to: BufferOffset) -> bool
     text.slice(start..end).chars().any(char::is_alphanumeric)
 }
 
+/// Moves `steps` logical rows up (`up = true`) or down (`up = false`) from `from`
+/// while preserving `goal`. Moving past the first or last row lands on the
+/// document start or end.
+#[must_use]
+pub fn vertical_steps_target(
+    text: &Rope,
+    from: BufferOffset,
+    up: bool,
+    steps: usize,
+    goal: VerticalGoal,
+) -> Option<BufferOffset> {
+    let point = text.offset_to_point(from);
+    text.line_range(point.row)?;
+    let steps = u32::try_from(steps.max(1)).unwrap_or(u32::MAX);
+    let target_row = if up {
+        point.row.checked_sub(steps)
+    } else {
+        point.row.checked_add(steps)
+    };
+    match target_row.and_then(|row| text.line_range(row)) {
+        Some(target) => Some(goal.offset_in(text, target.start, target.end)),
+        None => Some(if up { BufferOffset::ZERO } else { text.end() }),
+    }
+}
+
 /// One vertical step from `from`: the row above (`up`) or below it, at
 /// `goal`. Moving past the first or last row returns the document start or
 /// end rather than staying inside it, like the GPUI editor. `None` only when
@@ -259,17 +288,7 @@ pub fn vertical_target(
     up: bool,
     goal: VerticalGoal,
 ) -> Option<BufferOffset> {
-    let point = text.offset_to_point(from);
-    text.line_range(point.row)?;
-    let target_row = if up {
-        point.row.checked_sub(1)
-    } else {
-        Some(point.row.saturating_add(1))
-    };
-    match target_row.and_then(|row| text.line_range(row)) {
-        Some(target) => Some(goal.offset_in(text, target.start, target.end)),
-        None => Some(if up { BufferOffset::ZERO } else { text.end() }),
-    }
+    vertical_steps_target(text, from, up, 1, goal)
 }
 
 /// Moves `offset` back to the start of the grapheme cluster it falls in.
@@ -307,6 +326,16 @@ pub fn moved_selection(
         }
         Motion::Up | Motion::Down => {
             let target = vertical_target(text, selection.head, motion == Motion::Up, goal)
+                .unwrap_or(selection.head);
+            snap_to_grapheme(text, target)
+        }
+        Motion::PageUp(lines) => {
+            let target = vertical_steps_target(text, selection.head, true, lines, goal)
+                .unwrap_or(selection.head);
+            snap_to_grapheme(text, target)
+        }
+        Motion::PageDown(lines) => {
+            let target = vertical_steps_target(text, selection.head, false, lines, goal)
                 .unwrap_or(selection.head);
             snap_to_grapheme(text, target)
         }
@@ -826,7 +855,10 @@ impl WindowViewMut<'_> {
     /// Every other motion forgets the goal. Returns `false` without an active
     /// document or when nothing moved.
     pub fn apply_key_motion(&mut self, motion: Motion, extend: bool) -> bool {
-        let vertical = matches!(motion, Motion::Up | Motion::Down);
+        let vertical = matches!(
+            motion,
+            Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)
+        );
         let caret = self.vertical_goal_at_caret();
         let goal = if vertical {
             self.window
@@ -904,7 +936,10 @@ impl WindowViewMut<'_> {
         };
         let text = document.text();
         let selections = pane.selections().clone();
-        let vertical = matches!(motion, Motion::Up | Motion::Down);
+        let vertical = matches!(
+            motion,
+            Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)
+        );
         let goal = match (vertical, goal) {
             (true, Some(goal)) => goal,
             _ => VerticalGoal::at(text, selections.primary().head),
@@ -1045,6 +1080,9 @@ impl WindowViewMut<'_> {
         };
         let changed = pane.selections() != &selections;
         pane.set_selections(selections);
+        if changed {
+            self.sync_table_menu(id);
+        }
         changed
     }
 }

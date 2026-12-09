@@ -121,6 +121,22 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
         state
             .open_markdown(&relative)
             .map_err(|error| format!("could not open Markdown document {relative:?}: {error}"))?;
+        let default_policy = match state
+            .windows
+            .get(state::MAIN_WINDOW_KEY)
+            .map(|w| {
+                w.settings_panel
+                    .applied_settings()
+                    .editor
+                    .default_markdown_view
+            })
+            .unwrap_or_default()
+        {
+            pica_settings::MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
+            pica_settings::MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+        };
+        use state::WindowHost as _;
+        let _ = state.route(state::MAIN_WINDOW_KEY, |w| w.set_projection(default_policy));
     }
     window::app(state)
         .args(launch.rune_args)

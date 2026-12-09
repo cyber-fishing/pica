@@ -275,28 +275,28 @@ fn publication_presentation(
     summary: &FrontmatterSummary,
     draft: FrontmatterDraft,
     theme: WorkbenchTheme,
-) -> (&'static str, BadgeVariant, String, rune::Color) {
+) -> (String, BadgeVariant, String, rune::Color) {
     match summary.publication {
         FrontmatterPublication::Published => (
-            "Published",
+            tr("frontmatter.status_published"),
             BadgeVariant::Success,
             tr("frontmatter.website_allowed"),
             theme.muted,
         ),
         FrontmatterPublication::Hidden if draft == FrontmatterDraft::Draft => (
-            "Draft",
+            tr("frontmatter.draft"),
             BadgeVariant::Warning,
             tr("frontmatter.website_hidden_draft"),
             theme.warning,
         ),
         FrontmatterPublication::Hidden => (
-            "Hidden",
+            tr("frontmatter.status_hidden"),
             BadgeVariant::Warning,
             tr("frontmatter.website_hidden"),
             theme.warning,
         ),
         FrontmatterPublication::Unclear => (
-            "Unclear",
+            tr("frontmatter.status_unclear"),
             BadgeVariant::Danger,
             tr("frontmatter.website_unclear"),
             theme.error,

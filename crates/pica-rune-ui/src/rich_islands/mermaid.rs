@@ -10,10 +10,11 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rune::{El, Tx, col, el, row, spacer, text};
+use rune::{Cursor, El, Tx, col, el, row, spacer, text};
 use rune_kit::zoom_pan::ZOOM_STEP;
 use rune_kit::{
-    Badge, BadgeVariant, Canvas, ControlSize, IconButton, IconButtonVariant, ZoomPan, glyphs,
+    Badge, BadgeVariant, Button, ButtonVariant, Canvas, ControlSize, IconButton, IconButtonVariant,
+    ZoomPan, glyphs,
 };
 use rune_mermaid::{Hover, MermaidError, try_render_drawing, try_render_with_hover};
 
@@ -267,7 +268,8 @@ impl MermaidStore {
 
     /// Renders a Mermaid diagram with interactive `rune_kit::ZoomPan` zoom/pan
     /// controls whenever the diagram is wider than `max_width` (or has already
-    /// been manually zoomed), falling back to a direct hoverable card otherwise.
+    /// been manually zoomed), falling back to a direct hoverable card otherwise
+    /// without re-running Mermaid layout a second time.
     #[must_use]
     pub(crate) fn render_zoomable_card<S: 'static>(
         &self,
@@ -278,6 +280,52 @@ impl MermaidStore {
         zoom: Option<&ZoomPan>,
         zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
     ) -> El {
+        self.render_zoomable_card_inner(
+            diagram_key,
+            source,
+            theme,
+            max_width,
+            zoom,
+            zoom_lens,
+            None::<fn(&mut S, &mut Tx)>,
+        )
+    }
+
+    /// Renders a zoomable Mermaid diagram with click-to-edit / toolbar "Edit source" support.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_zoomable_card_editable<S: 'static>(
+        &self,
+        diagram_key: &str,
+        source: &str,
+        theme: WorkbenchTheme,
+        max_width: f32,
+        zoom: Option<&ZoomPan>,
+        zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
+        on_edit: impl Fn(&mut S, &mut Tx) + Clone + 'static,
+    ) -> El {
+        self.render_zoomable_card_inner(
+            diagram_key,
+            source,
+            theme,
+            max_width,
+            zoom,
+            zoom_lens,
+            Some(on_edit),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_zoomable_card_inner<S: 'static>(
+        &self,
+        diagram_key: &str,
+        source: &str,
+        theme: WorkbenchTheme,
+        max_width: f32,
+        zoom: Option<&ZoomPan>,
+        zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
+        on_edit: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
+    ) -> El {
         let trimmed = source.trim();
         let epoch = lock(&self.inner).epoch;
         let key = MermaidKey::new(trimmed, theme, max_width, epoch);
@@ -285,11 +333,17 @@ impl MermaidStore {
         if let Some(err_message) = validate_source_bounds(source, trimmed) {
             let msg: Arc<str> = Arc::from(err_message);
             lock(&self.inner).record(key, MermaidStatus::Failed(Arc::clone(&msg)));
-            return error_fallback_card(diagram_key, trimmed, &msg, theme);
+            return attach_edit_press(
+                error_fallback_card(diagram_key, trimmed, &msg, theme),
+                on_edit,
+            );
         }
 
         if let Some(MermaidStatus::Failed(message)) = lock(&self.inner).touch_cached(&key) {
-            return error_fallback_card(diagram_key, trimmed, &message, theme);
+            return attach_edit_press(
+                error_fallback_card(diagram_key, trimmed, &message, theme),
+                on_edit,
+            );
         }
 
         let viewport_w = if max_width.is_finite() {
@@ -297,7 +351,8 @@ impl MermaidStore {
         } else {
             640.0
         };
-        // Lay out at wide natural width so dense diagrams keep legible labels inside ZoomPan.
+        // Lay out once at wide natural width so dense diagrams keep legible labels inside ZoomPan
+        // and compact diagrams reuse the exact rendered `drawing.el` without parsing twice.
         let natural_style = theme.mermaid_style(viewport_w.max(1200.0)).min_scale(1.0);
         let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             try_render_drawing(trimmed, &natural_style, Hover::Edges, theme.accent)
@@ -314,7 +369,18 @@ impl MermaidStore {
                 );
                 let manual_zoom = zoom.is_some_and(|state| !state.fitted());
                 if !wide && !manual_zoom {
-                    return self.render_card(diagram_key, source, theme, viewport_w);
+                    let card = col()
+                        .key(diagram_key.to_owned())
+                        .role("img")
+                        .label(diagram_a11y_label(trimmed))
+                        .w_full()
+                        .padding(12.0)
+                        .items_center()
+                        .fill(drawing.surface)
+                        .border(1.0, drawing.surface_border)
+                        .radius(8.0)
+                        .child(drawing.el);
+                    return attach_edit_press(card, on_edit);
                 }
 
                 let default_zoom = ZoomPan::new();
@@ -329,7 +395,7 @@ impl MermaidStore {
                     .padding(12.0)
                     .build(active_zoom, [viewport_w, viewport_h]);
 
-                let toolbar = zoom_toolbar(diagram_key, active_zoom, theme, zoom_lens);
+                let toolbar = zoom_toolbar(diagram_key, active_zoom, theme, zoom_lens, on_edit);
                 col()
                     .key(diagram_key.to_owned())
                     .role("region")
@@ -344,12 +410,18 @@ impl MermaidStore {
             Ok(Err(err)) => {
                 let message: Arc<str> = Arc::from(err.to_string());
                 lock(&self.inner).record(key, MermaidStatus::Failed(Arc::clone(&message)));
-                error_fallback_card(diagram_key, trimmed, &message, theme)
+                attach_edit_press(
+                    error_fallback_card(diagram_key, trimmed, &message, theme),
+                    on_edit,
+                )
             }
             Err(_) => {
                 let message: Arc<str> = Arc::from(MermaidError::InternalError.to_string());
                 lock(&self.inner).record(key, MermaidStatus::Failed(Arc::clone(&message)));
-                error_fallback_card(diagram_key, trimmed, &message, theme)
+                attach_edit_press(
+                    error_fallback_card(diagram_key, trimmed, &message, theme),
+                    on_edit,
+                )
             }
         }
     }
@@ -381,11 +453,24 @@ fn diagram_a11y_label(trimmed: &str) -> String {
     format!("Mermaid {header} diagram")
 }
 
+fn attach_edit_press<S: 'static>(
+    card: El,
+    on_edit: Option<impl Fn(&mut S, &mut Tx) + 'static>,
+) -> El {
+    if let Some(cb) = on_edit {
+        card.cursor(Cursor::Pointer)
+            .on_press_tx(move |s: &mut S, tx: &mut Tx| cb(s, tx))
+    } else {
+        card
+    }
+}
+
 fn zoom_toolbar<S: 'static>(
     diagram_key: &str,
     zoom: &ZoomPan,
     theme: WorkbenchTheme,
     zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
+    on_edit: Option<impl Fn(&mut S, &mut Tx) + 'static>,
 ) -> El {
     let kit = theme.kit();
     let pct = (zoom.scale() * 100.0).round() as u32;
@@ -420,7 +505,7 @@ fn zoom_toolbar<S: 'static>(
         })
         .build(&kit);
 
-    row()
+    let mut bar = row()
         .key(format!("{diagram_key}-zoom-bar"))
         .w_full()
         .px(10.0)
@@ -442,7 +527,17 @@ fn zoom_toolbar<S: 'static>(
         )
         .child(zoom_out)
         .child(zoom_fit)
-        .child(zoom_in)
+        .child(zoom_in);
+    if let Some(cb) = on_edit {
+        bar = bar.child(
+            Button::new(tr("status.source"))
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut S, tx: &mut Tx| cb(s, tx))
+                .build(&kit),
+        );
+    }
+    bar
 }
 
 fn error_fallback_card(

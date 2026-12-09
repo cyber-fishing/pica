@@ -370,3 +370,415 @@ fn switch_workspace_rebinds_files_and_workspace_root() {
         Some("fresh.md")
     );
 }
+
+fn enable_all_plugins(state: &mut WorkbenchState) {
+    let all = pica_workbench::plugins::all_plugins_enabled();
+    let (applied, transition) = {
+        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        for plugin in pica_workbench::plugins::OFFICIAL_PLUGINS {
+            w.settings_panel
+                .set_plugin_enabled(plugin.id, all.enabled(plugin.id));
+        }
+        assert!(w.settings_panel.save());
+        (
+            w.settings_panel.applied_settings(),
+            w.settings_panel.take_plugin_transition(),
+        )
+    };
+    if let Some(transition) = transition {
+        state.app.islands.apply_plugin_transition(&transition);
+        for w in state.windows.values_mut() {
+            w.sub.apply_plugin_transition(
+                &transition,
+                &applied,
+                &state.workspace,
+                &mut state.app.mcp_server,
+            );
+        }
+    }
+}
+
+#[test]
+fn m1_virtualized_large_doc_preserves_rich_islands_and_containers() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    let mut md = String::from(
+        "---\ntitle: Large Rich Doc\ndraft: false\n---\n\n\
+         # Big Document\n\n\
+         > [!NOTE]\n\
+         > Default callout title synthesis works in virtualized mode.\n\n\
+         - Bullet item with ~~strikethrough~~ and footnote[^1]\n\
+           - Nested bullet\n\
+         1. Ordered item\n\
+         - [ ] Task item\n\n\
+         | Name | Value |\n\
+         | --- | --- |\n\
+         | Alpha | 1 |\n\n\
+         [^1]: Footnote body\n\n",
+    );
+    for i in 0..75 {
+        md.push_str(&format!("Paragraph block number {i} with content.\n\n"));
+    }
+    fs::write(root.join("huge.md"), &md).unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    enable_all_plugins(&mut state);
+    let id = state.open_markdown("huge.md").unwrap();
+    state.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+    // Place caret at the end so frontmatter + table + callout are NOT revealed.
+    let end = state.document_text(id).unwrap().len();
+    let end_off = pica_buffer::BufferOffset::new(end);
+    state.select_buffer_range(end_off..end_off, false);
+
+    let mut rt = boot(state, (1280.0, 900.0));
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+
+    assert!(has_key(&rt, "document-virtual-blocks"));
+    assert!(
+        has_key(&rt, "frontmatter-card"),
+        "virtualized Live doc must keep Frontmatter card"
+    );
+    let tree = rt.elements();
+    let has_table = tree.iter().any(|el| {
+        el.role == "table"
+            || el
+                .key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("rich-table-"))
+    });
+    assert!(
+        has_table,
+        "virtualized Live doc must render 2D GFM tables inside visible rows"
+    );
+    let has_checkbox = tree.iter().any(|el| el.role == "checkbox");
+    assert!(
+        has_checkbox,
+        "virtualized Live doc must render clickable task checkboxes"
+    );
+}
+
+#[test]
+fn m1_live_2d_table_stays_2d_while_editing_cell_and_syncs_menu() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    let md = "# Table Note\n\n| ColA | ColB |\n| --- | --- |\n| one | two |\n";
+    fs::write(root.join("table.md"), md).unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    let id = state.open_markdown("table.md").unwrap();
+    state.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+
+    let mut rt = boot(state, (1280.0, 800.0));
+    rt.frame(1.0 / 60.0);
+
+    // Click cell (1, 0) ("one").
+    let cell_key = rt
+        .elements()
+        .into_iter()
+        .find_map(|el| el.key.filter(|k| k.ends_with("-r1-c0")))
+        .expect("body cell (1, 0) must render in 2D table");
+    rt.click(&cell_key);
+    rt.frame(1.0 / 60.0);
+
+    // Table MUST remain a 2D table (not collapse to raw pipe syntax!) AND contain the live caret.
+    let tree = rt.elements();
+    assert!(
+        tree.iter().any(|el| el.role == "table"),
+        "Live 2D table must stay rendered as a 2D table while editing inside a cell"
+    );
+    assert!(
+        has_key(&rt, crate::view::EDITOR_CARET),
+        "Active table cell must render the real EDITOR_CARET"
+    );
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.table_menu.active_cell,
+        Some((1, 0)),
+        "TableMenuState must sync active_cell on cell click"
+    );
+
+    // Type text directly into the active cell and verify canonical Rope updated losslessly.
+    rt.key(KeyEvent {
+        key: Key::Text("!".to_owned()),
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    let updated = rt.state.document_text(id).unwrap();
+    assert!(
+        updated.contains("| !one | two |") || updated.contains("| one! | two |"),
+        "typing inside active 2D table cell must edit Rope cleanly, got: {updated}"
+    );
+}
+
+#[test]
+fn m1_non_markdown_text_file_opens_for_editing_without_looping() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("config.json"), "{\n  \"ok\": true\n}\n").unwrap();
+
+    let state = WorkbenchState::open_for_tests(&root).unwrap();
+    let mut rt = boot(state, (1280.0, 800.0));
+
+    let mut tx = rune::Tx::default();
+    crate::workbench_host::open_workspace_path(
+        &mut rt.state,
+        MAIN_WINDOW_KEY,
+        "config.json",
+        false,
+        &mut tx,
+    )
+    .unwrap();
+    // Poll until background ResourceClassifier emits ReopenAsText and opens config.json as Document.
+    for _ in 0..80 {
+        let mut poll_tx = rune::Tx::default();
+        crate::workbench_host::poll_all(&mut rt.state, MAIN_WINDOW_KEY, 0.1, &mut poll_tx);
+        if rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface
+            == crate::workbench_host::ActiveSurface::Document
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
+        crate::workbench_host::ActiveSurface::Document,
+        "UTF-8 JSON file must promote from ResourceTabState to editable Document without looping"
+    );
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .resource_tabs
+            .is_empty(),
+        "temporary ResourceTabState must be retired after ReopenAsText"
+    );
+    let id = rt.state.active_document().expect("active text document");
+    assert_eq!(
+        rt.state.document_path(id).map(|p| p.as_str()),
+        Some("config.json")
+    );
+    assert_eq!(
+        rt.state.projection(),
+        Some(pica_editor::ProjectionPolicy::RawSource)
+    );
+}
+
+#[test]
+fn m1_default_markdown_view_setting_is_respected_on_open() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("note.md"), "# Hello\n").unwrap();
+
+    let state = WorkbenchState::open_for_tests(&root).unwrap();
+    let mut rt = boot(state, (1280.0, 800.0));
+    let expected = match rt.state.windows[MAIN_WINDOW_KEY]
+        .settings_panel
+        .applied_settings()
+        .editor
+        .default_markdown_view
+    {
+        pica_settings::MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
+        pica_settings::MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+    };
+
+    let mut tx = rune::Tx::default();
+    crate::workbench_host::open_workspace_path(
+        &mut rt.state,
+        MAIN_WINDOW_KEY,
+        "note.md",
+        false,
+        &mut tx,
+    )
+    .unwrap();
+    assert_eq!(
+        rt.state.projection(),
+        Some(expected),
+        "opening a new Markdown tab must apply settings.editor.default_markdown_view"
+    );
+}
+
+#[test]
+fn m1_live_diagnostics_update_on_edit_and_render_all_overlapping_squiggles() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("diag.md"), "Clean paragraph.\n").unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    enable_all_plugins(&mut state);
+    let _id = state.open_markdown("diag.md").unwrap();
+    assert!(
+        state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .problems
+            .active_rows()
+            .is_empty()
+    );
+
+    // Insert a paragraph with TWO broken local links on the same line.
+    state.insert_text("[a](missing-1.md) and [b](missing-2.md) ");
+    let rows = state.windows[MAIN_WINDOW_KEY]
+        .sub
+        .problems
+        .active_rows()
+        .to_vec();
+    assert!(
+        rows.len() >= 2,
+        "editing a document must immediately update active inline diagnostics, got {}",
+        rows.len()
+    );
+
+    let mut rt = boot(state, (1280.0, 800.0));
+    rt.frame(1.0 / 60.0);
+    let squiggle_count = rt
+        .elements()
+        .into_iter()
+        .filter(|el| {
+            el.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("diag-squiggle-"))
+        })
+        .count();
+    assert!(
+        squiggle_count >= 2,
+        "every overlapping diagnostic on a leaf must render its own clickable squiggle, got {squiggle_count}"
+    );
+}
+
+#[test]
+fn m1_links_follow_headings_and_refuse_unsafe_urls() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    let md = "# Intro\n\nJump to [Target](#target-section).\n\n## Target Section\n\nBody.\n";
+    fs::write(root.join("links.md"), md).unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    let id = state.open_markdown("links.md").unwrap();
+    let mut tx = rune::Tx::default();
+
+    crate::workbench_host::follow_document_link(
+        &mut state,
+        MAIN_WINDOW_KEY,
+        "#target-section",
+        &mut tx,
+    );
+    let (_, pane) = state.document_and_pane(id).unwrap();
+    let expected_off = md.find("## Target Section").unwrap();
+    assert_eq!(
+        pane.selections().primary().head.get(),
+        expected_off,
+        "in-document #heading link must jump caret to matching heading"
+    );
+
+    // Unsafe javascript: scheme must be refused with a warning toast.
+    let before_toasts = state.windows[MAIN_WINDOW_KEY].sub.toasts.len();
+    crate::workbench_host::follow_document_link(
+        &mut state,
+        MAIN_WINDOW_KEY,
+        "javascript:alert(1)",
+        &mut tx,
+    );
+    assert!(
+        state.windows[MAIN_WINDOW_KEY].sub.toasts.len() > before_toasts,
+        "unsafe link scheme must push a refusal warning toast"
+    );
+}
+
+#[test]
+fn m1_page_up_page_down_and_shift_selection_work() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    let mut md = String::new();
+    for i in 0..120 {
+        md.push_str(&format!("Line {i:03}\n"));
+    }
+    fs::write(root.join("long.md"), &md).unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    let id = state.open_markdown("long.md").unwrap();
+    let mut rt = boot(state, (1000.0, 600.0));
+    rt.click(crate::view::EDITOR_KEY);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    rt.state.select_buffer_range(
+        pica_buffer::BufferOffset::ZERO..pica_buffer::BufferOffset::ZERO,
+        false,
+    );
+    rt.frame(1.0 / 60.0);
+    let focused_keys: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.focused)
+        .map(|e| e.key)
+        .collect();
+    let before = rt
+        .state
+        .document_and_pane(id)
+        .unwrap()
+        .1
+        .selections()
+        .primary()
+        .head
+        .get();
+    rt.key(KeyEvent {
+        key: Key::PageDown,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    let after_down = rt
+        .state
+        .document_and_pane(id)
+        .unwrap()
+        .1
+        .selections()
+        .primary()
+        .head
+        .get();
+    assert!(
+        after_down > before,
+        "PageDown must advance caret downward (before={before}, after_down={after_down}, focused={focused_keys:?})"
+    );
+
+    rt.key(KeyEvent {
+        key: Key::PageDown,
+        mods: Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    rt.frame(1.0 / 60.0);
+    let sel = rt
+        .state
+        .document_and_pane(id)
+        .unwrap()
+        .1
+        .selections()
+        .primary();
+    assert!(
+        !sel.is_empty() && sel.head.get() > after_down,
+        "Shift+PageDown must extend selection downward (after_down={after_down}, sel={sel:?}, len={})",
+        md.len()
+    );
+
+    rt.key(KeyEvent {
+        key: Key::PageUp,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    let after_up = rt
+        .state
+        .document_and_pane(id)
+        .unwrap()
+        .1
+        .selections()
+        .primary()
+        .head
+        .get();
+    assert!(after_up < sel.head.get(), "PageUp must move caret upward");
+}

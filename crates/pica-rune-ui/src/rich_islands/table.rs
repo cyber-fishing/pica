@@ -15,7 +15,10 @@ use pica_editor::{
     TableView, table_rewrite,
 };
 use pica_markdown::SyntaxTree;
-use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, icon, row, spacer, text};
+use rune::{
+    Align, Color, El, InlineBox, Side, Span, TextHighlight, TextStyle, Tx, col, el, icon, row,
+    spacer, text,
+};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, Placement};
 
 use crate::i18n::tr;
@@ -493,6 +496,27 @@ pub(crate) struct TableCallbacks<S: 'static> {
     pub on_apply_op: TableApplyOpCb<S>,
 }
 
+/// Live projected text, inline spans, caret, IME preedit, and highlights for the
+/// single table cell currently containing the editor's caret/selection.
+pub(crate) struct ActiveCellDisplay {
+    /// Active `(row, column)` cell (`0` = header row).
+    pub cell: (usize, usize),
+    /// Projected visible text (including any revealed inline delimiters and IME preedit).
+    pub text: String,
+    /// Styled inline spans derived from CST runs and IME preedit.
+    pub spans: Vec<Span>,
+    /// Strikethrough byte ranges.
+    pub strikes: Vec<(usize, usize, Option<Color>)>,
+    /// Caret byte offset within `text`, if inside this cell.
+    pub caret_at: Option<usize>,
+    /// Selection, find-match, inline-code, diagnostic, and agent highlights.
+    pub highlights: Vec<(Range<usize>, Color)>,
+    /// Whether the caret should currently be painted (focus + blink state).
+    pub caret_visible: bool,
+    /// Stable leaf-compatible element key (`leaf-{start}-{end}-{idx}`) for pointer offset hits.
+    pub leaf_key: String,
+}
+
 /// Renders an interactive, accessible 2D CST-backed GFM table with:
 /// - `role="table"`, `row_count`, `column_count`, `row_index`, `column_index`
 /// - GFM alignments, header/zebra styling, cell click & right-click menu entry
@@ -520,12 +544,38 @@ pub(crate) fn table_island_view_configured<S: 'static>(
     overlay_layer: &mut Vec<El>,
     show_ops_menu: bool,
 ) -> El {
+    table_island_view_with_edit(
+        model,
+        menu_state,
+        theme,
+        callbacks,
+        Some(overlay_layer),
+        show_ops_menu,
+        None,
+    )
+}
+
+/// Renders an interactive 2D GFM table that remains a crisp 2D grid even while
+/// the caret or selection is actively editing one cell (`active_edit`).
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn table_island_view_with_edit<S: 'static>(
+    model: &TableModel,
+    menu_state: &TableMenuState,
+    theme: WorkbenchTheme,
+    callbacks: TableCallbacks<S>,
+    overlay_layer: Option<&mut Vec<El>>,
+    show_ops_menu: bool,
+    active_edit: Option<&ActiveCellDisplay>,
+) -> El {
     let columns = model.columns.max(1);
     let rows = model.rows();
     let table_key = model.element_key();
     let menu_key = format!("{table_key}-actions");
     let is_open = menu_state.is_open_for(&model.range);
-    let active_cell = menu_state.active_cell_for(&model.range);
+    let active_cell = active_edit
+        .map(|edit| edit.cell)
+        .or_else(|| menu_state.active_cell_for(&model.range));
     let preview_op = menu_state.hovered_op_for(&model.range);
 
     let outline_color = if is_open { theme.accent } else { theme.rule };
@@ -543,6 +593,35 @@ pub(crate) fn table_island_view_configured<S: 'static>(
     let header_font = TextStyle::new(13.0, 620.0).lh(19.0);
     let body_font = TextStyle::new(13.0, 440.0).lh(19.0);
 
+    if show_ops_menu && overlay_layer.is_none() {
+        let kit = theme.kit();
+        let ref_cell = active_cell.unwrap_or((0, 0));
+        let toggle_range = model.range.clone();
+        let on_toggle = Rc::clone(&callbacks.on_toggle_menu);
+        let trigger_btn = Button::new("⋯")
+            .variant(ButtonVariant::GhostMuted)
+            .control_size(ControlSize::Small)
+            .expanded(is_open)
+            .help(tr("table.current_scope"))
+            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                on_toggle(s, toggle_range.clone(), ref_cell, tx);
+            })
+            .build(&kit);
+        let trigger = Menu::new(&menu_key)
+            .trigger(trigger_btn)
+            .open(is_open)
+            .build_trigger(&kit);
+        table = table.child(
+            row()
+                .w_full()
+                .px(6.0)
+                .py(2.0)
+                .justify_end()
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
+                .child(trigger),
+        );
+    }
+
     if matches!(preview_op, Some(TableOp::InsertRow { at: 0 })) {
         table = table.child(insert_row_bar(&table_key, 0, theme));
     }
@@ -555,6 +634,7 @@ pub(crate) fn table_island_view_configured<S: 'static>(
         columns,
         header_font,
         active_cell,
+        active_edit,
         preview_op,
         theme,
         &callbacks,
@@ -574,6 +654,7 @@ pub(crate) fn table_island_view_configured<S: 'static>(
             columns,
             body_font,
             active_cell,
+            active_edit,
             preview_op,
             theme,
             &callbacks,
@@ -585,22 +666,71 @@ pub(crate) fn table_island_view_configured<S: 'static>(
     }
 
     // Mount floating anchored trigger (`El::anchored_fit`) and `rune_kit::Menu` in `overlay_layer`.
-    if show_ops_menu {
+    if show_ops_menu && let Some(layer) = overlay_layer {
         let ref_cell = active_cell.unwrap_or((0, 0));
         mount_table_menu(
-            model,
-            &table_key,
-            &menu_key,
-            ref_cell,
-            is_open,
-            preview_op,
-            theme,
-            &callbacks,
-            overlay_layer,
+            model, &table_key, &menu_key, ref_cell, is_open, preview_op, theme, &callbacks, layer,
         );
     }
 
     table
+}
+
+/// Mounts only the open `rune_kit::Menu` overlay for `model` (used by virtualized
+/// documents where individual row builders do not own the top-level `overlays` vector).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mount_active_table_menu_overlay<S: 'static>(
+    model: &TableModel,
+    menu_state: &TableMenuState,
+    theme: WorkbenchTheme,
+    callbacks: &TableCallbacks<S>,
+    overlay_layer: &mut Vec<El>,
+) {
+    if !menu_state.is_open_for(&model.range) {
+        return;
+    }
+    let table_key = model.element_key();
+    let menu_key = format!("{table_key}-actions");
+    let ref_cell = menu_state.active_cell_for(&model.range).unwrap_or((0, 0));
+    let preview_op = menu_state.hovered_op_for(&model.range);
+    let kit = theme.kit();
+    let (ref_row, ref_col) = ref_cell;
+    let items = table_action_items(
+        ref_row,
+        ref_col,
+        model.schema_columns,
+        model.alignment(ref_col),
+    );
+    let on_close = Rc::clone(&callbacks.on_close_menu);
+    let mut menu = Menu::new(&menu_key)
+        .label(tr("table.actions"))
+        .open(true)
+        .placement(Placement::BottomEnd)
+        .min_width(256.0)
+        .on_close_tx(move |s: &mut S, tx: &mut Tx| {
+            on_close(s, tx);
+        });
+    for (idx, item) in items.into_iter().enumerate() {
+        if let Some(ref section) = item.section {
+            if idx > 0 {
+                menu = menu.separator();
+            }
+            menu = menu.group_label(section);
+        }
+        let is_previewed = preview_op == Some(&item.op);
+        let row_el = menu_action_row(
+            &menu_key,
+            idx,
+            model.range.clone(),
+            item,
+            is_previewed,
+            &kit,
+            theme,
+            callbacks,
+        );
+        menu = menu.custom(row_el);
+    }
+    menu.build_overlay(&kit, overlay_layer);
 }
 
 fn insert_row_bar(table_key: &str, at: usize, theme: WorkbenchTheme) -> El {
@@ -620,6 +750,7 @@ fn build_row<S: 'static>(
     columns: usize,
     font: TextStyle,
     active_cell: Option<(usize, usize)>,
+    active_edit: Option<&ActiveCellDisplay>,
     preview_op: Option<&TableOp>,
     theme: WorkbenchTheme,
     callbacks: &TableCallbacks<S>,
@@ -657,6 +788,7 @@ fn build_row<S: 'static>(
 
     for col_idx in 0..columns {
         let value = cells.get(col_idx).map_or("", String::as_str);
+        let cell_edit = active_edit.filter(|e| e.cell == (row_idx, col_idx));
         r = r.child(build_cell(
             model,
             row_idx,
@@ -666,6 +798,7 @@ fn build_row<S: 'static>(
             align_of(model.alignment(col_idx)),
             font,
             active_cell == Some((row_idx, col_idx)),
+            cell_edit,
             preview_op,
             theme,
             callbacks,
@@ -684,6 +817,7 @@ fn build_cell<S: 'static>(
     align: Align,
     font: TextStyle,
     is_active: bool,
+    cell_edit: Option<&ActiveCellDisplay>,
     preview_op: Option<&TableOp>,
     theme: WorkbenchTheme,
     callbacks: &TableCallbacks<S>,
@@ -746,7 +880,34 @@ fn build_cell<S: 'static>(
         cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], theme.rule);
     }
 
-    if !value.is_empty() {
+    if let Some(edit) = cell_edit {
+        let mut t = text(edit.text.clone())
+            .key(edit.leaf_key.clone())
+            .font(font)
+            .color(theme.ink)
+            .align(align)
+            .w_full()
+            .wrap()
+            .spans(edit.spans.clone())
+            .strikes(edit.strikes.iter().copied());
+        if let Some(at) = edit.caret_at
+            && edit.caret_visible
+        {
+            t = t.inline(
+                at,
+                InlineBox::new(2.0, font.line_px()),
+                el().key(crate::view::EDITOR_CARET)
+                    .size(2.0, font.line_px())
+                    .fill(theme.accent)
+                    .a11y_hidden()
+                    .ime_cursor(),
+            );
+        }
+        for (range, color) in &edit.highlights {
+            t = t.text_highlight(TextHighlight::new(range.clone(), *color));
+        }
+        cell = cell.child(t);
+    } else if !value.is_empty() {
         cell = cell.child(
             text(value)
                 .font(font)

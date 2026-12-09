@@ -1002,9 +1002,12 @@ impl MediaIslandStore {
                         total_decoded = total_decoded.saturating_add(*cost);
                         ready_images.push((entry.last_used, key.clone(), *cost));
                     }
-                    EntryState::Pending
-                    | EntryState::PlayerReady { .. }
-                    | EntryState::Failed { .. } => {}
+                    EntryState::PlayerReady { player } => {
+                        if player.is_playing() || player.is_loading() {
+                            changed = true;
+                        }
+                    }
+                    EntryState::Pending | EntryState::Failed { .. } => {}
                 }
             }
             for (key, state) in promotions {
@@ -1073,6 +1076,41 @@ impl MediaIslandStore {
                 revision: entry.requested_at,
             },
         })
+    }
+
+    /// Returns `true` when any embedded audio or video player is actively playing
+    /// or loading its stream header so the host can schedule smooth clock/scrubber wakes.
+    #[must_use]
+    pub(crate) fn has_active_player(&self) -> bool {
+        lock(&self.shared.inner).slots.values().any(|entry| {
+            matches!(
+                &entry.state,
+                EntryState::PlayerReady { player } if player.is_playing() || player.is_loading()
+            )
+        })
+    }
+
+    /// Returns the element keys of all ready embedded players in `document`, ordered by `embeds`.
+    #[must_use]
+    pub(crate) fn player_element_keys(&self, document: &str, embeds: &[MediaEmbed]) -> Vec<String> {
+        let inner = lock(&self.shared.inner);
+        let mut keys = Vec::new();
+        for embed in embeds {
+            let key = MediaKey {
+                document: document.to_owned(),
+                destination: embed.destination.clone(),
+            };
+            if matches!(
+                inner.slots.get(&key).map(|e| &e.state),
+                Some(EntryState::PlayerReady { .. })
+            ) {
+                let elem = media_element_key(document, &embed.destination);
+                if !keys.contains(&elem) {
+                    keys.push(elem);
+                }
+            }
+        }
+        keys
     }
 
     /// Returns the active [`EmbeddedPlayer`] for `(document, destination)`, if ready.

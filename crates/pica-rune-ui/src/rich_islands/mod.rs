@@ -44,9 +44,10 @@ pub(crate) use mermaid::{
 };
 #[allow(unused_imports)]
 pub(crate) use table::{
-    TableActionItem, TableApplyError, TableCallbacks, TableMenuState, TableModel, apply_table_op,
-    apply_table_op_at, enter_table_cell, navigate_table, table_action_items, table_island_view,
-    table_island_view_configured,
+    ActiveCellDisplay, TableActionItem, TableApplyError, TableCallbacks, TableMenuState,
+    TableModel, apply_table_op, apply_table_op_at, enter_table_cell,
+    mount_active_table_menu_overlay, navigate_table, table_action_items, table_island_view,
+    table_island_view_configured, table_island_view_with_edit,
 };
 
 use rune::Waker;

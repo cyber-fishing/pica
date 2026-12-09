@@ -102,6 +102,8 @@ pub enum CommandId {
     ToggleCode,
     /// Toggle strikethrough (`Mod+Shift+X`).
     ToggleStrikethrough,
+    /// Import and insert local image/audio/video media into the active note.
+    InsertMedia,
     /// Open single-document Export dialog.
     ExportDocument,
     /// Export the workspace as a static website.
@@ -132,7 +134,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command in palette order.
-    pub const ALL: [Self; 44] = [
+    pub const ALL: [Self; 45] = [
         Self::Save,
         Self::NewWindow,
         Self::SourceProjection,
@@ -164,6 +166,7 @@ impl CommandId {
         Self::ToggleItalic,
         Self::ToggleCode,
         Self::ToggleStrikethrough,
+        Self::InsertMedia,
         Self::ExportDocument,
         Self::ExportSite,
         Self::ManageSiteVisibility,
@@ -213,6 +216,7 @@ impl CommandId {
             Self::ToggleItalic => "editor.italic",
             Self::ToggleCode => "editor.code",
             Self::ToggleStrikethrough => "editor.strikethrough",
+            Self::InsertMedia => pica_workbench::actions::INSERT_MEDIA_ID,
             Self::ExportDocument => pica_workbench::actions::EXPORT_DOCUMENT_ID,
             Self::ExportSite => "site.export",
             Self::ManageSiteVisibility => pica_workbench::actions::SITE_TOGGLE_VISIBILITY_ID,
@@ -296,7 +300,7 @@ macro_rules! registry {
 }
 
 /// The closed command registry, in display order.
-pub static COMMANDS: [CommandSpec; 44] = registry![
+pub static COMMANDS: [CommandSpec; 45] = registry![
     Save: "Save", "保存 save persist", "⌘S", "Ctrl+S";
     NewWindow: "New window", "新建窗口 window", "", "";
     SourceProjection: "Source projection", "源码 原文 source raw", "", "";
@@ -328,6 +332,7 @@ pub static COMMANDS: [CommandSpec; 44] = registry![
     ToggleItalic: "Italic", "斜体 italic emphasis", "⌘I", "Ctrl+I";
     ToggleCode: "Inline code", "行内代码 code", "⌘E", "Ctrl+E";
     ToggleStrikethrough: "Strikethrough", "删除线 strikethrough", "⇧⌘X", "Ctrl+Shift+X";
+    InsertMedia: "Insert image or media", "插入图片 媒体 音频 视频 insert media image", "", "";
     ExportDocument: "Export document", "导出文档 pandoc typst pdf docx", "⇧⌘E", "Ctrl+Shift+E";
     ExportSite: "Export website", "导出网站 static site", "", "";
     ManageSiteVisibility: "Manage site visibility", "网站可见性 visibility", "", "";
@@ -382,6 +387,8 @@ pub enum CommandEffect {
     OpenGit,
     /// Focus the Static Site Publish sidebar.
     OpenPublish,
+    /// Open OS file picker to import and insert media into the active Markdown note.
+    InsertMedia,
     /// Open single-document Export dialog.
     ExportDocument,
     /// Start Static Site Export flow.
@@ -406,6 +413,7 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
     let plugins = state.window().settings_panel.applied_settings().plugins;
     let required_plugin = match command {
         CommandId::FormatDocument => Some(plugin_ids::FORMATTER),
+        CommandId::InsertMedia => Some(plugin_ids::NOTE_MEDIA),
         CommandId::ToggleDraft | CommandId::WorkspaceSearch => Some(plugin_ids::WORKSPACE_TOOLS),
         CommandId::OpenProblems => Some(plugin_ids::MARKDOWN_CHECKS),
         CommandId::OpenReview => Some(plugin_ids::AGENT_REVIEW),
@@ -528,6 +536,7 @@ pub fn execute<S: WindowHost>(
                 CommandId::OpenReview => return Some(CommandEffect::OpenReview),
                 CommandId::OpenGit => return Some(CommandEffect::OpenGit),
                 CommandId::OpenPublish => return Some(CommandEffect::OpenPublish),
+                CommandId::InsertMedia => return Some(CommandEffect::InsertMedia),
                 CommandId::ExportDocument => return Some(CommandEffect::ExportDocument),
                 CommandId::ExportSite => return Some(CommandEffect::ExportSite),
                 CommandId::ManageSiteVisibility => {
