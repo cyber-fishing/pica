@@ -260,31 +260,17 @@ pub struct PendingConnection;
 
 #[cfg(unix)]
 impl PendingConnection {
-    /// Performs the bounded handshake and first-protocol setup. Call this on a
-    /// background thread, never inside GPUI paint or input handling.
+    /// Performs the bounded handshake and first-protocol setup.
     ///
     /// # Errors
     ///
     /// Returns timeout, framing, version, or protocol failures.
     pub fn handshake(self) -> Result<IpcConnection, IpcError> {
-        self.handshake_with(|_, _| false)
-    }
-
-    /// Verifies a credential before sending Ready. The callback receives the
-    /// workspace and secret for an authenticated MCP handshake only.
-    ///
-    /// # Errors
-    ///
-    /// Returns the same failures as a legacy handshake, or a credential rejection.
-    pub fn handshake_with(
-        self,
-        authorize: impl FnOnce(&Path, String) -> bool,
-    ) -> Result<IpcConnection, IpcError> {
         // Accepted sockets may inherit the listener's nonblocking mode on some
-        // Unix targets. The bounded background handshake needs ordinary
-        // blocking reads with the explicit timeouts installed by `accept`.
+        // Unix targets. The bounded handshake needs ordinary blocking reads with
+        // the explicit timeouts installed by `accept`.
         self.stream.set_nonblocking(false)?;
-        IpcConnection::accept(self.stream, authorize)
+        IpcConnection::accept(self.stream)
     }
 }
 
@@ -302,10 +288,7 @@ pub struct IpcConnection;
 
 #[cfg(unix)]
 impl IpcConnection {
-    fn accept(
-        mut stream: std::os::unix::net::UnixStream,
-        authorize: impl FnOnce(&Path, String) -> bool,
-    ) -> Result<Self, IpcError> {
+    fn accept(mut stream: std::os::unix::net::UnixStream) -> Result<Self, IpcError> {
         stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
         stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
         let handshake = read_json::<Handshake>(
@@ -333,32 +316,6 @@ impl IpcConnection {
                 local: PROTOCOL_VERSION,
                 peer,
             });
-        }
-        let authorized = match (
-            handshake.version,
-            handshake.kind,
-            handshake.workspace.as_deref(),
-            handshake.credential,
-        ) {
-            (LEGACY_VERSION, _, _, None) => true,
-            (PROTOCOL_VERSION, ClientKind::Desktop | ClientKind::Cli, _, None) => true,
-            (PROTOCOL_VERSION, ClientKind::Mcp, Some(workspace), Some(secret)) => {
-                authorize(workspace, secret)
-            }
-            _ => false,
-        };
-        if !authorized {
-            let code = "invalid_credential".to_owned();
-            let message = "the Live MCP credential was not accepted".to_owned();
-            write_json(
-                &mut stream,
-                &Response::Error {
-                    code: code.clone(),
-                    message: message.clone(),
-                },
-                MAX_HANDSHAKE_BYTES,
-            )?;
-            return Err(IpcError::Remote { code, message });
         }
         write_json(
             &mut stream,
@@ -429,7 +386,7 @@ impl IpcConnection {
     }
 }
 
-/// A connected secondary desktop or MCP client.
+/// A connected secondary desktop or CLI control-plane client.
 #[cfg(unix)]
 pub struct IpcClient {
     stream: std::os::unix::net::UnixStream,
@@ -450,35 +407,6 @@ impl IpcClient {
     /// Returns connection, permission, timeout, or version failures.
     pub fn connect(endpoint: &Endpoint, kind: ClientKind) -> Result<Self, IpcError> {
         Self::connect_inner(endpoint, Handshake::new(kind))
-    }
-
-    /// Connects an MCP client pinned to `workspace`.
-    ///
-    /// # Errors
-    ///
-    /// Returns connection, permission, timeout, or version failures.
-    pub fn connect_workspace(endpoint: &Endpoint, workspace: PathBuf) -> Result<Self, IpcError> {
-        Self::connect_inner(
-            endpoint,
-            Handshake::new(ClientKind::Mcp).with_workspace(workspace),
-        )
-    }
-
-    /// Opens an authenticated Live MCP connection to the workspace.
-    ///
-    /// # Errors
-    ///
-    /// Returns transport failures or a rejected credential. No legacy
-    /// fallback is attempted.
-    pub fn connect_authenticated(
-        endpoint: &Endpoint,
-        workspace: PathBuf,
-        credential: String,
-    ) -> Result<Self, IpcError> {
-        let mut handshake = Handshake::new(ClientKind::Mcp).with_workspace(workspace);
-        handshake.version = PROTOCOL_VERSION;
-        handshake.credential = Some(credential);
-        Self::connect_inner(endpoint, handshake)
     }
 
     fn connect_inner(endpoint: &Endpoint, handshake: Handshake) -> Result<Self, IpcError> {
@@ -609,22 +537,6 @@ impl IpcClient {
             _ => Err(IpcError::Protocol(
                 "expected a command_result response".to_owned(),
             )),
-        }
-    }
-
-    /// Attaches one MCP message to the primary desktop. No disk-only fallback
-    /// is performed when this fails.
-    ///
-    /// # Errors
-    ///
-    /// Returns connection, timeout, protocol, or remote-host failures.
-    pub fn mcp(endpoint: &Endpoint, message: &str) -> Result<Option<String>, IpcError> {
-        let mut client = Self::connect(endpoint, ClientKind::Mcp)?;
-        match client.request(&Request::Mcp {
-            message: message.to_owned(),
-        })? {
-            Response::Mcp { message } => Ok(message),
-            _ => Err(IpcError::Protocol("expected an MCP response".to_owned())),
         }
     }
 }
@@ -842,38 +754,52 @@ mod tests {
     }
 
     #[test]
-    fn mcp_messages_round_trip_without_a_workspace_in_the_transport() {
+    fn cli_commands_round_trip_with_workspace_and_json_payload() {
         let dir = tempfile::tempdir().expect("temp dir");
         let endpoint = Endpoint::new(dir.path().join("ipc"));
         let primary = SingleInstance::acquire(endpoint.clone())
             .expect("acquire")
             .expect("primary");
+        let workspace = dir.path().canonicalize().expect("canonical");
         let worker = std::thread::spawn({
             let endpoint = endpoint.clone();
-            move || IpcClient::mcp(&endpoint, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
-        });
-        let mut connection = loop {
-            if let Some(connection) = primary.try_accept().expect("accept") {
-                break connection;
+            let workspace = workspace.clone();
+            move || {
+                IpcClient::command(
+                    &endpoint,
+                    Some(workspace),
+                    "ui_status",
+                    serde_json::json!({ "verbose": true }),
+                    Some("test-cli".to_owned()),
+                    Some("auto-apply".to_owned()),
+                )
             }
-            std::thread::sleep(Duration::from_millis(2));
-        };
-        assert_eq!(connection.kind(), ClientKind::Mcp);
-        let Some(Request::Mcp { message }) = connection.receive().expect("request") else {
+        });
+        let mut connection = accepted(&primary);
+        assert_eq!(connection.kind(), ClientKind::Cli);
+        assert_eq!(connection.workspace(), Some(workspace.as_path()));
+        let Some(Request::Command {
+            command,
+            args,
+            client,
+            mode,
+            ..
+        }) = connection.receive().expect("request")
+        else {
             panic!("wrong request");
         };
-        assert!(message.contains("ping"));
+        assert_eq!(command, "ui_status");
+        assert_eq!(args["verbose"], serde_json::Value::Bool(true));
+        assert_eq!(client.as_deref(), Some("test-cli"));
+        assert_eq!(mode.as_deref(), Some("auto-apply"));
         connection
-            .respond(&Response::Mcp {
-                message: Some("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}".to_owned()),
+            .respond(&Response::CommandResult {
+                data: serde_json::json!({ "live": true }),
             })
             .expect("response");
-        assert!(
-            worker
-                .join()
-                .expect("client")
-                .expect("MCP")
-                .is_some_and(|message| message.contains("result"))
+        assert_eq!(
+            worker.join().expect("client").expect("command")["live"],
+            serde_json::Value::Bool(true)
         );
     }
 
@@ -887,48 +813,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn authenticated_handshake_verifies_before_ready_and_legacy_still_connects() {
-        let dir = tempfile::tempdir().unwrap();
-        let endpoint = Endpoint::new(dir.path().join("ipc"));
-        let primary = SingleInstance::acquire(endpoint.clone()).unwrap().unwrap();
-        let workspace = dir.path().canonicalize().unwrap();
-        let worker = std::thread::spawn({
-            let workspace = workspace.clone();
-            move || {
-                let rejected =
-                    IpcClient::connect_authenticated(&endpoint, workspace.clone(), "bad".into());
-                assert!(
-                    matches!(rejected, Err(IpcError::Remote { code, .. }) if code == "invalid_credential")
-                );
-                assert!(
-                    IpcClient::connect_authenticated(&endpoint, workspace.clone(), "valid".into())
-                        .is_ok()
-                );
-                assert!(IpcClient::connect_workspace(&endpoint, workspace).is_ok());
-            }
-        });
-        let mut verified = 0;
-        for (index, expected) in [false, true, true].into_iter().enumerate() {
-            let pending = loop {
-                if let Some(pending) = primary.try_accept_pending().unwrap() {
-                    break pending;
-                }
-                std::thread::sleep(Duration::from_millis(2));
-            };
-            let connection = pending.handshake_with(|root, secret| {
-                assert_eq!(root, workspace);
-                verified += 1;
-                secret == "valid"
-            });
-            assert_eq!(connection.is_ok(), expected, "connection {index}");
-        }
-        worker.join().unwrap();
-        assert_eq!(verified, 2);
-    }
-
-    /// An MCP agent thinks between tool calls; the connection must survive
-    /// idle periods far longer than the frame timeout (#49).
+    /// A CLI control-plane connection may stay open across idle gaps longer
+    /// than the per-frame timeout (#49).
     #[test]
     fn an_idle_connection_stays_open_between_requests() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -940,26 +826,32 @@ mod tests {
         let worker = std::thread::spawn({
             let endpoint = endpoint.clone();
             move || {
-                let mut client = IpcClient::connect_workspace(&endpoint, workspace)?;
-                client.use_long_request_timeout()?;
-                let first = client.request(&Request::Mcp {
-                    message: "initialize 初始化🙂".to_owned(),
+                let mut client = IpcClient::connect_cli(&endpoint, Some(workspace))?;
+                let first = client.request(&Request::Command {
+                    workspace: None,
+                    command: "doc_read".to_owned(),
+                    args: serde_json::json!({ "path": "初始化🙂.md" }),
+                    client: None,
+                    mode: None,
                 })?;
                 std::thread::sleep(FRAME_TIMEOUT * 5);
-                let second = client.request(&Request::Mcp {
-                    message: "ping".to_owned(),
+                let second = client.request(&Request::Command {
+                    workspace: None,
+                    command: "ui_status".to_owned(),
+                    args: serde_json::json!({}),
+                    client: None,
+                    mode: None,
                 })?;
                 Ok::<_, IpcError>((first, second))
             }
         });
         let mut connection = accepted(&primary);
-        // The host loop of the desktop: any error ends the connection.
         let mut served = Vec::new();
-        while let Ok(Some(Request::Mcp { message })) = connection.receive() {
-            served.push(message.clone());
+        while let Ok(Some(Request::Command { command, .. })) = connection.receive() {
+            served.push(command.clone());
             connection
-                .respond(&Response::Mcp {
-                    message: Some(message),
+                .respond(&Response::CommandResult {
+                    data: serde_json::json!({ "ok": command }),
                 })
                 .expect("response");
         }
@@ -967,17 +859,17 @@ mod tests {
             .join()
             .expect("client")
             .expect("both requests answered");
-        assert_eq!(served, ["initialize 初始化🙂", "ping"]);
+        assert_eq!(served, ["doc_read", "ui_status"]);
         assert_eq!(
             first,
-            Response::Mcp {
-                message: Some("initialize 初始化🙂".to_owned())
+            Response::CommandResult {
+                data: serde_json::json!({ "ok": "doc_read" })
             }
         );
         assert_eq!(
             second,
-            Response::Mcp {
-                message: Some("ping".to_owned())
+            Response::CommandResult {
+                data: serde_json::json!({ "ok": "ui_status" })
             }
         );
     }
@@ -995,7 +887,7 @@ mod tests {
         let worker = std::thread::spawn({
             let endpoint = endpoint.clone();
             move || {
-                let client = IpcClient::connect(&endpoint, ClientKind::Mcp).expect("connect");
+                let client = IpcClient::connect_cli(&endpoint, None).expect("connect");
                 let mut stream = &client.stream;
                 stream.write_all(&[0, 0]).expect("half a length prefix");
                 let _ = release.recv();
@@ -1026,7 +918,7 @@ mod tests {
         let worker = std::thread::spawn({
             let endpoint = endpoint.clone();
             move || {
-                let client = IpcClient::connect(&endpoint, ClientKind::Mcp).expect("connect");
+                let client = IpcClient::connect_cli(&endpoint, None).expect("connect");
                 std::thread::sleep(FRAME_TIMEOUT * 2);
                 drop(client);
             }
@@ -1034,64 +926,5 @@ mod tests {
         let mut connection = accepted(&primary);
         assert!(matches!(connection.receive(), Ok(None)));
         worker.join().expect("client");
-    }
-
-    #[test]
-    fn a_workspace_pinned_mcp_connection_handles_multiple_messages() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let endpoint = Endpoint::new(dir.path().join("ipc"));
-        let primary = SingleInstance::acquire(endpoint.clone())
-            .expect("acquire")
-            .expect("primary");
-        let workspace = dir.path().canonicalize().expect("canonical");
-        let worker = std::thread::spawn({
-            let endpoint = endpoint.clone();
-            let workspace = workspace.clone();
-            move || {
-                let mut client = IpcClient::connect_workspace(&endpoint, workspace)?;
-                client.use_long_request_timeout()?;
-                let first = client.request(&Request::Mcp {
-                    message: "first 中文🙂".to_owned(),
-                })?;
-                let second = client.request(&Request::Mcp {
-                    message: "second".to_owned(),
-                })?;
-                Ok::<_, IpcError>((first, second))
-            }
-        });
-        let mut connection = loop {
-            if let Some(connection) = primary.try_accept().expect("accept") {
-                break connection;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        };
-        assert_eq!(connection.kind(), ClientKind::Mcp);
-        assert_eq!(connection.workspace(), Some(workspace.as_path()));
-        for expected in ["first 中文🙂", "second"] {
-            assert_eq!(
-                connection.receive().expect("request"),
-                Some(Request::Mcp {
-                    message: expected.to_owned()
-                })
-            );
-            connection
-                .respond(&Response::Mcp {
-                    message: Some(expected.to_owned()),
-                })
-                .expect("response");
-        }
-        let (first, second) = worker.join().expect("client").expect("requests");
-        assert_eq!(
-            first,
-            Response::Mcp {
-                message: Some("first 中文🙂".to_owned())
-            }
-        );
-        assert_eq!(
-            second,
-            Response::Mcp {
-                message: Some("second".to_owned())
-            }
-        );
     }
 }

@@ -93,8 +93,6 @@ pub mod ids {
     pub const GIT: &str = "git";
     /// GitHub account, repository creation, and HTTPS auth.
     pub const GITHUB: &str = "github";
-    /// Live-Attached MCP socket server.
-    pub const LIVE_MCP: &str = "live_mcp";
     /// Agent Review Center and live edit highlights.
     pub const AGENT_REVIEW: &str = "agent_review";
     /// Workspace search, outline, frontmatter card, and draft toggle.
@@ -284,15 +282,6 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         ],
     },
     PluginDescriptor {
-        id: ids::LIVE_MCP,
-        title_key: "settings.plugin_live_mcp",
-        description_key: "settings.plugin_live_mcp_description",
-        category: PluginCategory::Agents,
-        use_hint_key: "settings.plugin_live_mcp_use",
-        panels: &[],
-        actions: &[],
-    },
-    PluginDescriptor {
         id: ids::AGENT_REVIEW,
         title_key: "settings.plugin_agent_review",
         description_key: "settings.plugin_agent_review_description",
@@ -343,8 +332,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_seventeen_official_plugins_have_valid_unique_ids_and_keys() {
-        assert_eq!(OFFICIAL_PLUGINS.len(), 17);
+    fn all_sixteen_official_plugins_have_valid_unique_ids_and_keys() {
+        assert_eq!(OFFICIAL_PLUGINS.len(), 16);
         let mut ids = std::collections::BTreeSet::new();
         for plugin in OFFICIAL_PLUGINS {
             assert!(ids.insert(plugin.id), "duplicate plugin id {}", plugin.id);

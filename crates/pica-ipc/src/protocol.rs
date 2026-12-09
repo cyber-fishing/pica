@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// Latest local IPC protocol, adding authenticated MCP connections.
+/// Local IPC protocol version for single-instance forwarding and `pica` CLI control-plane commands.
 pub const PROTOCOL_VERSION: u32 = 2;
 pub(crate) const LEGACY_VERSION: u32 = 1;
 
@@ -16,39 +16,33 @@ pub enum ClientKind {
     Desktop,
     /// A `pica` CLI process sending a structured control-plane command.
     Cli,
-    /// Legacy MCP client kind (retained until GPUI removal in M5).
-    Mcp,
 }
 
 /// The first frame on every connection.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Handshake {
     /// The protocol the client understands.
     pub version: u32,
     /// The requested connection role.
     pub kind: ClientKind,
-    /// Canonical workspace identity for MCP; desktop open requests leave this
-    /// empty and carry their path in each request.
+    /// Optional canonical workspace identity for CLI commands; desktop open
+    /// requests leave this empty and carry their path in each request.
     pub workspace: Option<PathBuf>,
-    // Do not add Debug or include the secret in error details.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) credential: Option<String>,
 }
 
 impl Handshake {
-    /// A credential-free handshake, compatible with existing hosts.
+    /// A handshake for `kind`.
     #[must_use]
     pub const fn new(kind: ClientKind) -> Self {
         Self {
             version: LEGACY_VERSION,
             kind,
             workspace: None,
-            credential: None,
         }
     }
 
-    /// Pins an MCP connection to one canonical workspace.
+    /// Pins a CLI connection to one canonical workspace.
     #[must_use]
     pub fn with_workspace(mut self, workspace: PathBuf) -> Self {
         self.workspace = Some(workspace);
@@ -81,14 +75,9 @@ pub enum Request {
         /// Optional caller label shown in Agent activity / review history.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client: Option<String>,
-        /// Optional write-mode override (`read_only`, `review_required`, `auto_apply`).
+        /// Optional write-mode override (`read-only`, `review-required`, `auto-apply`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mode: Option<String>,
-    },
-    /// Handle one newline-free MCP JSON-RPC message.
-    Mcp {
-        /// The complete JSON-RPC message.
-        message: String,
     },
 }
 
@@ -107,11 +96,6 @@ pub enum Response {
     CommandResult {
         /// Command response payload.
         data: serde_json::Value,
-    },
-    /// The MCP response; notifications have no response body.
-    Mcp {
-        /// A JSON-RPC response, or `None` for a notification.
-        message: Option<String>,
     },
     /// The host rejected a request without terminating the listener.
     Error {

@@ -33,8 +33,6 @@ pub(crate) struct PluginTransition {
     pub close_review_page: bool,
     /// Whether the Problems page and diagnostic scans should be closed.
     pub close_problems_page: bool,
-    /// Whether Live-Attached MCP sessions should be terminated.
-    pub stop_live_mcp: bool,
     /// Whether sidebar panels owned by disabled plugins need fallback to Files.
     pub fallback_sidebar: bool,
 }
@@ -60,7 +58,6 @@ impl PluginTransition {
                     ids::PDF_READER => out.close_pdf_tabs = true,
                     ids::AGENT_REVIEW => out.close_review_page = true,
                     ids::MARKDOWN_CHECKS => out.close_problems_page = true,
-                    ids::LIVE_MCP => out.stop_live_mcp = true,
                     _ => {}
                 }
             } else if !was && now {
@@ -112,13 +109,11 @@ mod tests {
         let before = pica_workbench::plugins::all_plugins_enabled();
         let mut after = before.clone();
         after.set_enabled(ids::PDF_READER, false);
-        after.set_enabled(ids::LIVE_MCP, false);
         after.set_enabled(ids::MARKDOWN_CHECKS, false);
         after.set_enabled(ids::AGENT_REVIEW, false);
 
         let diff = PluginTransition::compute(&before, &after);
         assert!(diff.close_pdf_tabs);
-        assert!(diff.stop_live_mcp);
         assert!(diff.close_problems_page);
         assert!(diff.close_review_page);
         assert!(diff.fallback_sidebar);

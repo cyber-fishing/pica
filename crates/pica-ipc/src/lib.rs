@@ -1,9 +1,9 @@
 //! Bounded, versioned local IPC for Pica's desktop host.
 //!
-//! The transport carries secondary-launch open requests and Live-Attached MCP
-//! messages. It never owns a workspace or a GPUI entity. Unix sockets live in
-//! a current-user-only directory and use `0600` permissions; no TCP listener is
-//! created. This crate must remain free of GPUI dependencies.
+//! The transport carries secondary-launch open requests and structured `pica`
+//! CLI control-plane commands. It never owns a workspace or UI state. Unix
+//! sockets live in a current-user-only `0700` directory and use `0600`
+//! permissions; no TCP listener is created.
 
 #[cfg(unix)]
 mod deadline;

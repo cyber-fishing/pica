@@ -341,7 +341,7 @@ impl SingleInstanceHost {
                                 let _ = conn.respond(&Response::Opened);
                                 events.push(IpcEvent::OpenPath(path));
                             }
-                            Request::Command { .. } | Request::Mcp { .. } => {
+                            Request::Command { .. } => {
                                 let _ = conn.respond(&Response::Error {
                                     code: "invalid_request".to_owned(),
                                     message:
@@ -380,21 +380,8 @@ impl SingleInstanceHost {
                                 let _ = conn.respond(&Response::Opened);
                                 events.push(IpcEvent::OpenPath(path));
                             }
-                            Request::Mcp { .. } => {
-                                let _ = conn.respond(&Response::Error {
-                                    code: "unsupported".to_owned(),
-                                    message: "MCP frames are removed; use structured CLI commands"
-                                        .to_owned(),
-                                });
-                            }
                         }
                     }
-                }
-                ClientKind::Mcp => {
-                    let _ = conn.respond(&Response::Error {
-                        code: "unsupported".to_owned(),
-                        message: "MCP protocol is removed; use `pica` CLI commands".to_owned(),
-                    });
                 }
             }
         }

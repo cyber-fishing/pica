@@ -4,7 +4,7 @@ This file provides guidance to AI coding assistants working with this repository
 
 ## Project overview
 
-Pica is a lightweight, AI-native Markdown notes workbench built in Rust with GPUI (no Electron, Tauri, or WebView editing core). It uses a **Buffer-First** architecture centered on an immutable Copy-on-Write `Rope`, an incremental lossless Green/Red CST (`pica-markdown`), a unified `DisplayMap` projection pipeline, a single direct-painted GPUI `EditorView`, a folder workspace (`pica-workspace`), and a built-in MCP server (`pica-mcp`).
+Pica is a lightweight, AI-native Markdown notes workbench built in Rust with **Rune** (`crates/pica-rune-ui`, launched by `apps/pica-desktop`; no Electron, Tauri, WebView, or GPUI). It uses a **Buffer-First** architecture centered on an immutable Copy-on-Write `Rope`, an incremental lossless Green/Red CST (`pica-markdown`), a unified `DisplayMap` projection pipeline, a direct-painted Rune editor & workbench, a folder workspace (`pica-workspace`), and a local CLI Live Control Plane (`pica` CLI → `pica-ipc` Unix socket → desktop `LiveWorkspace`, with automatic headless CST fallback and `skills/pica/SKILL.md`).
 
 ## Source of truth documentation
 
@@ -24,17 +24,17 @@ Each accepted ADR in `docs/adr/` is binding for its area. The ones that come up 
 | ADR | Constraint |
 | --- | --- |
 | 0001 | Chrome component layer behind the `pica_ui::components` facade (see invariant 9) |
-| 0002 | i18n: one language pack `crates/pica-ui/locales/ui.yml`; core crates emit `DiagnosticCode` + structured args + English fallback, never translated strings |
+| 0002 | i18n: one language pack `crates/pica-workbench/locales/ui.yml`; core crates emit `DiagnosticCode` + structured args + English fallback, never translated strings |
 | 0003 | PDF is a read-only workspace resource; it never enters the `Rope` |
-| 0004 | Media embeds: `MediaBackend` trait; `pica-media-avf` is the only crate with platform FFI / `unsafe` |
+| 0004 | Media embeds: `MediaBackend` trait; entire workspace enforces `unsafe_code = "forbid"` |
 | 0005 | Menus, context menus, keybindings, and the command palette all consume the closed `ActionRegistry`; no other command source |
 | 0006 | Export uses only the bundled Pandoc/Typst runtime; there is no runtime download path |
 | 0007 | Workspace Git runs the system `git` (argv arrays, env allowlist, timeouts, single writer); never stores credentials |
 | 0008 | GitHub tokens live only in the OS credential store (or memory); REST is limited to `github.com` / `api.github.com` |
 | 0009 | Cargo dependency policy, enforced by `scripts/check-boundaries.sh` |
 | 0010 | Publish adapter layer (`pica-publish`): preview (offline) → plan (read-only) → publish |
-| 0011 | Headless application state lives in `pica-workbench`; GPUI/Rune hosts adapt events, effects and rendering without duplicating product rules |
-| 0012 | The experimental Rune host pins every upstream patch to one revision; only `pica-rune-ui` links Rune, never its TextEdit or Markdown parser for document text |
+| 0011 | Headless application state lives in `pica-workbench`; `pica-rune-ui` adapts events, effects and rendering without duplicating product rules |
+| 0012 | The Rune host pins every upstream patch to one revision; only `pica-desktop` and `pica-rune-ui` link Rune, never its TextEdit or Markdown parser for document text |
 
 ## Commands
 
@@ -45,9 +45,9 @@ Each accepted ADR in `docs/adr/` is binding for its area. The ones that come up 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo clippy --locked --package pica-ui --no-default-features --all-targets -- -D warnings
+cargo clippy --locked --package pica-rune-ui --no-default-features --all-targets -- -D warnings
 cargo test --locked --workspace
-cargo test --locked --package pica-ui --no-default-features
+cargo test --locked --package pica-rune-ui --no-default-features
 scripts/check-boundaries.sh
 ```
 
@@ -66,7 +66,10 @@ cargo test --locked -p pica-buffer --lib
 cargo test --locked -p pica-editor --test session -- <name>
 
 # A crate without the optional Tree-sitter highlighting backend
-cargo test --locked -p pica-ui --no-default-features
+cargo test --locked -p pica-rune-ui --no-default-features
+
+# Automated headless Rune visual & macOS chrome check
+python3 scripts/rune-visual-check.py --build
 
 # Dependency graph as the policy checker sees it
 scripts/check-boundaries.sh --graph
@@ -89,18 +92,13 @@ scripts/check-boundaries.sh --graph
 ### Running the app
 
 ```bash
-# Desktop workbench on a notes folder (or a Markdown file's folder)
+# Desktop workbench on a notes folder (or a Markdown file, or Welcome screen)
 cargo run -p pica-desktop -- /path/to/notes          # PICA_THEME=light|dark
 
-# One EditorView on a file or the built-in sample; PICA_TRACE prints frame counters
-cargo run -p pica-ui --example editor -- [FILE.md]   # PICA_MODE=source|live
-
-# Chrome component gallery in both themes
-cargo run -p pica-ui --example components
-
-# CLI: mcp, check, format, export, export-site, publish-site, search
+# CLI control plane & workspace tools: status, open, ui, doc, proposal, call, check, format, search, export, export-site, publish-site
+cargo run -p pica-cli -- status --json
+cargo run -p pica-cli -- doc read note.md --workspace /path/to/notes --json
 cargo run -p pica-cli -- check --workspace /path/to/notes --format json note.md
-cargo run -p pica-cli -- mcp --workspace /path/to/notes --mode read-only
 ```
 
 ### Benchmarks

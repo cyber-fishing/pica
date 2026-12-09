@@ -136,16 +136,13 @@ impl SettingsSection {
             return true;
         }
         match self {
-            Self::Plugins => OFFICIAL_PLUGINS
-                .iter()
-                .filter(|p| p.id != plugin_ids::LIVE_MCP)
-                .any(|plugin| {
-                    plugin.id.to_ascii_lowercase().contains(&needle)
-                        || tr(plugin.title_key).to_ascii_lowercase().contains(&needle)
-                        || tr(plugin.description_key)
-                            .to_ascii_lowercase()
-                            .contains(&needle)
-                }),
+            Self::Plugins => OFFICIAL_PLUGINS.iter().any(|plugin| {
+                plugin.id.to_ascii_lowercase().contains(&needle)
+                    || tr(plugin.title_key).to_ascii_lowercase().contains(&needle)
+                    || tr(plugin.description_key)
+                        .to_ascii_lowercase()
+                        .contains(&needle)
+            }),
             Self::Keybindings => rebindable_actions().iter().any(|action| {
                 action.id.to_ascii_lowercase().contains(&needle)
                     || tr(action.title_key).to_ascii_lowercase().contains(&needle)
@@ -816,8 +813,7 @@ pub(crate) fn plugins_section<S: 'static>(
         let plugins: Vec<_> = OFFICIAL_PLUGINS
             .iter()
             .filter(|p| {
-                p.id != plugin_ids::LIVE_MCP
-                    && p.category == category
+                p.category == category
                     && (query.is_empty()
                         || SettingsSection::Plugins
                             .keywords()
