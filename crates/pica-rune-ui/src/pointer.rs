@@ -371,12 +371,13 @@ fn resolve_ready_inline_math<S: WindowHost>(
             link: r.link.clone(),
         })
         .collect();
+    let math_size = crate::rich_islands::leaf_inline_math_size(&leaf.kind, theme);
     inline_math_spans(document.text(), &raw_runs)
         .into_iter()
         .filter_map(|sp| {
             let body_src = document.text().slice(sp.body).to_string();
             state
-                .math_inline_ready(&body_src, theme, scale)
+                .math_inline_ready(&body_src, math_size, theme, scale)
                 .then_some(sp.range)
         })
         .collect()

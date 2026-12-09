@@ -16,12 +16,16 @@ use pica_editor::{
 };
 use pica_markdown::SyntaxTree;
 use rune::{
-    Align, Color, El, GridTrack, Side, Span, TextHighlight, TextStyle, Tx, col, el, icon, row,
-    spacer, text,
+    Align, Color, El, GridTrack, InlineBox, Side, Span, TextHighlight, TextStyle, Tx, col, el,
+    icon, row, spacer, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, Placement};
 
 use crate::i18n::tr;
+use crate::rich_islands::math::{
+    MathStore, TABLE_BODY_FONT_SIZE, TABLE_HEADER_FONT_SIZE, inline_math_box_sized,
+    inline_math_spans,
+};
 use crate::theme::{WorkbenchTheme, focus_color};
 
 /// Thickness in logical points of the geometric insertion preview bar.
@@ -50,6 +54,25 @@ pub(crate) struct CellRunSpan {
     pub style: RunStyle,
 }
 
+/// Inline LaTeX math span (`$...$` / `$$...$$`) inside a projected read-only table cell,
+/// extracted strictly from `pica-editor` CST runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CellMathSpan {
+    /// UTF-8 byte range inside the cell's projected text.
+    pub range: Range<usize>,
+    /// Trimmed LaTeX body source.
+    pub source: String,
+}
+
+/// Optional math rendering context passed into [`table_island_view_with_edit`].
+#[derive(Clone, Copy)]
+pub(crate) struct TableMathContext<'a> {
+    /// Shared asynchronous RaTeX math raster store.
+    pub store: &'a MathStore,
+    /// Window display scale factor (`tx.scale()`).
+    pub scale: f32,
+}
+
 /// Read-only 2D projection of one CST `Table` leaf at a single document revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TableModel {
@@ -61,10 +84,14 @@ pub(crate) struct TableModel {
     pub header: Vec<String>,
     /// Inline styles for each header cell, aligned with [`Self::header`].
     pub header_spans: Vec<Vec<CellRunSpan>>,
+    /// Inline LaTeX math spans for each header cell, aligned with [`Self::header`].
+    pub header_math: Vec<Vec<CellMathSpan>>,
     /// Projected body cell strings row-by-row, each padded to [`Self::columns`].
     pub body: Vec<Vec<String>>,
     /// Inline styles for each body cell, aligned with [`Self::body`].
     pub body_spans: Vec<Vec<Vec<CellRunSpan>>>,
+    /// Inline LaTeX math spans for each body cell, aligned with [`Self::body`].
+    pub body_math: Vec<Vec<Vec<CellMathSpan>>>,
     /// Column alignments parsed from the delimiter row.
     pub alignments: Vec<ColumnAlignment>,
     /// Number of displayed columns (widest row across header and body).
@@ -101,32 +128,39 @@ impl TableModel {
     ) -> Self {
         let columns = table.display_column_count();
         let schema_columns = table.column_count();
+        let table_math_spans = inline_math_spans(rope, runs);
         let cell_rich = |row_idx: usize, col_idx: usize| {
             table.cell_range(row_idx, col_idx).map_or_else(
-                || (String::new(), Vec::new()),
-                |content| projected_cell_rich(rope, runs, &content),
+                || (String::new(), Vec::new(), Vec::new()),
+                |content| projected_cell_rich(rope, runs, &table_math_spans, &content),
             )
         };
         let mut header = Vec::with_capacity(columns);
         let mut header_spans = Vec::with_capacity(columns);
+        let mut header_math = Vec::with_capacity(columns);
         for col in 0..columns {
-            let (txt, sp) = cell_rich(0, col);
+            let (txt, sp, math) = cell_rich(0, col);
             header.push(txt);
             header_spans.push(sp);
+            header_math.push(math);
         }
         let body_count = table.body_row_count();
         let mut body = Vec::with_capacity(body_count);
         let mut body_spans = Vec::with_capacity(body_count);
+        let mut body_math = Vec::with_capacity(body_count);
         for r in 1..=body_count {
             let mut row_texts = Vec::with_capacity(columns);
             let mut row_spans = Vec::with_capacity(columns);
+            let mut row_math = Vec::with_capacity(columns);
             for c in 0..columns {
-                let (txt, sp) = cell_rich(r, c);
+                let (txt, sp, math) = cell_rich(r, c);
                 row_texts.push(txt);
                 row_spans.push(sp);
+                row_math.push(math);
             }
             body.push(row_texts);
             body_spans.push(row_spans);
+            body_math.push(row_math);
         }
         let cell_ranges: Vec<Vec<Option<Range<BufferOffset>>>> = (0..=body_count)
             .map(|r| (0..columns).map(|c| table.cell_range(r, c)).collect())
@@ -136,8 +170,10 @@ impl TableModel {
             range: table.range(),
             header,
             header_spans,
+            header_math,
             body,
             body_spans,
+            body_math,
             alignments: table.alignments().to_vec(),
             columns,
             schema_columns,
@@ -177,10 +213,14 @@ impl TableModel {
 fn projected_cell_rich(
     rope: &Rope,
     runs: &[Run],
+    table_math: &[crate::rich_islands::math::InlineMathSpan],
     content: &Range<BufferOffset>,
-) -> (String, Vec<CellRunSpan>) {
+) -> (String, Vec<CellRunSpan>, Vec<CellMathSpan>) {
     let mut out = String::new();
     let mut spans = Vec::new();
+    let mut math_spans: Vec<CellMathSpan> = Vec::new();
+    let mut active_math_idx: Option<usize> = None;
+
     for run in runs {
         if run.style.contains(RunStyle::SYNTAX) {
             continue;
@@ -191,6 +231,31 @@ fn projected_cell_rich(
             let local_start = out.len();
             out.push_str(&rope.slice(start..end));
             let local_end = out.len();
+
+            if run.style.contains(RunStyle::MATH)
+                && let Some((math_idx, sp)) = table_math
+                    .iter()
+                    .enumerate()
+                    .find(|(_, sp)| start >= sp.body.start && end <= sp.body.end)
+            {
+                let trimmed = rope.slice(sp.body.clone()).trim().to_owned();
+                if !trimmed.is_empty() {
+                    if active_math_idx == Some(math_idx)
+                        && let Some(prev) = math_spans.last_mut()
+                    {
+                        prev.range.end = local_end;
+                    } else {
+                        math_spans.push(CellMathSpan {
+                            range: local_start..local_end,
+                            source: trimmed,
+                        });
+                        active_math_idx = Some(math_idx);
+                    }
+                    continue;
+                }
+            }
+            active_math_idx = None;
+
             if local_end > local_start
                 && run.style.intersects(
                     RunStyle::STRONG
@@ -207,7 +272,7 @@ fn projected_cell_rich(
             }
         }
     }
-    (out, spans)
+    (out, spans, math_spans)
 }
 
 /// Transient UI state for one window's interactive table actions menu and preview overlay.
@@ -604,6 +669,7 @@ pub(crate) fn table_island_view_configured<S: 'static>(
         Some(overlay_layer),
         show_ops_menu,
         None,
+        None,
     )
 }
 
@@ -619,6 +685,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     overlay_layer: Option<&mut Vec<El>>,
     show_ops_menu: bool,
     active_edit: Option<&ActiveCellDisplay>,
+    math_ctx: Option<TableMathContext<'_>>,
 ) -> El {
     let columns = model.columns.max(1);
     let rows = model.rows();
@@ -634,8 +701,8 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     let (tracks, total_min_w) = compute_column_tracks(model);
     let inline_corner_trigger = show_ops_menu && overlay_layer.is_none();
 
-    let header_font = TextStyle::new(13.0, 620.0).lh(19.0);
-    let body_font = TextStyle::new(13.5, 420.0).lh(20.0);
+    let header_font = TextStyle::new(TABLE_HEADER_FONT_SIZE, 620.0).lh(19.0);
+    let body_font = TextStyle::new(TABLE_BODY_FONT_SIZE, 420.0).lh(20.0);
 
     let mut grid = col().w_full();
     if total_min_w > 680.0 {
@@ -652,6 +719,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         true,
         &model.header,
         &model.header_spans,
+        &model.header_math,
         columns,
         &tracks,
         header_font,
@@ -660,6 +728,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         preview_op,
         inline_corner_trigger,
         theme,
+        math_ctx,
         &callbacks,
     );
     grid = grid.child(header_row);
@@ -670,12 +739,14 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
             grid = grid.child(insert_row_bar(&table_key, row_idx, theme));
         }
         let row_spans = model.body_spans.get(idx).map_or(&[][..], Vec::as_slice);
+        let row_math = model.body_math.get(idx).map_or(&[][..], Vec::as_slice);
         grid = grid.child(build_row(
             model,
             row_idx,
             false,
             cells,
             row_spans,
+            row_math,
             columns,
             &tracks,
             body_font,
@@ -684,6 +755,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
             preview_op,
             false,
             theme,
+            math_ctx,
             &callbacks,
         ));
     }
@@ -855,6 +927,7 @@ fn build_row<S: 'static>(
     is_header: bool,
     cells: &[String],
     row_spans: &[Vec<CellRunSpan>],
+    row_math: &[Vec<CellMathSpan>],
     columns: usize,
     tracks: &[GridTrack],
     font: TextStyle,
@@ -863,6 +936,7 @@ fn build_row<S: 'static>(
     preview_op: Option<&TableOp>,
     reserve_corner_trigger: bool,
     theme: WorkbenchTheme,
+    math_ctx: Option<TableMathContext<'_>>,
     callbacks: &TableCallbacks<S>,
 ) -> El {
     let delete_row_hit = matches!(preview_op, Some(TableOp::DeleteRow { row }) if *row == row_idx);
@@ -901,6 +975,7 @@ fn build_row<S: 'static>(
     for col_idx in 0..columns {
         let value = cells.get(col_idx).map_or("", String::as_str);
         let spans = row_spans.get(col_idx).map_or(&[][..], Vec::as_slice);
+        let cell_math = row_math.get(col_idx).map_or(&[][..], Vec::as_slice);
         let cell_edit = active_edit.filter(|e| e.cell == (row_idx, col_idx));
         let extra_pr = reserve_corner_trigger && col_idx + 1 == columns;
         r = r.child(build_cell(
@@ -910,6 +985,7 @@ fn build_row<S: 'static>(
             is_header,
             value,
             spans,
+            cell_math,
             align_of(model.alignment(col_idx)),
             font,
             active_cell == Some((row_idx, col_idx)),
@@ -917,6 +993,7 @@ fn build_row<S: 'static>(
             preview_op,
             extra_pr,
             theme,
+            math_ctx,
             callbacks,
         ));
     }
@@ -931,6 +1008,7 @@ fn build_cell<S: 'static>(
     is_header: bool,
     value: &str,
     cell_spans: &[CellRunSpan],
+    cell_math: &[CellMathSpan],
     align: Align,
     font: TextStyle,
     is_active: bool,
@@ -938,6 +1016,7 @@ fn build_cell<S: 'static>(
     preview_op: Option<&TableOp>,
     reserve_right_pad: bool,
     theme: WorkbenchTheme,
+    math_ctx: Option<TableMathContext<'_>>,
     callbacks: &TableCallbacks<S>,
 ) -> El {
     let label = if value.is_empty() {
@@ -1032,14 +1111,82 @@ fn build_cell<S: 'static>(
         }
         cell = cell.child(t);
     } else if !value.is_empty() {
-        let mut spans = Vec::with_capacity(cell_spans.len());
+        // Resolve ready inline math widgets for this cell at the cell's exact font size & ink.
+        let ready_math: Vec<(Range<usize>, f32, f32, f32, El)> = if let Some(mc) = math_ctx
+            && !cell_math.is_empty()
+        {
+            cell_math
+                .iter()
+                .filter_map(|m| {
+                    let (w, h, baseline, el) =
+                        inline_math_box_sized(mc.store, &m.source, font.size, theme.ink, mc.scale)?;
+                    Some((m.range.clone(), w, h, baseline, el))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let (display_text, inline_boxes, remapped_spans): (
+            String,
+            Vec<(usize, InlineBox, El)>,
+            Vec<CellRunSpan>,
+        ) = if ready_math.is_empty() {
+            (value.to_owned(), Vec::new(), cell_spans.to_vec())
+        } else {
+            let mut out = String::with_capacity(value.len());
+            let mut boxes = Vec::with_capacity(ready_math.len());
+            let mut removed: Vec<(usize, usize)> = Vec::with_capacity(ready_math.len());
+            let mut cursor = 0_usize;
+            for (idx, (range, w, h, baseline, math_el)) in ready_math.into_iter().enumerate() {
+                if range.start < cursor || range.end > value.len() {
+                    continue;
+                }
+                out.push_str(&value[cursor..range.start]);
+                let at = out.len();
+                let math_key = format!("{}-r{row_idx}-c{col_idx}-math-{idx}", model.element_key());
+                boxes.push((
+                    at,
+                    InlineBox::new(w + 4.0, h).baseline(baseline),
+                    row().key(math_key).px(2.0).items_center().child(math_el),
+                ));
+                removed.push((range.start, range.end - range.start));
+                cursor = range.end;
+            }
+            out.push_str(&value[cursor..]);
+            let remap = |pos: usize| -> usize {
+                let mut shift = 0_usize;
+                for &(rstart, rlen) in &removed {
+                    if pos >= rstart + rlen {
+                        shift += rlen;
+                    } else if pos > rstart {
+                        shift += pos - rstart;
+                    }
+                }
+                pos.saturating_sub(shift).min(out.len())
+            };
+            let shifted: Vec<CellRunSpan> = cell_spans
+                .iter()
+                .filter_map(|cs| {
+                    let s = remap(cs.range.start);
+                    let e = remap(cs.range.end);
+                    (s < e).then_some(CellRunSpan {
+                        range: s..e,
+                        style: cs.style,
+                    })
+                })
+                .collect();
+            (out, boxes, shifted)
+        };
+
+        let mut spans = Vec::with_capacity(remapped_spans.len());
         let mut strikes = Vec::new();
         let code_bg = if theme.dark {
             theme.ink.alpha(0.08)
         } else {
             theme.ink.alpha(0.06)
         };
-        for cs in cell_spans {
+        for cs in &remapped_spans {
             let mut sp = Span::new(cs.range.start, cs.range.end);
             if cs.style.contains(RunStyle::STRONG) {
                 sp = sp.bold();
@@ -1063,19 +1210,24 @@ fn build_cell<S: 'static>(
             }
             spans.push(sp);
         }
-        let mut t = text(value)
+        let mut t = text(display_text)
             .font(font)
             .color(theme.ink)
             .align(align)
             .w_full()
             .wrap()
-            .wrap_anywhere()
-            .a11y_hidden();
+            .wrap_anywhere();
+        if inline_boxes.is_empty() {
+            t = t.a11y_hidden();
+        }
         if !spans.is_empty() {
             t = t.spans(spans);
         }
         if !strikes.is_empty() {
             t = t.strikes(strikes);
+        }
+        for (at, slot, widget) in inline_boxes {
+            t = t.inline(at, slot, widget);
         }
         cell = cell.child(t);
     }
@@ -1450,5 +1602,88 @@ mod tests {
             .filter(|e| e.role == "menuitem" || e.role == "menuitemradio")
             .count();
         assert_eq!(menu_items, 10, "all 10 TableOp menu items must be exposed");
+    }
+
+    #[test]
+    fn table_cells_render_inline_math_in_headers_and_body_cells() {
+        let md =
+            "| 函数 $f(x)$ | 导数 $f'(x)$ |\n| --- | --- |\n| **幂函数** $x^2$ 与 `pow` | $2x$ |\n";
+        let (doc, _) = session(md);
+        let model = first_table_model(&doc);
+        assert_eq!(model.header_math[0].len(), 1);
+        assert_eq!(model.header_math[0][0].source, "f(x)");
+        assert_eq!(model.header_math[1][0].source, "f'(x)");
+        assert_eq!(model.body_math[0][0][0].source, "x^2");
+        assert_eq!(model.body_math[0][1][0].source, "2x");
+
+        let math = MathStore::new();
+        let theme = WorkbenchTheme::new(true);
+        // Prime & settle all 4 table formulas.
+        for (src, sz) in [
+            ("f(x)", TABLE_HEADER_FONT_SIZE),
+            ("f'(x)", TABLE_HEADER_FONT_SIZE),
+            ("x^2", TABLE_BODY_FONT_SIZE),
+            ("2x", TABLE_BODY_FONT_SIZE),
+        ] {
+            let _ = inline_math_box_sized(&math, src, sz, theme.ink, 2.0);
+        }
+        let start = std::time::Instant::now();
+        while !math.is_settled() {
+            math.poll();
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        math.poll();
+
+        struct App {
+            model: TableModel,
+            menu: TableMenuState,
+            math: MathStore,
+        }
+        fn view(s: &App, _cx: &mut Cx<App>) -> El {
+            let callbacks = TableCallbacks::<App> {
+                on_cell_click: Rc::new(|_, _, _, _, _| {}),
+                on_toggle_menu: Rc::new(|_, _, _, _| {}),
+                on_close_menu: Rc::new(|_, _| {}),
+                on_hover_op: Rc::new(|_, _, _| {}),
+                on_apply_op: Rc::new(|_, _, _, _| {}),
+            };
+            table_island_view_with_edit(
+                &s.model,
+                &s.menu,
+                WorkbenchTheme::new(true),
+                callbacks,
+                None,
+                false,
+                None,
+                Some(TableMathContext {
+                    store: &s.math,
+                    scale: 2.0,
+                }),
+            )
+        }
+        let mut rt = Runtime::new(
+            App {
+                model,
+                menu: TableMenuState::new(),
+                math,
+            },
+            view,
+            (800.0, 400.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let imgs: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.role == "img")
+            .filter_map(|e| e.label)
+            .collect();
+        for expected in ["f(x)", "f'(x)", "x^2", "2x"] {
+            assert!(
+                imgs.iter().any(|l| l == expected),
+                "table cell formula `{expected}` must render as inline img widget; got {imgs:?}"
+            );
+        }
     }
 }

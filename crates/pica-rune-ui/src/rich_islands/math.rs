@@ -26,8 +26,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ab_glyph::{Font, FontRef, FontVec, GlyphId, OutlineCurve};
 use pica_buffer::{BufferOffset, Rope, TextSource};
-use pica_editor::{LeafKind, ProjectionPolicy, Run, RunStyle, ViewportProjection, present_block};
-use pica_markdown::SyntaxTree;
+use pica_editor::{
+    LeafKind, ProjectionPolicy, Run, RunStyle, TableView, ViewportProjection, present_block,
+};
+use pica_markdown::cst::{
+    InlinePiece, child_of_kind, code_span_text, inline_pieces, text_without_prefixes,
+};
+use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, decode_reference};
 use pica_workbench::render_queue::{RenderCache, Slot};
 use ratex_font::FontId;
 use ratex_font_loader::{OutlineSourceId, ParsedFontSet, SystemFontResolver, outline_cache};
@@ -69,6 +74,170 @@ const MAX_CACHE_BYTES: usize = 48 * 1024 * 1024;
 
 /// Relative scale factor applied to display (`$$ ... $$`) math over body text.
 pub(crate) const BLOCK_MATH_SCALE: f32 = 1.15;
+
+/// Table header cell font size (shared between `table.rs` and background CST warmup).
+pub(crate) const TABLE_HEADER_FONT_SIZE: f32 = 13.0;
+
+/// Table body cell font size (shared between `table.rs` and background CST warmup).
+pub(crate) const TABLE_BODY_FONT_SIZE: f32 = 13.5;
+
+/// Returns the font size used for inline math inside a document leaf (`view.rs`,
+/// `pointer.rs`, and background CST warmup), scaling heading math proportionally
+/// with the heading's typography while keeping prose at `theme.body.size`.
+#[must_use]
+pub(crate) fn leaf_inline_math_size(kind: &LeafKind, theme: WorkbenchTheme) -> f32 {
+    match kind {
+        LeafKind::Heading { level } => {
+            (theme.heading_style(*level).size * 0.90).max(theme.body.size)
+        }
+        _ => theme.body.size,
+    }
+}
+
+/// Returns the `(font_size, ink_color)` used for an Outline heading row at `level`,
+/// keeping Outline math rendering and background CST warmup on identical cache keys.
+#[must_use]
+pub(crate) fn outline_heading_style(level: u8, theme: WorkbenchTheme) -> (f32, Color) {
+    let size = match level {
+        1 => 13.0,
+        2 => 12.5,
+        _ => 12.0,
+    };
+    let color = if level <= 2 { theme.ink } else { theme.muted };
+    (size, color)
+}
+
+/// Ordered inline piece of a heading extracted strictly from `pica-markdown`'s CST.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HeadingPiece {
+    /// Decoded plain text fragment.
+    Text(String),
+    /// Trimmed LaTeX body of an inline math (`$...$` / `$$...$$`) span.
+    InlineMath(String),
+}
+
+/// Extracts ordered plain-text and inline-math pieces from the top-level heading
+/// starting at `heading_start`, strictly reusing `pica-markdown`'s resolved inline CST
+/// (matching `pica_markdown::outline` without regex or a second Markdown parser).
+#[must_use]
+pub(crate) fn heading_inline_pieces(
+    rope: &Rope,
+    tree: &SyntaxTree,
+    heading_start: BufferOffset,
+) -> Option<Vec<HeadingPiece>> {
+    let heading = tree.top_level_block_at(heading_start)?;
+    if heading.kind() != SyntaxKind::Heading {
+        return None;
+    }
+    let content = child_of_kind(&heading, SyntaxKind::InlineContent)?;
+    let resolved = tree.inline(rope, &content);
+    let mut pieces = Vec::new();
+    collect_heading_elements(rope, &resolved.children().collect::<Vec<_>>(), &mut pieces);
+    trim_heading_pieces(&mut pieces);
+    Some(pieces)
+}
+
+fn push_heading_text(pieces: &mut Vec<HeadingPiece>, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    if let Some(HeadingPiece::Text(prev)) = pieces.last_mut() {
+        prev.push_str(text);
+    } else {
+        pieces.push(HeadingPiece::Text(text.to_owned()));
+    }
+}
+
+fn collect_heading_elements(
+    source: &(impl TextSource + ?Sized),
+    children: &[RedElement],
+    out: &mut Vec<HeadingPiece>,
+) {
+    for piece in inline_pieces(source, children) {
+        match piece {
+            InlinePiece::Text(text) => push_heading_text(out, &text),
+            InlinePiece::Node(node) => collect_heading_node(source, node, out),
+        }
+    }
+}
+
+fn collect_heading_node(
+    source: &(impl TextSource + ?Sized),
+    node: &RedNode,
+    out: &mut Vec<HeadingPiece>,
+) {
+    match node.kind() {
+        SyntaxKind::CodeSpan => push_heading_text(out, &code_span_text(source, node, false)),
+        SyntaxKind::InlineMath => {
+            if let Some(body) = child_of_kind(node, SyntaxKind::MathBody) {
+                let raw = text_without_prefixes(source, &body);
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    out.push(HeadingPiece::InlineMath(trimmed.to_owned()));
+                }
+            }
+        }
+        SyntaxKind::Link | SyntaxKind::Image => {
+            if let Some(text_node) = child_of_kind(node, SyntaxKind::LinkText) {
+                let children: Vec<RedElement> = text_node.children().collect();
+                if let Some(inner) = children.get(1..children.len().saturating_sub(1)) {
+                    collect_heading_elements(source, inner, out);
+                }
+            }
+        }
+        SyntaxKind::Autolink => {
+            let raw = text_without_prefixes(source, node);
+            let inner = raw
+                .strip_prefix('<')
+                .map_or(raw.as_str(), |rest| rest.strip_suffix('>').unwrap_or(rest));
+            push_heading_text(out, inner);
+        }
+        SyntaxKind::Escape => {
+            let raw = text_without_prefixes(source, node);
+            push_heading_text(out, raw.get(1..).unwrap_or_default());
+        }
+        SyntaxKind::CharacterReference => {
+            let raw = text_without_prefixes(source, node);
+            let decoded = decode_reference(&raw);
+            push_heading_text(out, decoded.as_deref().unwrap_or(&raw));
+        }
+        SyntaxKind::HardBreak | SyntaxKind::SoftBreak => push_heading_text(out, " "),
+        SyntaxKind::InlineHtml
+        | SyntaxKind::FootnoteRef
+        | SyntaxKind::ContainerPrefix
+        | SyntaxKind::OpenDelim
+        | SyntaxKind::CloseDelim => {}
+        _ => {
+            let children: Vec<RedElement> = node.children().collect();
+            collect_heading_elements(source, &children, out);
+        }
+    }
+}
+
+fn trim_heading_pieces(pieces: &mut Vec<HeadingPiece>) {
+    while let Some(HeadingPiece::Text(first)) = pieces.first_mut() {
+        let trimmed = first.trim_start();
+        if trimmed.is_empty() {
+            pieces.remove(0);
+        } else {
+            if trimmed.len() != first.len() {
+                *first = trimmed.to_owned();
+            }
+            break;
+        }
+    }
+    while let Some(HeadingPiece::Text(last)) = pieces.last_mut() {
+        let trimmed = last.trim_end();
+        if trimmed.is_empty() {
+            pieces.pop();
+        } else {
+            if trimmed.len() != last.len() {
+                *last = trimmed.to_owned();
+            }
+            break;
+        }
+    }
+}
 
 /// Maximum waiting visible requests before oldest entries are dropped.
 const MAX_VISIBLE_WAITING: usize = 256;
@@ -269,7 +438,7 @@ impl MathKey {
         )
     }
 
-    /// Canonical key matching [`inline_math_box`] and [`inline_math_element`] for inline math.
+    /// Canonical key matching [`inline_math_box_sized`] and [`inline_math_element`] for inline math.
     #[must_use]
     pub(crate) fn for_inline(source: &str, theme: WorkbenchTheme, scale: f32) -> Self {
         Self::new(source, false, theme.body.size, theme.ink, scale)
@@ -970,7 +1139,7 @@ fn outline_to_path(
 
 /// Scans `block_range` of an immutable CoW `(rope, tree)` using `pica-editor`'s
 /// canonical CST block projection and returns deduplicated [`MathKey`]s matching
-/// `block_math_element` and `inline_math_box`. Blocks without `'$'` are skipped
+/// `block_math_element` and `inline_math_box_sized`. Blocks without `'$'` are skipped
 /// in O(bytes) without invoking inline CST projection.
 #[must_use]
 pub(crate) fn extract_math_keys_in_range(
@@ -1018,16 +1187,55 @@ pub(crate) fn extract_math_keys_in_range(
                         }
                     }
                 }
+            } else if matches!(leaf.kind, LeafKind::Table) {
+                let header_end = TableView::at(tree, leaf.content_range.start)
+                    .and_then(|tv| {
+                        (0..tv.display_column_count())
+                            .filter_map(|c| tv.cell_range(0, c))
+                            .map(|r| r.end)
+                            .max()
+                    })
+                    .unwrap_or(leaf.content_range.start);
+                for span in inline_math_spans(rope, &leaf.runs) {
+                    if keys.len() >= max_keys {
+                        break;
+                    }
+                    let src = rope.slice(span.body.clone());
+                    if !src.trim().is_empty() {
+                        let font_size = if span.body.end <= header_end {
+                            TABLE_HEADER_FONT_SIZE
+                        } else {
+                            TABLE_BODY_FONT_SIZE
+                        };
+                        let key = MathKey::new(&src, false, font_size, theme.ink, scale);
+                        if seen.insert(key.clone()) {
+                            keys.push(key);
+                        }
+                    }
+                }
             } else {
+                let inline_size = leaf_inline_math_size(&leaf.kind, theme);
+                let outline_style = match leaf.kind {
+                    LeafKind::Heading { level } => Some(outline_heading_style(level, theme)),
+                    _ => None,
+                };
                 for span in inline_math_spans(rope, &leaf.runs) {
                     if keys.len() >= max_keys {
                         break;
                     }
                     let src = rope.slice(span.body);
                     if !src.trim().is_empty() {
-                        let key = MathKey::for_inline(&src, theme, scale);
+                        let key = MathKey::new(&src, false, inline_size, theme.ink, scale);
                         if seen.insert(key.clone()) {
                             keys.push(key);
+                        }
+                        if let Some((out_size, out_color)) = outline_style
+                            && keys.len() < max_keys
+                        {
+                            let out_key = MathKey::new(&src, false, out_size, out_color, scale);
+                            if seen.insert(out_key.clone()) {
+                                keys.push(out_key);
+                            }
                         }
                     }
                 }
@@ -1379,14 +1587,20 @@ impl MathStore {
     }
 
     /// Returns `true` when `source` is already rasterized as a ready inline
-    /// math widget for `(theme, scale)`, without enqueueing background work.
+    /// math widget at `(font_size, color, scale)`, without enqueueing background work.
     #[must_use]
-    pub(crate) fn is_inline_ready(&self, source: &str, theme: WorkbenchTheme, scale: f32) -> bool {
+    pub(crate) fn is_inline_sized_ready(
+        &self,
+        source: &str,
+        font_size: f32,
+        color: Color,
+        scale: f32,
+    ) -> bool {
         let trimmed = source.trim();
         if trimmed.is_empty() {
             return false;
         }
-        let key = MathKey::for_inline(trimmed, theme, scale);
+        let key = MathKey::new(trimmed, false, font_size, color, scale);
         let mut inner = lock(&self.shared.inner);
         matches!(inner.cache.get(&key), Some(Slot::Ready(_)))
     }
@@ -1669,21 +1883,22 @@ pub(crate) fn block_math_element(
     }
 }
 
-/// Renders a ready inline (`$ ... $`) math formula with its exact logical
-/// `(width, height, baseline, element)` for native Rune [`rune::InlineBox`]
-/// embedding inside a Live paragraph line.
+/// Renders a ready inline (`$ ... $`) math formula at an explicit `(font_size, color)`
+/// with its exact logical `(width, height, baseline, element)` for native Rune
+/// [`rune::InlineBox`] embedding inside paragraphs, table cells, and Outline headings.
 #[must_use]
-pub(crate) fn inline_math_box(
+pub(crate) fn inline_math_box_sized(
     store: &MathStore,
     source: &str,
-    theme: WorkbenchTheme,
+    font_size: f32,
+    color: Color,
     scale: f32,
 ) -> Option<(f32, f32, f32, El)> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let key = MathKey::for_inline(trimmed, theme, scale);
+    let key = MathKey::new(trimmed, false, font_size, color, scale);
     match store.lookup(&key) {
         Slot::Ready(raster) => {
             let w = raster.width.max(4.0);
@@ -2096,5 +2311,38 @@ mod tests {
         settle(&store);
         assert!(matches!(store.lookup(&k1), Slot::Ready(_)));
         assert!(matches!(store.lookup(&k2), Slot::Ready(_)));
+    }
+
+    #[test]
+    fn extract_math_keys_in_range_warms_table_cells_and_outline_headings() {
+        let md = "# 微分方程 $y'' + y = 0$\n\n### 均值定理 $f'(c)$\n\n| 函数 $f(x)$ | 导数 |\n| --- | --- |\n| $x^2$ | $2x$ |\n";
+        let rope = Rope::from(md);
+        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+        let theme = WorkbenchTheme::new(true);
+        let keys =
+            extract_math_keys_in_range(&rope, &tree, 0..tree.top_level_count(), theme, 2.0, 64);
+
+        let (h1_sz, h1_col) = outline_heading_style(1, theme);
+        let (h3_sz, h3_col) = outline_heading_style(3, theme);
+        let h1_body_sz = leaf_inline_math_size(&LeafKind::Heading { level: 1 }, theme);
+        let h3_body_sz = leaf_inline_math_size(&LeafKind::Heading { level: 3 }, theme);
+        let expected = [
+            MathKey::new("y'' + y = 0", false, h1_body_sz, theme.ink, 2.0),
+            MathKey::new("y'' + y = 0", false, h1_sz, h1_col, 2.0),
+            MathKey::new("f'(c)", false, h3_body_sz, theme.ink, 2.0),
+            MathKey::new("f'(c)", false, h3_sz, h3_col, 2.0),
+            MathKey::new("f(x)", false, TABLE_HEADER_FONT_SIZE, theme.ink, 2.0),
+            MathKey::new("x^2", false, TABLE_BODY_FONT_SIZE, theme.ink, 2.0),
+            MathKey::new("2x", false, TABLE_BODY_FONT_SIZE, theme.ink, 2.0),
+        ];
+        for key in expected {
+            assert!(
+                keys.contains(&key),
+                "expected pre-warm key `{}` (font_size={}, display={}) in {keys:?}",
+                key.source,
+                key.font_size(),
+                key.display
+            );
+        }
     }
 }

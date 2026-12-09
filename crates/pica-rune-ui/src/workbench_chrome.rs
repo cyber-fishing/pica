@@ -520,7 +520,7 @@ pub(crate) fn sidebar_view(
                 .min_h(0.0)
                 .child(files_el)
         }
-        SidebarTab::Outline => crate::view::outline_section(window_view, cx, window_key),
+        SidebarTab::Outline => crate::view::outline_section(state, window_view, cx, window_key),
         SidebarTab::Search => crate::view::search_section(window_view, cx, window_key),
         SidebarTab::Git => {
             let k_get = window_key.to_owned();
@@ -676,6 +676,7 @@ pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> b
 /// Renders the collapsible, drag-resizable right-side Outline inspector rail
 /// (OpenCode Rune `SplitView` inspector ergonomics).
 pub(crate) fn outline_inspector_view(
+    host: &WorkbenchState,
     window_view: &WindowView<'_>,
     cx: &mut Cx<WorkbenchState>,
     window_key: &str,
@@ -757,7 +758,12 @@ pub(crate) fn outline_inspector_view(
                 .h_full()
                 .min_h(0.0)
                 .clip_rounded(0.0)
-                .child(crate::view::outline_section(window_view, cx, window_key)),
+                .child(crate::view::outline_section(
+                    host,
+                    window_view,
+                    cx,
+                    window_key,
+                )),
         )
 }
 

@@ -23,7 +23,7 @@
 //!   hit's byte offsets are never applied to newer text.
 //!
 //! The views are native Rune elements. They only call back into the host:
-//! [`search_view`] and [`outline_view`] report an [`OpenRequest`] (workspace
+//! [`search_view`] and [`outline_view_with_math`] report an [`OpenRequest`] (workspace
 //! path plus optional [`BufferOffset`] range), and the host decides how to
 //! open the path, move the caret and report errors.
 //!
@@ -1247,6 +1247,19 @@ where
         )
 }
 
+/// Optional CST + math rendering context for [`outline_view_with_math`].
+#[derive(Clone, Copy)]
+pub struct OutlineMathContext<'a> {
+    /// Active document's immutable `Rope`.
+    pub rope: &'a pica_buffer::Rope,
+    /// Active document's canonical `pica-markdown` CST.
+    pub tree: &'a pica_markdown::SyntaxTree,
+    /// Shared asynchronous RaTeX math raster store.
+    pub math: &'a crate::rich_islands::MathStore,
+    /// Window display scale factor (`tx.scale()`).
+    pub scale: f32,
+}
+
 /// Builds the current-document outline panel.
 ///
 /// `refresh` is the host's scheduling hook: it should capture a workspace
@@ -1257,9 +1270,37 @@ where
 /// at the heading title start, so the host reveals the heading without
 /// selecting its title. `dark` resolves the settings theme choice against the
 /// system appearance ([`crate::settings::resolved_dark`]).
+#[cfg(test)]
 pub fn outline_view<S, E>(
     outline: &Outline,
     dark: bool,
+    refresh: impl Fn(&mut S, &mut Tx) + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    report: impl Fn(&mut S, String, &mut Tx) + 'static,
+) -> El
+where
+    S: 'static,
+    E: fmt::Display + 'static,
+{
+    outline_view_with_math(outline, dark, None, refresh, open, report)
+}
+
+/// Builds the current-document outline panel, rendering inline LaTeX math
+/// (`$...$`) inside outline headings using the active document's canonical CST
+/// when `math_ctx` is provided.
+///
+/// `refresh` is the host's scheduling hook: it should capture a workspace
+/// snapshot, call [`Outline::begin`] for the active document and publish the
+/// result.
+///
+/// Clicking a heading calls `open` with the heading's path and an empty range
+/// at the heading title start, so the host reveals the heading without
+/// selecting its title. `dark` resolves the settings theme choice against the
+/// system appearance ([`crate::settings::resolved_dark`]).
+pub fn outline_view_with_math<S, E>(
+    outline: &Outline,
+    dark: bool,
+    math_ctx: Option<OutlineMathContext<'_>>,
     refresh: impl Fn(&mut S, &mut Tx) + 'static,
     open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
     report: impl Fn(&mut S, String, &mut Tx) + 'static,
@@ -1322,6 +1363,7 @@ where
                     entry,
                     path,
                     palette,
+                    math_ctx,
                     Rc::clone(&open),
                     Rc::clone(&report),
                 ));
@@ -1533,6 +1575,7 @@ fn outline_row<S: 'static>(
     entry: &OutlineEntry,
     path: &WorkspacePath,
     palette: SearchPalette,
+    math_ctx: Option<OutlineMathContext<'_>>,
     open: OpenAny<S>,
     report: ReportAny<S>,
 ) -> El {
@@ -1543,6 +1586,21 @@ fn outline_row<S: 'static>(
         &[("level".to_owned(), entry.level.to_string())],
         &format!("Heading level {}", entry.level),
     );
+    let font = match entry.level {
+        1 => TextStyle::new(13.0, 560.0).lh(18.0),
+        2 => TextStyle::new(12.5, 440.0).lh(18.0),
+        _ => TextStyle::new(12.0, 400.0).lh(17.0),
+    };
+    let ink = if entry.title.trim().is_empty() {
+        palette.muted
+    } else if entry.level <= 2 {
+        palette.ink
+    } else {
+        palette.muted
+    };
+
+    let title_el = build_outline_title(index, entry, font, ink, math_ctx);
+
     row()
         .key(outline_entry_key(index))
         .role("option")
@@ -1563,23 +1621,68 @@ fn outline_row<S: 'static>(
         .on_press_tx(move |host, tx| {
             activate(host, request.clone(), &open, &report, tx);
         })
-        .child(
-            text(entry.display_title().to_owned())
-                .font(match entry.level {
-                    1 => TextStyle::new(13.0, 560.0).lh(18.0),
-                    2 => TextStyle::new(12.5, 440.0).lh(18.0),
-                    _ => TextStyle::new(12.0, 400.0).lh(17.0),
-                })
-                .color(if entry.title.trim().is_empty() {
-                    palette.muted
-                } else if entry.level <= 2 {
-                    palette.ink
-                } else {
-                    palette.muted
-                })
-                .truncate()
-                .a11y_hidden(),
-        )
+        .child(title_el)
+}
+
+fn build_outline_title(
+    index: usize,
+    entry: &OutlineEntry,
+    font: TextStyle,
+    ink: Color,
+    math_ctx: Option<OutlineMathContext<'_>>,
+) -> El {
+    if let Some(mc) = math_ctx
+        && let Some(pieces) =
+            crate::rich_islands::heading_inline_pieces(mc.rope, mc.tree, entry.range.start)
+        && pieces
+            .iter()
+            .any(|p| matches!(p, crate::rich_islands::HeadingPiece::InlineMath(_)))
+    {
+        let mut display = String::new();
+        let mut inline_boxes: Vec<(usize, rune::InlineBox, El)> = Vec::new();
+        for (piece_idx, piece) in pieces.into_iter().enumerate() {
+            match piece {
+                crate::rich_islands::HeadingPiece::Text(t) => display.push_str(&t),
+                crate::rich_islands::HeadingPiece::InlineMath(latex) => {
+                    if let Some((w, h, baseline, math_el)) =
+                        crate::rich_islands::inline_math_box_sized(
+                            mc.math, &latex, font.size, ink, mc.scale,
+                        )
+                    {
+                        let at = display.len();
+                        let key = format!("outline-math-{index}-{piece_idx}");
+                        inline_boxes.push((
+                            at,
+                            rune::InlineBox::new(w + 3.0, h).baseline(baseline),
+                            row().key(key).px(1.5).items_center().child(math_el),
+                        ));
+                    } else {
+                        // Keep raw LaTeX readable while typesetting (~2-10ms).
+                        display.push_str(&latex);
+                    }
+                }
+            }
+        }
+        let mut t = text(display)
+            .font(font)
+            .color(ink)
+            .grow(1.0)
+            .min_w(0.0)
+            .truncate();
+        if inline_boxes.is_empty() {
+            t = t.a11y_hidden();
+        }
+        for (at, slot, widget) in inline_boxes {
+            t = t.inline(at, slot, widget);
+        }
+        return t;
+    }
+
+    text(entry.display_title().to_owned())
+        .font(font)
+        .color(ink)
+        .truncate()
+        .a11y_hidden()
 }
 
 fn outline_status(outline: &Outline) -> Option<String> {
@@ -2293,5 +2396,82 @@ mod tests {
             Some("1 match in 1 file")
         );
         assert_eq!(first.path, path);
+    }
+
+    #[test]
+    fn outline_view_with_math_renders_inline_formulas_in_headings() {
+        let md =
+            "# 微分方程 $y'' + y = 0$\n\n## 傅里叶变换 $\\hat{f}(\\xi)$\n\n### 均值定理 $f'(c)$\n";
+        let mut fixture = Fixture::new(&[("math.md", md)]);
+        let (path, doc_id) = fixture.open("math.md");
+        let mut outline = Outline::new();
+        let task = outline.begin(fixture.session.snapshot(), path.clone());
+        assert_eq!(
+            outline.publish(task.run(), |asked| fixture.open_revision(asked)),
+            OutlinePublish::Applied
+        );
+        let session = fixture.session;
+
+        let math = crate::rich_islands::MathStore::new();
+        let theme = crate::theme::WorkbenchTheme::new(true);
+        for (level, src) in [(1_u8, "y'' + y = 0"), (2, r"\hat{f}(\xi)"), (3, "f'(c)")] {
+            let (sz, col) = crate::rich_islands::outline_heading_style(level, theme);
+            let _ = crate::rich_islands::inline_math_box_sized(&math, src, sz, col, 2.0);
+        }
+        let start = std::time::Instant::now();
+        while !math.is_settled() {
+            math.poll();
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        math.poll();
+
+        struct App {
+            session: WorkspaceSession,
+            doc_id: DocumentId,
+            outline: Outline,
+            math: crate::rich_islands::MathStore,
+        }
+        fn view(s: &App, _cx: &mut Cx<App>) -> El {
+            let doc = s.session.document(s.doc_id).unwrap();
+            let id = s.doc_id;
+            outline_view_with_math(
+                &s.outline,
+                true,
+                Some(OutlineMathContext {
+                    rope: doc.text(),
+                    tree: doc.syntax(),
+                    math: &s.math,
+                    scale: 2.0,
+                }),
+                |_: &mut App, _| {},
+                move |_: &mut App, _, _| Ok::<DocumentId, String>(id),
+                |_: &mut App, _, _| {},
+            )
+        }
+        let mut rt = Runtime::new(
+            App {
+                session,
+                doc_id,
+                outline,
+                math,
+            },
+            view,
+            (320.0, 500.0),
+            Env::new(true, 2.0),
+        );
+        rt.frame(0.0);
+        let imgs: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.role == "img")
+            .filter_map(|e| e.label)
+            .collect();
+        for expected in ["y'' + y = 0", r"\hat{f}(\xi)", "f'(c)"] {
+            assert!(
+                imgs.iter().any(|l| l == expected),
+                "outline heading formula `{expected}` must render as inline img widget; got {imgs:?}"
+            );
+        }
     }
 }

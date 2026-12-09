@@ -385,6 +385,7 @@ pub(crate) trait WindowHost: 'static {
     fn math_inline_ready(
         &self,
         _source: &str,
+        _font_size: f32,
         _theme: crate::theme::WorkbenchTheme,
         _scale: f32,
     ) -> bool {
@@ -444,10 +445,14 @@ impl WindowHost for WorkbenchState {
     fn math_inline_ready(
         &self,
         source: &str,
+        font_size: f32,
         theme: crate::theme::WorkbenchTheme,
         scale: f32,
     ) -> bool {
-        self.app.islands.math.is_inline_ready(source, theme, scale)
+        self.app
+            .islands
+            .math
+            .is_inline_sized_ready(source, font_size, theme.ink, scale)
     }
 
     fn route<R>(

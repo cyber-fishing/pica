@@ -32,7 +32,9 @@ use crate::editor_decorations::{QuickFixPopover, diagnostic_squiggle, severity_c
 use crate::input;
 use crate::rich_islands::frontmatter::{frontmatter_island_view, set_frontmatter_draft};
 use crate::rich_islands::highlight::{CodeSource, HighlightSlot};
-use crate::rich_islands::math::{block_math_element, inline_math_box, inline_math_spans};
+use crate::rich_islands::math::{
+    block_math_element, inline_math_box_sized, inline_math_spans, leaf_inline_math_size,
+};
 use crate::rich_islands::media::{
     IMAGE_BOX_POINTS, MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view,
 };
@@ -243,7 +245,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let menubar = menubar_section(state, &window_key, theme, &mut overlays);
     let activity = activity_bar_view(state, &window_key, theme, &mut overlays);
     let sidebar = sidebar_view(state, &window_view, cx, &window_key, theme, &mut overlays);
-    let inspector = outline_inspector_view(&window_view, cx, &window_key, theme);
+    let inspector = outline_inspector_view(state, &window_view, cx, &window_key, theme);
     let inspector_open = outline_inspector_visible(window_view.window);
     let sidebar_open = !window_view.window.sub.sidebar_collapsed || window_view.window.search_open;
     let recovery_banner =
@@ -892,24 +894,43 @@ pub(crate) fn search_section<S: WindowHost>(
         ))
 }
 
-/// The outline section: tracks the active document.
-pub(crate) fn outline_section<S: WindowHost>(
+/// The outline section: tracks the active document and renders inline LaTeX math
+/// inside headings using the active document's canonical CST when `MATH_PREVIEW` is on.
+pub(crate) fn outline_section(
+    host: &WorkbenchState,
     state: &WindowView<'_>,
-    cx: &mut Cx<S>,
+    cx: &mut Cx<WorkbenchState>,
     _key: &str,
 ) -> El {
+    let outline = state.window.search_host.outline();
+    let applied = state.window.settings_panel.applied_settings();
+    let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
+    let active_doc = state.active_document().and_then(|id| {
+        let path = state.document_path(id)?;
+        (outline.path() == Some(path)).then(|| state.workspace.document(id))?
+    });
+    let math_ctx =
+        active_doc
+            .filter(|_| math_enabled)
+            .map(|doc| workspace_search::OutlineMathContext {
+                rope: doc.text(),
+                tree: doc.syntax(),
+                math: &host.app.islands.math,
+                scale: state.window.display_scale.max(1.0),
+            });
     el().key("outline-section")
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .child(workspace_search::outline_view(
-            state.window.search_host.outline(),
+        .child(workspace_search::outline_view_with_math(
+            outline,
             crate::settings::resolved_dark(
                 crate::settings_host::applied_theme_preference(state),
                 cx.system_dark(),
             ),
-            |state, tx| {
-                let key = S::event_key(tx).to_owned();
+            math_ctx,
+            |state: &mut WorkbenchState, tx| {
+                let key = WorkbenchState::event_key(tx).to_owned();
                 state.route(&key, |window| {
                     let active = window
                         .active_document()
@@ -921,8 +942,8 @@ pub(crate) fn outline_section<S: WindowHost>(
                         .refresh_outline(window.workspace, active.as_ref());
                 });
             },
-            open_request::<S>,
-            report::<S>,
+            open_request::<WorkbenchState>,
+            report::<WorkbenchState>,
         ))
 }
 
@@ -2614,6 +2635,12 @@ fn render_semantic_block(
                     ctx.document.revision(),
                 );
                 let callbacks = make_table_callbacks(ctx.window_key);
+                let table_math =
+                    ctx.math_enabled
+                        .then_some(crate::rich_islands::TableMathContext {
+                            store: &ctx.host.app.islands.math,
+                            scale: ctx.scale,
+                        });
                 let table_el = table_island_view_with_edit(
                     &model,
                     &ctx.state.window.sub.table_menu,
@@ -2622,6 +2649,7 @@ fn render_semantic_block(
                     overlays.as_deref_mut(),
                     ctx.table_ops_enabled,
                     active_cell_edit.as_ref(),
+                    table_math,
                 );
                 block_element = block_element.child(wrap_containers(
                     leaf,
@@ -2668,40 +2696,44 @@ fn render_semantic_block(
 
         // Native inline math widgets (`$...$`) replacing raw TeX inline via `InlineBox`,
         // aligned strictly to the math baseline and clickable to place the caret inside.
-        let inline_math_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)> = if ctx
-            .math_enabled
-            && !leaf_revealed
-        {
-            let raw_runs: Vec<pica_editor::Run> = leaf
-                .runs
-                .iter()
-                .map(|r| pica_editor::Run {
-                    range: r.range.clone(),
-                    style: r.style,
-                    class: r.class,
-                    link: r.link.clone(),
-                })
-                .collect();
-            inline_math_spans(ctx.document.text(), &raw_runs)
-                .into_iter()
-                .filter_map(|sp| {
-                    let body_src = ctx.document.text().slice(sp.body.clone()).to_string();
-                    let (w, h, baseline, el) =
-                        inline_math_box(&ctx.host.app.islands.math, &body_src, theme, ctx.scale)?;
-                    let click_at = sp.body.start;
-                    let clickable = el.cursor(Cursor::Pointer).on_press_tx(
-                        move |s: &mut WorkbenchState, tx| {
-                            let k = WorkbenchState::event_key(tx).to_owned();
-                            s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
-                            tx.focus(EDITOR_KEY, false);
-                        },
-                    );
-                    Some((sp.range, w, h, baseline, clickable))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let inline_math_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)> =
+            if ctx.math_enabled && !leaf_revealed {
+                let raw_runs: Vec<pica_editor::Run> = leaf
+                    .runs
+                    .iter()
+                    .map(|r| pica_editor::Run {
+                        range: r.range.clone(),
+                        style: r.style,
+                        class: r.class,
+                        link: r.link.clone(),
+                    })
+                    .collect();
+                let leaf_math_size = leaf_inline_math_size(&leaf.kind, theme);
+                inline_math_spans(ctx.document.text(), &raw_runs)
+                    .into_iter()
+                    .filter_map(|sp| {
+                        let body_src = ctx.document.text().slice(sp.body.clone()).to_string();
+                        let (w, h, baseline, el) = inline_math_box_sized(
+                            &ctx.host.app.islands.math,
+                            &body_src,
+                            leaf_math_size,
+                            theme.ink,
+                            ctx.scale,
+                        )?;
+                        let click_at = sp.body.start;
+                        let clickable = el.cursor(Cursor::Pointer).on_press_tx(
+                            move |s: &mut WorkbenchState, tx| {
+                                let k = WorkbenchState::event_key(tx).to_owned();
+                                s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
+                                tx.focus(EDITOR_KEY, false);
+                            },
+                        );
+                        Some((sp.range, w, h, baseline, clickable))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
 
         // Collect ALL overlapping diagnostics on this leaf (exact buffer spans + metadata).
         let leaf_diags: Vec<(

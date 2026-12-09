@@ -28,7 +28,7 @@
 //!
 //! 1. Render [`crate::workspace_search::search_view`] with
 //!    `schedule` = [`SearchHost::schedule_search`] and
-//!    [`crate::workspace_search::outline_view`] with
+//!    [`crate::workspace_search::outline_view_with_math`] with
 //!    `refresh` = [`SearchHost::refresh_outline`].
 //! 2. Add a per-frame [`SearchHost::drain`] (through `AppSpec::poll`, and
 //!    `SharedWindowSpec::poll` for secondary windows) returning whether
