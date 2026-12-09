@@ -762,7 +762,7 @@ fn the_exported_revision_is_the_one_captured_while_editing_goes_on(cx: &mut Test
     let written = std::fs::read_to_string(default_output(&fx)).expect("output");
     assert!(written.contains("未保存的段落"));
     assert!(!written.contains("导出之后的编辑"));
-    assert_eq!(cx.update(toast_count), 0);
+    assert_eq!(cx.update(toast_count), 1);
 }
 
 #[gpui::test]
@@ -888,6 +888,7 @@ fn a_cancelled_export_leaves_nothing_and_reports_it(cx: &mut TestAppContext) {
     ));
     assert!(!panel.read_with(cx, |panel, _| panel.is_running()));
     assert!(!default_output(&fx).exists());
+    assert_eq!(cx.update(toast_count), 1);
 }
 
 #[gpui::test]
@@ -1033,7 +1034,7 @@ fn a_failed_export_keeps_the_choices_and_the_existing_file(cx: &mut TestAppConte
         ExportFormat::Docx
     );
     assert!(!fx.root.join("笔记 📝.docx").exists());
-    assert_eq!(cx.update(toast_count), 0);
+    assert_eq!(cx.update(toast_count), 1);
 }
 
 #[gpui::test]
@@ -1070,12 +1071,20 @@ fn closing_the_panel_leaves_the_export_and_its_result_in_tasks(cx: &mut TestAppC
     );
     assert_eq!(fx.environment.runs(), 1);
     assert!(default_output(&fx).exists());
-    assert_eq!(cx.update(toast_count), 0);
+    assert_eq!(cx.update(toast_count), 1);
+    cx.update(|window, _| {
+        assert!(window.find("pica-toast-action").visible());
+    });
     cx.update(|window, cx| window.click("task-center-button", cx));
     settle(cx);
     cx.update(|window, _| {
         assert!(window.find("task-center-recent").visible());
-        assert!(window.find_by_label("Reveal in file manager").visible());
+        assert!(
+            window
+                .within("task-center-recent")
+                .find_by_label("Reveal in file manager")
+                .visible()
+        );
     });
 }
 

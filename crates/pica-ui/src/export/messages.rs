@@ -2,7 +2,7 @@
 //! state it describes.
 
 use gpui::SharedString;
-use pica_export::RuntimeStatus;
+use pica_export::{ExportReport, RuntimeStatus};
 
 use super::state::{Check, Failure};
 use super::target::Unavailable;
@@ -67,6 +67,23 @@ pub(crate) fn unavailable_message(reason: Unavailable) -> SharedString {
         Unavailable::Resource => "export.unavailable_resource",
         Unavailable::Settings => "export.unavailable_settings",
     })
+}
+
+/// The success sentence: which revision went where, and for a portable
+/// directory how many media files came with it and what was left out.
+pub(crate) fn success_message(report: &ExportReport) -> SharedString {
+    let args = [
+        arg("revision", report.revision.get()),
+        arg("path", report.output.display()),
+        arg("assets", report.assets),
+        arg("skipped", report.skipped.len()),
+    ];
+    let key = match (report.portable, report.skipped.is_empty()) {
+        (false, _) => "export.done",
+        (true, true) => "export.done_portable",
+        (true, false) => "export.done_portable_skipped",
+    };
+    i18n::text(key, &args, "Exported")
 }
 
 /// Why an export did not produce a file.

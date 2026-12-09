@@ -2227,6 +2227,15 @@ export:
   unavailable_settings:
     en: "The settings page cannot be exported. Switch to a Markdown document."
     zh-CN: "设置页无法导出，请切换到 Markdown 文档。"
+  done:
+    en: "Exported revision %{revision} to %{path}"
+    zh-CN: "已导出修订 %{revision} 到 %{path}"
+  done_portable:
+    en: "Exported revision %{revision} to the folder %{path} (%{assets} media files)"
+    zh-CN: "已导出修订 %{revision} 到文件夹 %{path}（%{assets} 个媒体文件）"
+  done_portable_skipped:
+    en: "Exported revision %{revision} to the folder %{path} (%{assets} media files); %{skipped} missing or oversized files were left out and appear as their description text."
+    zh-CN: "已导出修订 %{revision} 到文件夹 %{path}（%{assets} 个媒体文件）；%{skipped} 个缺失或过大的文件未导出，正文中只保留其说明文字。"
   reveal:
     en: "Reveal in file manager"
     zh-CN: "在文件管理器中显示"

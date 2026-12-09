@@ -13,8 +13,10 @@ use pica_export::{ExportError, ExportJob, ExportReport, ExportStage};
 use super::messages;
 use super::options::portable_file_name;
 use super::panel::{ExportEvent, ExportPanel};
-use super::state::Failure;
+use super::state::{Failure, Run};
 use super::target::ExportTarget;
+use crate::components::{ToastKind, toast, toast_with_action};
+use crate::i18n;
 use crate::task_center::work::{self, ProgressReporter};
 use crate::task_center::{Completion, Phase, Progress, ResultAction, Scope, TaskHandle, TaskKind};
 
@@ -144,11 +146,12 @@ impl ExportPanel {
                     });
                 })
                 .await;
-            let _ = this.update(cx, |panel, cx| {
+            let _ = this.update_in(cx, |panel, window, cx| {
                 finish_task(task, &result, cx);
                 if panel.state.finish_run(generation, result) {
                     panel.active = None;
                     panel.finished = None;
+                    panel.announce(window, cx);
                     cx.emit(ExportEvent::Finished);
                     cx.notify();
                 }
@@ -181,6 +184,40 @@ impl ExportPanel {
             },
             timeout: EXPORT_TIMEOUT,
         })
+    }
+
+    /// Tells the user, outside the panel and task center, how the export ended.
+    fn announce(&self, window: &mut Window, cx: &mut App) {
+        match self.state.run() {
+            Run::Succeeded(report) => {
+                let output = report.output.clone();
+                toast_with_action(
+                    window,
+                    cx,
+                    ToastKind::Success,
+                    messages::success_message(report),
+                    i18n::tr("export.reveal"),
+                    move |_, cx| cx.reveal_path(&output),
+                );
+            }
+            Run::Failed(Failure::Cancelled) => {
+                toast(
+                    window,
+                    cx,
+                    ToastKind::Info,
+                    messages::failure_message(&Failure::Cancelled),
+                );
+            }
+            Run::Failed(failure) => {
+                toast(
+                    window,
+                    cx,
+                    ToastKind::Error,
+                    messages::failure_message(failure),
+                );
+            }
+            Run::Idle | Run::Running { .. } | Run::Rejected(_) => {}
+        }
     }
 
     /// Cancels the running export and waits, for a short while, until its
