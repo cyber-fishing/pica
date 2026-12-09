@@ -7,14 +7,14 @@
 
 mod commands_support;
 
-use commands_support::{apply, chain_kinds, check, check_none, html, open};
+use commands_support::{apply, chain_kinds, check, check_none, html, open, open_with};
 use pica_buffer::TextSource;
 use pica_editor::commands::{
     InlineFormat, backspace, enter, indent, insert_link, outdent, paste, set_heading_level,
     toggle_inline,
 };
 use pica_editor::{DocumentSession, PaneState};
-use pica_markdown::{RedNode, SyntaxKind};
+use pica_markdown::{DialectFlags, RedNode, SyntaxKind};
 
 type Tx = Option<pica_buffer::Transaction>;
 
@@ -376,13 +376,24 @@ fn toggle_inline_refuses_wraps_that_do_not_parse_as_the_node() {
     for (notation, formats) in [
         ("«foo\\»", vec![Strong, Emphasis]),
         ("x«\"foo\"»y", vec![Strong, Emphasis]),
-        ("中文«，好»文", vec![Strong, Emphasis]),
         ("*a*«b»", vec![Emphasis]),
         ("**a**«b»", vec![Strong]),
         ("**a«b** c»d", vec![Strong, Emphasis]),
     ] {
         for format in formats {
             check_none(notation, toggle(format));
+        }
+    }
+
+    let mut strict = DialectFlags::pica();
+    strict.cjk_friendly_emphasis = false;
+    for crlf in [false, true] {
+        for format in [Strong, Emphasis] {
+            let editor = open_with("中文«，好»文", crlf, strict);
+            assert!(
+                toggle_inline(&editor.session, editor.pane_state(), format).is_none(),
+                "strict CJK-adjacent wrap must stay literal (crlf: {crlf})"
+            );
         }
     }
 }
@@ -398,6 +409,16 @@ fn toggle_inline_still_wraps_what_verifies() {
         toggle(InlineFormat::Strikethrough),
     );
     check("中文«，好»文", "中文`«，好»`文", toggle(InlineFormat::Code));
+    check(
+        "中文«，好»文",
+        "中文**«，好»**文",
+        toggle(InlineFormat::Strong),
+    );
+    check(
+        "中文«，好»文",
+        "中文*«，好»*文",
+        toggle(InlineFormat::Emphasis),
+    );
     check("«foo\\»", "`«foo\\»`", toggle(InlineFormat::Code));
     check("x«\"foo\"»y", "x`«\"foo\"»`y", toggle(InlineFormat::Code));
     check("«你好»", "**«你好»**", toggle(InlineFormat::Strong));

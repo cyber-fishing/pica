@@ -5,8 +5,9 @@
 
 mod common;
 
-use common::{path, workspace, write};
-use pica_workspace::WorkspaceError;
+use common::{path, workspace, workspace_with, write};
+use pica_markdown::{DiagnosticCode, DialectFlags, HtmlOptions, render_html};
+use pica_workspace::{WorkspaceConfig, WorkspaceError};
 
 #[test]
 fn same_id_for_different_spellings() {
@@ -23,6 +24,51 @@ fn same_id_for_different_spellings() {
     assert_eq!(ws.find_open(&path(&ws, "x.md")), Some(a));
     assert_eq!(ws.open_documents().count(), 1);
     assert_eq!(ws.document_path(a).unwrap().as_str(), "x.md");
+}
+
+#[test]
+fn workspace_default_enables_cjk_emphasis_and_config_can_disable_it() {
+    let source = "这是**内容（括号）**后面\n";
+    let (_dir, mut default_ws) = workspace();
+    write(default_ws.root(), "cjk.md", source);
+    let id = default_ws
+        .open_document(&path(&default_ws, "cjk.md"))
+        .unwrap();
+    let document = default_ws.document(id).unwrap();
+    assert!(document.syntax().dialect().cjk_friendly_emphasis);
+    assert_eq!(
+        render_html(document.syntax(), document.text(), HtmlOptions::default()),
+        "<p>这是<strong>内容（括号）</strong>后面</p>\n"
+    );
+    assert!(
+        !default_ws
+            .diagnostics(document)
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::Vmd006)
+    );
+
+    let mut dialect = DialectFlags::pica();
+    dialect.cjk_friendly_emphasis = false;
+    let (_dir, mut strict_ws) = workspace_with(WorkspaceConfig {
+        dialect,
+        ..WorkspaceConfig::default()
+    });
+    write(strict_ws.root(), "cjk.md", source);
+    let id = strict_ws
+        .open_document(&path(&strict_ws, "cjk.md"))
+        .unwrap();
+    let document = strict_ws.document(id).unwrap();
+    assert!(!document.syntax().dialect().cjk_friendly_emphasis);
+    assert_eq!(
+        render_html(document.syntax(), document.text(), HtmlOptions::default()),
+        "<p>这是**内容（括号）**后面</p>\n"
+    );
+    assert!(
+        strict_ws
+            .diagnostics(document)
+            .iter()
+            .any(|diagnostic| diagnostic.code == DiagnosticCode::Vmd006)
+    );
 }
 
 #[test]

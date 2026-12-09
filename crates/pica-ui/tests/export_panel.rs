@@ -728,6 +728,21 @@ fn pdf_is_exportable_with_the_bundled_runtime(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cjk_emphasis_reaches_export_through_the_default_workspace_dialect(cx: &mut TestAppContext) {
+    let (fx, cx) = fixture(cx, Machine::Ready);
+    std::fs::write(fx.root.join(NOTE), "这是**内容（括号）**后面\n").expect("CJK note");
+    open_note(&fx, cx);
+    let panel = open_panel(&fx, cx);
+
+    start(&panel, cx);
+    settle(cx);
+
+    let written = std::fs::read_to_string(default_output(&fx)).expect("export output");
+    assert!(written.contains("\"Strong\""), "{written}");
+    assert!(written.contains("内容（括号）"), "{written}");
+}
+
+#[gpui::test]
 fn the_exported_revision_is_the_one_captured_while_editing_goes_on(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx, Machine::Ready);
     open_note(&fx, cx);

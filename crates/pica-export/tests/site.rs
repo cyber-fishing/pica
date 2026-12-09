@@ -8,7 +8,12 @@ mod site_support;
 
 use std::path::Path;
 
-use pica_export::{CancelToken, ExportError, SiteBuildProgress, SiteIssueKind, SiteProgress};
+use pica_export::{
+    AstOptions, CancelToken, ExportError, SiteBuildProgress, SiteIssueKind, SiteProgress,
+    collect_pages, to_pandoc,
+};
+use pica_markdown::DialectFlags;
+use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use serde_json::Value;
 use site_support::{Fake, article_urls, find_div, job, run, runtime, urls, workspace};
 
@@ -31,6 +36,33 @@ fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
 }
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\nnot really";
+
+#[test]
+fn site_page_collection_uses_the_workspace_dialect() {
+    let notes = workspace(&[("cjk.md", "这是**内容（括号）**后面\n".as_bytes())]);
+    let session = WorkspaceSession::open(notes.path(), WorkspaceConfig::default()).unwrap();
+    let pages = collect_pages(&session).unwrap();
+    assert_eq!(pages.len(), 1);
+    assert!(pages[0].tree.dialect().cjk_friendly_emphasis);
+    let json = to_pandoc(&pages[0].tree, &pages[0].source, &AstOptions::default()).to_json();
+    assert!(json.contains("\"Strong\""), "{json}");
+
+    let mut dialect = DialectFlags::pica();
+    dialect.cjk_friendly_emphasis = false;
+    let session = WorkspaceSession::open(
+        notes.path(),
+        WorkspaceConfig {
+            dialect,
+            ..WorkspaceConfig::default()
+        },
+    )
+    .unwrap();
+    let pages = collect_pages(&session).unwrap();
+    assert_eq!(pages.len(), 1);
+    assert!(!pages[0].tree.dialect().cjk_friendly_emphasis);
+    let json = to_pandoc(&pages[0].tree, &pages[0].source, &AstOptions::default()).to_json();
+    assert!(!json.contains("\"Strong\""), "{json}");
+}
 
 #[test]
 fn a_multi_folder_workspace_becomes_a_linked_site() {

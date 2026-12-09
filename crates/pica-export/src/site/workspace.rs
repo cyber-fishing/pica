@@ -45,7 +45,7 @@ pub fn collect_pages_cancellable(
             let bytes = std::fs::read(&absolute).map_err(|error| {
                 ExportError::io(format!("reading {}", absolute.display()), error)
             })?;
-            SitePage::from_bytes(file.as_str(), &bytes)
+            SitePage::from_bytes_with_dialect(file.as_str(), &bytes, session.config().dialect)
         })
         .collect()
 }
@@ -79,19 +79,33 @@ pub fn collect_listed_files(session: &WorkspaceSession) -> Result<HashSet<String
 }
 
 impl SitePage {
-    /// Decodes and parses the bytes of one Markdown file.
+    /// Decodes and parses the bytes of one Markdown file with the Pica default
+    /// dialect.
     ///
     /// # Errors
     ///
     /// Bytes that are not UTF-8.
     pub fn from_bytes(path: &str, bytes: &[u8]) -> Result<Self, ExportError> {
+        Self::from_bytes_with_dialect(path, bytes, DialectFlags::pica())
+    }
+
+    /// Decodes and parses the bytes of one Markdown file with `dialect`.
+    ///
+    /// # Errors
+    ///
+    /// Bytes that are not UTF-8.
+    pub fn from_bytes_with_dialect(
+        path: &str,
+        bytes: &[u8],
+        dialect: DialectFlags,
+    ) -> Result<Self, ExportError> {
         let (source, _) = BufferMetadata::decode(bytes).map_err(|error| {
             ExportError::io(
                 format!("decoding {path}"),
                 std::io::Error::new(std::io::ErrorKind::InvalidData, error.to_string()),
             )
         })?;
-        let tree = SyntaxTree::parse(&source, DialectFlags::pica());
+        let tree = SyntaxTree::parse(&source, dialect);
         Ok(Self {
             path: path.to_owned(),
             source,

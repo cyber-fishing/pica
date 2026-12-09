@@ -53,7 +53,7 @@ pub struct DialectFlags {
 }
 ```
 
-### 3.4 CJK 友好的强调 flanking（独立开关，默认关闭）
+### 3.4 CJK 友好的强调 flanking（独立开关，Pica 默认开启）
 
 `cjk_friendly_emphasis` 实现 [markdown-cjk-friendly](https://github.com/tats-u/markdown-cjk-friendly)（CommonMark issue #650）对 CommonMark §6.2 flanking 规则的修订，只影响 `*`、`_` 与作为 GFM 删除线的 `~`/`~~` 的开闭判定：
 
@@ -62,7 +62,7 @@ pub struct DialectFlags {
 - CJK 码位表由 `crates/pica-markdown/tools/gen_cjk.py` 从 Unicode 18.0.0 数据生成（`src/inline/cjk_table.rs`），不手改。
 - Pica 扩展 `^` 与单波浪 `~...~` 下标不在修订范围内，始终保持严格规则；GFM 模式下未启用下标的单 `~` 仍是删除线。
 
-它**不属于任何方言层**：`commonmark()`/`gfm()`/`pica()` 三个预设都关闭它。原因是它会改变合法 CommonMark 文档的读法（例如 `这是**内容（括号）**后面`），所以必须按工作区显式开启。开启后：
+它是**独立开关**，不随 GFM 层自动开启：`commonmark()` 与 `gfm()` 保持严格 CommonMark flanking，`pica()` 和 `WorkspaceConfig::default()` 默认开启。它会改变合法 CommonMark 文档的读法（例如 `这是**内容（括号）**后面`），因此调用方仍可通过 `WorkspaceConfig.dialect` 按工作区显式覆盖或关闭。开启后：
 
 - 官方 652 个 CommonMark 案例渲染结果与关闭时逐字节一致（语料不含 CJK/假名/谚文/变体选择符）。
 - 增量等价成立：flanking 只在行内解析时重算。

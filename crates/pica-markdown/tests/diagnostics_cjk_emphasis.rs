@@ -10,10 +10,10 @@
 
 mod diagnostics_support;
 
-use diagnostics_support::{apply, diags};
+use diagnostics_support::apply;
 use pica_markdown::{
-    CodeAction, CodeActionKind, Diagnostic, DiagnosticCode, DialectFlags, RedNode, SyntaxKind,
-    SyntaxTree, diagnostics, render_html,
+    CodeAction, CodeActionKind, Diagnostic, DiagnosticCode, DiagnosticSet, DialectFlags, RedNode,
+    SyntaxKind, SyntaxTree, diagnostics, render_html,
 };
 
 const VMD006: DiagnosticCode = DiagnosticCode::Vmd006;
@@ -26,8 +26,15 @@ const FORMATTING: [SyntaxKind; 5] = [
     SyntaxKind::Subscript,
 ];
 
+fn strict_diagnostics(text: &str) -> DiagnosticSet {
+    let mut dialect = DialectFlags::pica();
+    dialect.cjk_friendly_emphasis = false;
+    let tree = SyntaxTree::parse(text, dialect);
+    diagnostics(&tree, text)
+}
+
 fn with_code(text: &str) -> Vec<Diagnostic> {
-    diags(text)
+    strict_diagnostics(text)
         .iter()
         .filter(|diagnostic| diagnostic.code == VMD006)
         .cloned()
@@ -257,7 +264,7 @@ fn assert_valid_fix(text: &str, diagnostic: &Diagnostic) -> String {
     // A fix always removes its own diagnostic: the delimiter is no longer
     // blocked once a space sits beside it.
     let moved = |offset: usize| offset + pads.iter().filter(|&&pad| pad <= offset).count();
-    let after = diags(&fixed);
+    let after = strict_diagnostics(&fixed);
     assert!(
         !after.iter().any(|other| other.code == VMD006
             && other.span.start.get() == moved(span_start)

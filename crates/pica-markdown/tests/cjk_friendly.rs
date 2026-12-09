@@ -289,12 +289,16 @@ fn pica_extensions_keep_strict_flanking_under_the_switch() {
 }
 
 #[test]
-fn the_switch_is_off_in_every_preset_and_trees_keep_their_dialect() {
+fn only_the_pica_preset_enables_the_switch_and_trees_keep_their_dialect() {
     assert!(!DialectFlags::commonmark().cjk_friendly_emphasis);
     assert!(!DialectFlags::gfm().cjk_friendly_emphasis);
-    assert!(!DialectFlags::pica().cjk_friendly_emphasis);
-    assert!(!DialectFlags::default().cjk_friendly_emphasis);
+    assert!(DialectFlags::pica().cjk_friendly_emphasis);
+    assert!(DialectFlags::default().cjk_friendly_emphasis);
     let text = "这是**内容（括号）**后面\n";
+    assert_eq!(
+        html(text, DialectFlags::pica()),
+        "<p>这是<strong>内容（括号）</strong>后面</p>\n"
+    );
     let strict = SyntaxTree::parse(text, DialectFlags::commonmark());
     let friendly = SyntaxTree::parse(text, cjk_friendly());
     assert_eq!(strict.dialect(), DialectFlags::commonmark());
