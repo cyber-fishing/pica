@@ -38,18 +38,33 @@ use rune::{Cx, El, KeyEvent, el};
 use crate::state::{WindowHost, WindowView, WorkbenchRead};
 use crate::theme::WorkbenchTheme;
 
+fn env_theme_override() -> Option<ThemeSetting> {
+    match std::env::var("PICA_THEME")
+        .ok()?
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "dark" => Some(ThemeSetting::Dark),
+        "light" => Some(ThemeSetting::Light),
+        _ => None,
+    }
+}
+
 /// The theme every workbench surface paints with: the committed or previewed
-/// settings resolved against the host appearance.
+/// settings resolved against the host appearance (with optional `PICA_THEME=light|dark`
+/// override matching GPUI).
 ///
 /// A preview applied from any window is shared application state, so this
 /// derivation is identical in every window until the preview is saved or
 /// cancelled.
 #[must_use]
 pub(crate) fn applied_theme(state: &impl WorkbenchRead, system_dark: bool) -> WorkbenchTheme {
-    crate::settings::workbench_theme(
-        &state.window().settings_panel.applied_settings(),
-        system_dark,
-    )
+    let mut settings = state.window().settings_panel.applied_settings();
+    if let Some(forced) = env_theme_override() {
+        settings.appearance.theme = forced;
+    }
+    crate::settings::workbench_theme(&settings, system_dark)
 }
 
 /// The applied document typography for the editor layout (block and leaf
@@ -63,12 +78,14 @@ pub(crate) fn applied_typography(state: &impl WorkbenchRead) -> TypographySettin
 /// still honor the light/dark choice (the search and outline panels).
 #[must_use]
 pub(crate) fn applied_theme_preference(state: &impl WorkbenchRead) -> ThemeSetting {
-    state
-        .window()
-        .settings_panel
-        .applied_settings()
-        .appearance
-        .theme
+    env_theme_override().unwrap_or_else(|| {
+        state
+            .window()
+            .settings_panel
+            .applied_settings()
+            .appearance
+            .theme
+    })
 }
 
 /// Mounts the settings page for the window `window_key`.

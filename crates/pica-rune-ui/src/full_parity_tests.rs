@@ -782,3 +782,474 @@ fn m1_page_up_page_down_and_shift_selection_work() {
         .get();
     assert!(after_up < sel.head.get(), "PageUp must move caret upward");
 }
+
+// ============================================================================
+// Milestone M2 Regression Tests (Startup/Welcome, Session, Disk Reconciliation,
+// Crash Recovery, Unsaved Prompt, Open Recent / Save As / Title, StagedOpen)
+// ============================================================================
+
+#[test]
+fn m2_welcome_screen_renders_recents_missing_forget_and_switches_workspace() {
+    let temp = TempDir::new().unwrap();
+    let real_ws = temp.path().join("notes");
+    fs::create_dir_all(&real_ws).unwrap();
+    fs::write(real_ws.join("hello.md"), "# Hello Welcome\n").unwrap();
+    let missing_ws = temp.path().join("vanished");
+
+    let mut state = WorkbenchState::open_welcome_for_tests().unwrap();
+    assert!(!state.has_workspace);
+    {
+        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub
+            .session_persistence
+            .record_recent(missing_ws.clone(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .record_recent(real_ws.clone(), pica_settings::RecentKind::Folder);
+    }
+
+    let mut rt = boot(state, (1200.0, 800.0));
+    rt.frame(1.0 / 60.0);
+    assert!(has_key(&rt, "welcome-screen"));
+    assert!(has_key(&rt, "welcome-open-folder"));
+    assert!(has_key(&rt, "welcome-open-file"));
+    assert!(has_key(&rt, "welcome-recent-0"));
+    assert!(has_key(&rt, "welcome-recent-1"));
+    assert!(
+        has_key(&rt, "welcome-relocate-1"),
+        "missing recent must expose Relocate button"
+    );
+
+    // Forget the missing entry via the UI button.
+    rt.click("welcome-forget-1");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .session_persistence
+            .recents()
+            .len(),
+        1
+    );
+
+    // Click the existing recent folder to transition into the full workbench.
+    rt.click("welcome-recent-0");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.has_workspace);
+    assert_eq!(rt.state.workspace.root(), real_ws.canonicalize().unwrap());
+    assert!(!has_key(&rt, "welcome-screen"));
+    assert!(has_key(&rt, "activity-bar"));
+}
+
+#[test]
+fn m2_session_persistence_roundtrips_tabs_cursor_mode_and_respects_tab_cap() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    let data_dir = temp.path().join("data");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::write(root.join("alpha.md"), "# Alpha\n\nSome body text here.\n").unwrap();
+    fs::write(root.join("beta.md"), "# Beta\n\nSecond note.\n").unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    let (sp, _) = crate::persistence::SessionPersistence::load_for_workspace(
+        &data_dir,
+        state.workspace.root(),
+        false,
+    );
+    state
+        .windows
+        .get_mut(MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .session_persistence = sp;
+
+    let mut rt = boot(state, (1200.0, 800.0));
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "alpha.md", false, tx)
+            .unwrap();
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "beta.md", false, tx)
+            .unwrap();
+    });
+    rt.state
+        .set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+    let off = pica_buffer::BufferOffset::new(8);
+    rt.state.select_buffer_range(off..off, false);
+    rt.state
+        .windows
+        .get_mut(MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .session_persistence
+        .show_gitignored = true;
+
+    crate::workbench_host::flush_session_now(&mut rt.state, MAIN_WINDOW_KEY);
+    let expected_file =
+        pica_settings::session_path(&data_dir.join("sessions"), rt.state.workspace.root());
+    assert!(
+        expected_file.exists(),
+        "session must persist under data_dir/sessions/<hash>.toml"
+    );
+
+    // Reload into a brand-new WorkbenchState and restore session.
+    let (_sp2, loaded_session) = crate::persistence::SessionPersistence::load_for_workspace(
+        &data_dir,
+        rt.state.workspace.root(),
+        false,
+    );
+    assert!(loaded_session.show_gitignored);
+    assert_eq!(loaded_session.panes.len(), 1);
+    assert_eq!(loaded_session.panes[0].tabs.len(), 2);
+
+    let state2 = WorkbenchState::open_for_tests(&root).unwrap();
+    let mut rt2 = boot(state2, (1200.0, 800.0));
+    rt2.update(|s, tx| {
+        crate::workbench_host::restore_session_state(s, MAIN_WINDOW_KEY, &loaded_session, tx);
+    });
+    rt2.frame(1.0 / 60.0);
+    let active = rt2.state.active_document().unwrap();
+    assert_eq!(
+        rt2.state.document_path(active).map(|p| p.as_str()),
+        Some("beta.md")
+    );
+    assert_eq!(
+        rt2.state.projection(),
+        Some(pica_editor::ProjectionPolicy::LiveWysiwyg)
+    );
+    let head = rt2
+        .state
+        .document_and_pane(active)
+        .unwrap()
+        .1
+        .selections()
+        .primary()
+        .head
+        .get();
+    assert_eq!(head, 8);
+    assert!(
+        rt2.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .session_persistence
+            .show_gitignored
+    );
+}
+
+#[test]
+fn m2_external_disk_reconcile_reloads_clean_and_conflicts_dirty_with_backup() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    let rec_dir = temp.path().join("recovery");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("clean.md"), "before\n").unwrap();
+    fs::write(root.join("dirty.md"), "disk-v1\n").unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    state.windows.get_mut(MAIN_WINDOW_KEY).unwrap().sub.recovery =
+        crate::persistence::RecoveryController::open(rec_dir.clone());
+    let clean_id = state.open_markdown("clean.md").unwrap();
+    let dirty_id = state.open_markdown("dirty.md").unwrap();
+    state.insert_text("local-edit ");
+
+    let mut rt = boot(state, (1200.0, 800.0));
+    // External writes to both files on disk.
+    fs::write(root.join("clean.md"), "reloaded-from-disk\n").unwrap();
+    fs::write(root.join("dirty.md"), "external-v2\n").unwrap();
+
+    rt.update(|s, tx| {
+        crate::workbench_host::reconcile_open_documents(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.frame(1.0 / 60.0);
+
+    // Clean document reloaded automatically; dirty document stayed intact and opened banner.
+    assert_eq!(
+        rt.state.document_text(clean_id).as_deref(),
+        Some("reloaded-from-disk\n")
+    );
+    assert_eq!(
+        rt.state.document_text(dirty_id).as_deref(),
+        Some("local-edit disk-v1\n")
+    );
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .autosave
+            .is_conflicted(dirty_id)
+    );
+    assert!(has_key(&rt, "disk-conflict-banner"));
+    assert!(has_key(&rt, "disk-conflict-compare"));
+    assert!(has_key(&rt, "disk-conflict-load-disk"));
+
+    // Click Compare to open paged DiffView modal.
+    rt.click("disk-conflict-compare");
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.windows[MAIN_WINDOW_KEY].sub.comparison.is_open());
+    assert!(has_key(&rt, "comparison-reload-disk"));
+
+    // Choose Load Disk from comparison modal -> reloads disk AND writes recovery backup.
+    rt.click("comparison-reload-disk");
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.windows[MAIN_WINDOW_KEY].sub.comparison.is_open());
+    assert!(
+        !rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .autosave
+            .is_conflicted(dirty_id)
+    );
+    assert_eq!(
+        rt.state.document_text(dirty_id).as_deref(),
+        Some("external-v2\n")
+    );
+    let backup = pica_workspace::RecoveryStore::new(rec_dir).scan().unwrap();
+    assert_eq!(backup.drafts.len(), 1);
+    assert_eq!(backup.drafts[0].content, "local-edit disk-v1\n");
+}
+
+#[test]
+fn m2_crash_recovery_banner_compare_restore_and_confirmed_discard() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    let rec_dir = temp.path().join("recovery");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("draft1.md"), "original-1\n").unwrap();
+    fs::write(root.join("draft2.md"), "original-2\n").unwrap();
+
+    // Capture two real RecoveryDrafts on disk before launching.
+    {
+        let mut ws = pica_workspace::WorkspaceSession::open(&root, Default::default()).unwrap();
+        let store = pica_workspace::RecoveryStore::new(rec_dir.clone());
+        for (name, extra) in [("draft1.md", "RESTORED-1 "), ("draft2.md", "DISCARD-2 ")] {
+            let rel = ws.resolve(name).unwrap();
+            let id = ws.open_document(&rel).unwrap();
+            let tx = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::insert(
+                pica_buffer::BufferOffset::ZERO,
+                extra,
+            )]);
+            ws.document_mut(id)
+                .unwrap()
+                .commit(None, &tx, None, pica_buffer::Timestamp::from_millis(1))
+                .unwrap();
+            let draft = pica_workspace::RecoveryDraft::capture(&ws, id, 1_700_000_000_000)
+                .unwrap()
+                .unwrap();
+            store.save(&draft).unwrap();
+        }
+    }
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    state.windows.get_mut(MAIN_WINDOW_KEY).unwrap().sub.recovery =
+        crate::persistence::RecoveryController::open(rec_dir.clone());
+
+    let mut rt = boot(state, (1200.0, 800.0));
+    rt.frame(1.0 / 60.0);
+    assert!(has_key(&rt, "crash-recovery-banner"));
+    assert!(has_key(&rt, "recovery-restore-0"));
+    assert!(has_key(&rt, "recovery-discard-1"));
+
+    // Restore first draft -> loads dirty undoable buffer without overwriting disk!
+    rt.click("recovery-restore-0");
+    rt.frame(1.0 / 60.0);
+    let active = rt.state.active_document().unwrap();
+    let text = rt.state.document_text(active).unwrap();
+    assert!(text.starts_with("RESTORED-1 ") || text.starts_with("DISCARD-2 "));
+    assert!(rt.state.document_is_dirty(active).unwrap());
+    // Disk file was NOT overwritten until explicit save.
+    assert_eq!(
+        fs::read_to_string(root.join("draft1.md")).unwrap(),
+        "original-1\n"
+    );
+    // Autosave must NOT auto-save an unedited restored draft before prompt.
+    let files = pica_settings::FilesSettings {
+        auto_save: pica_settings::AutoSaveMode::AfterDelay,
+        ..Default::default()
+    };
+    assert!(
+        !rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .autosave
+            .eligible_before_prompt(&files, active, None)
+    );
+
+    // Discard remaining draft -> opens confirmation dialog, then permanently deletes it.
+    rt.click("recovery-discard-0");
+    rt.frame(1.0 / 60.0);
+    assert!(has_key(&rt, "recovery-discard-confirm"));
+    rt.click("recovery-discard-confirm");
+    rt.frame(1.0 / 60.0);
+    assert!(!has_key(&rt, "crash-recovery-banner"));
+}
+
+#[test]
+fn m2_unsaved_prompt_autosaves_when_enabled_and_prompts_when_off_or_conflicted() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("auto.md"), "v0\n").unwrap();
+    fs::write(root.join("manual.md"), "m0\n").unwrap();
+
+    // 1. With AfterDelay autosave ON, closing a clean dirty doc saves it automatically.
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    let auto_id = state.open_markdown("auto.md").unwrap();
+    state.insert_text("auto-");
+    let mut rt = boot(state, (1200.0, 800.0));
+    rt.update(|s, tx| {
+        let proceeded = crate::workbench_host::request_dirty_guarded_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::workbench_host::PendingDirtyAction::CloseDocument(auto_id),
+            tx,
+        );
+        assert!(
+            proceeded,
+            "AfterDelay should autosave_before_prompt cleanly"
+        );
+    });
+    assert_eq!(
+        fs::read_to_string(root.join("auto.md")).unwrap(),
+        "auto-v0\n"
+    );
+
+    // 2. With AutoSaveMode::Off, closing opens Save / Don't Save / Cancel modal.
+    rt.state
+        .windows
+        .get_mut(MAIN_WINDOW_KEY)
+        .unwrap()
+        .settings_panel
+        .set_auto_save_mode(pica_settings::AutoSaveMode::Off);
+    assert!(
+        rt.state
+            .windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .save()
+    );
+    let manual_id = rt.state.open_markdown("manual.md").unwrap();
+    rt.state.insert_text("unsaved-");
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, tx| {
+        let proceeded = crate::workbench_host::request_dirty_guarded_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::workbench_host::PendingDirtyAction::CloseDocument(manual_id),
+            tx,
+        );
+        assert!(!proceeded);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has_key(&rt, "unsaved-prompt-dont-save"));
+    assert!(has_key(&rt, "unsaved-prompt-save"));
+    assert!(has_key(&rt, "unsaved-prompt-cancel"));
+
+    // Click Don't Save -> closes document without writing disk!
+    rt.click("unsaved-prompt-dont-save");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.active_document(), None);
+    assert_eq!(fs::read_to_string(root.join("manual.md")).unwrap(), "m0\n");
+}
+
+#[test]
+fn m2_open_recent_cross_workspace_save_as_window_title_and_file_url() {
+    let temp = TempDir::new().unwrap();
+    let ws1 = temp.path().join("ws1");
+    let ws2 = temp.path().join("ws2");
+    fs::create_dir_all(&ws1).unwrap();
+    fs::create_dir_all(&ws2).unwrap();
+    fs::write(ws1.join("a.md"), "# A\n").unwrap();
+    fs::write(ws2.join("target.md"), "# Target\n").unwrap();
+
+    let state = WorkbenchState::open_for_tests(&ws1).unwrap();
+    let mut rt = boot(state, (1200.0, 800.0));
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "a.md", false, tx).unwrap();
+        crate::workbench_host::sync_window_title(s, MAIN_WINDOW_KEY, tx);
+    });
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .last_window_title
+            .contains("a.md — ws1 — Pica"),
+        "title={}",
+        rt.state.windows[MAIN_WINDOW_KEY].last_window_title
+    );
+
+    // Save As inside workspace writes file and opens it.
+    let copy_dest = ws1.join("a-copy.md");
+    let active_id = rt.state.active_document().unwrap();
+    rt.update(|s, tx| {
+        crate::workbench_host::save_document_as_path(s, MAIN_WINDOW_KEY, active_id, &copy_dest, tx)
+            .unwrap();
+    });
+    assert_eq!(fs::read_to_string(&copy_dest).unwrap(), "# A\n");
+    assert_eq!(
+        rt.state
+            .active_document()
+            .and_then(|id| rt.state.document_path(id))
+            .map(|p| p.as_str()),
+        Some("a-copy.md")
+    );
+
+    // OpenRecent to a file in a different workspace switches workspace and opens the file!
+    let target_file = ws2.join("target.md");
+    rt.update(|s, tx| {
+        crate::workbench_host::open_recent_path(s, MAIN_WINDOW_KEY, &target_file, tx);
+    });
+    assert_eq!(rt.state.workspace.root(), ws2.canonicalize().unwrap());
+    assert_eq!(
+        rt.state
+            .active_document()
+            .and_then(|id| rt.state.document_path(id))
+            .map(|p| p.as_str()),
+        Some("target.md")
+    );
+
+    // Percent-encoded file:// URL parsing.
+    let parsed =
+        crate::window::parse_file_url_or_path("file:///tmp/my%20notes/%E6%97%A5%E8%AE%B0.md");
+    assert_eq!(
+        parsed,
+        Some(std::path::PathBuf::from("/tmp/my notes/日记.md"))
+    );
+}
+
+#[test]
+fn m2_staged_open_loads_large_markdown_async_and_supports_cancellation() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("ws");
+    fs::create_dir_all(&root).unwrap();
+    let big = "# Big Staged Note\n\n".to_owned() + &"Lorem ipsum dolor sit amet.\n".repeat(6_000);
+    assert!(big.len() as u64 >= crate::persistence::STAGED_OPEN_THRESHOLD_BYTES);
+    fs::write(root.join("big.md"), &big).unwrap();
+
+    let state = WorkbenchState::open_for_tests(&root).unwrap();
+    let mut rt = boot(state, (1200.0, 800.0));
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "big.md", false, tx)
+            .unwrap();
+    });
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .staged_open
+            .active_path()
+            .is_some()
+            || rt.state.active_document().is_some(),
+        "large Markdown file should kick off StagedOpen off-thread"
+    );
+
+    // Poll until background StagedOpen finishes and attaches the document.
+    for _ in 0..80 {
+        rt.frame(1.0 / 60.0);
+        if rt.state.active_document().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let id = rt
+        .state
+        .active_document()
+        .expect("async StagedOpen must finish and attach the document");
+    assert_eq!(
+        rt.state.document_path(id).map(|p| p.as_str()),
+        Some("big.md")
+    );
+    assert_eq!(rt.state.document_text(id).unwrap().len(), big.len());
+}

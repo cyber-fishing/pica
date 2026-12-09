@@ -154,6 +154,10 @@ pub(crate) struct WindowState {
     pub(crate) media_player_focus_index: Option<usize>,
     /// Display scale factor reported by Rune (`tx.scale()`), used for HiDPI math rasterization.
     pub(crate) display_scale: f32,
+    /// Last OS window title sent via `tx.set_title(...)` to avoid redundant platform calls.
+    pub(crate) last_window_title: String,
+    /// Last recorded window dimensions `[width, height]` for debounced `AppState` window frame saves.
+    pub(crate) last_window_size: Option<[f32; 2]>,
     /// Cached derived document snapshot & DisplayMap to avoid per-frame CST rebuilds.
     pub(crate) snapshot_cache: RefCell<Option<CachedSnapshot>>,
     /// Full-parity workbench subsystems (Files, Folders, PDF, Resource, Problems,
@@ -193,6 +197,8 @@ impl WindowState {
             mod_hovering_link: false,
             media_player_focus_index: None,
             display_scale: 1.0,
+            last_window_title: String::new(),
+            last_window_size: None,
             snapshot_cache: RefCell::new(None),
             sub: crate::workbench_host::WindowSubsystems::new(
                 workspace, &applied, isolated, auxiliary,
@@ -212,6 +218,12 @@ impl WindowState {
 /// returned by this type are derived for painting and are not editable state.
 pub struct WorkbenchState {
     pub(crate) workspace: WorkspaceSession,
+    /// `false` when launched without a workspace folder (renders the Welcome screen).
+    pub(crate) has_workspace: bool,
+    /// Temporary empty directory kept alive only while `has_workspace == false`.
+    welcome_placeholder: Option<std::path::PathBuf>,
+    /// Known canonical workspace roots opened in this application session (multi-workspace pool).
+    pub(crate) workspace_pool: std::collections::BTreeSet<std::path::PathBuf>,
     pub(crate) windows: BTreeMap<String, WindowState>,
     pub(crate) next_timestamp: u64,
     /// The waker from `AppSpec::setup`, shared by every window's background hosts.
@@ -220,9 +232,17 @@ pub struct WorkbenchState {
     /// `save` persists; previews apply in memory across all windows.
     settings: crate::settings::SharedSettings,
     /// Whether this instance is isolated from user config/IPC (for tests).
-    isolated: bool,
+    pub(crate) isolated: bool,
     /// Shared application-wide subsystems (islands, GitHub, MCP, IPC, locale, quit).
     pub(crate) app: crate::workbench_host::AppSubsystems,
+}
+
+impl Drop for WorkbenchState {
+    fn drop(&mut self) {
+        if let Some(placeholder) = self.welcome_placeholder.take() {
+            let _ = std::fs::remove_dir_all(placeholder);
+        }
+    }
 }
 
 /// Read-only state selected by Rune's native window key.
@@ -454,6 +474,58 @@ impl WorkbenchState {
         Self::open_with_settings(root, settings, true)
     }
 
+    /// Opens the no-workspace Welcome screen backed by user `AppState` recents.
+    pub fn open_welcome() -> Result<Self, WorkbenchError> {
+        Self::open_welcome_inner(crate::settings::user_settings(), false)
+    }
+
+    /// Opens an isolated no-workspace Welcome screen for headless tests.
+    #[cfg(test)]
+    pub(crate) fn open_welcome_for_tests() -> Result<Self, WorkbenchError> {
+        Self::open_welcome_inner(crate::settings::in_memory_session(), true)
+    }
+
+    fn open_welcome_inner(
+        settings: crate::settings::SharedSettings,
+        isolated: bool,
+    ) -> Result<Self, WorkbenchError> {
+        let placeholder = std::env::temp_dir().join(format!(
+            "pica-welcome-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::create_dir_all(&placeholder);
+        let workspace = WorkspaceSession::open(&placeholder, WorkspaceConfig::default())?;
+        let applied = settings.borrow().applied().clone();
+        let app = crate::workbench_host::AppSubsystems::new(workspace.root(), &applied, isolated)?;
+        let mut window = WindowState::new(
+            &workspace,
+            MAIN_WINDOW_KEY,
+            settings.clone(),
+            isolated,
+            false,
+        )?;
+        if !isolated {
+            window.sub.session_persistence =
+                crate::persistence::SessionPersistence::load_user_welcome();
+            window.sub.pending_startup_session = None;
+        }
+        Ok(Self {
+            workspace,
+            has_workspace: false,
+            welcome_placeholder: Some(placeholder),
+            workspace_pool: std::collections::BTreeSet::new(),
+            windows: BTreeMap::from([(MAIN_WINDOW_KEY.to_owned(), window)]),
+            next_timestamp: 0,
+            search_waker: None,
+            settings,
+            isolated,
+            app,
+        })
+    }
+
     fn open_with_settings(
         root: impl AsRef<Path>,
         settings: crate::settings::SharedSettings,
@@ -462,15 +534,26 @@ impl WorkbenchState {
         let workspace = WorkspaceSession::open(root.as_ref(), WorkspaceConfig::default())?;
         let applied = settings.borrow().applied().clone();
         let app = crate::workbench_host::AppSubsystems::new(workspace.root(), &applied, isolated)?;
-        let window = WindowState::new(
+        let mut window = WindowState::new(
             &workspace,
             MAIN_WINDOW_KEY,
             settings.clone(),
             isolated,
             false,
         )?;
+        if !isolated {
+            window.sub.session_persistence.record_recent(
+                workspace.root().to_path_buf(),
+                pica_settings::RecentKind::Folder,
+            );
+        }
+        let mut pool = std::collections::BTreeSet::new();
+        pool.insert(workspace.root().to_path_buf());
         Ok(Self {
             workspace,
+            has_workspace: true,
+            welcome_placeholder: None,
+            workspace_pool: pool,
             windows: BTreeMap::from([(MAIN_WINDOW_KEY.to_owned(), window)]),
             next_timestamp: 0,
             search_waker: None,
@@ -490,9 +573,20 @@ impl WorkbenchState {
         }) {
             return Err(WorkbenchError::UnsavedChanges { path });
         }
+        self.force_switch_workspace(folder)
+    }
+
+    /// Switches the active workspace directory unconditionally (after dirty prompt resolution).
+    pub(crate) fn force_switch_workspace(&mut self, folder: &Path) -> Result<(), WorkbenchError> {
         let next_workspace = WorkspaceSession::open(folder, WorkspaceConfig::default())?;
         let applied = self.settings.borrow().applied().clone();
+        if let Some(placeholder) = self.welcome_placeholder.take() {
+            let _ = std::fs::remove_dir_all(placeholder);
+        }
         self.workspace = next_workspace;
+        self.has_workspace = true;
+        self.workspace_pool
+            .insert(self.workspace.root().to_path_buf());
         self.app.islands.clear_all();
         if let Ok(mcp_ws) =
             WorkspaceSession::open(self.workspace.root(), WorkspaceConfig::default())
@@ -515,6 +609,12 @@ impl WorkbenchState {
                 self.isolated,
                 auxiliary,
             )?;
+            if !self.isolated && !auxiliary {
+                next_win.sub.session_persistence.record_recent(
+                    self.workspace.root().to_path_buf(),
+                    pica_settings::RecentKind::Folder,
+                );
+            }
             if let Some(waker) = self.search_waker.clone() {
                 next_win.search_host.install_waker(waker.clone());
                 next_win.settings_panel.install_waker(waker.clone());
@@ -632,6 +732,9 @@ impl WorkbenchState {
     fn main(&mut self) -> WindowViewMut<'_> {
         let Self {
             workspace,
+            has_workspace: _,
+            welcome_placeholder: _,
+            workspace_pool: _,
             windows,
             next_timestamp,
             search_waker: _,
@@ -846,6 +949,67 @@ impl WindowViewMut<'_> {
             .sync_open_documents(self.workspace);
         self.sync_table_menu(id);
         Ok(id)
+    }
+
+    /// Attaches an already-open workspace document to a pane in this window.
+    pub fn attach_open_document(&mut self, id: DocumentId) -> Result<DocumentId, WorkbenchError> {
+        self.ime_cancel();
+        let id = self.window.pane.attach_open_document(self.workspace, id)?;
+        self.window.status = None;
+        if let Some(pane) = self.window.sub.dock.active_mut() {
+            pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
+        }
+        self.window
+            .sub
+            .problems
+            .set_active_document(Some(id), self.workspace);
+        self.window
+            .sub
+            .files_panel
+            .sync_open_documents(self.workspace);
+        self.sync_table_menu(id);
+        Ok(id)
+    }
+
+    /// Closes a tab unconditionally, discarding any unsaved edits after explicit user confirmation.
+    pub fn force_close(&mut self, id: DocumentId) -> Option<DocumentId> {
+        if !self.window.pane.tabs().contains(id) {
+            return self.window.pane.tabs().active();
+        }
+        if let Some(rel) = self.document_path(id).cloned() {
+            self.window
+                .sub
+                .recovery
+                .discard(self.workspace.root(), &rel);
+        }
+        self.window.sub.autosave.clear_conflict(id);
+        self.ime_cancel();
+        let last = WorkspacePane::is_last_pane(self.workspace, id);
+        self.window.pane.detach_pane(self.workspace, id);
+        for pane in self.window.sub.dock.panes.values_mut() {
+            pane.close_tab(&crate::dock::PaneTab::Document(id));
+        }
+        if last {
+            drop(self.workspace.close_document(id));
+        }
+        let active = self.window.pane.tabs().active();
+        self.window.status = None;
+        self.window
+            .sub
+            .problems
+            .set_active_document(active, self.workspace);
+        self.window
+            .sub
+            .files_panel
+            .sync_open_documents(self.workspace);
+        if let Some(next_id) = active {
+            self.sync_table_menu(next_id);
+        } else {
+            self.window.sub.table_menu.close();
+            self.window.sub.table_menu.table_range = None;
+            self.window.sub.table_menu.active_cell = None;
+        }
+        active
     }
 
     /// Opens a search hit or outline entry: activate its document and reveal

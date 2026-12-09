@@ -11,7 +11,7 @@ use pica_workbench::actions::ActionTarget;
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
 use rune::{Color, Cx, El, Icon, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{Badge, BadgeVariant, glyphs};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Dialog, glyphs};
 
 use crate::document_location::{DocumentSaveState, LocationBarProps};
 use crate::export_panel::ExportPanelActions;
@@ -1014,11 +1014,14 @@ fn render_surface(
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
             let loc = location_bar_for_path(state, window_key, rel_path, save_state, is_md, theme);
+            let conflict_banner =
+                disk_conflict_banner_view(state, window_view, window_key, doc_id, theme);
             col()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .child(loc)
+                .child(conflict_banner)
                 .child(crate::view::document_view(
                     state,
                     window_view,
@@ -1569,6 +1572,177 @@ pub(crate) fn mount_overlays(
         ));
     }
 
+    // 10b. Discard Recovery Draft Confirmation Dialog
+    if let Some(draft) = window.sub.discard_recovery_confirm.clone() {
+        let kit = theme.kit();
+        let k_cancel = window_key.to_owned();
+        let k_close = window_key.to_owned();
+        let k_confirm = window_key.to_owned();
+        let body = crate::i18n::text(
+            "recovery.discard_confirm",
+            &[("path".to_owned(), draft.path.as_str().to_owned())],
+            &format!(
+                "Permanently delete the recovery draft for {}? This cannot be undone.",
+                draft.path.as_str()
+            ),
+        );
+        let footer = row()
+            .w_full()
+            .justify_end()
+            .gap(8.0)
+            .child(
+                Button::new(tr("documents.cancel"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |s: &mut WorkbenchState| {
+                        if let Some(w) = s.windows.get_mut(&k_cancel) {
+                            w.sub.discard_recovery_confirm = None;
+                        }
+                    })
+                    .build(&kit)
+                    .key("recovery-discard-cancel"),
+            )
+            .child(
+                Button::new(tr("shell.discard"))
+                    .variant(ButtonVariant::Danger)
+                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                        crate::workbench_host::confirm_discard_recovery_draft(s, &k_confirm, tx);
+                    })
+                    .build(&kit)
+                    .key("recovery-discard-confirm"),
+            );
+        Dialog::new("recovery-discard-dialog", tr("recovery.discard_title"))
+            .open(true)
+            .width(440.0)
+            .child(text(body).font(theme.ui).color(theme.ink))
+            .footer(footer)
+            .on_close(move |s: &mut WorkbenchState| {
+                if let Some(w) = s.windows.get_mut(&k_close) {
+                    w.sub.discard_recovery_confirm = None;
+                }
+            })
+            .build(&kit, overlays);
+    }
+
+    // 10c. Unsaved Changes Save / Don't Save / Cancel Modal
+    if let Some(prompt) = window.sub.unsaved_prompt.clone() {
+        let kit = theme.kit();
+        let (title, save_label, discard_label) = if prompt.documents.len() == 1 {
+            let name = state
+                .workspace
+                .document_path(prompt.documents[0])
+                .map_or("Untitled", |p| p.file_name());
+            (
+                crate::i18n::text(
+                    "documents.save_changes",
+                    &[("name".to_owned(), name.to_owned())],
+                    &format!("Save changes to {name}?"),
+                ),
+                tr("documents.save"),
+                tr("documents.dont_save"),
+            )
+        } else {
+            (
+                tr("documents.unsaved"),
+                tr("documents.save_all"),
+                tr("documents.discard"),
+            )
+        };
+        let names: Vec<String> = prompt
+            .documents
+            .iter()
+            .filter_map(|&id| {
+                state
+                    .workspace
+                    .document_path(id)
+                    .map(|p| p.as_str().to_owned())
+            })
+            .collect();
+        let mut body = col().w_full().gap(8.0).child(
+            text(tr("documents.save_changes_detail"))
+                .font(theme.ui)
+                .color(theme.muted),
+        );
+        if names.len() > 1 {
+            let mut list = col().w_full().gap(4.0).pl(8.0);
+            for path in names {
+                list = list.child(
+                    text(format!("• {path}"))
+                        .font(theme.detail)
+                        .color(theme.ink),
+                );
+            }
+            body = body.child(list);
+        }
+
+        let k_dont = window_key.to_owned();
+        let k_cancel = window_key.to_owned();
+        let k_close = window_key.to_owned();
+        let k_save = window_key.to_owned();
+        let footer = row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .child(
+                Button::new(discard_label)
+                    .variant(ButtonVariant::Danger)
+                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                        crate::workbench_host::resolve_unsaved_prompt(
+                            s,
+                            &k_dont,
+                            crate::workbench_host::UnsavedPromptChoice::DontSave,
+                            tx,
+                        );
+                    })
+                    .build(&kit)
+                    .key("unsaved-prompt-dont-save"),
+            )
+            .child(
+                row()
+                    .items_center()
+                    .gap(8.0)
+                    .child(
+                        Button::new(tr("documents.cancel"))
+                            .variant(ButtonVariant::Ghost)
+                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                                crate::workbench_host::resolve_unsaved_prompt(
+                                    s,
+                                    &k_cancel,
+                                    crate::workbench_host::UnsavedPromptChoice::Cancel,
+                                    tx,
+                                );
+                            })
+                            .build(&kit)
+                            .key("unsaved-prompt-cancel"),
+                    )
+                    .child(
+                        Button::new(save_label)
+                            .variant(ButtonVariant::Submit)
+                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                                crate::workbench_host::resolve_unsaved_prompt(
+                                    s,
+                                    &k_save,
+                                    crate::workbench_host::UnsavedPromptChoice::Save,
+                                    tx,
+                                );
+                            })
+                            .build(&kit)
+                            .key("unsaved-prompt-save"),
+                    ),
+            );
+        Dialog::new("unsaved-prompt-dialog", title)
+            .open(true)
+            .width(460.0)
+            .child(body)
+            .footer(footer)
+            .on_close(move |s: &mut WorkbenchState| {
+                if let Some(w) = s.windows.get_mut(&k_close) {
+                    w.sub.unsaved_prompt = None;
+                }
+            })
+            .build(&kit, overlays);
+    }
+
     // 11. Toast Stack (always mounted last so toasts float cleanly on top)
     let k_toast = window_key.to_owned();
     let k_res_act = window_key.to_owned();
@@ -1586,4 +1760,232 @@ pub(crate) fn mount_overlays(
         move |s, action, tx| dispatch_result_action(s, &k_res_act, action, tx),
     ));
     let _ = dispatch_feishu_action;
+}
+
+/// Renders the top Disk Conflict banner when the active document diverged on disk
+/// and the user has not explicitly hidden the notice.
+fn disk_conflict_banner_view(
+    _state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    window_key: &str,
+    doc_id: DocumentId,
+    theme: WorkbenchTheme,
+) -> El {
+    let window = window_view.window;
+    if !window.sub.autosave.is_conflicted(doc_id)
+        || window.sub.hidden_conflict_docs.contains(&doc_id)
+    {
+        return el();
+    }
+    let name = window_view
+        .document_path(doc_id)
+        .map_or("Document", |p| p.file_name());
+    let msg = crate::i18n::text(
+        "shell.disk_conflict",
+        &[("name".to_owned(), name.to_owned())],
+        &format!("{name} changed on disk. Your unsaved edits were kept."),
+    );
+    let kit = theme.kit();
+    let k_cmp = window_key.to_owned();
+    let k_load = window_key.to_owned();
+    let k_save = window_key.to_owned();
+    let k_hide = window_key.to_owned();
+
+    row()
+        .key("disk-conflict-banner")
+        .role("alert")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(10.0)
+        .items_center()
+        .justify_between()
+        .fill(theme.warning.alpha(if theme.dark { 0.16 } else { 0.10 }))
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.warning.alpha(0.35))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .items_center()
+                .child(icon(&glyphs::WARNING, 15.0).color(theme.warning))
+                .child(
+                    text(msg)
+                        .key("disk-conflict-message")
+                        .font(theme.detail)
+                        .color(theme.ink)
+                        .truncate(),
+                ),
+        )
+        .child(
+            row()
+                .shrink()
+                .gap(6.0)
+                .items_center()
+                .child(
+                    Button::new(tr("save_state.compare_versions"))
+                        .variant(ButtonVariant::Submit)
+                        .on_press(move |s: &mut WorkbenchState| {
+                            crate::workbench_host::open_disk_comparison_for(s, &k_cmp, doc_id);
+                        })
+                        .build(&kit)
+                        .key("disk-conflict-compare"),
+                )
+                .child(
+                    Button::new(tr("shell.load_disk"))
+                        .variant(ButtonVariant::Neutral)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            crate::workbench_host::load_disk_for_conflict(s, &k_load, doc_id, tx);
+                        })
+                        .build(&kit)
+                        .key("disk-conflict-load-disk"),
+                )
+                .child(
+                    Button::new(tr("shell.save_as"))
+                        .variant(ButtonVariant::Outline)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            crate::workbench_host::open_save_as_dialog(
+                                s,
+                                &k_save,
+                                Some(doc_id),
+                                tx,
+                            );
+                        })
+                        .build(&kit)
+                        .key("disk-conflict-save-as"),
+                )
+                .child(
+                    Button::new(tr("shell.hide_conflict_notice"))
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |s: &mut WorkbenchState| {
+                            crate::workbench_host::hide_conflict_banner(s, &k_hide, doc_id);
+                        })
+                        .build(&kit)
+                        .key("disk-conflict-hide"),
+                ),
+        )
+}
+
+/// Renders the workspace-top Crash Recovery banner listing any unreviewed drafts
+/// preserved from an earlier session, with Compare, Restore, and Discard actions.
+pub(crate) fn recovery_banner_view(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    window_key: &str,
+    theme: WorkbenchTheme,
+) -> El {
+    let drafts = window_view
+        .window
+        .sub
+        .recovery
+        .drafts_for_workspace(state.workspace.root());
+    if drafts.is_empty() {
+        return el();
+    }
+    let kit = theme.kit();
+    let mut rows = col()
+        .key("crash-recovery-banner")
+        .role("region")
+        .label(tr("status.notice_kind_recovery"))
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(6.0)
+        .fill(theme.accent.alpha(if theme.dark { 0.14 } else { 0.08 }))
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.accent.alpha(0.30))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(icon(&glyphs::INFO, 14.0).color(theme.accent))
+                .child(
+                    text(tr("shell.recovery_notice"))
+                        .font(theme.detail)
+                        .color(theme.ink),
+                ),
+        );
+
+    for (idx, draft) in drafts.into_iter().enumerate() {
+        let rel = draft.path.as_str().to_owned();
+        let meta = crate::i18n::text(
+            "recovery.draft_metadata",
+            &[
+                ("updated".to_owned(), draft.updated_at_ms.to_string()),
+                ("base_bytes".to_owned(), draft.base.len.to_string()),
+                (
+                    "checksum".to_owned(),
+                    format!("{:016x}", draft.base.checksum),
+                ),
+                ("bytes".to_owned(), draft.content.len().to_string()),
+            ],
+            &format!("{} bytes", draft.content.len()),
+        );
+        let k_cmp = window_key.to_owned();
+        let k_res = window_key.to_owned();
+        let k_dis = window_key.to_owned();
+        let rel_cmp = rel.clone();
+        let rel_res = rel.clone();
+        let draft_dis = draft.clone();
+
+        rows = rows.child(
+            row()
+                .key(format!("recovery-draft-row-{idx}"))
+                .w_full()
+                .gap(10.0)
+                .items_center()
+                .justify_between()
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(text(rel).font(theme.ui).color(theme.ink).truncate())
+                        .child(text(meta).font(theme.detail).color(theme.muted).truncate()),
+                )
+                .child(
+                    row()
+                        .shrink()
+                        .gap(6.0)
+                        .items_center()
+                        .child(
+                            Button::new(tr("save_state.compare_versions"))
+                                .variant(ButtonVariant::Outline)
+                                .on_press(move |s: &mut WorkbenchState| {
+                                    crate::workbench_host::compare_recovery_draft(
+                                        s, &k_cmp, &rel_cmp,
+                                    );
+                                })
+                                .build(&kit)
+                                .key(format!("recovery-compare-{idx}")),
+                        )
+                        .child(
+                            Button::new(tr("shell.restore"))
+                                .variant(ButtonVariant::Submit)
+                                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                                    crate::workbench_host::restore_recovery_draft(
+                                        s, &k_res, &rel_res, tx,
+                                    );
+                                })
+                                .build(&kit)
+                                .key(format!("recovery-restore-{idx}")),
+                        )
+                        .child(
+                            Button::new(tr("shell.discard"))
+                                .variant(ButtonVariant::Ghost)
+                                .on_press(move |s: &mut WorkbenchState| {
+                                    crate::workbench_host::request_discard_recovery_draft(
+                                        s,
+                                        &k_dis,
+                                        draft_dis.clone(),
+                                    );
+                                })
+                                .build(&kit)
+                                .key(format!("recovery-discard-{idx}")),
+                        ),
+                ),
+        );
+    }
+
+    rows
 }

@@ -954,6 +954,44 @@ shell:
     en: "Pica %{version}"
     zh-CN: "Pica %{version}"
 
+welcome:
+  title:
+    en: "Welcome to Pica"
+    zh-CN: "欢迎使用 Pica"
+  subtitle:
+    en: "Open a local folder of Markdown notes to start writing."
+    zh-CN: "打开本地 Markdown 笔记文件夹，开始专注写作。"
+  open_folder:
+    en: "Open Folder…"
+    zh-CN: "打开文件夹…"
+  open_file:
+    en: "Open File…"
+    zh-CN: "打开文件…"
+  recent_title:
+    en: "Recent"
+    zh-CN: "最近打开"
+  recent_empty:
+    en: "No recent folders or files yet."
+    zh-CN: "暂无最近打开的文件夹或文件。"
+  missing:
+    en: "Missing"
+    zh-CN: "路径不存在"
+  relocate:
+    en: "Relocate…"
+    zh-CN: "重新定位…"
+  forget:
+    en: "Remove from Recent"
+    zh-CN: "从最近列表中移除"
+  clear_recents:
+    en: "Clear Recent"
+    zh-CN: "清空最近记录"
+  empty_doc_title:
+    en: "A clear page, when you’re ready"
+    zh-CN: "随时开始写作"
+  empty_doc_subtitle:
+    en: "Open a Markdown document from the workspace to start writing."
+    zh-CN: "从左侧工作区选择一个 Markdown 文档，或新建一篇笔记。"
+
 tabs:
   preview:
     en: Preview

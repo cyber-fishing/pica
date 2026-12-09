@@ -33,9 +33,29 @@ pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
         .get(MAIN_WINDOW_KEY)
         .map(|w| w.settings_panel.keybindings().clone())
         .unwrap_or_default();
+    let initial_size = if !state.isolated {
+        state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .and_then(|w| w.sub.session_persistence.app_state.window)
+            .filter(|f| {
+                f.rect.width.is_finite()
+                    && f.rect.height.is_finite()
+                    && f.rect.width >= 640.0
+                    && f.rect.height >= 420.0
+            })
+            .map_or(WINDOW_SIZE, |f| {
+                (
+                    f.rect.width.clamp(640.0, 3840.0),
+                    f.rect.height.clamp(420.0, 2160.0),
+                )
+            })
+    } else {
+        WINDOW_SIZE
+    };
     let mut spec = AppSpec::new(
         "Pica",
-        WINDOW_SIZE,
+        initial_size,
         || unreachable!("App::init installs the opened workbench state"),
         view::view,
     );
@@ -49,6 +69,8 @@ pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
         .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
         .on_ime(input::ime::<WorkbenchState>)
         .on_key_capture(command_key_capture)
+        .on_open_files(handle_open_files)
+        .on_open_url(handle_open_url)
         .on_close_request(close_request)
         .on_quit_request_with_reason(quit_request);
     for item in crate::menus::native_menu_items::<WorkbenchState>(&keybindings, |s, cmd, tx| {
@@ -58,6 +80,54 @@ pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
         app = app.menu_item(item);
     }
     app
+}
+
+fn handle_open_files(state: &mut WorkbenchState, paths: &[std::path::PathBuf], tx: &mut Tx) {
+    let key = WorkbenchState::event_key(tx).to_owned();
+    for path in paths {
+        crate::workbench_host::open_recent_path(state, &key, path, tx);
+    }
+    tx.focus_window(&key);
+}
+
+fn handle_open_url(state: &mut WorkbenchState, url: &str, tx: &mut Tx) {
+    let key = WorkbenchState::event_key(tx).to_owned();
+    if let Some(path) = parse_file_url_or_path(url) {
+        crate::workbench_host::open_recent_path(state, &key, &path, tx);
+        tx.focus_window(&key);
+    }
+}
+
+pub(crate) fn parse_file_url_or_path(raw: &str) -> Option<std::path::PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix("file://") {
+        let path_part = rest.strip_prefix("localhost").unwrap_or(rest);
+        let decoded = percent_decode_utf8(path_part)?;
+        return Some(std::path::PathBuf::from(decoded));
+    }
+    let path = std::path::PathBuf::from(trimmed);
+    path.is_absolute().then_some(path)
+}
+
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
@@ -170,21 +240,129 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
     false
 }
 
+fn autosave_window_before_prompt(state: &mut WorkbenchState, key: &str, all_workspace: bool) {
+    let candidates: Vec<pica_workspace::DocumentId> = if all_workspace {
+        state.workspace.open_documents().map(|(id, _)| id).collect()
+    } else {
+        state
+            .windows
+            .get(key)
+            .map(|w| {
+                w.pane
+                    .tabs()
+                    .tabs()
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        state
+                            .workspace
+                            .document(id)
+                            .is_none_or(|doc| doc.pane_ids().count() <= 1)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if let Some(window) = state.windows.get_mut(key) {
+        let files = window.settings_panel.applied_settings().files;
+        let composing = window.composition_doc();
+        let remaining = window.sub.autosave.autosave_before_prompt(
+            &mut state.workspace,
+            &files,
+            &candidates,
+            composing,
+        );
+        for id in candidates {
+            if !remaining.contains(&id)
+                && let Some(rel) = state.workspace.document_path(id).cloned()
+            {
+                window.sub.recovery.discard(state.workspace.root(), &rel);
+            }
+        }
+    }
+}
+
+fn open_unsaved_modal_for_dirty(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    action: crate::workbench_host::PendingDirtyAction,
+    all_workspace: bool,
+) {
+    let dirty_docs: Vec<pica_workspace::DocumentId> = if all_workspace {
+        state
+            .workspace
+            .open_documents()
+            .filter_map(|(id, _)| {
+                state
+                    .workspace
+                    .document(id)
+                    .is_some_and(pica_editor::DocumentSession::is_dirty)
+                    .then_some(id)
+            })
+            .collect()
+    } else {
+        state
+            .windows
+            .get(window_key)
+            .map(|w| {
+                w.pane
+                    .tabs()
+                    .tabs()
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        state
+                            .workspace
+                            .document(id)
+                            .is_some_and(pica_editor::DocumentSession::is_dirty)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if !dirty_docs.is_empty()
+        && let Some(window) = state.windows.get_mut(window_key)
+    {
+        window.sub.unsaved_prompt = Some(crate::workbench_host::UnsavedPrompt {
+            documents: dirty_docs,
+            action,
+        });
+    }
+}
+
 fn close_request(state: &mut WorkbenchState, tx: &mut Tx) -> CloseResponse {
-    let key = WorkbenchState::event_key(tx);
+    let key = WorkbenchState::event_key(tx).to_owned();
+    let is_main = key == MAIN_WINDOW_KEY;
+    autosave_window_before_prompt(state, &key, is_main);
     // On Linux and Windows, closing the last primary host terminates every
     // shared host without asking their individual close guards again.
-    let refuse = if key == MAIN_WINDOW_KEY {
+    let refuse = if is_main {
         state.refuse_unsaved_workspace_close().is_some_and(|dirty| {
+            open_unsaved_modal_for_dirty(
+                state,
+                &dirty,
+                crate::workbench_host::PendingDirtyAction::CloseWindow,
+                true,
+            );
             tx.focus_window(dirty);
             true
         })
     } else {
-        state.refuse_unsaved_close(key)
+        let blocked = state.refuse_unsaved_close(&key);
+        if blocked {
+            open_unsaved_modal_for_dirty(
+                state,
+                &key,
+                crate::workbench_host::PendingDirtyAction::CloseWindow,
+                false,
+            );
+        }
+        blocked
     };
     if refuse {
         CloseResponse::Defer
     } else {
+        crate::workbench_host::flush_session_now(state, &key);
         CloseResponse::Close
     }
 }
@@ -200,6 +378,7 @@ fn window_open_failed(state: &mut WorkbenchState, reason: &str, tx: &mut Tx) {
 
 fn close_window(state: &mut WorkbenchState, tx: &mut Tx) {
     let key = WorkbenchState::event_key(tx).to_owned();
+    crate::workbench_host::flush_session_now(state, &key);
     state.remove_window(&key);
 }
 
@@ -207,6 +386,7 @@ fn quit_request(state: &mut WorkbenchState, reason: QuitReason, tx: &mut Tx) -> 
     // Do not cancel an OS logout or shutdown; Rune provides no later consent
     // path after a deferred session-end request.
     if reason == QuitReason::SessionEnd {
+        crate::workbench_host::flush_session_now(state, MAIN_WINDOW_KEY);
         return QuitResponse::Quit;
     }
     if cfg!(target_os = "macos") && reason == QuitReason::User {
@@ -227,19 +407,35 @@ fn quit_request(state: &mut WorkbenchState, reason: QuitReason, tx: &mut Tx) -> 
             return QuitResponse::Defer;
         }
     }
+    autosave_window_before_prompt(state, MAIN_WINDOW_KEY, true);
     let Some(key) = state.refuse_unsaved_workspace_close() else {
+        crate::workbench_host::flush_session_now(state, MAIN_WINDOW_KEY);
         return QuitResponse::Quit;
     };
+    open_unsaved_modal_for_dirty(
+        state,
+        &key,
+        crate::workbench_host::PendingDirtyAction::QuitApp,
+        true,
+    );
     tx.focus_window(key);
     QuitResponse::Defer
 }
 
 pub(crate) fn request_workspace_quit(state: &mut WorkbenchState, tx: &mut Tx) {
     // Tx::quit deliberately bypasses Rune's quit hooks; first apply the same
-    // all-window dirty guard as native quit.
+    // all-window autosave-before-prompt + dirty guard as native quit.
+    autosave_window_before_prompt(state, MAIN_WINDOW_KEY, true);
     if let Some(dirty) = state.refuse_unsaved_workspace_close() {
+        open_unsaved_modal_for_dirty(
+            state,
+            &dirty,
+            crate::workbench_host::PendingDirtyAction::QuitApp,
+            true,
+        );
         tx.focus_window(dirty);
     } else {
+        crate::workbench_host::flush_session_now(state, MAIN_WINDOW_KEY);
         tx.quit();
     }
 }
@@ -344,6 +540,20 @@ mod tests {
         fs::write(root.join("first.md"), "first 中文🙂\r\n").unwrap();
         fs::write(root.join("second.md"), "second\r\n").unwrap();
         let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+        state
+            .windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .set_auto_save_mode(pica_settings::AutoSaveMode::Off);
+        assert!(
+            state
+                .windows
+                .get_mut(MAIN_WINDOW_KEY)
+                .unwrap()
+                .settings_panel
+                .save()
+        );
         state.open_markdown("first.md").unwrap();
         (temp, state)
     }

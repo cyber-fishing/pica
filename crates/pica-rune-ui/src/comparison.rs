@@ -258,7 +258,8 @@ pub(crate) fn view<S: 'static>(
     }
 
     let diff_get = get;
-    let diff_mut = get_mut;
+    let diff_mut = get_mut.clone();
+    let close_mut = get_mut;
     let diff_el = DiffView::new(
         move |s: &S| &diff_get(s).diff_state,
         move |s: &mut S| &mut diff_mut(s).diff_state,
@@ -271,13 +272,17 @@ pub(crate) fn view<S: 'static>(
     .w_full()
     .h(420.0);
 
+    let (reload_label, mine_label) = match &kind {
+        ComparisonKind::DiskConflict { .. } => (tr("shell.load_disk"), tr("git.keep_local")),
+        ComparisonKind::CrashRecovery { .. } => (tr("shell.discard"), tr("shell.restore")),
+    };
+
     let k_reload = kind.clone();
     let k_copy = kind.clone();
     let k_mine = kind;
     let r_reload = on_resolve.clone();
     let r_copy = on_resolve.clone();
-    let r_mine = on_resolve.clone();
-    let r_close = on_resolve;
+    let r_mine = on_resolve;
 
     let footer = row()
         .w_full()
@@ -290,27 +295,30 @@ pub(crate) fn view<S: 'static>(
                 .on_press_tx(move |s: &mut S, tx| {
                     r_copy(s, ComparisonResolution::SaveCopy(k_copy.clone()), tx);
                 })
-                .build(&kit),
+                .build(&kit)
+                .key("comparison-save-copy"),
         )
         .child(
             row()
                 .items_center()
                 .gap(8.0)
                 .child(
-                    Button::new(tr("shell.load_disk"))
+                    Button::new(reload_label)
                         .variant(ButtonVariant::Neutral)
                         .on_press_tx(move |s: &mut S, tx| {
                             r_reload(s, ComparisonResolution::ReloadDisk(k_reload.clone()), tx);
                         })
-                        .build(&kit),
+                        .build(&kit)
+                        .key("comparison-reload-disk"),
                 )
                 .child(
-                    Button::new(tr("git.keep_local"))
+                    Button::new(mine_label)
                         .variant(ButtonVariant::Submit)
                         .on_press_tx(move |s: &mut S, tx| {
                             r_mine(s, ComparisonResolution::KeepMine(k_mine.clone()), tx);
                         })
-                        .build(&kit),
+                        .build(&kit)
+                        .key("comparison-keep-mine"),
                 ),
         );
 
@@ -327,9 +335,7 @@ pub(crate) fn view<S: 'static>(
         )
         .footer(footer)
         .on_close(move |s: &mut S| {
-            // Dismiss handled cleanly by host callback on next frame or direct close
-            let _ = &r_close;
-            let _ = s;
+            close_mut(s).close();
         })
         .build(&kit, overlays);
 }

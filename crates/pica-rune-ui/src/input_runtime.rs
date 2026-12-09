@@ -732,6 +732,24 @@ fn dirty_close_click_keeps_the_real_view_until_save_then_closes() {
     let [first, dirty] = ids[..] else {
         unreachable!()
     };
+    fixture
+        .runtime
+        .state
+        .windows
+        .get_mut(crate::state::MAIN_WINDOW_KEY)
+        .unwrap()
+        .settings_panel
+        .set_auto_save_mode(pica_settings::AutoSaveMode::Off);
+    assert!(
+        fixture
+            .runtime
+            .state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .save()
+    );
     let tab = format!("tab-{dirty:?}");
     let close = format!("close-{dirty:?}");
 
@@ -749,6 +767,8 @@ fn dirty_close_click_keeps_the_real_view_until_save_then_closes() {
         element(&fixture.runtime, "status-message").text.as_deref(),
         Some("save changes before closing: dirty.md")
     );
+    assert!(has_live_element(&fixture.runtime, "unsaved-prompt-cancel"));
+    pointer_click(&mut fixture.runtime, "unsaved-prompt-cancel");
     assert!(has_live_element(&fixture.runtime, &tab));
     assert!(has_live_element(&fixture.runtime, EDITOR_KEY));
 

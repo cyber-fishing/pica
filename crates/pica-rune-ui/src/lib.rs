@@ -77,15 +77,24 @@ mod workspace_search;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: pica-rune-ui [FOLDER] [MARKDOWN_RELATIVE_PATH] [-- RUNE_TOOLING_ARGS]";
+const USAGE: &str = "Usage: pica-rune-ui [FOLDER_OR_FILE] [RELATIVE_PATH] [-- RUNE_TOOLING_ARGS]";
 
 struct Launch {
-    folder: PathBuf,
-    markdown: Option<String>,
+    path: Option<PathBuf>,
+    file: Option<String>,
     rune_args: Vec<String>,
 }
 
-/// Open the requested workspace and run its Rune workbench.
+enum LaunchTarget {
+    Welcome,
+    Workspace {
+        folder: PathBuf,
+        initial_file: Option<String>,
+    },
+}
+
+/// Open the requested workspace (or the Welcome screen when launched with no arguments
+/// and no recent folders) and run its Rune workbench.
 ///
 /// Passing `--help` or `-h` as the only argument prints usage and returns
 /// without opening a window. Workspace, document, and Rune startup failures
@@ -95,53 +104,145 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
         eprintln!("{USAGE}");
         return Ok(());
     };
+    let target = resolve_launch_target(&launch)?;
 
     // When running interactively (without headless tooling args), forward to an
     // existing desktop instance if one already holds the single-instance socket.
     if launch.rune_args.is_empty()
         && let Err(endpoint) = ipc_mcp_host::SingleInstanceHost::acquire_user()
     {
-        let target = launch
-            .markdown
-            .as_ref()
-            .map(|rel| launch.folder.join(rel))
-            .or_else(|| Some(launch.folder.clone()));
-        if ipc_mcp_host::SingleInstanceHost::forward_launch(&endpoint, target) {
+        let forward_path = match &target {
+            LaunchTarget::Welcome => None,
+            LaunchTarget::Workspace {
+                folder,
+                initial_file,
+            } => Some(
+                initial_file
+                    .as_ref()
+                    .map_or_else(|| folder.clone(), |rel| folder.join(rel)),
+            ),
+        };
+        if ipc_mcp_host::SingleInstanceHost::forward_launch(&endpoint, forward_path) {
             return Ok(());
         }
     }
 
-    let mut state = state::WorkbenchState::open(&launch.folder).map_err(|error| {
-        format!(
-            "could not open workspace {}: {error}",
-            launch.folder.display()
-        )
-    })?;
-    if let Some(relative) = launch.markdown {
-        state
-            .open_markdown(&relative)
-            .map_err(|error| format!("could not open Markdown document {relative:?}: {error}"))?;
-        let default_policy = match state
-            .windows
-            .get(state::MAIN_WINDOW_KEY)
-            .map(|w| {
-                w.settings_panel
-                    .applied_settings()
-                    .editor
-                    .default_markdown_view
-            })
-            .unwrap_or_default()
-        {
-            pica_settings::MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
-            pica_settings::MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
-        };
-        use state::WindowHost as _;
-        let _ = state.route(state::MAIN_WINDOW_KEY, |w| w.set_projection(default_policy));
-    }
+    let state = match target {
+        LaunchTarget::Welcome => state::WorkbenchState::open_welcome()
+            .map_err(|error| format!("could not open welcome screen: {error}"))?,
+        LaunchTarget::Workspace {
+            folder,
+            initial_file,
+        } => {
+            let mut state = state::WorkbenchState::open(&folder).map_err(|error| {
+                format!("could not open workspace {}: {error}", folder.display())
+            })?;
+            if let Some(relative) = initial_file {
+                let is_md = state
+                    .workspace
+                    .resolve(&relative)
+                    .map(|p| p.is_markdown())
+                    .unwrap_or(false);
+                if is_md {
+                    let id = state.open_markdown(&relative).map_err(|error| {
+                        format!("could not open Markdown document {relative:?}: {error}")
+                    })?;
+                    let default_policy = match state
+                        .windows
+                        .get(state::MAIN_WINDOW_KEY)
+                        .map(|w| {
+                            w.settings_panel
+                                .applied_settings()
+                                .editor
+                                .default_markdown_view
+                        })
+                        .unwrap_or_default()
+                    {
+                        pica_settings::MarkdownViewMode::Live => {
+                            pica_editor::ProjectionPolicy::LiveWysiwyg
+                        }
+                        pica_settings::MarkdownViewMode::Source => {
+                            pica_editor::ProjectionPolicy::RawSource
+                        }
+                    };
+                    use state::WindowHost as _;
+                    let _ = state.route(state::MAIN_WINDOW_KEY, |w| {
+                        w.set_projection(default_policy);
+                        if let Some(pane) = w.window.sub.dock.active_mut() {
+                            pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
+                        }
+                    });
+                } else if let Some(w) = state.windows.get_mut(state::MAIN_WINDOW_KEY) {
+                    w.sub.pending_initial_file = Some(relative);
+                }
+            }
+            state
+        }
+    };
     window::app(state)
         .args(launch.rune_args)
         .try_run()
         .map_err(|error| format!("Rune could not start or continue running: {error}"))
+}
+
+fn resolve_launch_target(launch: &Launch) -> Result<LaunchTarget, String> {
+    if let Some(path) = &launch.path {
+        if let Some(rel) = &launch.file {
+            return Ok(LaunchTarget::Workspace {
+                folder: path.clone(),
+                initial_file: Some(rel.clone()),
+            });
+        }
+        if path.is_file() {
+            let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let parent = abs
+                .parent()
+                .ok_or_else(|| format!("cannot determine parent folder of {}", abs.display()))?
+                .to_path_buf();
+            let file_name = abs
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| format!("file name is not valid UTF-8: {}", abs.display()))?
+                .to_owned();
+            return Ok(LaunchTarget::Workspace {
+                folder: parent,
+                initial_file: Some(file_name),
+            });
+        }
+        return Ok(LaunchTarget::Workspace {
+            folder: path.clone(),
+            initial_file: None,
+        });
+    }
+
+    if std::env::var_os("PICA_WELCOME").is_some() {
+        return Ok(LaunchTarget::Welcome);
+    }
+
+    let app_state = pica_settings::AppState::load(&pica_settings::user_state_path());
+    if let Some(recent) = app_state.last_existing() {
+        match recent.kind {
+            pica_settings::RecentKind::Folder if recent.path.is_dir() => {
+                return Ok(LaunchTarget::Workspace {
+                    folder: recent.path.clone(),
+                    initial_file: None,
+                });
+            }
+            pica_settings::RecentKind::File if recent.path.is_file() => {
+                if let (Some(parent), Some(name)) = (
+                    recent.path.parent(),
+                    recent.path.file_name().and_then(|n| n.to_str()),
+                ) {
+                    return Ok(LaunchTarget::Workspace {
+                        folder: parent.to_path_buf(),
+                        initial_file: Some(name.to_owned()),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(LaunchTarget::Welcome)
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>, String> {
@@ -168,20 +269,18 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
         return Err(format!("too many arguments\n{USAGE}"));
     }
 
-    let folder = args
-        .first()
-        .map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let markdown = args
+    let path = args.first().map(PathBuf::from);
+    let file = args
         .get(1)
-        .map(|path| {
-            path.clone()
+        .map(|p| {
+            p.clone()
                 .into_string()
-                .map_err(|_| "the Markdown-relative path must be valid UTF-8".to_owned())
+                .map_err(|_| "the relative file path must be valid UTF-8".to_owned())
         })
         .transpose()?;
     Ok(Some(Launch {
-        folder,
-        markdown,
+        path,
+        file,
         rune_args,
     }))
 }
@@ -202,9 +301,33 @@ mod tests {
         ])
         .unwrap()
         .unwrap();
-        assert_eq!(launch.folder, PathBuf::from("notes"));
-        assert_eq!(launch.markdown.as_deref(), Some("中文🙂.md"));
+        assert_eq!(launch.path, Some(PathBuf::from("notes")));
+        assert_eq!(launch.file.as_deref(), Some("中文🙂.md"));
         assert_eq!(launch.rune_args, ["--snap", "frame.png", "--settle"]);
+    }
+
+    #[test]
+    fn single_file_argument_resolves_parent_folder_and_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("日记.md");
+        std::fs::write(&file_path, "# Hi\n").unwrap();
+        let launch = parse_args([file_path.as_os_str().to_os_string()])
+            .unwrap()
+            .unwrap();
+        let target = resolve_launch_target(&launch).unwrap();
+        match target {
+            LaunchTarget::Workspace {
+                folder,
+                initial_file,
+            } => {
+                assert_eq!(
+                    std::fs::canonicalize(folder).unwrap(),
+                    std::fs::canonicalize(dir.path()).unwrap()
+                );
+                assert_eq!(initial_file.as_deref(), Some("日记.md"));
+            }
+            LaunchTarget::Welcome => panic!("expected workspace target for single file"),
+        }
     }
 
     #[test]

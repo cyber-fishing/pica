@@ -67,6 +67,10 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let active = window_view.active_document();
     let mut overlays: Vec<El> = Vec::new();
 
+    if !state.has_workspace {
+        return welcome_window_view(state, &window_view, cx, &window_key, theme, &mut overlays);
+    }
+
     let active_surface = effective_surface(window_view.window);
     let mut tabs = row()
         .key("document-tabs")
@@ -113,6 +117,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let menubar = menubar_section(state, &window_key, theme, &mut overlays);
     let activity = activity_bar_view(state, &window_key, theme, &mut overlays);
     let sidebar = sidebar_view(state, &window_view, cx, &window_key, theme, &mut overlays);
+    let recovery_banner =
+        crate::workbench_chrome::recovery_banner_view(state, &window_view, &window_key, theme);
     let show_find = active_surface == ActiveSurface::Document;
     let find_bar = if show_find {
         find_view(&window_view, cx)
@@ -180,6 +186,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .fill(theme.canvas)
         .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
             if let Some(w) = s.windows.get_mut(&key_layout) {
+                crate::workbench_host::schedule_window_frame_save(w, rect[2], rect[3]);
                 if (w.sub.viewport_width - rect[2]).abs() <= 0.5 {
                     tx.live_only();
                 } else {
@@ -215,6 +222,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                         .min_w(0.0)
                         .h_full()
                         .min_h(0.0)
+                        .child(recovery_banner)
                         .child(find_bar)
                         .child(surface),
                 ),
@@ -222,6 +230,350 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .child(status_bar);
 
     rune_kit::root(workbench, overlays).on_paste_content(input::paste_content::<WorkbenchState>)
+}
+
+/// Renders the full no-workspace Welcome screen (when launched without a folder or recents).
+fn welcome_window_view(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    cx: &mut Cx<WorkbenchState>,
+    window_key: &str,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    let kit = theme.kit();
+    let menubar = menubar_section(state, window_key, theme, overlays);
+    mount_overlays(state, window_view, cx, window_key, theme, overlays);
+
+    let mut chrome_insets = cx.chrome_insets();
+    chrome_insets.leading = chrome_insets.leading.max(cx.titlebar_inset());
+    let titlebar = rune_kit::WindowTitlebar::from_insets(chrome_insets)
+        .key("workspace-titlebar")
+        .height(if chrome_insets.height > 0.0 {
+            chrome_insets.height
+        } else {
+            crate::window::TITLEBAR_HEIGHT
+        })
+        .top_padding(chrome_insets.top)
+        .leading_padding(if chrome_insets.leading > 0.0 {
+            10.0
+        } else {
+            12.0
+        })
+        .gap(10.0)
+        .fill(theme.canvas)
+        .leading(
+            text("Pica")
+                .key("app-header")
+                .font(TextStyle::new(14.0, 620.0).lh(18.0))
+                .color(theme.ink),
+        )
+        .build(&kit);
+
+    let k_folder = window_key.to_owned();
+    let k_file = window_key.to_owned();
+    let k_clear = window_key.to_owned();
+    let recents = window_view.window.sub.session_persistence.recents();
+
+    let mut recent_section = col().w_full().gap(8.0);
+    let mut recent_header = row().w_full().items_center().justify_between().child(
+        text(crate::i18n::tr("welcome.recent_title"))
+            .font(TextStyle::new(13.0, 600.0).lh(18.0))
+            .color(theme.ink),
+    );
+    if !recents.is_empty() {
+        recent_header = recent_header.child(
+            rune_kit::Button::new(crate::i18n::tr("welcome.clear_recents"))
+                .variant(rune_kit::ButtonVariant::Ghost)
+                .on_press(move |s: &mut WorkbenchState| {
+                    if let Some(w) = s.windows.get_mut(&k_clear) {
+                        w.sub.session_persistence.clear_recents();
+                    }
+                })
+                .build(&kit)
+                .key("welcome-clear-recents"),
+        );
+    }
+    recent_section = recent_section.child(recent_header);
+
+    if recents.is_empty() {
+        recent_section = recent_section.child(
+            text(crate::i18n::tr("welcome.recent_empty"))
+                .key("welcome-recent-empty")
+                .font(theme.detail)
+                .color(theme.muted),
+        );
+    } else {
+        let mut list = col().key("welcome-recent-list").w_full().gap(4.0);
+        for (idx, entry) in recents.iter().enumerate() {
+            let exists = entry.path.exists();
+            let name = entry
+                .path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map_or_else(|| entry.path.display().to_string(), str::to_owned);
+            let parent_text = entry
+                .path
+                .parent()
+                .map_or_else(String::new, |p| p.display().to_string());
+            let kind_glyph = match entry.kind {
+                pica_settings::RecentKind::Folder => &rune_kit::glyphs::FOLDER,
+                pica_settings::RecentKind::File => &rune_kit::glyphs::FILE,
+            };
+            let entry_path_open = entry.path.clone();
+            let entry_path_relocate = entry.path.clone();
+            let entry_path_forget = entry.path.clone();
+            let entry_kind = entry.kind;
+            let k_open = window_key.to_owned();
+            let k_rel = window_key.to_owned();
+            let k_fgt = window_key.to_owned();
+
+            let mut item_row = row()
+                .key(format!("welcome-recent-{idx}"))
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(10.0)
+                .items_center()
+                .justify_between()
+                .radius(6.0)
+                .fill(theme.raised)
+                .border(1.0, theme.rule);
+
+            let label_block = row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .items_center()
+                .child(rune::icon(kind_glyph, 15.0).color(if exists {
+                    theme.accent
+                } else {
+                    theme.muted
+                }))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(name)
+                                .font(theme.ui)
+                                .color(if exists { theme.ink } else { theme.muted })
+                                .truncate(),
+                        )
+                        .child(
+                            text(parent_text)
+                                .font(theme.detail)
+                                .color(theme.muted)
+                                .truncate(),
+                        ),
+                );
+
+            let mut trailing = row().shrink().gap(6.0).items_center();
+            if exists {
+                item_row =
+                    item_row
+                        .hover(theme.hover)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            crate::workbench_host::open_recent_path(
+                                s,
+                                &k_open,
+                                &entry_path_open,
+                                tx,
+                            );
+                        });
+            } else {
+                trailing = trailing
+                    .child(
+                        rune_kit::Badge::new(crate::i18n::tr("welcome.missing"))
+                            .variant(rune_kit::BadgeVariant::Warning)
+                            .build(&kit),
+                    )
+                    .child(
+                        rune_kit::Button::new(crate::i18n::tr("welcome.relocate"))
+                            .variant(rune_kit::ButtonVariant::Outline)
+                            .on_press_tx(move |_s: &mut WorkbenchState, tx| {
+                                let old_path = entry_path_relocate.clone();
+                                let win = k_rel.clone();
+                                let options = rune::FileDialogOptions {
+                                    title: crate::i18n::tr("welcome.relocate"),
+                                    ..rune::FileDialogOptions::default()
+                                };
+                                match entry_kind {
+                                    pica_settings::RecentKind::Folder => {
+                                        tx.open_folder(
+                                            options,
+                                            move |host: &mut WorkbenchState, res, tx| {
+                                                if let Ok(Some(new_path)) = res {
+                                                    if let Some(w) = host.windows.get_mut(&win) {
+                                                        w.sub.session_persistence.relocate_recent(
+                                                            &old_path,
+                                                            new_path.clone(),
+                                                            pica_settings::RecentKind::Folder,
+                                                        );
+                                                    }
+                                                    crate::workbench_host::open_recent_path(
+                                                        host, &win, &new_path, tx,
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    }
+                                    pica_settings::RecentKind::File => {
+                                        tx.open_file(
+                                            options,
+                                            move |host: &mut WorkbenchState, res, tx| {
+                                                if let Ok(Some(new_path)) = res {
+                                                    if let Some(w) = host.windows.get_mut(&win) {
+                                                        w.sub.session_persistence.relocate_recent(
+                                                            &old_path,
+                                                            new_path.clone(),
+                                                            pica_settings::RecentKind::File,
+                                                        );
+                                                    }
+                                                    crate::workbench_host::open_recent_path(
+                                                        host, &win, &new_path, tx,
+                                                    );
+                                                }
+                                            },
+                                        );
+                                    }
+                                }
+                            })
+                            .build(&kit)
+                            .key(format!("welcome-relocate-{idx}")),
+                    );
+            }
+
+            trailing = trailing.child(
+                row()
+                    .key(format!("welcome-forget-{idx}"))
+                    .role("button")
+                    .label(crate::i18n::tr("welcome.forget"))
+                    .focusable(true)
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(4.0)
+                    .hover(theme.hover)
+                    .on_press(move |s: &mut WorkbenchState| {
+                        if let Some(w) = s.windows.get_mut(&k_fgt) {
+                            w.sub.session_persistence.forget_recent(&entry_path_forget);
+                        }
+                    })
+                    .child(
+                        text("×")
+                            .font(theme.detail)
+                            .color(theme.muted)
+                            .a11y_hidden(),
+                    ),
+            );
+
+            item_row = item_row.child(label_block).child(trailing);
+            list = list.child(item_row);
+        }
+        recent_section = recent_section.child(list);
+    }
+
+    let card = col()
+        .key("welcome-screen")
+        .w(540.0)
+        .max_w(640.0)
+        .padding(28.0)
+        .gap(20.0)
+        .radius(12.0)
+        .fill(theme.paper)
+        .border(1.0, theme.rule)
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(crate::i18n::tr("welcome.title"))
+                        .key("welcome-title")
+                        .font(theme.title)
+                        .color(theme.ink),
+                )
+                .child(
+                    text(crate::i18n::tr("welcome.subtitle"))
+                        .key("welcome-subtitle")
+                        .font(theme.ui)
+                        .color(theme.muted),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .gap(10.0)
+                .child(
+                    rune_kit::Button::new(crate::i18n::tr("welcome.open_folder"))
+                        .variant(rune_kit::ButtonVariant::Submit)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            crate::workbench_host::dispatch_command_effect(
+                                s,
+                                &k_folder,
+                                crate::commands::CommandEffect::OpenFolder,
+                                tx,
+                            );
+                        })
+                        .build(&kit)
+                        .key("welcome-open-folder"),
+                )
+                .child(
+                    rune_kit::Button::new(crate::i18n::tr("welcome.open_file"))
+                        .variant(rune_kit::ButtonVariant::Outline)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            crate::workbench_host::dispatch_menu_command(
+                                s,
+                                &k_file,
+                                crate::menus::MenuCommand::OpenFile,
+                                tx,
+                            );
+                        })
+                        .build(&kit)
+                        .key("welcome-open-file"),
+                ),
+        )
+        .child(el().w_full().h(1.0).fill(theme.rule))
+        .child(recent_section);
+
+    let key_layout = window_key.to_owned();
+    let root_el = col()
+        .key("workbench")
+        .label("Pica welcome")
+        .w_full()
+        .h_full()
+        .fill(theme.canvas)
+        .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
+            if let Some(w) = s.windows.get_mut(&key_layout) {
+                crate::workbench_host::schedule_window_frame_save(w, rect[2], rect[3]);
+                if (w.sub.viewport_width - rect[2]).abs() <= 0.5 {
+                    tx.live_only();
+                } else {
+                    w.sub.viewport_width = rect[2];
+                }
+            }
+        })
+        .child(
+            col()
+                .key("workspace-chrome")
+                .w_full()
+                .child(titlebar)
+                .child(el().w_full().h(1.0).fill(theme.rule)),
+        )
+        .child(menubar)
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .center()
+                .px(24.0)
+                .py(24.0)
+                .scroll(ScrollSpec::default())
+                .child(card),
+        );
+
+    rune_kit::root(root_el, overlays.clone())
 }
 
 pub(crate) fn palette_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
@@ -494,11 +846,13 @@ fn tab_view(
                 .press(theme.hover)
                 .focus_ring(1.5, 1.0, focus_color(theme))
                 .on_press_tx(move |state: &mut WorkbenchState, tx| {
-                    // Dirty close stays open; this window's status carries the reason.
                     let key = WorkbenchState::event_key(tx).to_owned();
-                    state.route(&key, |state| {
-                        let _ = state.close(id);
-                    });
+                    let _ = crate::workbench_host::request_dirty_guarded_action(
+                        state,
+                        &key,
+                        crate::workbench_host::PendingDirtyAction::CloseDocument(id),
+                        tx,
+                    );
                 })
                 .child(
                     text("×")
@@ -592,13 +946,13 @@ pub(crate) fn empty_state(theme: WorkbenchTheme) -> El {
         .px(32.0)
         .gap(12.0)
         .child(
-            text("A clear page, when you’re ready")
+            text(crate::i18n::tr("welcome.empty_doc_title"))
                 .key("empty-title")
                 .font(theme.title)
                 .color(theme.ink),
         )
         .child(
-            text("Open a Markdown document from the workspace to start writing.")
+            text(crate::i18n::tr("welcome.empty_doc_subtitle"))
                 .key("empty-message")
                 .font(theme.ui)
                 .color(theme.muted),
@@ -2936,6 +3290,21 @@ mod tests {
     #[test]
     fn dirty_close_keeps_tab_and_surfaces_save_direction() {
         let (temp, mut state) = workspace();
+        // Ask about unsaved tabs rather than silently autosaving before prompt.
+        state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .set_auto_save_mode(pica_settings::AutoSaveMode::Off);
+        assert!(
+            state
+                .windows
+                .get_mut(crate::state::MAIN_WINDOW_KEY)
+                .unwrap()
+                .settings_panel
+                .save()
+        );
         write(&temp, "draft.md", "draft");
         let id = state.open_markdown("draft.md").unwrap();
         state.insert_text("edited");
@@ -2947,6 +3316,13 @@ mod tests {
             Some("save changes before closing: draft.md")
         );
         assert_eq!(element(&runtime, "document-status").role, "status");
+        assert!(
+            runtime.state.windows[crate::state::MAIN_WINDOW_KEY]
+                .sub
+                .unsaved_prompt
+                .is_some(),
+            "dirty tab close must open the Save / Don't Save / Cancel prompt"
+        );
     }
 
     #[test]
@@ -2988,6 +3364,20 @@ mod tests {
     #[test]
     fn palette_quit_command_checks_shared_dirty_windows_before_quitting() {
         let (temp, mut state) = workspace();
+        state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .set_auto_save_mode(pica_settings::AutoSaveMode::Off);
+        assert!(
+            state
+                .windows
+                .get_mut(crate::state::MAIN_WINDOW_KEY)
+                .unwrap()
+                .settings_panel
+                .save()
+        );
         write(&temp, "note.md", "before");
         state.open_markdown("note.md").unwrap();
         state.insert_text("draft ");
@@ -3003,8 +3393,8 @@ mod tests {
         runtime.frame(1.0 / 60.0);
         assert!(!runtime.quitted());
         assert!(runtime.state.is_dirty());
-        // A refused quit surfaces through the window's close notice, which the
-        // status line renders ahead of ordinary status text.
+        // A refused quit surfaces through the window's close notice and opens the
+        // Save / Don't Save / Cancel modal.
         assert_eq!(
             element(&runtime, "status-message").text.as_deref(),
             Some("Save unsaved changes in note.md before closing this window."),
@@ -3019,6 +3409,9 @@ mod tests {
             runtime.shell_request, None,
             "a refused quit must not issue a quit request"
         );
+        assert!(has_key(&runtime, "unsaved-prompt-cancel"));
+        runtime.click("unsaved-prompt-cancel");
+        runtime.frame(1.0 / 60.0);
 
         runtime.state.save_active().unwrap();
         runtime.click(crate::window::COMMANDS_KEY);

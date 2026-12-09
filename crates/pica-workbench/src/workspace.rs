@@ -62,12 +62,15 @@ impl WorkspacePane {
         self.open_resolved_document(workspace, &path)
     }
 
-    fn open_resolved_document(
+    /// Attaches a pane for an already-opened [`DocumentId`] (e.g. from [`WorkspaceSession::finish_open`]).
+    ///
+    /// # Errors
+    /// Returns [`WorkspaceError::UnknownDocument`] when `id` is not registered in `workspace`.
+    pub fn attach_open_document(
         &mut self,
         workspace: &mut WorkspaceSession,
-        path: &WorkspacePath,
+        id: DocumentId,
     ) -> Result<DocumentId, WorkspaceError> {
-        let id = workspace.open_document(path)?;
         if self.panes.contains_key(&id) {
             self.tabs.open(id);
             return Ok(id);
@@ -82,6 +85,15 @@ impl WorkspacePane {
         self.panes.insert(id, pane);
         self.tabs.open(id);
         Ok(id)
+    }
+
+    fn open_resolved_document(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        path: &WorkspacePath,
+    ) -> Result<DocumentId, WorkspaceError> {
+        let id = workspace.open_document(path)?;
+        self.attach_open_document(workspace, id)
     }
 
     /// Activates a document open in this window.

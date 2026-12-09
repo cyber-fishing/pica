@@ -2,21 +2,30 @@
 //! multi-pane dock, persistence, IPC/MCP, and plugin lifecycle transitions into
 //! [`crate::state::WorkbenchState`] and [`crate::state::WindowState`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pica_github::{Client as GitHubClient, Endpoints as GitHubEndpoints};
 use pica_mcp::{McpServer, ServerConfig};
 use pica_publish::{
     MemoryCredentials, PublishContext, PublishService, Registry as PublishRegistry,
 };
-use pica_settings::{MarkdownViewMode, Settings, user_config_path, user_data_dir};
+use pica_settings::{
+    MarkdownViewMode, PaneSession, PdfZoom, RecentKind, SessionState, Settings, ViewPosition,
+    WindowFrame, user_data_dir,
+};
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workbench::quit::QuitConfirmation;
-use pica_workbench::tasks::{Completion, Scope as TaskScope, TaskKind};
-use pica_workspace::{WorkspaceConfig, WorkspacePath, WorkspaceSession};
+use pica_workbench::tasks::{
+    Completion, Phase as TaskPhase, Progress as TaskProgress, Scope as TaskScope, TaskKind,
+    TaskToken,
+};
+use pica_workspace::{
+    DiskState, DocumentId, OpenStart, RecoveryDraft, WorkspaceConfig, WorkspacePath,
+    WorkspaceSession,
+};
 use rune::{Tx, Waker};
 
 use crate::commands::CommandEffect;
@@ -38,8 +47,12 @@ use crate::media_import::{
     ImportEvent, MediaImportHost, commit_imported_references, partition_dropped_files,
 };
 use crate::menus::MenuCommand;
-use crate::pdf_viewer::{PdfAction, PdfTabState};
-use crate::persistence::{AutosaveController, RecoveryController, SaveFlow, SessionPersistence};
+use crate::pdf_viewer::{PdfAction, PdfTabState, PdfZoomMode};
+use crate::persistence::{
+    AutosaveController, RecoveryController, STAGED_OPEN_THRESHOLD_BYTES, SaveFlow,
+    SessionPersistence, StagedOpenHost, build_session_state, capped_session_tabs, make_tab_session,
+    pdf_tab_position, resource_tab_position, text_tab_position,
+};
 use crate::plugins::PluginTransition;
 use crate::problems::{ProblemsAction, ProblemsCommand, ProblemsState};
 use crate::publish_panel::{
@@ -96,6 +109,44 @@ pub(crate) enum ActiveSurface {
     Review,
     /// 10-section Settings page (`settings`).
     Settings,
+}
+
+/// Deferred action paused behind the Unsaved Changes Save / Don't Save / Cancel modal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PendingDirtyAction {
+    /// Close one document tab in the active window.
+    CloseDocument(DocumentId),
+    /// Close the current native window.
+    CloseWindow,
+    /// Switch the workspace folder (optionally opening one file right after).
+    SwitchWorkspace {
+        /// Target canonical or existing workspace directory.
+        folder: PathBuf,
+        /// Optional workspace-relative file to open after switching.
+        open_file: Option<String>,
+    },
+    /// Quit the entire application.
+    QuitApp,
+}
+
+/// Active Unsaved Changes modal prompt waiting for Save / Don't Save / Cancel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnsavedPrompt {
+    /// Dirty documents that still require a user decision.
+    pub documents: Vec<DocumentId>,
+    /// Deferred destructive action to resume if the user chooses Save or Don't Save.
+    pub action: PendingDirtyAction,
+}
+
+/// User choice in the Unsaved Changes modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnsavedPromptChoice {
+    /// Save every dirty document, then continue the deferred action.
+    Save,
+    /// Discard unsaved edits (and recovery drafts) and continue the deferred action.
+    DontSave,
+    /// Dismiss the modal and keep editing.
+    Cancel,
 }
 
 /// Application-wide subsystems shared across all native windows.
@@ -258,6 +309,22 @@ pub(crate) struct WindowSubsystems {
     )>,
     /// Whether deferred post-first-frame startup (`on_app_ready`) has already run.
     pub(crate) startup_ready_done: bool,
+    /// Background staged-open runner for large Markdown files (≥ 128 KiB).
+    pub(crate) staged_open: StagedOpenHost,
+    /// Active Task Center token for an in-flight staged open, if any.
+    pub(crate) staged_open_token: Option<TaskToken>,
+    /// Non-Markdown file passed on the CLI to open once the app is ready.
+    pub(crate) pending_initial_file: Option<String>,
+    /// Active Save / Don't Save / Cancel modal prompt.
+    pub(crate) unsaved_prompt: Option<UnsavedPrompt>,
+    /// Active crash-recovery draft awaiting Discard confirmation.
+    pub(crate) discard_recovery_confirm: Option<RecoveryDraft>,
+    /// Documents whose top Disk Conflict banner was explicitly hidden by the user.
+    pub(crate) hidden_conflict_docs: BTreeSet<DocumentId>,
+    /// Last watcher degradation reason surfaced to Notification Center / Toast.
+    pub(crate) watch_degraded_reported: Option<String>,
+    /// Debounced OS window-frame save deadline & rectangle.
+    pub(crate) pending_frame_save: Option<(Instant, WindowFrame)>,
 }
 
 impl WindowSubsystems {
@@ -296,12 +363,9 @@ impl WindowSubsystems {
             )
         } else {
             let data_dir = user_data_dir();
-            let config_dir = user_config_path()
-                .parent()
-                .map_or_else(|| data_dir.clone(), Path::to_path_buf);
             let recovery = RecoveryController::open(data_dir.join("recovery"));
             let (session_persistence, session) =
-                SessionPersistence::load_for_workspace(&config_dir, &root, auxiliary);
+                SessionPersistence::load_user_workspace(&root, auxiliary);
             files_panel
                 .restore_gitignore_visibility(session_persistence.show_gitignored, workspace);
             let pending = (!auxiliary && !session.panes.is_empty()).then_some(session);
@@ -357,6 +421,14 @@ impl WindowSubsystems {
             cached_feishu_status: None,
             last_media_sync: None,
             startup_ready_done: isolated,
+            staged_open: StagedOpenHost::new(),
+            staged_open_token: None,
+            pending_initial_file: None,
+            unsaved_prompt: None,
+            discard_recovery_confirm: None,
+            hidden_conflict_docs: BTreeSet::new(),
+            watch_degraded_reported: None,
+            pending_frame_save: None,
         }
     }
 
@@ -374,6 +446,7 @@ impl WindowSubsystems {
         self.site_export.install_waker(waker.clone());
         self.feishu.install_waker(waker.clone());
         self.save_flow.install_waker(waker.clone());
+        self.staged_open.install_waker(waker.clone());
         self.media_import.install_waker(waker.clone());
         for pdf in self.pdf_tabs.values_mut() {
             pdf.install_waker(waker.clone());
@@ -530,6 +603,30 @@ pub(crate) fn poll_all(
 
     // Poll workspace filesystem watcher once per frame.
     let fs_update = state.workspace.poll_file_events();
+    if let Some(reason) = fs_update.degraded {
+        let should_report = state
+            .windows
+            .get(window_key)
+            .is_some_and(|w| w.sub.watch_degraded_reported.as_deref() != Some(reason.as_str()));
+        if should_report {
+            changed = true;
+            let msg = crate::i18n::text(
+                "disk.watch_degraded",
+                &[("reason".to_owned(), reason.clone())],
+                &format!("Live file watching stopped: {reason}"),
+            );
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.watch_degraded_reported = Some(reason);
+                window.sub.notifications.show_global(
+                    pica_workbench::NoticeKind::Watch,
+                    pica_workbench::NoticeSeverity::Warning,
+                    msg.clone(),
+                    msg.clone(),
+                );
+                window.sub.toasts.push_warning(msg, now, Some(tx));
+            }
+        }
+    }
     if !fs_update.changes.is_none() {
         changed = true;
         for window in state.windows.values_mut() {
@@ -543,6 +640,7 @@ pub(crate) fn poll_all(
                 .on_file_changes(&state.workspace, &fs_update.changes);
             window.sub.git_panel.refresh();
         }
+        reconcile_open_documents(state, window_key, tx);
     }
 
     // Poll Unix single-instance IPC (desktop open requests & Live MCP frames).
@@ -993,6 +1091,115 @@ pub(crate) fn poll_all(
         }
     }
 
+    // Drain completed off-thread StagedOpen loads (`>= 128 KiB` Markdown files).
+    let staged_outcomes = state
+        .windows
+        .get_mut(window_key)
+        .map(|w| w.sub.staged_open.drain())
+        .unwrap_or_default();
+    for outcome in staged_outcomes {
+        changed = true;
+        let token = state
+            .windows
+            .get_mut(window_key)
+            .and_then(|w| w.sub.staged_open_token.take());
+        match outcome.result {
+            Ok(Some(loaded)) => match state.workspace.finish_open(loaded) {
+                Ok(id) => {
+                    if finish_attaching_markdown_doc(
+                        state,
+                        window_key,
+                        id,
+                        &outcome.path,
+                        outcome.preview,
+                        false,
+                        tx,
+                    )
+                    .is_ok()
+                        && let (Some(tok), Some(w)) = (token, state.windows.get_mut(window_key))
+                    {
+                        w.sub.tasks.finish(
+                            tok,
+                            Completion::Succeeded,
+                            outcome.path.file_name(),
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                    }
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    if let Some(w) = state.windows.get_mut(window_key) {
+                        if let Some(tok) = token {
+                            w.sub.tasks.finish(
+                                tok,
+                                Completion::Failed,
+                                msg.clone(),
+                                Vec::new(),
+                                Vec::new(),
+                            );
+                        }
+                        w.sub.toasts.push_error(msg, now, Some(tx));
+                    }
+                }
+            },
+            Ok(None) => {
+                if let (Some(tok), Some(w)) = (token, state.windows.get_mut(window_key)) {
+                    w.sub.tasks.finish(
+                        tok,
+                        Completion::Cancelled,
+                        crate::i18n::tr("tasks.cancelled"),
+                        Vec::new(),
+                        Vec::new(),
+                    );
+                }
+            }
+            Err(err) => {
+                let msg = crate::i18n::text(
+                    "documents.cannot_open",
+                    &[
+                        ("path".to_owned(), outcome.path.as_str().to_owned()),
+                        ("error".to_owned(), err.to_string()),
+                    ],
+                    &format!("Cannot open {}: {err}", outcome.path.as_str()),
+                );
+                if let Some(w) = state.windows.get_mut(window_key) {
+                    if let Some(tok) = token {
+                        w.sub.tasks.finish(
+                            tok,
+                            Completion::Failed,
+                            msg.clone(),
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                    }
+                    w.sub.toasts.push_error(msg, now, Some(tx));
+                }
+            }
+        }
+    }
+
+    // Flush debounced workspace session and OS window frame persistence.
+    let now_flush = Instant::now();
+    let session_due = state.has_workspace
+        && state
+            .windows
+            .get(window_key)
+            .is_some_and(|w| w.sub.session_persistence.is_due(now_flush));
+    if session_due {
+        flush_session_now(state, window_key);
+    }
+    if let Some(window) = state.windows.get_mut(window_key)
+        && let Some((due, frame)) = window.sub.pending_frame_save
+        && due <= now_flush
+    {
+        window.sub.pending_frame_save = None;
+        window.sub.session_persistence.set_window_frame(frame);
+    }
+
+    // Keep OS window title synchronized with active document / dirty state / workspace name.
+    sync_window_title(state, window_key, tx);
+
     // Apply plugin transitions across app + all windows.
     if let Some(transition) = plugin_transition {
         let applied = state
@@ -1063,7 +1270,7 @@ pub(crate) fn open_workspace_path(
         .unwrap_or_default();
 
     if resolved.is_markdown() {
-        let already_open = state
+        let already_in_window = state
             .workspace
             .open_documents()
             .find_map(|(doc_id, path)| (path == &resolved).then_some(doc_id))
@@ -1073,50 +1280,73 @@ pub(crate) fn open_workspace_path(
                     .get(window_key)
                     .is_some_and(|w| w.pane.tabs().contains(doc_id))
             });
-        let id = state
-            .route(window_key, |window| window.open_markdown(resolved.as_str()))
-            .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))??;
-        let default_policy = match applied.editor.default_markdown_view {
-            MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
-            MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
-        };
-        if !already_open {
-            state.route(window_key, |window| {
-                window.set_projection(default_policy);
-            });
-        }
-        if let Some(window) = state.windows.get_mut(window_key) {
-            window.settings_panel.set_open(false);
-            window.sub.active_surface = ActiveSurface::Document;
-            if let Some(pane) = window.sub.dock.active_mut() {
-                pane.open_tab(PaneTab::Document(id), preview, None);
+        match state.workspace.begin_open(&resolved)? {
+            OpenStart::Ready(id) => {
+                finish_attaching_markdown_doc(
+                    state,
+                    window_key,
+                    id,
+                    &resolved,
+                    preview,
+                    already_in_window,
+                    tx,
+                )?;
+                return Ok(());
             }
-            window
-                .sub
-                .dock
-                .history
-                .visit(crate::dock::NavPlace::Document {
-                    path: resolved.as_str().to_owned(),
-                    offset: 0,
-                });
-            window
-                .sub
-                .session_persistence
-                .record_recent(abs.clone(), pica_settings::RecentKind::File);
-            window
-                .sub
-                .files_panel
-                .follow_active(Some(&resolved), &state.workspace);
-            window
-                .sub
-                .problems
-                .set_active_document(Some(id), &state.workspace);
-            window
-                .sub
-                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            OpenStart::Load(staged) => {
+                if staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES {
+                    let title = crate::i18n::text(
+                        "documents.opening_tab",
+                        &[("name".to_owned(), resolved.file_name().to_owned())],
+                        &format!("Opening {}…", resolved.file_name()),
+                    );
+                    if let Some(window) = state.windows.get_mut(window_key) {
+                        if let Some(prev_tok) = window.sub.staged_open_token.take() {
+                            window.sub.tasks.finish(
+                                prev_tok,
+                                Completion::Cancelled,
+                                crate::i18n::tr("tasks.cancelled"),
+                                Vec::new(),
+                                Vec::new(),
+                            );
+                        }
+                        let tok =
+                            window
+                                .sub
+                                .tasks
+                                .begin(TaskKind::Open, TaskScope::Workspace, title);
+                        let task_id = tok.id;
+                        let cancel = window.sub.staged_open.start(staged, preview, Some(task_id));
+                        let running_tok = window
+                            .sub
+                            .tasks
+                            .enter(
+                                tok,
+                                TaskPhase::Running,
+                                TaskProgress::Indeterminate,
+                                Some(Box::new(move || {
+                                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                })),
+                            )
+                            .unwrap_or(tok);
+                        window.sub.staged_open_token = Some(running_tok);
+                    }
+                    return Ok(());
+                }
+                let loaded = staged.load()?;
+                let id = state.workspace.finish_open(loaded)?;
+                finish_attaching_markdown_doc(
+                    state,
+                    window_key,
+                    id,
+                    &resolved,
+                    preview,
+                    already_in_window,
+                    tx,
+                )?;
+                return Ok(());
+            }
         }
-        tx.focus(crate::view::EDITOR_KEY, false);
-        return Ok(());
     }
 
     if resolved.is_pdf() && applied.plugins.enabled(plugin_ids::PDF_READER) {
@@ -1145,6 +1375,7 @@ pub(crate) fn open_workspace_path(
                 .sub
                 .sync_visibility(&state.workspace, &mut state.app.mcp_server);
         }
+        mark_session_dirty(state, window_key);
         return Ok(());
     }
 
@@ -1189,6 +1420,7 @@ pub(crate) fn open_workspace_path(
             .sub
             .sync_visibility(&state.workspace, &mut state.app.mcp_server);
     }
+    mark_session_dirty(state, window_key);
     Ok(())
 }
 
@@ -1283,34 +1515,15 @@ pub(crate) fn dispatch_command_effect(
             };
             tx.open_folder(options, move |host: &mut WorkbenchState, result, tx| {
                 if let Ok(Some(folder)) = result {
-                    let mcp_settings = host
-                        .windows
-                        .get(&key)
-                        .map(|w| w.settings_panel.applied_settings().mcp)
-                        .unwrap_or_default();
-                    let _ = host.app.workspace_pool.attach(&folder, &mcp_settings);
-                    match host.switch_workspace(&folder) {
-                        Ok(()) => {
-                            if let Some(w) = host.windows.get_mut(&key) {
-                                w.sub.session_persistence.record_recent(
-                                    folder.clone(),
-                                    pica_settings::RecentKind::Folder,
-                                );
-                                w.sub.toasts.push_info(
-                                    format!("Opened workspace {}", folder.display()),
-                                    tx.clock(),
-                                    Some(tx),
-                                );
-                            }
-                        }
-                        Err(err) => {
-                            if let Some(w) = host.windows.get_mut(&key) {
-                                w.sub
-                                    .toasts
-                                    .push_error(err.to_string(), tx.clock(), Some(tx));
-                            }
-                        }
-                    }
+                    let _ = request_dirty_guarded_action(
+                        host,
+                        &key,
+                        PendingDirtyAction::SwitchWorkspace {
+                            folder,
+                            open_file: None,
+                        },
+                        tx,
+                    );
                 }
             });
         }
@@ -1464,10 +1677,19 @@ pub(crate) fn dispatch_menu_command(
             dispatch_command_effect(state, window_key, CommandEffect::OpenFolder, tx);
         }
         MenuCommand::OpenFile => {
-            dispatch_command_effect(state, window_key, CommandEffect::QuickOpen, tx);
+            let key = window_key.to_owned();
+            let options = rune::FileDialogOptions {
+                title: crate::i18n::tr("shell.open_file_title"),
+                ..rune::FileDialogOptions::default()
+            };
+            tx.open_file(options, move |host: &mut WorkbenchState, result, tx| {
+                if let Ok(Some(file_path)) = result {
+                    open_recent_path(host, &key, &file_path, tx);
+                }
+            });
         }
         MenuCommand::OpenRecent(path) => {
-            let _ = open_workspace_path(state, window_key, &path, false, tx);
+            open_recent_path(state, window_key, Path::new(&path), tx);
         }
         MenuCommand::ClearRecents => {
             if let Some(window) = state.windows.get_mut(window_key) {
@@ -1477,10 +1699,28 @@ pub(crate) fn dispatch_menu_command(
         MenuCommand::NewFile => {
             dispatch_command_effect(state, window_key, CommandEffect::NewNote, tx);
         }
-        MenuCommand::Save | MenuCommand::SaveAs => {
+        MenuCommand::Save => {
             state.route(window_key, |w| {
                 let _ = w.save_active();
             });
+            if let Some(doc_id) = state
+                .windows
+                .get(window_key)
+                .and_then(|w| w.pane.tabs().active())
+                && !state
+                    .workspace
+                    .document(doc_id)
+                    .is_some_and(pica_editor::DocumentSession::is_dirty)
+                && let Some(rel) = state.workspace.document_path(doc_id).cloned()
+                && let Some(window) = state.windows.get_mut(window_key)
+            {
+                window.sub.autosave.clear_conflict(doc_id);
+                window.sub.hidden_conflict_docs.remove(&doc_id);
+                window.sub.recovery.discard(state.workspace.root(), &rel);
+            }
+        }
+        MenuCommand::SaveAs => {
+            open_save_as_dialog(state, window_key, None, tx);
         }
         MenuCommand::RenameEntry => {
             if let Some(window) = state.windows.get_mut(window_key) {
@@ -1491,27 +1731,17 @@ pub(crate) fn dispatch_menu_command(
             tx.focus_when_shown(crate::files_panel::FILES_DIALOG_INPUT_KEY, false);
         }
         MenuCommand::CloseTab => {
-            let closed_info = state.route(window_key, |w| {
-                let id = w.active_document()?;
-                let path = w.document_path(id).map(|p| p.as_str().to_owned());
-                let proj = w
-                    .projection()
-                    .unwrap_or(pica_editor::ProjectionPolicy::RawSource);
-                if w.close(id).is_ok() {
-                    Some((path, proj))
-                } else {
-                    None
-                }
-            });
-            if let Some(Some((Some(path), projection))) = closed_info {
-                state.app.islands.remove_document(&path);
-                if let Some(w) = state.windows.get_mut(window_key) {
-                    w.sub.dock.closed.push(crate::dock::ClosedTab {
-                        pane: w.sub.dock.active_pane,
-                        target: ClosedTabTarget::Path(path),
-                        projection,
-                    });
-                }
+            let active_doc = state
+                .windows
+                .get(window_key)
+                .and_then(|w| w.pane.tabs().active());
+            if let Some(id) = active_doc {
+                let _ = request_dirty_guarded_action(
+                    state,
+                    window_key,
+                    PendingDirtyAction::CloseDocument(id),
+                    tx,
+                );
             }
         }
         MenuCommand::Undo => {
@@ -1709,6 +1939,7 @@ pub(crate) fn dispatch_action_id(
                 };
                 w.set_projection(next);
             });
+            mark_session_dirty(state, window_key);
         }
         actions::FORMAT_DOCUMENT_ID => {
             state.route(window_key, |w| {
@@ -1847,6 +2078,7 @@ pub(crate) fn dispatch_files_action(
                     .folder_browser
                     .set_show_gitignored(&state.workspace, show);
             }
+            mark_session_dirty(state, window_key);
         }
         FilesAction::Renamed { from, to, .. } => {
             if let Some(window) = state.windows.get_mut(window_key) {
@@ -1973,7 +2205,10 @@ pub(crate) fn dispatch_pdf_action(
                 }
             }
         }
-        PdfAction::JumpedToPage(_) | PdfAction::RetryLoad => {}
+        PdfAction::JumpedToPage(_) => {
+            mark_session_dirty(state, window_key);
+        }
+        PdfAction::RetryLoad => {}
     }
 }
 
@@ -2216,6 +2451,7 @@ pub(crate) fn dispatch_git_action(
                 window.sub.files_panel.refresh(&state.workspace);
                 window.sub.folder_browser.refresh(&state.workspace);
             }
+            reconcile_open_documents(state, window_key, tx);
         }
         GitHostAction::OpenFile(rel) => {
             if let Some(s) = rel.to_str() {
@@ -2493,6 +2729,7 @@ pub(crate) fn dispatch_status_action(
         }
         StatusAction::CancelTask(task_id) => {
             if let Some(window) = state.windows.get_mut(window_key) {
+                let _ = window.sub.staged_open.cancel_task(task_id);
                 window.sub.tasks.cancel(task_id);
             }
         }
@@ -2610,42 +2847,94 @@ pub(crate) fn dispatch_comparison_resolution(
         window.sub.comparison.close();
     }
     match resolution {
-        ComparisonResolution::KeepMine(ComparisonKind::DiskConflict { document, .. }) => {
-            if state.workspace.save_document(document).is_ok()
-                && let Some(window) = state.windows.get_mut(window_key)
-            {
-                window.sub.autosave.clear_conflict(document);
+        ComparisonResolution::KeepMine(ComparisonKind::DiskConflict { document, revision }) => {
+            let current_rev = state.workspace.document(document).map(|d| d.revision());
+            if current_rev != Some(revision) {
+                // Document changed since the comparison was opened; re-open fresh diff instead of blindly overwriting.
+                open_disk_comparison_for(state, window_key, document);
+                return;
             }
-        }
-        ComparisonResolution::ReloadDisk(ComparisonKind::DiskConflict { document, .. }) => {
-            if state.workspace.reload_document_from_disk(document).is_ok()
-                && let Some(window) = state.windows.get_mut(window_key)
-            {
-                window.sub.autosave.clear_conflict(document);
-            }
-        }
-        ComparisonResolution::SaveCopy(ComparisonKind::DiskConflict { document, .. }) => {
-            if let Some(rel) = state.workspace.document_path(document).cloned() {
-                let copy_name = format!("{}-copy.md", rel.as_str().trim_end_matches(".md"));
-                let content = state
-                    .workspace
-                    .document(document)
-                    .map(|d| d.text().to_string())
-                    .unwrap_or_default();
-                if let Ok(copy_path) = state.workspace.resolve(&copy_name)
-                    && state
-                        .workspace
-                        .create_file(&copy_path, &content, false)
-                        .is_ok()
-                {
-                    let _ = open_workspace_path(state, window_key, copy_path.as_str(), false, tx);
+            match state.workspace.save_document(document) {
+                Ok(_) => {
+                    let rel = state.workspace.document_path(document).cloned();
+                    for window in state.windows.values_mut() {
+                        window.sub.autosave.clear_conflict(document);
+                        window.sub.autosave.clear_failure(document);
+                        window.sub.hidden_conflict_docs.remove(&document);
+                        if let Some(ref rel) = rel {
+                            window.sub.recovery.discard(state.workspace.root(), rel);
+                        }
+                        window.sub.files_panel.sync_open_documents(&state.workspace);
+                    }
+                    if let Some(window) = state.windows.get_mut(window_key) {
+                        window.sub.toasts.push_success(
+                            crate::i18n::tr("save_state.saved"),
+                            tx.clock(),
+                            Some(tx),
+                        );
+                    }
+                }
+                Err(err) => {
+                    if let Some(window) = state.windows.get_mut(window_key) {
+                        window
+                            .sub
+                            .toasts
+                            .push_error(err.to_string(), tx.clock(), Some(tx));
+                    }
                 }
             }
         }
-        ComparisonResolution::KeepMine(_)
-        | ComparisonResolution::ReloadDisk(_)
-        | ComparisonResolution::SaveCopy(_)
-        | ComparisonResolution::Dismiss => {}
+        ComparisonResolution::ReloadDisk(ComparisonKind::DiskConflict { document, revision }) => {
+            let current_rev = state.workspace.document(document).map(|d| d.revision());
+            if current_rev != Some(revision) {
+                open_disk_comparison_for(state, window_key, document);
+                return;
+            }
+            load_disk_for_conflict(state, window_key, document, tx);
+        }
+        ComparisonResolution::SaveCopy(ComparisonKind::DiskConflict { document, .. }) => {
+            open_save_as_dialog(state, window_key, Some(document), tx);
+        }
+        ComparisonResolution::KeepMine(ComparisonKind::CrashRecovery { path }) => {
+            restore_recovery_draft(state, window_key, &path, tx);
+        }
+        ComparisonResolution::ReloadDisk(ComparisonKind::CrashRecovery { path }) => {
+            if let Ok(rel) = state.workspace.resolve(&path)
+                && let Some(window) = state.windows.get_mut(window_key)
+            {
+                window.sub.recovery.discard(state.workspace.root(), &rel);
+            } else if let Some(window) = state.windows.get_mut(window_key) {
+                window
+                    .sub
+                    .recovery
+                    .dismiss_startup_draft(state.workspace.root(), &path);
+            }
+        }
+        ComparisonResolution::SaveCopy(ComparisonKind::CrashRecovery { path }) => {
+            let draft_text = state
+                .windows
+                .get(window_key)
+                .and_then(|w| w.sub.recovery.draft_for(state.workspace.root(), &path))
+                .map(|d| d.content);
+            if let Some(content) = draft_text {
+                let suggested = format!("{}-recovered.md", path.trim_end_matches(".md"));
+                let key = window_key.to_owned();
+                let options = rune::FileDialogOptions {
+                    title: crate::i18n::tr("shell.save_as"),
+                    file_name: Some(suggested),
+                    ..rune::FileDialogOptions::default()
+                };
+                tx.save_file(options, move |host: &mut WorkbenchState, result, tx| {
+                    if let Ok(Some(dest)) = result
+                        && let Err(err) = write_copy_file(host, &key, &dest, &content, tx)
+                        && let Some(w) = host.windows.get_mut(&key)
+                    {
+                        w.sub.toasts.push_error(err, tx.clock(), Some(tx));
+                    }
+                });
+            }
+        }
+        ComparisonResolution::Dismiss => {}
     }
 }
 
@@ -2821,6 +3110,15 @@ fn open_disk_comparison_for_active(state: &mut WorkbenchState, window_key: &str)
     else {
         return;
     };
+    open_disk_comparison_for(state, window_key, doc_id);
+}
+
+/// Opens the read-only paged diff comparison modal for a specific conflicted document.
+pub(crate) fn open_disk_comparison_for(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+) {
     let Some(rel) = state.workspace.document_path(doc_id).cloned() else {
         return;
     };
@@ -2849,16 +3147,29 @@ fn open_disk_comparison_for_active(state: &mut WorkbenchState, window_key: &str)
     }
 }
 
-/// Deferred post-first-frame startup (`App::on_ready`): restores persisted
-/// workspace tabs (when no explicit CLI document was opened), reloads Feishu
-/// link metadata off the critical first-frame path, and surfaces any crash
+/// Deferred post-first-frame startup (`App::on_ready`): opens any deferred non-Markdown
+/// CLI file, restores persisted workspace tabs (when no explicit CLI document was opened),
+/// reloads Feishu link metadata off the critical first-frame path, and surfaces any crash
 /// recovery report — landing with `tx.instant()` so launch stays still.
 pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
     let key = crate::state::MAIN_WINDOW_KEY;
-    let has_open_doc = state
+    if !state.has_workspace {
+        sync_window_title(state, key, tx);
+        tx.instant();
+        return;
+    }
+    let pending_file = state
         .windows
-        .get(key)
-        .is_some_and(|w| w.pane.tabs().active().is_some());
+        .get_mut(key)
+        .and_then(|w| w.sub.pending_initial_file.take());
+    if let Some(rel) = pending_file {
+        let _ = open_workspace_path(state, key, &rel, false, tx);
+    }
+    let has_open_tab = state.windows.get(key).is_some_and(|w| {
+        w.pane.tabs().active().is_some()
+            || !w.sub.pdf_tabs.is_empty()
+            || !w.sub.resource_tabs.is_empty()
+    });
     let pending = state
         .windows
         .get_mut(key)
@@ -2866,41 +3177,28 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
     if let Some(window) = state.windows.get_mut(key) {
         window.sub.feishu.reload_links(&state.workspace);
     }
-    if !has_open_doc && let Some(session) = pending {
-        for (pane_idx, pane_sess) in session.panes.iter().enumerate() {
-            if pane_idx > 0
-                && let Some(window) = state.windows.get_mut(key)
-            {
-                let active = window.sub.dock.active_pane;
-                let _ = window
-                    .sub
-                    .dock
-                    .split_pane(active, rune_kit::DockEdge::Right);
-            }
-            let mut active_path = None;
-            for (tab_idx, tab) in pane_sess.tabs.iter().enumerate() {
-                let _ = open_workspace_path(state, key, &tab.path, false, tx);
-                if pane_sess.active == Some(tab_idx) {
-                    active_path = Some(tab.path.as_str());
-                }
-            }
-            if let Some(path) = active_path {
-                let _ = open_workspace_path(state, key, path, false, tx);
-            }
-        }
+    if !has_open_tab && let Some(session) = pending {
+        restore_session_state(state, key, &session, tx);
     }
-    if let Some(window) = state.windows.get_mut(key)
-        && let Some(report) = window.sub.recovery.startup_report()
-        && !report.drafts.is_empty()
+    let recovery_count = state.windows.get(key).map_or(0, |w| {
+        w.sub
+            .recovery
+            .drafts_for_workspace(state.workspace.root())
+            .len()
+    });
+    if recovery_count > 0
+        && let Some(window) = state.windows.get_mut(key)
     {
-        let count = report.drafts.len();
+        let summary = crate::i18n::tr("status.notice_kind_recovery");
+        let detail = crate::i18n::tr("shell.recovery_notice");
         window.sub.notifications.show_global(
             pica_workbench::NoticeKind::Recovery,
             pica_workbench::NoticeSeverity::Warning,
-            format!("{count} crash recovery draft(s) available"),
-            "Unsaved changes from an earlier session were preserved in recovery storage.",
+            summary,
+            detail,
         );
     }
+    sync_window_title(state, key, tx);
     tx.instant();
 }
 
@@ -3223,5 +3521,1195 @@ pub(crate) fn close_pane_tab(
                 }
             }
         }
+    }
+    mark_session_dirty(state, window_key);
+}
+
+// ============================================================================
+// M2: Session Persistence, External Disk Reconciliation, Crash Recovery,
+//     Unsaved Changes Modal, Open Recent / Save As, Window Title & StagedOpen
+// ============================================================================
+
+fn finish_attaching_markdown_doc(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    id: DocumentId,
+    resolved: &WorkspacePath,
+    preview: bool,
+    already_in_window: bool,
+    tx: &mut Tx,
+) -> Result<(), WorkbenchError> {
+    let abs = state.workspace.absolute(resolved);
+    let default_policy = match state
+        .windows
+        .get(window_key)
+        .map(|w| {
+            w.settings_panel
+                .applied_settings()
+                .editor
+                .default_markdown_view
+        })
+        .unwrap_or_default()
+    {
+        MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
+        MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+    };
+    state
+        .route(window_key, |window| window.attach_open_document(id))
+        .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))??;
+    if !already_in_window {
+        state.route(window_key, |window| {
+            window.set_projection(default_policy);
+        });
+    }
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.settings_panel.set_open(false);
+        window.sub.active_surface = ActiveSurface::Document;
+        if let Some(pane) = window.sub.dock.active_mut() {
+            pane.open_tab(PaneTab::Document(id), preview, None);
+        }
+        window
+            .sub
+            .dock
+            .history
+            .visit(crate::dock::NavPlace::Document {
+                path: resolved.as_str().to_owned(),
+                offset: 0,
+            });
+        window
+            .sub
+            .session_persistence
+            .record_recent(abs, RecentKind::File);
+        window
+            .sub
+            .files_panel
+            .follow_active(Some(resolved), &state.workspace);
+        window
+            .sub
+            .problems
+            .set_active_document(Some(id), &state.workspace);
+        window
+            .sub
+            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+    }
+    mark_session_dirty(state, window_key);
+    tx.focus(crate::view::EDITOR_KEY, false);
+    Ok(())
+}
+
+/// Captures the full persistable [`SessionState`] (panes, tabs, cursor/selection,
+/// Live/Source view mode, scroll offset, PDF page/zoom, resource playback hint, and
+/// Files tree gitignore visibility) for `window_key`.
+#[must_use]
+pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) -> SessionState {
+    let Some(window) = state.windows.get(window_key) else {
+        return SessionState::default();
+    };
+    let active_doc = window.pane.tabs().active();
+    let slots = window.sub.dock.pane_order();
+    let mut panes = Vec::new();
+    let mut active_pane_idx = 0_usize;
+
+    for (slot_idx, slot) in slots.iter().enumerate() {
+        if *slot == window.sub.dock.active_pane {
+            active_pane_idx = slot_idx;
+        }
+        let Some(dock_pane) = window.sub.dock.panes.get(slot) else {
+            continue;
+        };
+        let active_tab = dock_pane.active_tab();
+        let mut tabs = Vec::new();
+        let mut active_tab_idx = None;
+        for (_handle, tab) in dock_pane.ordered_tabs() {
+            let entry = match tab {
+                PaneTab::Document(id) => state.workspace.document_path(*id).map(|path| {
+                    let (anchor, head, live) = state
+                        .workspace
+                        .document(*id)
+                        .and_then(|doc| {
+                            let pane_id = window.pane.pane(*id)?;
+                            let p = doc.pane(pane_id)?;
+                            let sel = p.selections().primary();
+                            Some((
+                                sel.anchor.get(),
+                                sel.head.get(),
+                                p.projection() == pica_editor::ProjectionPolicy::LiveWysiwyg,
+                            ))
+                        })
+                        .unwrap_or((0, 0, false));
+                    let scroll_y = if active_doc == Some(*id) {
+                        window.editor_scroll_y.get()
+                    } else {
+                        0.0
+                    };
+                    make_tab_session(
+                        path.as_str().to_owned(),
+                        text_tab_position(anchor, head, 0, scroll_y, live),
+                    )
+                }),
+                PaneTab::Pdf(path) => window.sub.pdf_tabs.get(path).map(|pdf| {
+                    let zoom = match pdf.zoom() {
+                        PdfZoomMode::FitWidth => PdfZoom::FitWidth,
+                        PdfZoomMode::FitPage => PdfZoom::FitPage,
+                        PdfZoomMode::Custom(scale) => PdfZoom::Scale(scale),
+                    };
+                    make_tab_session(
+                        path.as_str().to_owned(),
+                        pdf_tab_position(pdf.current_page().max(1) as u32, zoom),
+                    )
+                }),
+                PaneTab::Resource(path) => window.sub.resource_tabs.get(path).map(|res| {
+                    let pos_ms = res
+                        .position()
+                        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                    make_tab_session(path.as_str().to_owned(), resource_tab_position(pos_ms))
+                }),
+                PaneTab::Folders | PaneTab::Problems | PaneTab::Review | PaneTab::Settings => None,
+            };
+            if let Some(tab_sess) = entry {
+                if active_tab == Some(tab) {
+                    active_tab_idx = Some(tabs.len());
+                }
+                tabs.push(tab_sess);
+            }
+        }
+        if !tabs.is_empty() {
+            panes.push(PaneSession {
+                tabs,
+                active: active_tab_idx.or(Some(0)),
+            });
+        }
+    }
+
+    // Fallback when documents were opened directly through `window.pane` without dock entries.
+    if panes.is_empty() && !window.pane.tabs().tabs().is_empty() {
+        let mut tabs = Vec::new();
+        let mut active_idx = None;
+        for &id in window.pane.tabs().tabs() {
+            if let Some(path) = state.workspace.document_path(id) {
+                let (anchor, head, live) = state
+                    .workspace
+                    .document(id)
+                    .and_then(|doc| {
+                        let pane_id = window.pane.pane(id)?;
+                        let p = doc.pane(pane_id)?;
+                        let sel = p.selections().primary();
+                        Some((
+                            sel.anchor.get(),
+                            sel.head.get(),
+                            p.projection() == pica_editor::ProjectionPolicy::LiveWysiwyg,
+                        ))
+                    })
+                    .unwrap_or((0, 0, false));
+                let scroll_y = if active_doc == Some(id) {
+                    window.editor_scroll_y.get()
+                } else {
+                    0.0
+                };
+                if active_doc == Some(id) {
+                    active_idx = Some(tabs.len());
+                }
+                tabs.push(make_tab_session(
+                    path.as_str().to_owned(),
+                    text_tab_position(anchor, head, 0, scroll_y, live),
+                ));
+            }
+        }
+        if !tabs.is_empty() {
+            panes.push(PaneSession {
+                tabs,
+                active: active_idx.or(Some(0)),
+            });
+        }
+    }
+
+    let clamped_active_pane = active_pane_idx.min(panes.len().saturating_sub(1));
+    build_session_state(
+        panes,
+        clamped_active_pane,
+        window.sub.session_persistence.show_gitignored,
+    )
+}
+
+/// Marks the workspace session dirty for debounced persistence.
+pub(crate) fn mark_session_dirty(state: &mut WorkbenchState, window_key: &str) {
+    if !state.has_workspace {
+        return;
+    }
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.session_persistence.mark_dirty(Instant::now());
+    }
+}
+
+/// Immediately flushes the current workspace session to disk (if not suspended/isolated).
+pub(crate) fn flush_session_now(state: &mut WorkbenchState, window_key: &str) {
+    if !state.has_workspace {
+        return;
+    }
+    let session = capture_session_state(state, window_key);
+    if let Some(window) = state.windows.get_mut(window_key) {
+        let _ = window.sub.session_persistence.save_session_now(&session);
+    }
+}
+
+/// Schedules a debounced `AppState` window-frame write (width/height) after layout resize.
+pub(crate) fn schedule_window_frame_save(
+    window: &mut crate::state::WindowState,
+    width: f32,
+    height: f32,
+) {
+    if !width.is_finite() || !height.is_finite() || width < 320.0 || height < 240.0 {
+        return;
+    }
+    let rounded = [width.round(), height.round()];
+    if window.last_window_size == Some(rounded) {
+        return;
+    }
+    window.last_window_size = Some(rounded);
+    let existing = window.sub.session_persistence.app_state.window;
+    let rect = pica_settings::Rect {
+        x: existing.map_or(0.0, |f| f.rect.x),
+        y: existing.map_or(0.0, |f| f.rect.y),
+        width: rounded[0],
+        height: rounded[1],
+    };
+    let frame = WindowFrame {
+        rect,
+        mode: existing.map_or(pica_settings::WindowMode::Windowed, |f| f.mode),
+    };
+    window.sub.pending_frame_save = Some((Instant::now() + Duration::from_millis(400), frame));
+}
+
+/// Restores a previously captured [`SessionState`] into `window_key`, enforcing
+/// [`pica_workbench::session_cap::MAX_RESTORED_TABS`] and restoring cursor,
+/// Live/Source mode, scroll offset, PDF page/zoom, resource playback hint, and gitignore toggle.
+pub(crate) fn restore_session_state(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    session: &SessionState,
+    tx: &mut Tx,
+) {
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.session_persistence.show_gitignored = session.show_gitignored;
+        window
+            .sub
+            .files_panel
+            .restore_gitignore_visibility(session.show_gitignored, &state.workspace);
+        window
+            .sub
+            .folder_browser
+            .set_show_gitignored(&state.workspace, session.show_gitignored);
+    }
+
+    let capped = capped_session_tabs(session);
+    let mut pane_slots = Vec::new();
+    for (pane_idx, tabs) in capped.iter().enumerate() {
+        if tabs.is_empty() {
+            continue;
+        }
+        if pane_idx > 0
+            && let Some(window) = state.windows.get_mut(window_key)
+        {
+            let active = window.sub.dock.active_pane;
+            if let Some(new_slot) = window
+                .sub
+                .dock
+                .split_pane(active, rune_kit::DockEdge::Right)
+            {
+                window.sub.dock.active_pane = new_slot;
+            }
+        }
+        let slot = state
+            .windows
+            .get(window_key)
+            .map(|w| w.sub.dock.active_pane);
+        if let Some(slot) = slot {
+            pane_slots.push(slot);
+        }
+
+        let desired_active = session
+            .panes
+            .get(pane_idx)
+            .and_then(|p| p.active)
+            .and_then(|idx| session.panes.get(pane_idx)?.tabs.get(idx))
+            .map(|t| t.path.clone());
+
+        for tab in tabs {
+            if open_workspace_path(state, window_key, &tab.path, false, tx).is_err() {
+                continue;
+            }
+            match tab.view {
+                ViewPosition::Text(pos) => {
+                    if let Some(mode) = pos.markdown_view {
+                        let policy = match mode {
+                            MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
+                            MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+                        };
+                        state.route(window_key, |w| {
+                            w.set_projection(policy);
+                        });
+                    }
+                    state.route(window_key, |w| {
+                        if let Some(id) = w.active_document()
+                            && let Some(doc) = w.workspace.document(id)
+                        {
+                            let len = doc.text().end().get();
+                            let anchor =
+                                pica_buffer::BufferOffset::new((pos.anchor as usize).min(len));
+                            let head = pica_buffer::BufferOffset::new((pos.head as usize).min(len));
+                            if let Some(pane_id) = w.window.pane.pane(id)
+                                && let Some(doc_mut) = w.workspace.document_mut(id)
+                                && let Some(pane) = doc_mut.pane_mut(pane_id)
+                            {
+                                pane.set_selections(pica_buffer::SelectionSet::single(
+                                    pica_buffer::Selection::new(anchor, head),
+                                ));
+                            }
+                            if pos.scroll_y.is_finite() && pos.scroll_y >= 0.0 {
+                                w.window.editor_scroll_y.set(pos.scroll_y);
+                            }
+                        }
+                    });
+                }
+                ViewPosition::Pdf(pdf_pos) => {
+                    if let Ok(rel) = state.workspace.resolve(&tab.path)
+                        && let Some(window) = state.windows.get_mut(window_key)
+                        && let Some(pdf) = window.sub.pdf_tabs.get_mut(&rel)
+                    {
+                        let mode = match pdf_pos.zoom {
+                            PdfZoom::FitWidth => PdfZoomMode::FitWidth,
+                            PdfZoom::FitPage => PdfZoomMode::FitPage,
+                            PdfZoom::Scale(s) => PdfZoomMode::custom(s),
+                        };
+                        pdf.set_zoom(mode, Some(tx));
+                        let _ = pdf.jump_to_page_tx(pdf_pos.page.max(1) as usize, tx);
+                    }
+                }
+                ViewPosition::Resource(res_pos) => {
+                    if let Some(ms) = res_pos.position_ms()
+                        && let Ok(rel) = state.workspace.resolve(&tab.path)
+                        && let Some(window) = state.windows.get_mut(window_key)
+                        && let Some(res) = window.sub.resource_tabs.get_mut(&rel)
+                    {
+                        res.seek_to_secs(ms as f64 / 1000.0, true);
+                    }
+                }
+            }
+        }
+
+        if let Some(active_path) = desired_active {
+            let _ = open_workspace_path(state, window_key, &active_path, false, tx);
+        }
+    }
+
+    if let Some(&slot) = pane_slots.get(session.active_pane)
+        && let Some(window) = state.windows.get_mut(window_key)
+    {
+        window.sub.dock.active_pane = slot;
+        sync_active_surface_from_dock(window);
+        window
+            .sub
+            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+    }
+}
+
+/// Reconciles every open Markdown/text document, PDF tab, and resource tab against disk
+/// after filesystem watcher events or Git operations (checkout / pull / discard).
+pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    let docs: Vec<(DocumentId, WorkspacePath)> = state
+        .workspace
+        .open_documents()
+        .map(|(id, path)| (id, path.clone()))
+        .collect();
+    let now = tx.clock();
+
+    for (doc_id, rel) in docs {
+        let saving = state
+            .windows
+            .values()
+            .any(|w| w.sub.save_flow.is_saving(doc_id));
+        if saving {
+            continue;
+        }
+        match state.workspace.reconcile_with_disk(doc_id) {
+            Ok(DiskState::Unchanged) => {}
+            Ok(DiskState::Reloaded(_)) => {
+                for window in state.windows.values_mut() {
+                    window.snapshot_cache.borrow_mut().take();
+                    window.sub.autosave.clear_conflict(doc_id);
+                    window.sub.hidden_conflict_docs.remove(&doc_id);
+                    window
+                        .sub
+                        .problems
+                        .notify_document_changed(Some(doc_id), &state.workspace);
+                    window.sub.files_panel.sync_open_documents(&state.workspace);
+                }
+                let msg = crate::i18n::text(
+                    "disk.reloaded",
+                    &[("name".to_owned(), rel.file_name().to_owned())],
+                    &format!("{} reloaded from disk.", rel.file_name()),
+                );
+                if let Some(window) = state.windows.get_mut(window_key) {
+                    window.sub.toasts.push_info(msg, now, Some(tx));
+                }
+            }
+            Ok(DiskState::Diverged) => {
+                let mut newly_marked = false;
+                for window in state.windows.values_mut() {
+                    if !window.sub.autosave.is_conflicted(doc_id) {
+                        newly_marked = true;
+                    }
+                    window.sub.autosave.mark_conflict(doc_id);
+                    if newly_marked {
+                        window.sub.hidden_conflict_docs.remove(&doc_id);
+                    }
+                }
+                if newly_marked && let Some(window) = state.windows.get_mut(window_key) {
+                    let detail = crate::i18n::text(
+                        "disk.conflict",
+                        &[("name".to_owned(), rel.file_name().to_owned())],
+                        &format!(
+                            "{} changed on disk while you have unsaved edits.",
+                            rel.file_name()
+                        ),
+                    );
+                    let summary = crate::i18n::tr("save_state.conflict");
+                    window
+                        .sub
+                        .notifications
+                        .show_document(pica_workbench::NoticeDraft {
+                            document: Some(doc_id),
+                            kind: pica_workbench::NoticeKind::Conflict,
+                            severity: pica_workbench::NoticeSeverity::Warning,
+                            path: Some(rel.as_str().to_owned()),
+                            summary: summary.clone(),
+                            detail: detail.clone(),
+                        });
+                    window.sub.toasts.push_warning(detail, now, Some(tx));
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    // Reconcile open PDF and Resource tabs if their underlying files changed on disk.
+    for window in state.windows.values_mut() {
+        for (path, pdf) in &mut window.sub.pdf_tabs {
+            let abs = state.workspace.absolute(path);
+            let _ = pdf.reload_if_changed(&abs);
+        }
+        for res in window.sub.resource_tabs.values_mut() {
+            res.refresh();
+        }
+    }
+}
+
+/// Replaces a conflicted document with the version on disk after first preserving the
+/// user's unsaved edits as a crash-recovery backup draft.
+pub(crate) fn load_disk_for_conflict(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    tx: &mut Tx,
+) {
+    let backed_up = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.sub.recovery.save_backup_now(&state.workspace, doc_id));
+    match state.workspace.reload_document_from_disk(doc_id) {
+        Ok(_) => {
+            for window in state.windows.values_mut() {
+                window.snapshot_cache.borrow_mut().take();
+                window.sub.autosave.clear_conflict(doc_id);
+                window.sub.autosave.clear_failure(doc_id);
+                window.sub.hidden_conflict_docs.remove(&doc_id);
+                window
+                    .sub
+                    .problems
+                    .notify_document_changed(Some(doc_id), &state.workspace);
+                window.sub.files_panel.sync_open_documents(&state.workspace);
+            }
+            let msg = if backed_up {
+                crate::i18n::tr("disk.loaded_disk_preserved")
+            } else {
+                crate::i18n::tr("disk.loaded_disk")
+            };
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
+            }
+        }
+        Err(err) => {
+            let msg = crate::i18n::text(
+                "shell.load_disk_failed",
+                &[("error".to_owned(), err.to_string())],
+                &format!("Cannot load the disk version: {err}"),
+            );
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.toasts.push_error(msg, tx.clock(), Some(tx));
+            }
+        }
+    }
+}
+
+/// Hides the top Disk Conflict banner for `doc_id` in `window_key` (the location bar
+/// still keeps the Compare pill accessible).
+pub(crate) fn hide_conflict_banner(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+) {
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.hidden_conflict_docs.insert(doc_id);
+    }
+}
+
+/// Opens the read-only paged diff modal comparing a startup crash-recovery draft against disk.
+pub(crate) fn compare_recovery_draft(state: &mut WorkbenchState, window_key: &str, rel_path: &str) {
+    let Some(draft) = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.sub.recovery.draft_for(state.workspace.root(), rel_path))
+    else {
+        return;
+    };
+    let disk = state
+        .workspace
+        .file_lister()
+        .comparison_bytes(&draft.path)
+        .ok()
+        .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.comparison.open(
+            ComparisonKind::CrashRecovery {
+                path: rel_path.to_owned(),
+            },
+            rel_path.to_owned(),
+            &disk,
+            &draft.content,
+        );
+    }
+}
+
+/// Restores a startup crash-recovery draft into an undoable dirty buffer without
+/// writing to disk, marking it `restored_unedited` so autosave will not overwrite disk.
+pub(crate) fn restore_recovery_draft(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    rel_path: &str,
+    tx: &mut Tx,
+) {
+    let Some(draft) = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.sub.recovery.draft_for(state.workspace.root(), rel_path))
+    else {
+        return;
+    };
+    let open_res = if draft.path.is_markdown() {
+        open_workspace_path(state, window_key, draft.path.as_str(), false, tx)
+    } else {
+        open_source_text_path(state, window_key, &draft.path, false, tx)
+    };
+    if let Err(err) = open_res {
+        let msg = crate::i18n::text(
+            "recovery.cannot_restore",
+            &[("error".to_owned(), err.to_string())],
+            &format!("Cannot restore draft: {err}"),
+        );
+        if let Some(window) = state.windows.get_mut(window_key) {
+            window.sub.toasts.push_error(msg, tx.clock(), Some(tx));
+        }
+        return;
+    }
+
+    let doc_id = state
+        .workspace
+        .open_documents()
+        .find_map(|(id, p)| (p == &draft.path).then_some(id));
+    let Some(doc_id) = doc_id else {
+        return;
+    };
+
+    let applied = state.route(window_key, |w| {
+        let pane_id = w.window.pane.pane(doc_id);
+        if let Some(doc) = w.workspace.document_mut(doc_id) {
+            let end = doc.text().end();
+            let rev = doc.revision();
+            let edit = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
+                pica_buffer::BufferOffset::ZERO..end,
+                draft.content.clone(),
+            )]);
+            let ts = pica_buffer::Timestamp::from_millis(0);
+            doc.commit(pane_id, &edit, Some(rev), ts).is_ok()
+        } else {
+            false
+        }
+    });
+    if applied == Some(true) {
+        let root = state.workspace.root().to_path_buf();
+        for window in state.windows.values_mut() {
+            window.snapshot_cache.borrow_mut().take();
+            window.sub.autosave.mark_restored_draft(doc_id);
+            window
+                .sub
+                .recovery
+                .dismiss_startup_draft(&root, draft.path.as_str());
+            window
+                .sub
+                .problems
+                .notify_document_changed(Some(doc_id), &state.workspace);
+            window.sub.files_panel.sync_open_documents(&state.workspace);
+        }
+        if let Some(window) = state.windows.get_mut(window_key) {
+            window
+                .sub
+                .toasts
+                .push_info(crate::i18n::tr("shell.restore"), tx.clock(), Some(tx));
+        }
+    }
+}
+
+/// Opens the Discard Recovery Draft confirmation dialog for `draft`.
+pub(crate) fn request_discard_recovery_draft(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    draft: RecoveryDraft,
+) {
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.discard_recovery_confirm = Some(draft);
+    }
+}
+
+/// Permanently deletes the confirmed startup recovery draft.
+pub(crate) fn confirm_discard_recovery_draft(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) {
+    let draft = state
+        .windows
+        .get_mut(window_key)
+        .and_then(|w| w.sub.discard_recovery_confirm.take());
+    if let Some(draft) = draft {
+        let root = state.workspace.root().to_path_buf();
+        for window in state.windows.values_mut() {
+            window.sub.recovery.discard(&root, &draft.path);
+        }
+        if let Some(window) = state.windows.get_mut(window_key) {
+            window
+                .sub
+                .toasts
+                .push_info(crate::i18n::tr("shell.discard"), tx.clock(), Some(tx));
+        }
+    }
+}
+
+/// Runs `autosave_before_prompt` for all candidate dirty documents affected by `action`.
+/// If no dirty documents remain, executes `action` immediately and returns `true`;
+/// otherwise opens the 3-button Save / Don't Save / Cancel modal and returns `false`.
+pub(crate) fn request_dirty_guarded_action(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    action: PendingDirtyAction,
+    tx: &mut Tx,
+) -> bool {
+    let candidates: Vec<DocumentId> = match &action {
+        PendingDirtyAction::CloseDocument(id) => {
+            // Only guard if this is the last open pane referencing `id`; if another window
+            // still edits the document, closing this tab never drops unsaved edits.
+            let is_last = state
+                .workspace
+                .document(*id)
+                .is_none_or(|doc| doc.pane_ids().count() <= 1);
+            if is_last { vec![*id] } else { Vec::new() }
+        }
+        PendingDirtyAction::CloseWindow => {
+            if window_key == crate::state::MAIN_WINDOW_KEY {
+                state.workspace.open_documents().map(|(id, _)| id).collect()
+            } else {
+                state
+                    .windows
+                    .get(window_key)
+                    .map(|w| {
+                        w.pane
+                            .tabs()
+                            .tabs()
+                            .iter()
+                            .copied()
+                            .filter(|&id| {
+                                state
+                                    .workspace
+                                    .document(id)
+                                    .is_none_or(|doc| doc.pane_ids().count() <= 1)
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+        }
+        PendingDirtyAction::SwitchWorkspace { .. } | PendingDirtyAction::QuitApp => {
+            state.workspace.open_documents().map(|(id, _)| id).collect()
+        }
+    };
+
+    let remaining = if let Some(window) = state.windows.get_mut(window_key) {
+        let files = window.settings_panel.applied_settings().files;
+        let composing = window.composition_doc();
+        let rem = window.sub.autosave.autosave_before_prompt(
+            &mut state.workspace,
+            &files,
+            &candidates,
+            composing,
+        );
+        // Clean up recovery drafts for any docs that autosave_before_prompt just saved.
+        for &id in &candidates {
+            if !rem.contains(&id)
+                && let Some(rel) = state.workspace.document_path(id).cloned()
+            {
+                window.sub.recovery.discard(state.workspace.root(), &rel);
+            }
+        }
+        rem
+    } else {
+        Vec::new()
+    };
+
+    if remaining.is_empty() {
+        execute_pending_dirty_action(state, window_key, action, false, tx);
+        true
+    } else {
+        let first_dirty = remaining[0];
+        let first_path = state.workspace.document_path(first_dirty).cloned();
+        if let Some(window) = state.windows.get_mut(window_key) {
+            if let Some(path) = first_path {
+                window.status = Some(format!("save changes before closing: {}", path.as_str()));
+            }
+            window.sub.unsaved_prompt = Some(UnsavedPrompt {
+                documents: remaining,
+                action,
+            });
+        }
+        false
+    }
+}
+
+/// Applies the user's Save / Don't Save / Cancel decision from the Unsaved Changes modal.
+pub(crate) fn resolve_unsaved_prompt(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    choice: UnsavedPromptChoice,
+    tx: &mut Tx,
+) {
+    let Some(prompt) = state
+        .windows
+        .get_mut(window_key)
+        .and_then(|w| w.sub.unsaved_prompt.take())
+    else {
+        return;
+    };
+    match choice {
+        UnsavedPromptChoice::Cancel => {}
+        UnsavedPromptChoice::Save => {
+            for doc_id in &prompt.documents {
+                match state.workspace.save_document(*doc_id) {
+                    Ok(_) => {
+                        let rel = state.workspace.document_path(*doc_id).cloned();
+                        for w in state.windows.values_mut() {
+                            w.sub.autosave.clear_conflict(*doc_id);
+                            w.sub.autosave.clear_failure(*doc_id);
+                            w.sub.hidden_conflict_docs.remove(doc_id);
+                            if let Some(ref rel) = rel {
+                                w.sub.recovery.discard(state.workspace.root(), rel);
+                            }
+                        }
+                    }
+                    Err(pica_workspace::WorkspaceError::DiskChanged { .. }) => {
+                        for w in state.windows.values_mut() {
+                            w.sub.autosave.mark_conflict(*doc_id);
+                            w.sub.hidden_conflict_docs.remove(doc_id);
+                        }
+                        if let Some(w) = state.windows.get_mut(window_key) {
+                            w.sub.toasts.push_warning(
+                                crate::i18n::tr("save_state.conflict"),
+                                tx.clock(),
+                                Some(tx),
+                            );
+                        }
+                        return;
+                    }
+                    Err(err) => {
+                        if let Some(w) = state.windows.get_mut(window_key) {
+                            w.sub
+                                .toasts
+                                .push_error(err.to_string(), tx.clock(), Some(tx));
+                        }
+                        return;
+                    }
+                }
+            }
+            execute_pending_dirty_action(state, window_key, prompt.action, false, tx);
+        }
+        UnsavedPromptChoice::DontSave => {
+            let root = state.workspace.root().to_path_buf();
+            for doc_id in &prompt.documents {
+                if let Some(rel) = state.workspace.document_path(*doc_id).cloned() {
+                    for w in state.windows.values_mut() {
+                        w.sub.recovery.discard(&root, &rel);
+                    }
+                }
+            }
+            execute_pending_dirty_action(state, window_key, prompt.action, true, tx);
+        }
+    }
+}
+
+fn execute_pending_dirty_action(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    action: PendingDirtyAction,
+    force: bool,
+    tx: &mut Tx,
+) {
+    match action {
+        PendingDirtyAction::CloseDocument(id) => {
+            close_document_cleanly(state, window_key, id, force);
+        }
+        PendingDirtyAction::CloseWindow => {
+            flush_session_now(state, window_key);
+            if force {
+                let ids: Vec<DocumentId> = if window_key == crate::state::MAIN_WINDOW_KEY {
+                    state.workspace.open_documents().map(|(id, _)| id).collect()
+                } else {
+                    state
+                        .windows
+                        .get(window_key)
+                        .map(|w| w.pane.tabs().tabs().to_vec())
+                        .unwrap_or_default()
+                };
+                for id in ids {
+                    let _ = state.route(window_key, |w| w.force_close(id));
+                }
+            }
+            if window_key == crate::state::MAIN_WINDOW_KEY {
+                tx.quit();
+            } else {
+                tx.close_window();
+            }
+        }
+        PendingDirtyAction::SwitchWorkspace { folder, open_file } => {
+            flush_session_now(state, window_key);
+            let mcp_settings = state
+                .windows
+                .get(window_key)
+                .map(|w| w.settings_panel.applied_settings().mcp)
+                .unwrap_or_default();
+            let _ = state.app.workspace_pool.attach(&folder, &mcp_settings);
+            let switch_res = if force {
+                state.force_switch_workspace(&folder)
+            } else {
+                state.switch_workspace(&folder)
+            };
+            match switch_res {
+                Ok(()) => {
+                    if let Some(rel) = open_file {
+                        let _ = open_workspace_path(state, window_key, &rel, false, tx);
+                    } else if let Some(pending) = state
+                        .windows
+                        .get_mut(window_key)
+                        .and_then(|w| w.sub.pending_startup_session.take())
+                    {
+                        restore_session_state(state, window_key, &pending, tx);
+                    }
+                    sync_window_title(state, window_key, tx);
+                }
+                Err(err) => {
+                    let msg = crate::i18n::text(
+                        "documents.cannot_open_folder",
+                        &[("error".to_owned(), err.to_string())],
+                        &format!("Cannot open the folder: {err}"),
+                    );
+                    if let Some(w) = state.windows.get_mut(window_key) {
+                        w.sub.toasts.push_error(msg, tx.clock(), Some(tx));
+                    }
+                }
+            }
+        }
+        PendingDirtyAction::QuitApp => {
+            flush_session_now(state, crate::state::MAIN_WINDOW_KEY);
+            tx.quit();
+        }
+    }
+}
+
+fn close_document_cleanly(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    id: DocumentId,
+    force: bool,
+) {
+    let closed_info = state.route(window_key, |w| {
+        let path = w.document_path(id).map(|p| p.as_str().to_owned());
+        let proj = w
+            .projection()
+            .unwrap_or(pica_editor::ProjectionPolicy::RawSource);
+        let ok = if force {
+            w.force_close(id);
+            true
+        } else {
+            w.close(id).is_ok()
+        };
+        ok.then_some((path, proj))
+    });
+    if let Some(Some((Some(path), projection))) = closed_info {
+        if state.workspace.document(id).is_none() {
+            state.app.islands.remove_document(&path);
+        }
+        if let Some(w) = state.windows.get_mut(window_key) {
+            w.sub.autosave.clear_conflict(id);
+            w.sub.hidden_conflict_docs.remove(&id);
+            for pane in w.sub.dock.panes.values_mut() {
+                pane.close_tab(&PaneTab::Document(id));
+            }
+            w.sub.dock.closed.push(crate::dock::ClosedTab {
+                pane: w.sub.dock.active_pane,
+                target: ClosedTabTarget::Path(path),
+                projection,
+            });
+            sync_active_surface_from_dock(w);
+            w.sub.files_panel.sync_open_documents(&state.workspace);
+        }
+        mark_session_dirty(state, window_key);
+    }
+}
+
+/// Opens an absolute folder or file path (from Recents, Welcome screen, `Open File…`,
+/// or OS `on_open_url`), switching workspaces cleanly with dirty-prompt protection when needed.
+pub(crate) fn open_recent_path(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    target: &Path,
+    tx: &mut Tx,
+) {
+    if !target.exists() {
+        let msg = crate::i18n::text(
+            "documents.cannot_open",
+            &[
+                ("path".to_owned(), target.display().to_string()),
+                ("error".to_owned(), crate::i18n::tr("links.reason_missing")),
+            ],
+            &format!("Cannot open {}: no such file", target.display()),
+        );
+        if let Some(w) = state.windows.get_mut(window_key) {
+            w.sub.toasts.push_warning(msg, tx.clock(), Some(tx));
+        }
+        return;
+    }
+
+    let canonical = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
+    if canonical.is_dir() {
+        if state.has_workspace && canonical == state.workspace.root() {
+            tx.focus_window(window_key);
+            return;
+        }
+        let _ = request_dirty_guarded_action(
+            state,
+            window_key,
+            PendingDirtyAction::SwitchWorkspace {
+                folder: canonical,
+                open_file: None,
+            },
+            tx,
+        );
+        return;
+    }
+
+    if state.has_workspace
+        && let Ok(rel) = canonical.strip_prefix(state.workspace.root())
+        && let Some(rel_str) = rel.to_str()
+    {
+        let normalized = rel_str.replace('\\', "/");
+        if let Err(err) = open_workspace_path(state, window_key, &normalized, false, tx)
+            && let Some(w) = state.windows.get_mut(window_key)
+        {
+            w.sub
+                .toasts
+                .push_error(err.to_string(), tx.clock(), Some(tx));
+        }
+        return;
+    }
+
+    let Some(parent) = canonical.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    let Some(file_name) = canonical
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    let _ = request_dirty_guarded_action(
+        state,
+        window_key,
+        PendingDirtyAction::SwitchWorkspace {
+            folder: parent,
+            open_file: Some(file_name),
+        },
+        tx,
+    );
+}
+
+/// Opens a native `Save As…` file dialog for `doc_override` (or the active document).
+pub(crate) fn open_save_as_dialog(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_override: Option<DocumentId>,
+    tx: &mut Tx,
+) {
+    let Some(doc_id) = doc_override.or_else(|| {
+        state
+            .windows
+            .get(window_key)
+            .and_then(|w| w.pane.tabs().active())
+    }) else {
+        return;
+    };
+    let default_name = state
+        .workspace
+        .document_path(doc_id)
+        .map(|p| p.file_name().to_owned());
+    let default_dir = state
+        .workspace
+        .document_path(doc_id)
+        .and_then(|p| state.workspace.absolute(p).parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| state.workspace.root().to_path_buf());
+    let key = window_key.to_owned();
+    let options = rune::FileDialogOptions {
+        title: crate::i18n::tr("shell.save_as"),
+        directory: Some(default_dir),
+        file_name: default_name,
+        ..rune::FileDialogOptions::default()
+    };
+    tx.save_file(options, move |host: &mut WorkbenchState, result, tx| {
+        if let Ok(Some(dest)) = result
+            && let Err(err) = save_document_as_path(host, &key, doc_id, &dest, tx)
+            && let Some(w) = host.windows.get_mut(&key)
+        {
+            w.sub.toasts.push_error(err, tx.clock(), Some(tx));
+        }
+    });
+}
+
+/// Writes `doc_id`'s current text atomically to `dest`, opening the saved file if it
+/// resides inside the current workspace and emitting a localized `disk.saved_as` toast.
+pub(crate) fn save_document_as_path(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    dest: &Path,
+    tx: &mut Tx,
+) -> Result<(), String> {
+    let content = state
+        .workspace
+        .document(doc_id)
+        .ok_or_else(|| "document is no longer open".to_owned())?
+        .text()
+        .to_string();
+    write_copy_file(state, window_key, dest, &content, tx)
+}
+
+fn write_copy_file(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    dest: &Path,
+    content: &str,
+    tx: &mut Tx,
+) -> Result<(), String> {
+    let parent = dest
+        .parent()
+        .ok_or_else(|| "destination has no parent folder".to_owned())?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let tmp = parent.join(format!(
+        ".pica-save-as-{}.tmp",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    ));
+    std::fs::write(&tmp, content.as_bytes()).map_err(|e| e.to_string())?;
+    if let Err(err) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+
+    let canonical_dest = std::fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
+    if state.has_workspace
+        && let Ok(rel) = canonical_dest.strip_prefix(state.workspace.root())
+        && let Some(rel_str) = rel.to_str()
+    {
+        let normalized = rel_str.replace('\\', "/");
+        for w in state.windows.values_mut() {
+            w.sub.files_panel.refresh(&state.workspace);
+            w.sub.folder_browser.refresh(&state.workspace);
+        }
+        let _ = open_workspace_path(state, window_key, &normalized, false, tx);
+    }
+    let msg = crate::i18n::text(
+        "disk.saved_as",
+        &[("target".to_owned(), dest.display().to_string())],
+        &format!("Saved as {}.", dest.display()),
+    );
+    if let Some(w) = state.windows.get_mut(window_key) {
+        w.sub.toasts.push_success(msg, tx.clock(), Some(tx));
+    }
+    Ok(())
+}
+
+/// Synchronizes the native OS window title with the active document, dirty indicator,
+/// and workspace folder name (no-op when unchanged).
+pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    let title = if !state.has_workspace {
+        "Pica".to_owned()
+    } else {
+        let ws_name = state
+            .workspace
+            .root()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Pica");
+        let item = state.windows.get(window_key).and_then(|w| {
+            let surface = crate::workbench_chrome::effective_surface(w);
+            match surface {
+                ActiveSurface::Document => w.pane.tabs().active().and_then(|id| {
+                    let name = state.workspace.document_path(id)?.file_name();
+                    let dirty = state
+                        .workspace
+                        .document(id)
+                        .is_some_and(pica_editor::DocumentSession::is_dirty);
+                    Some(if dirty {
+                        format!("{name} ●")
+                    } else {
+                        name.to_owned()
+                    })
+                }),
+                ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) => {
+                    Some(p.file_name().to_owned())
+                }
+                ActiveSurface::FolderBrowser => Some(crate::i18n::tr("folders.title")),
+                ActiveSurface::Problems => Some(crate::i18n::tr("panels.problems")),
+                ActiveSurface::Review => Some(crate::i18n::tr("status.agent_review")),
+                ActiveSurface::Settings => Some(crate::i18n::tr("settings.title")),
+            }
+        });
+        match item {
+            Some(item) => format!("{item} — {ws_name} — Pica"),
+            None => format!("{ws_name} — Pica"),
+        }
+    };
+    if let Some(window) = state.windows.get_mut(window_key)
+        && window.last_window_title != title
+    {
+        window.last_window_title = title.clone();
+        tx.set_title(title);
     }
 }

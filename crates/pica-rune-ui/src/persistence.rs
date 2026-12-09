@@ -3,21 +3,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use pica_buffer::Revision;
 use pica_settings::{
     AppState, AutoSaveMode, FilesSettings, MarkdownViewMode, PaneSession, PdfPosition, PdfZoom,
     RecentEntry, RecentKind, ResourcePosition, SessionState, SettingsError, TabSession,
-    TextPosition, ViewPosition, WindowFrame, session_path,
+    TextPosition, ViewPosition, WindowFrame, session_path, user_data_dir, user_state_path,
 };
 use pica_workbench::session_cap::{MAX_RESTORED_TABS, tabs_to_restore};
 use pica_workspace::{
-    DocumentId, RecoveryDraft, RecoveryReport, RecoveryStore, SaveOutcome, SaveReceipt,
-    WorkspaceError, WorkspacePath, WorkspaceSession,
+    DocumentId, LoadedDocument, RecoveryDraft, RecoveryReport, RecoveryStore, SaveOutcome,
+    SaveReceipt, StagedOpen, WorkspaceError, WorkspacePath, WorkspaceSession,
 };
 use rune::Waker;
+
+/// Markdown files at or above this byte size load off the UI thread via [`StagedOpen`].
+pub(crate) const STAGED_OPEN_THRESHOLD_BYTES: u64 = 128 * 1024;
 
 /// Debounce interval for crash-recovery draft snapshots (matches GPUI).
 pub(crate) const RECOVERY_DEBOUNCE: Duration = Duration::from_millis(400);
@@ -193,6 +197,61 @@ impl AutosaveController {
         self.restored_unedited.insert(document);
     }
 
+    /// Whether `document` is eligible to be automatically saved before showing an
+    /// unsaved-changes prompt (`auto_save != Off`, not conflicted, not unedited restored draft,
+    /// and not currently composing IME text).
+    #[must_use]
+    pub(crate) fn eligible_before_prompt(
+        &self,
+        files: &FilesSettings,
+        document: DocumentId,
+        composing_doc: Option<DocumentId>,
+    ) -> bool {
+        files.auto_save != AutoSaveMode::Off
+            && !self.conflicted.contains(&document)
+            && !self.restored_unedited.contains(&document)
+            && composing_doc != Some(document)
+    }
+
+    /// Synchronously saves every eligible dirty document in `candidates` before prompting
+    /// the user, returning only the documents that remain dirty (e.g. `auto_save == Off`,
+    /// conflicted, restored-unedited, composing, or failed save).
+    pub(crate) fn autosave_before_prompt(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        files: &FilesSettings,
+        candidates: &[DocumentId],
+        composing_doc: Option<DocumentId>,
+    ) -> Vec<DocumentId> {
+        let mut remaining = Vec::new();
+        for &id in candidates {
+            let dirty = workspace
+                .document(id)
+                .is_some_and(pica_editor::DocumentSession::is_dirty);
+            if !dirty {
+                continue;
+            }
+            if !self.eligible_before_prompt(files, id, composing_doc) {
+                remaining.push(id);
+                continue;
+            }
+            match workspace.save_document(id) {
+                Ok(_) => {
+                    self.clear_conflict(id);
+                    self.clear_failure(id);
+                }
+                Err(WorkspaceError::DiskChanged { .. }) => {
+                    self.mark_conflict(id);
+                    remaining.push(id);
+                }
+                Err(_) => {
+                    remaining.push(id);
+                }
+            }
+        }
+        remaining
+    }
+
     /// Returns documents ready for autosave at `now`.
     pub(crate) fn take_due(
         &mut self,
@@ -353,6 +412,49 @@ impl RecoveryController {
         flushed
     }
 
+    /// Returns startup recovery drafts belonging to `workspace_root` (or all drafts if none match).
+    #[must_use]
+    pub(crate) fn drafts_for_workspace(&self, workspace_root: &Path) -> Vec<RecoveryDraft> {
+        let Some(report) = self.startup_report() else {
+            return Vec::new();
+        };
+        report
+            .drafts
+            .iter()
+            .filter(|d| d.workspace == workspace_root)
+            .cloned()
+            .collect()
+    }
+
+    /// Looks up one startup recovery draft by workspace root and relative path.
+    #[must_use]
+    pub(crate) fn draft_for(&self, workspace_root: &Path, path: &str) -> Option<RecoveryDraft> {
+        self.startup_report()?
+            .drafts
+            .iter()
+            .find(|d| d.workspace == workspace_root && d.path.as_str() == path)
+            .cloned()
+    }
+
+    /// Captures and writes an immediate recovery backup of `document` (used before
+    /// destructive Load Disk so overwritten unsaved edits remain restorable).
+    pub(crate) fn save_backup_now(
+        &self,
+        workspace: &WorkspaceSession,
+        document: DocumentId,
+    ) -> bool {
+        let Some(store) = &self.store else {
+            return false;
+        };
+        let updated_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        matches!(
+            RecoveryDraft::capture(workspace, document, updated_at_ms),
+            Ok(Some(draft)) if store.save(&draft).is_ok()
+        )
+    }
+
     /// Discards the recovery draft for `path` after a clean save or user discard.
     pub(crate) fn discard(&mut self, workspace_root: &Path, path: &WorkspacePath) {
         if let Some(store) = &self.store {
@@ -362,6 +464,16 @@ impl RecoveryController {
             report
                 .drafts
                 .retain(|draft| draft.workspace != workspace_root || draft.path != *path);
+        }
+    }
+
+    /// Removes `path` from the active startup banner without deleting on-disk storage
+    /// (used right after restoring into a dirty buffer; saved/discarded later).
+    pub(crate) fn dismiss_startup_draft(&mut self, workspace_root: &Path, path: &str) {
+        if let Some(report) = &mut self.startup_report {
+            report
+                .drafts
+                .retain(|draft| draft.workspace != workspace_root || draft.path.as_str() != path);
         }
     }
 }
@@ -398,15 +510,55 @@ impl SessionPersistence {
         }
     }
 
-    /// Loads per-workspace `SessionState` and global `AppState` for `workspace_root`.
+    /// Loads per-workspace `SessionState` from GPUI-compatible `user_data_dir()/sessions/`
+    /// and global `AppState` from `user_state_path()` (`user_data_dir()/state.toml`).
     #[must_use]
-    pub(crate) fn load_for_workspace(
-        config_dir: &Path,
+    pub(crate) fn load_user_workspace(
         workspace_root: &Path,
         suspended: bool,
     ) -> (Self, SessionState) {
-        let session_file = session_path(config_dir, workspace_root);
-        let state_file = config_dir.join("state.toml");
+        let sessions_dir = user_data_dir().join("sessions");
+        let state_file = user_state_path();
+        Self::load_for_workspace_paths(&sessions_dir, state_file, workspace_root, suspended)
+    }
+
+    /// Loads global `AppState` for the Welcome screen before any workspace is open.
+    #[must_use]
+    pub(crate) fn load_user_welcome() -> Self {
+        let state_file = user_state_path();
+        let app_state = AppState::load(&state_file);
+        Self {
+            session_file: None,
+            state_file: Some(state_file),
+            suspended: true,
+            pending_save_at: None,
+            app_state,
+            show_gitignored: false,
+        }
+    }
+
+    /// Loads per-workspace `SessionState` and global `AppState` inside an explicit directory (tests).
+    #[must_use]
+    pub(crate) fn load_for_workspace(
+        base_dir: &Path,
+        workspace_root: &Path,
+        suspended: bool,
+    ) -> (Self, SessionState) {
+        Self::load_for_workspace_paths(
+            &base_dir.join("sessions"),
+            base_dir.join("state.toml"),
+            workspace_root,
+            suspended,
+        )
+    }
+
+    fn load_for_workspace_paths(
+        sessions_dir: &Path,
+        state_file: PathBuf,
+        workspace_root: &Path,
+        suspended: bool,
+    ) -> (Self, SessionState) {
+        let session_file = session_path(sessions_dir, workspace_root);
         let session = SessionState::load(&session_file);
         let app_state = AppState::load(&state_file);
         let show_gitignored = session.show_gitignored;
@@ -419,6 +571,13 @@ impl SessionPersistence {
             show_gitignored,
         };
         (controller, session)
+    }
+
+    /// Replaces one missing recent path with its newly relocated destination and persists `AppState`.
+    pub(crate) fn relocate_recent(&mut self, old_path: &Path, new_path: PathBuf, kind: RecentKind) {
+        self.app_state.forget_recent(old_path);
+        self.app_state.push_recent(new_path, kind);
+        self.save_app_state();
     }
 
     /// Marks session state dirty so it writes after [`SESSION_DEBOUNCE`].
@@ -558,6 +717,140 @@ pub(crate) fn build_session_state(
     state
 }
 
+/// Completion event emitted when a background [`StagedOpen`] finishes reading & parsing.
+pub(crate) struct StagedOpenOutcome {
+    /// Generation ID matching the active request (supersedes stale completions).
+    pub generation: u64,
+    /// Workspace-relative path that was opened.
+    pub path: WorkspacePath,
+    /// Whether the tab was requested as a preview tab.
+    pub preview: bool,
+    /// Task Center token associated with this open operation, if any.
+    pub task_id: Option<pica_workbench::tasks::TaskId>,
+    /// Loaded document (`Ok(None)` when cancelled), or workspace I/O/decode error.
+    pub result: Result<Option<LoadedDocument>, WorkspaceError>,
+}
+
+/// Cancellable background runner for large Markdown files (≥ 128 KiB) via [`StagedOpen`].
+pub(crate) struct StagedOpenHost {
+    next_generation: u64,
+    active: Option<(
+        u64,
+        WorkspacePath,
+        Arc<AtomicBool>,
+        Option<pica_workbench::tasks::TaskId>,
+    )>,
+    tx: mpsc::Sender<StagedOpenOutcome>,
+    rx: mpsc::Receiver<StagedOpenOutcome>,
+    waker: Option<Waker>,
+}
+
+impl Default for StagedOpenHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl StagedOpenHost {
+    /// Creates an idle staged-open host.
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            next_generation: 1,
+            active: None,
+            tx,
+            rx,
+            waker: None,
+        }
+    }
+
+    /// Attaches the Rune waker so completed loads wake `poll`.
+    pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// Starts loading `staged` off the UI thread, cancelling any previous in-flight open.
+    /// Returns the shared cancellation token so `TaskCenter` can also cancel it.
+    pub(crate) fn start(
+        &mut self,
+        staged: StagedOpen,
+        preview: bool,
+        task_id: Option<pica_workbench::tasks::TaskId>,
+    ) -> Arc<AtomicBool> {
+        self.cancel();
+        let generation = self.next_generation;
+        self.next_generation = self.next_generation.saturating_add(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let path = staged.path().clone();
+        self.active = Some((generation, path.clone(), Arc::clone(&cancel), task_id));
+
+        let tx = self.tx.clone();
+        let waker = self.waker.clone();
+        let cancel_worker = Arc::clone(&cancel);
+        let _ = rune::task::spawn("pica-staged-open", move || {
+            let result = staged.load_unless_cancelled(&cancel_worker);
+            let _ = tx.send(StagedOpenOutcome {
+                generation,
+                path,
+                preview,
+                task_id,
+                result,
+            });
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        cancel
+    }
+
+    /// Cancels the active staged open, if any.
+    pub(crate) fn cancel(&mut self) -> Option<pica_workbench::tasks::TaskId> {
+        if let Some((_, _, cancel, task_id)) = self.active.take() {
+            cancel.store(true, Ordering::Relaxed);
+            task_id
+        } else {
+            None
+        }
+    }
+
+    /// Cancels if `task_id` matches the active staged open.
+    pub(crate) fn cancel_task(&mut self, target: pica_workbench::tasks::TaskId) -> bool {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|(_, _, _, id)| *id == Some(target))
+        {
+            let _ = self.cancel();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Path currently loading off-thread, if any.
+    #[must_use]
+    pub(crate) fn active_path(&self) -> Option<&WorkspacePath> {
+        self.active.as_ref().map(|(_, path, _, _)| path)
+    }
+
+    /// Drains finished staged-open outcomes, ignoring superseded generations.
+    pub(crate) fn drain(&mut self) -> Vec<StagedOpenOutcome> {
+        let mut ready = Vec::new();
+        while let Ok(outcome) = self.rx.try_recv() {
+            let matches_active = self
+                .active
+                .as_ref()
+                .is_some_and(|(gen_id, _, _, _)| *gen_id == outcome.generation);
+            if matches_active {
+                self.active = None;
+                ready.push(outcome);
+            }
+        }
+        ready
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -607,6 +900,6 @@ mod tests {
         let (mut ctrl, _) = SessionPersistence::load_for_workspace(dir.path(), &root, true);
         let session = build_session_state(Vec::new(), 0, true);
         ctrl.save_session_now(&session).expect("no-op ok");
-        assert!(!session_path(dir.path(), &root).exists());
+        assert!(!session_path(&dir.path().join("sessions"), &root).exists());
     }
 }
