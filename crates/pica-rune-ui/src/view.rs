@@ -30,10 +30,11 @@ use crate::document::{
 };
 use crate::editor_decorations::{QuickFixPopover, diagnostic_squiggle, severity_color};
 use crate::input;
+use crate::layout_engine::DocumentStyleSheet;
 use crate::rich_islands::frontmatter::{frontmatter_island_view, set_frontmatter_draft};
 use crate::rich_islands::highlight::{CodeSource, HighlightSlot};
 use crate::rich_islands::math::{
-    block_math_element, inline_math_box_sized, inline_math_spans, leaf_inline_math_size,
+    block_math_element_styled, inline_math_box_sized, inline_math_spans,
 };
 use crate::rich_islands::media::{
     IMAGE_BOX_POINTS, MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view,
@@ -1647,6 +1648,7 @@ struct BlockRenderCtx<'a> {
     is_live: bool,
     reveal: &'a [Range<BufferOffset>],
     theme: WorkbenchTheme,
+    sheet: DocumentStyleSheet,
     scale: f32,
     typography: pica_settings::TypographySettings,
     caret_buffer: BufferOffset,
@@ -1672,6 +1674,7 @@ struct BlockRenderCtx<'a> {
 /// via `Rc` across every virtualized row built during that frame.
 struct SharedDocMeta {
     typography: pica_settings::TypographySettings,
+    sheet: DocumentStyleSheet,
     caret_buffer: BufferOffset,
     selection_buffer: Range<BufferOffset>,
     find_matches: Vec<(Range<BufferOffset>, bool)>,
@@ -1707,6 +1710,8 @@ impl SharedDocMeta {
         let plugins = &applied.plugins;
         let is_live = policy == ProjectionPolicy::LiveWysiwyg;
         let typography = crate::settings_host::applied_typography(state);
+        let sheet =
+            crate::settings_host::applied_stylesheet(state, state.window.last_system_dark.get());
 
         let selection = pane.selections().primary();
         let caret_buffer = pane
@@ -1757,6 +1762,7 @@ impl SharedDocMeta {
         };
         Self {
             typography,
+            sheet,
             caret_buffer,
             selection_buffer,
             find_matches,
@@ -1826,6 +1832,7 @@ impl<'a> BlockRenderCtx<'a> {
             is_live: policy == ProjectionPolicy::LiveWysiwyg,
             reveal,
             theme,
+            sheet: shared.sheet,
             scale,
             typography: shared.typography,
             caret_buffer: shared.caret_buffer,
@@ -2045,7 +2052,7 @@ fn virtualized_document(
         (shared, trailing)
     };
 
-    let est_h = (theme.body.line_px() * 2.2 + shared_meta.typography.paragraph_spacing).max(36.0);
+    let est_h = shared_meta.sheet.virtual_row_height_estimate();
     let wkey_build = window_key.to_owned();
     let pfx_key = key_prefix.to_owned();
     let pfx_build = key_prefix.to_owned();
@@ -2121,6 +2128,7 @@ fn virtualized_document(
         document.syntax().top_level_index_at(caret_buffer)
     };
     let wkey_vis = window_key.to_owned();
+    let shared_meta_vis = shared_meta.sheet;
     let shared_for_build = Rc::clone(&shared_meta);
     let math_prefetch_enabled = is_live && shared_meta.math_enabled;
 
@@ -2160,6 +2168,7 @@ fn virtualized_document(
                                     doc.syntax().clone(),
                                     ahead_range,
                                     theme,
+                                    shared_meta_vis,
                                     scale,
                                     crate::rich_islands::MathPriority::Prefetch,
                                     crate::rich_islands::MAX_VIEWPORT_PREFETCH_KEYS,
@@ -2226,7 +2235,6 @@ fn virtualized_document(
                             arc
                         }
                     };
-                    let spacing = shared_for_build.typography.paragraph_spacing.max(0.0);
                     let caret_in_block = caret_block_idx == Some(index);
                     let revealed_in_block = range_touches_reveal(&block.range, &cached.reveal);
                     let table_menu_in_block = wv
@@ -2266,14 +2274,7 @@ fn virtualized_document(
                                 .map_or(BufferOffset::ZERO, |r| r.end)
                         };
                         let mut dummy_caret = false;
-                        let rendered = render_semantic_block(
-                            &ctx,
-                            &block,
-                            prev_buf_end,
-                            &mut dummy_caret,
-                            None,
-                        );
-                        col().w_full().pb(spacing).child(rendered)
+                        render_semantic_block(&ctx, &block, prev_buf_end, &mut dummy_caret, None)
                     };
 
                     if caret_in_block || revealed_in_block || table_menu_in_block || has_media_leaf
@@ -2370,9 +2371,7 @@ fn semantic_document(
 
     let mut caret_rendered = false;
     let mut prev_buf_end = BufferOffset::ZERO;
-    let mut blocks = col()
-        .w_full()
-        .gap(ctx.typography.paragraph_spacing.max(0.0));
+    let mut blocks = col().w_full();
 
     if ctx.frontmatter_card_shown
         && let Some(card) = build_frontmatter_card(document, theme)
@@ -2484,6 +2483,7 @@ fn render_semantic_block(
 
         // Live Thematic Break hairline.
         if is_live && matches!(leaf.kind, LeafKind::ThematicBreak) && !leaf_revealed {
+            let hr = ctx.sheet.thematic_break;
             block_element = block_element.child(
                 el().key(format!(
                     "{}{}",
@@ -2491,14 +2491,18 @@ fn render_semantic_block(
                     crate::document::leaf_key(leaf)
                 ))
                 .w_full()
-                .py(8.0)
-                .child(el().w_full().h(1.0).fill(theme.rule)),
+                .py(hr.padding_y.max(4.0))
+                .child(
+                    el().w_full()
+                        .h(hr.border_bottom.max(1.0))
+                        .fill(hr.accent_color),
+                ),
             );
             prev_buf_end = leaf_upper;
             continue;
         }
 
-        // Live Block Math (`$$ ... $$`) via RaTeX SVG store.
+        // Live Block Math (`$$ ... $$`) via RaTeX direct rasterizer + stylesheet box metrics.
         if ctx.math_enabled && matches!(leaf.kind, LeafKind::MathBlock) && !leaf_revealed {
             let raw = ctx
                 .document
@@ -2512,18 +2516,24 @@ fn render_semantic_block(
                 .unwrap_or(raw.as_str())
                 .trim();
             let click_at = leaf.content_range.start;
-            let math_el = block_math_element(&ctx.host.app.islands.math, body, theme, ctx.scale)
-                .key(format!(
-                    "{}{}",
-                    ctx.key_prefix,
-                    crate::document::leaf_key(leaf)
-                ))
-                .cursor(Cursor::Pointer)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                    let k = WorkbenchState::event_key(tx).to_owned();
-                    s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
-                    tx.focus(EDITOR_KEY, false);
-                });
+            let math_el = block_math_element_styled(
+                &ctx.host.app.islands.math,
+                body,
+                theme,
+                &ctx.sheet,
+                ctx.scale,
+            )
+            .key(format!(
+                "{}{}",
+                ctx.key_prefix,
+                crate::document::leaf_key(leaf)
+            ))
+            .cursor(Cursor::Pointer)
+            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                let k = WorkbenchState::event_key(tx).to_owned();
+                s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
+                tx.focus(EDITOR_KEY, false);
+            });
             block_element = block_element.child(wrap_containers(
                 leaf,
                 math_el,
@@ -2633,6 +2643,7 @@ fn render_semantic_block(
                     ctx.table_ops_enabled,
                     active_cell_edit.as_ref(),
                     table_math,
+                    Some(&ctx.sheet),
                 );
                 block_element = block_element.child(wrap_containers(
                     leaf,
@@ -2691,7 +2702,8 @@ fn render_semantic_block(
                         link: r.link.clone(),
                     })
                     .collect();
-                let leaf_math_size = leaf_inline_math_size(&leaf.kind, theme);
+                let leaf_math_size = ctx.sheet.inline_math_size(&leaf.kind);
+                let leaf_math_color = ctx.sheet.block_for_leaf(&leaf.kind).color;
                 inline_math_spans(ctx.document.text(), &raw_runs)
                     .into_iter()
                     .filter_map(|sp| {
@@ -2700,7 +2712,7 @@ fn render_semantic_block(
                             &ctx.host.app.islands.math,
                             &body_src,
                             leaf_math_size,
-                            theme.ink,
+                            leaf_math_color,
                             ctx.scale,
                         )?;
                         let click_at = sp.body.start;
@@ -2753,6 +2765,7 @@ fn render_semantic_block(
             inline_math_replacements,
             ctx.preedit,
             theme,
+            &ctx.sheet,
         );
         *caret_rendered |= display.caret_at.is_some();
 
@@ -2820,9 +2833,10 @@ fn render_semantic_block(
                 leaf,
                 display,
                 theme,
+                &ctx.sheet,
                 is_live,
                 leaf_revealed,
-                block.index == 0 && leaf_idx == 0,
+                block_is_quote,
                 ctx.caret.clone(),
                 &leaf_diags,
                 Some(ctx.window_key),
@@ -2905,27 +2919,55 @@ fn render_semantic_block(
         prev_buf_end = leaf_upper;
     }
 
+    let mut outer_box = block
+        .leaves
+        .first()
+        .map_or(ctx.sheet.paragraph, |l| ctx.sheet.block_for_leaf(&l.kind));
     if let Some(kind) = block_callout_kind {
         let family = CalloutFamily::from_kind(&kind);
-        let (accent, fill) = theme.callout_colors(family);
+        let (accent, default_fill) = theme.callout_colors(family);
+        let cb = ctx.sheet.callout;
+        outer_box = cb;
+        let fill = cb.background.unwrap_or(default_fill);
         block_element = el()
             .w_full()
-            .px(16.0)
-            .py(12.0)
-            .radius(8.0)
+            .px(cb.padding_x)
+            .py(cb.padding_y)
+            .radius(cb.radius)
             .fill(fill)
-            .border_sides([1.0, 1.0, 1.0, 3.0], accent.alpha(0.55))
+            .border_sides([1.0, 1.0, 1.0, cb.border_left.max(1.0)], accent.alpha(0.55))
             .child(block_element);
     } else if block_is_quote {
-        block_element = el()
+        let qb = ctx.sheet.quote;
+        outer_box = qb;
+        let mut q = el()
             .w_full()
-            .pl(16.0)
-            .pr(14.0)
-            .py(6.0)
-            .radius(4.0)
-            .fill(theme.sunken.alpha(if theme.dark { 0.32 } else { 0.42 }))
-            .border_sides([0.0, 0.0, 0.0, 3.0], theme.accent.alpha(0.5))
-            .child(block_element);
+            .pl(qb.padding_x)
+            .pr(qb.padding_x.min(16.0))
+            .py(qb.padding_y)
+            .radius(qb.radius);
+        if let Some(bg) = qb.background {
+            q = q.fill(bg);
+        } else {
+            q = q.fill(theme.sunken.alpha(if theme.dark { 0.30 } else { 0.38 }));
+        }
+        if qb.border_left > 0.0 {
+            q = q.border_sides([0.0, 0.0, 0.0, qb.border_left], qb.accent_color);
+        }
+        block_element = q.child(block_element);
+    }
+    let mt = if is_live {
+        outer_box.effective_margin_top(block.index == 0)
+    } else {
+        0.0
+    };
+    let mb = if is_live {
+        outer_box.margin_bottom
+    } else {
+        ctx.typography.paragraph_spacing.max(0.0)
+    };
+    if mt > 0.0 || mb > 0.0 {
+        block_element = col().w_full().pt(mt).pb(mb).child(block_element);
     }
     block_element
 }
@@ -3031,6 +3073,7 @@ fn build_active_table_cell(
                 start..end,
                 &leaf.kind,
                 ctx.theme,
+                &ctx.sheet,
                 ctx.is_live,
             ));
             if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX)
@@ -3402,9 +3445,10 @@ fn leaf_display(
         &'static str,
     )],
     code_highlights: Option<&[(Range<BufferOffset>, Color)]>,
-    mut inline_math: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
+    inline_math: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
     preedit: Option<&str>,
     theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
 ) -> LeafDisplay {
     let is_live = policy == ProjectionPolicy::LiveWysiwyg;
     let mut content = String::new();
@@ -3416,7 +3460,7 @@ fn leaf_display(
     let mut highlights: Vec<(Range<usize>, Color)> = Vec::new();
     let mut inline_widgets: Vec<(usize, f32, f32, f32, El)> = Vec::new();
     let mut pending_math: Vec<_> = inline_math
-        .drain(..)
+        .into_iter()
         .map(|(r, w, h, baseline, el)| (r, Some((w, h, baseline, el))))
         .collect();
     for run in &leaf.runs {
@@ -3450,10 +3494,11 @@ fn leaf_display(
         content.push_str(&run.text);
         let end = content.len();
         if end > start {
-            spans.push(run_span(run, start..end, &leaf.kind, theme, is_live));
+            spans.push(run_span(run, start..end, &leaf.kind, theme, sheet, is_live));
             if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX)
             {
-                strikes.push((start, end, Some(theme.muted)));
+                let sk_color = sheet.strikethrough.color.unwrap_or(theme.muted);
+                strikes.push((start, end, Some(sk_color)));
             }
             if let Some(code_spans) = code_highlights {
                 for (buf_range, color) in code_spans {
@@ -3566,9 +3611,10 @@ fn leaf_element(
     leaf: &LeafSnapshot,
     display: LeafDisplay,
     theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
     is_live: bool,
     leaf_revealed: bool,
-    is_first_leaf_in_doc: bool,
+    in_quote: bool,
     caret: CaretDisplay,
     leaf_diags: &[(
         usize,
@@ -3586,7 +3632,13 @@ fn leaf_element(
         highlights,
         inline_widgets,
     } = display;
-    let font = leaf_font(leaf, is_live, theme);
+    let block_box = if is_live && in_quote && matches!(leaf.kind, LeafKind::Paragraph) {
+        sheet.quote
+    } else {
+        sheet.block_for_leaf(&leaf.kind)
+    };
+    let font = leaf_font(leaf, is_live, in_quote, theme, sheet);
+    let text_color = if is_live { block_box.color } else { theme.ink };
     let label = format!("Markdown {:?}: {}", leaf.kind, content);
     let leaf_k = format!("{key_prefix}{}", crate::document::leaf_key(leaf));
     let is_live_code_block = is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. });
@@ -3594,7 +3646,7 @@ fn leaf_element(
         .key(leaf_k.clone())
         .label(label)
         .font(font)
-        .color(theme.ink)
+        .color(text_color)
         .w_full()
         .spans(spans)
         .strikes(strikes);
@@ -3621,17 +3673,18 @@ fn leaf_element(
     }
 
     let mut out = if is_live && let LeafKind::CodeBlock { language } = &leaf.kind {
+        let cb = sheet.code_block;
         let mut card = col()
             .w_full()
-            .radius(8.0)
-            .clip_rounded(8.0)
-            .fill(theme.sunken)
-            .border(1.0, theme.rule.alpha(0.55));
+            .radius(cb.radius)
+            .clip_rounded(cb.radius)
+            .fill(cb.background.unwrap_or(theme.sunken))
+            .border(1.0, cb.accent_color);
         if let Some(lang) = language.as_deref().filter(|s| !s.is_empty()) {
             card = card.child(
                 row()
                     .w_full()
-                    .px(14.0)
+                    .px(cb.padding_x)
                     .py(6.0)
                     .items_center()
                     .fill(theme.ink.alpha(0.02))
@@ -3644,34 +3697,62 @@ fn leaf_element(
             );
         }
         let body = if leaf_revealed {
-            el().w_full().px(16.0).py(12.0).child(element)
+            el().w_full()
+                .px(cb.padding_x)
+                .py(cb.padding_y)
+                .child(element)
         } else {
-            el().w_full().px(16.0).py(12.0).scroll_x().child(element)
+            el().w_full()
+                .px(cb.padding_x)
+                .py(cb.padding_y)
+                .scroll_x()
+                .child(element)
         };
         card.child(body)
     } else if is_live && let LeafKind::Heading { level } = leaf.kind {
-        match level {
-            1 => col()
-                .w_full()
-                .pt(if is_first_leaf_in_doc { 0.0 } else { 20.0 })
-                .pb(10.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.65))
-                .child(element),
-            2 => col()
-                .w_full()
-                .pt(if is_first_leaf_in_doc { 4.0 } else { 24.0 })
-                .pb(4.0)
-                .child(element),
-            3 => col()
-                .w_full()
-                .pt(if is_first_leaf_in_doc { 2.0 } else { 14.0 })
-                .pb(2.0)
-                .child(element),
-            _ => col()
-                .w_full()
-                .pt(if is_first_leaf_in_doc { 0.0 } else { 8.0 })
-                .child(element),
+        let hb = sheet.heading(level);
+        let mut box_el = col().w_full();
+        if hb.padding_x > 0.0 {
+            box_el = box_el.px(hb.padding_x);
         }
+        if hb.padding_y > 0.0 {
+            box_el = box_el.py(hb.padding_y);
+        } else if hb.border_bottom > 0.0 {
+            box_el = box_el.pb(8.0);
+        }
+        if let Some(bg) = hb.background {
+            box_el = box_el.fill(bg).radius(hb.radius);
+        }
+        if hb.border_left > 0.0 || hb.border_bottom > 0.0 {
+            box_el = box_el.border_sides(
+                [0.0, 0.0, hb.border_bottom, hb.border_left],
+                hb.accent_color,
+            );
+        }
+        box_el.child(element)
+    } else if is_live
+        && !in_quote
+        && matches!(leaf.kind, LeafKind::Paragraph)
+        && (block_box.background.is_some()
+            || block_box.border_left > 0.0
+            || block_box.padding_x > 0.0
+            || block_box.padding_y > 0.0)
+    {
+        let mut p = col()
+            .w_full()
+            .px(block_box.padding_x)
+            .py(block_box.padding_y)
+            .radius(block_box.radius);
+        if let Some(bg) = block_box.background {
+            p = p.fill(bg);
+        }
+        if block_box.border_left > 0.0 {
+            p = p.border_sides(
+                [0.0, 0.0, 0.0, block_box.border_left],
+                block_box.accent_color,
+            );
+        }
+        p.child(element)
     } else {
         element
     };
@@ -3774,12 +3855,23 @@ pub(crate) fn caret_slot(
     (slot, wrapper)
 }
 
-fn leaf_font(leaf: &LeafSnapshot, is_live: bool, theme: WorkbenchTheme) -> TextStyle {
+fn leaf_font(
+    leaf: &LeafSnapshot,
+    is_live: bool,
+    in_quote: bool,
+    theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
+) -> TextStyle {
+    if !is_live {
+        return theme.source;
+    }
     match leaf.kind {
-        LeafKind::Heading { level } => theme.heading_style(level),
-        LeafKind::CodeBlock { .. } | LeafKind::Frontmatter | LeafKind::HtmlBlock => theme.source,
-        _ if is_live => theme.body,
-        _ => theme.source,
+        LeafKind::Heading { level } => sheet.heading(level).font,
+        LeafKind::CodeBlock { .. } | LeafKind::Frontmatter | LeafKind::HtmlBlock => {
+            sheet.code_block.font
+        }
+        LeafKind::Paragraph if in_quote => sheet.quote.font,
+        _ => sheet.paragraph.font,
     }
 }
 
@@ -3788,20 +3880,69 @@ fn run_span(
     range: Range<usize>,
     kind: &LeafKind,
     theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
     is_live: bool,
 ) -> Span {
     let mut span = Span::new(range.start, range.end);
-    let base_size = if is_live {
-        theme.body.size
+    let host_box = sheet.block_for_leaf(kind);
+    let host_size = if is_live {
+        host_box.font.size
     } else {
         theme.source.size
     };
-    if run.style.contains(RunStyle::STRONG) || matches!(kind, LeafKind::Heading { .. }) {
+    let host_lh = if is_live {
+        host_box.font.line_px()
+    } else {
+        theme.source.line_px()
+    };
+
+    if run.style.contains(RunStyle::STRONG) && !run.style.contains(RunStyle::SYNTAX) {
+        let st = sheet.strong;
+        span = span.weight(st.weight.unwrap_or(680.0));
+        if is_live {
+            if let Some(color) = st.color {
+                span = span.color(color);
+            }
+            if (st.font_scale - 1.0).abs() > 0.005 {
+                span = span.size(st.resolved_size(host_size));
+            }
+            if st.italic {
+                span = span.italic();
+            }
+            if st.underline {
+                span = span.underline(st.color.unwrap_or(theme.ink));
+            }
+            if let Some(bg) = st.background {
+                span = span.bg(bg, st.safe_radius(host_lh));
+            }
+        }
+    } else if matches!(kind, LeafKind::Heading { .. }) {
         span = span.bold();
     }
-    if run.style.contains(RunStyle::EMPHASIS) {
+
+    if run.style.contains(RunStyle::EMPHASIS) && !run.style.contains(RunStyle::SYNTAX) {
+        let em = sheet.emphasis;
+        if em.italic {
+            span = span.italic();
+        }
+        if is_live {
+            if let Some(weight) = em.weight {
+                span = span.weight(weight);
+            }
+            if let Some(color) = em.color {
+                span = span.color(color);
+            }
+            if (em.font_scale - 1.0).abs() > 0.005 {
+                span = span.size(em.resolved_size(host_size));
+            }
+            if let Some(bg) = em.background {
+                span = span.bg(bg, em.safe_radius(host_lh));
+            }
+        }
+    } else if run.style.contains(RunStyle::EMPHASIS) {
         span = span.italic();
     }
+
     if run.style.contains(RunStyle::CODE)
         || run.style.contains(RunStyle::MATH)
         || run.style.contains(RunStyle::HTML)
@@ -3812,20 +3953,22 @@ fn run_span(
             && run.style.contains(RunStyle::CODE)
             && !run.style.contains(RunStyle::SYNTAX)
         {
-            let code_bg = if theme.dark {
-                theme.ink.alpha(0.085)
-            } else {
-                theme.ink.alpha(0.055)
-            };
-            span = span
-                .size((base_size * 0.88).max(11.0))
-                .color(theme.syntax.code)
-                .bg(code_bg, 4.0);
+            let ic = sheet.inline_code;
+            span = span.size(ic.resolved_size(host_size));
+            if let Some(weight) = ic.weight {
+                span = span.weight(weight);
+            }
+            if let Some(color) = ic.color {
+                span = span.color(color);
+            }
+            if let Some(bg) = ic.background {
+                span = span.bg(bg, ic.safe_radius(host_lh));
+            }
         }
     }
     if run.style.contains(RunStyle::FOOTNOTE_REF) && !run.style.contains(RunStyle::SYNTAX) {
         span = span
-            .size((base_size * 0.80).max(10.0))
+            .size((host_size * 0.80).max(10.0))
             .weight(600.0)
             .color(theme.accent);
         if is_live {
@@ -3834,10 +3977,18 @@ fn run_span(
     } else if (run.style.contains(RunStyle::SUPERSCRIPT) || run.style.contains(RunStyle::SUBSCRIPT))
         && !run.style.contains(RunStyle::SYNTAX)
     {
-        span = span.size((base_size * 0.82).max(10.0));
+        span = span.size((host_size * 0.82).max(10.0));
     }
     if run.style.contains(RunStyle::LINK) {
-        span = span.color(theme.accent).underline(theme.accent);
+        let lk = sheet.link;
+        let lk_color = lk.color.unwrap_or(theme.accent);
+        span = span.color(lk_color);
+        if lk.underline {
+            span = span.underline(lk_color);
+        }
+        if let Some(bg) = lk.background {
+            span = span.bg(bg, lk.safe_radius(host_lh));
+        }
     } else if !run.style.contains(RunStyle::FOOTNOTE_REF) {
         let color = match run.class {
             TokenClass::Text | TokenClass::Heading | TokenClass::Table | TokenClass::Code => None,
@@ -3852,7 +4003,8 @@ fn run_span(
         }
     }
     if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX) {
-        span = span.color(theme.muted);
+        let sk = sheet.strikethrough;
+        span = span.color(sk.color.unwrap_or(theme.muted));
     }
     if run.style.contains(RunStyle::SYNTAX) {
         span = span.color(theme.muted);

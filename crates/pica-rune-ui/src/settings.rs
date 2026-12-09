@@ -27,9 +27,9 @@ use pica_export::{ExportRuntime, RuntimeStatus};
 use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv, LarkTransport as _};
 use pica_release::UpdateCheck;
 use pica_settings::{
-    AutoSaveMode, FONT_SIZE_DEFAULT, FileOpenGesture, FileOpenLocation, Language, MarkdownViewMode,
-    PushCommand, Settings, SettingsChange, SettingsError, SettingsNotice, SettingsStore,
-    ThemeSetting, TypographySettings,
+    AccentPalette, AutoSaveMode, FONT_SIZE_DEFAULT, FileOpenGesture, FileOpenLocation, Language,
+    MarkdownViewMode, PushCommand, Settings, SettingsChange, SettingsError, SettingsNotice,
+    SettingsStore, SyntaxStylesSettings, ThemeSetting, TypographySettings,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
@@ -387,12 +387,16 @@ impl NumberField {
 /// [`WorkbenchTheme`], not a GPUI theme translation.
 #[must_use]
 pub(crate) fn workbench_theme(settings: &Settings, system_dark: bool) -> WorkbenchTheme {
-    let mut theme = WorkbenchTheme::new(resolved_dark(settings.appearance.theme, system_dark));
+    let dark = resolved_dark(settings.appearance.theme, system_dark);
+    let mut theme = WorkbenchTheme::with_accent(dark, settings.appearance.accent);
     let typography = settings.typography;
     let scale = typography.font_size / FONT_SIZE_DEFAULT;
     theme.title = TextStyle::new(23.0 * scale, 520.0).lh(31.0 * scale);
     theme.ui = TextStyle::new(13.0 * scale, 480.0).lh(19.0 * scale);
     theme.detail = TextStyle::new(12.0 * scale, 400.0).lh(18.0 * scale);
+    theme.body = TextStyle::new(typography.font_size, 400.0)
+        .lh((typography.font_size * typography.line_height).round())
+        .tracking(typography.letter_spacing);
     theme.source = TextStyle::new(typography.font_size, 400.0)
         .lh(typography.font_size * typography.line_height)
         .tracking(typography.letter_spacing)
@@ -466,6 +470,7 @@ pub(crate) struct SettingsPanel {
     /// Whether this window currently shows the settings page.
     open: bool,
     draft: Settings,
+    selected_syntax_target: crate::style_customizer::SyntaxStyleTarget,
     numbers: [TextEdit; 5],
     search: TextEdit,
     active_section: Option<SettingsSection>,
@@ -524,6 +529,7 @@ impl SettingsPanel {
             session,
             open: false,
             draft: committed,
+            selected_syntax_target: crate::style_customizer::SyntaxStyleTarget::default(),
             numbers,
             search: TextEdit::default(),
             active_section: None,
@@ -937,6 +943,7 @@ impl SettingsPanel {
         self.draft.general != committed.general
             || self.draft.appearance != committed.appearance
             || self.draft.typography != committed.typography
+            || self.draft.styles != committed.styles
             || self.draft.editor != committed.editor
             || self.draft.files != committed.files
             || self.draft.git != committed.git
@@ -1002,6 +1009,48 @@ impl SettingsPanel {
     pub(crate) fn set_theme(&mut self, theme: ThemeSetting) -> bool {
         self.draft.appearance.theme = theme;
         self.preview_draft()
+    }
+
+    /// Selects a workbench accent palette and previews the draft live.
+    pub(crate) fn set_accent(&mut self, accent: AccentPalette) -> bool {
+        self.draft.appearance.accent = accent;
+        self.preview_draft()
+    }
+
+    /// Returns which syntax element is currently selected in the style customizer.
+    pub(crate) fn selected_syntax_target(&self) -> crate::style_customizer::SyntaxStyleTarget {
+        self.selected_syntax_target
+    }
+
+    /// Switches the active syntax block/inline target in Settings → Typography.
+    pub(crate) fn select_syntax_target(
+        &mut self,
+        target: crate::style_customizer::SyntaxStyleTarget,
+    ) {
+        self.selected_syntax_target = target;
+    }
+
+    /// Mutates the draft's `[styles]` table and previews immediately.
+    pub(crate) fn update_styles(&mut self, mutate: impl FnOnce(&mut SyntaxStylesSettings)) -> bool {
+        mutate(&mut self.draft.styles);
+        self.preview_draft()
+    }
+
+    /// Resets only the currently selected syntax element back to theme defaults.
+    pub(crate) fn reset_selected_syntax_style(&mut self) -> bool {
+        let target = self.selected_syntax_target;
+        self.update_styles(|s| {
+            if let Some(i) = target.inline_mut(s) {
+                *i = Default::default();
+            } else if let Some(b) = target.block_mut(s) {
+                *b = Default::default();
+            }
+        })
+    }
+
+    /// Resets all syntax element overrides back to theme defaults.
+    pub(crate) fn reset_all_syntax_styles(&mut self) -> bool {
+        self.update_styles(|s| *s = SyntaxStylesSettings::default())
     }
 
     /// Selects the default Markdown projection mode and previews the draft.
@@ -1124,6 +1173,7 @@ impl SettingsPanel {
         let mut next = self.committed();
         next.general = self.draft.general;
         next.appearance = self.draft.appearance;
+        next.styles = self.draft.styles.clone();
         next.editor = self.draft.editor;
         next.files = self.draft.files.clone();
         next.files.auto_save_delay_ms =
@@ -1203,7 +1253,7 @@ pub(crate) fn view<S: 'static>(
 ) -> El {
     let lens: PanelLens<S> = Rc::new(lens);
     let applied = panel.applied_settings();
-    let theme = workbench_theme(&applied, cx.system_dark());
+    let theme = crate::settings_host::theme_for_settings(&applied, cx.system_dark());
     let current_theme = panel.draft().appearance.theme;
 
     let mut choices = row()
@@ -1291,7 +1341,12 @@ pub(crate) fn view<S: 'static>(
                         crate::i18n::tr("settings.theme_description"),
                         theme,
                     ))
-                    .child(choices),
+                    .child(choices)
+                    .child(crate::style_customizer::accent_picker_section(
+                        panel,
+                        theme,
+                        Rc::clone(&lens),
+                    )),
             )
             .key("settings-card-appearance"),
         );
@@ -1308,7 +1363,12 @@ pub(crate) fn view<S: 'static>(
                         theme,
                     ))
                     .child(numbers)
-                    .child(sample),
+                    .child(sample)
+                    .child(crate::style_customizer::syntax_styles_section(
+                        panel,
+                        theme,
+                        Rc::clone(&lens),
+                    )),
             )
             .key("settings-card-typography"),
         );
@@ -1946,5 +2006,50 @@ mod tests {
                 .error()
                 .is_some_and(|error| error.contains("typography.font_size"))
         );
+    }
+
+    #[test]
+    fn accent_palette_and_syntax_block_customizer_preview_save_and_reset() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let session = session_at(&path);
+        let mut p = panel("main", &session);
+
+        // Pick non-green Coral accent and customize Bold + H2 block styles.
+        assert!(p.set_accent(AccentPalette::Coral));
+        assert_eq!(
+            session.borrow().applied().appearance.accent,
+            AccentPalette::Coral
+        );
+
+        p.select_syntax_target(crate::style_customizer::SyntaxStyleTarget::Strong);
+        assert!(p.update_styles(|s| {
+            s.strong.color = Some("coral".to_owned());
+            s.strong.font_scale = Some(1.05);
+        }));
+        p.select_syntax_target(crate::style_customizer::SyntaxStyleTarget::H2);
+        assert!(p.update_styles(|s| {
+            s.h2.border_left = Some(4.0);
+            s.h2.margin_top = Some(26.0);
+        }));
+
+        assert!(p.dirty());
+        assert!(p.save());
+        assert!(!p.dirty());
+
+        let reloaded = SettingsStore::load(&path);
+        assert_eq!(reloaded.settings().appearance.accent, AccentPalette::Coral);
+        assert_eq!(
+            reloaded.settings().styles.strong.color.as_deref(),
+            Some("coral")
+        );
+        assert_eq!(reloaded.settings().styles.h2.border_left, Some(4.0));
+
+        // Reset only H2 leaves Strong intact; Reset all restores empty overrides.
+        assert!(p.reset_selected_syntax_style());
+        assert!(p.draft().styles.h2.is_empty());
+        assert!(!p.draft().styles.strong.is_empty());
+        assert!(p.reset_all_syntax_styles());
+        assert!(p.draft().styles.is_empty());
     }
 }

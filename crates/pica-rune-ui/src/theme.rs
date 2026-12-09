@@ -5,6 +5,7 @@
 //! interpolation transitions smoothly across Light/Dark theme previews and
 //! hover/press states while maintaining WCAG 4.5:1 contrast for readable copy.
 
+use pica_settings::AccentPalette;
 #[cfg(test)]
 use pica_settings::TypographySettings;
 use rune::{Color, El, Shadow, Spring, TextStyle, oklch, oklcha};
@@ -110,40 +111,41 @@ pub struct SyntaxColors {
 }
 
 impl SyntaxColors {
-    /// Builds accessible syntax colors for `dark` or light surfaces.
+    /// Builds accessible syntax colors for `dark` or light surfaces (cool slate &
+    /// warm editorial coral/amber accents — no green cast).
     #[must_use]
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
-                syntax_delimiter: oklch(0.62, 0.02, 165.0),
-                heading: oklch(0.95, 0.012, 160.0),
-                link: oklch(0.76, 0.11, 240.0),
-                code: oklch(0.84, 0.09, 155.0),
-                frontmatter: oklch(0.76, 0.06, 285.0),
-                comment: oklch(0.64, 0.015, 165.0),
-                keyword: oklch(0.76, 0.13, 305.0),
-                string: oklch(0.79, 0.11, 145.0),
-                number: oklch(0.81, 0.12, 65.0),
-                ty: oklch(0.82, 0.11, 200.0),
-                function: oklch(0.79, 0.11, 245.0),
-                property: oklch(0.80, 0.09, 30.0),
-                operator: oklch(0.75, 0.06, 220.0),
+                syntax_delimiter: oklch(0.60, 0.015, 255.0),
+                heading: oklch(0.93, 0.008, 252.0),
+                link: oklch(0.74, 0.115, 252.0),
+                code: oklch(0.79, 0.095, 26.0),
+                frontmatter: oklch(0.75, 0.075, 288.0),
+                comment: oklch(0.60, 0.014, 255.0),
+                keyword: oklch(0.75, 0.125, 298.0),
+                string: oklch(0.81, 0.095, 76.0),
+                number: oklch(0.80, 0.115, 48.0),
+                ty: oklch(0.78, 0.105, 212.0),
+                function: oklch(0.77, 0.110, 252.0),
+                property: oklch(0.79, 0.095, 24.0),
+                operator: oklch(0.74, 0.055, 232.0),
             }
         } else {
             Self {
-                syntax_delimiter: oklch(0.54, 0.02, 165.0),
-                heading: oklch(0.22, 0.02, 165.0),
-                link: oklch(0.45, 0.13, 250.0),
-                code: oklch(0.42, 0.10, 155.0),
-                frontmatter: oklch(0.46, 0.09, 285.0),
-                comment: oklch(0.52, 0.018, 165.0),
-                keyword: oklch(0.46, 0.16, 305.0),
-                string: oklch(0.44, 0.12, 145.0),
-                number: oklch(0.48, 0.14, 55.0),
-                ty: oklch(0.44, 0.12, 205.0),
-                function: oklch(0.44, 0.14, 250.0),
-                property: oklch(0.48, 0.12, 28.0),
-                operator: oklch(0.46, 0.06, 220.0),
+                syntax_delimiter: oklch(0.54, 0.015, 255.0),
+                heading: oklch(0.22, 0.016, 255.0),
+                link: oklch(0.47, 0.140, 254.0),
+                code: oklch(0.47, 0.125, 24.0),
+                frontmatter: oklch(0.46, 0.100, 288.0),
+                comment: oklch(0.52, 0.015, 255.0),
+                keyword: oklch(0.45, 0.155, 298.0),
+                string: oklch(0.47, 0.120, 68.0),
+                number: oklch(0.48, 0.135, 44.0),
+                ty: oklch(0.44, 0.115, 212.0),
+                function: oklch(0.45, 0.140, 252.0),
+                property: oklch(0.48, 0.125, 24.0),
+                operator: oklch(0.46, 0.055, 232.0),
             }
         }
     }
@@ -182,6 +184,9 @@ pub(crate) struct WorkbenchTheme {
     pub sunken: Color,
     /// Strong foreground for the title and document text.
     pub ink: Color,
+    /// Distinct default color for Markdown `**strong**` emphasis so key terms
+    /// scan effortlessly in both CJK and Latin prose (customizable via `[styles.strong]`).
+    pub strong: Color,
     /// Readable secondary information.
     pub muted: Color,
     /// Structural rules and inactive tab boundaries.
@@ -224,33 +229,41 @@ pub(crate) struct WorkbenchTheme {
 }
 
 impl WorkbenchTheme {
-    /// Resolves the restrained palette for the current system appearance.
+    /// Resolves the restrained cool-slate palette with the default `Indigo` accent.
     #[must_use]
     pub(crate) fn new(dark: bool) -> Self {
+        Self::with_accent(dark, AccentPalette::default())
+    }
+
+    /// Resolves the restrained cool-slate palette with an explicit [`AccentPalette`].
+    #[must_use]
+    pub(crate) fn with_accent(dark: bool, palette: AccentPalette) -> Self {
         let syntax = SyntaxColors::new(dark);
+        let accent = accent_color(palette, dark);
         if dark {
             Self {
                 dark: true,
-                canvas: oklch(0.172, 0.004, 175.0),
-                paper: oklch(0.205, 0.004, 170.0),
-                raised: oklch(0.246, 0.005, 170.0),
-                sunken: oklch(0.184, 0.004, 172.0),
-                ink: oklch(0.892, 0.005, 160.0),
-                muted: oklch(0.615, 0.006, 165.0),
+                canvas: oklch(0.172, 0.004, 255.0),
+                paper: oklch(0.205, 0.004, 255.0),
+                raised: oklch(0.246, 0.005, 255.0),
+                sunken: oklch(0.184, 0.004, 255.0),
+                ink: oklch(0.892, 0.005, 250.0),
+                strong: oklch(0.855, 0.082, 72.0),
+                muted: oklch(0.618, 0.007, 255.0),
                 // Opaque low-contrast hairline: avoids linear-light sRGB alpha blowup on dark GPU surfaces.
-                rule: oklch(0.258, 0.004, 170.0),
-                hover: oklcha(0.62, 0.005, 170.0, 0.055),
-                active_tab: oklcha(0.65, 0.006, 170.0, 0.088),
-                accent: oklch(0.73, 0.092, 158.0),
-                selection: oklch(0.52, 0.085, 235.0).alpha(0.48),
-                find_match: oklch(0.68, 0.12, 85.0).alpha(0.30),
-                find_active: oklch(0.74, 0.14, 70.0).alpha(0.54),
-                agent_highlight: oklch(0.68, 0.11, 153.0).alpha(0.20),
-                preedit: oklch(0.78, 0.09, 190.0),
-                error: oklch(0.74, 0.115, 28.0),
-                warning: oklch(0.79, 0.115, 80.0),
-                info: oklch(0.74, 0.10, 240.0),
-                saved: oklch(0.73, 0.092, 158.0),
+                rule: oklch(0.258, 0.005, 255.0),
+                hover: oklcha(0.62, 0.006, 255.0, 0.055),
+                active_tab: oklcha(0.65, 0.008, 255.0, 0.088),
+                accent,
+                selection: accent.alpha(0.32),
+                find_match: oklch(0.68, 0.12, 78.0).alpha(0.30),
+                find_active: oklch(0.74, 0.14, 62.0).alpha(0.54),
+                agent_highlight: oklch(0.68, 0.11, 275.0).alpha(0.22),
+                preedit: oklch(0.78, 0.095, 212.0),
+                error: oklch(0.73, 0.125, 24.0),
+                warning: oklch(0.79, 0.115, 76.0),
+                info: oklch(0.74, 0.105, 246.0),
+                saved: oklch(0.73, 0.095, 222.0),
                 syntax,
                 title: TextStyle::new(23.0, 520.0).lh(31.0),
                 ui: TextStyle::new(13.0, 460.0).lh(19.0),
@@ -261,25 +274,26 @@ impl WorkbenchTheme {
         } else {
             Self {
                 dark: false,
-                canvas: oklch(0.958, 0.003, 160.0),
-                paper: oklch(0.992, 0.002, 155.0),
-                raised: oklch(0.998, 0.001, 155.0),
-                sunken: oklch(0.948, 0.003, 160.0),
-                ink: oklch(0.242, 0.010, 165.0),
-                muted: oklch(0.515, 0.009, 165.0),
-                rule: oklch(0.892, 0.004, 165.0),
-                hover: oklcha(0.25, 0.010, 165.0, 0.042),
-                active_tab: oklcha(0.25, 0.010, 165.0, 0.068),
-                accent: oklch(0.45, 0.092, 156.0),
-                selection: oklch(0.73, 0.095, 235.0).alpha(0.42),
-                find_match: oklch(0.84, 0.13, 90.0).alpha(0.42),
-                find_active: oklch(0.76, 0.15, 65.0).alpha(0.60),
-                agent_highlight: oklch(0.74, 0.10, 153.0).alpha(0.20),
-                preedit: oklch(0.44, 0.09, 210.0),
-                error: oklch(0.47, 0.125, 28.0),
-                warning: oklch(0.52, 0.13, 72.0),
-                info: oklch(0.46, 0.12, 245.0),
-                saved: oklch(0.45, 0.092, 156.0),
+                canvas: oklch(0.958, 0.003, 255.0),
+                paper: oklch(0.992, 0.002, 255.0),
+                raised: oklch(0.998, 0.001, 255.0),
+                sunken: oklch(0.948, 0.003, 255.0),
+                ink: oklch(0.242, 0.010, 255.0),
+                strong: oklch(0.320, 0.105, 256.0),
+                muted: oklch(0.515, 0.009, 255.0),
+                rule: oklch(0.892, 0.005, 255.0),
+                hover: oklcha(0.25, 0.010, 255.0, 0.042),
+                active_tab: oklcha(0.25, 0.012, 255.0, 0.068),
+                accent,
+                selection: accent.alpha(0.24),
+                find_match: oklch(0.84, 0.13, 86.0).alpha(0.42),
+                find_active: oklch(0.76, 0.15, 62.0).alpha(0.60),
+                agent_highlight: oklch(0.68, 0.11, 275.0).alpha(0.18),
+                preedit: oklch(0.45, 0.10, 215.0),
+                error: oklch(0.48, 0.135, 24.0),
+                warning: oklch(0.52, 0.13, 68.0),
+                info: oklch(0.47, 0.13, 250.0),
+                saved: oklch(0.47, 0.11, 224.0),
                 syntax,
                 title: TextStyle::new(23.0, 520.0).lh(31.0),
                 ui: TextStyle::new(13.0, 460.0).lh(19.0),
@@ -309,6 +323,7 @@ impl WorkbenchTheme {
     }
 
     /// Heading typography scaled proportionally from the active body font size.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn heading_style(self, level: u8) -> TextStyle {
         let base = self.body.size;
@@ -356,24 +371,24 @@ impl WorkbenchTheme {
         kit.c.text_muted = self.muted;
         kit.c.border_base = self.rule;
         kit.c.border_muted = if self.dark {
-            oklch(0.236, 0.004, 170.0)
+            oklch(0.236, 0.004, 255.0)
         } else {
-            oklch(0.918, 0.003, 165.0)
+            oklch(0.918, 0.003, 255.0)
         };
         kit.c.border_strong = if self.dark {
-            oklch(0.320, 0.005, 170.0)
+            oklch(0.320, 0.006, 255.0)
         } else {
-            oklch(0.820, 0.006, 165.0)
+            oklch(0.820, 0.006, 255.0)
         };
         kit.c.hover = self.hover;
         kit.c.bg_accent = self.accent;
         kit.c.text_accent = self.accent;
         kit.c.border_focus = self.accent;
-        // Brand primary / contrast buttons use Pica's emerald accent instead of stark white in dark mode.
+        // High-contrast label color over the active accent button surface.
         let on_accent = if self.dark {
-            oklch(0.16, 0.02, 160.0)
+            oklch(0.16, 0.015, 255.0)
         } else {
-            oklch(0.99, 0.004, 155.0)
+            oklch(0.99, 0.003, 255.0)
         };
         kit.c.bg_contrast = self.accent;
         kit.c.text_contrast = on_accent;
@@ -471,6 +486,100 @@ pub(crate) fn frosted_surface(element: El, theme: WorkbenchTheme, radius: f32) -
             color: Color::BLACK.alpha(if theme.dark { 0.42 } else { 0.16 }),
             inset: false,
         })
+}
+
+/// Resolves a built-in [`AccentPalette`] to a perceptually calibrated OKLCH color
+/// for dark or light mode.
+#[must_use]
+pub(crate) fn accent_color(palette: AccentPalette, dark: bool) -> Color {
+    match (palette, dark) {
+        (AccentPalette::Indigo, true) => oklch(0.71, 0.115, 258.0),
+        (AccentPalette::Indigo, false) => oklch(0.49, 0.145, 258.0),
+        (AccentPalette::Amber, true) => oklch(0.79, 0.115, 70.0),
+        (AccentPalette::Amber, false) => oklch(0.52, 0.135, 60.0),
+        (AccentPalette::Coral, true) => oklch(0.73, 0.125, 26.0),
+        (AccentPalette::Coral, false) => oklch(0.52, 0.150, 24.0),
+        (AccentPalette::Violet, true) => oklch(0.73, 0.125, 294.0),
+        (AccentPalette::Violet, false) => oklch(0.49, 0.155, 292.0),
+        (AccentPalette::Cyan, true) => oklch(0.75, 0.105, 214.0),
+        (AccentPalette::Cyan, false) => oklch(0.48, 0.125, 216.0),
+        (AccentPalette::Graphite, true) => oklch(0.78, 0.014, 255.0),
+        (AccentPalette::Graphite, false) => oklch(0.36, 0.016, 255.0),
+    }
+}
+
+/// Resolves a persisted color spec (`#RGB`, `#RRGGBB`, or semantic token name)
+/// against `theme`.
+#[must_use]
+pub(crate) fn resolve_color_spec(raw: &str, theme: WorkbenchTheme) -> Option<Color> {
+    let s = raw.trim();
+    if s.eq_ignore_ascii_case("accent") {
+        return Some(theme.accent);
+    }
+    if s.eq_ignore_ascii_case("ink") {
+        return Some(theme.ink);
+    }
+    if s.eq_ignore_ascii_case("muted") {
+        return Some(theme.muted);
+    }
+    if s.eq_ignore_ascii_case("indigo") {
+        return Some(accent_color(AccentPalette::Indigo, theme.dark));
+    }
+    if s.eq_ignore_ascii_case("amber") {
+        return Some(accent_color(AccentPalette::Amber, theme.dark));
+    }
+    if s.eq_ignore_ascii_case("coral") {
+        return Some(accent_color(AccentPalette::Coral, theme.dark));
+    }
+    if s.eq_ignore_ascii_case("violet") {
+        return Some(accent_color(AccentPalette::Violet, theme.dark));
+    }
+    if s.eq_ignore_ascii_case("cyan") {
+        return Some(accent_color(AccentPalette::Cyan, theme.dark));
+    }
+    if s.eq_ignore_ascii_case("rose") {
+        return Some(if theme.dark {
+            oklch(0.75, 0.12, 355.0)
+        } else {
+            oklch(0.50, 0.15, 355.0)
+        });
+    }
+    parse_hex_color(s)
+}
+
+/// Parses `#RGB` or `#RRGGBB` sRGB hex strings into linear [`rune::Color`].
+#[must_use]
+pub(crate) fn parse_hex_color(s: &str) -> Option<Color> {
+    let h = s.strip_prefix('#')?;
+    let decode = |u: u8| -> f32 {
+        let c = f32::from(u) / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let (r, g, b) = match h.len() {
+        3 => {
+            let r = u8::from_str_radix(&h[0..1], 16).ok()? * 17;
+            let g = u8::from_str_radix(&h[1..2], 16).ok()? * 17;
+            let b = u8::from_str_radix(&h[2..3], 16).ok()? * 17;
+            (r, g, b)
+        }
+        6 => {
+            let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+            let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+            let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+            (r, g, b)
+        }
+        _ => return None,
+    };
+    Some(Color {
+        r: decode(r),
+        g: decode(g),
+        b: decode(b),
+        a: 1.0,
+    })
 }
 
 /// A thin, bright keyboard focus indicator against either paper tone.

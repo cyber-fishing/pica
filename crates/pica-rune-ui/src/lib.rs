@@ -37,6 +37,7 @@ mod input_runtime;
 #[allow(dead_code)] // Complete multi-window IPC & Live MCP host API exercised by unit tests.
 mod ipc_mcp_host;
 mod keybindings;
+mod layout_engine;
 #[allow(dead_code)] // Complete media import host API exercised by unit tests.
 mod media_import;
 mod menus;
@@ -67,6 +68,7 @@ mod site_visibility;
 mod state;
 #[allow(dead_code)] // Complete status bar, task center, and toast API exercised by unit tests.
 mod status_chrome;
+mod style_customizer;
 mod theme;
 mod view;
 mod window;

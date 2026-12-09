@@ -1673,6 +1673,126 @@ settings:
   theme_description:
     en: "Light, dark or follow the system. Previewed in every window right away; Save keeps it, Cancel releases this window's preview."
     zh-CN: "浅色、深色或跟随系统。会立即在所有窗口预览；保存后保留，取消会释放本窗口的预览。"
+  accent_title:
+    en: "Accent color"
+    zh-CN: "强调色"
+  accent_description:
+    en: "Used for focus rings, caret, links, and active markers across the workbench."
+    zh-CN: "用于整个工作台的焦点框、光标、链接与激活指示。"
+  accent_indigo:
+    en: "Indigo"
+    zh-CN: "靛蓝"
+  accent_amber:
+    en: "Amber"
+    zh-CN: "琥珀"
+  accent_coral:
+    en: "Coral"
+    zh-CN: "珊瑚"
+  accent_violet:
+    en: "Violet"
+    zh-CN: "紫罗兰"
+  accent_cyan:
+    en: "Ocean"
+    zh-CN: "海青"
+  accent_graphite:
+    en: "Graphite"
+    zh-CN: "石墨"
+  syntax_styles_title:
+    en: "Syntax block & inline styles"
+    zh-CN: "语法块与行内样式自定义"
+  syntax_styles_description:
+    en: "Customize color, background, font scale, margins, padding, borders, and radius for each Markdown syntax construct. The layout engine automatically enforces safe line height and spacing so blocks never overlap."
+    zh-CN: "为每种 Markdown 语法块与行内元素定制颜色、底色、字号倍率、边距、内边距、边框与圆角。排版引擎自动计算安全行高与间距，防止重叠。"
+  style_target_strong:
+    en: "Bold"
+    zh-CN: "粗体"
+  style_target_emphasis:
+    en: "Italic"
+    zh-CN: "斜体"
+  style_target_inline_code:
+    en: "Inline code"
+    zh-CN: "行内代码"
+  style_target_link:
+    en: "Link"
+    zh-CN: "链接"
+  style_target_strikethrough:
+    en: "Strikethrough"
+    zh-CN: "删除线"
+  style_target_h1:
+    en: "Heading 1"
+    zh-CN: "一级标题"
+  style_target_h2:
+    en: "Heading 2"
+    zh-CN: "二级标题"
+  style_target_h3:
+    en: "Heading 3"
+    zh-CN: "三级标题"
+  style_target_quote:
+    en: "Quote"
+    zh-CN: "引用块"
+  style_target_code_block:
+    en: "Code block"
+    zh-CN: "代码块"
+  style_target_table:
+    en: "Table"
+    zh-CN: "表格"
+  style_target_math_block:
+    en: "Math block"
+    zh-CN: "公式块"
+  style_default:
+    en: "Default"
+    zh-CN: "默认"
+  style_color_rose:
+    en: "Rose"
+    zh-CN: "玫瑰"
+  style_color_muted:
+    en: "Muted"
+    zh-CN: "柔灰"
+  style_text_color:
+    en: "Text color"
+    zh-CN: "文字颜色"
+  style_background:
+    en: "Background"
+    zh-CN: "底色"
+  style_accent_color:
+    en: "Accent / Rule"
+    zh-CN: "边框 / 强调色"
+  style_font_scale:
+    en: "Font scale"
+    zh-CN: "字号倍率"
+  style_weight:
+    en: "Weight"
+    zh-CN: "字重"
+  style_italic:
+    en: "Italic"
+    zh-CN: "斜体"
+  style_margin_top:
+    en: "Margin top"
+    zh-CN: "上间距"
+  style_margin_bottom:
+    en: "Margin bottom"
+    zh-CN: "下间距"
+  style_padding_x:
+    en: "Padding X"
+    zh-CN: "左右内边距"
+  style_padding_y:
+    en: "Padding Y"
+    zh-CN: "上下内边距"
+  style_border_left:
+    en: "Left bar"
+    zh-CN: "左侧色条"
+  style_border_bottom:
+    en: "Bottom rule"
+    zh-CN: "底部分割线"
+  style_radius:
+    en: "Corner radius"
+    zh-CN: "圆角"
+  style_reset_one:
+    en: "Reset element"
+    zh-CN: "重置当前块"
+  style_reset_all:
+    en: "Reset all styles"
+    zh-CN: "重置全部样式"
   body_font_size_description:
     en: "Set the body text size without changing window controls."
     zh-CN: "调整正文字号，不改变窗口控件字号。"

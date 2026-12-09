@@ -11,6 +11,7 @@ mod session;
 mod site_publish;
 mod state;
 mod store;
+mod styles;
 mod versioned;
 mod zoom;
 
@@ -36,6 +37,14 @@ pub use state::{AppState, RECENT_LIMIT, RecentEntry, RecentKind, user_state_path
 pub use store::{
     SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, site_render_cache_dir,
     user_config_path, user_data_dir,
+};
+pub use styles::{
+    AccentPalette, BLOCK_BORDER_BOTTOM_MAX, BLOCK_BORDER_LEFT_MAX, BLOCK_FONT_SCALE_MAX,
+    BLOCK_FONT_SCALE_MIN, BLOCK_LINE_HEIGHT_MAX, BLOCK_LINE_HEIGHT_MIN, BLOCK_MARGIN_MAX,
+    BLOCK_PADDING_X_MAX, BLOCK_PADDING_Y_MAX, BLOCK_RADIUS_MAX, BlockStyleOverride,
+    FONT_WEIGHT_MAX, FONT_WEIGHT_MIN, INLINE_FONT_SCALE_MAX, INLINE_FONT_SCALE_MIN,
+    INLINE_RADIUS_MAX, InlineStyleOverride, SEMANTIC_COLOR_TOKENS, SyntaxStylesSettings,
+    is_valid_color_spec,
 };
 
 pub use zoom::{ZoomStep, zoomed_font_size};

@@ -77,6 +77,27 @@ pub(crate) fn applied_theme(state: &impl WorkbenchRead, system_dark: bool) -> Wo
     theme_for_settings(&settings, system_dark)
 }
 
+/// Resolves the layout-safe [`crate::layout_engine::DocumentStyleSheet`] for `settings`.
+#[must_use]
+pub(crate) fn stylesheet_for_settings(
+    settings: &pica_settings::Settings,
+    system_dark: bool,
+) -> crate::layout_engine::DocumentStyleSheet {
+    let theme = theme_for_settings(settings, system_dark);
+    crate::layout_engine::DocumentStyleSheet::resolve(theme, &settings.typography, &settings.styles)
+}
+
+/// The applied document stylesheet for the editor layout engine (typography,
+/// per-syntax block & inline styles, and anti-overlap metrics).
+#[must_use]
+pub(crate) fn applied_stylesheet(
+    state: &impl WorkbenchRead,
+    system_dark: bool,
+) -> crate::layout_engine::DocumentStyleSheet {
+    let settings = state.window().settings_panel.applied_settings();
+    stylesheet_for_settings(&settings, system_dark)
+}
+
 /// The applied document typography for the editor layout (block and leaf
 /// spacing between paragraphs).
 #[must_use]

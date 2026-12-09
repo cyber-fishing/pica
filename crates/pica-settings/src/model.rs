@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::SettingsError;
+use crate::{AccentPalette, SettingsError, SyntaxStylesSettings};
 
 /// The current on-disk schema version.
 pub const SETTINGS_VERSION: u32 = 15;
@@ -52,6 +52,9 @@ pub struct Settings {
     pub appearance: AppearanceSettings,
     /// Text layout settings shared by all editor panes.
     pub typography: TypographySettings,
+    /// Per-syntax block and inline style overrides (`[styles.*]`).
+    #[serde(skip_serializing_if = "SyntaxStylesSettings::is_empty")]
+    pub styles: SyntaxStylesSettings,
     /// Global workbench layout preferences.
     pub layout: LayoutSettings,
     /// Editor behaviour. New fields are validated by this section alone.
@@ -77,6 +80,7 @@ impl Default for Settings {
             general: GeneralSettings::default(),
             appearance: AppearanceSettings::default(),
             typography: TypographySettings::default(),
+            styles: SyntaxStylesSettings::default(),
             layout: LayoutSettings::default(),
             editor: EditorSettings::default(),
             files: FilesSettings::default(),
@@ -98,6 +102,7 @@ impl Settings {
         self.general.validate()?;
         self.appearance.validate()?;
         self.typography.validate()?;
+        self.styles.validate()?;
         self.layout.validate()?;
         self.editor.validate()?;
         self.files.validate()?;
@@ -284,6 +289,8 @@ impl SettingsSectionModel for GeneralSettings {
 pub struct AppearanceSettings {
     /// The built-in colour theme, including the system-following choice.
     pub theme: ThemeSetting,
+    /// The workbench accent palette (defaults to non-green `Indigo`).
+    pub accent: AccentPalette,
 }
 
 impl SettingsSectionModel for AppearanceSettings {
@@ -1272,5 +1279,49 @@ mod tests {
                 Err(SettingsError::OutOfRange { field: actual, .. }) if actual == format!("typography.{field}")
             ));
         }
+    }
+
+    #[test]
+    fn accent_palette_and_syntax_styles_round_trip_and_validate() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.appearance.accent, AccentPalette::Indigo);
+        assert!(settings.styles.is_empty());
+
+        settings.appearance.accent = AccentPalette::Coral;
+        settings.styles.strong.color = Some("amber".to_owned());
+        settings.styles.strong.background = Some("#3b2f1d".to_owned());
+        settings.styles.strong.font_scale = Some(1.04);
+        settings.styles.h1.font_scale = Some(1.9);
+        settings.styles.h1.margin_top = Some(28.0);
+        settings.styles.h1.border_bottom = Some(1.0);
+        settings.styles.quote.border_left = Some(4.0);
+        settings.styles.quote.padding_x = Some(18.0);
+
+        let encoded = settings.to_toml().expect("serialize custom styles");
+        assert!(encoded.contains("accent = \"coral\""));
+        assert!(encoded.contains("[styles.strong]"));
+        assert!(encoded.contains("[styles.h1]"));
+        assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
+
+        // Reject invalid color specs and out-of-range block metrics.
+        let mut bad_color = Settings::default();
+        bad_color.styles.strong.color = Some("not-a-color!".to_owned());
+        assert!(matches!(
+            bad_color.validate(),
+            Err(SettingsError::InvalidValue {
+                field: "styles.strong",
+                ..
+            })
+        ));
+
+        let mut bad_scale = Settings::default();
+        bad_scale.styles.h1.font_scale = Some(9.0);
+        assert!(matches!(
+            bad_scale.validate(),
+            Err(SettingsError::OutOfRange {
+                field: "styles.h1",
+                ..
+            })
+        ));
     }
 }

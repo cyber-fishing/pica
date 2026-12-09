@@ -336,8 +336,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) viewport_width: f32,
     /// Theme epoch counter for invalidating math/mermaid caches on dark/font changes.
     pub(crate) theme_epoch: u64,
-    /// Remembered last `(dark, font_size_bits)` pair for theme-epoch detection.
-    pub(crate) last_theme_key: Option<(bool, u32)>,
+    /// Remembered theme/typography/style fingerprint for theme-epoch detection.
+    pub(crate) last_theme_key: Option<u64>,
     /// Smart return origin for the Document Location bar.
     pub(crate) return_origin: Option<ReturnOrigin>,
     /// Optional waker copy for tabs created lazily (PDF / Resource).
@@ -356,9 +356,9 @@ pub(crate) struct WindowSubsystems {
         u64,
         pica_editor::ProjectionPolicy,
     )>,
-    /// Last `(doc_id, revision, dark, body_size_bits, scale_bits)` whose document-wide
+    /// Last `(doc_id, revision, theme_epoch, scale_bits)` whose document-wide
     /// background LaTeX CST pre-warm was scheduled.
-    pub(crate) last_math_warmup: Option<(pica_workspace::DocumentId, u64, bool, u32, u32)>,
+    pub(crate) last_math_warmup: Option<(pica_workspace::DocumentId, u64, u64, u32)>,
     /// Last `(doc_id, revision, start_bucket)` prefetched from `on_visible_rows`.
     pub(crate) last_math_prefetch: Option<(pica_workspace::DocumentId, u64, usize)>,
     /// Last observed first visible virtual row index (used to bias prefetch in scroll direction).
@@ -834,10 +834,39 @@ pub(crate) fn poll_all(
     if state.app.locale.apply(applied_settings.general.language) {
         changed = true;
     }
-    let theme_key = (
-        applied_settings.appearance.theme == pica_settings::ThemeSetting::Dark,
-        applied_settings.typography.font_size.to_bits(),
-    );
+    let theme_key = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let sys_dark = state
+            .windows
+            .get(window_key)
+            .is_some_and(|w| w.last_system_dark.get());
+        crate::settings::resolved_dark(applied_settings.appearance.theme, sys_dark).hash(&mut h);
+        applied_settings.appearance.accent.hash(&mut h);
+        applied_settings.typography.font_size.to_bits().hash(&mut h);
+        applied_settings
+            .typography
+            .line_height
+            .to_bits()
+            .hash(&mut h);
+        applied_settings
+            .typography
+            .paragraph_spacing
+            .to_bits()
+            .hash(&mut h);
+        applied_settings
+            .typography
+            .leaf_spacing
+            .to_bits()
+            .hash(&mut h);
+        applied_settings
+            .typography
+            .letter_spacing
+            .to_bits()
+            .hash(&mut h);
+        format!("{:?}", applied_settings.styles).hash(&mut h);
+        h.finish()
+    };
     if let Some(window) = state.windows.get_mut(window_key)
         && window.sub.last_theme_key != Some(theme_key)
     {
@@ -940,17 +969,11 @@ pub(crate) fn poll_all(
                     }
                 }
                 if math_enabled && pane.projection() == pica_editor::ProjectionPolicy::LiveWysiwyg {
-                    let math_theme = crate::settings_host::theme_for_settings(
-                        &applied,
-                        window.last_system_dark.get(),
-                    );
-                    let warmup_key = (
-                        id,
-                        rev_u64,
-                        math_theme.dark,
-                        math_theme.body.size.to_bits(),
-                        scale.to_bits(),
-                    );
+                    let sys_dark = window.last_system_dark.get();
+                    let math_theme = crate::settings_host::theme_for_settings(&applied, sys_dark);
+                    let math_sheet =
+                        crate::settings_host::stylesheet_for_settings(&applied, sys_dark);
+                    let warmup_key = (id, rev_u64, window.sub.theme_epoch, scale.to_bits());
                     if window.sub.last_math_warmup != Some(warmup_key) {
                         window.sub.last_math_warmup = Some(warmup_key);
                         window.sub.last_math_prefetch = None;
@@ -961,6 +984,7 @@ pub(crate) fn poll_all(
                                 doc.syntax().clone(),
                                 0..block_count,
                                 math_theme,
+                                math_sheet,
                                 scale,
                                 crate::rich_islands::MathPriority::Warmup,
                                 crate::rich_islands::MAX_WARMUP_SCAN_KEYS,
@@ -1009,10 +1033,9 @@ pub(crate) fn poll_all(
 
         // Caret blink cadence via `Live<Color>` so blinking never rebuilds `view()`,
         // never triggers idle-poll streaks, and pauses offscreen / unfocused / after 60s idle.
-        let caret_accent = crate::theme::WorkbenchTheme::new(
-            applied.appearance.theme == pica_settings::ThemeSetting::Dark,
-        )
-        .accent;
+        let caret_accent =
+            crate::settings_host::theme_for_settings(&applied, window.last_system_dark.get())
+                .accent;
         const BLINK_PERIOD: f64 = 0.55;
         const BLINK_IDLE_LIMIT_SECS: f64 = 60.0;
         let elapsed = (now - window.caret_activity_at).max(0.0);

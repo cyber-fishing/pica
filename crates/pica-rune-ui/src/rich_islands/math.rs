@@ -81,19 +81,6 @@ pub(crate) const TABLE_HEADER_FONT_SIZE: f32 = 12.5;
 /// Table body cell font size (shared between `table.rs` and background CST warmup).
 pub(crate) const TABLE_BODY_FONT_SIZE: f32 = 13.5;
 
-/// Returns the font size used for inline math inside a document leaf (`view.rs`,
-/// `pointer.rs`, and background CST warmup), scaling heading math proportionally
-/// with the heading's typography while keeping prose at `theme.body.size`.
-#[must_use]
-pub(crate) fn leaf_inline_math_size(kind: &LeafKind, theme: WorkbenchTheme) -> f32 {
-    match kind {
-        LeafKind::Heading { level } => {
-            (theme.heading_style(*level).size * 0.90).max(theme.body.size)
-        }
-        _ => theme.body.size,
-    }
-}
-
 /// Returns the `(font_size, ink_color)` used for an Outline heading row at `level`,
 /// keeping Outline math rendering and background CST warmup on identical cache keys.
 #[must_use]
@@ -1137,14 +1124,15 @@ fn outline_to_path(
 
 /// Scans `block_range` of an immutable CoW `(rope, tree)` using `pica-editor`'s
 /// canonical CST block projection and returns deduplicated [`MathKey`]s matching
-/// `block_math_element` and `inline_math_box_sized`. Blocks without `'$'` are skipped
-/// in O(bytes) without invoking inline CST projection.
+/// `block_math_element_styled`, `inline_math_box_sized`, tables, and Outline headings.
+/// Blocks without `'$'` are skipped in O(bytes) without invoking inline CST projection.
 #[must_use]
-pub(crate) fn extract_math_keys_in_range(
+pub(crate) fn extract_math_keys_with_sheet(
     rope: &Rope,
     tree: &SyntaxTree,
     block_range: Range<usize>,
     theme: WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
     scale: f32,
     max_keys: usize,
 ) -> Vec<MathKey> {
@@ -1179,7 +1167,13 @@ pub(crate) fn extract_math_keys_in_range(
                 if let Some(body) = block_math_body(&leaf.runs) {
                     let src = rope.slice(body);
                     if !src.trim().is_empty() {
-                        let key = MathKey::for_block(&src, theme, scale);
+                        let key = MathKey::new(
+                            &src,
+                            true,
+                            sheet.math_block.font.size,
+                            sheet.math_block.color,
+                            scale,
+                        );
                         if seen.insert(key.clone()) {
                             keys.push(key);
                         }
@@ -1201,18 +1195,19 @@ pub(crate) fn extract_math_keys_in_range(
                     let src = rope.slice(span.body.clone());
                     if !src.trim().is_empty() {
                         let font_size = if span.body.end <= header_end {
-                            TABLE_HEADER_FONT_SIZE
+                            sheet.table_header_font.size
                         } else {
-                            TABLE_BODY_FONT_SIZE
+                            sheet.table_body_font.size
                         };
-                        let key = MathKey::new(&src, false, font_size, theme.ink, scale);
+                        let key = MathKey::new(&src, false, font_size, sheet.table.color, scale);
                         if seen.insert(key.clone()) {
                             keys.push(key);
                         }
                     }
                 }
             } else {
-                let inline_size = leaf_inline_math_size(&leaf.kind, theme);
+                let inline_size = sheet.inline_math_size(&leaf.kind);
+                let leaf_color = sheet.block_for_leaf(&leaf.kind).color;
                 let outline_style = match leaf.kind {
                     LeafKind::Heading { level } => Some(outline_heading_style(level, theme)),
                     _ => None,
@@ -1223,7 +1218,7 @@ pub(crate) fn extract_math_keys_in_range(
                     }
                     let src = rope.slice(span.body);
                     if !src.trim().is_empty() {
-                        let key = MathKey::new(&src, false, inline_size, theme.ink, scale);
+                        let key = MathKey::new(&src, false, inline_size, leaf_color, scale);
                         if seen.insert(key.clone()) {
                             keys.push(key);
                         }
@@ -1241,6 +1236,25 @@ pub(crate) fn extract_math_keys_in_range(
         }
     }
     keys
+}
+
+/// Convenience wrapper over [`extract_math_keys_with_sheet`] using default typography & styles.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn extract_math_keys_in_range(
+    rope: &Rope,
+    tree: &SyntaxTree,
+    block_range: Range<usize>,
+    theme: WorkbenchTheme,
+    scale: f32,
+    max_keys: usize,
+) -> Vec<MathKey> {
+    let sheet = crate::layout_engine::DocumentStyleSheet::resolve(
+        theme,
+        &pica_settings::TypographySettings::default(),
+        &pica_settings::SyntaxStylesSettings::default(),
+    );
+    extract_math_keys_with_sheet(rope, tree, block_range, theme, &sheet, scale, max_keys)
 }
 
 struct LandedRaster {
@@ -1561,6 +1575,7 @@ impl MathStore {
         tree: SyntaxTree,
         block_range: Range<usize>,
         theme: WorkbenchTheme,
+        sheet: crate::layout_engine::DocumentStyleSheet,
         scale: f32,
         priority: MathPriority,
         max_keys: usize,
@@ -1572,8 +1587,15 @@ impl MathStore {
             if store.generation() != expected_gen {
                 return;
             }
-            let mut keys =
-                extract_math_keys_in_range(&rope, &tree, block_range, theme, scale, max_keys);
+            let mut keys = extract_math_keys_with_sheet(
+                &rope,
+                &tree,
+                block_range,
+                theme,
+                &sheet,
+                scale,
+                max_keys,
+            );
             if reverse {
                 keys.reverse();
             }
@@ -1794,30 +1816,35 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Renders a display (`$$ ... $$`) math block element from `store`, with a clean
-/// loading frame while pending and a readable source + muted error badge fallback on error.
+/// Renders a display (`$$ ... $$`) math block element using resolved stylesheet
+/// box metrics (`font_size`, `color`, `background`, `padding_x`, `padding_y`, `radius`).
 #[must_use]
-pub(crate) fn block_math_element(
+pub(crate) fn block_math_element_styled(
     store: &MathStore,
     source: &str,
     theme: WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
     scale: f32,
 ) -> El {
     let trimmed = source.trim();
-    let font_size = theme.body.size * BLOCK_MATH_SCALE;
-    let key = MathKey::for_block(trimmed, theme, scale);
+    let mb = sheet.math_block;
+    let font_size = mb.font.size;
+    let key = MathKey::new(trimmed, true, font_size, mb.color, scale);
+    let bg = mb
+        .background
+        .unwrap_or_else(|| theme.sunken.alpha(if theme.dark { 0.45 } else { 0.35 }));
     match store.lookup(&key) {
         Slot::Ready(raster) => row()
             .role("img")
             .label(format!("Math formula: {trimmed}"))
             .w_full()
-            .px(16.0)
-            .py(14.0)
+            .px(mb.padding_x)
+            .py(mb.padding_y)
             .justify_center()
             .items_center()
-            .fill(theme.sunken.alpha(if theme.dark { 0.45 } else { 0.35 }))
-            .border(1.0, theme.rule.alpha(0.55))
-            .radius(8.0)
+            .fill(bg)
+            .border(1.0, mb.accent_color)
+            .radius(mb.radius)
             .scroll_x()
             .child(
                 el().w(raster.width)
@@ -1831,11 +1858,11 @@ pub(crate) fn block_math_element(
             .busy(true)
             .w_full()
             .min_h((font_size * 1.8).max(32.0))
-            .px(12.0)
-            .py(8.0)
+            .px(mb.padding_x)
+            .py(mb.padding_y.min(10.0))
             .center()
-            .fill(theme.sunken.alpha(0.35))
-            .radius(6.0)
+            .fill(bg)
+            .radius(mb.radius)
             .child(
                 text(trimmed)
                     .font(theme.source)
@@ -1852,12 +1879,12 @@ pub(crate) fn block_math_element(
                 .role("region")
                 .label(format!("Math formula error: {err}"))
                 .w_full()
-                .px(12.0)
-                .py(8.0)
+                .px(mb.padding_x)
+                .py(mb.padding_y.min(10.0))
                 .gap(6.0)
                 .fill(theme.sunken)
                 .border(1.0, theme.warning.alpha(0.45))
-                .radius(6.0)
+                .radius(mb.radius)
                 .child(
                     row().w_full().gap(8.0).items_center().child(badge).child(
                         text(err.as_ref())
@@ -1879,6 +1906,23 @@ pub(crate) fn block_math_element(
                 )
         }
     }
+}
+
+/// Renders a display (`$$ ... $$`) math block element using default typography metrics.
+#[cfg(test)]
+#[must_use]
+pub(crate) fn block_math_element(
+    store: &MathStore,
+    source: &str,
+    theme: WorkbenchTheme,
+    scale: f32,
+) -> El {
+    let sheet = crate::layout_engine::DocumentStyleSheet::resolve(
+        theme,
+        &pica_settings::TypographySettings::default(),
+        &pica_settings::SyntaxStylesSettings::default(),
+    );
+    block_math_element_styled(store, source, theme, &sheet, scale)
 }
 
 /// Renders a ready inline (`$ ... $`) math formula at an explicit `(font_size, color)`
@@ -2320,18 +2364,23 @@ mod tests {
         let keys =
             extract_math_keys_in_range(&rope, &tree, 0..tree.top_level_count(), theme, 2.0, 64);
 
+        let sheet = crate::layout_engine::DocumentStyleSheet::resolve(
+            theme,
+            &pica_settings::TypographySettings::default(),
+            &pica_settings::SyntaxStylesSettings::default(),
+        );
         let (h1_sz, h1_col) = outline_heading_style(1, theme);
         let (h3_sz, h3_col) = outline_heading_style(3, theme);
-        let h1_body_sz = leaf_inline_math_size(&LeafKind::Heading { level: 1 }, theme);
-        let h3_body_sz = leaf_inline_math_size(&LeafKind::Heading { level: 3 }, theme);
+        let h1_body_sz = sheet.inline_math_size(&LeafKind::Heading { level: 1 });
+        let h3_body_sz = sheet.inline_math_size(&LeafKind::Heading { level: 3 });
         let expected = [
             MathKey::new("y'' + y = 0", false, h1_body_sz, theme.ink, 2.0),
             MathKey::new("y'' + y = 0", false, h1_sz, h1_col, 2.0),
             MathKey::new("f'(c)", false, h3_body_sz, theme.ink, 2.0),
             MathKey::new("f'(c)", false, h3_sz, h3_col, 2.0),
-            MathKey::new("f(x)", false, TABLE_HEADER_FONT_SIZE, theme.ink, 2.0),
-            MathKey::new("x^2", false, TABLE_BODY_FONT_SIZE, theme.ink, 2.0),
-            MathKey::new("2x", false, TABLE_BODY_FONT_SIZE, theme.ink, 2.0),
+            MathKey::new("f(x)", false, sheet.table_header_font.size, theme.ink, 2.0),
+            MathKey::new("x^2", false, sheet.table_body_font.size, theme.ink, 2.0),
+            MathKey::new("2x", false, sheet.table_body_font.size, theme.ink, 2.0),
         ];
         for key in expected {
             assert!(

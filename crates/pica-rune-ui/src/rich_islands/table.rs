@@ -22,10 +22,8 @@ use rune::{
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, Placement};
 
 use crate::i18n::tr;
-use crate::rich_islands::math::{
-    MathStore, TABLE_BODY_FONT_SIZE, TABLE_HEADER_FONT_SIZE, inline_math_box_sized,
-    inline_math_spans,
-};
+use crate::layout_engine::DocumentStyleSheet;
+use crate::rich_islands::math::{MathStore, inline_math_box_sized, inline_math_spans};
 use crate::theme::{WorkbenchTheme, focus_color};
 
 /// Thickness in logical points of the geometric insertion preview bar.
@@ -670,6 +668,7 @@ pub(crate) fn table_island_view_configured<S: 'static>(
         show_ops_menu,
         None,
         None,
+        None,
     )
 }
 
@@ -686,7 +685,20 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     show_ops_menu: bool,
     active_edit: Option<&ActiveCellDisplay>,
     math_ctx: Option<TableMathContext<'_>>,
+    stylesheet: Option<&DocumentStyleSheet>,
 ) -> El {
+    let fallback_sheet;
+    let sheet = match stylesheet {
+        Some(s) => s,
+        None => {
+            fallback_sheet = DocumentStyleSheet::resolve(
+                theme,
+                &pica_settings::TypographySettings::default(),
+                &pica_settings::SyntaxStylesSettings::default(),
+            );
+            &fallback_sheet
+        }
+    };
     let columns = model.columns.max(1);
     let rows = model.rows();
     let table_key = model.element_key();
@@ -705,8 +717,8 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     let (tracks, total_min_w) = compute_column_tracks(model);
     let inline_corner_trigger = show_ops_menu && overlay_layer.is_none();
 
-    let header_font = TextStyle::new(TABLE_HEADER_FONT_SIZE, 580.0).lh(18.0);
-    let body_font = TextStyle::new(TABLE_BODY_FONT_SIZE, 400.0).lh(20.0);
+    let header_font = sheet.table_header_font;
+    let body_font = sheet.table_body_font;
 
     let mut grid = col().w_full();
     if total_min_w > 680.0 {
@@ -732,6 +744,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         preview_op,
         inline_corner_trigger,
         theme,
+        sheet,
         math_ctx,
         &callbacks,
     );
@@ -759,6 +772,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
             preview_op,
             false,
             theme,
+            sheet,
             math_ctx,
             &callbacks,
         ));
@@ -800,10 +814,10 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         .row_count(rows)
         .column_count(columns)
         .w_full()
-        .fill(theme.paper)
+        .fill(sheet.table.background.unwrap_or(theme.paper))
         .border(if is_open { 1.0 } else { 0.0 }, outline_color)
-        .radius(6.0)
-        .clip_rounded(6.0);
+        .radius(sheet.table.radius)
+        .clip_rounded(sheet.table.radius);
 
     if total_min_w > 680.0 {
         table = table.child(el().w_full().scroll_x().child(grid));
@@ -940,6 +954,7 @@ fn build_row<S: 'static>(
     preview_op: Option<&TableOp>,
     reserve_corner_trigger: bool,
     theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
     math_ctx: Option<TableMathContext<'_>>,
     callbacks: &TableCallbacks<S>,
 ) -> El {
@@ -954,7 +969,11 @@ fn build_row<S: 'static>(
         Color::TRANSPARENT
     };
 
-    let bottom_rule = if is_last_row { 0.0 } else { 1.0 };
+    let bottom_rule = if is_last_row {
+        0.0
+    } else {
+        sheet.table.border_bottom.max(0.0)
+    };
     let left_accent = if delete_row_hit { 3.0 } else { 0.0 };
     let mut r = row()
         .key(format!("{}-row-{row_idx}", model.element_key()))
@@ -968,9 +987,9 @@ fn build_row<S: 'static>(
             if delete_row_hit {
                 theme.error
             } else if is_header {
-                theme.rule.alpha(0.85)
+                sheet.table.accent_color.alpha(0.85)
             } else {
-                theme.rule.alpha(0.45)
+                sheet.table.accent_color.alpha(0.45)
             },
         );
 
@@ -995,6 +1014,7 @@ fn build_row<S: 'static>(
             preview_op,
             extra_pr,
             theme,
+            sheet,
             math_ctx,
             callbacks,
         ));
@@ -1018,6 +1038,7 @@ fn build_cell<S: 'static>(
     preview_op: Option<&TableOp>,
     reserve_right_pad: bool,
     theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
     math_ctx: Option<TableMathContext<'_>>,
     callbacks: &TableCallbacks<S>,
 ) -> El {
@@ -1048,16 +1069,22 @@ fn build_cell<S: 'static>(
     let range_ctx = model.range.clone();
     let on_ctx = Rc::clone(&callbacks.on_toggle_menu);
 
+    let cell_px = sheet.table.padding_x.max(8.0);
+    let cell_py = sheet.table.padding_y.max(5.0);
     let mut cell = col()
         .key(format!("{}-r{row_idx}-c{col_idx}", model.element_key()))
         .role(if is_header { "columnheader" } else { "cell" })
         .column_index(col_idx + 1)
         .label(label)
         .min_w(0.0)
-        .min_h(34.0)
-        .pl(14.0)
-        .pr(if reserve_right_pad { 34.0 } else { 14.0 })
-        .py(9.0)
+        .min_h((font.line_px() + cell_py * 2.0).max(32.0))
+        .pl(cell_px)
+        .pr(if reserve_right_pad {
+            cell_px.max(34.0)
+        } else {
+            cell_px
+        })
+        .py(cell_py)
         .clip_soft(0.0)
         .hover(theme.hover)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
@@ -1118,8 +1145,13 @@ fn build_cell<S: 'static>(
             cell_math
                 .iter()
                 .filter_map(|m| {
-                    let (w, h, baseline, el) =
-                        inline_math_box_sized(mc.store, &m.source, font.size, theme.ink, mc.scale)?;
+                    let (w, h, baseline, el) = inline_math_box_sized(
+                        mc.store,
+                        &m.source,
+                        font.size,
+                        sheet.table.color,
+                        mc.scale,
+                    )?;
                     Some((m.range.clone(), w, h, baseline, el))
                 })
                 .collect()
@@ -1181,38 +1213,65 @@ fn build_cell<S: 'static>(
 
         let mut spans = Vec::with_capacity(remapped_spans.len());
         let mut strikes = Vec::new();
-        let code_bg = if theme.dark {
-            theme.ink.alpha(0.08)
-        } else {
-            theme.ink.alpha(0.06)
-        };
         for cs in &remapped_spans {
             let mut sp = Span::new(cs.range.start, cs.range.end);
             if cs.style.contains(RunStyle::STRONG) {
-                sp = sp.bold();
+                let st = sheet.strong;
+                sp = sp.weight(st.weight.unwrap_or(680.0));
+                if let Some(c) = st.color {
+                    sp = sp.color(c);
+                }
+                if (st.font_scale - 1.0).abs() > 0.005 {
+                    sp = sp.size(st.resolved_size(font.size));
+                }
+                if st.italic {
+                    sp = sp.italic();
+                }
+                if let Some(bg) = st.background {
+                    sp = sp.bg(bg, st.safe_radius(font.line_px()));
+                }
             }
             if cs.style.contains(RunStyle::EMPHASIS) {
-                sp = sp.italic();
+                let em = sheet.emphasis;
+                if em.italic {
+                    sp = sp.italic();
+                }
+                if let Some(c) = em.color {
+                    sp = sp.color(c);
+                }
+                if let Some(bg) = em.background {
+                    sp = sp.bg(bg, em.safe_radius(font.line_px()));
+                }
             }
             if cs.style.contains(RunStyle::CODE) {
-                sp = sp
-                    .mono()
-                    .size((font.size * 0.90).max(10.5))
-                    .color(theme.syntax.code)
-                    .bg(code_bg, 4.0);
+                let ic = sheet.inline_code;
+                sp = sp.mono().size(ic.resolved_size(font.size));
+                if let Some(c) = ic.color {
+                    sp = sp.color(c);
+                }
+                if let Some(bg) = ic.background {
+                    sp = sp.bg(bg, ic.safe_radius(font.line_px()));
+                }
             }
             if cs.style.contains(RunStyle::LINK) {
-                sp = sp.color(theme.accent).underline(theme.accent);
+                let lk = sheet.link;
+                let lk_color = lk.color.unwrap_or(theme.accent);
+                sp = sp.color(lk_color);
+                if lk.underline {
+                    sp = sp.underline(lk_color);
+                }
             }
             if cs.style.contains(RunStyle::STRIKETHROUGH) {
-                sp = sp.color(theme.muted);
-                strikes.push((cs.range.start, cs.range.end, Some(theme.muted)));
+                let sk = sheet.strikethrough;
+                let sk_color = sk.color.unwrap_or(theme.muted);
+                sp = sp.color(sk_color);
+                strikes.push((cs.range.start, cs.range.end, Some(sk_color)));
             }
             spans.push(sp);
         }
         let mut t = text(display_text)
             .font(font)
-            .color(theme.ink)
+            .color(sheet.table.color)
             .align(align)
             .w_full()
             .wrap()
@@ -1616,6 +1675,7 @@ mod tests {
         assert_eq!(model.body_math[0][0][0].source, "x^2");
         assert_eq!(model.body_math[0][1][0].source, "2x");
 
+        use crate::rich_islands::math::{TABLE_BODY_FONT_SIZE, TABLE_HEADER_FONT_SIZE};
         let math = MathStore::new();
         let theme = WorkbenchTheme::new(true);
         // Prime & settle all 4 table formulas.
@@ -1660,6 +1720,7 @@ mod tests {
                     store: &s.math,
                     scale: 2.0,
                 }),
+                None,
             )
         }
         let mut rt = Runtime::new(

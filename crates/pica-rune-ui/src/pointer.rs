@@ -360,6 +360,7 @@ fn resolve_ready_inline_math<S: WindowHost>(
         return Vec::new();
     };
     let theme = crate::settings_host::applied_theme(&view, view.window.last_system_dark.get());
+    let sheet = crate::settings_host::applied_stylesheet(&view, view.window.last_system_dark.get());
     let scale = view.window.display_scale.max(1.0);
     let raw_runs: Vec<pica_editor::Run> = leaf
         .runs
@@ -371,7 +372,7 @@ fn resolve_ready_inline_math<S: WindowHost>(
             link: r.link.clone(),
         })
         .collect();
-    let math_size = crate::rich_islands::leaf_inline_math_size(&leaf.kind, theme);
+    let math_size = sheet.inline_math_size(&leaf.kind);
     inline_math_spans(document.text(), &raw_runs)
         .into_iter()
         .filter_map(|sp| {
