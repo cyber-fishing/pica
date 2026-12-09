@@ -337,6 +337,25 @@ impl WorkbenchWindow {
             .map(|(window, view)| Self::new(window, view))
     }
 
+    /// Chooses the exact workspace, or the workspace containing a target file.
+    pub(super) fn route_target(&self, target: &LaunchTarget, cx: &mut App) -> Option<Self> {
+        let active = cx.active_window().map(|window| window.window_id());
+        let mut workbenches = super::quit::live_workbenches(cx);
+        workbenches.sort_by_key(|(window, _)| {
+            let window = window.window_id();
+            (Some(window) != active, window != self.window.window_id())
+        });
+        workbenches
+            .into_iter()
+            .find(|(_, view)| {
+                view.read(cx).model().is_some_and(|model| {
+                    let root = model.read(cx).session().root();
+                    root == target.root || file_within(root, target).is_some()
+                })
+            })
+            .map(|(window, view)| Self::new(window, view))
+    }
+
     /// Runs `update` on the workbench in this window's foreground context.
     ///
     /// # Errors
@@ -426,6 +445,35 @@ pub fn serve_ipc(instance: SingleInstance, window: WorkbenchWindow, cx: &mut App
         request: Request,
         cx: &mut AsyncApp,
     ) -> Option<Response> {
+        if kind == ClientKind::Desktop
+            && let Request::Open { path } = &request
+        {
+            let target = match resolve_target(Some(path)) {
+                Ok(Some(target)) => target,
+                Ok(None) => return Some(failure("open_failed", "no path was supplied")),
+                Err(error) => return Some(failure("open_failed", error)),
+            };
+            if let Some(host) = cx.update(|cx| window.route_target(&target, cx)) {
+                return Some(
+                    match host.update(cx, |view, window, cx| view.open_ipc_path(path, window, cx)) {
+                        Ok(Ok(())) => Response::Opened,
+                        Ok(Err(error)) => failure("open_failed", error),
+                        Err(error) => failure("open_failed", error),
+                    },
+                );
+            }
+            return Some(
+                match cx.update(|cx| {
+                    super::workbench_windows::open_independent_window(Some(target), cx)
+                }) {
+                    Ok(host) => match host.update(cx, |_, window, _| window.activate_window()) {
+                        Ok(()) => Response::Opened,
+                        Err(error) => failure("open_failed", error),
+                    },
+                    Err(error) => failure("open_failed", error),
+                },
+            );
+        }
         let window = cx.update(|cx| window.route(workspace.as_deref(), cx))?;
         let response = match request {
             Request::Activate if kind == ClientKind::Desktop => window

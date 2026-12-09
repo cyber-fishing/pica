@@ -148,6 +148,17 @@ pub enum ShellError {
         /// Why the URL is not an acceptable local file URL.
         reason: String,
     },
+    /// A new workspace would overlap another live window's independent root.
+    #[error("workspace {} overlaps or aliases the open workspace {}", root.display(), existing.display())]
+    OverlappingWorkspace {
+        /// The canonical root that was rejected.
+        root: PathBuf,
+        /// The live canonical root it conflicts with.
+        existing: PathBuf,
+    },
+    /// A platform workbench window could not be created.
+    #[error("cannot open a workbench window: {0}")]
+    Window(String),
     /// A path given on the command line cannot be used.
     #[error("cannot use {}: {reason}", path.display())]
     Path {
@@ -625,8 +636,7 @@ impl WorkbenchView {
         cx: &mut Context<Self>,
     ) -> Result<(), ShellError> {
         let session = WorkspaceSession::open(root, WorkspaceConfig::default())?;
-        self.open_session(session, window, cx);
-        Ok(())
+        self.open_session(session, window, cx)
     }
 
     /// Makes an already opened workspace the current one.
@@ -635,7 +645,12 @@ impl WorkbenchView {
         session: WorkspaceSession,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> Result<(), ShellError> {
+        workbench_windows::ensure_workspace_root_available(
+            session.root(),
+            Some(self.entity_id),
+            cx,
+        )?;
         self.save_session(cx);
         app_state::record_recent(session.root(), RecentKind::Folder, cx);
         let shared = quit::other_workbenches(self.entity_id, cx)
@@ -651,7 +666,7 @@ impl WorkbenchView {
         if let Some((model, io)) = shared {
             self.workspace_io = io;
             self.attach_workspace(model, false, window, cx);
-            return;
+            return Ok(());
         }
         let mcp = &self.settings_manager.read(cx).settings().mcp;
         let mode = live_write_mode(mcp.write_mode);
@@ -666,6 +681,7 @@ impl WorkbenchView {
         let model = cx.new(|_| WorkspaceModel::with_server(server));
         self.workspace_io = Rc::default();
         self.attach_workspace(model, true, window, cx);
+        Ok(())
     }
 
     fn attach_workspace(
@@ -675,6 +691,13 @@ impl WorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let same_model = self
+            .open
+            .as_ref()
+            .is_some_and(|open| open.model.entity_id() == model.entity_id());
+        if !same_model {
+            self.session.suspended = !restore;
+        }
         self.retire_site_session(window, cx);
         let workspace = model.read(cx).session().root().to_path_buf();
         self.settings.update(cx, |settings, cx| {

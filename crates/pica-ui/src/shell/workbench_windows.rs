@@ -2,13 +2,19 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{App, AppContext as _, Context, Entity, Window, WindowOptions, px, size};
-use pica_settings::FileOpenLocation;
-use pica_workspace::{DocumentId, WorkspacePath};
+use gpui::{App, AppContext as _, Context, Entity, EntityId, Window, WindowOptions, px, size};
+use pica_settings::{FileOpenLocation, user_data_dir};
+use pica_workspace::{DocumentId, RecoveryStore, WorkspacePath};
 
-use super::{WorkbenchView, frame, launch, quit, recovery::RecoveryState, save_flow::SaveFlow};
+use super::{
+    LaunchTarget, ShellError, WorkbenchView, app_state, frame, launch, quit,
+    recovery::{RecoveryState, RecoveryWriter},
+    save_flow::SaveFlow,
+};
 use crate::components;
 use crate::model::WorkspaceModel;
 
@@ -16,6 +22,139 @@ use crate::model::WorkspaceModel;
 pub(super) struct WorkspaceIo {
     pub(super) saves: RefCell<SaveFlow>,
     pub(super) recovery: RefCell<HashMap<DocumentId, Arc<RecoveryState>>>,
+}
+
+/// Rejects a second independent model for an overlapping or aliased root.
+pub(super) fn ensure_workspace_root_available(
+    root: &Path,
+    current: Option<EntityId>,
+    cx: &mut App,
+) -> Result<(), ShellError> {
+    let conflict = quit::live_workbenches(cx)
+        .into_iter()
+        .filter(|(_, view)| Some(view.entity_id()) != current)
+        .find_map(|(_, view)| {
+            let model = view.read(cx).model()?.clone();
+            let existing = model.read(cx).session().root();
+            (existing != root && roots_overlap(root, existing)).then(|| existing.to_path_buf())
+        });
+    match conflict {
+        Some(existing) => Err(ShellError::OverlappingWorkspace {
+            root: root.to_path_buf(),
+            existing,
+        }),
+        None => Ok(()),
+    }
+}
+
+fn roots_overlap(left: &Path, right: &Path) -> bool {
+    left.starts_with(right) || right.starts_with(left) || same_directory_identity(left, right)
+}
+
+#[cfg(unix)]
+fn same_directory_identity(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    match (std::fs::metadata(left), std::fs::metadata(right)) {
+        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_directory_identity(_left: &Path, _right: &Path) -> bool {
+    false
+}
+
+fn auxiliary_window_options(cx: &App) -> WindowOptions {
+    WindowOptions {
+        window_min_size: Some(size(px(frame::MIN_SIZE.0), px(frame::MIN_SIZE.1))),
+        window_bounds: Some(frame::initial_bounds(cx)),
+        ..WindowOptions::default()
+    }
+}
+
+fn initialize_independent_view(
+    window: &mut Window,
+    cx: &mut Context<WorkbenchView>,
+) -> WorkbenchView {
+    let mut view = WorkbenchView::new(window, cx);
+    view.enable_recovery(RecoveryStore::new(user_data_dir().join("recovery")), cx);
+    view.enable_session_restore(user_data_dir().join("sessions"));
+    cx.observe_window_bounds(window, |_, window, cx| {
+        app_state::remember_window(frame::current_frame(window), cx);
+    })
+    .detach();
+    view
+}
+
+/// Opens a fully initialized workbench over a new, disjoint workspace root.
+pub(super) fn open_independent_window(
+    target: Option<LaunchTarget>,
+    cx: &mut App,
+) -> Result<launch::WorkbenchWindow, ShellError> {
+    if let Some(target) = &target {
+        ensure_workspace_root_available(&target.root, None, cx)?;
+    }
+    let failure = Rc::new(RefCell::new(None));
+    let failure_in_window = Rc::clone(&failure);
+    let opened = components::open_window(auxiliary_window_options(cx), cx, move |window, cx| {
+        let view = cx.new(|cx| initialize_independent_view(window, cx));
+        if let Some(target) = target {
+            view.update(cx, |view, cx| {
+                if let Err(error) = view.enter_target(&target, window, cx) {
+                    view.report(error.to_string(), cx);
+                    *failure_in_window.borrow_mut() = Some(error);
+                }
+            });
+        }
+        view
+    })
+    .map_err(|error| ShellError::Window(error.to_string()))?;
+    let (window, view) = opened;
+    let host = launch::WorkbenchWindow::new(window, view);
+    if let Some(error) = failure.borrow_mut().take() {
+        let _ = host.update(cx, |_, window, _| window.remove_window());
+        return Err(error);
+    }
+    launch::watch_files(host.clone(), cx);
+    Ok(host)
+}
+
+fn open_shared_workspace_window(
+    model: Entity<WorkspaceModel>,
+    path: Option<WorkspacePath>,
+    recovery: Option<RecoveryStore>,
+    recovery_writer: Option<Rc<RecoveryWriter>>,
+    io: Rc<WorkspaceIo>,
+    cx: &mut App,
+) -> Result<launch::WorkbenchWindow, ShellError> {
+    let opened = components::open_window(auxiliary_window_options(cx), cx, move |window, cx| {
+        let view = cx.new(|cx| {
+            let mut view = WorkbenchView::new(window, cx);
+            view.recovery = recovery;
+            view.recovery_writer = recovery_writer;
+            view.enable_session_restore(user_data_dir().join("sessions"));
+            cx.observe_window_bounds(window, |_, window, cx| {
+                app_state::remember_window(frame::current_frame(window), cx);
+            })
+            .detach();
+            view
+        });
+        view.update(cx, |view, cx| {
+            view.workspace_io = io;
+            view.attach_workspace(model, false, window, cx);
+            if let Some(path) = path {
+                view.open_or_report(&path, None, window, cx);
+            }
+        });
+        view
+    })
+    .map_err(|error| ShellError::Window(error.to_string()))?;
+    let (window, view) = opened;
+    let host = launch::WorkbenchWindow::new(window, view);
+    launch::watch_files(host.clone(), cx);
+    Ok(host)
 }
 
 impl WorkbenchView {
@@ -53,32 +192,37 @@ impl WorkbenchView {
             if origin.upgrade().is_none() {
                 return;
             }
-            let options = WindowOptions {
-                window_min_size: Some(size(px(frame::MIN_SIZE.0), px(frame::MIN_SIZE.1))),
-                ..WindowOptions::default()
-            };
-            let opened = components::open_window(options, cx, move |window, cx| {
-                let view = cx.new(|cx| {
-                    let mut view = WorkbenchView::new(window, cx);
-                    view.recovery = recovery;
-                    view.recovery_writer = recovery_writer;
-                    view
-                });
-                view.update(cx, |view, cx| {
-                    view.workspace_io = io;
-                    view.attach_workspace(model, false, window, cx);
-                    view.open_or_report(&path, None, window, cx);
-                });
-                view
-            });
-            match opened {
-                Ok((window, view)) => {
-                    launch::watch_files(launch::WorkbenchWindow::new(window, view), cx)
+            if let Err(error) =
+                open_shared_workspace_window(model, Some(path), recovery, recovery_writer, io, cx)
+            {
+                let _ = origin.update(cx, |view, cx| view.report(error.to_string(), cx));
+            }
+        });
+    }
+
+    pub(super) fn open_workbench_in_new_window(&mut self, cx: &mut Context<Self>) {
+        let shared = self.model().cloned().map(|model| {
+            (
+                model,
+                self.recovery.clone(),
+                self.recovery_writer.clone(),
+                self.workspace_io.clone(),
+            )
+        });
+        let origin = cx.weak_entity();
+        App::defer(cx, move |cx| {
+            if origin.upgrade().is_none() {
+                return;
+            }
+            let opened = match shared {
+                Some((model, recovery, recovery_writer, io)) => {
+                    open_shared_workspace_window(model, None, recovery, recovery_writer, io, cx)
                 }
-                Err(error) => {
-                    let _ = origin.update(cx, |view, cx| view.report(error.to_string(), cx));
-                }
+                None => open_independent_window(None, cx),
             };
+            if let Err(error) = opened {
+                let _ = origin.update(cx, |view, cx| view.report(error.to_string(), cx));
+            }
         });
     }
 
@@ -310,6 +454,93 @@ mod tests {
             restarted.settings().files.open_location,
             FileOpenLocation::NewWindow
         );
+    }
+
+    #[gpui::test]
+    fn new_window_shares_the_workspace_without_competing_session_writers(cx: &mut TestAppContext) {
+        install(cx);
+        let dir = tempfile::tempdir().expect("workspace");
+        let (original, source, _) = open_workbench(dir.path(), cx);
+        let model = cx.update(|cx| source.read(cx).model().expect("model").clone());
+
+        source.update(cx, |view, cx| view.open_workbench_in_new_window(cx));
+        cx.run_until_parked();
+        let peer = cx.update(|cx| {
+            let windows = quit::live_workbenches(cx);
+            assert_eq!(windows.len(), 2);
+            let (_, peer) = windows
+                .into_iter()
+                .find(|(window, _)| window.window_id() != original.window_id())
+                .expect("new workbench window");
+            assert_eq!(peer.read(cx).model(), Some(&model));
+            assert!(peer.read(cx).session.suspended);
+            assert!(!source.read(cx).session.suspended);
+            peer
+        });
+
+        launch::WorkbenchWindow::new(original, source.clone())
+            .update(cx, |view, window, cx| {
+                view.open_folder(dir.path(), window, cx)
+                    .expect("reopening the same root keeps the shared model");
+            })
+            .expect("reopen primary workspace");
+        cx.update(|cx| {
+            assert_eq!(source.read(cx).model(), Some(&model));
+            assert!(!source.read(cx).session.suspended);
+            assert!(peer.read(cx).session.suspended);
+        });
+    }
+
+    #[gpui::test]
+    fn independent_roots_reject_overlap_but_allow_disjoint_workspaces(cx: &mut TestAppContext) {
+        install(cx);
+        let first = tempfile::tempdir().expect("first workspace");
+        let nested = first.path().join("nested");
+        std::fs::create_dir(&nested).expect("nested workspace");
+        let (_, source, _) = open_workbench(first.path(), cx);
+        let first_model = cx.update(|cx| source.read(cx).model().expect("model").clone());
+
+        let (nested_view, visual) = cx.add_window_view(WorkbenchView::new);
+        let error = nested_view
+            .update_in(visual, |view, window, cx| {
+                view.open_folder(&nested, window, cx)
+            })
+            .expect_err("a nested independent registry would duplicate documents");
+        assert!(matches!(error, ShellError::OverlappingWorkspace { .. }));
+        cx.update(|cx| assert!(nested_view.read(cx).model().is_none()));
+
+        let second = tempfile::tempdir().expect("disjoint workspace");
+        let (_, second_view, _) = open_workbench(second.path(), cx);
+        cx.update(|cx| {
+            let second_model = second_view.read(cx).model().expect("second model");
+            assert_ne!(second_model.entity_id(), first_model.entity_id());
+        });
+    }
+
+    #[gpui::test]
+    fn a_single_window_may_replace_its_root_with_a_nested_folder(cx: &mut TestAppContext) {
+        install(cx);
+        let dir = tempfile::tempdir().expect("workspace");
+        let nested = dir.path().join("nested");
+        std::fs::create_dir(&nested).expect("nested workspace");
+        let (original, view, _) = open_workbench(dir.path(), cx);
+
+        launch::WorkbenchWindow::new(original, view.clone())
+            .update(cx, |view, window, cx| {
+                view.open_folder(&nested, window, cx)
+                    .expect("the old root disappears with the replacement");
+            })
+            .expect("replace workspace");
+        cx.update(|cx| {
+            let root = view
+                .read(cx)
+                .model()
+                .expect("model")
+                .read(cx)
+                .session()
+                .root();
+            assert_eq!(root, nested.canonicalize().expect("canonical nested"));
+        });
     }
 
     #[gpui::test]

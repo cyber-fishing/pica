@@ -17,7 +17,9 @@ use crate::export::Unavailable;
 use crate::github::{CreateRepository, SignIn, SignOut};
 use crate::i18n;
 use crate::keybindings::{Chord, KeybindingsManager, Resolution};
-use crate::keymap::{OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection};
+use crate::keymap::{
+    NewWindow, OpenSettings, ShortcutPlatform, ShowCommandPalette, ToggleProjection,
+};
 
 /// Stable identifier of the local-document export command.
 pub const EXPORT_DOCUMENT_ID: &str = "document.export";
@@ -25,6 +27,8 @@ pub const EXPORT_DOCUMENT_ID: &str = "document.export";
 pub const INSERT_MEDIA_ID: &str = "editor.insert_media";
 /// Stable identifier of the Format Document command.
 pub const FORMAT_DOCUMENT_ID: &str = "editor.format_document";
+/// Stable identifier of the new workbench window command.
+pub const NEW_WINDOW_ID: &str = "workbench.new_window";
 /// Stable identifier of the settings command.
 pub const OPEN_SETTINGS_ID: &str = "workbench.open_settings";
 /// Stable identifier of the Live/Source projection command.
@@ -697,6 +701,22 @@ pub(crate) const INSERT_MEDIA: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<InsertImage>(),
 };
 
+const NEW_WINDOW: ActionDescriptor = ActionDescriptor {
+    id: NEW_WINDOW_ID,
+    title_key: "menu.new_window",
+    accessibility_key: "menu.new_window",
+    icon: Icon::Plus,
+    // Cmd/Ctrl+Shift+N is already Notification Center.
+    default_binding: None,
+    target: ANY_TARGET,
+    unavailable: UnavailablePolicy::Disable,
+    unavailable_key: None,
+    menu: true,
+    command_palette: true,
+    rebindable: true,
+    action: ActionFactory::of::<NewWindow>(),
+};
+
 const OPEN_SETTINGS: ActionDescriptor = ActionDescriptor {
     id: OPEN_SETTINGS_ID,
     title_key: "menu.settings",
@@ -814,8 +834,12 @@ pub(crate) const TOGGLE_DRAFT: ActionDescriptor = ActionDescriptor {
     action: ActionFactory::of::<ToggleDraft>(),
 };
 
-const WORKBENCH_ACTIONS: &[ActionDescriptor] =
-    &[OPEN_SETTINGS, TOGGLE_PROJECTION, SHOW_COMMAND_PALETTE];
+const WORKBENCH_ACTIONS: &[ActionDescriptor] = &[
+    OPEN_SETTINGS,
+    TOGGLE_PROJECTION,
+    SHOW_COMMAND_PALETTE,
+    NEW_WINDOW,
+];
 static ACTIONS: LazyLock<Vec<ActionDescriptor>> = LazyLock::new(|| {
     WORKBENCH_ACTIONS
         .iter()

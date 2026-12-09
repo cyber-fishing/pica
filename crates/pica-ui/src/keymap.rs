@@ -6,7 +6,7 @@ use gpui::{App, Global, KeyBinding, Menu, MenuItem, Modifiers, OsAction, SystemM
 use pica_settings::RecentEntry;
 
 use crate::action_registry::{
-    OPEN_SETTINGS_ID, SHOW_COMMAND_PALETTE_ID, TOGGLE_PROJECTION_ID, registry,
+    NEW_WINDOW_ID, OPEN_SETTINGS_ID, SHOW_COMMAND_PALETTE_ID, TOGGLE_PROJECTION_ID, registry,
 };
 use crate::editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use crate::i18n::tr;
@@ -22,6 +22,8 @@ actions!(
         OpenFile,
         /// Creates an untitled Markdown file in the workspace root (cmd-n).
         NewFile,
+        /// Opens another workbench window (no default shortcut).
+        NewWindow,
         /// Forgets every recently opened folder and file.
         ClearRecents,
         /// Shows the version of Pica.
@@ -306,8 +308,9 @@ fn file_menu(recents: &[RecentEntry], plugins: &pica_settings::PluginSettings) -
     recent_items.push(
         MenuItem::action(tr("menu.clear_recents"), ClearRecents).disabled(recents.is_empty()),
     );
-    let mut items = vec![
-        MenuItem::action(tr("menu.new_file"), NewFile),
+    let mut items = vec![MenuItem::action(tr("menu.new_file"), NewFile)];
+    items.extend(registry().menu_item(NEW_WINDOW_ID));
+    items.extend([
         MenuItem::separator(),
         MenuItem::action(tr("menu.go_to_file"), GoToFile),
         MenuItem::action(tr("menu.open_file"), OpenFile),
@@ -321,7 +324,7 @@ fn file_menu(recents: &[RecentEntry], plugins: &pica_settings::PluginSettings) -
         MenuItem::action(tr("menu.save"), Save),
         MenuItem::action(tr("menu.save_as"), SaveAs),
         MenuItem::action(tr("menu.rename_entry"), RenameEntry),
-    ];
+    ]);
     items.extend(crate::official_plugins::menu_items(
         plugins,
         crate::official_plugins::MenuLocation::File,

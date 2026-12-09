@@ -228,7 +228,17 @@ impl Global for Exit {}
 
 /// The workbenches open in this process, in the order they were created.
 #[derive(Default)]
-struct Workbenches(Vec<(AnyWindowHandle, WeakEntity<WorkbenchView>)>);
+struct Workbenches(Vec<WorkbenchEntry>);
+
+/// A newly opened GPUI window can be constructed before `App::windows()`
+/// includes it. Keep it routable until its first appearance; after that, a
+/// missing platform handle means the window has closed.
+#[derive(Clone)]
+struct WorkbenchEntry {
+    window: AnyWindowHandle,
+    view: WeakEntity<WorkbenchView>,
+    appeared: Cell<bool>,
+}
 
 impl Global for Workbenches {}
 
@@ -260,7 +270,11 @@ pub fn install_quit(cx: &mut App, exit: impl Fn(&mut App) + 'static) {
 
 /// Records a new workbench so [`install_quit`]'s handler can reach it.
 pub(super) fn register(window: &Window, cx: &mut Context<WorkbenchView>) {
-    let entry = (window.window_handle(), cx.weak_entity());
+    let entry = WorkbenchEntry {
+        window: window.window_handle(),
+        view: cx.weak_entity(),
+        appeared: Cell::new(false),
+    };
     cx.default_global::<Workbenches>().0.push(entry);
 }
 
@@ -279,18 +293,26 @@ pub(super) fn live_workbenches(cx: &mut App) -> Vec<(AnyWindowHandle, Entity<Wor
         None => Vec::new(),
     };
     let active = cx.windows();
-    let live: Vec<_> = open
+    let mut remembered = Vec::new();
+    let live = open
         .into_iter()
-        .filter(|(window, _)| {
-            active
+        .filter_map(|entry| {
+            let visible = active
                 .iter()
-                .any(|handle| window.window_id() == handle.window_id())
+                .any(|handle| entry.window.window_id() == handle.window_id());
+            if entry.appeared.get() && !visible {
+                return None;
+            }
+            let view = entry.view.upgrade()?;
+            entry.appeared.set(entry.appeared.get() || visible);
+            let window = entry.window;
+            remembered.push(WorkbenchEntry {
+                window,
+                view: view.downgrade(),
+                appeared: Cell::new(entry.appeared.get()),
+            });
+            Some((window, view))
         })
-        .filter_map(|(window, view)| Some((window, view.upgrade()?)))
-        .collect();
-    let remembered = live
-        .iter()
-        .map(|(window, view)| (*window, view.downgrade()))
         .collect();
     cx.default_global::<Workbenches>().0 = remembered;
     live
@@ -308,13 +330,14 @@ pub(super) fn other_workbenches(
     workbenches
         .0
         .iter()
-        .filter(|(handle, view)| {
-            view.entity_id() != current
-                && windows
-                    .iter()
-                    .any(|window| window.window_id() == handle.window_id())
+        .filter(|entry| {
+            let visible = windows
+                .iter()
+                .any(|window| window.window_id() == entry.window.window_id());
+            entry.appeared.set(entry.appeared.get() || visible);
+            entry.view.entity_id() != current && (visible || !entry.appeared.get())
         })
-        .filter_map(|(handle, view)| Some((*handle, view.upgrade()?)))
+        .filter_map(|entry| Some((entry.window, entry.view.upgrade()?)))
         .collect()
 }
 

@@ -23,8 +23,8 @@ Pica 基于 **Buffer-First + 增量 CST + 原子 `Transaction` + `DocumentRegist
 `pica-workspace` 为纯 Rust、零 GPUI 依赖的工作区引擎，统一支撑单文件打开与文件夹工作区两种形态：
 
 ### 2.1 `DocumentRegistry` 与单实例共享
-- 进程内维护按 **规范化真实路径 / inode** 索引的 `DocumentRegistry`（正确处理符号链接及 macOS/Windows 大小写不敏感路径）；
-- 同一文件被多个窗口、分屏窗格、侧边栏点击或 MCP 请求访问时，永远复用同一个 `DocumentSession`，绝不产生双份内存缓冲互相覆盖。
+- 每个 `WorkspaceSession` 内维护按 **规范化真实路径 / inode** 索引的 `DocumentRegistry`（正确处理符号链接及 macOS/Windows 大小写不敏感路径）；Desktop 对规范根完全相同的新窗口复用同一个 `WorkspaceModel`，因此同一工作区的窗口、分屏窗格、侧边栏点击与 Live MCP 请求永远复用同一个 `DocumentSession`，绝不产生双份内存缓冲互相覆盖。
+- 同一 GPUI 进程可以让规范根互不包含的工作区并存；祖先/后代根或指向同一目录身份的别名根必须显式拒绝，不得通过共享裸 `DocumentRegistry` 绕过工作区路径、索引与关闭语义。次实例打开已有根时路由到该窗口，打开允许的新根时创建独立窗口。独立根各自恢复按根会话；同根辅助窗口暂停会话写入，当前不在最后主窗口关闭时转移该写入所有权。
 
 ### 2.2 文件夹工作区、侧边栏文件树与增量索引
 - **懒加载文件树**：默认遵循 `.gitignore`（hidden 与 Git ignored 是独立规则），配合增量 OS 文件监听维护目录树节点，支持新建/重命名/移动/删除文件与文件夹。Files 工具栏提供按工作区持久化的“显示被 Git 忽略的文件”眼睛开关；它只传入交互式目录列举策略，不修改 `.gitignore` / `.git/info/exclude`，不改变全局 `WorkspaceConfig` 或 `is_listed` 访问闸门，也不扩大 Quick Open、搜索、索引、MCP、导出与笔记内自动资源探测的范围。用户显式点击本地文件链接和打开独立资源时，Git 忽略仅影响发现。开启后仍只读取根及已展开目录，`.git` 永远不可见，关闭显示不关闭已打开文档。删除在调用系统废纸篓前重新执行 use-time sandbox 检查，目标文件或目录范围内只要存在打开文档（无论是否 dirty）就整体拒绝，废纸篓不可用或失败时如实报错，绝不降级为永久删除；

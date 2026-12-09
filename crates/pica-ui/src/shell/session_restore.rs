@@ -36,6 +36,8 @@ const SAVE_DEBOUNCE: Duration = Duration::from_millis(1500);
 pub(crate) struct SessionPersistence {
     dir: Option<PathBuf>,
     generation: u64,
+    /// Same-root auxiliary views never write the owner's per-root session.
+    pub(super) suspended: bool,
     /// Set while a restore opens tabs: nothing is saved until it is done.
     pub(super) restoring: bool,
     /// Hands out a ticket to every write, in the order they were requested.
@@ -98,6 +100,9 @@ impl WorkbenchView {
     /// any thread. A failure only costs the next launch its memory of the
     /// tabs, so it goes to stderr.
     fn session_write(&self, cx: &Context<Self>) -> Option<SessionWrite> {
+        if self.session.suspended {
+            return None;
+        }
         let file = self.session_file(cx)?;
         let state = self.snapshot_session(cx);
         let ticket = self.session.tickets.fetch_add(1, Ordering::Relaxed) + 1;
@@ -125,7 +130,7 @@ impl WorkbenchView {
     /// Writes the session once the tabs have been quiet for a moment. The
     /// snapshot is taken on the UI thread; the file work is not.
     pub(super) fn schedule_session_save(&mut self, cx: &mut Context<Self>) {
-        if self.session.dir.is_none() || self.session.restoring {
+        if self.session.dir.is_none() || self.session.suspended || self.session.restoring {
             return;
         }
         self.session.generation = self.session.generation.wrapping_add(1);

@@ -3,6 +3,7 @@
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
 - 2026-12-08，`feat/rune-ui-rewrite` 试验宿主与 R0 首批 UI/应用状态解耦基于 `70df1ce`（R0 固定提交；后续 Rune 检查点未开 PR）。见 §8 的 RUNEUI 试验行。
+- 2026-12-08，导出终态通知、多窗口独立工作区与 Pica 默认 CJK 强调解析基于 `main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`（本地分支；issue / PR 编号待补）。见 §1“编辑与文档”及 §4“导出”。
 - 2026-12-07，CJK 友好的强调 flanking 开关与 `VMD006` 诊断及 `PadEmphasisDelimiter` 修复基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`，见 §1“编辑与文档”。 [PR #411](https://github.com/shihuaidexianyu/pica/pull/411)
 - **核对基线**　2026-12-07，超大 inline block 行内强调解析的二次遍历修复、急切投影 API 的定位与回归测试、Green CST 历史数值更正与按节点种类分解、无头核心关闭文档后的驻留分解基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`（未提交；PR 编号待补）。见 `core-contract.zh-CN.md` G-1、G-2、G-3、G-4、G-17、D-1
 - 2026-12-04，工作台路径复测与外部修改冲突保全基于 `main` 的 `5d307cd19519929f04eba5b694a14d3feffb9780`。 [PR #392](https://github.com/shihuaidexianyu/pica/pull/392)
@@ -46,6 +47,7 @@
 | 命令面板（Cmd/Ctrl+Shift+P） | 已实装 | #138；View 菜单与快捷键均可打开，与文件 Quick Open 使用独立视图和数据源，只枚举 ActionRegistry。首批包含 Export、Insert Media、Settings、Source/Live；显示 icon、当前默认键位、enabled 和不可用原因，支持模糊/CJK 搜索、session-local 最近命令、键盘/鼠标、取消与焦点恢复。执行前重新校验准确分屏/标签目标，Export 在后台开始时冻结 revision；IME 组合期不会误确认。English/zh-CN、Light/Dark 与 520px 窄窗口有真实渲染回归；用户可在设置页“键盘快捷键”改键（#139），面板显示实际生效的快捷键 |
 | 用户自定义快捷键 | 已实装 | #139；设置页“键盘快捷键”按 ActionRegistry 中 `rebindable` 的命令逐行列出：点击“更改”后捕获下一次按键（Esc 取消，裸字母、仅修饰键与无效语法被拒绝并说明原因），支持移除与逐项/全部恢复默认。存于用户配置目录 `keybindings.toml`（与 `settings.toml` 同目录，非工作区；`version = 1`，`[bindings]` 以稳定 ID 映射 GPUI chord，空字符串表示无快捷键），原子写入，损坏/不支持版本的文件加载为默认值、列出原因并在下次保存前备份为 `.bak`，未知 ID、无效 chord、冲突条目被忽略并在设置页逐条报告，绝不崩溃。冲突按 chord 前缀与 key context 重叠检测：与其他可改键命令冲突时必须明确点“替换”（对方变为无快捷键），与内置固定快捷键（编辑器、PDF、文件树、Quick Open 等）冲突一律拒绝并指名。改键即时在所有窗口、菜单与命令面板生效，无需重启；其他库注册的按键在重建 keymap 时保留。固定的 Editor/PDF/Files 动作仍在兼容表，尚不可改键 |
 | 文件树单击预览、保留标签和窗口偏好 | 已实装 | #357；每窗格一个预览，双击、Enter 或编辑保留。单击选中和单击直接打开可在文件设置切换。 |
+| 多窗口与独立工作区 | 部分实装 | File → New Window 与命令面板打开真实工作台窗口；相同规范根复用 `WorkspaceModel` 和文档会话，互不包含的不同根各自持有工作区。Unix 单实例 IPC 打开已有根或其中的文件时路由到对应窗口，打开允许的新根时创建独立窗口。祖先/后代或别名根明确拒绝，避免产生两份文档会话；跨根共享文档绑定、非 Unix 次实例路由和完整多窗口布局恢复尚未实装。同根辅助窗口暂停会话写入，主窗口关闭后的写入所有权转移也未实装（基于 main `f8dadc8` 的后续）。 |
 | Mac 触控板滚动和目录图片手势 | 已实装，待真机验收 | #357；滚动按手势起点路由。适应窗口时横滑切图，捏合后平移。 |
 | 前进/后退历史、重新打开已关闭标签、文件树跟随当前文件 | 已实装 | `cb40a2b` |
 | 完整菜单栏、编辑器缩放、最近文件 | 已实装 | `8228f85`、#125；macOS 使用原生应用菜单，Linux / Windows 在每个 `WindowRoot` 内渲染同一 GPUI 菜单数据，无需系统全局菜单即可发现 Export、Insert Media、Recents 等命令。Recents 与语言切换同步刷新窗口菜单，空 Recents 的 Clear 项禁用；菜单支持键盘导航并在关闭后恢复原焦点，中英文与深浅色真实渲染覆盖展开和 disabled 状态 |

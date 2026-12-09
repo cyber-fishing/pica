@@ -101,6 +101,9 @@ menu:
   new_file:
     en: "New File"
     zh-CN: "新建文件"
+  new_window:
+    en: "New Window"
+    zh-CN: "新建窗口"
   go_to_file:
     en: "Go to File…"
     zh-CN: "转到文件…"

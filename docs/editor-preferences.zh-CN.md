@@ -10,3 +10,5 @@
 来源：[Obsidian 设置](https://obsidian.md/help/settings)、[VS Code 工作台](https://code.visualstudio.com/docs/editing/getting-started/userinterface)、[VS Code 设置](https://code.visualstudio.com/docs/configure/settings)、[VS Code Markdown](https://code.visualstudio.com/docs/languages/markdown)、[VS Code #201723](https://github.com/microsoft/vscode/issues/201723)、[VS Code #290437](https://github.com/microsoft/vscode/issues/290437)、[VS Code #230051](https://github.com/microsoft/vscode/issues/230051)。
 
 文件树打开的独立窗口复用原工作区的 `WorkspaceModel`。各窗口只持有自己的标签、窗格、光标与图片/PDF/媒体视图。Markdown 仍由同一文档注册表提供 Rope、revision、磁盘基线和撤销历史。关闭文档前检查同一工作区的其它窗格及窗口，只在关闭最后一个视图时丢弃正文或清理恢复记录。文件树双击、选择和打开位置互相独立。偏好仅作用于文件树的打开动作。
+
+File → New Window（也可从命令面板执行）打开另一个工作台窗口；初始复用当前工作区，随后可在新窗口用 Open Folder 切换到互不包含的另一根目录。Unix 上再次启动 Pica 并传入路径时，已有工作区复用对应窗口，允许的新根目录创建独立窗口。祖先/后代或别名根会在产生第二份会话前被拒绝；跨根共享文档绑定与完整多窗口布局恢复尚未实装。

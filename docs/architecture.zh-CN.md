@@ -102,6 +102,10 @@ Single GPUI EditorView + EditorCanvasElement (绕过 Taffy 正文直绘)
 
 等待关闭确认的操作绑定工作区模型和窗格身份。对话完成后重新查找目标窗格和标签，再执行保存或关闭。窗格排序和工作区替换期间，原确认只适用于原目标。
 
+Desktop 在一个 GPUI 进程内持有全部工作台窗口。规范化后完全相同的根目录必须复用同一个 `WorkspaceModel`，由该模型继续唯一持有 `McpServer`、`WorkspaceSession` 与 `DocumentRegistry`；不同窗口只复制窗格、标签和呈现状态。规范根目录互不包含的工作区可以并存，但任何打开工作区的路径若与另一存活窗口的根形成祖先/后代关系，或与另一根目录别名指向同一目录身份，必须在替换、恢复或 IPC 打开产生第二份会话之前拒绝。单独一个窗口替换自己的根不受其它窗口规则影响，相同根的新窗口始终安全。当前不共享跨根的原始 `DocumentRegistry`，也不建立跨根文档绑定。
+
+辅助窗口启用崩溃恢复、文件事件轮询和窗口位置记录。独立根使用自己的按根 `SessionState` 恢复；附加到已有根的辅助窗口虽然保留会话目录配置，但其会话写入必须暂停，避免多个视图竞争同一个按根文件。当前不实现关闭主窗口后的同根会话写入所有权转移，也不承诺恢复整个应用的多窗口布局；辅助窗口之后切换到独立根时才重新启用自己的会话恢复。
+
 - 只有提交到 `DocumentSession` 的 `Transaction`（可携带 `TransactionOrigin::User | Agent`）才能改变文档内容并压入 Undo 栈。
 - **精确脏态追踪**：`DocumentSession` 维护 `saved_revision: u64`，与当前 `Rope` 版本号直接比对决定 `dirty`——用户输入后撤销回已保存版本时，`dirty` 与窗口未保存指示自动清零。
 - **多窗格偏移同步**：当某一窗格或 MCP Agent 向 `DocumentSession` 提交 `Transaction` 时，其 `Vec<TextEdit>` 会广播给挂载在该文档上的所有其他 `PaneState`，自动修正其余窗格的 `SelectionSet` 与 `ScrollAnchor`（Anchor Adjustment），确保分屏或多窗下光标永不越界或落入 UTF-8 字符中间。

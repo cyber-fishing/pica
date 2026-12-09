@@ -379,3 +379,113 @@ fn disabling_live_mcp_rejects_an_existing_connection_and_reenabling_restores_it(
 
     cx.update(|window, _| window.remove_window());
 }
+
+#[gpui::test]
+fn desktop_open_creates_and_reuses_an_independent_workspace_window(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let first = directory.path().join("first");
+    let second = directory.path().join("second");
+    std::fs::create_dir(&first).expect("first workspace");
+    std::fs::create_dir(&second).expect("second workspace");
+    std::fs::write(first.join("first.md"), "# First\n").expect("first note");
+    std::fs::write(second.join("second.md"), "# Second\n").expect("second note");
+    let first = first.canonicalize().expect("canonical first");
+    let second = second.canonicalize().expect("canonical second");
+    let endpoint = Endpoint::new(directory.path().join("ipc"));
+    let instance = SingleInstance::acquire(endpoint.clone())
+        .expect("acquire")
+        .expect("primary");
+
+    cx.update(|cx| {
+        Theme::light().install(cx);
+        pica_ui::components::init(cx);
+        manual_saving_only(cx);
+    });
+    let (primary, cx) = cx.add_window_view(WorkbenchView::new);
+    primary.update_in(cx, |view, window, cx| {
+        view.open_folder(&first, window, cx).expect("folder");
+    });
+    cx.executor().allow_parking();
+    let workbench = primary.clone();
+    cx.update(|raw_window, cx| {
+        let handle = WorkbenchWindow::new(raw_window.window_handle(), workbench);
+        serve_ipc(instance, handle, cx);
+    });
+
+    let client_endpoint = endpoint.clone();
+    let desktop_second = second.clone();
+    let live_second = second.clone();
+    let first_note = first.join("first.md");
+    let (done_tx, done_rx) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let result = (|| -> Result<(), String> {
+            let mut desktop = IpcClient::connect(&client_endpoint, ClientKind::Desktop)
+                .map_err(|error| error.to_string())?;
+            for path in [
+                desktop_second.clone(),
+                desktop_second.clone(),
+                first_note.clone(),
+            ] {
+                assert_eq!(
+                    desktop
+                        .request(&Request::Open { path })
+                        .map_err(|error| error.to_string())?,
+                    Response::Opened
+                );
+            }
+
+            let mut mcp = IpcClient::connect_workspace(&client_endpoint, live_second)
+                .map_err(|error| error.to_string())?;
+            let Response::Mcp {
+                message: Some(initialized),
+            } = mcp
+                .request(&Request::Mcp {
+                    message: "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"second-window-test\",\"version\":\"1\"}}}".to_owned(),
+                })
+                .map_err(|error| error.to_string())?
+            else {
+                return Err("the second workspace did not answer MCP".to_owned());
+            };
+            let initialized: serde_json::Value =
+                serde_json::from_str(&initialized).map_err(|error| error.to_string())?;
+            assert_eq!(initialized["id"], 7);
+            assert!(initialized["result"]["serverInfo"].is_object());
+            Ok(())
+        })();
+        done_tx.send(()).expect("done signal");
+        result
+    });
+    drive_until(cx, || done_rx.try_recv().is_ok(), "second workspace open");
+    let client_result = worker.join().expect("client thread");
+    let window_count = cx.windows().len();
+    assert_eq!(window_count, 2, "repeated opens reuse the window");
+    client_result.expect("client checks");
+
+    assert_eq!(
+        primary.read_with(cx, |view, cx| {
+            view.active_document().and_then(|doc| {
+                view.model().and_then(|model| {
+                    model
+                        .read(cx)
+                        .session()
+                        .document_path(doc)
+                        .map(|path| path.as_str().to_owned())
+                })
+            })
+        }),
+        Some("first.md".to_owned()),
+        "opening the first workspace routes back to its original window"
+    );
+
+    for window in cx.windows() {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .expect("close workbench");
+    }
+    drive_until(
+        cx,
+        || !endpoint.socket_path().exists(),
+        "IPC shutdown after all windows close",
+    );
+    assert!(cx.windows().is_empty());
+}

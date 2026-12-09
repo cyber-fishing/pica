@@ -101,6 +101,16 @@ fn new_file_creates_the_first_free_untitled_name_and_opens_it(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn new_window_action_opens_another_workbench(cx: &mut TestAppContext) {
+    let (_fx, cx) = fixture(cx);
+
+    cx.dispatch_action(keymap::NewWindow);
+    cx.run_until_parked();
+
+    assert_eq!(cx.windows().len(), 2);
+}
+
+#[gpui::test]
 fn zoom_chords_step_the_persisted_editor_font_size(cx: &mut TestAppContext) {
     let (fx, cx) = fixture(cx);
     cx.simulate_keystrokes("secondary-=");

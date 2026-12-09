@@ -9,7 +9,7 @@ use crate::components::{self, ToastKind};
 use crate::i18n;
 use crate::keymap::{
     About, ActivateLastTab, ActivateTab, ActualSize, ClearRecents, GoToFile, Hide, HideOthers,
-    Minimize, NewFile, OpenFile, OpenRecent, ShowAll, ZoomIn, ZoomOut, ZoomWindow,
+    Minimize, NewFile, NewWindow, OpenFile, OpenRecent, ShowAll, ZoomIn, ZoomOut, ZoomWindow,
 };
 use crate::settings::SettingsManager;
 
@@ -19,6 +19,9 @@ type Command = fn(&mut WorkbenchView, &mut Window, &mut Context<WorkbenchView>);
 /// menu commands that do not belong to one workbench element.
 pub fn install_app_actions(cx: &mut App) {
     workbench_command::<NewFile>(cx, |view, window, cx| view.new_file(window, cx));
+    workbench_command::<NewWindow>(cx, |view, _, cx| {
+        view.open_workbench_in_new_window(cx);
+    });
     workbench_command::<OpenFile>(cx, |view, window, cx| view.choose_file(window, cx));
     workbench_command::<About>(cx, show_about);
     crate::official_plugins::install_app_actions(cx);

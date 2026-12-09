@@ -924,8 +924,9 @@ mod rendering {
         render_frames(cx, window);
         cx.update_window(window, |_, window, cx| {
             // AppMenu's facade children retain the registered menu order.
+            // New Window adds one stop before Open Recent.
             window.click(("app-menu", 1usize), cx);
-            for _ in 0..5 {
+            for _ in 0..6 {
                 window.press("down", cx);
             }
             window.press("right", cx);
