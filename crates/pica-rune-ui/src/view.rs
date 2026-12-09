@@ -538,7 +538,7 @@ fn document_view<S: WindowHost>(
                         .key(EDITOR_KEY)
                         .role("textbox")
                         .label(format!(
-                            "Edit {path}. Keyboard editing; pointer clicks focus without moving the caret."
+                            "Edit {path}. Keyboard editing; pointer clicks place the caret, dragging selects."
                         ))
                         .focusable(true)
                         .autofocus()
@@ -559,6 +559,8 @@ fn document_view<S: WindowHost>(
                             }
                         })
                         .on_key(input::key::<S>)
+                        .on_any_press(crate::pointer::press::<S>)
+                        .on_pointer_move_local(crate::pointer::drag::<S>)
                         .child(body),
                 ),
         )

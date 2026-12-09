@@ -114,6 +114,12 @@ pub(crate) struct WindowState {
     /// This window's settings draft; the shared session holds at most one
     /// preview and this window's drop releases only its own.
     pub(crate) settings_panel: crate::settings::SettingsPanel,
+    /// The drag anchor of an in-progress pointer selection: `Some` only
+    /// between a primary press that hit a document leaf and the next press.
+    /// The anchor itself lives in the pane's selection; this is the
+    /// drag-active marker that keeps a drag starting on empty paper from
+    /// extending a stale selection.
+    pub(crate) pointer_anchor: Option<pica_buffer::BufferOffset>,
 }
 
 impl WindowState {
@@ -135,6 +141,7 @@ impl WindowState {
             search_open: false,
             search_host: SearchHost::new(),
             settings_panel: crate::settings::SettingsPanel::new(key, settings),
+            pointer_anchor: None,
         })
     }
 }

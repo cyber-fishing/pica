@@ -13,6 +13,7 @@ mod input;
 #[cfg(test)]
 mod input_runtime;
 mod navigation;
+mod pointer;
 mod search_host;
 mod settings;
 mod settings_host;
