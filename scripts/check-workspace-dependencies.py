@@ -26,12 +26,18 @@ PRODUCTION = {
     "pica-mcp": {"pica-buffer", "pica-editor", "pica-export", "pica-markdown", "pica-workspace"},
     "pica-media": set(),
     "pica-media-avf": {"pica-media"},
-    "pica-workbench": {"pica-buffer", "pica-editor", "pica-mcp", "pica-workspace"},
+    "pica-workbench": {
+        "pica-buffer", "pica-editor", "pica-export", "pica-markdown",
+        "pica-mcp", "pica-settings", "pica-workspace",
+    },
     "pica-pdf": set(),
     "pica-publish": {"pica-export", "pica-git", "pica-settings", "pica-workspace"},
     "pica-release": set(),
     "pica-rune-ui": {
-        "pica-buffer", "pica-editor", "pica-settings", "pica-workbench", "pica-workspace",
+        "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
+        "pica-ipc", "pica-lark", "pica-markdown", "pica-mcp", "pica-media",
+        "pica-pdf", "pica-publish", "pica-release", "pica-settings",
+        "pica-workbench", "pica-workspace",
     },
     "pica-settings": set(),
     "pica-ui": {

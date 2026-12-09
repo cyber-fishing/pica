@@ -121,9 +121,11 @@ impl Fixture {
             key, MAIN_WINDOW_KEY,
             "Rune reports the secondary window's own key"
         );
+        let row_key =
+            crate::files_panel::row_key(&self.runtime.state.workspace.resolve(relative).unwrap());
         self.runtime
             .with_window(&key, |window| {
-                window.click(&format!("navigation-file-{relative}"));
+                window.click(&row_key);
             })
             .expect("secondary window stays open");
         key

@@ -1,0 +1,409 @@
+//! Background media import pipeline for clipboard images, file pickers, and
+//! external OS file drops (`on_drop_files`).
+//!
+//! Files are copied & content-hashed into `settings.files.asset_directory` off
+//! the UI thread via `pica_workspace::AssetStore`, with `DocumentSession::track`
+//! anchoring the insertion range across concurrent user edits and undo/redo.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+
+use pica_buffer::{SelectionSet, TextEdit, Timestamp, Transaction, TransactionOrigin};
+use pica_editor::{DocumentSession, PaneId, TrackId};
+use pica_workspace::{
+    AssetError, AssetStore, DocumentId, ImportHooks, StoredAsset, WorkspacePath, WorkspaceSession,
+    is_importable_media_path,
+};
+use rune::Waker;
+
+/// Minimum file size (8 MiB) before reporting byte-level progress updates.
+pub(crate) const PROGRESS_MIN_BYTES: u64 = 8 * 1024 * 1024;
+
+/// Cancellable flag shared between the UI task center and a media import worker.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct ImportCancel(Arc<AtomicBool>);
+
+impl ImportCancel {
+    /// Creates a new uncancelled handle.
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Signals cancellation.
+    pub(crate) fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    /// Whether cancellation was requested.
+    #[must_use]
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Classified desktop file drop against a Markdown document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PartitionedDrop {
+    /// Media files to import into the workspace asset directory.
+    pub media: Vec<PathBuf>,
+    /// Non-media workspace files to insert as relative Markdown links.
+    pub workspace_links: Vec<String>,
+    /// Files outside the workspace (non-media) that were skipped.
+    pub skipped: Vec<PathBuf>,
+}
+
+/// Partitions externally dropped desktop paths into media imports, relative
+/// workspace links, and skipped external non-media files.
+#[must_use]
+pub(crate) fn partition_dropped_files(
+    workspace: &WorkspaceSession,
+    document: &WorkspacePath,
+    paths: &[PathBuf],
+    note_media_enabled: bool,
+) -> PartitionedDrop {
+    let mut out = PartitionedDrop {
+        media: Vec::new(),
+        workspace_links: Vec::new(),
+        skipped: Vec::new(),
+    };
+    for path in paths {
+        if note_media_enabled && is_importable_media_path(path) {
+            out.media.push(path.clone());
+        } else if let Some(link) = workspace.file_link(document, path) {
+            out.workspace_links.push(link);
+        } else {
+            out.skipped.push(path.clone());
+        }
+    }
+    out
+}
+
+/// Message sent from an import worker back to the UI thread.
+#[derive(Debug)]
+pub(crate) enum ImportEvent {
+    /// Byte progress on one file in the batch.
+    Progress {
+        /// Batch generation ID.
+        job_id: u64,
+        /// Completed bytes for the current file.
+        done: u64,
+        /// Total bytes for the current file.
+        total: u64,
+        /// Current file index (1-based) and batch size.
+        item: usize,
+        /// Total items in batch.
+        count: usize,
+    },
+    /// Batch finished (possibly partially when cancelled or some items failed).
+    Finished(ImportBatchResult),
+}
+
+/// Result of one background media import batch.
+#[derive(Debug)]
+pub(crate) struct ImportBatchResult {
+    /// Job identity.
+    pub job_id: u64,
+    /// Target document identity.
+    pub document: DocumentId,
+    /// Target pane identity.
+    pub pane: PaneId,
+    /// Tracked insertion selection in the document session.
+    pub track: TrackId,
+    /// Successfully stored assets whose Markdown references should be inserted.
+    pub stored: Vec<StoredAsset>,
+    /// Non-fatal per-file errors.
+    pub errors: Vec<String>,
+    /// Whether the batch stopped early due to cancellation.
+    pub cancelled: bool,
+}
+
+/// Host managing background media import batches for a window.
+pub(crate) struct MediaImportHost {
+    next_id: u64,
+    tx: mpsc::Sender<ImportEvent>,
+    rx: mpsc::Receiver<ImportEvent>,
+    waker: Option<Waker>,
+    active_cancel: Option<(u64, ImportCancel)>,
+    pending_insertions: Vec<ImportBatchResult>,
+}
+
+impl Default for MediaImportHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MediaImportHost {
+    /// Creates an idle media import host.
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            next_id: 1,
+            tx,
+            rx,
+            waker: None,
+            active_cancel: None,
+            pending_insertions: Vec::new(),
+        }
+    }
+
+    /// Installs the Rune waker so completed imports wake `poll`.
+    pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// Cancels the currently active import batch, if any.
+    pub(crate) fn cancel_active(&mut self) {
+        if let Some((_, cancel)) = &self.active_cancel {
+            cancel.cancel();
+        }
+    }
+
+    /// Imports raw PNG bytes (from clipboard paste) off the UI thread.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn import_png_bytes(
+        &mut self,
+        workspace: &WorkspaceSession,
+        document: DocumentId,
+        pane: PaneId,
+        doc_path: WorkspacePath,
+        asset_dir: &str,
+        track: TrackId,
+        png_bytes: Vec<u8>,
+    ) -> Result<u64, AssetError> {
+        let store = AssetStore::new(workspace.root(), asset_dir)?;
+        let job_id = self.allocate_job();
+        let tx = self.tx.clone();
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-import-png", move || {
+            let mut stored = Vec::new();
+            let mut errors = Vec::new();
+            match store.import_bytes(&doc_path, &png_bytes) {
+                Ok(asset) => stored.push(asset),
+                Err(error) => errors.push(error.to_string()),
+            }
+            let _ = tx.send(ImportEvent::Finished(ImportBatchResult {
+                job_id,
+                document,
+                pane,
+                track,
+                stored,
+                errors,
+                cancelled: false,
+            }));
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        Ok(job_id)
+    }
+
+    /// Imports one or more media files off the UI thread with progress & cancellation.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn import_files(
+        &mut self,
+        workspace: &WorkspaceSession,
+        document: DocumentId,
+        pane: PaneId,
+        doc_path: WorkspacePath,
+        asset_dir: &str,
+        track: TrackId,
+        files: Vec<PathBuf>,
+    ) -> Result<(u64, ImportCancel), AssetError> {
+        let store = AssetStore::new(workspace.root(), asset_dir)?;
+        let job_id = self.allocate_job();
+        let cancel = ImportCancel::new();
+        self.active_cancel = Some((job_id, cancel.clone()));
+        let tx = self.tx.clone();
+        let waker = self.waker.clone();
+        let worker_cancel = cancel.clone();
+        let _ = rune::task::spawn("pica-import-files", move || {
+            let count = files.len();
+            let mut stored = Vec::new();
+            let mut errors = Vec::new();
+            let mut was_cancelled = false;
+            for (index, file) in files.iter().enumerate() {
+                if worker_cancel.is_cancelled() {
+                    was_cancelled = true;
+                    break;
+                }
+                let item = index + 1;
+                let tx_progress = tx.clone();
+                let waker_progress = waker.clone();
+                let progress_cb = move |done: u64, total: u64| {
+                    if total >= PROGRESS_MIN_BYTES {
+                        let _ = tx_progress.send(ImportEvent::Progress {
+                            job_id,
+                            done,
+                            total,
+                            item,
+                            count,
+                        });
+                        if let Some(w) = &waker_progress {
+                            w();
+                        }
+                    }
+                };
+                let hooks = ImportHooks {
+                    cancel: Some(&worker_cancel.0),
+                    progress: Some(&progress_cb),
+                };
+                match store.import_file_with(&doc_path, file, hooks) {
+                    Ok(asset) => stored.push(asset),
+                    Err(AssetError::Cancelled) => {
+                        was_cancelled = true;
+                        break;
+                    }
+                    Err(error) => {
+                        errors.push(format!("{}: {error}", display_name(file)));
+                    }
+                }
+            }
+            let _ = tx.send(ImportEvent::Finished(ImportBatchResult {
+                job_id,
+                document,
+                pane,
+                track,
+                stored,
+                errors,
+                cancelled: was_cancelled,
+            }));
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+        Ok((job_id, cancel))
+    }
+
+    fn allocate_job(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        id
+    }
+
+    /// Drains worker events without blocking.
+    pub(crate) fn drain(&mut self) -> Vec<ImportEvent> {
+        let mut out = Vec::new();
+        while let Ok(event) = self.rx.try_recv() {
+            if let ImportEvent::Finished(ref res) = event
+                && self
+                    .active_cancel
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == res.job_id)
+            {
+                self.active_cancel = None;
+            }
+            out.push(event);
+        }
+        out
+    }
+
+    /// Queues a finished import whose insertion was deferred during IME composition.
+    pub(crate) fn defer_insertion(&mut self, result: ImportBatchResult) {
+        self.pending_insertions.push(result);
+    }
+
+    /// Takes deferred insertions once IME composition ends.
+    pub(crate) fn take_deferred(&mut self) -> Vec<ImportBatchResult> {
+        std::mem::take(&mut self.pending_insertions)
+    }
+}
+
+/// Inserts Markdown references for `stored` assets at `track`'s current mapped
+/// position in `document`, returning a user notice on failure (assets stay saved).
+pub(crate) fn commit_imported_references(
+    document: &mut DocumentSession,
+    pane: PaneId,
+    track: TrackId,
+    stored: &[StoredAsset],
+    timestamp: Timestamp,
+) -> Result<bool, String> {
+    if stored.is_empty() {
+        document.untrack(track);
+        return Ok(false);
+    }
+    let Some(tracked) = document.tracked(track).cloned() else {
+        document.untrack(track);
+        return Err(
+            "Media saved to assets, but the document was replaced before insertion.".to_owned(),
+        );
+    };
+    document.untrack(track);
+    let range = tracked.primary().range();
+    let snippet = stored
+        .iter()
+        .map(|asset| asset.markdown.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let end = range.start + snippet.len();
+    let tx = Transaction::new(vec![TextEdit::replace(range, snippet)])
+        .with_selection(SelectionSet::caret(end))
+        .with_origin(TransactionOrigin::User);
+    document
+        .commit(Some(pane), &tx, Some(document.revision()), timestamp)
+        .map(|_| true)
+        .map_err(|error| format!("Media saved, but reference insertion failed: {error}"))
+}
+
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .map_or_else(|| path.display().to_string(), ToOwned::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pica_buffer::{BufferMetadata, BufferOffset, Rope, Selection};
+    use pica_workspace::WorkspaceConfig;
+
+    #[test]
+    fn tracked_insertion_survives_concurrent_edits_and_inserts_references() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("note.md"), "hello world").expect("write");
+        let ws = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("open");
+        let doc_path = ws.resolve("note.md").expect("path");
+
+        let mut doc = DocumentSession::new(
+            Rope::from("hello world"),
+            BufferMetadata::default(),
+            WorkspaceConfig::default().dialect,
+        );
+        let pane = doc.attach_pane();
+        let track = doc.track(SelectionSet::single(Selection::caret(BufferOffset::new(
+            11,
+        ))));
+
+        // User inserts at beginning while import runs in background.
+        let edit = Transaction::new(vec![TextEdit::insert(BufferOffset::ZERO, "前缀 ")])
+            .with_origin(TransactionOrigin::User);
+        doc.commit(
+            Some(pane),
+            &edit,
+            Some(doc.revision()),
+            Timestamp::from_millis(1),
+        )
+        .expect("concurrent edit");
+
+        let stored = vec![StoredAsset {
+            path: doc_path,
+            destination: "assets/pica-abc.png".to_owned(),
+            markdown: "![](assets/pica-abc.png)".to_owned(),
+            kind: pica_workspace::AssetKind::Image,
+            dimensions: Some((1, 1)),
+            bytes: 67,
+            reused: false,
+        }];
+        let inserted =
+            commit_imported_references(&mut doc, pane, track, &stored, Timestamp::from_millis(2))
+                .expect("commit");
+        assert!(inserted);
+        assert_eq!(
+            doc.text().to_string(),
+            "前缀 hello world![](assets/pica-abc.png)"
+        );
+    }
+}

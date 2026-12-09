@@ -10,8 +10,13 @@ repository.workspace = true
 [dependencies]
 pica-buffer.workspace = true
 pica-editor.workspace = true
+pica-export.workspace = true
+pica-markdown.workspace = true
 pica-mcp.workspace = true
+pica-settings.workspace = true
 pica-workspace.workspace = true
+rust-i18n.workspace = true
+sys-locale.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

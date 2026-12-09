@@ -1,0 +1,1029 @@
+//! Asynchronous Tree-sitter fenced-code highlighting shared across Live and Source modes.
+//!
+//! Markdown block structure always comes from `pica-markdown`; Tree-sitter only
+//! classifies the extracted code body of supported languages (`rust`, `javascript`/`jsx`,
+//! `python`, `json`) into theme-independent [`crate::theme::CodeScope`] ranges.
+//!
+//! When compiled with `--no-default-features` (`not(feature = "syntax-highlighting")`),
+//! the backend compiles cleanly as a zero-overhead stub returning empty spans.
+
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::ops::Range;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
+use pica_editor::{Run, RunStyle};
+use pica_markdown::{RedNode, SyntaxKind};
+use rune::{Waker, task};
+
+use crate::theme::CodeScope;
+
+/// Largest fenced code body submitted to Tree-sitter (256 KiB).
+pub(crate) const MAX_CODE_BYTES: usize = 256 * 1024;
+
+/// Longest single code line submitted to Tree-sitter (4 KiB).
+pub(crate) const MAX_CODE_LINE_BYTES: usize = 4 * 1024;
+
+/// Maximum completed code bodies retained in one [`HighlightStore`].
+const CACHE_CAPACITY: usize = 128;
+
+/// Cancellation bit: a newer document revision or store clear invalidated the job.
+const CANCELLED: usize = 1;
+
+/// Why no Tree-sitter scopes are available for a fenced code body.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum HighlightError {
+    /// The feature is disabled or the requested language has no bundled grammar.
+    #[error("no Tree-sitter grammar is available for this fence")]
+    Unsupported,
+    /// A newer document revision or cache clear cancelled the parse.
+    #[error("highlighting was cancelled after an edit")]
+    Cancelled,
+    /// Tree-sitter failed or panicked while highlighting the source.
+    #[error("Tree-sitter highlighting failed: {0}")]
+    Backend(Arc<str>),
+}
+
+/// One contiguous mapping between code-local UTF-8 bytes and document buffer offsets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CodeSegment {
+    /// Byte range inside [`CodeSource::content`].
+    pub code: Range<usize>,
+    /// Corresponding byte range inside the document [`Rope`].
+    pub buffer: Range<BufferOffset>,
+}
+
+/// Extracted literal code body of a fenced block without fences or quote/list prefixes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CodeSource {
+    /// Exact UTF-8 code bytes passed to Tree-sitter.
+    pub content: Arc<str>,
+    /// Ordered segment mapping back to document buffer offsets.
+    pub segments: Arc<[CodeSegment]>,
+}
+
+impl CodeSource {
+    /// Extracts the code body from `runs` clipped to a CST `CodeBody` range `body`.
+    ///
+    /// Trailing `\r`/`\n` characters are stripped so Live and Source projections share
+    /// the exact same cache key. Returns `None` for empty bodies or bodies exceeding
+    /// [`MAX_CODE_BYTES`] or [`MAX_CODE_LINE_BYTES`].
+    #[must_use]
+    pub(crate) fn from_runs(text: &Rope, body: &Range<BufferOffset>, runs: &[Run]) -> Option<Self> {
+        let mut content = String::new();
+        let mut segments: Vec<CodeSegment> = Vec::new();
+        for run in runs {
+            if !run.style.contains(RunStyle::CODE) || run.style.contains(RunStyle::SYNTAX) {
+                continue;
+            }
+            let buffer = run.range.start.max(body.start)..run.range.end.min(body.end);
+            if buffer.start >= buffer.end {
+                continue;
+            }
+            let start = content.len();
+            content.push_str(&text.slice(buffer.clone()));
+            let code = start..content.len();
+            if let Some(prev) = segments.last_mut()
+                && prev.code.end == code.start
+                && prev.buffer.end == buffer.start
+            {
+                prev.code.end = code.end;
+                prev.buffer.end = buffer.end;
+            } else {
+                segments.push(CodeSegment { code, buffer });
+            }
+        }
+        while content.ends_with(['\n', '\r']) {
+            content.pop();
+            if let Some(last) = segments.last_mut() {
+                last.code.end = last.code.end.saturating_sub(1);
+                last.buffer.end = BufferOffset::new(last.buffer.end.get().saturating_sub(1));
+                if last.code.is_empty() {
+                    segments.pop();
+                }
+            }
+        }
+        if !within_limits(&content) {
+            return None;
+        }
+        Some(Self {
+            content: Arc::from(content),
+            segments: Arc::from(segments),
+        })
+    }
+
+    /// Builds a [`CodeSource`] directly from contiguous code text anchored at `origin`.
+    #[must_use]
+    pub(crate) fn from_plain(code: &str, origin: BufferOffset) -> Option<Self> {
+        let trimmed = code.trim_end_matches(['\n', '\r']);
+        if !within_limits(trimmed) {
+            return None;
+        }
+        let len = trimmed.len();
+        Some(Self {
+            content: Arc::from(trimmed),
+            segments: Arc::from([CodeSegment {
+                code: 0..len,
+                buffer: origin..(origin + len),
+            }]),
+        })
+    }
+
+    /// Maps one code-local UTF-8 byte range to document buffer ranges, splitting cleanly
+    /// across container prefixes (blockquotes, lists, callouts).
+    #[must_use]
+    pub(crate) fn map_scope(&self, range: &Range<usize>, scope: CodeScope) -> Vec<BufferScopeSpan> {
+        let mut mapped: Vec<BufferScopeSpan> = Vec::new();
+        for segment in self.segments.iter() {
+            let start = range.start.max(segment.code.start);
+            let end = range.end.min(segment.code.end);
+            if start >= end {
+                continue;
+            }
+            let buf_start = segment.buffer.start + (start - segment.code.start);
+            let buf_end = segment.buffer.start + (end - segment.code.start);
+            if let Some(prev) = mapped.last_mut()
+                && prev.scope == scope
+                && prev.range.end == buf_start
+            {
+                prev.range.end = buf_end;
+            } else {
+                mapped.push(BufferScopeSpan {
+                    range: buf_start..buf_end,
+                    scope,
+                });
+            }
+        }
+        mapped
+    }
+}
+
+fn within_limits(content: &str) -> bool {
+    !content.is_empty()
+        && content.len() <= MAX_CODE_BYTES
+        && !content
+            .as_bytes()
+            .split(|byte| *byte == b'\n')
+            .any(|line| line.len() > MAX_CODE_LINE_BYTES)
+}
+
+/// Finds the literal `SyntaxKind::CodeBody` range beneath a top-level CST block,
+/// including fenced blocks nested inside quotes, lists, or callouts.
+#[must_use]
+pub(crate) fn code_body_range(block: &RedNode) -> Option<Range<BufferOffset>> {
+    let mut stack = vec![block.clone()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == SyntaxKind::CodeBody {
+            return Some(node.range());
+        }
+        let mut children: Vec<_> = node.child_nodes().collect();
+        stack.extend(children.drain(..).rev());
+    }
+    None
+}
+
+/// One semantic highlight span over code-local UTF-8 byte offsets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScopeSpan {
+    /// Byte range inside [`CodeSource::content`].
+    pub range: Range<usize>,
+    /// Semantic token scope mapped to theme colors during paint.
+    pub scope: CodeScope,
+}
+
+/// One semantic highlight span mapped back into original document [`BufferOffset`]s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BufferScopeSpan {
+    /// Byte range inside the document [`Rope`].
+    pub range: Range<BufferOffset>,
+    /// Semantic token scope mapped to theme colors during paint.
+    pub scope: CodeScope,
+}
+
+/// Revision-independent cache key for highlighted code bodies.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CodeKey {
+    /// Digest of the extracted code content.
+    pub content_hash: u64,
+    /// Canonical grammar ID (`"rust"`, `"javascript"`, `"python"`, `"json"`).
+    pub language: Arc<str>,
+    /// Byte length of the extracted code content.
+    pub content_len: usize,
+}
+
+impl CodeKey {
+    /// Computes the content-addressed cache key for `source` and canonical `language`.
+    #[must_use]
+    pub(crate) fn new(source: &CodeSource, language: Arc<str>) -> Self {
+        let mut hasher = DefaultHasher::new();
+        source.content.hash(&mut hasher);
+        Self {
+            content_hash: hasher.finish(),
+            language,
+            content_len: source.content.len(),
+        }
+    }
+}
+
+/// Cache slot read during view construction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum HighlightSlot {
+    /// Background Tree-sitter job is in flight.
+    Pending,
+    /// Highlighting completed with code-local semantic spans.
+    Ready(Arc<[ScopeSpan]>),
+    /// Grammar failed or was cancelled/unsupported.
+    Failed,
+}
+
+/// Snapshot of [`HighlightStore`] cache counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HighlightCacheStats {
+    /// Jobs currently in flight.
+    pub pending: usize,
+    /// Cached finished code bodies with scopes.
+    pub ready: usize,
+    /// Cached failed code bodies.
+    pub failed: usize,
+    /// Total pending jobs cancelled due to revision advances or clears.
+    pub cancelled: usize,
+}
+
+/// Normalizes a fenced code block language tag into a supported canonical grammar ID.
+///
+/// Returns `None` for unsupported languages or when the `syntax-highlighting` feature
+/// is disabled.
+#[must_use]
+pub(crate) fn canonical_language(language: &str) -> Option<&'static str> {
+    backend::canonical_language(language)
+}
+
+/// Synchronously highlights `code` in `language`, enforcing [`MAX_CODE_BYTES`] and
+/// [`MAX_CODE_LINE_BYTES`].
+///
+/// Under `--no-default-features`, returns `Ok(Vec::new())` cleanly.
+pub(crate) fn highlight_sync(language: &str, code: &str) -> Result<Vec<ScopeSpan>, HighlightError> {
+    backend::highlight_sync(language, code)
+}
+
+#[derive(Clone)]
+struct HighlightRequest {
+    id: u64,
+    key: CodeKey,
+    source: CodeSource,
+    cancel: Arc<AtomicUsize>,
+}
+
+enum Entry {
+    Pending {
+        id: u64,
+        revision: Revision,
+        cancel: Arc<AtomicUsize>,
+        used: u64,
+    },
+    Ready {
+        spans: Arc<[ScopeSpan]>,
+        used: u64,
+    },
+    Failed {
+        message: Arc<str>,
+        used: u64,
+    },
+}
+
+impl Entry {
+    fn used(&self) -> u64 {
+        match self {
+            Self::Pending { used, .. } | Self::Ready { used, .. } | Self::Failed { used, .. } => {
+                *used
+            }
+        }
+    }
+
+    fn touch(&mut self, used: u64) {
+        match self {
+            Self::Pending { used: at, .. }
+            | Self::Ready { used: at, .. }
+            | Self::Failed { used: at, .. } => *at = used,
+        }
+    }
+
+    fn is_pending(&self) -> bool {
+        matches!(self, Self::Pending { .. })
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    entries: HashMap<CodeKey, Entry>,
+    landed: Vec<(HighlightRequest, Result<Vec<ScopeSpan>, HighlightError>)>,
+    waker: Option<Waker>,
+    clock: u64,
+    next_id: u64,
+    cancelled: usize,
+}
+
+impl Inner {
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.saturating_add(1);
+        self.clock
+    }
+
+    fn evict(&mut self) {
+        loop {
+            let finished = self
+                .entries
+                .values()
+                .filter(|entry| !entry.is_pending())
+                .count();
+            if finished <= CACHE_CAPACITY {
+                break;
+            }
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| !entry.is_pending())
+                .min_by_key(|(_, entry)| entry.used())
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => {
+                    self.entries.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+}
+
+/// Async, content-hash-cached Tree-sitter highlighter shared across Live and Source views.
+#[derive(Clone, Default)]
+pub(crate) struct HighlightStore {
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl HighlightStore {
+    /// Creates an empty highlight store.
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Installs or replaces the Rune waker notified when a background parse lands.
+    pub(crate) fn install_waker(&self, waker: Waker) {
+        lock(&self.inner).waker = Some(waker);
+    }
+
+    /// Looks up cached scopes for `(source, language)`, spawning one background
+    /// Tree-sitter job on a cache miss.
+    ///
+    /// Returns `None` when `language` is unsupported or when `syntax-highlighting`
+    /// is disabled at compile time.
+    #[must_use]
+    pub(crate) fn lookup(
+        &self,
+        source: &CodeSource,
+        language: &str,
+        revision: Revision,
+    ) -> Option<(CodeKey, HighlightSlot)> {
+        let canonical = canonical_language(language)?;
+        let key = CodeKey::new(source, Arc::from(canonical));
+        let request = {
+            let mut inner = lock(&self.inner);
+            let used = inner.tick();
+            if let Some(entry) = inner.entries.get_mut(&key) {
+                entry.touch(used);
+                let slot = match entry {
+                    Entry::Pending { .. } => HighlightSlot::Pending,
+                    Entry::Ready { spans, .. } => HighlightSlot::Ready(Arc::clone(spans)),
+                    Entry::Failed { .. } => HighlightSlot::Failed,
+                };
+                return Some((key, slot));
+            }
+            inner.next_id = inner.next_id.saturating_add(1);
+            let id = inner.next_id;
+            let cancel = Arc::new(AtomicUsize::new(0));
+            inner.entries.insert(
+                key.clone(),
+                Entry::Pending {
+                    id,
+                    revision,
+                    cancel: Arc::clone(&cancel),
+                    used,
+                },
+            );
+            HighlightRequest {
+                id,
+                key: key.clone(),
+                source: source.clone(),
+                cancel,
+            }
+        };
+        self.spawn_request(request);
+        Some((key, HighlightSlot::Pending))
+    }
+
+    /// Returns document-buffer semantic spans for `source` if already cached, or an empty
+    /// vector while pending, failed, unsupported, or compiled without `syntax-highlighting`.
+    #[must_use]
+    pub(crate) fn spans_for_source(
+        &self,
+        source: &CodeSource,
+        language: &str,
+        revision: Revision,
+    ) -> Vec<BufferScopeSpan> {
+        let Some((_, HighlightSlot::Ready(spans))) = self.lookup(source, language, revision) else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(spans.len());
+        for span in spans.iter() {
+            out.extend(source.map_scope(&span.range, span.scope));
+        }
+        out
+    }
+
+    /// Cancels pending jobs started for older document revisions while preserving
+    /// content-addressed ready entries.
+    pub(crate) fn advance_revision(&self, revision: Revision) {
+        let mut inner = lock(&self.inner);
+        let stale: Vec<CodeKey> = inner
+            .entries
+            .iter()
+            .filter_map(|(key, entry)| match entry {
+                Entry::Pending {
+                    revision: at,
+                    cancel,
+                    ..
+                } if *at != revision => {
+                    cancel.store(CANCELLED, Ordering::SeqCst);
+                    Some(key.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        inner.cancelled = inner.cancelled.saturating_add(stale.len());
+        for key in stale {
+            inner.entries.remove(&key);
+        }
+    }
+
+    /// Commits landed background results into the cache. Returns `true` when any slot changed.
+    pub(crate) fn poll(&self) -> bool {
+        let mut inner = lock(&self.inner);
+        let landed = std::mem::take(&mut inner.landed);
+        let mut changed = false;
+        for (request, outcome) in landed {
+            let current = inner.entries.get(&request.key).is_some_and(|entry| {
+                matches!(
+                    entry,
+                    Entry::Pending { id, cancel, .. }
+                        if *id == request.id && Arc::ptr_eq(cancel, &request.cancel)
+                )
+            });
+            if !current {
+                continue;
+            }
+            let used = inner.tick();
+            let entry = match outcome {
+                Ok(spans) => Entry::Ready {
+                    spans: Arc::from(spans),
+                    used,
+                },
+                Err(error) => Entry::Failed {
+                    message: Arc::from(error.to_string()),
+                    used,
+                },
+            };
+            inner.entries.insert(request.key, entry);
+            inner.evict();
+            changed = true;
+        }
+        changed
+    }
+
+    /// Cancels every pending job and drops all cached scopes.
+    pub(crate) fn clear(&self) {
+        let mut inner = lock(&self.inner);
+        let mut cancelled = 0_usize;
+        for entry in inner.entries.values() {
+            if let Entry::Pending { cancel, .. } = entry {
+                cancel.store(CANCELLED, Ordering::SeqCst);
+                cancelled += 1;
+            }
+        }
+        inner.cancelled = inner.cancelled.saturating_add(cancelled);
+        inner.entries.clear();
+        inner.landed.clear();
+    }
+
+    /// Returns the cached failure reason for `key`, if any.
+    #[must_use]
+    pub(crate) fn failure(&self, key: &CodeKey) -> Option<Arc<str>> {
+        let inner = lock(&self.inner);
+        match inner.entries.get(key)? {
+            Entry::Failed { message, .. } => Some(Arc::clone(message)),
+            _ => None,
+        }
+    }
+
+    /// Returns cache statistics.
+    #[must_use]
+    pub(crate) fn stats(&self) -> HighlightCacheStats {
+        let inner = lock(&self.inner);
+        HighlightCacheStats {
+            pending: inner.entries.values().filter(|e| e.is_pending()).count(),
+            ready: inner
+                .entries
+                .values()
+                .filter(|e| matches!(e, Entry::Ready { .. }))
+                .count(),
+            failed: inner
+                .entries
+                .values()
+                .filter(|e| matches!(e, Entry::Failed { .. }))
+                .count(),
+            cancelled: inner.cancelled,
+        }
+    }
+
+    /// Returns `true` when no background highlighting job is pending or unpolled.
+    #[must_use]
+    pub(crate) fn is_settled(&self) -> bool {
+        let inner = lock(&self.inner);
+        inner.landed.is_empty() && !inner.entries.values().any(Entry::is_pending)
+    }
+
+    fn spawn_request(&self, request: HighlightRequest) {
+        let store = self.clone();
+        let fallback = request.clone();
+        let work = move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                backend::render(&request)
+            }))
+            .unwrap_or_else(|_| Err(HighlightError::Backend(Arc::from("highlighter panicked"))));
+            store.land(request, outcome);
+        };
+        if task::spawn("pica-highlight", work).is_err() {
+            self.land(
+                fallback,
+                Err(HighlightError::Backend(Arc::from(
+                    "could not spawn highlight worker",
+                ))),
+            );
+        }
+    }
+
+    fn land(&self, request: HighlightRequest, outcome: Result<Vec<ScopeSpan>, HighlightError>) {
+        let waker = {
+            let mut inner = lock(&self.inner);
+            inner.landed.push((request, outcome));
+            inner.waker.clone()
+        };
+        if let Some(wake) = waker {
+            wake();
+        }
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(feature = "syntax-highlighting")]
+mod backend {
+    use std::cell::RefCell;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, OnceLock};
+
+    use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
+
+    use super::{CANCELLED, HighlightError, HighlightRequest, ScopeSpan, within_limits};
+    use crate::theme::CodeScope;
+
+    thread_local! {
+        static HIGHLIGHTER: RefCell<Highlighter> = RefCell::new(Highlighter::new());
+    }
+
+    const HIGHLIGHT_NAMES: &[&str] = &[
+        "attribute",
+        "boolean",
+        "character",
+        "comment",
+        "comment.documentation",
+        "constant",
+        "constant.builtin",
+        "constructor",
+        "embedded",
+        "escape",
+        "field",
+        "float",
+        "function",
+        "function.builtin",
+        "function.macro",
+        "function.method",
+        "keyword",
+        "label",
+        "method",
+        "module",
+        "number",
+        "operator",
+        "property",
+        "property.builtin",
+        "punctuation",
+        "punctuation.bracket",
+        "punctuation.delimiter",
+        "punctuation.special",
+        "string",
+        "string.escape",
+        "string.regexp",
+        "string.special",
+        "string.special.symbol",
+        "tag",
+        "type",
+        "type.builtin",
+        "type.parameter",
+        "variable",
+        "variable.builtin",
+        "variable.member",
+        "variable.parameter",
+    ];
+
+    struct LanguageConfig {
+        id: &'static str,
+        config: HighlightConfiguration,
+    }
+
+    static CONFIGURATIONS: OnceLock<Result<Vec<LanguageConfig>, String>> = OnceLock::new();
+
+    pub(super) fn canonical_language(language: &str) -> Option<&'static str> {
+        let lower = language.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "rust" | "rs" => Some("rust"),
+            "javascript" | "js" | "jsx" | "mjs" | "cjs" | "node" => Some("javascript"),
+            "python" | "py" | "python3" => Some("python"),
+            "json" | "jsonc" => Some("json"),
+            _ => None,
+        }
+    }
+
+    fn scope_from_capture(name: &str) -> Option<CodeScope> {
+        let root = name.split('.').next().unwrap_or(name);
+        match root {
+            "keyword" => Some(CodeScope::Keyword),
+            "string" => Some(CodeScope::String),
+            "number" | "boolean" | "float" => Some(CodeScope::Number),
+            "comment" => Some(CodeScope::Comment),
+            "function" | "method" => Some(CodeScope::Function),
+            "type" | "module" | "constructor" => Some(CodeScope::Type),
+            "variable" | "label" => Some(CodeScope::Variable),
+            "property" | "field" => Some(CodeScope::Property),
+            "operator" => Some(CodeScope::Operator),
+            "punctuation" => Some(CodeScope::Punctuation),
+            "constant" => Some(CodeScope::Constant),
+            "tag" => Some(CodeScope::Tag),
+            "attribute" => Some(CodeScope::Attribute),
+            "escape" | "character" => Some(CodeScope::Escape),
+            "embedded" => Some(CodeScope::Embedded),
+            _ => None,
+        }
+    }
+
+    fn build_config(id: &'static str) -> Result<HighlightConfiguration, String> {
+        let mut config = match id {
+            "rust" => HighlightConfiguration::new(
+                tree_sitter_rust::LANGUAGE.into(),
+                "rust",
+                tree_sitter_rust::HIGHLIGHTS_QUERY,
+                tree_sitter_rust::INJECTIONS_QUERY,
+                "",
+            ),
+            "javascript" => HighlightConfiguration::new(
+                tree_sitter_javascript::LANGUAGE.into(),
+                "javascript",
+                &format!(
+                    "{}\n{}",
+                    tree_sitter_javascript::HIGHLIGHT_QUERY,
+                    tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+                ),
+                tree_sitter_javascript::INJECTIONS_QUERY,
+                tree_sitter_javascript::LOCALS_QUERY,
+            ),
+            "python" => HighlightConfiguration::new(
+                tree_sitter_python::LANGUAGE.into(),
+                "python",
+                tree_sitter_python::HIGHLIGHTS_QUERY,
+                "",
+                "",
+            ),
+            "json" => HighlightConfiguration::new(
+                tree_sitter_json::LANGUAGE.into(),
+                "json",
+                tree_sitter_json::HIGHLIGHTS_QUERY,
+                "",
+                "",
+            ),
+            _ => return Err(format!("unknown canonical language {id}")),
+        }
+        .map_err(|error| error.to_string())?;
+        config.configure(HIGHLIGHT_NAMES);
+        Ok(config)
+    }
+
+    fn configurations() -> Result<&'static [LanguageConfig], Arc<str>> {
+        CONFIGURATIONS
+            .get_or_init(|| {
+                ["rust", "javascript", "python", "json"]
+                    .into_iter()
+                    .map(|id| {
+                        Ok(LanguageConfig {
+                            id,
+                            config: build_config(id)?,
+                        })
+                    })
+                    .collect()
+            })
+            .as_ref()
+            .map(Vec::as_slice)
+            .map_err(|error| Arc::from(error.as_str()))
+    }
+
+    pub(super) fn render(request: &HighlightRequest) -> Result<Vec<ScopeSpan>, HighlightError> {
+        run_highlight(
+            request.key.language.as_ref(),
+            request.source.content.as_ref(),
+            &request.cancel,
+        )
+    }
+
+    pub(super) fn highlight_sync(
+        language: &str,
+        code: &str,
+    ) -> Result<Vec<ScopeSpan>, HighlightError> {
+        let Some(canonical) = canonical_language(language) else {
+            return Err(HighlightError::Unsupported);
+        };
+        let trimmed = code.trim_end_matches(['\n', '\r']);
+        if !within_limits(trimmed) {
+            return Ok(Vec::new());
+        }
+        let cancel = AtomicUsize::new(0);
+        run_highlight(canonical, trimmed, &cancel)
+    }
+
+    fn run_highlight(
+        canonical: &str,
+        source_text: &str,
+        cancel: &AtomicUsize,
+    ) -> Result<Vec<ScopeSpan>, HighlightError> {
+        if cancel.load(Ordering::SeqCst) & CANCELLED != 0 {
+            return Err(HighlightError::Cancelled);
+        }
+        let configs = configurations().map_err(HighlightError::Backend)?;
+        let config = configs
+            .iter()
+            .find(|cfg| cfg.id == canonical)
+            .ok_or(HighlightError::Unsupported)?;
+        let bytes = source_text.as_bytes();
+        HIGHLIGHTER.with(|cell| {
+            let mut highlighter = cell.borrow_mut();
+            highlighter.parser.reset();
+            let events = highlighter
+                .highlight(&config.config, bytes, Some(cancel), |_| None)
+                .map_err(|error| HighlightError::Backend(Arc::from(error.to_string())))?;
+            let mut active = Vec::new();
+            let mut spans: Vec<ScopeSpan> = Vec::new();
+            for event in events {
+                let event = event.map_err(|error| {
+                    if cancel.load(Ordering::SeqCst) != 0 {
+                        HighlightError::Cancelled
+                    } else {
+                        HighlightError::Backend(Arc::from(error.to_string()))
+                    }
+                })?;
+                match event {
+                    HighlightEvent::HighlightStart(hl) => active.push(hl),
+                    HighlightEvent::HighlightEnd => {
+                        active.pop();
+                    }
+                    HighlightEvent::Source { start, end } => {
+                        if start >= end || end > bytes.len() {
+                            continue;
+                        }
+                        let Some(scope) = active
+                            .last()
+                            .and_then(|hl| HIGHLIGHT_NAMES.get(hl.0))
+                            .and_then(|name| scope_from_capture(name))
+                        else {
+                            continue;
+                        };
+                        if let Some(prev) = spans.last_mut()
+                            && prev.scope == scope
+                            && prev.range.end == start
+                        {
+                            prev.range.end = end;
+                        } else {
+                            spans.push(ScopeSpan {
+                                range: start..end,
+                                scope,
+                            });
+                        }
+                    }
+                }
+            }
+            highlighter.parser.reset();
+            Ok(spans)
+        })
+    }
+}
+
+#[cfg(not(feature = "syntax-highlighting"))]
+mod backend {
+    use super::{HighlightError, HighlightRequest, ScopeSpan};
+
+    pub(super) fn canonical_language(_language: &str) -> Option<&'static str> {
+        None
+    }
+
+    pub(super) fn render(request: &HighlightRequest) -> Result<Vec<ScopeSpan>, HighlightError> {
+        let _ = &request.source;
+        Ok(Vec::new())
+    }
+
+    pub(super) fn highlight_sync(
+        _language: &str,
+        _code: &str,
+    ) -> Result<Vec<ScopeSpan>, HighlightError> {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use pica_editor::{DisplayMap, ProjectionPolicy, present_block};
+    use pica_markdown::{DialectFlags, SyntaxTree};
+
+    use super::*;
+
+    fn extract_code(markdown: &str, policy: ProjectionPolicy) -> Option<CodeSource> {
+        let text = Rope::from(markdown);
+        let tree = SyntaxTree::parse(&text, DialectFlags::pica());
+        let node = tree.top_level_block(0)?;
+        let body = code_body_range(&node)?;
+        let map = DisplayMap::build(&text, &tree, policy, &[], None);
+        let block = present_block(&text, &tree, &map, 0)?;
+        CodeSource::from_runs(&text, &body, &block.leaves.first()?.runs)
+    }
+
+    #[test]
+    fn live_and_source_projections_share_identical_extracted_code_and_map_cjk_crlf() {
+        let md = "> ```rust\r\n> fn 名() { let s = \"😀\"; }\r\n> ```\r\n";
+        let live = extract_code(md, ProjectionPolicy::LiveWysiwyg).expect("live code");
+        let source = extract_code(md, ProjectionPolicy::RawSource).expect("raw code");
+        assert_eq!(live.content, source.content);
+        assert_eq!(live.content.as_ref(), "fn 名() { let s = \"😀\"; }");
+
+        let pos = live.content.find("名").expect("CJK ident");
+        let mapped = live.map_scope(&(pos..pos + "名".len()), CodeScope::Function);
+        assert_eq!(mapped.len(), 1);
+        let expected_start = md.find("名").unwrap();
+        assert_eq!(mapped[0].range.start.get(), expected_start);
+        assert_eq!(mapped[0].range.end.get(), expected_start + "名".len());
+    }
+
+    #[test]
+    fn oversized_bodies_and_long_lines_are_rejected_cleanly() {
+        let long_line = "x".repeat(MAX_CODE_LINE_BYTES + 1);
+        assert!(CodeSource::from_plain(&long_line, BufferOffset::ZERO).is_none());
+        let huge = "a\n".repeat(MAX_CODE_BYTES / 2 + 1);
+        assert!(CodeSource::from_plain(&huge, BufferOffset::ZERO).is_none());
+    }
+
+    #[cfg(feature = "syntax-highlighting")]
+    mod enabled_tests {
+        use std::thread;
+        use std::time::{Duration, Instant};
+
+        use super::*;
+
+        fn settle(store: &HighlightStore) {
+            let start = Instant::now();
+            while !store.is_settled() {
+                store.poll();
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "highlight store did not settle"
+                );
+                thread::sleep(Duration::from_millis(2));
+            }
+            store.poll();
+        }
+
+        #[test]
+        fn all_four_bundled_grammars_emit_valid_utf8_scopes() {
+            for (lang, code, expected) in [
+                (
+                    "rs",
+                    "// 注释 😀\r\nfn main() { let x = 42; }\r\n",
+                    CodeScope::Comment,
+                ),
+                (
+                    "jsx",
+                    "const App = () => <div className=\"hi\">你好</div>;",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "py",
+                    "# 注释\ndef greet(name):\n    return f\"{name}\"\n",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "json",
+                    "{\"键\": \"值😀\", \"count\": 7}",
+                    CodeScope::Number,
+                ),
+            ] {
+                let spans = highlight_sync(lang, code).expect("grammar highlights");
+                assert!(!spans.is_empty(), "{lang} emitted no spans");
+                assert!(
+                    spans.iter().any(|s| s.scope == expected),
+                    "{lang}: {spans:?}"
+                );
+                for span in &spans {
+                    assert!(span.range.start < span.range.end);
+                    assert!(span.range.end <= code.len());
+                    assert!(code.is_char_boundary(span.range.start));
+                    assert!(code.is_char_boundary(span.range.end));
+                }
+            }
+            assert_eq!(canonical_language("unknown-lang"), None);
+        }
+
+        #[test]
+        fn async_store_caches_across_revisions_and_wakes_host() {
+            let store = HighlightStore::new();
+            let wakes = Arc::new(AtomicUsize::new(0));
+            store.install_waker({
+                let wakes = Arc::clone(&wakes);
+                Arc::new(move || {
+                    wakes.fetch_add(1, Ordering::SeqCst);
+                })
+            });
+
+            let source =
+                CodeSource::from_plain("fn hello() -> u32 { 7 }", BufferOffset::new(10)).unwrap();
+            let (key, slot) = store
+                .lookup(&source, "rs", Revision::new(1))
+                .expect("Rust supported");
+            assert_eq!(slot, HighlightSlot::Pending);
+
+            settle(&store);
+            assert!(wakes.load(Ordering::SeqCst) >= 1);
+            assert_eq!(store.stats().ready, 1);
+
+            let spans = store.spans_for_source(&source, "rust", Revision::new(99));
+            assert!(!spans.is_empty());
+            assert!(spans.iter().all(|s| s.range.start.get() >= 10));
+            assert!(store.failure(&key).is_none());
+
+            store.clear();
+            assert_eq!(store.stats().ready, 0);
+        }
+
+        #[test]
+        fn advance_revision_cancels_stale_pending_jobs() {
+            let store = HighlightStore::new();
+            let source = CodeSource::from_plain("fn old() {}", BufferOffset::ZERO).unwrap();
+            let _ = store.lookup(&source, "rust", Revision::new(1));
+            store.advance_revision(Revision::new(2));
+            assert_eq!(store.stats().cancelled, 1);
+            assert_eq!(store.stats().pending, 0);
+            settle(&store);
+            assert_eq!(
+                store.stats().ready,
+                0,
+                "cancelled job must not populate cache when it lands"
+            );
+        }
+    }
+
+    #[cfg(not(feature = "syntax-highlighting"))]
+    #[test]
+    fn disabled_feature_returns_empty_spans_cleanly() {
+        assert_eq!(canonical_language("rust"), None);
+        assert_eq!(highlight_sync("rust", "fn main() {}").unwrap(), Vec::new());
+        let store = HighlightStore::new();
+        let source = CodeSource::from_plain("fn main() {}", BufferOffset::ZERO).unwrap();
+        assert!(store.lookup(&source, "rust", Revision::new(1)).is_none());
+        assert!(
+            store
+                .spans_for_source(&source, "rust", Revision::new(1))
+                .is_empty()
+        );
+        assert!(!store.poll());
+        assert!(store.is_settled());
+    }
+}

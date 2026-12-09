@@ -19,17 +19,29 @@
 //! with [`workbench_theme`] instead of `WorkbenchTheme::new`.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::mpsc::{self, Receiver, Sender};
 
+use pica_export::{ExportRuntime, RuntimeStatus};
+use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv};
+use pica_release::UpdateCheck;
 use pica_settings::{
-    FONT_SIZE_DEFAULT, Settings, SettingsChange, SettingsError, SettingsNotice, SettingsStore,
-    ThemeSetting, TypographySettings,
+    AgentRole, AutoSaveMode, FONT_SIZE_DEFAULT, FileOpenGesture, FileOpenLocation, Language,
+    MarkdownViewMode, McpWriteMode, PushCommand, Settings, SettingsChange, SettingsError,
+    SettingsNotice, SettingsStore, ThemeSetting, TypographySettings,
 };
+use pica_workbench::actions::rebindable_actions;
+use pica_workbench::keybindings::KeyChord;
 use rune::{
-    Color, Cx, El, InputMode, LiveRegion, Orientation, ScrollSpec, TextEdit, TextStyle, col, el,
-    row, text, text_input,
+    Color, Cx, El, InputMode, LiveRegion, Orientation, ScrollSpec, ShortcutError, TextEdit,
+    TextStyle, Waker, col, el, row, text, text_input,
 };
+use rune_kit::ShortcutRecorderState;
 
+use crate::keybindings::{KeybindingsHost, RebindError, chord_to_rune_shortcut};
+use crate::plugins::PluginTransition;
+use crate::settings_sections::SettingsSection;
 use crate::theme::{WorkbenchTheme, focus_color};
 
 const SETTINGS_PANEL_KEY: &str = "settings-panel";
@@ -337,13 +349,54 @@ pub(crate) fn resolved_dark(preference: ThemeSetting, system_dark: bool) -> bool
     }
 }
 
-/// One window's editable settings draft.
+/// Health-check state for the bundled Pandoc/Typst export runtime.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum ExportHealthState {
+    /// Not yet checked in this session.
+    #[default]
+    Unchecked,
+    /// Verification running on a background worker.
+    Checking,
+    /// Verification finished.
+    Checked(RuntimeStatus),
+}
+
+/// Manual GitHub release check state (`pica-release`).
+#[derive(Clone, Debug, Default)]
+pub(crate) enum UpdateCheckState {
+    /// No check requested yet.
+    #[default]
+    Idle,
+    /// Checking GitHub Releases off-thread.
+    Checking,
+    /// Check finished.
+    Done(Result<UpdateCheck, String>),
+}
+
+/// Feishu `lark-cli` connection probe state.
+#[derive(Clone, Debug, Default)]
+pub(crate) enum FeishuProbeState {
+    /// No probe requested yet.
+    #[default]
+    Idle,
+    /// Probe running off-thread.
+    Checking,
+    /// Probe finished with version string or error.
+    Done(Result<String, String>),
+}
+
+enum SettingsAsyncMessage {
+    ExportHealth(RuntimeStatus),
+    UpdateCheck(Result<UpdateCheck, String>),
+    FeishuProbe(Result<String, String>),
+}
+
+/// One window's editable settings draft covering all 10 Settings sections.
 ///
-/// The draft starts from the committed settings. Theme and the five typography
-/// numbers are owned by this panel; every other section follows the committed
-/// value. A draft edit is validated and previewed through the shared session;
-/// Save persists it and Cancel (or [`Self::reload`]) restores the committed
-/// value and releases only this panel's preview.
+/// The draft starts from the committed settings. A draft edit is validated and
+/// previewed through the shared session; Save persists it atomically and
+/// Cancel (or [`Self::reload`]) restores the committed value and releases only
+/// this panel's preview.
 pub(crate) struct SettingsPanel {
     owner: String,
     session: SharedSettings,
@@ -351,6 +404,23 @@ pub(crate) struct SettingsPanel {
     open: bool,
     draft: Settings,
     numbers: [TextEdit; 5],
+    search: TextEdit,
+    active_section: Option<SettingsSection>,
+    auto_save_delay: TextEdit,
+    asset_directory: TextEdit,
+    feishu_cli_path: TextEdit,
+    keybindings: KeybindingsHost,
+    recorders: BTreeMap<String, ShortcutRecorderState>,
+    pending_conflict: Option<(String, KeyChord, String)>,
+    expanded_plugin: Option<&'static str>,
+    issued_mcp_secret: Option<(String, AgentRole)>,
+    export_health: ExportHealthState,
+    update_check: UpdateCheckState,
+    feishu_probe: FeishuProbeState,
+    async_tx: Sender<SettingsAsyncMessage>,
+    async_rx: Receiver<SettingsAsyncMessage>,
+    waker: Option<Waker>,
+    last_plugin_transition: Option<PluginTransition>,
     error: Option<String>,
     status: Option<String>,
 }
@@ -361,15 +431,72 @@ impl SettingsPanel {
         let committed = { session.borrow().settings().clone() };
         let numbers = NumberField::ALL
             .map(|field| TextEdit::new(number_text(field.value(&committed.typography))));
+        let auto_save_delay = TextEdit::new(committed.files.auto_save_delay_ms.to_string());
+        let asset_directory = TextEdit::new(committed.files.asset_directory.clone());
+        let feishu_cli_path = TextEdit::new(committed.feishu.cli_path.clone());
+        let keybindings = if cfg!(test) {
+            KeybindingsHost::in_memory()
+        } else {
+            KeybindingsHost::user()
+        };
+        let recorders = build_recorders(&keybindings);
+        let (async_tx, async_rx) = mpsc::channel();
         Self {
             owner: owner.into(),
             session,
             open: false,
             draft: committed,
             numbers,
+            search: TextEdit::default(),
+            active_section: None,
+            auto_save_delay,
+            asset_directory,
+            feishu_cli_path,
+            keybindings,
+            recorders,
+            pending_conflict: None,
+            expanded_plugin: None,
+            issued_mcp_secret: None,
+            export_health: ExportHealthState::Unchecked,
+            update_check: UpdateCheckState::Idle,
+            feishu_probe: FeishuProbeState::Idle,
+            async_tx,
+            async_rx,
+            waker: None,
+            last_plugin_transition: None,
             error: None,
             status: None,
         }
+    }
+
+    /// Installs the Rune waker for background health, update, and Feishu probes.
+    pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// Drains background Export health, Update check, and Feishu probe replies.
+    pub(crate) fn poll(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(msg) = self.async_rx.try_recv() {
+            changed = true;
+            match msg {
+                SettingsAsyncMessage::ExportHealth(status) => {
+                    self.export_health = ExportHealthState::Checked(status);
+                }
+                SettingsAsyncMessage::UpdateCheck(result) => {
+                    self.update_check = UpdateCheckState::Done(result);
+                }
+                SettingsAsyncMessage::FeishuProbe(result) => {
+                    self.feishu_probe = FeishuProbeState::Done(result);
+                }
+            }
+        }
+        changed
+    }
+
+    /// Takes the most recent committed plugin transition so the host can react.
+    pub(crate) fn take_plugin_transition(&mut self) -> Option<PluginTransition> {
+        self.last_plugin_transition.take()
     }
 
     /// Whether this window shows the settings page instead of its document.
@@ -394,13 +521,272 @@ impl SettingsPanel {
         &self.draft
     }
 
-    /// Whether the draft differs from the committed settings on a value this
-    /// page shows, including one another window saved since this panel last
+    /// Live search query text.
+    pub(crate) fn search_query(&self) -> &str {
+        &self.search.text
+    }
+
+    /// Mutable search query `TextEdit`.
+    pub(crate) fn search_edit(&mut self) -> &mut TextEdit {
+        &mut self.search
+    }
+
+    /// Currently focused section filter (`None` shows all matching sections).
+    pub(crate) fn active_section(&self) -> Option<SettingsSection> {
+        self.active_section
+    }
+
+    /// Switches the focused section filter.
+    pub(crate) fn set_active_section(&mut self, section: Option<SettingsSection>) {
+        self.active_section = section;
+    }
+
+    /// Auto-save delay text model.
+    pub(crate) fn auto_save_delay_text(&self) -> &TextEdit {
+        &self.auto_save_delay
+    }
+
+    /// Mutable auto-save delay text model.
+    pub(crate) fn auto_save_delay_edit(&mut self) -> &mut TextEdit {
+        &mut self.auto_save_delay
+    }
+
+    /// Asset directory text model.
+    pub(crate) fn asset_directory_text(&self) -> &TextEdit {
+        &self.asset_directory
+    }
+
+    /// Mutable asset directory text model.
+    pub(crate) fn asset_directory_edit(&mut self) -> &mut TextEdit {
+        &mut self.asset_directory
+    }
+
+    /// Feishu CLI executable path text model.
+    pub(crate) fn feishu_cli_path_text(&self) -> &TextEdit {
+        &self.feishu_cli_path
+    }
+
+    /// Mutable Feishu CLI executable path text model.
+    pub(crate) fn feishu_cli_path_edit(&mut self) -> &mut TextEdit {
+        &mut self.feishu_cli_path
+    }
+
+    /// Current keybindings host.
+    pub(crate) fn keybindings(&self) -> &KeybindingsHost {
+        &self.keybindings
+    }
+
+    /// Snapshot of one action's `ShortcutRecorderState`.
+    pub(crate) fn recorder_state(&self, action_id: &str) -> ShortcutRecorderState {
+        self.recorders.get(action_id).cloned().unwrap_or_default()
+    }
+
+    /// Mutable access to one action's `ShortcutRecorderState`.
+    pub(crate) fn recorder_state_mut(&mut self, action_id: &str) -> &mut ShortcutRecorderState {
+        self.recorders.entry(action_id.to_owned()).or_default()
+    }
+
+    /// Pending rebindable-action conflict awaiting Replace/Cancel confirmation.
+    pub(crate) fn pending_keybinding_conflict(&self) -> Option<(&str, &KeyChord, &str)> {
+        self.pending_conflict
+            .as_ref()
+            .map(|(a, c, b)| (a.as_str(), c, b.as_str()))
+    }
+
+    /// Attempts to rebind `action_id` to `chord`.
+    pub(crate) fn rebind_action(
+        &mut self,
+        action_id: &str,
+        chord: KeyChord,
+    ) -> Result<(), ShortcutError> {
+        match self.keybindings.rebind(action_id, chord.clone(), false) {
+            Ok(()) => {
+                self.pending_conflict = None;
+                self.recorders = build_recorders(&self.keybindings);
+                self.error = None;
+                self.status = Some(format!("Updated shortcut for {action_id}."));
+                Ok(())
+            }
+            Err(RebindError::RebindableConflict {
+                action_id: conflict_id,
+            }) => {
+                self.pending_conflict = Some((action_id.to_owned(), chord, conflict_id));
+                Err(ShortcutError::Conflict)
+            }
+            Err(RebindError::BuiltinConflict { owner }) => {
+                self.reject(format!(
+                    "Shortcut is reserved by built-in command “{owner}”."
+                ));
+                Err(ShortcutError::Conflict)
+            }
+            Err(RebindError::InvalidChord(err)) => {
+                let message = format!("{err:?}");
+                self.reject(message.clone());
+                Err(ShortcutError::InvalidAccelerator(message))
+            }
+            Err(RebindError::Persist(err)) => {
+                self.reject(err.to_string());
+                Err(ShortcutError::PermissionDenied)
+            }
+        }
+    }
+
+    /// Confirms replacing the pending rebindable conflict.
+    pub(crate) fn confirm_keybinding_conflict(&mut self) {
+        let Some((action_id, chord, _)) = self.pending_conflict.take() else {
+            return;
+        };
+        match self.keybindings.rebind(&action_id, chord, true) {
+            Ok(()) => {
+                self.recorders = build_recorders(&self.keybindings);
+                self.error = None;
+                self.status = Some(format!("Reassigned shortcut to {action_id}."));
+            }
+            Err(err) => self.reject(format!("Failed to update shortcut: {err:?}")),
+        }
+    }
+
+    /// Clears any pending conflict banner.
+    pub(crate) fn clear_keybinding_conflict(&mut self) {
+        self.pending_conflict = None;
+    }
+
+    /// Unbinds `action_id`.
+    pub(crate) fn unbind_action(&mut self, action_id: &str) -> Result<(), SettingsError> {
+        self.keybindings.unbind(action_id)?;
+        self.recorders = build_recorders(&self.keybindings);
+        self.pending_conflict = None;
+        self.status = Some(format!("Cleared shortcut for {action_id}."));
+        Ok(())
+    }
+
+    /// Resets `action_id` to its default shortcut.
+    pub(crate) fn reset_action_binding(&mut self, action_id: &str) {
+        if let Err(err) = self.keybindings.reset(action_id) {
+            self.reject(err.to_string());
+            return;
+        }
+        self.recorders = build_recorders(&self.keybindings);
+        self.pending_conflict = None;
+        self.status = Some(format!("Reset shortcut for {action_id}."));
+    }
+
+    /// Resets every custom keybinding back to defaults.
+    pub(crate) fn reset_all_keybindings(&mut self) {
+        if let Err(err) = self.keybindings.reset_all() {
+            self.reject(err.to_string());
+            return;
+        }
+        self.recorders = build_recorders(&self.keybindings);
+        self.pending_conflict = None;
+        self.status = Some("All keybindings reset to defaults.".to_owned());
+    }
+
+    /// Currently expanded plugin config card ID, if any.
+    pub(crate) fn expanded_plugin(&self) -> Option<&'static str> {
+        self.expanded_plugin
+    }
+
+    /// Toggles an inline plugin configuration card.
+    pub(crate) fn toggle_expanded_plugin(&mut self, id: &'static str) {
+        self.expanded_plugin = if self.expanded_plugin == Some(id) {
+            None
+        } else {
+            Some(id)
+        };
+    }
+
+    /// Latest one-time issued MCP credential token and role.
+    pub(crate) fn issued_mcp_secret(&self) -> Option<(&str, AgentRole)> {
+        self.issued_mcp_secret
+            .as_ref()
+            .map(|(secret, role)| (secret.as_str(), *role))
+    }
+
+    /// Dismisses the one-time displayed MCP token.
+    pub(crate) fn clear_issued_mcp_secret(&mut self) {
+        self.issued_mcp_secret = None;
+    }
+
+    /// Export runtime health state.
+    pub(crate) fn export_health(&self) -> &ExportHealthState {
+        &self.export_health
+    }
+
+    /// Starts an asynchronous bundled Pandoc/Typst runtime digest check.
+    pub(crate) fn start_export_health_check(&mut self) {
+        self.export_health = ExportHealthState::Checking;
+        let tx = self.async_tx.clone();
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-settings-export-health", move || {
+            let status = ExportRuntime::installed().status();
+            let _ = tx.send(SettingsAsyncMessage::ExportHealth(status));
+            if let Some(wake) = waker {
+                wake();
+            }
+        });
+    }
+
+    /// Release update check state.
+    pub(crate) fn update_check(&self) -> &UpdateCheckState {
+        &self.update_check
+    }
+
+    /// Starts a user-initiated GitHub latest-release check via `pica-release`.
+    pub(crate) fn start_update_check(&mut self) {
+        self.update_check = UpdateCheckState::Checking;
+        let tx = self.async_tx.clone();
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-settings-update-check", move || {
+            let result = pica_release::check_latest().map_err(|err| err.to_string());
+            let _ = tx.send(SettingsAsyncMessage::UpdateCheck(result));
+            if let Some(wake) = waker {
+                wake();
+            }
+        });
+    }
+
+    /// Feishu CLI connection probe state.
+    pub(crate) fn feishu_probe(&self) -> &FeishuProbeState {
+        &self.feishu_probe
+    }
+
+    /// Starts an asynchronous `lark-cli --version` probe.
+    pub(crate) fn start_feishu_probe(&mut self) {
+        self.feishu_probe = FeishuProbeState::Checking;
+        let cli_path = self.feishu_cli_path.text.trim().to_owned();
+        let tx = self.async_tx.clone();
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-settings-feishu-probe", move || {
+            let mut cli = if cli_path.is_empty() {
+                FeishuMarkdownCli::system()
+            } else {
+                FeishuMarkdownCli::new(cli_path, LarkEnv::from_process())
+            };
+            let result = cli
+                .check_version(&LarkCancelToken::new())
+                .map_err(|err| err.to_string());
+            let _ = tx.send(SettingsAsyncMessage::FeishuProbe(result));
+            if let Some(wake) = waker {
+                wake();
+            }
+        });
+    }
+
+    /// Whether the draft differs from the committed settings on any section this
+    /// page edits, including values another window saved since this panel last
     /// refreshed.
     pub(crate) fn dirty(&self) -> bool {
         let committed = self.committed();
-        self.draft.appearance != committed.appearance
+        self.draft.general != committed.general
+            || self.draft.appearance != committed.appearance
             || self.draft.typography != committed.typography
+            || self.draft.editor != committed.editor
+            || self.draft.files != committed.files
+            || self.draft.git != committed.git
+            || self.draft.mcp != committed.mcp
+            || self.draft.feishu != committed.feishu
+            || self.draft.plugins != committed.plugins
     }
 
     /// The last rejected draft or save, if any.
@@ -450,10 +836,93 @@ impl SettingsPanel {
         self.session.borrow().notice().cloned()
     }
 
+    /// Selects an interface language and previews the draft.
+    pub(crate) fn set_language(&mut self, language: Language) -> bool {
+        self.draft.general.language = language;
+        self.preview_draft()
+    }
+
     /// Selects a theme choice and validates the whole draft as a preview.
     pub(crate) fn set_theme(&mut self, theme: ThemeSetting) -> bool {
         self.draft.appearance.theme = theme;
         self.preview_draft()
+    }
+
+    /// Selects the default Markdown projection mode and previews the draft.
+    pub(crate) fn set_default_markdown_view(&mut self, mode: MarkdownViewMode) -> bool {
+        self.draft.editor.default_markdown_view = mode;
+        self.preview_draft()
+    }
+
+    /// Selects the file-tree open gesture and previews the draft.
+    pub(crate) fn set_file_open_gesture(&mut self, gesture: FileOpenGesture) -> bool {
+        self.draft.files.open_gesture = gesture;
+        self.preview_draft()
+    }
+
+    /// Selects the file-tree open location and previews the draft.
+    pub(crate) fn set_file_open_location(&mut self, location: FileOpenLocation) -> bool {
+        self.draft.files.open_location = location;
+        self.preview_draft()
+    }
+
+    /// Selects the auto-save mode and previews the draft.
+    pub(crate) fn set_auto_save_mode(&mut self, mode: AutoSaveMode) -> bool {
+        self.draft.files.auto_save = mode;
+        self.preview_draft()
+    }
+
+    /// Selects the Git push command and previews the draft.
+    pub(crate) fn set_push_command(&mut self, command: PushCommand) -> bool {
+        self.draft.git.push_command = command;
+        self.preview_draft()
+    }
+
+    /// Toggles an official plugin in the draft and previews it.
+    pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        self.draft.plugins.set_enabled(id, enabled);
+        self.preview_draft()
+    }
+
+    /// Selects the Live MCP write policy and previews the draft.
+    pub(crate) fn set_mcp_write_mode(&mut self, mode: McpWriteMode) -> bool {
+        self.draft.mcp.write_mode = mode;
+        self.preview_draft()
+    }
+
+    /// Toggles whether registered MCP Reviewers may decide proposals.
+    pub(crate) fn set_mcp_allow_agent_review(&mut self, allow: bool) -> bool {
+        self.draft.mcp.allow_agent_review = allow;
+        self.preview_draft()
+    }
+
+    /// Issues a new Live MCP credential for `role`, displays the one-time token,
+    /// and previews the updated credential registry.
+    pub(crate) fn issue_mcp_credential(&mut self, role: AgentRole) {
+        match self.draft.mcp.credentials.issue(None, role) {
+            Ok(secret) => {
+                self.issued_mcp_secret = Some((secret, role));
+                let _ = self.preview_draft();
+            }
+            Err(err) => self.reject(err.to_string()),
+        }
+    }
+
+    /// Rotates an existing Live MCP principal's credential.
+    pub(crate) fn rotate_mcp_credential(&mut self, principal: &str, role: AgentRole) {
+        match self.draft.mcp.credentials.issue(Some(principal), role) {
+            Ok(secret) => {
+                self.issued_mcp_secret = Some((secret, role));
+                let _ = self.preview_draft();
+            }
+            Err(err) => self.reject(err.to_string()),
+        }
+    }
+
+    /// Revokes an existing Live MCP principal's credential.
+    pub(crate) fn revoke_mcp_credential(&mut self, principal: &str) {
+        self.draft.mcp.credentials.revoke(principal);
+        let _ = self.preview_draft();
     }
 
     /// Parses the short-text fields, sets them on the draft and validates and
@@ -498,13 +967,19 @@ impl SettingsPanel {
                 return false;
             }
         };
+        let previous_plugins = self.committed().plugins;
         // A save is a new baseline: rebuild the short-text models from the
         // persisted values rather than from stale intermediate text.
         let result = self.session.borrow_mut().save(next);
         match result {
             Ok(change) => {
+                let transition =
+                    PluginTransition::compute(&previous_plugins, &change.current.plugins);
+                if transition.any_changed() {
+                    self.last_plugin_transition = Some(transition);
+                }
                 self.draft = change.current;
-                self.refresh_numbers();
+                self.refresh_fields();
                 self.error = None;
                 self.status = Some("Settings saved.".to_owned());
                 true
@@ -522,17 +997,37 @@ impl SettingsPanel {
         let committed = self.committed();
         self.session.borrow_mut().cancel_preview(&self.owner);
         self.draft = committed;
-        self.refresh_numbers();
+        self.refresh_fields();
+        self.issued_mcp_secret = None;
         self.error = None;
         self.status = None;
     }
 
     /// Validates the page's owned values on top of the settings committed
     /// right now, so a save from another window is never reverted on the
-    /// sections this page does not show.
+    /// sections this page does not edit (such as `layout`).
     fn draft_from_fields(&self) -> Result<Settings, String> {
         let mut next = self.committed();
+        next.general = self.draft.general;
         next.appearance = self.draft.appearance;
+        next.editor = self.draft.editor;
+        next.files = self.draft.files.clone();
+        next.files.auto_save_delay_ms =
+            self.auto_save_delay
+                .text
+                .trim()
+                .parse::<u32>()
+                .map_err(|_| {
+                    format!(
+                        "files.auto_save_delay_ms must be an integer, got “{}”",
+                        self.auto_save_delay.text.trim()
+                    )
+                })?;
+        next.files.asset_directory = self.asset_directory.text.trim().to_owned();
+        next.git = self.draft.git;
+        next.mcp = self.draft.mcp.clone();
+        next.feishu.cli_path = self.feishu_cli_path.text.trim().to_owned();
+        next.plugins = self.draft.plugins.clone();
         for field in NumberField::ALL {
             let value = field.parse(self.number_text(field))?;
             field.set(&mut next.typography, value);
@@ -540,17 +1035,29 @@ impl SettingsPanel {
         Ok(next)
     }
 
-    fn refresh_numbers(&mut self) {
+    fn refresh_fields(&mut self) {
         for field in NumberField::ALL {
             let text = number_text(field.value(&self.draft.typography));
             self.numbers[field.index()] = TextEdit::new(text);
         }
+        self.auto_save_delay = TextEdit::new(self.draft.files.auto_save_delay_ms.to_string());
+        self.asset_directory = TextEdit::new(self.draft.files.asset_directory.clone());
+        self.feishu_cli_path = TextEdit::new(self.draft.feishu.cli_path.clone());
     }
 
     fn reject(&mut self, message: String) {
         self.error = Some(message);
         self.status = None;
     }
+}
+
+fn build_recorders(kb: &KeybindingsHost) -> BTreeMap<String, ShortcutRecorderState> {
+    let mut map = BTreeMap::new();
+    for action in rebindable_actions() {
+        let shortcut = kb.chord(action.id).and_then(chord_to_rune_shortcut);
+        map.insert(action.id.to_owned(), ShortcutRecorderState::new(shortcut));
+    }
+    map
 }
 
 impl Drop for SettingsPanel {
@@ -567,7 +1074,8 @@ fn number_text(value: f32) -> String {
     format!("{value}")
 }
 
-type PanelLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut SettingsPanel>;
+/// Lens into one window's [`SettingsPanel`], shared with [`crate::settings_sections`].
+pub(crate) type PanelLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut SettingsPanel>;
 
 /// Builds the Rune settings page for one window.
 ///
@@ -627,6 +1135,12 @@ pub(crate) fn view<S: 'static>(
                 .a11y_hidden(),
         );
 
+    let query = panel.search_query();
+    let active_sec = panel.active_section();
+    let show = |sec: SettingsSection| -> bool {
+        (active_sec.is_none() || active_sec == Some(sec)) && sec.matches_query(query)
+    };
+
     let mut body = col()
         .key(SETTINGS_BODY_KEY)
         .role("region")
@@ -634,21 +1148,84 @@ pub(crate) fn view<S: 'static>(
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(22.0)
-        .scroll(ScrollSpec::default())
-        .child(section(
-            "Appearance",
-            "Follow the system appearance, or keep light or dark explicitly.",
+        .gap(20.0)
+        .scroll(ScrollSpec::default());
+
+    if show(SettingsSection::Appearance) {
+        body = body
+            .child(section(
+                "Appearance",
+                "Follow the system appearance, or keep light or dark explicitly.",
+                theme,
+            ))
+            .child(choices);
+    }
+    if show(SettingsSection::Typography) {
+        body = body
+            .child(section(
+                "Typography",
+                "Persisted document metrics; every value is validated by pica-settings.",
+                theme,
+            ))
+            .child(numbers)
+            .child(sample);
+    }
+    if show(SettingsSection::General) {
+        body = body.child(crate::settings_sections::general_section(
+            panel,
             theme,
-        ))
-        .child(choices)
-        .child(section(
-            "Typography",
-            "Persisted document metrics; every value is validated by pica-settings.",
+            Rc::clone(&lens),
+        ));
+    }
+    if show(SettingsSection::Editor) {
+        body = body.child(crate::settings_sections::editor_section(
+            panel,
             theme,
-        ))
-        .child(numbers)
-        .child(sample);
+            Rc::clone(&lens),
+        ));
+    }
+    if show(SettingsSection::Files) {
+        body = body.child(crate::settings_sections::files_section(
+            panel,
+            theme,
+            Rc::clone(&lens),
+        ));
+    }
+    if show(SettingsSection::Git) {
+        body = body.child(crate::settings_sections::git_section(
+            panel,
+            theme,
+            Rc::clone(&lens),
+        ));
+    }
+    if show(SettingsSection::Export) {
+        body = body.child(crate::settings_sections::export_section(
+            panel,
+            theme,
+            Rc::clone(&lens),
+        ));
+    }
+    if show(SettingsSection::Keybindings) {
+        body = body.child(crate::settings_sections::keybindings_section(
+            panel,
+            theme,
+            Rc::clone(&lens),
+        ));
+    }
+    if show(SettingsSection::Plugins) {
+        body = body.child(crate::settings_sections::plugins_section(
+            panel,
+            theme,
+            Rc::clone(&lens),
+        ));
+    }
+    if show(SettingsSection::About) {
+        body = body.child(crate::settings_sections::about_section(
+            panel,
+            theme,
+            Rc::clone(&lens),
+        ));
+    }
     if let Some(notice) = panel.notice() {
         body = body.child(
             text(notice.message)
@@ -658,6 +1235,35 @@ pub(crate) fn view<S: 'static>(
                 .wrap(),
         );
     }
+
+    let search_lens = Rc::clone(&lens);
+    let search_box = text_input(&panel.search, theme.detail)
+        .key("settings-search")
+        .role("searchbox")
+        .label("Search settings")
+        .placeholder("Search settings…", theme.muted)
+        .single_line()
+        .input_mode(InputMode::Search)
+        .color(theme.ink)
+        .caret(theme.accent, theme.selection)
+        .w(220.0)
+        .h(30.0)
+        .px(10.0)
+        .fill(theme.paper)
+        .outline(1.0, 0.0, theme.rule)
+        .radius(6.0)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_edit(move |host| search_lens(host).search_edit());
+
+    let rail = crate::settings_sections::navigation_rail(panel, theme, Rc::clone(&lens));
+    let content_split = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(16.0)
+        .child(rail)
+        .child(el().w(1.0).h_full().fill(theme.rule))
+        .child(body);
 
     let mut footer = col().w_full().gap(8.0);
     if let Some(note) = panel.preview_note() {
@@ -736,6 +1342,7 @@ pub(crate) fn view<S: 'static>(
                     row()
                         .items_center()
                         .gap(12.0)
+                        .child(search_box)
                         .child(
                             text(if panel.dirty() {
                                 "Unsaved changes"
@@ -749,7 +1356,7 @@ pub(crate) fn view<S: 'static>(
                         .child(close),
                 ),
         )
-        .child(body)
+        .child(content_split)
         .child(
             footer
                 .child(

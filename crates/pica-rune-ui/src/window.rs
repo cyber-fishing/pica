@@ -4,13 +4,19 @@
 //! canonical documents, undo and dirty revisions remain in one `WorkspaceSession`.
 //! Rune's window key selects the routed state; it is never a document identity.
 
+use std::time::Instant;
+
+use pica_workbench::quit::{QuitAttempt, QuitDecision, QuitInput};
 use rune::{
     App, AppSpec, CloseResponse, El, Key, KeyEvent, QuitReason, QuitResponse, SharedWindowSpec, Tx,
     row, text,
 };
 
-use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchState};
+use crate::commands::CommandEffect;
+use crate::menus::MenuCommand;
+use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchRead, WorkbenchState};
 use crate::theme::{WorkbenchTheme, focus_color};
+use crate::workbench_host::{dispatch_action_id, dispatch_command_effect, dispatch_menu_command};
 use crate::{input, view};
 
 const WINDOW_SIZE: (f32, f32) = (1200.0, 800.0);
@@ -19,23 +25,35 @@ pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 
 /// Builds the primary application and its shared-window lifecycle hooks.
 pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
+    let keybindings = state
+        .windows
+        .get(MAIN_WINDOW_KEY)
+        .map(|w| w.settings_panel.keybindings().clone())
+        .unwrap_or_default();
     let mut spec = AppSpec::new(
         "Pica",
         WINDOW_SIZE,
         || unreachable!("App::init installs the opened workbench state"),
-        view::view::<WorkbenchState>,
+        view::view,
     );
     // Background search/outline workers wake the app through the setup waker
     // and report through each window's poll.
     spec.setup = Some(crate::state::setup);
     spec.poll = Some(crate::state::poll);
-    App::new(spec)
+    let mut app = App::new(spec)
         .init(move || state)
         .centered()
         .on_ime(input::ime::<WorkbenchState>)
         .on_key_capture(command_key_capture)
         .on_close_request(close_request)
-        .on_quit_request_with_reason(quit_request)
+        .on_quit_request_with_reason(quit_request);
+    for item in crate::menus::native_menu_items::<WorkbenchState>(&keybindings, |s, cmd, tx| {
+        let key = WorkbenchState::event_key(tx).to_owned();
+        dispatch_menu_command(s, &key, cmd, tx);
+    }) {
+        app = app.menu_item(item);
+    }
+    app
 }
 
 fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
@@ -43,7 +61,7 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
         key.clone(),
         format!("Pica — workspace {key}"),
         WINDOW_SIZE,
-        view::view::<WorkbenchState>,
+        view::view,
     )
     .centered()
     .on_ime(input::ime::<WorkbenchState>)
@@ -55,31 +73,96 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
 }
 
 fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {
-    let Key::Command(command) = event.key else {
-        return false;
-    };
+    let key = WorkbenchState::event_key(tx).to_owned();
     let primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
         event.mods.cmd && !event.mods.ctrl
     } else {
         event.mods.ctrl
     };
-    if !primary || event.mods.alt || event.mods.logo || !matches!(command, 'p' | 'k') {
-        return false;
+
+    // Built-in workbench global shortcuts.
+    if primary
+        && !event.mods.alt
+        && !event.mods.logo
+        && let Key::Command(command) = event.key
+    {
+        match (command, event.mods.shift) {
+            ('p', true) | ('k', false) => {
+                let Some(palette) = state.palette_mut(&key) else {
+                    return false;
+                };
+                if command == 'k' && palette.is_open() {
+                    palette.close();
+                } else {
+                    palette.open();
+                    tx.focus(crate::commands::QUERY_KEY, false);
+                }
+                return true;
+            }
+            ('p', false) => {
+                dispatch_command_effect(state, &key, CommandEffect::QuickOpen, tx);
+                return true;
+            }
+            (',', false) => {
+                dispatch_command_effect(state, &key, CommandEffect::Settings, tx);
+                return true;
+            }
+            ('b', true) => {
+                dispatch_command_effect(state, &key, CommandEffect::ToggleSidebar, tx);
+                return true;
+            }
+            ('n', true) => {
+                dispatch_command_effect(state, &key, CommandEffect::ToggleNotifications, tx);
+                return true;
+            }
+            ('t', true) => {
+                dispatch_command_effect(state, &key, CommandEffect::ReopenClosedTab, tx);
+                return true;
+            }
+            ('\\', false) => {
+                dispatch_command_effect(state, &key, CommandEffect::SplitRight, tx);
+                return true;
+            }
+            ('=' | '+', false) => {
+                dispatch_menu_command(state, &key, MenuCommand::ZoomIn, tx);
+                return true;
+            }
+            ('-', false) => {
+                dispatch_menu_command(state, &key, MenuCommand::ZoomOut, tx);
+                return true;
+            }
+            ('0', false) => {
+                dispatch_menu_command(state, &key, MenuCommand::ZoomReset, tx);
+                return true;
+            }
+            (d @ '1'..='9', false) => {
+                let index = (d as u8 - b'1') as usize;
+                state.route(&key, |w| {
+                    if let Some(&id) = w.tabs().tabs().get(index) {
+                        w.window.settings_panel.set_open(false);
+                        w.window.sub.active_surface =
+                            crate::workbench_host::ActiveSurface::Document;
+                        w.activate(id);
+                    }
+                });
+                return true;
+            }
+            _ => {}
+        }
     }
-    if command == 'p' && !event.mods.shift || command == 'k' && event.mods.shift {
-        return false;
+
+    // User-rebindable product actions (`keybindings.toml`).
+    let matched = state
+        .windows
+        .get(&key)
+        .and_then(|w| w.settings_panel.keybindings().match_action(event))
+        .map(str::to_owned);
+    if let Some(action_id) = matched {
+        dispatch_action_id(state, &key, &action_id, tx);
+        return true;
     }
-    let key = WorkbenchState::event_key(tx).to_owned();
-    let Some(palette) = state.palette_mut(&key) else {
-        return false;
-    };
-    if command == 'k' && palette.is_open() {
-        palette.close();
-    } else {
-        palette.open();
-        tx.focus(crate::commands::QUERY_KEY, false);
-    }
-    true
+
+    false
 }
 
 fn close_request(state: &mut WorkbenchState, tx: &mut Tx) -> CloseResponse {
@@ -120,6 +203,24 @@ fn quit_request(state: &mut WorkbenchState, reason: QuitReason, tx: &mut Tx) -> 
     // path after a deferred session-end request.
     if reason == QuitReason::SessionEnd {
         return QuitResponse::Quit;
+    }
+    if cfg!(target_os = "macos") && reason == QuitReason::User {
+        let key = WorkbenchState::event_key(tx).to_owned();
+        let decision = state.app.quit_confirmation.accept(
+            QuitInput::KeyPress,
+            QuitAttempt {
+                window: Some(key.clone()),
+                started: Instant::now(),
+            },
+        );
+        if decision != QuitDecision::Quit {
+            if let Some(w) = state.windows.get_mut(&key) {
+                w.sub
+                    .toasts
+                    .push_info(crate::i18n::tr("menu.quit_again"), tx.clock(), Some(tx));
+            }
+            return QuitResponse::Defer;
+        }
     }
     let Some(key) = state.refuse_unsaved_workspace_close() else {
         return QuitResponse::Quit;
@@ -350,7 +451,7 @@ mod tests {
         );
 
         runtime.with_window(&key, |window| {
-            window.click("navigation-file-second.md");
+            window.click("files-row-second.md");
             window.frame(1.0 / 60.0);
         });
         let other = runtime

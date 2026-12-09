@@ -1,0 +1,1284 @@
+//! Full-parity workbench chrome: cross-platform in-window menubar, Activity Bar,
+//! collapsible Sidebar (Files / Outline / Search / Git / Publish), all 7 main
+//! surfaces, Status Bar (with Task Center + Notification Center), and unified
+//! root overlay mounting for `rune_kit::root`.
+
+use std::rc::Rc;
+
+use pica_editor::ProjectionPolicy;
+use pica_settings::PluginSettings;
+use pica_workbench::actions::ActionTarget;
+use pica_workbench::plugins::ids as plugin_ids;
+use pica_workspace::DocumentId;
+use rune::{Color, Cx, El, Icon, Tx, col, el, icon, row, spacer, text};
+use rune_kit::{Badge, BadgeVariant, glyphs};
+
+use crate::document_location::{DocumentSaveState, LocationBarProps};
+use crate::export_panel::ExportPanelActions;
+use crate::files_panel::FilesViewConfig;
+use crate::i18n::tr;
+use crate::menus::{MenuSnapshot, menubar_view};
+use crate::site_export::SiteExportActions;
+use crate::site_visibility::SiteVisibilityActions;
+use crate::state::{WindowView, WorkbenchRead, WorkbenchState};
+use crate::status_chrome::{
+    ActiveTargetStatus, FeishuSyncBadge, PdfStatusInfo, PdfZoomDisplay, StatusBarProps,
+    status_bar_view,
+};
+use crate::theme::{WorkbenchTheme, focus_color};
+use crate::workbench_host::{
+    ActiveSurface, SidebarTab, dispatch_comparison_resolution, dispatch_feishu_action,
+    dispatch_files_action, dispatch_folder_action, dispatch_git_action, dispatch_location_action,
+    dispatch_menu_command, dispatch_pdf_action, dispatch_problems_command,
+    dispatch_quick_open_action, dispatch_resource_action, dispatch_result_action,
+    dispatch_review_command, dispatch_status_action, open_folder_browser, select_sidebar_tab,
+};
+
+pub(crate) const ACTIVITY_FILES_KEY: &str = "activity-files";
+pub(crate) const ACTIVITY_OUTLINE_KEY: &str = "activity-outline";
+pub(crate) const ACTIVITY_SEARCH_KEY: &str = "activity-search";
+pub(crate) const ACTIVITY_GIT_KEY: &str = "activity-git";
+pub(crate) const ACTIVITY_PUBLISH_KEY: &str = "activity-publish";
+pub(crate) const ACTIVITY_PROBLEMS_KEY: &str = "activity-problems";
+pub(crate) const ACTIVITY_REVIEW_KEY: &str = "activity-review";
+pub(crate) const ACTIVITY_FOLDERS_KEY: &str = "activity-folders";
+pub(crate) const ACTIVITY_SETTINGS_KEY: &str = "activity-settings";
+
+static ICON_FILES: Icon = Icon {
+    name: "pica-act-files",
+    view: 16.0,
+    body: r#"<path d="M2.5 3.5H6.5L8 5H13.5V12.5H2.5V3.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
+};
+static ICON_OUTLINE: Icon = Icon {
+    name: "pica-act-outline",
+    view: 16.0,
+    body: r#"<path d="M3 4H13M5 8H13M5 12H11" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+static ICON_SEARCH: Icon = Icon {
+    name: "pica-act-search",
+    view: 16.0,
+    body: r#"<circle cx="7" cy="7" r="4.2" stroke="currentColor"/><path d="M10.2 10.2L13.5 13.5" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+static ICON_GIT: Icon = Icon {
+    name: "pica-act-git",
+    view: 16.0,
+    body: r#"<circle cx="5" cy="4" r="1.5" stroke="currentColor"/><circle cx="5" cy="12" r="1.5" stroke="currentColor"/><circle cx="11" cy="6" r="1.5" stroke="currentColor"/><path d="M5 5.5V10.5M11 7.5C11 9.5 8.5 10.5 5 10.5" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+static ICON_PUBLISH: Icon = Icon {
+    name: "pica-act-publish",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor"/><path d="M2.5 8H13.5M8 2.5C9.7 4.2 9.7 11.8 8 13.5M8 2.5C6.3 4.2 6.3 11.8 8 13.5" stroke="currentColor"/>"#,
+};
+static ICON_PROBLEMS: Icon = Icon {
+    name: "pica-act-problems",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor"/><path d="M8 5V8.5M8 10.8V11.2" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+static ICON_REVIEW: Icon = Icon {
+    name: "pica-act-review",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="4.5" width="11" height="8" rx="2" stroke="currentColor"/><path d="M8 2V4.5M5.75 8.5H6.25M9.75 8.5H10.25" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+static ICON_FOLDERS: Icon = Icon {
+    name: "pica-act-folders",
+    view: 16.0,
+    body: r#"<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor"/><rect x="9" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor"/>"#,
+};
+static ICON_SETTINGS: Icon = Icon {
+    name: "pica-act-settings",
+    view: 16.0,
+    body: r#"<circle cx="8" cy="8" r="2.2" stroke="currentColor"/><path d="M8 2.2V3.8M8 12.2V13.8M2.2 8H3.8M12.2 8H13.8M3.9 3.9L5.1 5.1M10.9 10.9L12.1 12.1M12.1 3.9L10.9 5.1M5.1 10.9L3.9 12.1" stroke="currentColor" stroke-linecap="round"/>"#,
+};
+
+/// Builds the cross-platform in-window [`rune_kit::Menubar`] (mounted on non-macOS
+/// platforms; macOS uses native `App::menu_item` via `window::app`).
+pub(crate) fn menubar_section(
+    state: &WorkbenchState,
+    window_key: &str,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (state, window_key, theme, overlays);
+        el()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let Some(window) = state.windows.get(window_key) else {
+            return el();
+        };
+        let applied = window.settings_panel.applied_settings();
+        let active_doc = window.pane.tabs().active();
+        let (can_undo, can_redo) = active_doc
+            .and_then(|id| state.workspace.document(id))
+            .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
+        let target = active_action_target(state, window_key);
+        let snapshot = MenuSnapshot {
+            open_menu: window.sub.open_menu.clone(),
+            plugins: applied.plugins.clone(),
+            target,
+            recents: window.sub.session_persistence.app_state.recents().to_vec(),
+            can_undo,
+            can_redo,
+            can_go_back: window.sub.dock.history.has_previous(),
+            can_go_forward: false,
+            has_closed_tab: !window.sub.dock.closed.is_empty(),
+            can_split: window.sub.dock.can_split(),
+            can_close_pane: window.sub.dock.pane_count() > 1,
+            sidebar_visible: !window.sub.sidebar_collapsed,
+        };
+        let keybindings = window.settings_panel.keybindings();
+        let kit = theme.kit();
+        let key_open = window_key.to_owned();
+        let key_cmd = window_key.to_owned();
+        row()
+            .key("workbench-menubar")
+            .w_full()
+            .px(8.0)
+            .fill(theme.canvas)
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
+            .child(menubar_view::<WorkbenchState>(
+                &snapshot,
+                keybindings,
+                &kit,
+                overlays,
+                move |s, open| {
+                    if let Some(w) = s.windows.get_mut(&key_open) {
+                        w.sub.open_menu = open;
+                    }
+                },
+                move |s, cmd, tx| dispatch_menu_command(s, &key_cmd, cmd, tx),
+            ))
+    }
+}
+
+/// Computes the current [`ActionTarget`] for menu & command palette gating.
+pub(crate) fn active_action_target(state: &WorkbenchState, window_key: &str) -> ActionTarget {
+    let Some(window) = state.windows.get(window_key) else {
+        return ActionTarget::NoDocument;
+    };
+    if window.settings_panel.is_open() {
+        return ActionTarget::Settings;
+    }
+    match &window.sub.active_surface {
+        ActiveSurface::Pdf(_) => ActionTarget::Pdf,
+        ActiveSurface::Resource(path) => ActionTarget::Resource(path.clone()),
+        ActiveSurface::Document => window
+            .pane
+            .tabs()
+            .active()
+            .and_then(|document| {
+                let path = state.workspace.document_path(document)?;
+                let revision = state.workspace.document(document)?.revision();
+                if path.is_markdown() {
+                    Some(ActionTarget::OpenMarkdown { document, revision })
+                } else {
+                    Some(ActionTarget::SourceText { document, revision })
+                }
+            })
+            .unwrap_or(ActionTarget::NoDocument),
+        _ => ActionTarget::NoDocument,
+    }
+}
+
+/// Renders the left vertical Activity Bar hosting all sidebar/page switches and
+/// the bottom GitHub Account avatar button.
+pub(crate) fn activity_bar_view(
+    state: &WorkbenchState,
+    window_key: &str,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    let Some(window) = state.windows.get(window_key) else {
+        return el();
+    };
+    let plugins = window.settings_panel.applied_settings().plugins;
+    let collapsed = window.sub.sidebar_collapsed;
+    let active_tab = window.sub.sidebar_tab;
+    let surface = &window.sub.active_surface;
+    let settings_open = window.settings_panel.is_open();
+    let problem_count = window.sub.problems.badge_count();
+    let review_count = window.sub.review.pending_count();
+
+    let mut top = col().w_full().items_center().gap(4.0).pt(6.0);
+
+    top = top.child(activity_btn(
+        ACTIVITY_FILES_KEY,
+        &ICON_FILES,
+        tr("panels.files"),
+        !collapsed && active_tab == SidebarTab::Files,
+        0,
+        BadgeVariant::Neutral,
+        theme,
+        window_key,
+        |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Files, tx),
+    ));
+    top = top.child(activity_btn(
+        ACTIVITY_OUTLINE_KEY,
+        &ICON_OUTLINE,
+        tr("panels.outline"),
+        !collapsed && active_tab == SidebarTab::Outline,
+        0,
+        BadgeVariant::Neutral,
+        theme,
+        window_key,
+        |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Outline, tx),
+    ));
+    top = top.child(activity_btn(
+        ACTIVITY_SEARCH_KEY,
+        &ICON_SEARCH,
+        tr("panels.search"),
+        !collapsed && (active_tab == SidebarTab::Search || window.search_open),
+        0,
+        BadgeVariant::Neutral,
+        theme,
+        window_key,
+        |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Search, tx),
+    ));
+
+    if plugins.enabled(plugin_ids::GIT) {
+        top = top.child(activity_btn(
+            ACTIVITY_GIT_KEY,
+            &ICON_GIT,
+            tr("git.panel"),
+            !collapsed && active_tab == SidebarTab::Git,
+            0,
+            BadgeVariant::Neutral,
+            theme,
+            window_key,
+            |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Git, tx),
+        ));
+    }
+
+    if plugins.enabled(plugin_ids::SITE_PUBLISHING) {
+        top = top.child(activity_btn(
+            ACTIVITY_PUBLISH_KEY,
+            &ICON_PUBLISH,
+            tr("publish_center.panel"),
+            !collapsed && active_tab == SidebarTab::Publish,
+            0,
+            BadgeVariant::Neutral,
+            theme,
+            window_key,
+            |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Publish, tx),
+        ));
+    }
+
+    if plugins.enabled(plugin_ids::MARKDOWN_CHECKS) {
+        top = top.child(activity_btn(
+            ACTIVITY_PROBLEMS_KEY,
+            &ICON_PROBLEMS,
+            tr("panels.problems"),
+            *surface == ActiveSurface::Problems,
+            problem_count,
+            BadgeVariant::Danger,
+            theme,
+            window_key,
+            |s, key, tx| {
+                crate::workbench_host::dispatch_command_effect(
+                    s,
+                    &key,
+                    crate::commands::CommandEffect::OpenProblems,
+                    tx,
+                );
+            },
+        ));
+    }
+
+    if plugins.enabled(plugin_ids::AGENT_REVIEW) {
+        top = top.child(activity_btn(
+            ACTIVITY_REVIEW_KEY,
+            &ICON_REVIEW,
+            tr("status.agent_review"),
+            *surface == ActiveSurface::Review,
+            review_count,
+            BadgeVariant::Accent,
+            theme,
+            window_key,
+            |s, key, tx| {
+                crate::workbench_host::dispatch_command_effect(
+                    s,
+                    &key,
+                    crate::commands::CommandEffect::OpenReview,
+                    tx,
+                );
+            },
+        ));
+    }
+
+    top = top.child(activity_btn(
+        ACTIVITY_FOLDERS_KEY,
+        &ICON_FOLDERS,
+        tr("folders.title"),
+        *surface == ActiveSurface::FolderBrowser,
+        0,
+        BadgeVariant::Neutral,
+        theme,
+        window_key,
+        |s, key, _| open_folder_browser(s, &key, None),
+    ));
+
+    let mut bottom = col().w_full().items_center().gap(6.0).pb(8.0);
+    if plugins.enabled(plugin_ids::GITHUB) {
+        bottom = bottom.child(state.app.github.activity_button_view(
+            theme,
+            overlays,
+            |s: &mut WorkbenchState| &mut s.app.github,
+        ));
+    }
+    bottom = bottom.child(activity_btn(
+        ACTIVITY_SETTINGS_KEY,
+        &ICON_SETTINGS,
+        tr("settings.title"),
+        settings_open,
+        0,
+        BadgeVariant::Neutral,
+        theme,
+        window_key,
+        |s, key, tx| {
+            let currently_open = s
+                .windows
+                .get(&key)
+                .is_some_and(|w| w.settings_panel.is_open());
+            if currently_open {
+                if let Some(w) = s.windows.get_mut(&key) {
+                    w.settings_panel.set_open(false);
+                    w.sub.active_surface = ActiveSurface::Document;
+                }
+            } else {
+                crate::workbench_host::dispatch_command_effect(
+                    s,
+                    &key,
+                    crate::commands::CommandEffect::Settings,
+                    tx,
+                );
+            }
+        },
+    ));
+
+    col()
+        .key("activity-bar")
+        .role("toolbar")
+        .label("Workbench navigation")
+        .w(44.0)
+        .h_full()
+        .fill(theme.canvas)
+        .border_sides([0.0, 1.0, 0.0, 0.0], theme.rule)
+        .child(top)
+        .child(spacer())
+        .child(bottom)
+}
+
+fn toggle_or_select_sidebar(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tab: SidebarTab,
+    tx: &mut Tx,
+) {
+    let should_collapse = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| !w.sub.sidebar_collapsed && w.sub.sidebar_tab == tab);
+    if should_collapse {
+        if let Some(w) = state.windows.get_mut(window_key) {
+            w.sub.sidebar_collapsed = true;
+            if tab == SidebarTab::Search {
+                w.search_open = false;
+            }
+            w.sub
+                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+        }
+    } else {
+        select_sidebar_tab(state, window_key, tab, tx);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn activity_btn(
+    key: &'static str,
+    glyph: &'static Icon,
+    label: String,
+    active: bool,
+    badge_count: usize,
+    badge_variant: BadgeVariant,
+    theme: WorkbenchTheme,
+    window_key: &str,
+    on_press: impl Fn(&mut WorkbenchState, String, &mut Tx) + 'static,
+) -> El {
+    let kit = theme.kit();
+    let wkey = window_key.to_owned();
+    let mut inner = col()
+        .items_center()
+        .justify_center()
+        .gap(1.0)
+        .child(icon(glyph, 16.0).color(if active { theme.ink } else { theme.muted }));
+    if badge_count > 0 {
+        inner = inner.child(
+            Badge::new(crate::status_chrome::format_badge_count(badge_count))
+                .variant(badge_variant)
+                .build(&kit),
+        );
+    }
+    row()
+        .key(key)
+        .role("button")
+        .label(label)
+        .checked(active)
+        .focusable(true)
+        .size(34.0, 34.0)
+        .center()
+        .radius(6.0)
+        .fill(if active {
+            theme.active_tab
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(theme.hover)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_press_tx(move |s: &mut WorkbenchState, tx| on_press(s, wkey.clone(), tx))
+        .child(inner)
+}
+
+/// Renders the collapsible left Sidebar hosting the active [`SidebarTab`].
+pub(crate) fn sidebar_view(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    cx: &mut Cx<WorkbenchState>,
+    window_key: &str,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    let window = window_view.window;
+    if window.sub.sidebar_collapsed && !window.search_open {
+        return el();
+    }
+    let applied = window.settings_panel.applied_settings();
+    let width = window.sub.sidebar_width.clamp(200.0, 420.0);
+
+    let effective_tab = if window.search_open {
+        SidebarTab::Search
+    } else {
+        window.sub.sidebar_tab
+    };
+
+    let body = match effective_tab {
+        SidebarTab::Files => {
+            let files_cfg = FilesViewConfig {
+                theme,
+                plugins: applied.plugins.clone(),
+                open_gesture: applied.files.open_gesture,
+            };
+            let k_read = window_key.to_owned();
+            let k_edit = window_key.to_owned();
+            let k_act = window_key.to_owned();
+            let files_el = crate::files_panel::view::<WorkbenchState>(
+                &window.sub.files_panel,
+                files_cfg,
+                overlays,
+                move |s| s.windows.get(&k_read).map(|w| &w.sub.files_panel),
+                move |s| {
+                    let panel = &mut s
+                        .windows
+                        .get_mut(&k_edit)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .files_panel;
+                    (panel, &mut s.workspace)
+                },
+                move |s, action, tx| dispatch_files_action(s, &k_act, action, tx),
+            );
+            col()
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .child(
+                    el().key("navigation-section")
+                        .grow(2.0)
+                        .min_h(0.0)
+                        .w_full()
+                        .child(files_el),
+                )
+                .child(el().w_full().h(1.0).fill(theme.rule))
+                .child(crate::view::outline_section(window_view, cx, window_key))
+        }
+        SidebarTab::Outline => crate::view::outline_section(window_view, cx, window_key),
+        SidebarTab::Search => crate::view::search_section(window_view, cx, window_key),
+        SidebarTab::Git => {
+            let k_get = window_key.to_owned();
+            let k_mut = window_key.to_owned();
+            let k_act = window_key.to_owned();
+            let (panel, mut git_overlays) = crate::git_panel::view_with_overlays::<WorkbenchState>(
+                state,
+                theme,
+                move |s| {
+                    &s.windows
+                        .get(&k_get)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .git_panel
+                },
+                move |s| {
+                    &mut s
+                        .windows
+                        .get_mut(&k_mut)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .git_panel
+                },
+                move |s, action, tx| dispatch_git_action(s, &k_act, action, tx),
+            );
+            overlays.append(&mut git_overlays);
+            panel
+        }
+        SidebarTab::Publish => {
+            let k_pub = window_key.to_owned();
+            window
+                .sub
+                .publish_sidebar
+                .view::<WorkbenchState, _>(theme, overlays, move |s| {
+                    &mut s
+                        .windows
+                        .get_mut(&k_pub)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .publish_sidebar
+                })
+        }
+    };
+
+    row()
+        .key("navigation-column")
+        .w(width)
+        .h_full()
+        .min_h(0.0)
+        .child(el().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body))
+        .child(el().w(1.0).h_full().fill(theme.rule))
+}
+
+/// Renders the active main-pane surface (Document, Settings, Folders, PDF,
+/// Resource, Problems, or Review).
+pub(crate) fn main_surface_view(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    cx: &mut Cx<WorkbenchState>,
+    window_key: &str,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    let window = window_view.window;
+    if window.settings_panel.is_open() {
+        return crate::settings_host::panel_view(window_view, cx, window_key);
+    }
+
+    match &window.sub.active_surface {
+        ActiveSurface::FolderBrowser => {
+            let k_read = window_key.to_owned();
+            let k_write = window_key.to_owned();
+            let k_act = window_key.to_owned();
+            crate::folders::view::<WorkbenchState>(
+                state,
+                theme,
+                move |s| {
+                    &s.windows
+                        .get(&k_read)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .folder_browser
+                },
+                move |s| {
+                    &mut s
+                        .windows
+                        .get_mut(&k_write)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .folder_browser
+                },
+                move |s, action, tx| dispatch_folder_action(s, &k_act, action, tx),
+            )
+        }
+        ActiveSurface::Pdf(path) => {
+            let Some(pdf) = window.sub.pdf_tabs.get(path) else {
+                return crate::view::empty_state(theme);
+            };
+            let p_get = path.clone();
+            let p_mut = path.clone();
+            let k_get = window_key.to_owned();
+            let k_mut = window_key.to_owned();
+            let k_act = window_key.to_owned();
+            let loc = location_bar_for_path(state, window_key, path.as_str(), None, false, theme);
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(loc)
+                .child(crate::pdf_viewer::view::<WorkbenchState>(
+                    pdf,
+                    theme,
+                    move |s| {
+                        s.windows
+                            .get(&k_get)
+                            .and_then(|w| w.sub.pdf_tabs.get(&p_get))
+                            .unwrap_or_else(|| unreachable!("pdf tab exists"))
+                    },
+                    move |s| {
+                        s.windows
+                            .get_mut(&k_mut)
+                            .and_then(|w| w.sub.pdf_tabs.get_mut(&p_mut))
+                            .unwrap_or_else(|| unreachable!("pdf tab exists"))
+                    },
+                    move |s, action, tx| dispatch_pdf_action(s, &k_act, action, tx),
+                ))
+        }
+        ActiveSurface::Resource(path) => {
+            let Some(tab) = window.sub.resource_tabs.get(path) else {
+                return crate::view::empty_state(theme);
+            };
+            let p_mut = path.clone();
+            let k_mut = window_key.to_owned();
+            let k_act = window_key.to_owned();
+            let loc = location_bar_for_path(state, window_key, path.as_str(), None, false, theme);
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(loc)
+                .child(crate::resource_viewer::view::<WorkbenchState>(
+                    tab,
+                    theme,
+                    move |s| {
+                        s.windows
+                            .get_mut(&k_mut)
+                            .and_then(|w| w.sub.resource_tabs.get_mut(&p_mut))
+                            .unwrap_or_else(|| unreachable!("resource tab exists"))
+                    },
+                    move |s, action, tx| dispatch_resource_action(s, &k_act, action, tx),
+                ))
+        }
+        ActiveSurface::Problems => {
+            let k_get = window_key.to_owned();
+            let k_cmd = window_key.to_owned();
+            crate::problems::view::<WorkbenchState>(
+                state,
+                theme,
+                move |s| {
+                    &s.windows
+                        .get(&k_get)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .problems
+                },
+                move |s, cmd, tx| dispatch_problems_command(s, &k_cmd, cmd, tx),
+            )
+        }
+        ActiveSurface::Review => {
+            let k_get = window_key.to_owned();
+            let k_mut = window_key.to_owned();
+            let k_cmd = window_key.to_owned();
+            crate::review::view::<WorkbenchState>(
+                state,
+                theme,
+                move |s| {
+                    &s.windows
+                        .get(&k_get)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .review
+                },
+                move |s| {
+                    &mut s
+                        .windows
+                        .get_mut(&k_mut)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .review
+                },
+                move |s, cmd, tx| dispatch_review_command(s, &k_cmd, cmd, tx),
+            )
+        }
+        ActiveSurface::Document | ActiveSurface::Settings => {
+            let active = window_view.active_document();
+            let Some(doc_id) = active else {
+                return crate::view::empty_state(theme);
+            };
+            let rel_path = window_view.document_path(doc_id).map_or("", |p| p.as_str());
+            let save_state = if window.sub.autosave.is_conflicted(doc_id) {
+                Some(DocumentSaveState::Conflict)
+            } else if window.sub.save_flow.is_saving(doc_id) {
+                Some(DocumentSaveState::Saving)
+            } else if window_view.document_is_dirty(doc_id).unwrap_or(false) {
+                Some(DocumentSaveState::Unsaved)
+            } else {
+                Some(DocumentSaveState::Saved)
+            };
+            let is_md = window_view
+                .document_path(doc_id)
+                .is_some_and(|p| p.is_markdown());
+            let loc = location_bar_for_path(state, window_key, rel_path, save_state, is_md, theme);
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(loc)
+                .child(crate::view::document_view(
+                    state,
+                    window_view,
+                    window_key,
+                    doc_id,
+                    theme,
+                    1.0,
+                    overlays,
+                ))
+        }
+    }
+}
+
+fn location_bar_for_path(
+    state: &WorkbenchState,
+    window_key: &str,
+    relative_path: &str,
+    save_state: Option<DocumentSaveState>,
+    is_markdown: bool,
+    theme: WorkbenchTheme,
+) -> El {
+    let Some(window) = state.windows.get(window_key) else {
+        return el();
+    };
+    let plugins = window.settings_panel.applied_settings().plugins;
+    let workspace_name = state
+        .workspace
+        .root()
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("Workspace")
+        .to_owned();
+    let pane_width = (window.sub.viewport_width
+        - 44.0
+        - if window.sub.sidebar_collapsed {
+            0.0
+        } else {
+            window.sub.sidebar_width
+        })
+    .max(240.0);
+    let props = LocationBarProps {
+        workspace_name,
+        relative_path: relative_path.to_owned(),
+        return_origin: window.sub.return_origin.clone(),
+        can_go_back: window.sub.dock.history.has_previous(),
+        save_state,
+        is_preview: window
+            .sub
+            .dock
+            .active()
+            .and_then(|p| p.preview_tab)
+            .is_some(),
+        show_format: is_markdown && plugins.enabled(plugin_ids::FORMATTER),
+        show_export: is_markdown && plugins.enabled(plugin_ids::DOCUMENT_EXPORT),
+        pane_width,
+    };
+    let k_act = window_key.to_owned();
+    crate::document_location::view::<WorkbenchState>(&props, theme, move |s, action, tx| {
+        dispatch_location_action(s, &k_act, action, tx);
+    })
+}
+
+/// Renders the bottom status bar combining `status_chrome::status_bar_view`
+/// (with Task Center + Notification Center popovers) and the preserved
+/// `document-status` / `status-message` notice region.
+pub(crate) fn status_bar_section(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    window_key: &str,
+    active: Option<DocumentId>,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    let window = window_view.window;
+    let plugins = window.settings_panel.applied_settings().plugins;
+    let active_path = match &window.sub.active_surface {
+        ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) => Some(p.as_str().to_owned()),
+        ActiveSurface::Document => active
+            .and_then(|id| window_view.document_path(id))
+            .map(|p| p.as_str().to_owned()),
+        _ => None,
+    };
+    let dirty = active.is_some_and(|id| window_view.document_is_dirty(id).unwrap_or(false));
+    let target = match &window.sub.active_surface {
+        ActiveSurface::Document => active.and_then(|id| {
+            let (doc, pane) = window_view.document_and_pane(id)?;
+            let is_md = window_view
+                .document_path(id)
+                .is_some_and(|p| p.is_markdown());
+            let caret = pane.selections().primary().head;
+            Some(ActiveTargetStatus::from_editor_rope(
+                doc.text(),
+                caret,
+                is_md,
+                window_view
+                    .projection()
+                    .unwrap_or(ProjectionPolicy::RawSource),
+            ))
+        }),
+        ActiveSurface::Pdf(path) => window.sub.pdf_tabs.get(path).map(|pdf| {
+            let zoom = match pdf.zoom() {
+                crate::pdf_viewer::PdfZoomMode::FitWidth => PdfZoomDisplay::FitWidth,
+                crate::pdf_viewer::PdfZoomMode::FitPage => PdfZoomDisplay::FitPage,
+                crate::pdf_viewer::PdfZoomMode::Custom(scale) => {
+                    PdfZoomDisplay::Percent((scale * 100.0).round().clamp(10.0, 500.0) as u16)
+                }
+            };
+            ActiveTargetStatus::Pdf(PdfStatusInfo {
+                page: pdf.current_page(),
+                page_count: pdf.page_count().max(1),
+                zoom,
+            })
+        }),
+        ActiveSurface::Resource(path) => window
+            .sub
+            .resource_tabs
+            .get(path)
+            .and_then(|r| r.media_kind())
+            .map(ActiveTargetStatus::Media),
+        _ => None,
+    };
+
+    let feishu_status = match window.sub.feishu.link_status(&state.workspace, active) {
+        crate::feishu_panel::FeishuLinkStatus::Unlinked => None,
+        crate::feishu_panel::FeishuLinkStatus::Synced => Some(FeishuSyncBadge::Synced),
+        crate::feishu_panel::FeishuLinkStatus::LocalChanges => Some(FeishuSyncBadge::LocalChanges),
+        crate::feishu_panel::FeishuLinkStatus::RemoteUpdated => {
+            Some(FeishuSyncBadge::RemoteUpdated)
+        }
+        crate::feishu_panel::FeishuLinkStatus::Conflict => Some(FeishuSyncBadge::Conflict),
+    };
+
+    let props = StatusBarProps {
+        viewport_width: window.sub.viewport_width,
+        sidebar_open: !window.sub.sidebar_collapsed,
+        active_path,
+        dirty,
+        plugins,
+        problem_count: window.sub.problems.badge_count(),
+        review_pending_count: window.sub.review.pending_count(),
+        feishu_status,
+        target,
+    };
+
+    let k_act = window_key.to_owned();
+    let rich_bar = status_bar_view::<WorkbenchState>(
+        &props,
+        &window.sub.tasks,
+        &window.sub.notifications,
+        theme,
+        overlays,
+        move |s, action, tx| dispatch_status_action(s, &k_act, action, tx),
+    );
+
+    // Preserve the exact `document-status` / `status-message` surface for
+    // window-level notices (e.g. dirty close / quit refusal) right beside the
+    // rich status bar.
+    let status_text = window.notice.as_deref().or_else(|| window_view.status());
+    let save_state = match active {
+        Some(_) if dirty => "Unsaved changes",
+        Some(_) => "Saved",
+        None => "No open document",
+    };
+    let display_msg = status_text.unwrap_or(save_state);
+    let is_error = status_text.is_some_and(|s| {
+        s.starts_with("could not")
+            || s.starts_with("save changes before closing")
+            || s.starts_with("Save unsaved changes")
+            || s.starts_with("not a Markdown document")
+            || s.contains("outside the workspace")
+    });
+
+    col()
+        .key("document-status")
+        .role("status")
+        .label(display_msg)
+        .w_full()
+        .child(if status_text.is_some() {
+            row()
+                .w_full()
+                .px(12.0)
+                .py(4.0)
+                .gap(8.0)
+                .items_center()
+                .fill(if is_error {
+                    theme.error.alpha(if theme.dark { 0.16 } else { 0.09 })
+                } else {
+                    theme.canvas
+                })
+                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule)
+                .child(
+                    icon(
+                        if is_error {
+                            &glyphs::WARNING
+                        } else {
+                            &glyphs::INFO
+                        },
+                        13.0,
+                    )
+                    .color(if is_error { theme.error } else { theme.muted }),
+                )
+                .child(
+                    text(display_msg)
+                        .key("status-message")
+                        .font(theme.detail)
+                        .color(if is_error { theme.error } else { theme.muted }),
+                )
+        } else {
+            row()
+                .w_full()
+                .h(0.0)
+                .opacity(0.0)
+                .child(text(display_msg).key("status-message").font(theme.detail))
+        })
+        .child(rich_bar)
+}
+
+/// Mounts all floating modal dialogs, drawers, popovers, and the Toast stack
+/// into `overlays` for `rune_kit::root`.
+pub(crate) fn mount_overlays(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    cx: &mut Cx<WorkbenchState>,
+    window_key: &str,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) {
+    let window = window_view.window;
+    let applied = window.settings_panel.applied_settings();
+    let plugins: &PluginSettings = &applied.plugins;
+
+    // 1. Quick Open (`Mod+P`)
+    if window.sub.quick_open.is_open() {
+        let k_lens = window_key.to_owned();
+        let k_act = window_key.to_owned();
+        let k_close = window_key.to_owned();
+        if let Some(el) = crate::quick_open::view::<WorkbenchState>(
+            &window.sub.quick_open,
+            theme,
+            true,
+            move |s| {
+                &mut s
+                    .windows
+                    .get_mut(&k_lens)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .quick_open
+            },
+            move |s, action, tx| dispatch_quick_open_action(s, &k_act, action, tx),
+            move |s, tx| {
+                if let Some(w) = s.windows.get_mut(&k_close) {
+                    w.sub.quick_open.close();
+                }
+                tx.focus(crate::view::EDITOR_KEY, false);
+            },
+        ) {
+            overlays.push(el);
+        }
+    }
+
+    // 2. Command Palette (`Mod+Shift+P` / `Mod+K`)
+    if window.palette.is_open() {
+        overlays.push(crate::view::palette_view(window_view, cx));
+    }
+
+    // 3. Single-Document Export Drawer (`document_export` plugin)
+    if window.sub.export_panel.is_open() {
+        let k_lens = window_key.to_owned();
+        let k_start = window_key.to_owned();
+        let k_over = window_key.to_owned();
+        let k_set = window_key.to_owned();
+        let k_close = window_key.to_owned();
+        let actions = ExportPanelActions::<WorkbenchState> {
+            start: Rc::new(move |s, _| {
+                if let Some(w) = s.windows.get_mut(&k_start) {
+                    let _ = w.sub.export_panel.start_export(&s.workspace);
+                }
+            }),
+            confirm_overwrite: Rc::new(move |s, _| {
+                if let Some(w) = s.windows.get_mut(&k_over) {
+                    w.sub.export_panel.confirm_overwrite(&s.workspace);
+                }
+            }),
+            open_settings: Rc::new(move |s, tx| {
+                crate::workbench_host::dispatch_command_effect(
+                    s,
+                    &k_set,
+                    crate::commands::CommandEffect::Settings,
+                    tx,
+                );
+            }),
+            close: Rc::new(move |s, tx| {
+                if let Some(w) = s.windows.get_mut(&k_close) {
+                    w.sub.export_panel.close();
+                }
+                tx.focus(crate::view::EDITOR_KEY, false);
+            }),
+        };
+        if let Some(panel_el) = crate::export_panel::view::<WorkbenchState>(
+            &window.sub.export_panel,
+            theme,
+            move |s| {
+                &mut s
+                    .windows
+                    .get_mut(&k_lens)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .export_panel
+            },
+            actions,
+            overlays,
+        ) {
+            overlays.push(panel_el);
+        }
+    }
+
+    // 4. Site Visibility Dialog (`site_publishing` plugin)
+    if window.sub.site_visibility.is_open() {
+        let k_read = window_key.to_owned();
+        let k_write = window_key.to_owned();
+        let k_saved = window_key.to_owned();
+        let k_cancel = window_key.to_owned();
+        crate::site_visibility::view::<WorkbenchState>(
+            &window.sub.site_visibility,
+            theme,
+            move |s| {
+                &s.windows
+                    .get(&k_read)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .site_visibility
+            },
+            move |s| {
+                &mut s
+                    .windows
+                    .get_mut(&k_write)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .site_visibility
+            },
+            SiteVisibilityActions {
+                on_saved: Rc::new(move |s, _| {
+                    let site_enabled = s.windows.get(&k_saved).is_some_and(|w| {
+                        w.settings_panel
+                            .applied_settings()
+                            .plugins
+                            .enabled(plugin_ids::SITE_PUBLISHING)
+                    });
+                    if let Some(w) = s.windows.get_mut(&k_saved) {
+                        w.sub.site_export.on_visibility_saved();
+                        w.sub
+                            .files_panel
+                            .sync_from_session(&s.workspace, site_enabled);
+                    }
+                }),
+                on_cancelled: Rc::new(move |s| {
+                    if let Some(w) = s.windows.get_mut(&k_cancel) {
+                        w.sub.site_export.on_visibility_cancelled();
+                    }
+                }),
+            },
+            overlays,
+        );
+    }
+
+    // 5. Static Site Export Confirmation & Progress Dialog
+    {
+        let k_lens = window_key.to_owned();
+        let k_manage = window_key.to_owned();
+        let k_term = window_key.to_owned();
+        crate::site_export::view::<WorkbenchState>(
+            &window.sub.site_export,
+            theme,
+            move |s| {
+                &mut s
+                    .windows
+                    .get_mut(&k_lens)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .site_export
+            },
+            SiteExportActions {
+                on_manage: Rc::new(move |s, root, config, tx| {
+                    if let Some(w) = s.windows.get_mut(&k_manage)
+                        && let Err(err) = w.sub.site_visibility.open(&root, config)
+                    {
+                        w.sub.toasts.push_error(err, tx.clock(), Some(tx));
+                    }
+                }),
+                on_terminal: Rc::new(move |s, ev, tx| {
+                    let toast = crate::site_export::terminal_toast(&ev);
+                    if let Some(w) = s.windows.get_mut(&k_term) {
+                        w.sub.toasts.push_info(toast.message, tx.clock(), Some(tx));
+                    }
+                }),
+            },
+            overlays,
+        );
+    }
+
+    // 6. Disk Conflict / Crash Recovery Comparison Dialog
+    if window.sub.comparison.is_open() {
+        let k_get = window_key.to_owned();
+        let k_mut = window_key.to_owned();
+        let k_res = window_key.to_owned();
+        crate::comparison::view::<WorkbenchState>(
+            state,
+            &window.sub.comparison,
+            theme,
+            overlays,
+            move |s| {
+                &s.windows
+                    .get(&k_get)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .comparison
+            },
+            move |s| {
+                &mut s
+                    .windows
+                    .get_mut(&k_mut)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .comparison
+            },
+            move |s, resolution, tx| dispatch_comparison_resolution(s, &k_res, resolution, tx),
+        );
+    }
+
+    // 7. Feishu Sync Modals (`feishu` plugin)
+    if plugins.enabled(plugin_ids::FEISHU) {
+        let k_get = window_key.to_owned();
+        let k_mut = window_key.to_owned();
+        let k_disp = window_key.to_owned();
+        crate::feishu_panel::modal_view::<WorkbenchState>(
+            state,
+            theme,
+            move |s| {
+                &s.windows
+                    .get(&k_get)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .feishu
+            },
+            move |s| {
+                &mut s
+                    .windows
+                    .get_mut(&k_mut)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .feishu
+            },
+            move |s| {
+                let cli_path = s
+                    .windows
+                    .get(&k_disp)
+                    .map(|w| w.settings_panel.applied_settings().feishu.cli_path)
+                    .unwrap_or_default();
+                let actions = s
+                    .windows
+                    .get_mut(&k_disp)
+                    .map(|w| w.sub.feishu.drain(&mut s.workspace, &cli_path))
+                    .unwrap_or_default();
+                for act in actions {
+                    if let crate::feishu_panel::FeishuHostAction::Toast(msg) = act
+                        && let Some(w) = s.windows.get_mut(&k_disp)
+                    {
+                        let clock = w.sub.toasts.last_clock();
+                        w.sub.toasts.push_info(msg, clock, None);
+                    }
+                }
+            },
+            overlays,
+        );
+    }
+
+    // 8. GitHub Sign-In / Create Repo / Publish Docs Site Dialogs
+    if plugins.enabled(plugin_ids::GITHUB) {
+        state
+            .app
+            .github
+            .overlays_view(theme, overlays, |s: &mut WorkbenchState| &mut s.app.github);
+    }
+
+    // 9. 5-Step Schema-Driven Publish Wizard (`site_publishing` plugin)
+    if plugins.enabled(plugin_ids::SITE_PUBLISHING) {
+        let k_wiz = window_key.to_owned();
+        window
+            .sub
+            .publish_wizard
+            .overlay_view::<WorkbenchState, _>(theme, overlays, move |s| {
+                &mut s
+                    .windows
+                    .get_mut(&k_wiz)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .publish_wizard
+            });
+    }
+
+    // 10. Diagnostic QuickFix Popover (`markdown_checks` plugin)
+    if plugins.enabled(plugin_ids::MARKDOWN_CHECKS)
+        && let Some(popover) = &window.sub.quickfix_popover
+        && let Some(row) = window
+            .sub
+            .problems
+            .active_rows()
+            .get(popover.diagnostic_index)
+    {
+        let diag_idx = popover.diagnostic_index;
+        let anchor_key = popover.anchor_key.clone();
+        let k_apply = window_key.to_owned();
+        let k_close = window_key.to_owned();
+        overlays.push(crate::editor_decorations::quickfix_popover_view::<
+            WorkbenchState,
+        >(
+            &anchor_key,
+            &row.diagnostic,
+            theme,
+            move |s, fix_index, tx| {
+                let res = s.windows.get_mut(&k_apply).map(|w| {
+                    w.sub
+                        .problems
+                        .apply_active_quickfix_in(&mut s.workspace, diag_idx, fix_index)
+                });
+                if let Some(Err(err)) = res
+                    && let Some(w) = s.windows.get_mut(&k_apply)
+                {
+                    w.sub
+                        .toasts
+                        .push_error(err.to_string(), tx.clock(), Some(tx));
+                }
+                if let Some(w) = s.windows.get_mut(&k_apply) {
+                    w.sub.quickfix_popover = None;
+                }
+            },
+            move |s, _| {
+                if let Some(w) = s.windows.get_mut(&k_close) {
+                    w.sub.quickfix_popover = None;
+                }
+            },
+        ));
+    }
+
+    // 11. Toast Stack (always mounted last so toasts float cleanly on top)
+    let k_toast = window_key.to_owned();
+    let k_res_act = window_key.to_owned();
+    overlays.push(window.sub.toasts.view::<WorkbenchState>(
+        theme,
+        window.sub.toasts.last_clock(),
+        move |s| {
+            &mut s
+                .windows
+                .get_mut(&k_toast)
+                .unwrap_or_else(|| unreachable!("window exists"))
+                .sub
+                .toasts
+        },
+        move |s, action, tx| dispatch_result_action(s, &k_res_act, action, tx),
+    ));
+    let _ = dispatch_feishu_action;
+}

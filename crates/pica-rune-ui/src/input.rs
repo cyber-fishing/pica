@@ -5,8 +5,8 @@
 //! as a second editing buffer. Plain typing arrives as [`Key::Text`], while IME
 //! text is inserted only by [`Ime::Commit`].
 
-use pica_editor::Direction;
-use rune::{Ime, Key, KeyEvent, Tx};
+use pica_editor::{Direction, commands::InlineFormat};
+use rune::{ClipboardContent, Ime, Key, KeyEvent, Tx};
 
 use crate::editor_motion::Motion;
 use crate::state::{WindowHost, WindowViewMut};
@@ -43,9 +43,51 @@ pub fn ime<S: WindowHost>(state: &mut S, event: &Ime, tx: &mut Tx) -> bool {
 }
 
 /// Routes asynchronous native paste to the originating window's Pica pane.
+#[cfg(test)]
 pub fn paste<S: WindowHost>(state: &mut S, text: &str, tx: &mut Tx) {
     let key = S::event_key(tx).to_owned();
     state.route(&key, |state| paste_window(state, text, tx));
+}
+
+/// Routes Rune's rich [`ClipboardContent`] paste (image -> Live HTML -> plain text).
+pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, tx: &mut Tx) {
+    let key = S::event_key(tx).to_owned();
+    state.route(&key, |state| {
+        if tx.text_focused() || state.active_document().is_none() {
+            return;
+        }
+        if let Some(png_bytes) = state.paste_clipboard(content)
+            && let Some(doc_id) = state.active_document()
+            && let Some(pane_id) = state.window.pane.pane(doc_id)
+            && let Some(doc_path) = state.workspace.document_path(doc_id).cloned()
+        {
+            let applied = state.window.settings_panel.applied_settings();
+            if applied
+                .plugins
+                .enabled(pica_workbench::plugins::ids::NOTE_MEDIA)
+                && let Some(track) = state.workspace.document_mut(doc_id).and_then(|doc| {
+                    let sel = doc.pane(pane_id)?.selections().clone();
+                    Some(doc.track(sel))
+                })
+                && let Err(err) = state.window.sub.media_import.import_png_bytes(
+                    state.workspace,
+                    doc_id,
+                    pane_id,
+                    doc_path,
+                    &applied.files.asset_directory,
+                    track,
+                    png_bytes,
+                )
+            {
+                state
+                    .window
+                    .sub
+                    .toasts
+                    .push_error(err.to_string(), tx.clock(), Some(tx));
+            }
+        }
+        reveal_caret(tx);
+    });
 }
 
 fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> bool {
@@ -61,13 +103,25 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     if let Some(command) = event.edit_command() {
         let handled = match command {
             'a' => state.select_all(),
-            'c' => copy(state, tx),
-            'x' => cut(state, tx),
+            'c' => state.copy_clipboard(tx),
+            'x' if event.mods.shift => state.toggle_inline(InlineFormat::Strikethrough),
+            'x' => state.cut_clipboard(tx),
             's' => state.save_active().is_ok(),
             'z' if event.mods.shift => state.redo(),
             'z' => state.undo(),
             'y' => state.redo(),
-            // Native paste remains asynchronous and reaches the root on_paste.
+            'b' if !event.mods.shift && !event.mods.alt => {
+                state.toggle_inline(InlineFormat::Strong)
+            }
+            'i' if !event.mods.shift && !event.mods.alt => {
+                state.toggle_inline(InlineFormat::Emphasis)
+            }
+            'e' if !event.mods.shift && !event.mods.alt => state.toggle_inline(InlineFormat::Code),
+            '0'..='6' if event.mods.alt => {
+                let level = (command as u8).saturating_sub(b'0');
+                state.set_heading_level(level)
+            }
+            // Native paste remains asynchronous and reaches on_paste / on_paste_content.
             'v' => false,
             _ => false,
         };
@@ -75,6 +129,20 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             reveal_caret(tx);
         }
         return handled;
+    }
+
+    // Alt+Shift+F formats the active Markdown document when the formatter plugin is active.
+    if event.mods.alt
+        && event.mods.shift
+        && !event.mods.cmd
+        && !event.mods.ctrl
+        && matches!(&event.key, Key::Text(t) if t.eq_ignore_ascii_case("f"))
+    {
+        if state.format_document() {
+            reveal_caret(tx);
+            return true;
+        }
+        return false;
     }
 
     // A Command variant with non-standard modifiers, Ctrl/Alt text chords and
@@ -123,6 +191,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             }
             Key::Left => state.move_caret(Direction::Left, event.mods.shift),
             Key::Right => state.move_caret(Direction::Right, event.mods.shift),
+            Key::Tab if !has_shortcut_modifier => state.structural_tab(event.mods.shift),
             Key::Tab | Key::PageUp | Key::PageDown => false,
             // Left/Right are claimed by the arms above; unmapped Up/Down/Home/End
             // chords (e.g. Cmd+Up off macOS) still claim the key so Rune's focus
@@ -191,6 +260,7 @@ fn ime_window(state: &mut WindowViewMut<'_>, event: &Ime, tx: &mut Tx) -> bool {
 }
 
 /// Routes the root Rune paste hook's plain text through Pica's insert command.
+#[cfg(test)]
 fn paste_window(state: &mut WindowViewMut<'_>, text: &str, tx: &mut Tx) {
     if text.is_empty() || tx.text_focused() || state.active_document().is_none() {
         return;
@@ -198,25 +268,6 @@ fn paste_window(state: &mut WindowViewMut<'_>, text: &str, tx: &mut Tx) {
     if state.insert_text(text) {
         reveal_caret(tx);
     }
-}
-
-fn copy(state: &WindowViewMut<'_>, tx: &mut Tx) -> bool {
-    let Some(selected) = state.selected_text() else {
-        return false;
-    };
-    tx.copy(selected);
-    true
-}
-
-fn cut(state: &mut WindowViewMut<'_>, tx: &mut Tx) -> bool {
-    let Some(selected) = state.selected_text() else {
-        return false;
-    };
-    if !state.cut_selection() {
-        return false;
-    }
-    tx.copy(selected);
-    true
 }
 
 fn reveal_caret(tx: &mut Tx) {

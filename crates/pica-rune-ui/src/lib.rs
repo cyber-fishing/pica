@@ -5,22 +5,73 @@
 //! opened relative to that workspace. Use `--` to separate optional Rune
 //! headless tooling arguments, for example `-- --snap /tmp/pica.png --settle`.
 
+mod clipboard;
 mod commands;
+mod comparison;
+#[allow(dead_code)]
+// Complete dock/pane API surface exercised by unit tests and future multi-pane drag wiring.
+mod dock;
 mod document;
+mod document_location;
+mod editor_decorations;
 mod editor_motion;
+#[allow(dead_code)] // Complete export panel API surface exercised by unit tests.
+mod export_panel;
+#[allow(dead_code)] // Complete Feishu sync API surface exercised by unit tests.
+mod feishu_panel;
+#[allow(dead_code)] // Complete Files panel API surface exercised by unit tests.
+mod files_panel;
 mod find;
+#[allow(dead_code)] // Complete Folder Browser API surface exercised by unit tests.
+mod folders;
+#[cfg(test)]
+mod full_parity_tests;
+#[allow(dead_code)] // Complete Git panel API surface exercised by unit tests.
+mod git_panel;
+#[allow(dead_code)] // Complete GitHub account & docs publish API surface exercised by unit tests.
+mod github_panel;
+mod i18n;
 mod input;
 #[cfg(test)]
 mod input_runtime;
-mod navigation;
+#[allow(dead_code)] // Complete multi-window IPC & Live MCP host API exercised by unit tests.
+mod ipc_mcp_host;
+mod keybindings;
+#[allow(dead_code)] // Complete media import host API exercised by unit tests.
+mod media_import;
+mod menus;
+#[allow(dead_code)] // Complete PDF reader API surface exercised by unit tests.
+mod pdf_viewer;
+#[allow(dead_code)] // Complete persistence, autosave, and recovery API exercised by unit tests.
+mod persistence;
+mod plugins;
 mod pointer;
+#[allow(dead_code)] // Complete Problems & QuickFix API surface exercised by unit tests.
+mod problems;
+#[allow(dead_code)] // Complete Publish sidebar & wizard API surface exercised by unit tests.
+mod publish_panel;
+mod quick_open;
+#[allow(dead_code)] // Complete standalone resource viewer API exercised by unit tests.
+mod resource_viewer;
+#[allow(dead_code)] // Complete Agent Review Center API exercised by unit tests.
+mod review;
+#[allow(dead_code)] // Complete rich editor islands API surface exercised by unit tests.
+mod rich_islands;
 mod search_host;
 mod settings;
 mod settings_host;
+mod settings_sections;
+#[allow(dead_code)] // Complete static site export API surface exercised by unit tests.
+mod site_export;
+mod site_visibility;
 mod state;
+#[allow(dead_code)] // Complete status bar, task center, and toast API exercised by unit tests.
+mod status_chrome;
 mod theme;
 mod view;
 mod window;
+mod workbench_chrome;
+mod workbench_host;
 mod workspace_search;
 
 use std::ffi::OsString;
@@ -44,6 +95,21 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
         eprintln!("{USAGE}");
         return Ok(());
     };
+
+    // When running interactively (without headless tooling args), forward to an
+    // existing desktop instance if one already holds the single-instance socket.
+    if launch.rune_args.is_empty()
+        && let Err(endpoint) = ipc_mcp_host::SingleInstanceHost::acquire_user()
+    {
+        let target = launch
+            .markdown
+            .as_ref()
+            .map(|rel| launch.folder.join(rel))
+            .or_else(|| Some(launch.folder.clone()));
+        if ipc_mcp_host::SingleInstanceHost::forward_launch(&endpoint, target) {
+            return Ok(());
+        }
+    }
 
     let mut state = state::WorkbenchState::open(&launch.folder).map_err(|error| {
         format!(

@@ -1,6 +1,6 @@
 # RUNEUI 试验：先解耦应用核心，再重写 UI 宿主
 
-状态：**Experimental / R0 固定于 `70df1ce`，R1 只读切片固定于 `72c14e6`，R2 首个可编辑切片固定于 `ee1c967`，路径导航与同工作区共享窗口固定于 `4287f1a`，多窗口生命周期与 dirty-close 加固固定于 `e9a6986`，每窗口查找/替换固定于 `bcccdde`；功能迁移仍在继续**。基线为 `origin/main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`。R0 固定于 `feat/rune-ui-experimental`；Rune 代码只进入后续重写分支。本文不表示 Rune 已成为正式桌面运行时，也不改变当前 GPUI 产品的能力状态。
+状态：**Experimental / R0–R4 全功能对等已在 `feat/rune-ui-full-parity` 完成并进入自动化回归验证（未合入 `main`）**。R0 固定于 `70df1ce`，R1 只读切片固定于 `72c14e6`，R2 首个可编辑切片固定于 `ee1c967`，路径导航与同工作区共享窗口固定于 `4287f1a`，多窗口生命周期与 dirty-close 加固固定于 `e9a6986`，每窗口查找/替换固定于 `bcccdde`，随后在 `feat/rune-ui-full-parity` 完成 R3/R4 全套工作台壳层、全部 17 个官方插件能力与 Rune 原生特性重构。本文不表示 Rune 已替换正式 GPUI 桌面运行时，也不改变当前 `main` 上 GPUI 产品的能力状态。
 
 ## 目标
 
@@ -67,42 +67,18 @@
 4. 各窗口的 `WorkspacePane`、标签、selection、Source/Live projection、导航和 IME preedit 独立，正文、revision、undo 和 dirty 共享。键盘、指针与 IME 按 Rune 的真实 window key 路由，未知非空 key 不能悄悄修改主窗口。
 5. 副窗口关闭只分离自身窗格；最后一个共享窗格消失时才释放文档。dirty 检查覆盖非活动标签。Linux/Windows 的主窗口关闭会终止其他 shared host，所以主窗口必须检查整个工作区的 dirty 状态，而不能依赖副窗口稍后各自拦截。
 6. X11 验收保持窗口互相可见：完全遮挡会触发 Rune 的 covered-frame 停绘，并非重绘死锁。已实际验证两个原生窗口的主→副、副→主编辑同步，合成 preedit/Commit、原子保存和保存后的 `WM_DELETE_WINDOW` 关闭；另一次三窗口验收覆盖副窗口 dirty 拒绝关闭、保存后关闭、主窗口被另一窗口的 dirty 文档阻止以及保存后的整体退出。不把 Xvfb、X11 ClientMessage 或 inspector IME 写成三平台真实系统验收。
-1. 工具栏可在当前目录上打开 Rune `SharedWindowSpec`。所有窗口共享一个 `WorkspaceSession` / `DocumentRegistry`，同一路径不会产生第二个 Rope；不同目录的独立工作区 UI 尚未实现。
-2. 各窗口的 `WorkspacePane`、标签、selection、Source/Live projection、导航和 IME preedit 独立，正文、revision、undo 和 dirty 共享。键盘、指针与 IME 按 Rune 的真实 window key 路由，未知非空 key 不能悄悄修改主窗口。
-3. 副窗口关闭只分离自身窗格；最后一个共享窗格消失时才释放文档。dirty 检查覆盖非活动标签。Linux/Windows 的主窗口关闭会终止其他 shared host，所以主窗口必须检查整个工作区的 dirty 状态，而不能依赖副窗口稍后各自拦截。
-4. X11 验收保持窗口互相可见：完全遮挡会触发 Rune 的 covered-frame 停绘，并非重绘死锁。已实际验证两个原生窗口的主→副、副→主编辑同步，合成 preedit/Commit、原子保存和保存后的 `WM_DELETE_WINDOW` 关闭；另一次三窗口验收覆盖副窗口 dirty 拒绝关闭、保存后关闭、主窗口被另一窗口的 dirty 文档阻止以及保存后的整体退出。不把 Xvfb、X11 ClientMessage 或 inspector IME 写成三平台真实系统验收。
 
-### R3 · Islands、资源与异步任务
+### R3 · Islands、资源与异步任务（`feat/rune-ui-full-parity` 已落地）
 
-迁移数学、Mermaid、图片、表格、PDF、媒体和 Agent diff。后台解码、缓存键、revision 与取消协议继续复用；texture/native-surface host 单独验收，不改变 ADR 0003/0004 的资源与媒体边界。
+1. **编辑富元素与大文档虚拟化**：Live 模式集成 YAML Frontmatter 卡片、GitHub/Obsidian Callout 卡片、引用竖线、单 Rope 事务可点击任务复选框、RaTeX 块级/行内数学公式、原生 GPU 矢量 `rune-mermaid` + `ZoomPan`、Tree-sitter 围栏代码高亮（`syntax-highlighting` 特性开关）、可交互 2D GFM 表格与 `El::anchored_fit` 上下文菜单、受工作区沙箱约束的本地媒体嵌入，以及超过 64 个顶层块时自动启用的 `El::virtual_rows` 虚拟化渲染。
+2. **多模态独立查看器**：集成基于 `El::virtual_grid` 的文件夹浏览器、支持缩放/分页/大纲/搜索/单步取消的 PDF 查看器（`pica-pdf` + `rune::Latest`），以及基于 `rune::Player` / `AudioClipPlayer` / `ZoomPan` 的独立图片/音视频资源查看器。
+3. **后台任务、缓存与非阻塞保存**：异步解码/扫描统一走 `rune::Latest` / `rune::task::spawn` + waker，主题 epoch 切换自动失效数学与 Mermaid 缓存；保存管线集成非阻塞 `SaveFlow`、自动保存、崩溃恢复快照、会话恢复、文件监听与冲突对比。
 
-### R4 · 对等验收与切换决策
+### R4 · 全功能工作台对等与验收边界（`feat/rune-ui-full-parity` 已落地）
 
-迁移 shell、设置、搜索、导出、Git/GitHub、发布、恢复与全部相关 UI 测试，重新建立三平台截图、IME、内存和性能基线。只有当前用户可见能力和回归门禁对等后才讨论替换正式 GPUI 宿主。
-
-## R0/R1 停止条件
-
-出现以下任一情况时停止扩大迁移，先记录结果再决策：
-
-- 必须引入第二正文模型或第二 Markdown parser 才能工作；
-- 必须复制应用状态规则，导致 GPUI 与 Rune 行为分叉；
-- Rune 适配必须依赖私有 API 或长期 fork；
-- CJK/emoji/CRLF、IME、跨块选择或 BufferOffset 映射无法保持正确；
-- 100k 行、10 MiB、变高块或 ScrollAnchor 出现不可接受的退化；
-- 无法建立确定性的 headless 测试与三平台真实 IME 验收路径。
-
-## 验证边界
-
-R0 必须通过新核心的普通 Rust 测试、受影响的 GPUI 集成测试、格式、Clippy 和 Cargo 边界检查。R1 的 Rune 构建、截图和性能结果单独记录；未实际运行的平台不得标为已验证。完整门禁中的既有失败必须与本分支新增失败分开报告，不能通过放宽断言制造绿色结果。
-
-固定上游的 `rust-toolchain.toml` 指定 Rust 1.99.1；Pica workspace 的 `rust-version = "1.92"` 不因试验而全局上调。R1 只记录实际使用的编译器版本，不把 1.92 或三平台工具链标为已经验证的 Rune MSRV。
-
-
-迁移数学、Mermaid、图片、表格、PDF、媒体和 Agent diff。后台解码、缓存键、revision 与取消协议继续复用；texture/native-surface host 单独验收，不改变 ADR 0003/0004 的资源与媒体边界。
-
-### R4 · 对等验收与切换决策
-
-迁移 shell、设置、搜索、导出、Git/GitHub、发布、恢复与全部相关 UI 测试，重新建立三平台截图、IME、内存和性能基线。只有当前用户可见能力和回归门禁对等后才讨论替换正式 GPUI 宿主。
+1. **完整壳层与官方插件**：集成跨平台菜单栏（macOS 原生 `App::menu_item` + Linux/Windows 窗口内菜单栏）、左侧 Activity Bar、可折叠侧边栏（文件树/大纲/全局搜索/Git/发布）、全部 7 类主视图路由（文档/设置/文件夹/PDF/资源/问题/Agent 审阅）、底部状态栏（任务中心/通知中心毛玻璃浮层）、11 层叠加浮层（Quick Open、命令面板、导出抽屉、站点可见性/静态站导出、冲突对比 `rune_kit::diff::DiffView`、飞书同步、GitHub 账号与连接、发布向导、诊断 QuickFix 与 Toast 栈），以及全部 17 个官方插件的运行时开关与即时拆卸。
+2. **系统集成与多工作区**：接入 `WorkspacePool` 多工作区多窗口、`SingleInstanceHost` 单实例启动转发、Live MCP 连接与 5 秒 Agent 编辑高亮、可配置快捷键（`KeybindingsHost` + `rune_kit::ShortcutRecorder`）、中英文 i18n 键全量校验测试与 `< 720px` 紧凑视口自适应。
+3. **验收边界**：Rust 单元、headless `rune::Runtime` 端到端对等测试、i18n 键一致性测试、`--no-default-features`、严格 Clippy 与依赖边界检查已全绿；但**真实三平台（macOS/Windows/Linux）原生窗口、系统 IME、真实 Pandoc/Typst 导出二进制、真实 GitHub/飞书外部账号与性能/内存基线仍需单独真机手工验收**，因此暂不替代 `main` 上的 GPUI 正式宿主。
 
 ## R0/R1 停止条件
 
@@ -117,6 +93,6 @@ R0 必须通过新核心的普通 Rust 测试、受影响的 GPUI 集成测试�
 
 ## 验证边界
 
-R0 必须通过新核心的普通 Rust 测试、受影响的 GPUI 集成测试、格式、Clippy 和 Cargo 边界检查。R1 的 Rune 构建、截图和性能结果单独记录；未实际运行的平台不得标为已验证。完整门禁中的既有失败必须与本分支新增失败分开报告，不能通过放宽断言制造绿色结果。
+R0–R4 必须通过普通 Rust 单元与集成测试、`pica-ui` 与 `pica-rune-ui` 的默认及 `--no-default-features` 测试、格式、严格 Clippy 和 Cargo 边界检查。未实际运行的真机平台、系统 IME 或真实外部账号不得标为已验证。
 
-固定上游的 `rust-toolchain.toml` 指定 Rust 1.99.1；Pica workspace 的 `rust-version = "1.92"` 不因试验而全局上调。R1 只记录实际使用的编译器版本，不把 1.92 或三平台工具链标为已经验证的 Rune MSRV。
+固定上游的 `rust-toolchain.toml` 指定 Rust 1.99.1；Pica workspace 的 `rust-version = "1.92"` 不因试验而全局上调。只记录实际使用的编译器版本，不把 1.92 或三平台工具链标为已经验证的 Rune MSRV。

@@ -1,0 +1,2014 @@
+//! Multi-window-safe local image previews and cross-platform embedded audio/video players.
+//!
+//! # Multi-window isolation
+//!
+//! Wanted media sets are tracked per `(window_key, document_path)` pair. When one window
+//! views a note in Raw Source (requesting no islands) while another window views the same
+//! note in Live preview, the shared cache retains the union of both windows' wanted keys
+//! so neither window evicts the other's decoded images or active players.
+//!
+//! # Sandbox and content probing
+//!
+//! Every `![alt](destination)` embed is resolved through [`pica_workspace::MediaFiles::resolve`].
+//! Remote URLs, schemes, and absolute paths are rejected without network access. File kind
+//! (`Image`, `Audio`, `Video`) is detected by sniffing magic bytes with
+//! [`pica_media::probe_reader`] rather than trusting file extensions (ADR 0004).
+//!
+//! # Native Rune playback
+//!
+//! - Still images decode off-thread through [`rune::ImageCache::load_scaled_with_limits`]
+//!   under a 16 MiB file ceiling and 128 MiB decoded-byte LRU budget.
+//! - Embedded video uses [`rune::Player`] rendered via [`rune::El::video`] with
+//!   [`rune::SurfaceFit::Fit`].
+//! - Embedded audio decodes into [`rune::AudioClipPlayer`] (cross-platform Linux/macOS/Windows
+//!   plus silent headless sink), falling back to [`rune::Player::audio`] for oversized files.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::fs::File;
+use std::hash::{Hash as _, Hasher as _};
+use std::io::{Read as _, Seek as _, SeekFrom};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
+use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
+use pica_editor::{
+    DocumentSession, Leaf, LeafKind, PaneState, ProjectionPolicy, RunStyle, ViewportProjection,
+    present_block,
+};
+use pica_media::{
+    Command, MAX_AUDIO_BYTES, MAX_VIDEO_BYTES, MediaKind, fit_video, format_clock, fraction_of,
+    key_command, position_at, probe_reader, step_position, step_volume,
+};
+use pica_workspace::MediaFiles;
+use rune::{
+    AudioClip, AudioClipError, AudioClipPlayer, AudioOutputSpec, AudioOutputState, AudioTrim,
+    Color, El, Image, ImageCache, ImageLimits, Key, KeyEvent, MediaSource, Pixels, Player,
+    PlayerState, SampleFormat, SurfaceFit, TextStyle, Tx, Waker, col, el, row, spacer, task, text,
+};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Slider};
+
+use crate::i18n::{text as i18n_text, tr};
+use crate::theme::{WorkbenchTheme, focus_color};
+
+/// Largest encoded local image file read from disk (16 MiB).
+pub(crate) const MAX_ENCODED_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Largest decoded RGBA memory budget retained across all image slots (128 MiB).
+pub(crate) const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
+
+/// Largest audio file decoded in memory into [`AudioClipPlayer`] (64 MiB);
+/// larger audio files fall back to streaming [`rune::Player::audio`].
+const MAX_AUDIO_CLIP_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Default maximum image box side in logical points without upscaling.
+pub(crate) const IMAGE_BOX_POINTS: f32 = 560.0;
+
+/// Maximum height for an inline embedded video surface in logical points.
+const MAX_VIDEO_HEIGHT: f32 = 420.0;
+
+/// Preview image decoder side/pixel/allocation ceilings.
+const PREVIEW_MAX_SIDE: u32 = 2048;
+const PREVIEW_MAX_PIXELS: u64 = 2048 * 2048;
+const PREVIEW_MAX_ALLOC: u64 = 64 * 1024 * 1024;
+
+const REMOTE_MESSAGE: &str = "remote, scheme or absolute media destinations are not fetched";
+
+/// One standalone `![alt](destination)` media embed discovered from CST runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MediaEmbed {
+    /// Document revision that produced this embed.
+    pub revision: Revision,
+    /// Raw destination reported by the CST.
+    pub destination: String,
+    /// Visible alt text without syntax delimiters.
+    pub alt: String,
+    /// Source byte range of the paragraph leaf.
+    pub range: Range<BufferOffset>,
+}
+
+/// Detects standalone media embeds (`![alt](destination)`) in `document` through
+/// `pane`'s projection, selections, and IME marked range.
+///
+/// Raw Source mode and revealed (actively edited) embeds stay source text.
+#[must_use]
+pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) -> Vec<MediaEmbed> {
+    let policy = pane.projection();
+    if policy != ProjectionPolicy::LiveWysiwyg {
+        return Vec::new();
+    }
+    let revision = document.revision();
+    let mut reveal: Vec<Range<BufferOffset>> =
+        pane.selections().iter().map(|sel| sel.range()).collect();
+    reveal.extend(pane.marked_range());
+    let projection =
+        ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
+
+    let mut embeds = Vec::new();
+    for index in 0..document.syntax().top_level_count() {
+        let Some(block) = present_block(document.text(), document.syntax(), &projection, index)
+        else {
+            continue;
+        };
+        for leaf in &block.leaves {
+            if !matches!(leaf.kind, LeafKind::Paragraph) {
+                continue;
+            }
+            if let Some((destination, alt)) = standalone_media(document.text(), leaf) {
+                embeds.push(MediaEmbed {
+                    revision,
+                    destination,
+                    alt,
+                    range: leaf.range.clone(),
+                });
+            }
+        }
+    }
+    embeds
+}
+
+fn standalone_media(rope: &Rope, leaf: &Leaf) -> Option<(String, String)> {
+    let mut destination: Option<String> = None;
+    let mut alt = String::new();
+    let mut image_runs = 0_usize;
+    for run in &leaf.runs {
+        let slice = rope.slice(run.range.clone());
+        if slice.trim().is_empty() {
+            continue;
+        }
+        if run.style.contains(RunStyle::SYNTAX) || !run.style.contains(RunStyle::IMAGE) {
+            return None;
+        }
+        let link = run.link.as_ref()?;
+        match &destination {
+            None => destination = Some(link.destination.clone()),
+            Some(seen) if seen != &link.destination => return None,
+            Some(_) => {}
+        }
+        alt.push_str(&slice);
+        image_runs += 1;
+    }
+    let destination = destination?;
+    (image_runs > 0 && !destination.is_empty()).then_some((destination, alt))
+}
+
+/// Rejects destinations that must never touch the filesystem: remote URLs, schemes,
+/// absolute paths, backslashes, and NUL bytes. Strips `?query` and `#fragment`.
+#[must_use]
+pub(crate) fn local_destination(destination: &str) -> Option<&str> {
+    let path = destination.split(['#', '?']).next().unwrap_or(destination);
+    if path.is_empty() || path.starts_with('/') || destination.contains(['\\', '\0']) {
+        return None;
+    }
+    let head = path.split('/').next().unwrap_or(path);
+    if head.contains(':') {
+        return None;
+    }
+    Some(path)
+}
+
+/// Underlying native Rune media player backend.
+#[derive(Clone)]
+enum PlayerBackend {
+    Video(Player),
+    AudioStream(Player),
+    AudioClip(AudioClipPlayer),
+}
+
+/// Cloneable handle to an embedded audio or video player backed by Rune's native media crates.
+#[derive(Clone)]
+pub(crate) struct EmbeddedPlayer {
+    /// Whether this player holds audio or video.
+    pub kind: MediaKind,
+    backend: PlayerBackend,
+    path: PathBuf,
+}
+
+impl fmt::Debug for EmbeddedPlayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EmbeddedPlayer")
+            .field("kind", &self.kind)
+            .field("path", &self.path)
+            .field("playing", &self.is_playing())
+            .field("position", &self.position())
+            .field("duration", &self.duration())
+            .finish()
+    }
+}
+
+impl EmbeddedPlayer {
+    /// Creates a video player for a sandboxed local file path.
+    #[must_use]
+    pub(crate) fn video_file(path: PathBuf, waker: Waker) -> Self {
+        let player = Player::file(path.clone());
+        player.set_waker(waker);
+        Self {
+            kind: MediaKind::Video,
+            backend: PlayerBackend::Video(player),
+            path,
+        }
+    }
+
+    /// Creates a streaming audio player for a sandboxed local file path.
+    #[must_use]
+    pub(crate) fn audio_stream(path: PathBuf, waker: Waker) -> Self {
+        let player = Player::audio(MediaSource::File(path.clone()));
+        player.set_waker(waker);
+        Self {
+            kind: MediaKind::Audio,
+            backend: PlayerBackend::AudioStream(player),
+            path,
+        }
+    }
+
+    /// Creates a decoded [`AudioClipPlayer`]-backed audio handle (cross-platform PCM output).
+    pub(crate) fn audio_clip(
+        clip: AudioClip,
+        path: PathBuf,
+        waker: Waker,
+        silent: bool,
+    ) -> Result<Self, String> {
+        let spec = AudioOutputSpec::new(SampleFormat::F32, clip.sample_rate(), clip.channels())
+            .app_name("Pica")
+            .stream_name("Embedded Audio")
+            .waker(waker);
+        let player = if silent || rune::is_headless() {
+            AudioClipPlayer::open_silent_with_spec(clip, spec)
+        } else {
+            AudioClipPlayer::open_with_spec(clip, spec)
+        }
+        .map_err(|err| err.to_string())?;
+        Ok(Self {
+            kind: MediaKind::Audio,
+            backend: PlayerBackend::AudioClip(player),
+            path,
+        })
+    }
+
+    /// Starts or resumes playback.
+    pub(crate) fn play(&self) {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => p.play(),
+            PlayerBackend::AudioClip(p) => p.play(),
+        }
+    }
+
+    /// Pauses playback at the current position.
+    pub(crate) fn pause(&self) {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => p.pause(),
+            PlayerBackend::AudioClip(p) => p.pause(),
+        }
+    }
+
+    /// Toggles between playing and paused.
+    pub(crate) fn toggle_play(&self) {
+        if self.is_playing() {
+            self.pause();
+        } else {
+            self.play();
+        }
+    }
+
+    /// Stops playback and rewinds to the start.
+    pub(crate) fn stop(&self) {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => {
+                p.pause();
+                p.seek(0.0);
+            }
+            PlayerBackend::AudioClip(p) => p.stop(),
+        }
+    }
+
+    /// Whether playback is currently active.
+    #[must_use]
+    pub(crate) fn is_playing(&self) -> bool {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => p.is_playing(),
+            PlayerBackend::AudioClip(p) => p.is_playing(),
+        }
+    }
+
+    /// Whether the media player is still loading its stream header or poster frame.
+    #[must_use]
+    pub(crate) fn is_loading(&self) -> bool {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => {
+                matches!(p.state(), PlayerState::Loading)
+            }
+            PlayerBackend::AudioClip(_) => false,
+        }
+    }
+
+    /// Runtime failure reported by the native playback backend, if any.
+    #[must_use]
+    pub(crate) fn failure(&self) -> Option<String> {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => match p.state() {
+                PlayerState::Failed(msg) => Some(msg),
+                _ => None,
+            },
+            PlayerBackend::AudioClip(p) => match p.state() {
+                AudioOutputState::DeviceLost(msg) => Some(msg),
+                _ => None,
+            },
+        }
+    }
+
+    /// Current playback position.
+    #[must_use]
+    pub(crate) fn position(&self) -> Duration {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => {
+                let secs = p.time();
+                if secs.is_finite() && secs > 0.0 {
+                    Duration::from_secs_f64(secs)
+                } else {
+                    Duration::ZERO
+                }
+            }
+            PlayerBackend::AudioClip(p) => {
+                let rate = p.sample_rate().max(1);
+                let secs = p.frame_position() as f64 / f64::from(rate);
+                Duration::from_secs_f64(secs.max(0.0))
+            }
+        }
+    }
+
+    /// Total duration when known.
+    #[must_use]
+    pub(crate) fn duration(&self) -> Option<Duration> {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => p
+                .duration()
+                .filter(|d| d.is_finite() && *d > 0.0)
+                .map(Duration::from_secs_f64),
+            PlayerBackend::AudioClip(p) => Some(p.duration()),
+        }
+    }
+
+    /// Normalized playback progress in `0.0..=1.0`.
+    #[must_use]
+    pub(crate) fn progress_fraction(&self) -> f32 {
+        fraction_of(self.position(), self.duration())
+    }
+
+    /// Seeks to `target` (`fast == true` uses keyframe-snapped scrub seeking on video).
+    pub(crate) fn seek(&self, target: Duration, fast: bool) {
+        let clamped = self.duration().map_or(target, |total| target.min(total));
+        match &self.backend {
+            PlayerBackend::Video(p) => {
+                if fast {
+                    p.seek_fast(clamped.as_secs_f64());
+                } else {
+                    p.seek(clamped.as_secs_f64());
+                }
+            }
+            PlayerBackend::AudioStream(p) => p.seek(clamped.as_secs_f64()),
+            PlayerBackend::AudioClip(p) => p.seek(clamped),
+        }
+    }
+
+    /// Seeks to normalized fraction `0.0..=1.0` of total duration.
+    pub(crate) fn seek_fraction(&self, fraction: f32, fast: bool) {
+        let target = position_at(fraction, self.duration());
+        self.seek(target, fast);
+    }
+
+    /// Seeks relatively by `seconds` clamped to the playable range.
+    pub(crate) fn seek_by(&self, seconds: i32) {
+        let next = step_position(self.position(), seconds, self.duration());
+        self.seek(next, false);
+    }
+
+    /// Current linear volume gain in `0.0..=1.0`.
+    #[must_use]
+    pub(crate) fn volume(&self) -> f32 {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => p.volume(),
+            PlayerBackend::AudioClip(p) => p.volume(),
+        }
+    }
+
+    /// Sets linear volume gain in `0.0..=1.0`.
+    pub(crate) fn set_volume(&self, volume: f32) {
+        if !volume.is_finite() {
+            return;
+        }
+        let clamped = volume.clamp(0.0, 1.0);
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => p.set_volume(clamped),
+            PlayerBackend::AudioClip(p) => p.set_volume(clamped),
+        }
+    }
+
+    /// Steps volume by `delta` without floating-point drift.
+    pub(crate) fn volume_by(&self, delta: f32) {
+        self.set_volume(step_volume(self.volume(), delta));
+    }
+
+    /// Whether audio output is currently muted.
+    #[must_use]
+    pub(crate) fn muted(&self) -> bool {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => p.muted(),
+            PlayerBackend::AudioClip(p) => p.muted(),
+        }
+    }
+
+    /// Mutes or unmutes output.
+    pub(crate) fn set_muted(&self, muted: bool) {
+        match &self.backend {
+            PlayerBackend::Video(p) | PlayerBackend::AudioStream(p) => p.set_muted(muted),
+            PlayerBackend::AudioClip(p) => p.set_muted(muted),
+        }
+    }
+
+    /// Toggles mute state.
+    pub(crate) fn toggle_mute(&self) {
+        self.set_muted(!self.muted());
+    }
+
+    /// Natural display size `(width, height)` for video streams once known.
+    #[must_use]
+    pub(crate) fn natural_size(&self) -> Option<(u32, u32)> {
+        match &self.backend {
+            PlayerBackend::Video(p) => p.natural_size(),
+            PlayerBackend::AudioStream(_) | PlayerBackend::AudioClip(_) => None,
+        }
+    }
+
+    /// Borrows the underlying [`rune::Player`] for [`El::video`] rendering.
+    #[must_use]
+    pub(crate) fn video_player(&self) -> Option<&Player> {
+        match &self.backend {
+            PlayerBackend::Video(p) => Some(p),
+            PlayerBackend::AudioStream(_) | PlayerBackend::AudioClip(_) => None,
+        }
+    }
+
+    /// Formatted elapsed / duration clock text (e.g. `"0:05 / 2:30"`).
+    #[must_use]
+    pub(crate) fn clock_label(&self) -> String {
+        let elapsed = format_clock(self.position());
+        match self.duration() {
+            Some(total) => format!("{elapsed} / {}", format_clock(total)),
+            None => elapsed,
+        }
+    }
+
+    /// Executes one pure [`pica_media::Command`].
+    pub(crate) fn apply_command(&self, command: Command) {
+        match command {
+            Command::TogglePlay => self.toggle_play(),
+            Command::SeekBy(secs) => self.seek_by(secs),
+            Command::VolumeBy(delta) => self.volume_by(delta),
+            Command::ToggleMute => self.toggle_mute(),
+        }
+    }
+}
+
+/// Decoded keyboard action for an embedded media player.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum MediaKeyAction {
+    /// Play/pause, seek, volume, or mute command from [`pica_media::key_command`].
+    Command(Command),
+    /// `Escape`: pause active playback and release player focus back to the document.
+    Dismiss,
+}
+
+/// Outcome of handling a key event on a focused embedded player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MediaKeyOutcome {
+    /// Player executed a playback/seek/volume/mute command.
+    Handled,
+    /// `Escape` paused playback and requested focus release.
+    Dismissed,
+    /// Key was not a media control shortcut; let parent handlers process it.
+    Ignored,
+}
+
+/// Maps a Rune [`KeyEvent`] (`Space`, `M`, `Left`/`Right`, `Up`/`Down`, `Esc`)
+/// to a [`MediaKeyAction`], delegating playback shortcuts to [`pica_media::key_command`].
+#[must_use]
+pub(crate) fn map_media_key(event: &KeyEvent) -> Option<MediaKeyAction> {
+    let other_mods = event.mods.cmd || event.mods.ctrl || event.mods.alt || event.mods.logo;
+    if other_mods {
+        return None;
+    }
+    if matches!(event.key, Key::Escape) {
+        return Some(MediaKeyAction::Dismiss);
+    }
+    let key_name = match &event.key {
+        Key::Text(s) if s == " " => "space",
+        Key::Text(s) if s.eq_ignore_ascii_case("m") => "m",
+        Key::Left => "left",
+        Key::Right => "right",
+        Key::Up => "up",
+        Key::Down => "down",
+        _ => return None,
+    };
+    key_command(key_name, event.mods.shift, false).map(MediaKeyAction::Command)
+}
+
+/// Applies a Rune [`KeyEvent`] directly to `player`.
+#[must_use]
+pub(crate) fn handle_media_key(player: &EmbeddedPlayer, event: &KeyEvent) -> MediaKeyOutcome {
+    match map_media_key(event) {
+        Some(MediaKeyAction::Command(cmd)) => {
+            player.apply_command(cmd);
+            MediaKeyOutcome::Handled
+        }
+        Some(MediaKeyAction::Dismiss) => {
+            if player.is_playing() {
+                player.pause();
+            }
+            MediaKeyOutcome::Dismissed
+        }
+        None => MediaKeyOutcome::Ignored,
+    }
+}
+
+/// Snapshot of one media island slot read while building views.
+#[derive(Clone)]
+pub(crate) enum MediaSlot {
+    /// Resolution, probing, or decoding is in flight.
+    Pending {
+        /// Revision that requested this slot.
+        revision: Revision,
+    },
+    /// Bounded local image decoded and ready to paint.
+    ImageReady {
+        /// Decoded RGBA pixels.
+        pixels: Pixels,
+        /// Decoded pixel dimensions `[width, height]`.
+        size: [u32; 2],
+        /// Revision that requested this slot.
+        revision: Revision,
+    },
+    /// Embedded audio or video player ready to mount.
+    PlayerReady {
+        /// Active Rune player handle.
+        player: EmbeddedPlayer,
+        /// Revision that requested this slot.
+        revision: Revision,
+    },
+    /// Resolution, sandboxing, probing, or decoding failed cleanly.
+    Failed {
+        /// Safe user-facing message.
+        message: String,
+        /// Detected media kind if probing succeeded before failing.
+        kind: Option<MediaKind>,
+        /// Revision that requested this slot.
+        revision: Revision,
+    },
+}
+
+impl fmt::Debug for MediaSlot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Pending { revision } => f
+                .debug_struct("Pending")
+                .field("revision", revision)
+                .finish(),
+            Self::ImageReady { size, revision, .. } => f
+                .debug_struct("ImageReady")
+                .field("size", size)
+                .field("revision", revision)
+                .finish(),
+            Self::PlayerReady { player, revision } => f
+                .debug_struct("PlayerReady")
+                .field("player", player)
+                .field("revision", revision)
+                .finish(),
+            Self::Failed {
+                message,
+                kind,
+                revision,
+            } => f
+                .debug_struct("Failed")
+                .field("message", message)
+                .field("kind", kind)
+                .field("revision", revision)
+                .finish(),
+        }
+    }
+}
+
+impl MediaSlot {
+    /// Document revision this slot answers.
+    #[must_use]
+    pub(crate) fn revision(&self) -> Revision {
+        match self {
+            Self::Pending { revision }
+            | Self::ImageReady { revision, .. }
+            | Self::PlayerReady { revision, .. }
+            | Self::Failed { revision, .. } => *revision,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct MediaKey {
+    document: String,
+    destination: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct WantedScope {
+    window: String,
+    document: String,
+}
+
+struct Entry {
+    generation: u64,
+    requested_at: Revision,
+    size_pt: f32,
+    state: EntryState,
+    last_used: u64,
+}
+
+enum EntryState {
+    Pending,
+    FetchedImage {
+        bytes: Arc<[u8]>,
+    },
+    DecodingImage {
+        image: Image,
+    },
+    ImageReady {
+        pixels: Pixels,
+        size: [u32; 2],
+        cost: usize,
+    },
+    PlayerReady {
+        player: EmbeddedPlayer,
+    },
+    Failed {
+        message: String,
+        kind: Option<MediaKind>,
+    },
+}
+
+impl EntryState {
+    fn stop_if_player(&self) {
+        if let Self::PlayerReady { player } = self {
+            player.stop();
+        }
+    }
+}
+
+enum FetchedOutcome {
+    ImageBytes(Arc<[u8]>),
+    Player(EmbeddedPlayer),
+    Failed {
+        message: String,
+        kind: Option<MediaKind>,
+    },
+}
+
+struct FetchJob {
+    key: MediaKey,
+    media: MediaFiles,
+    generation: u64,
+    store: MediaIslandStore,
+    waker: Waker,
+    silent_audio: bool,
+}
+
+struct MediaInner {
+    slots: BTreeMap<MediaKey, Entry>,
+    wanted: BTreeMap<WantedScope, BTreeSet<MediaKey>>,
+    revisions: BTreeMap<String, Revision>,
+    generation: u64,
+    clock: u64,
+}
+
+struct MediaShared {
+    inner: Mutex<MediaInner>,
+    image_cache: ImageCache,
+    waker: Arc<Mutex<Option<Waker>>>,
+    proxy_waker: Waker,
+    silent_audio: bool,
+}
+
+/// Multi-window-safe async cache for bounded local images and embedded audio/video players.
+#[derive(Clone)]
+pub(crate) struct MediaIslandStore {
+    shared: Arc<MediaShared>,
+}
+
+impl Default for MediaIslandStore {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MediaIslandStore {
+    /// Creates an empty media store before any Rune waker is installed.
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::create(false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_silent_for_test() -> Self {
+        Self::create(true)
+    }
+
+    fn create(silent_audio: bool) -> Self {
+        let waker_slot: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
+        let proxy_waker: Waker = {
+            let slot = Arc::clone(&waker_slot);
+            Arc::new(move || {
+                let wake = lock(&slot).clone();
+                if let Some(wake) = wake {
+                    wake();
+                }
+            })
+        };
+        Self {
+            shared: Arc::new(MediaShared {
+                inner: Mutex::new(MediaInner {
+                    slots: BTreeMap::new(),
+                    wanted: BTreeMap::new(),
+                    revisions: BTreeMap::new(),
+                    generation: 0,
+                    clock: 0,
+                }),
+                image_cache: ImageCache::new(proxy_waker.clone()),
+                waker: waker_slot,
+                proxy_waker,
+                silent_audio,
+            }),
+        }
+    }
+
+    /// Installs or replaces the Rune waker provided by `AppSpec::setup`.
+    pub(crate) fn install_waker(&self, waker: Waker) {
+        *lock(&self.shared.waker) = Some(waker);
+    }
+
+    /// Synchronizes the media embeds wanted by `window_key` for `document` at `revision`.
+    ///
+    /// Slots wanted by any *other* window for the same `document` are preserved so
+    /// switching one window to Raw Source never evicts another window's Live images or
+    /// stops another window's audio/video players.
+    pub(crate) fn sync_media(
+        &self,
+        window_key: &str,
+        document: &str,
+        revision: Revision,
+        media: &MediaFiles,
+        embeds: &[MediaEmbed],
+        size_pt: f32,
+    ) -> bool {
+        let mut jobs = Vec::new();
+        let mut changed = false;
+        {
+            let mut inner = lock(&self.shared.inner);
+            inner.clock = inner.clock.saturating_add(1);
+            let clock = inner.clock;
+            let revised = inner.revisions.insert(document.to_owned(), revision) != Some(revision);
+
+            let window_keys: BTreeSet<MediaKey> = embeds
+                .iter()
+                .filter(|e| e.revision == revision)
+                .map(|embed| MediaKey {
+                    document: document.to_owned(),
+                    destination: embed.destination.clone(),
+                })
+                .collect();
+
+            inner.wanted.insert(
+                WantedScope {
+                    window: window_key.to_owned(),
+                    document: document.to_owned(),
+                },
+                window_keys.clone(),
+            );
+
+            // Retain every slot for `document` wanted by ANY active window.
+            let retained_for_doc: BTreeSet<MediaKey> = inner
+                .wanted
+                .iter()
+                .filter(|(scope, _)| scope.document == document)
+                .flat_map(|(_, keys)| keys.iter().cloned())
+                .collect();
+
+            let dropped: Vec<MediaKey> = inner
+                .slots
+                .keys()
+                .filter(|key| key.document == document && !retained_for_doc.contains(*key))
+                .cloned()
+                .collect();
+            for key in dropped {
+                if let Some(removed) = inner.slots.remove(&key) {
+                    removed.state.stop_if_player();
+                    changed = true;
+                }
+            }
+
+            for key in window_keys {
+                let retry = revised
+                    && matches!(
+                        inner.slots.get(&key).map(|entry| &entry.state),
+                        Some(EntryState::Failed { .. })
+                    );
+                if let Some(entry) = inner.slots.get_mut(&key) {
+                    entry.last_used = clock;
+                    if !retry {
+                        continue;
+                    }
+                }
+                inner.generation = inner.generation.saturating_add(1);
+                let generation = inner.generation;
+                inner.slots.insert(
+                    key.clone(),
+                    Entry {
+                        generation,
+                        requested_at: revision,
+                        size_pt,
+                        state: EntryState::Pending,
+                        last_used: clock,
+                    },
+                );
+                jobs.push(FetchJob {
+                    key,
+                    media: media.clone(),
+                    generation,
+                    store: self.clone(),
+                    waker: self.shared.proxy_waker.clone(),
+                    silent_audio: self.shared.silent_audio,
+                });
+            }
+        }
+        for job in jobs {
+            changed = true;
+            self.spawn(job);
+        }
+        changed
+    }
+
+    /// Retries loading a failed image or audio/video slot on explicit user action.
+    pub(crate) fn retry(
+        &self,
+        document: &str,
+        destination: &str,
+        revision: Revision,
+        media: &MediaFiles,
+        size_pt: f32,
+    ) -> bool {
+        let key = MediaKey {
+            document: document.to_owned(),
+            destination: destination.to_owned(),
+        };
+        let job = {
+            let mut inner = lock(&self.shared.inner);
+            inner.clock = inner.clock.saturating_add(1);
+            let clock = inner.clock;
+            inner.generation = inner.generation.saturating_add(1);
+            let generation = inner.generation;
+            if let Some(entry) = inner.slots.get(&key) {
+                entry.state.stop_if_player();
+            }
+            inner.slots.insert(
+                key.clone(),
+                Entry {
+                    generation,
+                    requested_at: revision,
+                    size_pt,
+                    state: EntryState::Pending,
+                    last_used: clock,
+                },
+            );
+            FetchJob {
+                key,
+                media: media.clone(),
+                generation,
+                store: self.clone(),
+                waker: self.shared.proxy_waker.clone(),
+                silent_audio: self.shared.silent_audio,
+            }
+        };
+        self.spawn(job);
+        true
+    }
+
+    /// Releases all wanted entries for a closed window and prunes slots no remaining
+    /// window still displays.
+    pub(crate) fn remove_window(&self, window_key: &str) -> bool {
+        let mut inner = lock(&self.shared.inner);
+        let before_wanted = inner.wanted.len();
+        inner.wanted.retain(|scope, _| scope.window != window_key);
+        if inner.wanted.len() == before_wanted {
+            return false;
+        }
+        prune_unwanted_slots(&mut inner)
+    }
+
+    /// Releases all wanted entries, decoded images, and active players for a closed document.
+    pub(crate) fn remove_document(&self, document: &str) -> bool {
+        let mut inner = lock(&self.shared.inner);
+        inner.wanted.retain(|scope, _| scope.document != document);
+        inner.revisions.remove(document);
+        let dropped: Vec<MediaKey> = inner
+            .slots
+            .keys()
+            .filter(|key| key.document == document)
+            .cloned()
+            .collect();
+        let mut changed = false;
+        for key in dropped {
+            if let Some(entry) = inner.slots.remove(&key) {
+                entry.state.stop_if_player();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Stops every active embedded audio and video player immediately (used when media
+    /// plugins are disabled or the workspace closes).
+    pub(crate) fn stop_all_players(&self) {
+        let inner = lock(&self.shared.inner);
+        for entry in inner.slots.values() {
+            entry.state.stop_if_player();
+        }
+    }
+
+    /// Stops every active player and clears all cached slots, wanted sets, and revisions.
+    pub(crate) fn clear(&self) {
+        let mut inner = lock(&self.shared.inner);
+        for entry in inner.slots.values() {
+            entry.state.stop_if_player();
+        }
+        inner.generation = inner.generation.saturating_add(1);
+        inner.slots.clear();
+        inner.wanted.clear();
+        inner.revisions.clear();
+    }
+
+    /// Advances fetched image bytes into Rune's bounded decoder, promotes completed
+    /// decodes to [`MediaSlot::ImageReady`], and enforces [`MAX_DECODED_BYTES`] LRU eviction.
+    /// Returns `true` when any visible state changed.
+    pub(crate) fn poll(&self, scale: f32) -> bool {
+        let mut changed = false;
+        let mut promotions: Vec<(MediaKey, EntryState)> = Vec::new();
+        let mut ready_images: Vec<(u64, MediaKey, usize)> = Vec::new();
+        let mut total_decoded = 0_usize;
+        {
+            let mut inner = lock(&self.shared.inner);
+            for (key, entry) in &inner.slots {
+                match &entry.state {
+                    EntryState::FetchedImage { bytes } => {
+                        let image = self.shared.image_cache.load_scaled_with_limits(
+                            bytes.clone(),
+                            entry.size_pt,
+                            scale,
+                            decode_limits(),
+                        );
+                        promotions.push((key.clone(), EntryState::DecodingImage { image }));
+                    }
+                    EntryState::DecodingImage { image } => {
+                        if !image.is_ready() {
+                            continue;
+                        }
+                        if let Some(error) = image.error() {
+                            promotions.push((
+                                key.clone(),
+                                EntryState::Failed {
+                                    message: format!("cannot decode image: {error}"),
+                                    kind: Some(MediaKind::Image),
+                                },
+                            ));
+                        } else if let Some(size) = image.size() {
+                            promotions.push((
+                                key.clone(),
+                                EntryState::ImageReady {
+                                    pixels: image.pixels().clone(),
+                                    size,
+                                    cost: image.decoded_bytes(),
+                                },
+                            ));
+                        }
+                    }
+                    EntryState::ImageReady { cost, .. } => {
+                        total_decoded = total_decoded.saturating_add(*cost);
+                        ready_images.push((entry.last_used, key.clone(), *cost));
+                    }
+                    EntryState::Pending
+                    | EntryState::PlayerReady { .. }
+                    | EntryState::Failed { .. } => {}
+                }
+            }
+            for (key, state) in promotions {
+                if let Some(entry) = inner.slots.get_mut(&key) {
+                    entry.state = state;
+                }
+                changed = true;
+            }
+            if total_decoded > MAX_DECODED_BYTES {
+                let wanted: BTreeSet<MediaKey> = inner
+                    .wanted
+                    .values()
+                    .flat_map(|keys| keys.iter().cloned())
+                    .collect();
+                ready_images.sort_by_key(|(used, _, _)| *used);
+                // First evict slots no active window wants; if still over budget, evict oldest.
+                for pass in [false, true] {
+                    for (_, key, cost) in &ready_images {
+                        if total_decoded <= MAX_DECODED_BYTES {
+                            break;
+                        }
+                        if !pass && wanted.contains(key) {
+                            continue;
+                        }
+                        if inner.slots.remove(key).is_some() {
+                            total_decoded = total_decoded.saturating_sub(*cost);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        if changed {
+            (self.shared.proxy_waker)();
+        }
+        changed
+    }
+
+    /// Returns the current [`MediaSlot`] snapshot for `(document, destination)`.
+    #[must_use]
+    pub(crate) fn snapshot(&self, document: &str, destination: &str) -> Option<MediaSlot> {
+        let key = MediaKey {
+            document: document.to_owned(),
+            destination: destination.to_owned(),
+        };
+        let inner = lock(&self.shared.inner);
+        let entry = inner.slots.get(&key)?;
+        Some(match &entry.state {
+            EntryState::Pending
+            | EntryState::FetchedImage { .. }
+            | EntryState::DecodingImage { .. } => MediaSlot::Pending {
+                revision: entry.requested_at,
+            },
+            EntryState::ImageReady { pixels, size, .. } => MediaSlot::ImageReady {
+                pixels: pixels.clone(),
+                size: *size,
+                revision: entry.requested_at,
+            },
+            EntryState::PlayerReady { player } => MediaSlot::PlayerReady {
+                player: player.clone(),
+                revision: entry.requested_at,
+            },
+            EntryState::Failed { message, kind } => MediaSlot::Failed {
+                message: message.clone(),
+                kind: *kind,
+                revision: entry.requested_at,
+            },
+        })
+    }
+
+    /// Returns the active [`EmbeddedPlayer`] for `(document, destination)`, if ready.
+    #[must_use]
+    pub(crate) fn player(&self, document: &str, destination: &str) -> Option<EmbeddedPlayer> {
+        match self.snapshot(document, destination) {
+            Some(MediaSlot::PlayerReady { player, .. }) => Some(player),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when every slot has settled (`ImageReady`, `PlayerReady`, or `Failed`).
+    #[must_use]
+    pub(crate) fn is_settled(&self) -> bool {
+        lock(&self.shared.inner).slots.values().all(|entry| {
+            matches!(
+                entry.state,
+                EntryState::ImageReady { .. }
+                    | EntryState::PlayerReady { .. }
+                    | EntryState::Failed { .. }
+            )
+        })
+    }
+
+    /// Last revision synced for `document`.
+    #[must_use]
+    pub(crate) fn revision(&self, document: &str) -> Option<Revision> {
+        lock(&self.shared.inner).revisions.get(document).copied()
+    }
+
+    fn spawn(&self, job: FetchJob) {
+        let on_err = job.store.clone();
+        let key = job.key.clone();
+        let generation = job.generation;
+        let work = move || {
+            let outcome = fetch_and_probe(&job);
+            job.store.land(&job.key, job.generation, outcome);
+        };
+        if task::spawn("pica-media-island", work).is_err() {
+            on_err.land(
+                &key,
+                generation,
+                FetchedOutcome::Failed {
+                    message: "the background media task could not start".to_owned(),
+                    kind: None,
+                },
+            );
+        }
+    }
+
+    fn land(&self, key: &MediaKey, generation: u64, outcome: FetchedOutcome) {
+        {
+            let mut inner = lock(&self.shared.inner);
+            if !inner
+                .slots
+                .get(key)
+                .is_some_and(|entry| entry.generation == generation)
+            {
+                if let FetchedOutcome::Player(player) = outcome {
+                    player.stop();
+                }
+                return;
+            }
+            let still_wanted = inner.wanted.values().any(|keys| keys.contains(key));
+            if !still_wanted {
+                if let FetchedOutcome::Player(player) = outcome {
+                    player.stop();
+                }
+                inner.slots.remove(key);
+                drop(inner);
+                (self.shared.proxy_waker)();
+                return;
+            }
+            let state = match outcome {
+                FetchedOutcome::ImageBytes(bytes) => EntryState::FetchedImage { bytes },
+                FetchedOutcome::Player(player) => EntryState::PlayerReady { player },
+                FetchedOutcome::Failed { message, kind } => EntryState::Failed { message, kind },
+            };
+            if let Some(entry) = inner.slots.get_mut(key) {
+                entry.state = state;
+            }
+        }
+        (self.shared.proxy_waker)();
+    }
+}
+
+fn prune_unwanted_slots(inner: &mut MediaInner) -> bool {
+    let wanted: BTreeSet<MediaKey> = inner
+        .wanted
+        .values()
+        .flat_map(|keys| keys.iter().cloned())
+        .collect();
+    let dropped: Vec<MediaKey> = inner
+        .slots
+        .keys()
+        .filter(|key| !wanted.contains(*key))
+        .cloned()
+        .collect();
+    let mut changed = false;
+    for key in dropped {
+        if let Some(removed) = inner.slots.remove(&key) {
+            removed.state.stop_if_player();
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn decode_limits() -> ImageLimits {
+    ImageLimits::new()
+        .with_max_side(PREVIEW_MAX_SIDE)
+        .with_max_pixels(PREVIEW_MAX_PIXELS)
+        .with_max_alloc(PREVIEW_MAX_ALLOC)
+        .with_first_frame_only(true)
+}
+
+fn fetch_and_probe(job: &FetchJob) -> FetchedOutcome {
+    let Some(relative) = local_destination(&job.key.destination) else {
+        return FetchedOutcome::Failed {
+            message: REMOTE_MESSAGE.to_owned(),
+            kind: None,
+        };
+    };
+    let Some(path) = job.media.resolve(relative) else {
+        return FetchedOutcome::Failed {
+            message: tr("media.unsafe"),
+            kind: None,
+        };
+    };
+    let mut file = match File::open(&path) {
+        Ok(file) => file,
+        Err(_) => {
+            return FetchedOutcome::Failed {
+                message: tr("media.missing"),
+                kind: None,
+            };
+        }
+    };
+    let metadata = match file.metadata() {
+        Ok(meta) if meta.is_file() => meta,
+        _ => {
+            return FetchedOutcome::Failed {
+                message: tr("media.corrupt"),
+                kind: None,
+            };
+        }
+    };
+    let probe = match probe_reader(&mut file) {
+        Ok(Some(probe)) => probe,
+        Ok(None) => {
+            return FetchedOutcome::Failed {
+                message: tr("media.unrecognised"),
+                kind: None,
+            };
+        }
+        Err(_) => {
+            return FetchedOutcome::Failed {
+                message: tr("media.corrupt"),
+                kind: None,
+            };
+        }
+    };
+
+    match probe.kind {
+        MediaKind::Image => {
+            match read_bounded_after_seek(&mut file, metadata.len(), MAX_ENCODED_IMAGE_BYTES) {
+                Ok(bytes) => FetchedOutcome::ImageBytes(bytes),
+                Err(message) => FetchedOutcome::Failed {
+                    message,
+                    kind: Some(MediaKind::Image),
+                },
+            }
+        }
+        MediaKind::Audio => load_audio_player(
+            &mut file,
+            &path,
+            metadata.len(),
+            job.waker.clone(),
+            job.silent_audio,
+        ),
+        MediaKind::Video => {
+            if metadata.len() > MAX_VIDEO_BYTES {
+                return FetchedOutcome::Failed {
+                    message: format!("video exceeds the {MAX_VIDEO_BYTES}-byte size limit"),
+                    kind: Some(MediaKind::Video),
+                };
+            }
+            FetchedOutcome::Player(EmbeddedPlayer::video_file(path, job.waker.clone()))
+        }
+    }
+}
+
+fn load_audio_player(
+    file: &mut File,
+    path: &Path,
+    file_len: u64,
+    waker: Waker,
+    silent: bool,
+) -> FetchedOutcome {
+    if file_len > MAX_AUDIO_BYTES {
+        return FetchedOutcome::Failed {
+            message: format!("audio exceeds the {MAX_AUDIO_BYTES}-byte size limit"),
+            kind: Some(MediaKind::Audio),
+        };
+    }
+    if file_len <= MAX_AUDIO_CLIP_BYTES
+        && let Ok(bytes) = read_bounded_after_seek(file, file_len, MAX_AUDIO_CLIP_BYTES)
+    {
+        let ext = path.extension().and_then(|e| e.to_str());
+        match AudioClip::decode_with_hint(bytes.to_vec(), ext, AudioTrim::Auto) {
+            Ok(clip) => {
+                return match EmbeddedPlayer::audio_clip(clip, path.to_path_buf(), waker, silent) {
+                    Ok(player) => FetchedOutcome::Player(player),
+                    Err(err) => FetchedOutcome::Failed {
+                        message: err,
+                        kind: Some(MediaKind::Audio),
+                    },
+                };
+            }
+            Err(AudioClipError::TooLarge(_) | AudioClipError::Unsupported(_)) => {
+                // Fall through to streaming `Player::audio`.
+            }
+            Err(_) => {
+                return FetchedOutcome::Failed {
+                    message: tr("media.corrupt"),
+                    kind: Some(MediaKind::Audio),
+                };
+            }
+        }
+    }
+    FetchedOutcome::Player(EmbeddedPlayer::audio_stream(path.to_path_buf(), waker))
+}
+
+fn read_bounded_after_seek(file: &mut File, len: u64, limit: u64) -> Result<Arc<[u8]>, String> {
+    if len > limit {
+        return Err(format!("file exceeds the {limit}-byte limit"));
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|err| format!("cannot rewind media file: {err}"))?;
+    let mut bytes = Vec::with_capacity(len.min(limit) as usize);
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("cannot read media file: {err}"))?;
+    if bytes.len() as u64 > limit {
+        return Err(format!("file exceeds the {limit}-byte limit"));
+    }
+    Ok(bytes.into())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Stable Rune element key for one media embed of `document`.
+#[must_use]
+pub(crate) fn media_element_key(document: &str, destination: &str) -> String {
+    let mut hasher = DefaultHasher::new();
+    document.hash(&mut hasher);
+    destination.hash(&mut hasher);
+    format!("rich-media-{:016x}", hasher.finish())
+}
+
+type MediaSimpleCb<S> = Rc<dyn Fn(&mut S, String, String, &mut Tx)>;
+type MediaSeekCb<S> = Rc<dyn Fn(&mut S, String, String, f32, bool, &mut Tx)>;
+type MediaVolumeCb<S> = Rc<dyn Fn(&mut S, String, String, f32, &mut Tx)>;
+type MediaKeyCb<S> = Rc<dyn Fn(&mut S, String, String, &KeyEvent, &mut Tx) -> bool>;
+
+/// Host callbacks wired into [`media_island_view`].
+pub(crate) struct MediaCallbacks<S: 'static> {
+    /// Toggles Play/Pause for `(document, destination)`.
+    pub on_toggle_play: MediaSimpleCb<S>,
+    /// Seeks to normalized fraction `0.0..=1.0` (`done == true` on release/commit).
+    pub on_seek: MediaSeekCb<S>,
+    /// Toggles Mute/Unmute for `(document, destination)`.
+    pub on_toggle_mute: MediaSimpleCb<S>,
+    /// Sets linear volume `0.0..=1.0` for `(document, destination)`.
+    pub on_volume: MediaVolumeCb<S>,
+    /// Retries loading a failed image or player for `(document, destination)`.
+    pub on_retry: MediaSimpleCb<S>,
+    /// Routes keyboard events (`Space`, `M`, arrows, `Esc`) from a focused player.
+    pub on_key: MediaKeyCb<S>,
+}
+
+/// Renders one media embed (image preview, embedded audio/video player, loading card,
+/// or error fallback with Retry).
+#[must_use]
+pub(crate) fn media_island_view<S: 'static>(
+    document: &str,
+    embed: &MediaEmbed,
+    slot: Option<&MediaSlot>,
+    theme: WorkbenchTheme,
+    available_width: f32,
+    callbacks: &MediaCallbacks<S>,
+) -> El {
+    let key = media_element_key(document, &embed.destination);
+    let display_name = if embed.alt.is_empty() {
+        embed.destination.clone()
+    } else {
+        embed.alt.clone()
+    };
+
+    match slot {
+        Some(MediaSlot::ImageReady { pixels, size, .. }) => {
+            let max_box = available_width.clamp(120.0, IMAGE_BOX_POINTS);
+            let (width, height) = fit_image_box(*size, max_box);
+            row().w_full().justify_center().child(
+                el().key(key)
+                    .role("img")
+                    .label(format!("Image: {display_name}"))
+                    .help(embed.destination.clone())
+                    .w(width)
+                    .h(height)
+                    .radius(6.0)
+                    .pixels(pixels),
+            )
+        }
+        Some(MediaSlot::PlayerReady { player, .. }) => {
+            if let Some(error) = player.failure() {
+                return media_error_card(
+                    &key,
+                    document,
+                    &embed.destination,
+                    &display_name,
+                    &error,
+                    Some(player.kind),
+                    theme,
+                    callbacks,
+                );
+            }
+            media_player_card(
+                &key,
+                document,
+                &embed.destination,
+                &display_name,
+                player,
+                theme,
+                available_width,
+                callbacks,
+            )
+        }
+        Some(MediaSlot::Failed { message, kind, .. }) => media_error_card(
+            &key,
+            document,
+            &embed.destination,
+            &display_name,
+            message,
+            *kind,
+            theme,
+            callbacks,
+        ),
+        _ => col()
+            .key(key)
+            .role("img")
+            .label(format!("{} {display_name}", tr("media.loading")))
+            .busy(true)
+            .w_full()
+            .min_h(52.0)
+            .center()
+            .fill(theme.sunken)
+            .border(1.0, theme.rule)
+            .radius(6.0)
+            .child(
+                text(format!("{} {display_name}", tr("media.loading")))
+                    .font(theme.detail)
+                    .color(theme.muted)
+                    .a11y_hidden(),
+            ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn media_player_card<S: 'static>(
+    key: &str,
+    document: &str,
+    destination: &str,
+    name: &str,
+    player: &EmbeddedPlayer,
+    theme: WorkbenchTheme,
+    available_width: f32,
+    callbacks: &MediaCallbacks<S>,
+) -> El {
+    let kit = theme.kit();
+    let is_video = player.kind == MediaKind::Video;
+    let region_label = i18n_text(
+        if is_video {
+            "media.player_video"
+        } else {
+            "media.player_audio"
+        },
+        &[("name".to_owned(), name.to_owned())],
+        name,
+    );
+
+    let playing = player.is_playing();
+    let muted = player.muted();
+    let volume = player.volume();
+    let progress = player.progress_fraction();
+    let clock = player.clock_label();
+
+    let doc_play = document.to_owned();
+    let dest_play = destination.to_owned();
+    let on_play = Rc::clone(&callbacks.on_toggle_play);
+    let play_btn = Button::new(if playing {
+        tr("media.pause")
+    } else {
+        tr("media.play")
+    })
+    .variant(ButtonVariant::Neutral)
+    .control_size(ControlSize::Small)
+    .shortcut("Space")
+    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        on_play(s, doc_play.clone(), dest_play.clone(), tx);
+    })
+    .build(&kit);
+
+    let doc_seek = document.to_owned();
+    let dest_seek = destination.to_owned();
+    let on_seek = Rc::clone(&callbacks.on_seek);
+    let scrub_slider = Slider::new(format!("{key}-scrub"), progress)
+        .range(0.0..=1.0)
+        .knobless()
+        .fill()
+        .control_size(ControlSize::Small)
+        .label(tr("media.progress"))
+        .hide_label()
+        .value_text(clock.clone())
+        .on_change_tx(move |s: &mut S, value, done, tx: &mut Tx| {
+            on_seek(s, doc_seek.clone(), dest_seek.clone(), value, done, tx);
+        })
+        .build(&kit);
+
+    let doc_mute = document.to_owned();
+    let dest_mute = destination.to_owned();
+    let on_mute = Rc::clone(&callbacks.on_toggle_mute);
+    let mute_btn = Button::new(if muted {
+        tr("media.unmute")
+    } else {
+        tr("media.mute")
+    })
+    .variant(ButtonVariant::GhostMuted)
+    .control_size(ControlSize::Small)
+    .shortcut("M")
+    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+        on_mute(s, doc_mute.clone(), dest_mute.clone(), tx);
+    })
+    .build(&kit);
+
+    let doc_vol = document.to_owned();
+    let dest_vol = destination.to_owned();
+    let on_vol = Rc::clone(&callbacks.on_volume);
+    let vol_pct = (volume * 100.0).round() as u32;
+    let vol_slider = Slider::new(format!("{key}-volume"), volume)
+        .range(0.0..=1.0)
+        .step(0.05)
+        .width(76.0)
+        .control_size(ControlSize::Small)
+        .label(tr("media.volume"))
+        .hide_label()
+        .value_text(format!("{vol_pct}%"))
+        .on_change_tx(move |s: &mut S, value, _done, tx: &mut Tx| {
+            on_vol(s, doc_vol.clone(), dest_vol.clone(), value, tx);
+        })
+        .build(&kit);
+
+    let doc_key = document.to_owned();
+    let dest_key = destination.to_owned();
+    let on_key = Rc::clone(&callbacks.on_key);
+
+    let mut card = col()
+        .key(key.to_owned())
+        .role("region")
+        .label(region_label)
+        .focusable(true)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .w_full()
+        .fill(theme.raised)
+        .border(1.0, theme.rule)
+        .radius(8.0)
+        .on_key(move |s: &mut S, event: &KeyEvent, tx: &mut Tx| {
+            on_key(s, doc_key.clone(), dest_key.clone(), event, tx)
+        });
+
+    if let Some(video_player) = player.video_player() {
+        let (vw, vh) = fit_video(
+            player.natural_size(),
+            available_width.max(240.0),
+            MAX_VIDEO_HEIGHT,
+        );
+        card = card.child(
+            row()
+                .w_full()
+                .justify_center()
+                .fill(Color::BLACK)
+                .radius(6.0)
+                .child(
+                    el().key(format!("{key}-surface"))
+                        .w(vw)
+                        .h(vh)
+                        .video(video_player, SurfaceFit::Fit),
+                ),
+        );
+    }
+
+    let kind_badge = Badge::new(if is_video { "Video" } else { "Audio" })
+        .variant(BadgeVariant::Subtle)
+        .mono()
+        .build(&kit);
+
+    let clock_font = TextStyle::new(12.0, 480.0).lh(16.0).mono();
+    let controls = row()
+        .key(format!("{key}-controls"))
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .gap(8.0)
+        .items_center()
+        .child(play_btn)
+        .child(text(clock).font(clock_font).color(theme.muted))
+        .child(el().grow(1.0).min_w(64.0).child(scrub_slider))
+        .child(mute_btn)
+        .child(vol_slider);
+
+    let title_bar = row()
+        .w_full()
+        .px(10.0)
+        .pt(8.0)
+        .gap(8.0)
+        .items_center()
+        .child(kind_badge)
+        .child(
+            text(name)
+                .font(theme.ui)
+                .color(theme.ink)
+                .truncate()
+                .shrink(),
+        )
+        .child(spacer())
+        .child(if player.is_loading() {
+            text(tr("media.loading"))
+                .font(theme.detail)
+                .color(theme.muted)
+        } else {
+            el()
+        });
+
+    card.child(title_bar).child(controls)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn media_error_card<S: 'static>(
+    key: &str,
+    document: &str,
+    destination: &str,
+    name: &str,
+    message: &str,
+    kind: Option<MediaKind>,
+    theme: WorkbenchTheme,
+    callbacks: &MediaCallbacks<S>,
+) -> El {
+    let kit = theme.kit();
+    let badge_text = match kind {
+        Some(MediaKind::Video) => "Video",
+        Some(MediaKind::Audio) => "Audio",
+        Some(MediaKind::Image) | None => "Media",
+    };
+    let doc_retry = document.to_owned();
+    let dest_retry = destination.to_owned();
+    let on_retry = Rc::clone(&callbacks.on_retry);
+    let retry_btn = Button::new(tr("media.retry"))
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            on_retry(s, doc_retry.clone(), dest_retry.clone(), tx);
+        })
+        .build(&kit);
+
+    col()
+        .key(key.to_owned())
+        .role("region")
+        .label(format!("Media unavailable: {name}"))
+        .help(message.to_owned())
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .gap(6.0)
+        .fill(theme.sunken)
+        .border(1.0, theme.error.alpha(0.4))
+        .radius(6.0)
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(
+                    Badge::new(badge_text)
+                        .variant(BadgeVariant::Danger)
+                        .mono()
+                        .build(&kit),
+                )
+                .child(
+                    text(name)
+                        .font(theme.ui)
+                        .color(theme.ink)
+                        .truncate()
+                        .shrink(),
+                )
+                .child(spacer())
+                .child(retry_btn),
+        )
+        .child(text(message).font(theme.detail).color(theme.muted).wrap())
+}
+
+fn fit_image_box(size: [u32; 2], max_box: f32) -> (f32, f32) {
+    let w = size[0] as f32;
+    let h = size[1] as f32;
+    if w <= 0.0 || h <= 0.0 {
+        return (max_box, max_box * 0.5625);
+    }
+    let scale = (max_box / w).min(max_box / h).min(1.0);
+    (w * scale, h * scale)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::fs;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use pica_buffer::{BufferMetadata, Selection, SelectionSet};
+    use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+    use rune::{Cx, Env, Mods, Runtime};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    /// Valid 1x1 transparent PNG.
+    const PNG_1X1: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xfc,
+        0xcf, 0xc0, 0x50, 0x0f, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xa9, 0x8c, 0x21, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    /// Builds a valid 16-bit mono PCM WAV buffer of `duration_secs` seconds at 8 kHz.
+    fn wav_bytes(sample_rate: u32, frames: usize) -> Vec<u8> {
+        let data_bytes = (frames * 2) as u32;
+        let mut out = Vec::with_capacity(44 + data_bytes as usize);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+        out.extend_from_slice(b"WAVE");
+        out.extend_from_slice(b"fmt ");
+        out.extend_from_slice(&16_u32.to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&1_u16.to_le_bytes()); // mono
+        out.extend_from_slice(&sample_rate.to_le_bytes());
+        out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+        out.extend_from_slice(&2_u16.to_le_bytes());
+        out.extend_from_slice(&16_u16.to_le_bytes());
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_bytes.to_le_bytes());
+        out.resize(44 + data_bytes as usize, 0);
+        out
+    }
+
+    fn workspace(files: &[(&str, &[u8])]) -> (TempDir, WorkspaceSession, MediaFiles) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("note.md"), "# note\n").unwrap();
+        for (rel, bytes) in files {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let session = WorkspaceSession::open(&root, WorkspaceConfig::default()).unwrap();
+        let note = session.resolve("note.md").unwrap();
+        let media = session.media_files(&note);
+        (temp, session, media)
+    }
+
+    fn doc_at_end(source: &str) -> (DocumentSession, pica_editor::PaneId) {
+        let mut doc = DocumentSession::new(
+            Rope::from(source),
+            BufferMetadata::default(),
+            WorkspaceConfig::default().dialect,
+        );
+        let pane = doc.attach_pane();
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_selections(SelectionSet::single(Selection::caret(BufferOffset::new(
+                source.len(),
+            ))));
+        (doc, pane)
+    }
+
+    fn settle(store: &MediaIslandStore) {
+        let start = Instant::now();
+        while !store.is_settled() {
+            store.poll(1.0);
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "media store did not settle"
+            );
+            thread::sleep(Duration::from_millis(4));
+        }
+        store.poll(1.0);
+    }
+
+    #[test]
+    fn multi_window_raw_source_never_evicts_another_windows_live_images() {
+        let (_temp, _session, media) = workspace(&[("assets/cat.png", PNG_1X1)]);
+        let (doc, pane) = doc_at_end("![猫 🙂](assets/cat.png)\n");
+        let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+        assert_eq!(embeds.len(), 1);
+
+        let store = MediaIslandStore::new_silent_for_test();
+        assert!(store.sync_media(
+            "window-live",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds,
+            IMAGE_BOX_POINTS,
+        ));
+        settle(&store);
+        assert!(matches!(
+            store.snapshot("note.md", "assets/cat.png"),
+            Some(MediaSlot::ImageReady { size: [1, 1], .. })
+        ));
+
+        // Window B views the same document in Raw Source (`embeds = []`).
+        store.sync_media(
+            "window-raw",
+            "note.md",
+            doc.revision(),
+            &media,
+            &[],
+            IMAGE_BOX_POINTS,
+        );
+        // Window A's image MUST remain cached and Ready!
+        assert!(matches!(
+            store.snapshot("note.md", "assets/cat.png"),
+            Some(MediaSlot::ImageReady { size: [1, 1], .. })
+        ));
+
+        // Closing window-raw still keeps window-live's image.
+        store.remove_window("window-raw");
+        assert!(matches!(
+            store.snapshot("note.md", "assets/cat.png"),
+            Some(MediaSlot::ImageReady { .. })
+        ));
+
+        // Closing window-live finally evicts the slot cleanly.
+        assert!(store.remove_window("window-live"));
+        assert!(store.snapshot("note.md", "assets/cat.png").is_none());
+    }
+
+    #[test]
+    fn audio_clip_embed_loads_plays_seeks_mutes_and_handles_keyboard_shortcuts() {
+        let wav = wav_bytes(8_000, 80_000); // 10 seconds of silent PCM
+        let (_temp, _session, media) = workspace(&[("audio/clip.wav", &wav)]);
+        let (doc, pane) = doc_at_end("![播客 🎙️](audio/clip.wav)\n");
+        let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+        assert_eq!(embeds.len(), 1);
+
+        let store = MediaIslandStore::new_silent_for_test();
+        store.sync_media(
+            "main",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds,
+            IMAGE_BOX_POINTS,
+        );
+        settle(&store);
+
+        let player = store
+            .player("note.md", "audio/clip.wav")
+            .expect("WAV decoded into EmbeddedPlayer");
+        assert_eq!(player.kind, MediaKind::Audio);
+        assert_eq!(player.duration(), Some(Duration::from_secs(10)));
+        assert_eq!(player.clock_label(), "0:00 / 0:10");
+
+        // Keyboard shortcuts: Space toggles play, Right seeks +5s, M toggles mute, Down lowers vol.
+        let space = KeyEvent {
+            key: Key::Text(" ".to_owned()),
+            mods: Mods::default(),
+        };
+        assert_eq!(handle_media_key(&player, &space), MediaKeyOutcome::Handled);
+        assert!(player.is_playing());
+
+        let right = KeyEvent {
+            key: Key::Right,
+            mods: Mods::default(),
+        };
+        assert_eq!(handle_media_key(&player, &right), MediaKeyOutcome::Handled);
+        assert!(player.position() >= Duration::from_secs(4));
+
+        let mute_key = KeyEvent {
+            key: Key::Text("m".to_owned()),
+            mods: Mods::default(),
+        };
+        assert_eq!(
+            handle_media_key(&player, &mute_key),
+            MediaKeyOutcome::Handled
+        );
+        assert!(player.muted());
+
+        let vol_down = KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        };
+        let before_vol = player.volume();
+        assert_eq!(
+            handle_media_key(&player, &vol_down),
+            MediaKeyOutcome::Handled
+        );
+        assert!(player.volume() < before_vol);
+
+        // Escape pauses playback and dismisses.
+        let esc = KeyEvent {
+            key: Key::Escape,
+            mods: Mods::default(),
+        };
+        assert_eq!(handle_media_key(&player, &esc), MediaKeyOutcome::Dismissed);
+        assert!(!player.is_playing());
+
+        // Modified shortcuts (Cmd+Space) are ignored so editor chords still work.
+        let cmd_space = KeyEvent {
+            key: Key::Text(" ".to_owned()),
+            mods: Mods {
+                cmd: true,
+                ..Mods::default()
+            },
+        };
+        assert_eq!(
+            handle_media_key(&player, &cmd_space),
+            MediaKeyOutcome::Ignored
+        );
+
+        // stop_all_players pauses & rewinds cleanly.
+        player.play();
+        store.stop_all_players();
+        assert!(!player.is_playing());
+        assert_eq!(player.position(), Duration::ZERO);
+    }
+
+    #[test]
+    fn remote_and_unlisted_media_fail_without_network_access() {
+        let (_temp, _session, media) = workspace(&[]);
+        let (doc, pane) = doc_at_end("![r](https://example.com/a.mp4)\n\n![m](missing.wav)\n");
+        let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+        assert_eq!(embeds.len(), 2);
+
+        let store = MediaIslandStore::new_silent_for_test();
+        store.sync_media(
+            "main",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds,
+            IMAGE_BOX_POINTS,
+        );
+        settle(&store);
+
+        assert!(matches!(
+            store.snapshot("note.md", "https://example.com/a.mp4"),
+            Some(MediaSlot::Failed { ref message, .. }) if message == REMOTE_MESSAGE
+        ));
+        assert!(matches!(
+            store.snapshot("note.md", "missing.wav"),
+            Some(MediaSlot::Failed { .. })
+        ));
+    }
+
+    #[test]
+    fn audio_player_island_renders_controls_and_accessible_sliders_in_runtime() {
+        let clip = AudioClip::from_pcm_f32(8_000, 1, vec![0.0; 24_000]).unwrap();
+        let player =
+            EmbeddedPlayer::audio_clip(clip, PathBuf::from("voice.wav"), Arc::new(|| {}), true)
+                .unwrap();
+        let embed = MediaEmbed {
+            revision: Revision::new(1),
+            destination: "voice.wav".to_owned(),
+            alt: "语音笔记".to_owned(),
+            range: BufferOffset::ZERO..BufferOffset::new(10),
+        };
+
+        struct App {
+            embed: MediaEmbed,
+            slot: MediaSlot,
+        }
+        fn view(s: &App, _cx: &mut Cx<App>) -> El {
+            let callbacks = MediaCallbacks::<App> {
+                on_toggle_play: Rc::new(|_, _, _, _| {}),
+                on_seek: Rc::new(|_, _, _, _, _, _| {}),
+                on_toggle_mute: Rc::new(|_, _, _, _| {}),
+                on_volume: Rc::new(|_, _, _, _, _| {}),
+                on_retry: Rc::new(|_, _, _, _| {}),
+                on_key: Rc::new(|_, _, _, _, _| false),
+            };
+            media_island_view(
+                "note.md",
+                &s.embed,
+                Some(&s.slot),
+                WorkbenchTheme::new(false),
+                640.0,
+                &callbacks,
+            )
+        }
+
+        let mut rt = Runtime::new(
+            App {
+                embed,
+                slot: MediaSlot::PlayerReady {
+                    player,
+                    revision: Revision::new(1),
+                },
+            },
+            view,
+            (720.0, 240.0),
+            Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+        assert!(elements.iter().any(|e| e.role == "region"));
+        assert!(
+            elements.iter().filter(|e| e.role == "slider").count() >= 2,
+            "seek scrub slider and volume slider must both mount"
+        );
+        assert!(
+            elements.iter().filter(|e| e.role == "button").count() >= 2,
+            "play/pause and mute/unmute buttons must mount"
+        );
+    }
+}

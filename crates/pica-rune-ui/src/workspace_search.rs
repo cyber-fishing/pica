@@ -45,8 +45,7 @@ use pica_workspace::{
     WorkspaceSnapshot,
 };
 use rune::{
-    Color, El, InputMode, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, oklch, oklcha, row,
-    text, text_input,
+    Color, El, InputMode, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
 };
 
 /// Root key of the search panel.
@@ -61,6 +60,12 @@ pub const SEARCH_STATUS_KEY: &str = "workspace-search-status";
 pub const SEARCH_IDLE_KEY: &str = "workspace-search-idle";
 /// Key of the guidance shown when a query has no matches.
 pub const SEARCH_EMPTY_KEY: &str = "workspace-search-no-results";
+/// Key of the case-sensitive toggle button in workspace search.
+pub const SEARCH_CASE_KEY: &str = "workspace-search-case";
+/// Key of the whole-word toggle button in workspace search.
+pub const SEARCH_WORD_KEY: &str = "workspace-search-word";
+/// Key of the regex toggle button in workspace search.
+pub const SEARCH_REGEX_KEY: &str = "workspace-search-regex";
 
 /// Root key of the outline panel.
 pub const OUTLINE_KEY: &str = "document-outline";
@@ -276,22 +281,33 @@ impl WorkspaceSearch {
     }
 
     /// How the query is matched.
-    ///
-    /// Read by option-toggle UI; exercised by this module's tests until the
-    /// host wires match-option controls.
-    #[allow(dead_code)]
     #[must_use]
     pub fn options(&self) -> FindOptions {
         self.options
     }
 
     /// Replaces the matching options for the next [`Self::begin`].
-    ///
-    /// Part of the match-option surface; exercised by this module's tests
-    /// until the host wires option toggles.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn set_options(&mut self, options: FindOptions) {
         self.options = options;
+    }
+
+    /// Toggles case-sensitive matching.
+    pub fn toggle_case_sensitive(&mut self) -> bool {
+        self.options.case_sensitive = !self.options.case_sensitive;
+        self.options.case_sensitive
+    }
+
+    /// Toggles whole-word matching.
+    pub fn toggle_whole_word(&mut self) -> bool {
+        self.options.whole_word = !self.options.whole_word;
+        self.options.whole_word
+    }
+
+    /// Toggles regular-expression matching.
+    pub fn toggle_regex(&mut self) -> bool {
+        self.options.regex = !self.options.regex;
+        self.options.regex
     }
 
     /// The maximum number of hits.
@@ -683,6 +699,39 @@ impl Outline {
         &self.phase
     }
 
+    /// Starts building the outline of `path` from an already-open document's
+    /// cheap `O(1)` cloned `Rope` and `SyntaxTree`, avoiding a whole-workspace scan.
+    pub fn begin_open(
+        &mut self,
+        path: WorkspacePath,
+        text: pica_buffer::Rope,
+        syntax: pica_markdown::SyntaxTree,
+        revision: Revision,
+    ) -> OutlineTask {
+        self.generation = self.generation.wrapping_add(1);
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        if self.path.as_ref() != Some(&path) {
+            self.entries.clear();
+            self.revision = None;
+        }
+        self.path = Some(path.clone());
+        self.phase = OutlinePhase::Loading;
+        let cancel = SearchCancel::new();
+        self.cancel = Some(cancel.clone());
+        OutlineTask {
+            generation: self.generation,
+            source: OutlineSource::Open {
+                text,
+                syntax,
+                revision,
+            },
+            path,
+            cancel,
+        }
+    }
+
     /// Starts building the outline of `path` from `snapshot`.
     ///
     /// A different path clears the previous entries immediately, so headings
@@ -703,7 +752,7 @@ impl Outline {
         self.cancel = Some(cancel.clone());
         OutlineTask {
             generation: self.generation,
-            snapshot,
+            source: OutlineSource::Snapshot(snapshot),
             path,
             cancel,
         }
@@ -775,10 +824,19 @@ pub enum OutlinePublish {
     Failed,
 }
 
-/// An owned outline build over one immutable workspace snapshot.
+enum OutlineSource {
+    Open {
+        text: pica_buffer::Rope,
+        syntax: pica_markdown::SyntaxTree,
+        revision: Revision,
+    },
+    Snapshot(WorkspaceSnapshot),
+}
+
+/// An owned outline build over one immutable workspace snapshot or open CST.
 pub struct OutlineTask {
     generation: u64,
-    snapshot: WorkspaceSnapshot,
+    source: OutlineSource,
     path: WorkspacePath,
     cancel: SearchCancel,
 }
@@ -814,37 +872,67 @@ impl OutlineTask {
         self.cancel.is_cancelled()
     }
 
-    /// Builds the workspace index on the calling thread and extracts the one
-    /// document's headings from it.
+    /// Extracts the target document's headings on the calling thread.
     ///
-    /// `WorkspaceSnapshot::index_cancellable` reads open documents from their
-    /// unsaved in-memory revisions, so the outline matches what the user sees.
+    /// For open documents this walks only the active document's shared CST via
+    /// `pica_markdown::outline` (`O(headings)`), avoiding a whole-workspace scan.
+    /// Disk-only documents fall back to `WorkspaceSnapshot::index_cancellable`.
     #[must_use]
     pub fn run(&self) -> OutlineRun {
-        let index = self.snapshot.index_cancellable(&self.cancel, |_| {});
-        let cancelled = self.cancel.is_cancelled();
-        let document = index
-            .as_ref()
-            .and_then(|index| index.document(&self.path))
-            .map(|document| OutlineDocument {
-                revision: document.revision(),
-                entries: document
-                    .outline()
-                    .iter()
-                    .map(|item| OutlineEntry {
-                        level: item.level,
-                        title: item.title.clone(),
-                        slug: item.slug.clone(),
-                        range: item.range.clone(),
-                        target: item.title_range.start,
-                    })
-                    .collect(),
-            });
-        OutlineRun {
-            generation: self.generation,
-            path: self.path.clone(),
-            cancelled,
-            document: if cancelled { None } else { document },
+        match &self.source {
+            OutlineSource::Open {
+                text,
+                syntax,
+                revision,
+            } => {
+                let cancelled = self.cancel.is_cancelled();
+                let document = (!cancelled).then(|| OutlineDocument {
+                    revision: Some(*revision),
+                    entries: pica_markdown::outline(syntax, text)
+                        .into_iter()
+                        .map(|item| OutlineEntry {
+                            level: item.level,
+                            title: item.title,
+                            slug: item.slug,
+                            range: item.range,
+                            target: item.title_range.start,
+                        })
+                        .collect(),
+                });
+                OutlineRun {
+                    generation: self.generation,
+                    path: self.path.clone(),
+                    cancelled,
+                    document,
+                }
+            }
+            OutlineSource::Snapshot(snapshot) => {
+                let index = snapshot.index_cancellable(&self.cancel, |_| {});
+                let cancelled = self.cancel.is_cancelled();
+                let document = index
+                    .as_ref()
+                    .and_then(|index| index.document(&self.path))
+                    .map(|document| OutlineDocument {
+                        revision: document.revision(),
+                        entries: document
+                            .outline()
+                            .iter()
+                            .map(|item| OutlineEntry {
+                                level: item.level,
+                                title: item.title.clone(),
+                                slug: item.slug.clone(),
+                                range: item.range.clone(),
+                                target: item.title_range.start,
+                            })
+                            .collect(),
+                    });
+                OutlineRun {
+                    generation: self.generation,
+                    path: self.path.clone(),
+                    cancelled,
+                    document: if cancelled { None } else { document },
+                }
+            }
         }
     }
 }
@@ -913,38 +1001,28 @@ pub struct SearchPalette {
 }
 
 impl SearchPalette {
+    /// Derives the panel palette from the shared [`crate::theme::WorkbenchTheme`].
+    #[must_use]
+    pub fn from_theme(theme: crate::theme::WorkbenchTheme) -> Self {
+        Self {
+            canvas: theme.canvas,
+            paper: theme.paper,
+            ink: theme.ink,
+            muted: theme.muted,
+            rule: theme.rule,
+            hover: theme.hover,
+            active: theme.active_tab,
+            accent: theme.accent,
+            error: theme.error,
+            ui: theme.ui,
+            detail: theme.detail,
+        }
+    }
+
     /// Resolves the palette for the current system appearance.
     #[must_use]
     pub fn new(dark: bool) -> Self {
-        if dark {
-            Self {
-                canvas: oklch(0.205, 0.009, 170.0),
-                paper: oklch(0.229, 0.008, 170.0),
-                ink: oklch(0.925, 0.009, 160.0),
-                muted: oklch(0.721, 0.012, 165.0),
-                rule: oklcha(0.90, 0.01, 165.0, 0.12),
-                hover: oklcha(0.90, 0.01, 165.0, 0.07),
-                active: oklcha(0.70, 0.06, 153.0, 0.12),
-                accent: oklch(0.78, 0.10, 153.0),
-                error: oklch(0.77, 0.12, 30.0),
-                ui: TextStyle::new(13.0, 480.0).lh(19.0),
-                detail: TextStyle::new(12.0, 400.0).lh(18.0),
-            }
-        } else {
-            Self {
-                canvas: oklch(0.955, 0.009, 155.0),
-                paper: oklch(0.981, 0.006, 155.0),
-                ink: oklch(0.275, 0.017, 165.0),
-                muted: oklch(0.473, 0.018, 165.0),
-                rule: oklcha(0.30, 0.02, 165.0, 0.16),
-                hover: oklcha(0.30, 0.02, 165.0, 0.06),
-                active: oklcha(0.42, 0.08, 153.0, 0.08),
-                accent: oklch(0.44, 0.09, 153.0),
-                error: oklch(0.47, 0.13, 30.0),
-                ui: TextStyle::new(13.0, 480.0).lh(19.0),
-                detail: TextStyle::new(12.0, 400.0).lh(18.0),
-            }
-        }
+        Self::from_theme(crate::theme::WorkbenchTheme::new(dark))
     }
 }
 
@@ -1041,6 +1119,80 @@ where
         ));
     }
 
+    let opts = search.options();
+    let option_chip = |key: &'static str,
+                       short: &'static str,
+                       label: &'static str,
+                       active: bool,
+                       toggle: Box<dyn Fn(&mut WorkspaceSearch)>| {
+        let lens = Rc::clone(&lens);
+        let schedule = Rc::clone(&schedule);
+        row()
+            .key(key)
+            .role("checkbox")
+            .label(label)
+            .focusable(true)
+            .min_h(24.0)
+            .px(7.0)
+            .center()
+            .radius(4.0)
+            .fill(if active {
+                palette.active
+            } else {
+                palette.paper
+            })
+            .outline(1.0, 0.0, if active { palette.accent } else { palette.rule })
+            .hover(palette.hover)
+            .focus_ring(1.5, 1.0, palette.accent)
+            .on_press_tx(move |host, tx| {
+                toggle(lens(host));
+                schedule(host, tx);
+            })
+            .child(
+                text(short)
+                    .font(palette.detail)
+                    .color(if active {
+                        palette.accent
+                    } else {
+                        palette.muted
+                    })
+                    .a11y_hidden(),
+            )
+    };
+    let options_row = row()
+        .w_full()
+        .px(14.0)
+        .pb(10.0)
+        .gap(6.0)
+        .items_center()
+        .child(option_chip(
+            SEARCH_CASE_KEY,
+            "Aa",
+            "Match case",
+            opts.case_sensitive,
+            Box::new(|s| {
+                s.toggle_case_sensitive();
+            }),
+        ))
+        .child(option_chip(
+            SEARCH_WORD_KEY,
+            "ab",
+            "Whole word",
+            opts.whole_word,
+            Box::new(|s| {
+                s.toggle_whole_word();
+            }),
+        ))
+        .child(option_chip(
+            SEARCH_REGEX_KEY,
+            ".*",
+            "Use regular expression",
+            opts.regex,
+            Box::new(|s| {
+                s.toggle_regex();
+            }),
+        ));
+
     let (summary, failed) = summary(search);
     col()
         .key(SEARCH_KEY)
@@ -1070,7 +1222,8 @@ where
                         .color(if failed { palette.error } else { palette.muted }),
                 ),
         )
-        .child(row().w_full().px(14.0).pb(10.0).child(field))
+        .child(row().w_full().px(14.0).pb(8.0).child(field))
+        .child(options_row)
         .child(el().w_full().h(1.0).fill(palette.rule))
         .child(
             col()

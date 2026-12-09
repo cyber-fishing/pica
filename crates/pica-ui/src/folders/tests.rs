@@ -247,11 +247,11 @@ fn gallery_controls_switch_views_sort_and_open_paths_at_narrow_width(cx: &mut Te
 
 #[gpui::test]
 fn gallery_previews_stay_in_their_rows_and_clicks_open_only_the_hit_card(cx: &mut TestAppContext) {
+    use crate::components::{TestQueryExt as _, TestWindowExt as _};
     use gpui::{
         Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent, TouchPhase,
         point, px, size,
     };
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
     let dir = tempfile::tempdir().unwrap();
     let assets = dir.path().join(".assets");
     std::fs::create_dir(&assets).unwrap();

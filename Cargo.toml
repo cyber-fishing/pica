@@ -36,9 +36,11 @@ pica-ui = { path = "crates/pica-ui" }
 # two pins move together (docs/adr/0001-ui-component-layer.zh-CN.md).
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui-kit = { version = "=0.11.0" }
-# Experimental Rune host. This is the Rune application/runtime crate, not
-# rune-kit (and therefore not its optional Markdown frontend).
+# Experimental Rune host. All Rune crates share one exact pin; rune-kit MUST
+# keep `default-features = false` (no `markdown` / `pulldown-cmark`).
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
+rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1", default-features = false, features = ["serde"] }
+rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
 clipboard-rs = { version = "0.3.5", default-features = false, features = ["wayland"] }

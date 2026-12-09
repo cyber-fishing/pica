@@ -6,7 +6,7 @@
 //! Rune's `TextEdit` is used only for the query and replacement chrome fields;
 //! it never holds document text.
 //!
-//! [`FindPanel`] is per Rune window (like [`crate::navigation::Navigation`]).
+//! [`FindPanel`] is per Rune window (like [`crate::files_panel::FilesPanel`]).
 //! It stores the chrome queries, their options, a derived match-count snapshot
 //! and the last compile error. The live matches stay in the pane's `FindState`
 //! on the `DocumentSession`.

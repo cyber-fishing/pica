@@ -10,9 +10,9 @@ use std::fmt;
 use std::ops::{Deref, DerefMut, Range};
 use std::path::Path;
 
-use pica_buffer::{
-    BufferOffset, Revision, Selection, SelectionSet, TextSource, Timestamp, Transaction,
-};
+#[cfg(test)]
+use pica_buffer::Revision;
+use pica_buffer::{BufferOffset, Selection, SelectionSet, TextSource, Timestamp, Transaction};
 use pica_editor::{
     Direction, DocumentSession, PaneId, PaneState, ProjectionPolicy, SessionError,
     ViewportProjection, caret_step, commands,
@@ -26,7 +26,6 @@ use pica_workspace::{
 
 use crate::commands::Palette;
 use crate::find::{FindPanel, FindStep};
-use crate::navigation::Navigation;
 use crate::search_host::SearchHost;
 use crate::workspace_search::OpenRequest;
 
@@ -99,7 +98,6 @@ struct Composition {
 /// UI-local state for one native window over the shared workspace.
 pub(crate) struct WindowState {
     pub(crate) pane: WorkspacePane,
-    pub(crate) navigation: Navigation,
     pub(crate) find: FindPanel,
     pub(crate) palette: Palette,
     pub(crate) vertical_goal: Option<crate::editor_motion::VerticalGoal>,
@@ -124,6 +122,11 @@ pub(crate) struct WindowState {
     /// drag-active marker that keeps a drag starting on empty paper from
     /// extending a stale selection.
     pub(crate) pointer_anchor: Option<pica_buffer::BufferOffset>,
+    /// Tracks recent primary press time, window position, and multi-click count (1..=3).
+    pub(crate) last_pointer_press: Option<(std::time::Instant, [f32; 2], u8)>,
+    /// Full-parity workbench subsystems (Files, Folders, PDF, Resource, Problems,
+    /// Review, Git, Publish, Export, Site, Feishu, Tasks, Toasts, Persistence, Dock).
+    pub(crate) sub: crate::workbench_host::WindowSubsystems,
 }
 
 impl WindowState {
@@ -131,10 +134,12 @@ impl WindowState {
         workspace: &WorkspaceSession,
         key: &str,
         settings: crate::settings::SharedSettings,
+        isolated: bool,
+        auxiliary: bool,
     ) -> Result<Self, WorkbenchError> {
+        let applied = settings.borrow().applied().clone();
         Ok(Self {
             pane: WorkspacePane::new(),
-            navigation: Navigation::new(workspace)?,
             find: FindPanel::new(),
             palette: Palette::default(),
             vertical_goal: None,
@@ -147,7 +152,16 @@ impl WindowState {
             search_host: SearchHost::new(),
             settings_panel: crate::settings::SettingsPanel::new(key, settings),
             pointer_anchor: None,
+            last_pointer_press: None,
+            sub: crate::workbench_host::WindowSubsystems::new(
+                workspace, &applied, isolated, auxiliary,
+            ),
         })
+    }
+
+    /// Document currently holding an active IME preedit, if any.
+    pub(crate) fn composition_doc(&self) -> Option<DocumentId> {
+        self.composition.as_ref().map(|c| c.document)
     }
 }
 
@@ -158,14 +172,16 @@ impl WindowState {
 pub struct WorkbenchState {
     pub(crate) workspace: WorkspaceSession,
     pub(crate) windows: BTreeMap<String, WindowState>,
-    next_timestamp: u64,
-    /// The waker from `AppSpec::setup`, shared by every window's search host.
-    /// `None` until startup installs it; workers then still report on the next
-    /// frame, just not promptly.
+    pub(crate) next_timestamp: u64,
+    /// The waker from `AppSpec::setup`, shared by every window's background hosts.
     search_waker: Option<rune::Waker>,
     /// The one settings session shared by every window's panel. Only its
     /// `save` persists; previews apply in memory across all windows.
     settings: crate::settings::SharedSettings,
+    /// Whether this instance is isolated from user config/IPC (for tests).
+    isolated: bool,
+    /// Shared application-wide subsystems (islands, GitHub, MCP, IPC, locale, quit).
+    pub(crate) app: crate::workbench_host::AppSubsystems,
 }
 
 /// Read-only state selected by Rune's native window key.
@@ -185,7 +201,6 @@ pub(crate) struct WindowViewMut<'a> {
 pub(crate) trait WindowHost: 'static {
     /// Returns the window selected by Rune, without rerouting unknown keys.
     fn view(&self, key: Option<&str>) -> Option<WindowView<'_>>;
-    fn navigation_mut(&mut self, key: &str) -> Option<&mut Navigation>;
     fn find_mut(&mut self, key: &str) -> Option<&mut FindPanel>;
     fn palette_mut(&mut self, key: &str) -> Option<&mut Palette>;
     fn search_mut(&mut self, key: &str) -> Option<&mut crate::workspace_search::WorkspaceSearch>;
@@ -211,10 +226,6 @@ impl WindowHost for WorkbenchState {
         })
     }
 
-    fn navigation_mut(&mut self, key: &str) -> Option<&mut Navigation> {
-        Some(&mut self.windows.get_mut(key)?.navigation)
-    }
-
     fn find_mut(&mut self, key: &str) -> Option<&mut FindPanel> {
         Some(&mut self.windows.get_mut(key)?.find)
     }
@@ -232,28 +243,8 @@ impl WindowHost for WorkbenchState {
     }
 
     fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx) {
-        use crate::commands::CommandEffect;
-
         let key = Self::event_key(tx).to_owned();
-        match effect {
-            CommandEffect::NewWindow => crate::window::open_workspace_window(self, tx),
-            CommandEffect::Find => {
-                self.route(&key, |window| window.window.find.open());
-                tx.focus(crate::find::QUERY_KEY, false);
-            }
-            CommandEffect::Quit => {
-                crate::window::request_workspace_quit(self, tx);
-            }
-            CommandEffect::WorkspaceSearch => {
-                self.route(&key, |window| window.window.search_open = true);
-                tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
-            }
-            CommandEffect::Settings => {
-                self.route(&key, |window| {
-                    window.window.settings_panel.set_open(true);
-                });
-            }
-        }
+        crate::workbench_host::dispatch_command_effect(self, &key, effect, tx);
     }
 
     fn route<R>(
@@ -289,9 +280,11 @@ pub(crate) trait WorkbenchRead {
     }
     /// The live revision of an open document, for revision-freshness checks
     /// (outline tracking, search publication).
+    #[cfg(test)]
     fn document_revision(&self, id: DocumentId) -> Option<Revision> {
         self.workspace().document(id).map(DocumentSession::revision)
     }
+    #[cfg(test)]
     fn is_dirty(&self) -> bool {
         self.active_document()
             .and_then(|id| self.document_is_dirty(id))
@@ -336,9 +329,6 @@ pub(crate) trait WorkbenchRead {
         self.workspace()
             .document(id)
             .map(DocumentSession::saved_revision)
-    }
-    fn navigation(&self) -> &Navigation {
-        &self.window().navigation
     }
 }
 
@@ -386,14 +376,14 @@ impl WorkbenchState {
     /// Returns an error when the workspace root or its configuration cannot be
     /// loaded.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
-        Self::open_with_settings(root, crate::settings::user_settings())
+        Self::open_with_settings(root, crate::settings::user_settings(), false)
     }
 
     /// Opens a workspace over an explicit settings session, so tests never
     /// touch the platform user configuration.
     #[cfg(test)]
     pub(crate) fn open_for_tests(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
-        Self::open_with_settings(root, crate::settings::in_memory_session())
+        Self::open_with_settings(root, crate::settings::in_memory_session(), true)
     }
 
     /// Opens a workspace over a settings session backed by one explicit file,
@@ -404,21 +394,32 @@ impl WorkbenchState {
         root: impl AsRef<Path>,
         settings: crate::settings::SharedSettings,
     ) -> Result<Self, WorkbenchError> {
-        Self::open_with_settings(root, settings)
+        Self::open_with_settings(root, settings, true)
     }
 
     fn open_with_settings(
         root: impl AsRef<Path>,
         settings: crate::settings::SharedSettings,
+        isolated: bool,
     ) -> Result<Self, WorkbenchError> {
         let workspace = WorkspaceSession::open(root.as_ref(), WorkspaceConfig::default())?;
-        let window = WindowState::new(&workspace, MAIN_WINDOW_KEY, settings.clone())?;
+        let applied = settings.borrow().applied().clone();
+        let app = crate::workbench_host::AppSubsystems::new(workspace.root(), &applied, isolated)?;
+        let window = WindowState::new(
+            &workspace,
+            MAIN_WINDOW_KEY,
+            settings.clone(),
+            isolated,
+            false,
+        )?;
         Ok(Self {
             workspace,
             windows: BTreeMap::from([(MAIN_WINDOW_KEY.to_owned(), window)]),
             next_timestamp: 0,
             search_waker: None,
             settings,
+            isolated,
+            app,
         })
     }
 
@@ -429,12 +430,14 @@ impl WorkbenchState {
         let settings = self.settings.clone();
         self.windows.insert(
             key.to_owned(),
-            WindowState::new(&self.workspace, key, settings)?,
+            WindowState::new(&self.workspace, key, settings, self.isolated, true)?,
         );
         if let Some(waker) = self.search_waker.clone()
             && let Some(window) = self.windows.get_mut(key)
         {
-            window.search_host.install_waker(waker);
+            window.search_host.install_waker(waker.clone());
+            window.settings_panel.install_waker(waker.clone());
+            window.sub.install_waker(waker);
         }
         Ok(())
     }
@@ -465,6 +468,7 @@ impl WorkbenchState {
             && let Some(mut window) = self.windows.remove(key)
         {
             window.pane.detach_all(&mut self.workspace);
+            self.app.islands.remove_window(key);
         }
     }
 
@@ -530,6 +534,8 @@ impl WorkbenchState {
             next_timestamp,
             search_waker: _,
             settings: _,
+            isolated: _,
+            app: _,
         } = self;
         WindowViewMut {
             workspace,
@@ -849,6 +855,228 @@ impl WindowViewMut<'_> {
         self.edit(commands::delete_forward)
     }
 
+    /// Toggles an inline Markdown format (`Strong`, `Emphasis`, `Code`, `Strikethrough`).
+    pub fn toggle_inline(&mut self, format: commands::InlineFormat) -> bool {
+        self.ime_cancel();
+        self.edit(|document, pane| commands::toggle_inline(document, pane, format))
+    }
+
+    /// Sets the heading level (`1..=6`) or demotes to paragraph (`0`).
+    pub fn set_heading_level(&mut self, level: u8) -> bool {
+        self.ime_cancel();
+        self.edit(|document, pane| commands::set_heading_level(document, pane, level))
+    }
+
+    /// Toggles the task list checkbox at `offset`.
+    pub fn toggle_task_at(&mut self, offset: BufferOffset) -> bool {
+        self.ime_cancel();
+        self.edit(|document, pane| commands::toggle_task(document, pane, offset))
+    }
+
+    /// Handles `Tab` / `Shift+Tab` structurally (table cell navigation, then list indent/outdent).
+    /// Returns `false` outside tables and lists so keyboard focus traversal still works.
+    pub fn structural_tab(&mut self, shift: bool) -> bool {
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        self.ime_cancel();
+        let Some(pane_id) = self.window.pane.pane(id) else {
+            return false;
+        };
+        if let Some(document) = self.workspace.document_mut(id) {
+            let dir = if shift {
+                pica_editor::TableNavigation::Previous
+            } else {
+                pica_editor::TableNavigation::Next
+            };
+            if matches!(
+                crate::rich_islands::table::navigate_table(document, pane_id, dir),
+                Ok(true)
+            ) {
+                return true;
+            }
+        }
+        if shift {
+            self.edit(commands::outdent)
+        } else {
+            self.edit(commands::indent)
+        }
+    }
+
+    /// Formats the active Markdown document as one atomic undo step when the
+    /// `formatter` plugin is enabled.
+    pub fn format_document(&mut self) -> bool {
+        let enabled = self
+            .window
+            .settings_panel
+            .applied_settings()
+            .plugins
+            .enabled(pica_workbench::plugins::ids::FORMATTER);
+        if !enabled {
+            return false;
+        }
+        self.ime_cancel();
+        self.edit(pica_editor::format::format_document)
+    }
+
+    /// Toggles the frontmatter `draft` flag when `workspace_tools` is enabled.
+    pub fn toggle_frontmatter_draft(&mut self) -> bool {
+        let enabled = self
+            .window
+            .settings_panel
+            .applied_settings()
+            .plugins
+            .enabled(pica_workbench::plugins::ids::WORKSPACE_TOOLS);
+        if !enabled {
+            return false;
+        }
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        self.ime_cancel();
+        let Some(pane_id) = self.window.pane.pane(id) else {
+            return false;
+        };
+        let Some(document) = self.workspace.document_mut(id) else {
+            return false;
+        };
+        let next_draft = !crate::rich_islands::frontmatter::inspect_frontmatter(document)
+            .is_some_and(|card| matches!(card.draft, pica_editor::FrontmatterDraft::Draft));
+        match crate::rich_islands::frontmatter::set_frontmatter_draft(
+            document,
+            Some(pane_id),
+            next_draft,
+        ) {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.window.status = Some(error.user_message());
+                false
+            }
+        }
+    }
+
+    /// Copies the active selection(s) as both Markdown (`text/plain`) and HTML (`text/html`).
+    pub fn copy_clipboard(&self, tx: &mut rune::Tx) -> bool {
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        let Some((document, pane)) = self.document_and_pane(id) else {
+            return false;
+        };
+        let is_markdown = self.document_path(id).is_none_or(|path| path.is_markdown());
+        crate::clipboard::copy_selection(document, pane, is_markdown, tx).is_some()
+    }
+
+    /// Cuts the active selection(s) as rich Markdown + HTML.
+    pub fn cut_clipboard(&mut self, tx: &mut rune::Tx) -> bool {
+        if !self.copy_clipboard(tx) {
+            return false;
+        }
+        self.cut_selection()
+    }
+
+    /// Pastes a rich [`rune::ClipboardContent`] following GPUI priority:
+    /// image bytes (when `note_media` is enabled) -> HTML in Live mode -> plain text.
+    /// Returns encoded PNG bytes if the host should run background `MediaImportHost`.
+    pub fn paste_clipboard(&mut self, content: &rune::ClipboardContent) -> Option<Vec<u8>> {
+        let id = self.active_document()?;
+        self.ime_cancel();
+        let pane_id = self.window.pane.pane(id)?;
+        let is_markdown = self.document_path(id).is_none_or(|path| path.is_markdown());
+        let note_media_enabled = self
+            .window
+            .settings_panel
+            .applied_settings()
+            .plugins
+            .enabled(pica_workbench::plugins::ids::NOTE_MEDIA);
+        let outcome = {
+            let (document, pane) = self.document_and_pane(id)?;
+            crate::clipboard::resolve_paste(
+                document,
+                pane,
+                pane.projection(),
+                is_markdown,
+                note_media_enabled,
+                content,
+            )
+        };
+        match outcome {
+            crate::clipboard::PasteOutcome::ImportImagePng(bytes) => Some(bytes),
+            crate::clipboard::PasteOutcome::Transaction {
+                transaction,
+                warning,
+            } => {
+                let timestamp = self.timestamp();
+                if let Some(document) = self.workspace.document_mut(id) {
+                    let expected = document.revision();
+                    match document.commit(Some(pane_id), &transaction, Some(expected), timestamp) {
+                        Ok(_) => {
+                            self.window.status = warning;
+                        }
+                        Err(error) => {
+                            self.window.status =
+                                Some(format!("could not paste {}: {error}", self.path_text(id)));
+                        }
+                    }
+                }
+                None
+            }
+            crate::clipboard::PasteOutcome::Empty => None,
+        }
+    }
+
+    /// Selects the Unicode word surrounding `offset` (double-click).
+    pub fn select_word_at(&mut self, offset: BufferOffset) -> bool {
+        use unicode_segmentation::UnicodeSegmentation as _;
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        let Some(document) = self.workspace.document(id) else {
+            return false;
+        };
+        let text = document.text();
+        let row = text.offset_to_point(offset).row;
+        let Some(line_range) = text.line_range(row) else {
+            return false;
+        };
+        let line = text.slice(line_range.clone());
+        let local = offset
+            .get()
+            .saturating_sub(line_range.start.get())
+            .min(line.len());
+        let mut chosen = None;
+        for (idx, word) in line.split_word_bound_indices() {
+            let end = idx + word.len();
+            if local >= idx && local <= end {
+                chosen = Some(idx..end);
+                if local < end {
+                    break;
+                }
+            }
+        }
+        let range = chosen.map_or(offset..offset, |r| {
+            BufferOffset::new(line_range.start.get() + r.start)
+                ..BufferOffset::new(line_range.start.get() + r.end)
+        });
+        self.select_buffer_range(range, false)
+    }
+
+    /// Selects the full logical line / paragraph containing `offset` (triple-click).
+    pub fn select_block_at(&mut self, offset: BufferOffset) -> bool {
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        let Some(document) = self.workspace.document(id) else {
+            return false;
+        };
+        let text = document.text();
+        let row = text.offset_to_point(offset).row;
+        let Some(line_range) = text.line_range(row) else {
+            return false;
+        };
+        self.select_buffer_range(line_range, false)
+    }
+
     /// Undoes the active document's last undo step. `false` means no-op or failure.
     pub fn undo(&mut self) -> bool {
         self.ime_cancel();
@@ -959,6 +1187,7 @@ impl WindowViewMut<'_> {
 
     /// Returns the concatenated non-empty selections of the active pane.
     #[must_use]
+    #[cfg(test)]
     pub fn selected_text(&self) -> Option<String> {
         let (document, pane) = self.document_and_pane(self.active_document()?)?;
         let mut selected = String::new();
@@ -1170,6 +1399,10 @@ impl WindowViewMut<'_> {
         match document.commit(Some(pane_id), &transaction, Some(expected), timestamp) {
             Ok(_) => {
                 self.window.status = None;
+                let now = std::time::Instant::now();
+                let files = self.window.settings_panel.applied_settings().files;
+                self.window.sub.autosave.note_edit(id, &files, now);
+                self.window.sub.recovery.schedule(id, now);
                 true
             }
             Err(error) => {
@@ -1251,38 +1484,18 @@ impl WindowViewMut<'_> {
 /// instead of waiting for the next input event.
 pub(crate) fn setup(state: &mut WorkbenchState, waker: rune::Waker) {
     state.search_waker = Some(waker.clone());
+    state.app.install_waker(waker.clone());
     for window in state.windows.values_mut() {
         window.search_host.install_waker(waker.clone());
+        window.settings_panel.install_waker(waker.clone());
+        window.sub.install_waker(waker.clone());
     }
 }
 
-/// Per-frame background maintenance for one Rune window: commit worker results
-/// and keep the outline aligned with the window's active document.
-///
-/// Installed as `AppSpec::poll` for the primary window and as
-/// `SharedWindowSpec::poll` for secondary ones; the emitting window is routed
-/// by its key, so each window drains only its own search host. Returns whether
-/// anything visible changed.
-pub(crate) fn poll(state: &mut WorkbenchState, _now: f64, tx: &mut rune::Tx) -> bool {
+/// Per-frame background maintenance for one Rune window across all subsystems.
+pub(crate) fn poll(state: &mut WorkbenchState, now: f64, tx: &mut rune::Tx) -> bool {
     let key = WorkbenchState::event_key(tx).to_owned();
-    state
-        .route(&key, |window| {
-            let mut changed = window.window.search_host.drain(window.workspace);
-            let active = window
-                .active_document()
-                .and_then(|id| window.document_path(id))
-                .cloned();
-            let revision = window
-                .active_document()
-                .and_then(|id| window.document_revision(id));
-            changed |= window.window.search_host.schedule_outline(
-                window.workspace,
-                active.as_ref(),
-                revision,
-            );
-            changed
-        })
-        .unwrap_or(false)
+    crate::workbench_host::poll_all(state, &key, now, tx)
 }
 
 #[cfg(test)]

@@ -1,0 +1,1115 @@
+//! Interactive CST-backed 2D GFM table island renderer, anchored actions menu,
+//! live geometric operation previews, and pure `pica-editor` table mutations.
+//!
+//! Every cell text, alignment, and source range comes exclusively from
+//! [`pica_editor::TableView`] and projected `Run`s; this module never re-parses
+//! Markdown and never stores editable table text outside `DocumentSession`.
+
+use std::ops::Range;
+use std::rc::Rc;
+
+use pica_buffer::{BufferOffset, Revision, Rope, SelectionSet, TextSource, Timestamp, UndoPolicy};
+use pica_editor::{
+    ColumnAlignment, DocumentChange, DocumentSession, Leaf, LeafKind, PaneId, PaneState, Run,
+    RunStyle, SessionError, TableError, TableMove, TableNavPolicy, TableNavigation, TableOp,
+    TableView, table_rewrite,
+};
+use pica_markdown::SyntaxTree;
+use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, icon, row, spacer, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, Placement};
+
+use crate::i18n::tr;
+use crate::theme::{WorkbenchTheme, focus_color};
+
+/// Thickness in logical points of the geometric insertion preview bar.
+const INSERT_PREVIEW_BAR_PT: f32 = 3.0;
+
+/// Why applying a [`TableOp`] to a [`DocumentSession`] failed.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum TableApplyError {
+    /// The requested pane does not exist on the document session.
+    #[error("unknown pane {0:?}")]
+    UnknownPane(PaneId),
+    /// The table rewrite was rejected by `pica-editor`.
+    #[error(transparent)]
+    Table(#[from] TableError),
+    /// The session rejected the transaction (revision conflict or edit bounds).
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
+/// Read-only 2D projection of one CST `Table` leaf at a single document revision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TableModel {
+    /// Session revision this model was built from.
+    pub revision: Revision,
+    /// Exact source byte range covering the entire table node.
+    pub range: Range<BufferOffset>,
+    /// Projected header cell strings, padded to [`Self::columns`].
+    pub header: Vec<String>,
+    /// Projected body cell strings row-by-row, each padded to [`Self::columns`].
+    pub body: Vec<Vec<String>>,
+    /// Column alignments parsed from the delimiter row.
+    pub alignments: Vec<ColumnAlignment>,
+    /// Number of displayed columns (widest row across header and body).
+    pub columns: usize,
+    /// Number of GFM schema columns (header cell count, used to validate [`TableOp`]s).
+    pub schema_columns: usize,
+    /// Exact content ranges for each `(row, column)` cell (`0` = header, `1..` = body).
+    pub cell_ranges: Vec<Vec<Option<Range<BufferOffset>>>>,
+}
+
+impl TableModel {
+    /// Builds a [`TableModel`] from a `Table` presentation leaf.
+    #[must_use]
+    pub(crate) fn from_leaf(
+        rope: &Rope,
+        syntax: &SyntaxTree,
+        leaf: &Leaf,
+        revision: Revision,
+    ) -> Option<Self> {
+        if !matches!(leaf.kind, LeafKind::Table) {
+            return None;
+        }
+        let table = TableView::at(syntax, leaf.content_range.start)?;
+        Some(Self::from_table(rope, &table, &leaf.runs, revision))
+    }
+
+    /// Builds a [`TableModel`] directly from a [`TableView`] and its projected `runs`.
+    #[must_use]
+    pub(crate) fn from_table(
+        rope: &Rope,
+        table: &TableView,
+        runs: &[Run],
+        revision: Revision,
+    ) -> Self {
+        let columns = table.display_column_count();
+        let schema_columns = table.column_count();
+        let cell_text = |row_idx: usize, col_idx: usize| {
+            table
+                .cell_range(row_idx, col_idx)
+                .map_or_else(String::new, |content| {
+                    projected_cell_text(rope, runs, &content)
+                })
+        };
+        let header: Vec<String> = (0..columns).map(|col| cell_text(0, col)).collect();
+        let body: Vec<Vec<String>> = (1..=table.body_row_count())
+            .map(|r| (0..columns).map(|c| cell_text(r, c)).collect())
+            .collect();
+        let cell_ranges: Vec<Vec<Option<Range<BufferOffset>>>> = (0..=table.body_row_count())
+            .map(|r| (0..columns).map(|c| table.cell_range(r, c)).collect())
+            .collect();
+        Self {
+            revision,
+            range: table.range(),
+            header,
+            body,
+            alignments: table.alignments().to_vec(),
+            columns,
+            schema_columns,
+            cell_ranges,
+        }
+    }
+
+    /// Total rendered rows including the header row.
+    #[must_use]
+    pub(crate) fn rows(&self) -> usize {
+        1 + self.body.len()
+    }
+
+    /// Alignment of `column`, defaulting to [`ColumnAlignment::None`].
+    #[must_use]
+    pub(crate) fn alignment(&self, column: usize) -> ColumnAlignment {
+        self.alignments.get(column).copied().unwrap_or_default()
+    }
+
+    /// Exact source range of cell `(row, column)` when present in the CST.
+    #[must_use]
+    pub(crate) fn cell_range(&self, row: usize, column: usize) -> Option<&Range<BufferOffset>> {
+        self.cell_ranges.get(row)?.get(column)?.as_ref()
+    }
+
+    /// Stable Rune element key for this table at its revision and start offset.
+    #[must_use]
+    pub(crate) fn element_key(&self) -> String {
+        format!(
+            "rich-table-r{}-{}",
+            self.revision.get(),
+            self.range.start.get()
+        )
+    }
+}
+
+fn projected_cell_text(rope: &Rope, runs: &[Run], content: &Range<BufferOffset>) -> String {
+    let mut out = String::new();
+    for run in runs {
+        if run.style.contains(RunStyle::SYNTAX) {
+            continue;
+        }
+        let start = run.range.start.max(content.start);
+        let end = run.range.end.min(content.end);
+        if start < end {
+            out.push_str(&rope.slice(start..end));
+        }
+    }
+    out
+}
+
+/// Transient UI state for one window's interactive table actions menu and preview overlay.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TableMenuState {
+    /// Whether the anchored `rune_kit::Menu` is currently open.
+    pub open: bool,
+    /// Source byte range of the table the menu / active cell belongs to.
+    pub table_range: Option<Range<BufferOffset>>,
+    /// Currently hovered or focused [`TableOp`] driving the live geometric preview.
+    pub hovered_op: Option<TableOp>,
+    /// Active `(row, column)` cell (`0` = header row).
+    pub active_cell: Option<(usize, usize)>,
+}
+
+impl TableMenuState {
+    /// Creates a closed, unfocused table menu state.
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Whether the menu is currently open for `range`.
+    #[must_use]
+    pub(crate) fn is_open_for(&self, range: &Range<BufferOffset>) -> bool {
+        self.open && self.table_range.as_ref() == Some(range)
+    }
+
+    /// Active `(row, column)` cell when anchored to `range`.
+    #[must_use]
+    pub(crate) fn active_cell_for(&self, range: &Range<BufferOffset>) -> Option<(usize, usize)> {
+        (self.table_range.as_ref() == Some(range))
+            .then_some(self.active_cell)
+            .flatten()
+    }
+
+    /// Currently previewed [`TableOp`] when the menu is open for `range`.
+    #[must_use]
+    pub(crate) fn hovered_op_for(&self, range: &Range<BufferOffset>) -> Option<&TableOp> {
+        self.is_open_for(range)
+            .then_some(self.hovered_op.as_ref())
+            .flatten()
+    }
+
+    /// Opens the menu anchored to `range` with `cell` as the reference cell.
+    pub(crate) fn open_for(&mut self, range: Range<BufferOffset>, cell: (usize, usize)) {
+        self.open = true;
+        self.table_range = Some(range);
+        self.active_cell = Some(cell);
+        self.hovered_op = None;
+    }
+
+    /// Toggles the menu for `range` at `cell`.
+    pub(crate) fn toggle_for(&mut self, range: Range<BufferOffset>, cell: (usize, usize)) {
+        if self.is_open_for(&range) {
+            self.close();
+        } else {
+            self.open_for(range, cell);
+        }
+    }
+
+    /// Focuses `cell` inside `range` without opening the menu.
+    pub(crate) fn set_active_cell(&mut self, range: Range<BufferOffset>, cell: (usize, usize)) {
+        let same_table = self.table_range.as_ref() == Some(&range);
+        self.table_range = Some(range);
+        self.active_cell = Some(cell);
+        if !same_table {
+            self.open = false;
+            self.hovered_op = None;
+        }
+    }
+
+    /// Updates the hovered/focused preview operation.
+    pub(crate) fn set_hovered(&mut self, op: Option<TableOp>) {
+        self.hovered_op = op;
+    }
+
+    /// Closes the menu and clears any hovered preview operation.
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.hovered_op = None;
+    }
+
+    /// Synchronizes active table/cell tracking with `pane`'s primary caret.
+    pub(crate) fn sync_from_pane(&mut self, document: &DocumentSession, pane: &PaneState) {
+        let primary = pane.selections().primary();
+        if primary.anchor != primary.head {
+            self.close();
+            return;
+        }
+        let Some(table) = TableView::at(document.syntax(), primary.head) else {
+            self.table_range = None;
+            self.active_cell = None;
+            self.close();
+            return;
+        };
+        let Some(cell) = table.cell_at(primary.head) else {
+            self.close();
+            return;
+        };
+        let range = table.range();
+        if self.table_range.as_ref() != Some(&range) {
+            self.open = false;
+            self.hovered_op = None;
+        }
+        self.table_range = Some(range);
+        self.active_cell = Some(cell);
+    }
+}
+
+/// One action entry in the 10-item table operations menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TableActionItem {
+    /// Optional section header preceding this item (`Rows`, `Columns`, `Column Alignment`).
+    pub section: Option<String>,
+    /// Localized label (including disabled explanation when guarded).
+    pub label: String,
+    /// Structural operation executed when picked.
+    pub op: TableOp,
+    /// Whether the operation is valid for the reference cell.
+    pub enabled: bool,
+    /// Whether this alignment item matches the current column alignment.
+    pub checked: bool,
+    /// Whether this item is destructive (`Delete Row` / `Delete Column`).
+    pub danger: bool,
+}
+
+/// Builds all 10 [`TableOp`] menu entries for `(row, column)` with header and
+/// last-column disable guards.
+#[must_use]
+pub(crate) fn table_action_items(
+    row: usize,
+    column: usize,
+    schema_columns: usize,
+    alignment: ColumnAlignment,
+) -> [TableActionItem; 10] {
+    let valid_col = column < schema_columns;
+    let align_item =
+        |target: ColumnAlignment, key: &str, section: Option<String>| TableActionItem {
+            section,
+            label: tr(key),
+            op: TableOp::SetAlignment {
+                column,
+                alignment: target,
+            },
+            enabled: valid_col,
+            checked: valid_col && alignment == target,
+            danger: false,
+        };
+
+    [
+        TableActionItem {
+            section: Some(tr("table.rows")),
+            label: tr(if row == 0 {
+                "table.insert_row_above_header_disabled"
+            } else {
+                "table.insert_row_above"
+            }),
+            op: TableOp::InsertRow { at: row },
+            enabled: row != 0,
+            checked: false,
+            danger: false,
+        },
+        TableActionItem {
+            section: None,
+            label: tr("table.insert_row"),
+            op: TableOp::InsertRow { at: row + 1 },
+            enabled: true,
+            checked: false,
+            danger: false,
+        },
+        TableActionItem {
+            section: None,
+            label: tr(if row == 0 {
+                "table.delete_row_header_disabled"
+            } else {
+                "table.delete_row"
+            }),
+            op: TableOp::DeleteRow { row },
+            enabled: row != 0,
+            checked: false,
+            danger: true,
+        },
+        TableActionItem {
+            section: Some(tr("table.columns")),
+            label: tr("table.insert_column_left"),
+            op: TableOp::InsertColumn { at: column },
+            enabled: valid_col,
+            checked: false,
+            danger: false,
+        },
+        TableActionItem {
+            section: None,
+            label: tr("table.insert_column"),
+            op: TableOp::InsertColumn { at: column + 1 },
+            enabled: valid_col,
+            checked: false,
+            danger: false,
+        },
+        TableActionItem {
+            section: None,
+            label: tr(if schema_columns <= 1 {
+                "table.delete_column_last_disabled"
+            } else {
+                "table.delete_column"
+            }),
+            op: TableOp::DeleteColumn { column },
+            enabled: valid_col && schema_columns > 1,
+            checked: false,
+            danger: true,
+        },
+        align_item(
+            ColumnAlignment::None,
+            "table.align_default",
+            Some(tr("table.alignment")),
+        ),
+        align_item(ColumnAlignment::Left, "table.align_left", None),
+        align_item(ColumnAlignment::Center, "table.align_center", None),
+        align_item(ColumnAlignment::Right, "table.align_right", None),
+    ]
+}
+
+/// Applies `op` to the table containing `pane`'s primary caret as a single undoable
+/// boundary transaction on `document`.
+pub(crate) fn apply_table_op(
+    document: &mut DocumentSession,
+    pane: PaneId,
+    op: &TableOp,
+) -> Result<DocumentChange, TableApplyError> {
+    let head = document
+        .pane(pane)
+        .ok_or(TableApplyError::UnknownPane(pane))?
+        .selections()
+        .primary()
+        .head;
+    apply_table_op_at(document, pane, head, op)
+}
+
+/// Applies `op` to the table containing `table_offset` and commits it through `pane`.
+pub(crate) fn apply_table_op_at(
+    document: &mut DocumentSession,
+    pane: PaneId,
+    table_offset: BufferOffset,
+    op: &TableOp,
+) -> Result<DocumentChange, TableApplyError> {
+    if document.pane(pane).is_none() {
+        return Err(TableApplyError::UnknownPane(pane));
+    }
+    let table = TableView::at(document.syntax(), table_offset)
+        .ok_or(TableApplyError::Table(TableError::NotATable))?;
+    let tx = table_rewrite(document.text(), document.syntax(), &table, op)?
+        .with_undo_policy(UndoPolicy::Boundary);
+    let revision = document.revision();
+    Ok(document.commit(Some(pane), &tx, Some(revision), Timestamp::from_millis(0))?)
+}
+
+/// Moves `pane`'s caret into cell `(row, column)` of the table at `table_start`
+/// via [`TableNavPolicy::enter_cell`], committing a fill transaction when targeting
+/// an omitted cell in a ragged short row.
+pub(crate) fn enter_table_cell(
+    document: &mut DocumentSession,
+    pane: PaneId,
+    table_start: BufferOffset,
+    row: usize,
+    column: usize,
+) -> Result<bool, SessionError> {
+    if document.pane(pane).is_none() {
+        return Err(SessionError::UnknownPane(pane));
+    }
+    let Some(target) =
+        TableNavPolicy::enter_cell(document.text(), document.syntax(), table_start, row, column)
+    else {
+        return Ok(false);
+    };
+    apply_table_move(document, pane, target)?;
+    Ok(true)
+}
+
+/// Resolves one cell navigation key (`Tab`, `Shift+Tab`, `Up`, `Down`) at `pane`'s
+/// caret via [`TableNavPolicy::resolve`].
+pub(crate) fn navigate_table(
+    document: &mut DocumentSession,
+    pane: PaneId,
+    direction: TableNavigation,
+) -> Result<bool, SessionError> {
+    let Some(pane_state) = document.pane(pane) else {
+        return Err(SessionError::UnknownPane(pane));
+    };
+    let primary = pane_state.selections().primary();
+    if primary.anchor != primary.head {
+        return Ok(false);
+    }
+    let Some(target) =
+        TableNavPolicy::resolve(document.text(), document.syntax(), primary.head, direction)
+    else {
+        return Ok(false);
+    };
+    apply_table_move(document, pane, target)?;
+    Ok(true)
+}
+
+fn apply_table_move(
+    document: &mut DocumentSession,
+    pane: PaneId,
+    target: TableMove,
+) -> Result<(), SessionError> {
+    match target {
+        TableMove::Caret(offset) => {
+            if let Some(state) = document.pane_mut(pane) {
+                state.set_selections(SelectionSet::caret(offset));
+            }
+        }
+        TableMove::Fill(tx) => {
+            let revision = document.revision();
+            let _ = document.commit(Some(pane), &tx, Some(revision), Timestamp::from_millis(0))?;
+        }
+    }
+    Ok(())
+}
+
+type TableCellClickCb<S> = Rc<dyn Fn(&mut S, Range<BufferOffset>, usize, usize, &mut Tx)>;
+type TableToggleMenuCb<S> = Rc<dyn Fn(&mut S, Range<BufferOffset>, (usize, usize), &mut Tx)>;
+type TableCloseMenuCb<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
+type TableHoverOpCb<S> = Rc<dyn Fn(&mut S, Option<TableOp>, &mut Tx)>;
+type TableApplyOpCb<S> = Rc<dyn Fn(&mut S, Range<BufferOffset>, TableOp, &mut Tx)>;
+
+/// Event callbacks wired by the host view into [`table_island_view`].
+pub(crate) struct TableCallbacks<S: 'static> {
+    /// Fired when the user clicks a table cell `(table_range, row, column)`.
+    pub on_cell_click: TableCellClickCb<S>,
+    /// Fired when the user toggles the floating table actions trigger or right-clicks a cell.
+    pub on_toggle_menu: TableToggleMenuCb<S>,
+    /// Fired when the menu closes (Escape, outside press, or after selecting an action).
+    pub on_close_menu: TableCloseMenuCb<S>,
+    /// Fired when a menu item gains/loses hover or keyboard focus for live preview painting.
+    pub on_hover_op: TableHoverOpCb<S>,
+    /// Fired when an enabled [`TableOp`] is committed from the menu.
+    pub on_apply_op: TableApplyOpCb<S>,
+}
+
+/// Renders an interactive, accessible 2D CST-backed GFM table with:
+/// - `role="table"`, `row_count`, `column_count`, `row_index`, `column_index`
+/// - GFM alignments, header/zebra styling, cell click & right-click menu entry
+/// - Live geometric preview highlight bars/tints for hovered/focused [`TableOp`]s
+/// - Floating [`El::anchored_fit`] trigger button + [`rune_kit::Menu`] mounted in `overlay_layer`
+#[must_use]
+pub(crate) fn table_island_view<S: 'static>(
+    model: &TableModel,
+    menu_state: &TableMenuState,
+    theme: WorkbenchTheme,
+    callbacks: TableCallbacks<S>,
+    overlay_layer: &mut Vec<El>,
+) -> El {
+    let columns = model.columns.max(1);
+    let rows = model.rows();
+    let table_key = model.element_key();
+    let menu_key = format!("{table_key}-actions");
+    let is_open = menu_state.is_open_for(&model.range);
+    let active_cell = menu_state.active_cell_for(&model.range);
+    let preview_op = menu_state.hovered_op_for(&model.range);
+
+    let outline_color = if is_open { theme.accent } else { theme.rule };
+    let mut table = col()
+        .key(table_key.clone())
+        .role("table")
+        .label(format!("Table: {rows} rows, {columns} columns"))
+        .row_count(rows)
+        .column_count(columns)
+        .w_full()
+        .fill(theme.paper)
+        .border(1.0, outline_color)
+        .radius(6.0);
+
+    let header_font = TextStyle::new(13.0, 620.0).lh(19.0);
+    let body_font = TextStyle::new(13.0, 440.0).lh(19.0);
+
+    if matches!(preview_op, Some(TableOp::InsertRow { at: 0 })) {
+        table = table.child(insert_row_bar(&table_key, 0, theme));
+    }
+
+    let header_row = build_row(
+        model,
+        0,
+        true,
+        &model.header,
+        columns,
+        header_font,
+        active_cell,
+        preview_op,
+        theme,
+        &callbacks,
+    );
+    table = table.child(header_row);
+
+    for (idx, cells) in model.body.iter().enumerate() {
+        let row_idx = idx + 1;
+        if matches!(preview_op, Some(TableOp::InsertRow { at }) if *at == row_idx) {
+            table = table.child(insert_row_bar(&table_key, row_idx, theme));
+        }
+        table = table.child(build_row(
+            model,
+            row_idx,
+            false,
+            cells,
+            columns,
+            body_font,
+            active_cell,
+            preview_op,
+            theme,
+            &callbacks,
+        ));
+    }
+
+    if matches!(preview_op, Some(TableOp::InsertRow { at }) if *at >= rows) {
+        table = table.child(insert_row_bar(&table_key, rows, theme));
+    }
+
+    // Mount floating anchored trigger (`El::anchored_fit`) and `rune_kit::Menu` in `overlay_layer`.
+    let ref_cell = active_cell.unwrap_or((0, 0));
+    mount_table_menu(
+        model,
+        &table_key,
+        &menu_key,
+        ref_cell,
+        is_open,
+        preview_op,
+        theme,
+        &callbacks,
+        overlay_layer,
+    );
+
+    table
+}
+
+fn insert_row_bar(table_key: &str, at: usize, theme: WorkbenchTheme) -> El {
+    el().key(format!("{table_key}-preview-insert-row-{at}"))
+        .w_full()
+        .h(INSERT_PREVIEW_BAR_PT)
+        .fill(theme.accent)
+        .a11y_hidden()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_row<S: 'static>(
+    model: &TableModel,
+    row_idx: usize,
+    is_header: bool,
+    cells: &[String],
+    columns: usize,
+    font: TextStyle,
+    active_cell: Option<(usize, usize)>,
+    preview_op: Option<&TableOp>,
+    theme: WorkbenchTheme,
+    callbacks: &TableCallbacks<S>,
+) -> El {
+    let delete_row_hit = matches!(preview_op, Some(TableOp::DeleteRow { row }) if *row == row_idx);
+    let is_last_row = row_idx + 1 == model.rows();
+
+    let row_fill = if delete_row_hit {
+        theme.error.alpha(if theme.dark { 0.26 } else { 0.18 })
+    } else if is_header {
+        theme.sunken
+    } else if row_idx.is_multiple_of(2) {
+        theme.hover.alpha(if theme.dark { 0.5 } else { 0.45 })
+    } else {
+        Color::TRANSPARENT
+    };
+
+    let bottom_rule = if is_last_row { 0.0 } else { 1.0 };
+    let left_accent = if delete_row_hit { 3.0 } else { 0.0 };
+    let mut r = row()
+        .key(format!("{}-row-{row_idx}", model.element_key()))
+        .role("row")
+        .row_index(row_idx + 1)
+        .w_full()
+        .equal_columns(columns)
+        .fill(row_fill)
+        .border_sides(
+            [0.0, 0.0, bottom_rule, left_accent],
+            if delete_row_hit {
+                theme.error
+            } else {
+                theme.rule
+            },
+        );
+
+    for col_idx in 0..columns {
+        let value = cells.get(col_idx).map_or("", String::as_str);
+        r = r.child(build_cell(
+            model,
+            row_idx,
+            col_idx,
+            is_header,
+            value,
+            align_of(model.alignment(col_idx)),
+            font,
+            active_cell == Some((row_idx, col_idx)),
+            preview_op,
+            theme,
+            callbacks,
+        ));
+    }
+    r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_cell<S: 'static>(
+    model: &TableModel,
+    row_idx: usize,
+    col_idx: usize,
+    is_header: bool,
+    value: &str,
+    align: Align,
+    font: TextStyle,
+    is_active: bool,
+    preview_op: Option<&TableOp>,
+    theme: WorkbenchTheme,
+    callbacks: &TableCallbacks<S>,
+) -> El {
+    let label = if value.is_empty() {
+        format!("Empty cell, row {}, column {}", row_idx + 1, col_idx + 1)
+    } else {
+        value.to_owned()
+    };
+
+    let col_tint = match preview_op {
+        Some(TableOp::DeleteColumn { column }) if *column == col_idx => {
+            Some(theme.error.alpha(if theme.dark { 0.26 } else { 0.18 }))
+        }
+        Some(TableOp::SetAlignment { column, .. }) if *column == col_idx => {
+            Some(theme.accent.alpha(if theme.dark { 0.20 } else { 0.14 }))
+        }
+        _ => None,
+    };
+
+    let insert_left = matches!(preview_op, Some(TableOp::InsertColumn { at }) if *at == col_idx);
+    let insert_right = matches!(
+        preview_op,
+        Some(TableOp::InsertColumn { at }) if *at == model.columns && col_idx + 1 == model.columns
+    );
+
+    let range_click = model.range.clone();
+    let on_click = Rc::clone(&callbacks.on_cell_click);
+    let range_ctx = model.range.clone();
+    let on_ctx = Rc::clone(&callbacks.on_toggle_menu);
+
+    let mut cell = col()
+        .key(format!("{}-r{row_idx}-c{col_idx}", model.element_key()))
+        .role(if is_header { "columnheader" } else { "cell" })
+        .column_index(col_idx + 1)
+        .label(label)
+        .min_w(0.0)
+        .min_h(28.0)
+        .px(10.0)
+        .py(6.0)
+        .hover(theme.hover)
+        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            on_click(s, range_click.clone(), row_idx, col_idx, tx);
+        })
+        .on_secondary_press(move |s: &mut S, _pos, tx: &mut Tx| {
+            on_ctx(s, range_ctx.clone(), (row_idx, col_idx), tx);
+        });
+
+    if let Some(tint) = col_tint {
+        cell = cell.fill(tint);
+    }
+
+    if insert_left {
+        cell = cell.border_sides([0.0, 0.0, 0.0, INSERT_PREVIEW_BAR_PT], theme.accent);
+    } else if insert_right {
+        cell = cell.border_sides([0.0, INSERT_PREVIEW_BAR_PT, 0.0, 0.0], theme.accent);
+    } else if is_active {
+        cell = cell.border(1.5, focus_color(theme));
+    } else if col_idx > 0 {
+        cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], theme.rule);
+    }
+
+    if !value.is_empty() {
+        cell = cell.child(
+            text(value)
+                .font(font)
+                .color(theme.ink)
+                .align(align)
+                .wrap()
+                .a11y_hidden(),
+        );
+    }
+    cell
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mount_table_menu<S: 'static>(
+    model: &TableModel,
+    table_key: &str,
+    menu_key: &str,
+    ref_cell: (usize, usize),
+    is_open: bool,
+    preview_op: Option<&TableOp>,
+    theme: WorkbenchTheme,
+    callbacks: &TableCallbacks<S>,
+    overlay_layer: &mut Vec<El>,
+) {
+    let kit = theme.kit();
+    let toggle_range = model.range.clone();
+    let on_toggle = Rc::clone(&callbacks.on_toggle_menu);
+    let trigger_btn = Button::new("⋯")
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .expanded(is_open)
+        .help(tr("table.current_scope"))
+        .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            on_toggle(s, toggle_range.clone(), ref_cell, tx);
+        })
+        .build(&kit);
+
+    let trigger_anchor = Menu::new(menu_key)
+        .trigger(trigger_btn)
+        .open(is_open)
+        .build_trigger(&kit)
+        .anchored_fit(table_key, Side::Top, Align::End, 4.0);
+    overlay_layer.push(trigger_anchor);
+
+    if !is_open {
+        return;
+    }
+
+    let (ref_row, ref_col) = ref_cell;
+    let items = table_action_items(
+        ref_row,
+        ref_col,
+        model.schema_columns,
+        model.alignment(ref_col),
+    );
+
+    let on_close = Rc::clone(&callbacks.on_close_menu);
+    let mut menu = Menu::new(menu_key)
+        .label(tr("table.actions"))
+        .open(true)
+        .placement(Placement::BottomEnd)
+        .min_width(256.0)
+        .on_close_tx(move |s: &mut S, tx: &mut Tx| {
+            on_close(s, tx);
+        });
+
+    for (idx, item) in items.into_iter().enumerate() {
+        if let Some(ref section) = item.section {
+            if idx > 0 {
+                menu = menu.separator();
+            }
+            menu = menu.group_label(section);
+        }
+        let is_previewed = preview_op == Some(&item.op);
+        let row_el = menu_action_row(
+            menu_key,
+            idx,
+            model.range.clone(),
+            item,
+            is_previewed,
+            &kit,
+            theme,
+            callbacks,
+        );
+        menu = menu.custom(row_el);
+    }
+
+    menu.build_overlay(&kit, overlay_layer);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn menu_action_row<S: 'static>(
+    menu_key: &str,
+    idx: usize,
+    table_range: Range<BufferOffset>,
+    item: TableActionItem,
+    is_previewed: bool,
+    kit: &Kit,
+    theme: WorkbenchTheme,
+    callbacks: &TableCallbacks<S>,
+) -> El {
+    let role = if matches!(item.op, TableOp::SetAlignment { .. }) {
+        "menuitemradio"
+    } else {
+        "menuitem"
+    };
+    let ink = if !item.enabled {
+        theme.muted
+    } else if item.danger {
+        theme.error
+    } else {
+        theme.ink
+    };
+
+    let mut row_el = row()
+        .key(format!("{menu_key}-op-{idx}"))
+        .role(role)
+        .label(item.label.clone())
+        .min_h(28.0)
+        .px(10.0)
+        .py(4.0)
+        .gap(8.0)
+        .items_center()
+        .radius(4.0)
+        .disabled(!item.enabled)
+        .focusable(item.enabled);
+
+    if matches!(item.op, TableOp::SetAlignment { .. }) {
+        row_el = row_el.checked(item.checked);
+    }
+
+    if is_previewed && item.enabled {
+        row_el = row_el.fill(theme.hover);
+    } else if item.enabled {
+        row_el = row_el.hover(theme.hover).focus_ring(1.5, 1.0, theme.accent);
+    }
+
+    if item.enabled {
+        let hover_op = item.op.clone();
+        let on_hover = Rc::clone(&callbacks.on_hover_op);
+        let focus_op = item.op.clone();
+        let on_focus = Rc::clone(&callbacks.on_hover_op);
+        let apply_op = item.op.clone();
+        let on_apply = Rc::clone(&callbacks.on_apply_op);
+        let on_close = Rc::clone(&callbacks.on_close_menu);
+
+        row_el = row_el
+            .on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| {
+                on_hover(s, inside.then(|| hover_op.clone()), tx);
+            })
+            .on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
+                on_focus(s, focused.then(|| focus_op.clone()), tx);
+            })
+            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+                on_apply(s, table_range.clone(), apply_op.clone(), tx);
+                on_close(s, tx);
+            });
+    } else {
+        row_el = row_el.opacity(0.55);
+    }
+
+    row_el = row_el.child(
+        text(item.label)
+            .font(theme.ui)
+            .color(ink)
+            .shrink()
+            .a11y_hidden(),
+    );
+
+    if item.checked {
+        row_el = row_el.child(spacer()).child(
+            icon(kit.glyph.check_small, 14.0)
+                .color(theme.accent)
+                .a11y_hidden(),
+        );
+    }
+
+    row_el
+}
+
+fn align_of(alignment: ColumnAlignment) -> Align {
+    match alignment {
+        ColumnAlignment::None | ColumnAlignment::Left => Align::Start,
+        ColumnAlignment::Center => Align::Center,
+        ColumnAlignment::Right => Align::End,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use pica_buffer::BufferMetadata;
+    use pica_editor::{DisplayMap, ProjectionPolicy, present_block};
+    use pica_markdown::DialectFlags;
+    use rune::{Cx, Env, Runtime};
+
+    use super::*;
+
+    fn session(source: &str) -> (DocumentSession, PaneId) {
+        let mut doc = DocumentSession::new(
+            Rope::from(source),
+            BufferMetadata::default(),
+            DialectFlags::pica(),
+        );
+        let pane = doc.attach_pane();
+        (doc, pane)
+    }
+
+    fn first_table_model(doc: &DocumentSession) -> TableModel {
+        let map = DisplayMap::build(
+            doc.text(),
+            doc.syntax(),
+            ProjectionPolicy::LiveWysiwyg,
+            &[],
+            None,
+        );
+        let block = present_block(doc.text(), doc.syntax(), &map, 0).expect("table block");
+        TableModel::from_leaf(doc.text(), doc.syntax(), &block.leaves[0], doc.revision())
+            .expect("table model")
+    }
+
+    #[test]
+    fn table_action_guards_protect_header_row_and_last_column() {
+        let header_single = table_action_items(0, 0, 1, ColumnAlignment::None);
+        assert_eq!(header_single.len(), 10);
+        // Insert Row Above & Delete Row disabled on header row.
+        assert!(!header_single[0].enabled);
+        assert!(header_single[1].enabled);
+        assert!(!header_single[2].enabled);
+        // Delete Column disabled when only 1 column remains.
+        assert!(header_single[3].enabled);
+        assert!(header_single[4].enabled);
+        assert!(!header_single[5].enabled);
+        assert!(header_single[6].checked);
+
+        let body_multi = table_action_items(1, 1, 3, ColumnAlignment::Right);
+        assert!(body_multi[0].enabled);
+        assert!(body_multi[1].enabled);
+        assert!(body_multi[2].enabled);
+        assert!(body_multi[5].enabled);
+        assert!(body_multi[9].checked);
+        assert!(!body_multi[6].checked);
+
+        // Ragged extra column past header column_count disables column/alignment ops.
+        let ragged = table_action_items(1, 2, 2, ColumnAlignment::None);
+        assert!(!ragged[3].enabled);
+        assert!(!ragged[4].enabled);
+        assert!(!ragged[5].enabled);
+        assert!(!ragged[6].enabled);
+    }
+
+    #[test]
+    fn apply_table_op_and_navigation_mutate_session_with_cjk_and_undo() {
+        let source = "| 名称 | 价格 |\n| :--- | ---: |\n| 苹果 | 3 |\n";
+        let (mut doc, pane) = session(source);
+        let start = BufferOffset::new(source.find("苹果").unwrap());
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_selections(SelectionSet::caret(start));
+
+        // Insert row below body row 1.
+        apply_table_op(&mut doc, pane, &TableOp::InsertRow { at: 2 }).expect("insert row");
+        assert_eq!(
+            TableView::at(doc.syntax(), BufferOffset::ZERO)
+                .unwrap()
+                .body_row_count(),
+            2
+        );
+
+        // Set alignment on column 0 to Center.
+        apply_table_op_at(
+            &mut doc,
+            pane,
+            BufferOffset::ZERO,
+            &TableOp::SetAlignment {
+                column: 0,
+                alignment: ColumnAlignment::Center,
+            },
+        )
+        .expect("set alignment");
+        assert_eq!(
+            TableView::at(doc.syntax(), BufferOffset::ZERO)
+                .unwrap()
+                .alignments()[0],
+            ColumnAlignment::Center
+        );
+
+        // Guarded header delete fails cleanly without corrupting buffer.
+        let err = apply_table_op_at(
+            &mut doc,
+            pane,
+            BufferOffset::ZERO,
+            &TableOp::DeleteRow { row: 0 },
+        )
+        .unwrap_err();
+        assert_eq!(err, TableApplyError::Table(TableError::HeaderRow));
+
+        // Cell navigation via TableNavPolicy enters cell (0, 1).
+        assert!(enter_table_cell(&mut doc, pane, BufferOffset::ZERO, 0, 1).unwrap());
+        let caret = doc.pane(pane).unwrap().selections().primary().head;
+        let table = TableView::at(doc.syntax(), BufferOffset::ZERO).unwrap();
+        assert_eq!(table.cell_at(caret), Some((0, 1)));
+        assert!(navigate_table(&mut doc, pane, TableNavigation::Next).unwrap());
+    }
+
+    #[test]
+    fn table_island_view_renders_accessible_grid_anchored_menu_and_preview_bars() {
+        let source = "| 名称 | 价格 |\n| :---: | ---: |\n| 苹果 | 3 |\n| 香蕉 | 5 |\n";
+        let (doc, _pane) = session(source);
+        let model = first_table_model(&doc);
+        let mut menu_state = TableMenuState::new();
+        menu_state.open_for(model.range.clone(), (1, 0));
+        menu_state.set_hovered(Some(TableOp::InsertRow { at: 1 }));
+
+        struct App {
+            model: TableModel,
+            menu: TableMenuState,
+            applied: Vec<TableOp>,
+        }
+
+        fn view(s: &App, _cx: &mut Cx<App>) -> El {
+            let mut overlay = Vec::new();
+            let callbacks = TableCallbacks::<App> {
+                on_cell_click: Rc::new(|app, range, r, c, _| {
+                    app.menu.set_active_cell(range, (r, c));
+                }),
+                on_toggle_menu: Rc::new(|app, range, cell, _| {
+                    app.menu.toggle_for(range, cell);
+                }),
+                on_close_menu: Rc::new(|app, _| {
+                    app.menu.close();
+                }),
+                on_hover_op: Rc::new(|app, op, _| {
+                    app.menu.set_hovered(op);
+                }),
+                on_apply_op: Rc::new(|app, _range, op, _| {
+                    app.applied.push(op);
+                }),
+            };
+            let table = table_island_view(
+                &s.model,
+                &s.menu,
+                WorkbenchTheme::new(false),
+                callbacks,
+                &mut overlay,
+            );
+            col().w_full().h_full().child(table).children(overlay)
+        }
+
+        let mut rt = Runtime::new(
+            App {
+                model,
+                menu: menu_state,
+                applied: Vec::new(),
+            },
+            view,
+            (900.0, 640.0),
+            Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        let elements = rt.elements();
+
+        assert!(
+            elements.iter().any(
+                |e| e.role == "table" && e.label.as_deref() == Some("Table: 3 rows, 2 columns")
+            )
+        );
+        assert_eq!(elements.iter().filter(|e| e.role == "row").count(), 3);
+        assert_eq!(
+            elements.iter().filter(|e| e.role == "columnheader").count(),
+            2
+        );
+        assert_eq!(elements.iter().filter(|e| e.role == "cell").count(), 4);
+        assert!(elements.iter().any(|e| e.role == "menu"));
+        let menu_items = elements
+            .iter()
+            .filter(|e| e.role == "menuitem" || e.role == "menuitemradio")
+            .count();
+        assert_eq!(menu_items, 10, "all 10 TableOp menu items must be exposed");
+    }
+}

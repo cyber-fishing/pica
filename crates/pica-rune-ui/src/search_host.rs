@@ -241,8 +241,22 @@ impl SearchHost {
     }
 
     /// Starts one outline build for `path` on a worker thread.
+    ///
+    /// Open documents clone only their O(1) `Rope` and `SyntaxTree` instead of
+    /// indexing the whole workspace.
     fn begin_outline(&mut self, workspace: &WorkspaceSession, path: WorkspacePath) {
-        let task = self.outline.begin(workspace.snapshot(), path);
+        let task = if let Some(id) = workspace.find_open(&path)
+            && let Some(document) = workspace.document(id)
+        {
+            self.outline.begin_open(
+                path,
+                document.text().clone(),
+                document.syntax().clone(),
+                document.revision(),
+            )
+        } else {
+            self.outline.begin(workspace.snapshot(), path)
+        };
         let generation = task.generation();
         let path = task.path().clone();
         self.latest_outline = Some(generation);

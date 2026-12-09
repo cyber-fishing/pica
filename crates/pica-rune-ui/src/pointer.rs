@@ -37,10 +37,10 @@ use rune::{PointerButton, PointerEvent, Tx};
 
 use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
 
-/// Whether a resolved hit starts a caret placement or extends a drag.
+/// Whether a resolved hit starts a caret placement, multi-click, Shift-extend, or drag.
 #[derive(Clone, Copy)]
 enum Hit {
-    Press,
+    Press { clicks: u8, shift: bool },
     Drag,
 }
 
@@ -61,12 +61,35 @@ pub(crate) fn press<S: WindowHost>(
         return;
     }
     let key = S::event_key(tx).to_owned();
-    state.route(&key, |window| {
-        window.window.pointer_anchor = None;
-    });
+    let now = std::time::Instant::now();
+    let pos = [event.window_x, event.window_y];
+    let clicks = state
+        .route(&key, |window| {
+            window.window.pointer_anchor = None;
+            let next_clicks = match window.window.last_pointer_press {
+                Some((prev_time, prev_pos, count))
+                    if now.duration_since(prev_time) <= std::time::Duration::from_millis(400)
+                        && (pos[0] - prev_pos[0]).hypot(pos[1] - prev_pos[1]) <= 6.0 =>
+                {
+                    if count >= 3 { 1 } else { count + 1 }
+                }
+                _ => 1,
+            };
+            window.window.last_pointer_press = Some((now, pos, next_clicks));
+            next_clicks
+        })
+        .unwrap_or(1);
     let inside = (0.0..=event.w).contains(&event.x) && (0.0..=event.h).contains(&event.y);
     if inside {
-        hit::<S>(tx, event.window_x, event.window_y, Hit::Press);
+        hit::<S>(
+            tx,
+            event.window_x,
+            event.window_y,
+            Hit::Press {
+                clicks,
+                shift: tx.mods().shift,
+            },
+        );
     }
 }
 
@@ -105,12 +128,18 @@ fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
             };
             let key = S::event_key(tx).to_owned();
             state.route(&key, |window| match mode {
-                Hit::Press => {
+                Hit::Press { clicks, shift } => {
                     let Some(hit) = resolve(window, range, at) else {
                         return;
                     };
                     window.window.pointer_anchor = Some(hit);
-                    window.select_buffer_range(hit..hit, false);
+                    if clicks >= 3 {
+                        window.select_block_at(hit);
+                    } else if clicks == 2 {
+                        window.select_word_at(hit);
+                    } else {
+                        window.select_buffer_range(hit..hit, shift);
+                    }
                     tx.focus(crate::view::EDITOR_KEY, false);
                 }
                 Hit::Drag => {

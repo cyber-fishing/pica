@@ -11,15 +11,63 @@ repository.workspace = true
 name = "pica-rune-ui"
 path = "src/main.rs"
 
+[features]
+default = ["syntax-highlighting"]
+test-support = ["pica-github/test-support"]
+syntax-highlighting = [
+    "dep:tree-sitter-highlight",
+    "dep:tree-sitter-rust",
+    "dep:tree-sitter-javascript",
+    "dep:tree-sitter-python",
+    "dep:tree-sitter-json",
+]
+
 [dependencies]
+bitflags.workspace = true
+chrono.workspace = true
 pica-buffer.workspace = true
 pica-editor.workspace = true
+pica-export.workspace = true
+pica-git.workspace = true
+pica-github.workspace = true
+pica-ipc.workspace = true
+pica-lark.workspace = true
+pica-markdown.workspace = true
+pica-mcp.workspace = true
+pica-media.workspace = true
+pica-pdf.workspace = true
+pica-publish.workspace = true
+pica-release.workspace = true
 pica-settings.workspace = true
 pica-workbench.workspace = true
 pica-workspace.workspace = true
+ratex-layout.workspace = true
+ratex-parser.workspace = true
+ratex-svg.workspace = true
+ratex-types.workspace = true
 rune.workspace = true
+rune-kit.workspace = true
+rune-mermaid.workspace = true
+rust-i18n.workspace = true
+secrecy.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sys-locale.workspace = true
+thiserror.workspace = true
+tree-sitter-highlight = { workspace = true, optional = true }
+tree-sitter-rust = { workspace = true, optional = true }
+tree-sitter-javascript = { workspace = true, optional = true }
+tree-sitter-python = { workspace = true, optional = true }
+tree-sitter-json = { workspace = true, optional = true }
+unicode-segmentation.workspace = true
+url.workspace = true
 
 [dev-dependencies]
+pica-git = { workspace = true, features = ["test-support"] }
+pica-github = { workspace = true, features = ["test-support"] }
+pica-lark = { workspace = true, features = ["test-support"] }
+pica-media = { workspace = true, features = ["test-support"] }
+temp-env.workspace = true
 tempfile.workspace = true
 
 [lints]

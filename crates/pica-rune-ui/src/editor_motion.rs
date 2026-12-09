@@ -838,7 +838,15 @@ impl WindowViewMut<'_> {
         };
         let moved = self.apply_motion_with_goal(motion, extend, goal);
         self.window.vertical_goal = if vertical {
-            self.vertical_goal_at_caret()
+            let new_head = self.vertical_goal_at_caret().map(|caret| caret.head);
+            match (goal, new_head) {
+                (Some(previous), Some(head)) => Some(VerticalGoal {
+                    graphemes: previous.graphemes,
+                    head,
+                }),
+                (None, Some(_)) => self.vertical_goal_at_caret(),
+                _ => None,
+            }
         } else {
             None
         };

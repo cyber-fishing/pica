@@ -89,6 +89,12 @@ pub(crate) fn panel_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>, 
                 let key = S::event_key(tx).to_owned();
                 state.route(&key, |window| {
                     window.window.settings_panel.set_open(false);
+                    if window.window.sub.active_surface
+                        == crate::workbench_host::ActiveSurface::Settings
+                    {
+                        window.window.sub.active_surface =
+                            crate::workbench_host::ActiveSurface::Document;
+                    }
                 });
                 tx.focus(crate::view::EDITOR_KEY, false);
                 true

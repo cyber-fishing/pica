@@ -1,0 +1,122 @@
+//! Interface localization bridge for `pica-rune-ui`.
+//!
+//! All translations live in the single shared language pack loaded by
+//! [`pica_workbench::i18n`] (`crates/pica-ui/locales/ui.yml`, ADR 0002).
+
+use pica_markdown::{CodeAction, Diagnostic};
+use pica_settings::Language;
+
+#[allow(unused_imports)]
+pub(crate) use pica_workbench::i18n::{
+    ENGLISH, LOCALES, SIMPLIFIED_CHINESE, current_locale, diagnostic_message, fill, fix_title,
+    language_from_value, language_label, language_value, resolve, text, tr,
+};
+
+/// Active host locale state with an epoch counter so views/menus know when to refresh.
+#[derive(Clone, Debug)]
+pub(crate) struct LocaleHost {
+    language: Language,
+    preferred: Option<Vec<String>>,
+    active_tag: &'static str,
+    epoch: u64,
+}
+
+impl Default for LocaleHost {
+    fn default() -> Self {
+        Self::new(Language::default())
+    }
+}
+
+#[allow(dead_code)]
+impl LocaleHost {
+    /// Creates a locale host initialized from `language` and system preferences.
+    #[must_use]
+    pub(crate) fn new(language: Language) -> Self {
+        let preferred = pica_workbench::i18n::system_locales();
+        let tag = pica_workbench::i18n::install_with(language, &preferred);
+        Self {
+            language,
+            preferred: None,
+            active_tag: tag,
+            epoch: 1,
+        }
+    }
+
+    /// Creates a deterministic locale host with explicit system preferences (for tests).
+    #[must_use]
+    pub(crate) fn with_system_languages(language: Language, preferred: Vec<String>) -> Self {
+        let tag = pica_workbench::i18n::install_with(language, &preferred);
+        Self {
+            language,
+            preferred: Some(preferred),
+            active_tag: tag,
+            epoch: 1,
+        }
+    }
+
+    /// Applies a new [`Language`] preference; returns `true` if the resolved tag changed.
+    pub(crate) fn apply(&mut self, language: Language) -> bool {
+        self.language = language;
+        let resolved = match &self.preferred {
+            Some(preferred) => pica_workbench::i18n::resolve(language, preferred),
+            None => {
+                let sys = pica_workbench::i18n::system_locales();
+                pica_workbench::i18n::resolve(language, &sys)
+            }
+        };
+        pica_workbench::i18n::set_locale(resolved);
+        if resolved != self.active_tag {
+            self.active_tag = resolved;
+            self.epoch = self.epoch.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Currently active locale tag (`"en"` or `"zh-CN"`).
+    #[must_use]
+    pub(crate) fn tag(&self) -> &'static str {
+        self.active_tag
+    }
+
+    /// Monotonic counter incremented on every effective locale change.
+    #[must_use]
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Helper formatting a diagnostic in the current locale.
+    #[must_use]
+    pub(crate) fn format_diagnostic(&self, diagnostic: &Diagnostic) -> String {
+        let _ = self.active_tag;
+        diagnostic_message(diagnostic)
+    }
+
+    /// Helper formatting a QuickFix action in the current locale.
+    #[must_use]
+    pub(crate) fn format_fix(&self, diagnostic: &Diagnostic, action: &CodeAction) -> String {
+        let _ = self.active_tag;
+        fix_title(diagnostic, action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_language_updates_tag_and_epoch() {
+        let mut host = LocaleHost::with_system_languages(Language::English, vec!["en-US".into()]);
+        assert_eq!(host.tag(), ENGLISH);
+        let initial_epoch = host.epoch();
+        assert!(!host.apply(Language::English));
+        assert_eq!(host.epoch(), initial_epoch);
+        assert!(host.apply(Language::SimplifiedChinese));
+        assert_eq!(host.tag(), SIMPLIFIED_CHINESE);
+        assert_eq!(host.epoch(), initial_epoch + 1);
+        assert_eq!(current_locale(), SIMPLIFIED_CHINESE);
+        // Restore English for sibling tests in this process.
+        host.apply(Language::English);
+    }
+}

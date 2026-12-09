@@ -123,6 +123,55 @@ pub struct TextRun {
     pub link: Option<LinkTarget>,
 }
 
+/// Projects one top-level CST block on demand for Rune's [`El::virtual_rows`].
+///
+/// Only the visible blocks plus overscan are projected during scroll or paint,
+/// keeping 100k-line documents O(visible) instead of cloning the full buffer.
+#[must_use]
+pub fn block_snapshot(
+    document: &DocumentSession,
+    pane: &PaneState,
+    policy: ProjectionPolicy,
+    index: usize,
+) -> Option<BlockSnapshot> {
+    let mut reveal: Vec<_> = pane
+        .selections()
+        .iter()
+        .map(|selection| selection.range())
+        .collect();
+    reveal.extend(pane.marked_range());
+    let projection =
+        ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
+    let block = present_block(document.text(), document.syntax(), &projection, index)?;
+    Some(BlockSnapshot {
+        index,
+        range: block.range,
+        leaves: block
+            .leaves
+            .into_iter()
+            .enumerate()
+            .map(|(leaf_index, leaf)| LeafSnapshot {
+                index: leaf_index,
+                range: leaf.range,
+                content_range: leaf.content_range,
+                kind: leaf.kind,
+                containers: leaf.containers,
+                runs: leaf
+                    .runs
+                    .into_iter()
+                    .map(|run| TextRun {
+                        text: source_text(document.text(), &run.range),
+                        range: run.range,
+                        style: run.style,
+                        class: run.class,
+                        link: run.link,
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
+}
+
 /// Derives a full semantic snapshot using Pica's existing projection pipeline.
 ///
 /// Selections and the IME marked range reveal their source syntax exactly as
