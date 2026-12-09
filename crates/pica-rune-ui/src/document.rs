@@ -197,6 +197,19 @@ fn source_text(text: &Rope, range: &Range<BufferOffset>) -> String {
     text.slice(range.clone()).into_owned()
 }
 
+/// The stable element key of a leaf: `leaf-{start}-{end}-{index}` over UTF-8
+/// buffer offsets. Shared by the view (which paints it), pointer hit-testing
+/// (which parses it back) and visual-row motion (which probes its layout).
+#[must_use]
+pub(crate) fn leaf_key(leaf: &LeafSnapshot) -> String {
+    format!(
+        "leaf-{}-{}-{}",
+        leaf.range.start.get(),
+        leaf.range.end.get(),
+        leaf.index
+    )
+}
+
 #[cfg(test)]
 fn visible_text<'a>(runs: impl IntoIterator<Item = &'a TextRun>) -> String {
     let mut text = String::new();

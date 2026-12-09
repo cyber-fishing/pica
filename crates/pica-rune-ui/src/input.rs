@@ -20,6 +20,15 @@ use crate::state::{WindowHost, WindowViewMut};
 /// Routes a focused editor event through its originating Rune window.
 pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool {
     let key = S::event_key(tx).to_owned();
+    // Unmodified Up/Down move by the wrap layout's visual rows, which only
+    // the window's presented geometry can answer; the handler queues pick
+    // reads against `tx` instead of resolving synchronously.
+    let has_shortcut_modifier =
+        event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo;
+    if matches!(event.key, Key::Up | Key::Down) && !has_shortcut_modifier {
+        let up = matches!(event.key, Key::Up);
+        return crate::editor_motion::visual_key_motion(state, up, event.mods.shift, tx);
+    }
     state
         .route(&key, |state| key_window(state, event, tx))
         .unwrap_or(false)
@@ -86,8 +95,8 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         Key::Right if !has_shortcut_modifier => Some(Motion::Right),
         Key::Up if mac && event.mods.cmd || !mac && event.mods.ctrl => Some(Motion::DocStart),
         Key::Down if mac && event.mods.cmd || !mac && event.mods.ctrl => Some(Motion::DocEnd),
-        Key::Up if !has_shortcut_modifier => Some(Motion::Up),
-        Key::Down if !has_shortcut_modifier => Some(Motion::Down),
+        // Unmodified Up/Down are claimed by `key` through visual-row motion
+        // before this handler runs; only chorded variants arrive here.
         Key::Home if !mac && event.mods.ctrl => Some(Motion::DocStart),
         Key::End if !mac && event.mods.ctrl => Some(Motion::DocEnd),
         Key::Home if !has_shortcut_modifier => Some(Motion::LineStart),
@@ -247,6 +256,21 @@ mod tests {
     fn press(runtime: &mut Runtime<crate::state::WorkbenchState>, event: KeyEvent) {
         runtime.key(event);
         runtime.frame(1.0 / 60.0);
+    }
+
+    /// Waits for the pick-read chain of a visual-row move to land over a few
+    /// frames.
+    fn settle(
+        runtime: &mut Runtime<crate::state::WorkbenchState>,
+        probe: impl Fn(&Runtime<crate::state::WorkbenchState>) -> bool,
+    ) -> bool {
+        for _ in 0..20 {
+            runtime.frame(1.0 / 60.0);
+            if probe(runtime) {
+                return true;
+            }
+        }
+        false
     }
 
     fn primary() -> Mods {
@@ -447,10 +471,28 @@ mod tests {
         let (_temp, state) = workspace("alpha🙂\n短\nlast");
         let mut runtime = runtime(state);
         press(&mut runtime, Key::Text("尾".to_owned()).into());
-        // Down keeps the grapheme goal column 1 and clamps to the end of the
-        // short CJK row 短 (byte 16), never splitting the cluster.
+        // Down keeps the goal column 1 and clamps to the end of the short CJK
+        // row 短 (byte 16), never splitting the cluster. Visual-row Down
+        // resolves through pick reads over two frames, so wait for the
+        // landing before the follow-up keys.
         press(&mut runtime, KeyEvent::from(Key::Down));
         assert_eq!(runtime.state.selected_text(), None);
+        assert!(
+            settle(&mut runtime, |runtime| {
+                let id = runtime.state.active_document().unwrap();
+                runtime
+                    .state
+                    .document_and_pane(id)
+                    .unwrap()
+                    .1
+                    .selections()
+                    .primary()
+                    .head
+                    .get()
+                    == 16
+            }),
+            "Down never landed at byte 16"
+        );
         // Word-Right extends across the newline to the end of "last": the
         // separator is skipped and the emoji stays whole on the left edge.
         press(

@@ -734,7 +734,7 @@ fn semantic_document(
                 .inline(
                     0,
                     InlineBox::new(2.0, theme.source.line_px()),
-                    caret(theme).ime_cursor(),
+                    caret(theme, theme.source.line_px()).ime_cursor(),
                 ),
         );
     }
@@ -828,7 +828,7 @@ fn leaf_element(leaf: &LeafSnapshot, display: LeafDisplay, theme: WorkbenchTheme
     let font = leaf_font(leaf, theme);
     let label = format!("Markdown {:?}: {}", leaf.kind, content);
     let mut element = text(content)
-        .key(leaf_key(leaf))
+        .key(crate::document::leaf_key(leaf))
         .label(label)
         .font(font)
         .color(theme.ink)
@@ -839,7 +839,7 @@ fn leaf_element(leaf: &LeafSnapshot, display: LeafDisplay, theme: WorkbenchTheme
         element = element.inline(
             at,
             InlineBox::new(2.0, font.line_px()),
-            caret(theme).ime_cursor(),
+            caret(theme, font.line_px()).ime_cursor(),
         );
     }
     for selection in selections {
@@ -848,9 +848,9 @@ fn leaf_element(leaf: &LeafSnapshot, display: LeafDisplay, theme: WorkbenchTheme
     element
 }
 
-fn caret(theme: WorkbenchTheme) -> El {
+fn caret(theme: WorkbenchTheme, line_px: f32) -> El {
     el().key(EDITOR_CARET)
-        .size(2.0, theme.source.line_px())
+        .size(2.0, line_px)
         .fill(theme.accent)
         .a11y_hidden()
 }
@@ -965,14 +965,6 @@ fn close_key(id: DocumentId) -> String {
 }
 fn block_key(id: DocumentId, revision: u64, index: usize) -> String {
     format!("block-{}-r{revision}-{index}", document_key(id))
-}
-fn leaf_key(leaf: &LeafSnapshot) -> String {
-    format!(
-        "leaf-{}-{}-{}",
-        leaf.range.start.get(),
-        leaf.range.end.get(),
-        leaf.index
-    )
 }
 
 #[cfg(test)]

@@ -103,6 +103,10 @@ pub(crate) struct WindowState {
     pub(crate) find: FindPanel,
     pub(crate) palette: Palette,
     pub(crate) vertical_goal: Option<crate::editor_motion::VerticalGoal>,
+    /// The remembered visual column of consecutive Up/Down presses: the
+    /// window-x coordinate the caret occupied when the column was captured,
+    /// and the caret it belongs to (stale after any other caret move).
+    pub(crate) visual_goal: Option<(f32, pica_buffer::BufferOffset)>,
     composition: Option<Composition>,
     pub(crate) status: Option<String>,
     pub(crate) notice: Option<String>,
@@ -134,6 +138,7 @@ impl WindowState {
             find: FindPanel::new(),
             palette: Palette::default(),
             vertical_goal: None,
+            visual_goal: None,
             composition: None,
             status: None,
             notice: None,
