@@ -996,6 +996,7 @@ pub(crate) struct FeishuHostState {
     waker: Option<Waker>,
     pending_action: Option<PendingModalAction>,
     links: HashMap<WorkspacePath, ContentHash>,
+    links_rx: Option<Receiver<Vec<(String, ContentHash)>>>,
     remote_states: HashMap<WorkspacePath, RemoteState>,
     local_cache: RefCell<Option<(DocumentId, Revision, bool)>>,
 }
@@ -1033,6 +1034,7 @@ impl FeishuHostState {
             waker: None,
             pending_action: None,
             links: HashMap::new(),
+            links_rx: None,
             remote_states: HashMap::new(),
             local_cache: RefCell::new(None),
         }
@@ -1189,6 +1191,60 @@ impl FeishuHostState {
 
     fn queue_action(&mut self, action: PendingModalAction) {
         self.pending_action = Some(action);
+    }
+
+    /// Re-reads persisted Docx links for `workspace` on a background thread so
+    /// startup `poll` never blocks on filesystem reads.
+    pub(crate) fn reload_links_async(&mut self, workspace: &WorkspaceSession) {
+        let store_root = self.store_root.clone();
+        let ws_root = workspace.root().to_path_buf();
+        let waker = self.waker.clone();
+        let (tx, rx) = mpsc::channel();
+        self.links_rx = Some(rx);
+        let _ = rune::task::spawn("pica-feishu-links", move || {
+            let links_dir = store_path(store_root.as_deref()).join("links");
+            let pairs = if links_dir.is_dir() {
+                let records = link_store(store_root.as_deref())
+                    .and_then(|store| store.list())
+                    .unwrap_or_default();
+                let root = std::fs::canonicalize(&ws_root).unwrap_or(ws_root);
+                records
+                    .into_iter()
+                    .filter(|rec| rec.remote_kind == RemoteKind::Docx && rec.workspace_root == root)
+                    .filter_map(|rec| {
+                        let rel = rec
+                            .local_path
+                            .strip_prefix(&root)
+                            .ok()?
+                            .to_str()?
+                            .to_owned();
+                        Some((rel, rec.base.content_hash))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let _ = tx.send(pairs);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+    }
+
+    /// Drains any completed background [`Self::reload_links_async`] result.
+    pub(crate) fn poll_links(&mut self, workspace: &WorkspaceSession) -> bool {
+        let Some(pairs) = self.links_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+            return false;
+        };
+        self.links_rx = None;
+        self.links = pairs
+            .into_iter()
+            .filter_map(|(rel, hash)| Some((workspace.resolve(&rel).ok()?, hash)))
+            .collect();
+        self.remote_states
+            .retain(|path, _| self.links.contains_key(path));
+        self.local_cache.replace(None);
+        true
     }
 
     /// Re-reads persisted Docx links for `workspace` without creating an empty

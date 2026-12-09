@@ -258,6 +258,12 @@ impl AppSubsystems {
     }
 }
 
+/// Pre-loaded Markdown documents from a background startup session restore.
+pub(crate) struct PreparedSessionRestore {
+    session: SessionState,
+    loaded_markdown: Vec<pica_workspace::LoadedDocument>,
+}
+
 /// Per-window full-parity workbench subsystems owned inside [`crate::state::WindowState`].
 pub(crate) struct WindowSubsystems {
     /// Active Activity Bar sidebar tab.
@@ -339,6 +345,9 @@ pub(crate) struct WindowSubsystems {
     /// Deferred startup session loaded from disk and restored in `App::on_ready`
     /// after Frame 1 with `tx.instant()`.
     pub(crate) pending_startup_session: Option<pica_settings::SessionState>,
+    /// Background pre-loaded Markdown documents for startup session restore.
+    pub(crate) pending_session_restore_rx:
+        Option<std::sync::mpsc::Receiver<PreparedSessionRestore>>,
     /// Cached Feishu link badge updated in `poll_all` (zero disk I/O in `view()`).
     pub(crate) cached_feishu_status: Option<crate::status_chrome::FeishuSyncBadge>,
     /// Last `(doc_id, revision, projection)` whose media embeds were synchronized off-view.
@@ -391,8 +400,29 @@ impl WindowSubsystems {
         let root = workspace.root().to_path_buf();
         let config = *workspace.config();
         let site_enabled = settings.plugins.enabled(plugin_ids::SITE_PUBLISHING);
-        let mut files_panel = FilesPanel::new(workspace, site_enabled);
-        let mut folder_browser = FolderBrowserState::new(workspace);
+
+        let (recovery, session_persistence, pending_startup_session) = if isolated {
+            (
+                RecoveryController::disabled(),
+                SessionPersistence::in_memory(),
+                None,
+            )
+        } else {
+            let data_dir = user_data_dir();
+            let recovery = RecoveryController::open_deferred(data_dir.join("recovery"));
+            let (session_persistence, session) =
+                SessionPersistence::load_user_workspace(&root, auxiliary);
+            let pending = (!auxiliary && !session.panes.is_empty()).then_some(session);
+            (recovery, session_persistence, pending)
+        };
+
+        let show_gitignored = session_persistence.show_gitignored;
+        let files_panel = FilesPanel::new_with_gitignore(workspace, site_enabled, show_gitignored);
+        let mut folder_browser = if isolated {
+            FolderBrowserState::new(workspace)
+        } else {
+            FolderBrowserState::new_lazy(workspace, show_gitignored)
+        };
         folder_browser.set_open_gesture(settings.files.open_gesture);
 
         let mut problems = ProblemsState::new();
@@ -408,23 +438,6 @@ impl WindowSubsystems {
 
         let publish_registry = Arc::new(PublishRegistry::builtin());
         let publish_sidebar = PublishSidebarState::new(root.clone(), config, publish_registry);
-
-        let (recovery, session_persistence, pending_startup_session) = if isolated {
-            (
-                RecoveryController::disabled(),
-                SessionPersistence::in_memory(),
-                None,
-            )
-        } else {
-            let data_dir = user_data_dir();
-            let recovery = RecoveryController::open(data_dir.join("recovery"));
-            let (session_persistence, session) =
-                SessionPersistence::load_user_workspace(&root, auxiliary);
-            files_panel
-                .restore_gitignore_visibility(session_persistence.show_gitignored, workspace);
-            let pending = (!auxiliary && !session.panes.is_empty()).then_some(session);
-            (recovery, session_persistence, pending)
-        };
 
         let feishu = if isolated {
             FeishuHostState::with_store_root(root.join(".pica-test-feishu"))
@@ -472,6 +485,7 @@ impl WindowSubsystems {
             return_origin: None,
             waker: None,
             pending_startup_session,
+            pending_session_restore_rx: None,
             cached_feishu_status: None,
             last_media_sync: None,
             startup_ready_done: isolated,
@@ -506,6 +520,7 @@ impl WindowSubsystems {
         self.site_export.install_waker(waker.clone());
         self.feishu.install_waker(waker.clone());
         self.save_flow.install_waker(waker.clone());
+        self.recovery.start_async_scan(waker.clone());
         self.staged_open.install_waker(waker.clone());
         self.media_import.install_waker(waker.clone());
         for pdf in self.pdf_tabs.values_mut() {
@@ -1111,6 +1126,9 @@ pub(crate) fn poll_all(
             crate::i18n::tr("menu.insert_image"),
         );
 
+        if window.sub.feishu.poll_links(&state.workspace) {
+            changed = true;
+        }
         let feishu_actions = window
             .sub
             .feishu
@@ -1231,6 +1249,25 @@ pub(crate) fn poll_all(
             .take_due(&applied.files, now_inst, composing_doc);
         for doc_id in due_autosave {
             let _ = window.sub.save_flow.start(&mut state.workspace, doc_id);
+        }
+        if window.sub.recovery.poll_scan() {
+            changed = true;
+        }
+        if state.has_workspace
+            && window
+                .sub
+                .recovery
+                .take_startup_notice_pending(state.workspace.root())
+        {
+            changed = true;
+            let summary = crate::i18n::tr("status.notice_kind_recovery");
+            let detail = crate::i18n::tr("shell.recovery_notice");
+            window.sub.notifications.show_global(
+                pica_workbench::NoticeKind::Recovery,
+                pica_workbench::NoticeSeverity::Warning,
+                summary,
+                detail,
+            );
         }
         if window.sub.recovery.flush_due(&state.workspace, now_inst) > 0 {
             changed = true;
@@ -1391,7 +1428,34 @@ pub(crate) fn poll_all(
         }
     }
 
-    // Flush debounced workspace session and OS window frame persistence.
+    // Drain completed off-thread startup session restore.
+    let prepared_restore = state.windows.get_mut(window_key).and_then(|w| {
+        w.sub
+            .pending_session_restore_rx
+            .as_ref()
+            .and_then(|rx| rx.try_recv().ok())
+            .inspect(|_| {
+                w.sub.pending_session_restore_rx = None;
+            })
+    });
+    if let Some(prepared) = prepared_restore {
+        changed = true;
+        let has_open_tab = state.windows.get(window_key).is_some_and(|w| {
+            w.pane.tabs().active().is_some()
+                || !w.sub.pdf_tabs.is_empty()
+                || !w.sub.resource_tabs.is_empty()
+        });
+        if !has_open_tab {
+            for loaded in prepared.loaded_markdown {
+                let _ = state.workspace.finish_open(loaded);
+            }
+            restore_session_state(state, window_key, &prepared.session, tx);
+            sync_window_title(state, window_key, tx);
+            tx.instant();
+        }
+    }
+
+    // Flush debounced workspace session and OS window frame persistence off the main thread.
     let now_flush = Instant::now();
     let session_due = state.has_workspace
         && state
@@ -1399,7 +1463,7 @@ pub(crate) fn poll_all(
             .get(window_key)
             .is_some_and(|w| w.sub.session_persistence.is_due(now_flush));
     if session_due {
-        flush_session_now(state, window_key);
+        flush_session_async(state, window_key);
     }
     if let Some(window) = state.windows.get_mut(window_key)
         && let Some((due, frame)) = window.sub.pending_frame_save
@@ -1497,14 +1561,12 @@ pub(crate) fn build_menu_snapshot(
     }
 }
 
-/// Rebuilds the native OS menu bar via [`rune::AppHandle::set_menu`] whenever
-/// language, keybindings, plugins, recents, or active document capabilities change.
-pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
+/// Computes the menu fingerprint used to deduplicate [`rune::AppHandle::set_menu`] calls.
+pub(crate) fn menu_snapshot_signature(
+    state: &WorkbenchState,
+    snapshot: &crate::menus::MenuSnapshot,
+) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
-    let Some(handle) = state.app.app_handle.borrow().clone() else {
-        return;
-    };
-    let snapshot = build_menu_snapshot(state, window_key);
     let kb_gen = state.app.keybindings.borrow().generation();
     let locale_epoch = state.app.locale.epoch();
 
@@ -1525,7 +1587,17 @@ pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
     snapshot.can_split.hash(&mut hasher);
     snapshot.can_close_pane.hash(&mut hasher);
     snapshot.sidebar_visible.hash(&mut hasher);
-    let sig = hasher.finish();
+    hasher.finish()
+}
+
+/// Rebuilds the native OS menu bar via [`rune::AppHandle::set_menu`] whenever
+/// language, keybindings, plugins, recents, or active document capabilities change.
+pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
+    let Some(handle) = state.app.app_handle.borrow().clone() else {
+        return;
+    };
+    let snapshot = build_menu_snapshot(state, window_key);
+    let sig = menu_snapshot_signature(state, &snapshot);
 
     if state.app.last_menu_signature == Some(sig) {
         return;
@@ -1547,6 +1619,31 @@ pub(crate) fn open_workspace_path(
     window_key: &str,
     relative: &str,
     preview: bool,
+    tx: &mut Tx,
+) -> Result<(), WorkbenchError> {
+    open_workspace_path_inner(state, window_key, relative, preview, false, tx)
+}
+
+/// Interactive variant of [`open_workspace_path`] that loads uncached Markdown files
+/// off the main thread (`StagedOpenHost`) when running interactively so `on_press`
+/// handlers never block on filesystem reads.
+pub(crate) fn open_workspace_path_interactive(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    relative: &str,
+    preview: bool,
+    tx: &mut Tx,
+) -> Result<(), WorkbenchError> {
+    let prefer_async = !state.isolated && !rune::is_headless();
+    open_workspace_path_inner(state, window_key, relative, preview, prefer_async, tx)
+}
+
+fn open_workspace_path_inner(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    relative: &str,
+    preview: bool,
+    prefer_async_markdown: bool,
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let resolved = state.workspace.resolve(relative)?;
@@ -1586,12 +1683,8 @@ pub(crate) fn open_workspace_path(
                 return Ok(());
             }
             OpenStart::Load(staged) => {
-                if staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES {
-                    let title = crate::i18n::text(
-                        "documents.opening_tab",
-                        &[("name".to_owned(), resolved.file_name().to_owned())],
-                        &format!("Opening {}…", resolved.file_name()),
-                    );
+                let large = staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES;
+                if large || prefer_async_markdown {
                     if let Some(window) = state.windows.get_mut(window_key) {
                         if let Some(prev_tok) = window.sub.staged_open_token.take() {
                             window.sub.tasks.finish(
@@ -1602,26 +1695,36 @@ pub(crate) fn open_workspace_path(
                                 Vec::new(),
                             );
                         }
-                        let tok =
-                            window
+                        if large {
+                            let title = crate::i18n::text(
+                                "documents.opening_tab",
+                                &[("name".to_owned(), resolved.file_name().to_owned())],
+                                &format!("Opening {}…", resolved.file_name()),
+                            );
+                            let tok =
+                                window
+                                    .sub
+                                    .tasks
+                                    .begin(TaskKind::Open, TaskScope::Workspace, title);
+                            let task_id = tok.id;
+                            let cancel =
+                                window.sub.staged_open.start(staged, preview, Some(task_id));
+                            let running_tok = window
                                 .sub
                                 .tasks
-                                .begin(TaskKind::Open, TaskScope::Workspace, title);
-                        let task_id = tok.id;
-                        let cancel = window.sub.staged_open.start(staged, preview, Some(task_id));
-                        let running_tok = window
-                            .sub
-                            .tasks
-                            .enter(
-                                tok,
-                                TaskPhase::Running,
-                                TaskProgress::Indeterminate,
-                                Some(Box::new(move || {
-                                    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                                })),
-                            )
-                            .unwrap_or(tok);
-                        window.sub.staged_open_token = Some(running_tok);
+                                .enter(
+                                    tok,
+                                    TaskPhase::Running,
+                                    TaskProgress::Indeterminate,
+                                    Some(Box::new(move || {
+                                        cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                                    })),
+                                )
+                                .unwrap_or(tok);
+                            window.sub.staged_open_token = Some(running_tok);
+                        } else {
+                            let _ = window.sub.staged_open.start(staged, preview, None);
+                        }
                     }
                     return Ok(());
                 }
@@ -1825,19 +1928,33 @@ pub(crate) fn dispatch_command_effect(
                 title: crate::i18n::tr("menu.open_folder"),
                 ..rune::FileDialogOptions::default()
             };
-            tx.open_folder(options, move |host: &mut WorkbenchState, result, tx| {
-                if let Ok(Some(folder)) = result {
-                    let _ = request_dirty_guarded_action(
-                        host,
-                        &key,
-                        PendingDirtyAction::SwitchWorkspace {
-                            folder,
-                            open_file: None,
-                        },
-                        tx,
-                    );
-                }
-            });
+            tx.open_folder(
+                options,
+                move |host: &mut WorkbenchState, result, tx| match result {
+                    Ok(Some(folder)) => {
+                        let _ = request_dirty_guarded_action(
+                            host,
+                            &key,
+                            PendingDirtyAction::SwitchWorkspace {
+                                folder,
+                                open_file: None,
+                            },
+                            tx,
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        let msg = crate::i18n::text(
+                            "documents.cannot_open_folder",
+                            &[("error".to_owned(), err.to_string())],
+                            "Cannot open folder dialog.",
+                        );
+                        if let Some(w) = host.windows.get_mut(&key) {
+                            w.sub.toasts.push_error(msg, tx.clock(), Some(tx));
+                        }
+                    }
+                },
+            );
         }
         CommandEffect::NewNote => {
             if let Some(window) = state.windows.get_mut(window_key) {
@@ -2036,11 +2153,22 @@ pub(crate) fn dispatch_menu_command(
                 title: crate::i18n::tr("shell.open_file_title"),
                 ..rune::FileDialogOptions::default()
             };
-            tx.open_file(options, move |host: &mut WorkbenchState, result, tx| {
-                if let Ok(Some(file_path)) = result {
-                    open_recent_path(host, &key, &file_path, tx);
-                }
-            });
+            tx.open_file(
+                options,
+                move |host: &mut WorkbenchState, result, tx| match result {
+                    Ok(Some(file_path)) => {
+                        open_recent_path(host, &key, &file_path, tx);
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        if let Some(w) = host.windows.get_mut(&key) {
+                            w.sub
+                                .toasts
+                                .push_error(err.to_string(), tx.clock(), Some(tx));
+                        }
+                    }
+                },
+            );
         }
         MenuCommand::OpenRecent(path) => {
             open_recent_path(state, window_key, Path::new(&path), tx);
@@ -2377,11 +2505,11 @@ pub(crate) fn dispatch_files_action(
             if open_new_window {
                 crate::window::open_workspace_window_with_path(state, Some(&path), tx);
             } else {
-                let _ = open_workspace_path(state, window_key, &path, false, tx);
+                let _ = open_workspace_path_interactive(state, window_key, &path, false, tx);
             }
         }
         FilesAction::PreviewFile(path) => {
-            let _ = open_workspace_path(state, window_key, &path, true, tx);
+            let _ = open_workspace_path_interactive(state, window_key, &path, true, tx);
         }
         FilesAction::OpenSplit(path) => {
             if let Some(window) = state.windows.get_mut(window_key) {
@@ -2391,7 +2519,7 @@ pub(crate) fn dispatch_files_action(
                     .dock
                     .split_pane(active, rune_kit::DockEdge::Right);
             }
-            let _ = open_workspace_path(state, window_key, &path, false, tx);
+            let _ = open_workspace_path_interactive(state, window_key, &path, false, tx);
         }
         FilesAction::OpenNewWindow(path) => {
             crate::window::open_workspace_window_with_path(state, Some(&path), tx);
@@ -2483,7 +2611,7 @@ pub(crate) fn dispatch_folder_action(
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.return_origin = Some(ReturnOrigin::Folder { folder });
             }
-            let _ = open_workspace_path(state, window_key, &path, preview, tx);
+            let _ = open_workspace_path_interactive(state, window_key, &path, preview, tx);
         }
         FolderAction::NewNoteInFolder(folder) => {
             let dir = (!folder.is_empty())
@@ -2523,7 +2651,7 @@ pub(crate) fn dispatch_quick_open_action(
     }
     match action {
         QuickOpenAction::OpenPath(path) => {
-            let _ = open_workspace_path(state, window_key, &path, false, tx);
+            let _ = open_workspace_path_interactive(state, window_key, &path, false, tx);
         }
         QuickOpenAction::SearchWorkspace(query) => {
             if let Some(window) = state.windows.get_mut(window_key) {
@@ -3602,19 +3730,24 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
         .get_mut(key)
         .and_then(|w| w.sub.pending_startup_session.take());
     if let Some(window) = state.windows.get_mut(key) {
-        window.sub.feishu.reload_links(&state.workspace);
+        if state.isolated {
+            window.sub.feishu.reload_links(&state.workspace);
+        } else {
+            window.sub.feishu.reload_links_async(&state.workspace);
+        }
     }
     if !has_open_tab && let Some(session) = pending {
-        restore_session_state(state, key, &session, tx);
+        if !state.isolated && !rune::is_headless() {
+            start_async_session_restore(state, key, session, tx);
+        } else {
+            restore_session_state(state, key, &session, tx);
+        }
     }
-    let recovery_count = state.windows.get(key).map_or(0, |w| {
-        w.sub
+    if let Some(window) = state.windows.get_mut(key)
+        && window
+            .sub
             .recovery
-            .drafts_for_workspace(state.workspace.root())
-            .len()
-    });
-    if recovery_count > 0
-        && let Some(window) = state.windows.get_mut(key)
+            .take_startup_notice_pending(state.workspace.root())
     {
         let summary = crate::i18n::tr("status.notice_kind_recovery");
         let detail = crate::i18n::tr("shell.recovery_notice");
@@ -3627,6 +3760,55 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
     }
     sync_window_title(state, key, tx);
     tx.instant();
+}
+
+/// Pre-loads Markdown tabs for a startup [`SessionState`] on a background worker thread
+/// so `poll` never blocks on disk reads or Markdown parsing during Frame 1 startup.
+fn start_async_session_restore(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    session: SessionState,
+    tx: &mut Tx,
+) {
+    let capped = capped_session_tabs(&session);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut staged = Vec::new();
+    for tabs in &capped {
+        for tab in tabs {
+            if let Ok(resolved) = state.workspace.resolve(&tab.path)
+                && resolved.is_markdown()
+                && seen.insert(resolved.clone())
+                && let Ok(OpenStart::Load(item)) = state.workspace.begin_open(&resolved)
+            {
+                staged.push(item);
+            }
+        }
+    }
+    if staged.is_empty() {
+        restore_session_state(state, window_key, &session, tx);
+        return;
+    }
+    let waker = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.sub.waker.clone());
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.pending_session_restore_rx = Some(done_rx);
+    }
+    let _ = rune::task::spawn("pica-session-restore", move || {
+        let loaded_markdown = staged
+            .into_iter()
+            .filter_map(|item| item.load().ok())
+            .collect();
+        let _ = done_tx.send(PreparedSessionRestore {
+            session,
+            loaded_markdown,
+        });
+        if let Some(waker) = waker {
+            waker();
+        }
+    });
 }
 
 /// Follows a Markdown link clicked with `Mod+Click` through `pica_workbench::links::link_action`:
@@ -4177,7 +4359,7 @@ pub(crate) fn mark_session_dirty(state: &mut WorkbenchState, window_key: &str) {
     }
 }
 
-/// Immediately flushes the current workspace session to disk (if not suspended/isolated).
+/// Immediately flushes the current workspace session to disk synchronously (shutdown/tests).
 pub(crate) fn flush_session_now(state: &mut WorkbenchState, window_key: &str) {
     if !state.has_workspace {
         return;
@@ -4185,6 +4367,17 @@ pub(crate) fn flush_session_now(state: &mut WorkbenchState, window_key: &str) {
     let session = capture_session_state(state, window_key);
     if let Some(window) = state.windows.get_mut(window_key) {
         let _ = window.sub.session_persistence.save_session_now(&session);
+    }
+}
+
+/// Dispatches a debounced workspace session write onto the serial background I/O worker.
+pub(crate) fn flush_session_async(state: &mut WorkbenchState, window_key: &str) {
+    if !state.has_workspace {
+        return;
+    }
+    let session = capture_session_state(state, window_key);
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.session_persistence.save_session_async(session);
     }
 }
 
@@ -4891,7 +5084,7 @@ fn execute_pending_dirty_action(
             }
         }
         PendingDirtyAction::SwitchWorkspace { folder, open_file } => {
-            flush_session_now(state, window_key);
+            flush_session_async(state, window_key);
             let mcp_settings = state
                 .windows
                 .get(window_key)
@@ -4906,13 +5099,17 @@ fn execute_pending_dirty_action(
             match switch_res {
                 Ok(()) => {
                     if let Some(rel) = open_file {
-                        let _ = open_workspace_path(state, window_key, &rel, false, tx);
+                        let _ = open_workspace_path_interactive(state, window_key, &rel, false, tx);
                     } else if let Some(pending) = state
                         .windows
                         .get_mut(window_key)
                         .and_then(|w| w.sub.pending_startup_session.take())
                     {
-                        restore_session_state(state, window_key, &pending, tx);
+                        if !state.isolated && !rune::is_headless() {
+                            start_async_session_restore(state, window_key, pending, tx);
+                        } else {
+                            restore_session_state(state, window_key, &pending, tx);
+                        }
                     }
                     sync_window_title(state, window_key, tx);
                 }

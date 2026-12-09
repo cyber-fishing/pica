@@ -19,8 +19,8 @@ use pica_editor::{
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
 use rune::{
-    Color, Cursor, Cx, El, InlineBox, ScrollSpec, Span, TextHighlight, TextStyle, col, el, row,
-    text,
+    Color, Cursor, Cx, El, InlineAlign, InlineBox, ScrollSpec, Span, TextHighlight, TextStyle, col,
+    el, row, text,
 };
 
 use crate::document::{
@@ -53,6 +53,30 @@ use crate::workspace_search::{self, OpenRequest};
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
 const VIRTUALIZE_BLOCK_THRESHOLD: usize = 64;
+
+/// Caret mount and blink state for the active editor pane.
+///
+/// While focused (`Visible`), the zero-width inline caret slot stays mounted
+/// continuously and only toggles its bar fill between `theme.accent` and
+/// `Color::TRANSPARENT`, preventing horizontal/vertical glyph jitter on blink
+/// and keeping `.ime_cursor()` + `EDITOR_CARET` layout reads valid throughout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaretDisplay {
+    Hidden,
+    Visible { blink_on: bool },
+}
+
+impl CaretDisplay {
+    fn from_window(is_focused_pane: bool, window: &crate::state::WindowState) -> Self {
+        if is_focused_pane && window.editor_focused {
+            Self::Visible {
+                blink_on: window.caret_blink_visible || rune::is_headless(),
+            }
+        } else {
+            Self::Hidden
+        }
+    }
+}
 
 /// Builds one native window from the shared workspace and its local pane.
 pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
@@ -1545,7 +1569,7 @@ struct BlockRenderCtx<'a> {
     scale: f32,
     typography: pica_settings::TypographySettings,
     caret_display: usize,
-    caret_visible: bool,
+    caret: CaretDisplay,
     display_selection: Range<pica_editor::DisplayOffset>,
     preedit: Option<&'a str>,
     find_matches: Vec<(Range<pica_editor::DisplayOffset>, bool)>,
@@ -1591,9 +1615,7 @@ impl<'a> BlockRenderCtx<'a> {
             .as_ref()
             .map_or(selection.head, |range| range.start);
         let caret_display = map.to_display(caret_buffer, Bias::Right).get();
-        let caret_visible = is_focused_pane
-            && state.window.editor_focused
-            && (state.window.caret_blink_visible || rune::is_headless());
+        let caret = CaretDisplay::from_window(is_focused_pane, state.window);
         let display_selection = map.buffer_range_to_display_range(&selection.range());
         let preedit = if is_focused_pane {
             state.composition_text()
@@ -1655,7 +1677,7 @@ impl<'a> BlockRenderCtx<'a> {
             scale,
             typography,
             caret_display,
-            caret_visible,
+            caret,
             display_selection,
             preedit,
             find_matches,
@@ -1782,7 +1804,7 @@ fn make_table_callbacks(window_key: &str) -> TableCallbacks<WorkbenchState> {
 fn trailing_caret_element(
     key_prefix: &str,
     preedit: Option<&str>,
-    caret_visible: bool,
+    caret: CaretDisplay,
     theme: WorkbenchTheme,
 ) -> El {
     let spans = preedit
@@ -1802,12 +1824,9 @@ fn trailing_caret_element(
         .w_full()
         .wrap()
         .spans(spans);
-    if caret_visible {
-        el = el.inline(
-            0,
-            InlineBox::new(2.0, theme.source.line_px()),
-            caret(theme, theme.source.line_px()).ime_cursor(),
-        );
+    if let CaretDisplay::Visible { blink_on } = caret {
+        let (slot, bar) = caret_slot(theme, theme.source, blink_on);
+        el = el.inline(0, slot, bar);
     }
     el
 }
@@ -1961,9 +1980,7 @@ fn virtualized_document(
                         return el();
                     };
                     if index == block_count {
-                        let caret_visible = is_focused_pane
-                            && wv.window.editor_focused
-                            && (wv.window.caret_blink_visible || rune::is_headless());
+                        let caret = CaretDisplay::from_window(is_focused_pane, wv.window);
                         return trailing_caret_element(
                             &pfx_build,
                             if is_focused_pane {
@@ -1971,7 +1988,7 @@ fn virtualized_document(
                             } else {
                                 None
                             },
-                            caret_visible,
+                            caret,
                             theme,
                         );
                     }
@@ -2106,7 +2123,7 @@ fn semantic_document(
         blocks = blocks.child(trailing_caret_element(
             key_prefix,
             ctx.preedit,
-            ctx.caret_visible,
+            ctx.caret,
             theme,
         ));
     }
@@ -2509,7 +2526,7 @@ fn render_semantic_block(
                 display,
                 theme,
                 is_live,
-                ctx.caret_visible,
+                ctx.caret,
                 &leaf_diags,
                 Some(ctx.window_key),
             );
@@ -2798,7 +2815,7 @@ fn build_active_table_cell(
         strikes,
         caret_at,
         highlights,
-        caret_visible: ctx.caret_visible,
+        caret: ctx.caret,
         leaf_key: format!(
             "leaf-{}-{}-{}",
             cell_range.start.get(),
@@ -3249,7 +3266,7 @@ fn leaf_element(
     display: LeafDisplay,
     theme: WorkbenchTheme,
     is_live: bool,
-    caret_visible: bool,
+    caret: CaretDisplay,
     leaf_diags: &[(
         usize,
         Range<pica_editor::DisplayOffset>,
@@ -3282,13 +3299,10 @@ fn leaf_element(
         element = element.inline(at, InlineBox::new(w, h), widget);
     }
     if let Some(at) = caret_at
-        && caret_visible
+        && let CaretDisplay::Visible { blink_on } = caret
     {
-        element = element.inline(
-            at,
-            InlineBox::new(2.0, font.line_px()),
-            caret(theme, font.line_px()).ime_cursor(),
-        );
+        let (slot, bar) = caret_slot(theme, font, blink_on);
+        element = element.inline(at, slot, bar);
     }
     for (range, color) in highlights {
         element = element.text_highlight(TextHighlight::new(range, color));
@@ -3361,11 +3375,36 @@ fn leaf_element(
     out
 }
 
-fn caret(theme: WorkbenchTheme, line_px: f32) -> El {
-    el().key(EDITOR_CARET)
-        .size(2.0, line_px)
-        .fill(theme.accent)
-        .a11y_hidden()
+/// Builds a zero-advance inline slot and an unclipped pinned 2 pt caret bar.
+///
+/// The inline box reserves `0.0` horizontal width and `font.size` height centered
+/// on the glyph metrics (`InlineAlign::TextCenter`), so mounting or moving the
+/// caret never shifts glyphs horizontally or expands line height. Blinking only
+/// toggles the bar's fill between `theme.accent` and `Color::TRANSPARENT`.
+pub(crate) fn caret_slot(
+    theme: WorkbenchTheme,
+    font: TextStyle,
+    blink_on: bool,
+) -> (InlineBox, El) {
+    let slot_h = font.size.max(1.0);
+    let caret_h = (font.size * 1.2).min(font.line_px()).max(slot_h);
+    let top_offset = -((caret_h - slot_h) * 0.5);
+    let fill = if blink_on {
+        theme.accent
+    } else {
+        Color::TRANSPARENT
+    };
+    let slot = InlineBox::new(0.0, slot_h).align(InlineAlign::TextCenter);
+    let bar = el()
+        .key(EDITOR_CARET)
+        .size(2.0, caret_h)
+        .pin(Some(0.0), Some(top_offset), None, None)
+        .radius(1.0)
+        .fill(fill)
+        .ime_cursor()
+        .a11y_hidden();
+    let wrapper = el().size(0.0, slot_h).child(bar).a11y_hidden();
+    (slot, wrapper)
 }
 
 fn leaf_font(leaf: &LeafSnapshot, is_live: bool, theme: WorkbenchTheme) -> TextStyle {
@@ -4164,6 +4203,184 @@ mod tests {
         assert!(
             fullscreen_x < 24.0,
             "app-header returns to leading edge when traffic lights hide in fullscreen (got x={fullscreen_x})"
+        );
+    }
+
+    #[test]
+    fn caret_blink_and_movement_never_jitter_text_layout() {
+        let (temp, mut state) = workspace();
+        write(
+            &temp,
+            "jitter.md",
+            "第一段包含中文和 English 混合排版内容，用于验证光标闪烁与移动不会引起文字抖动。\n\n第二段位置必须完全稳定。\n",
+        );
+        state.open_markdown("jitter.md").unwrap();
+        let mut runtime = runtime(state);
+        runtime.frame(1.0 / 60.0);
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+
+        let leaves: Vec<(String, [f32; 4])> = runtime
+            .elements()
+            .into_iter()
+            .filter_map(|el| {
+                let key = el.key?;
+                key.starts_with("leaf-").then_some((key, el.rect))
+            })
+            .collect();
+        assert!(
+            leaves.len() >= 2,
+            "expected two paragraph leaves, got {leaves:?}"
+        );
+        let (first_leaf_key, first_rect_on) = leaves[0].clone();
+        let (second_leaf_key, second_rect_on) = leaves[1].clone();
+        let caret_on = element(&runtime, EDITOR_CARET);
+        assert_eq!(caret_on.rect[2], 2.0, "caret bar keeps 2 pt width");
+        assert!(caret_on.rect[3] >= 16.0, "caret bar has visible height");
+        assert_ne!(
+            caret_on.fill,
+            Color::TRANSPARENT,
+            "caret visible on blink-on"
+        );
+
+        // Toggle blink off: leaf geometry, sibling y-position, and caret box must stay identical.
+        runtime
+            .state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .caret_blink_visible = false;
+        runtime.invalidate();
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        assert_eq!(
+            element(&runtime, &first_leaf_key).rect,
+            first_rect_on,
+            "blinking caret off must not shift first leaf bounds"
+        );
+        assert_eq!(
+            element(&runtime, &second_leaf_key).rect,
+            second_rect_on,
+            "blinking caret off must not shift following paragraph"
+        );
+        let caret_off = element(&runtime, EDITOR_CARET);
+        assert_eq!(
+            caret_off.rect, caret_on.rect,
+            "caret geometry remains anchored during blink-off"
+        );
+        if !rune::is_headless() {
+            assert_eq!(
+                caret_off.fill,
+                Color::TRANSPARENT,
+                "blink-off hides caret via transparent fill rather than unmounting"
+            );
+        }
+
+        // Move caret into the middle of the paragraph and also test unfocused (no caret):
+        // line height and sibling paragraph position must remain bit-for-bit identical.
+        let main = runtime
+            .state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .unwrap();
+        main.caret_blink_visible = true;
+        runtime.click(EDITOR_KEY);
+        runtime.key(KeyEvent::from(Key::Right));
+        runtime.key(KeyEvent::from(Key::Right));
+        runtime.key(KeyEvent::from(Key::Right));
+        runtime.frame(1.0 / 60.0);
+        let caret_moved = element(&runtime, EDITOR_CARET);
+        assert!(
+            caret_moved.rect[0] > caret_on.rect[0],
+            "caret advances horizontally across glyphs"
+        );
+        assert_eq!(
+            element(&runtime, &first_leaf_key).rect,
+            first_rect_on,
+            "moving caret inside paragraph must not alter paragraph height or width"
+        );
+        assert_eq!(
+            element(&runtime, &second_leaf_key).rect,
+            second_rect_on,
+            "moving caret inside paragraph must not shift following paragraph"
+        );
+
+        // Unfocus editor (removes caret inline slot completely): paragraph height & sibling y
+        // still stay identical because zero-width TextCenter slot never inflated line metrics.
+        runtime
+            .state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .editor_focused = false;
+        runtime.invalidate();
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        assert!(
+            runtime.find(EDITOR_CARET).is_none(),
+            "unfocused editor omits caret"
+        );
+        assert_eq!(
+            element(&runtime, &first_leaf_key).rect,
+            first_rect_on,
+            "unfocusing editor must not change paragraph height"
+        );
+        assert_eq!(
+            element(&runtime, &second_leaf_key).rect,
+            second_rect_on,
+            "unfocusing editor must not shift following paragraph"
+        );
+    }
+
+    #[test]
+    fn open_folder_command_requests_folder_dialog_and_switches_workspace() {
+        let (_temp_a, state) = workspace();
+        let temp_b = tempfile::tempdir().unwrap();
+        let root_b = temp_b.path().join("other_workspace");
+        std::fs::create_dir(&root_b).unwrap();
+        std::fs::write(root_b.join("picked.md"), "# Picked\n").unwrap();
+
+        let mut runtime = runtime(state);
+        runtime.update(|s, tx| {
+            crate::workbench_host::dispatch_command_effect(
+                s,
+                crate::state::MAIN_WINDOW_KEY,
+                crate::commands::CommandEffect::OpenFolder,
+                tx,
+            );
+        });
+        runtime.frame(1.0 / 60.0);
+        let dialog = runtime
+            .file_dialog()
+            .expect("OpenFolder must queue a native folder picker dialog");
+        assert_eq!(dialog.0, rune::FileDialogKind::Folder);
+
+        runtime
+            .resolve_file_dialog(Some(root_b.clone()))
+            .expect("resolve folder picker");
+        runtime.frame(1.0 / 60.0);
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+
+        let canonical_b = std::fs::canonicalize(&root_b).unwrap();
+        assert_eq!(
+            runtime.state.workspace.root(),
+            canonical_b.as_path(),
+            "resolving OpenFolder must switch workspace to the picked directory"
+        );
+        let has_picked = runtime
+            .state
+            .windows
+            .get(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .files_panel
+            .rows()
+            .iter()
+            .any(|row| row.entry.path.as_str() == "picked.md");
+        assert!(
+            has_picked,
+            "Files panel refreshes to show picked folder entries"
         );
     }
 }

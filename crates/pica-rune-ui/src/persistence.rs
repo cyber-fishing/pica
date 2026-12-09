@@ -321,12 +321,22 @@ impl AutosaveController {
     }
 }
 
+enum RecoveryJob {
+    Save(RecoveryDraft),
+    Discard(PathBuf, WorkspacePath),
+}
+
 /// Debounced crash-recovery draft controller backed by [`RecoveryStore`].
 pub(crate) struct RecoveryController {
     dir: Option<PathBuf>,
     store: Option<RecoveryStore>,
     pending: BTreeMap<DocumentId, Instant>,
     startup_report: Option<RecoveryReport>,
+    async_io: bool,
+    worker: Option<mpsc::Sender<RecoveryJob>>,
+    scan_rx: Option<mpsc::Receiver<Option<RecoveryReport>>>,
+    scan_started: bool,
+    scan_notified: bool,
 }
 
 impl Default for RecoveryController {
@@ -344,10 +354,15 @@ impl RecoveryController {
             store: None,
             pending: BTreeMap::new(),
             startup_report: None,
+            async_io: false,
+            worker: None,
+            scan_rx: None,
+            scan_started: true,
+            scan_notified: true,
         }
     }
 
-    /// Creates a recovery controller backed by `dir` and scans for existing drafts.
+    /// Creates a recovery controller backed by `dir` and scans synchronously for existing drafts.
     #[must_use]
     pub(crate) fn open(dir: PathBuf) -> Self {
         let store = RecoveryStore::new(dir.clone());
@@ -357,6 +372,98 @@ impl RecoveryController {
             store: Some(store),
             pending: BTreeMap::new(),
             startup_report: report,
+            async_io: false,
+            worker: None,
+            scan_rx: None,
+            scan_started: true,
+            scan_notified: false,
+        }
+    }
+
+    /// Creates a recovery controller backed by `dir` without scanning disk in `main`.
+    ///
+    /// Call [`Self::start_async_scan`] once the Rune [`Waker`] is installed and drain
+    /// results from [`Self::poll_scan`]. Subsequent draft saves and discards run in
+    /// strict FIFO order on a dedicated serial background worker thread.
+    #[must_use]
+    pub(crate) fn open_deferred(dir: PathBuf) -> Self {
+        let store = RecoveryStore::new(dir.clone());
+        Self {
+            dir: Some(dir),
+            store: Some(store),
+            pending: BTreeMap::new(),
+            startup_report: None,
+            async_io: true,
+            worker: None,
+            scan_rx: None,
+            scan_started: false,
+            scan_notified: false,
+        }
+    }
+
+    /// Starts the one-shot background scan for existing crash-recovery drafts.
+    pub(crate) fn start_async_scan(&mut self, waker: Waker) {
+        if self.scan_started {
+            return;
+        }
+        self.scan_started = true;
+        let Some(dir) = self.dir.clone() else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.scan_rx = Some(rx);
+        let _ = rune::task::spawn("pica-recovery-scan", move || {
+            let report = RecoveryStore::new(dir).scan().ok();
+            let _ = tx.send(report);
+            waker();
+        });
+    }
+
+    /// Polls for a completed background recovery scan. Returns `true` when new drafts arrived.
+    pub(crate) fn poll_scan(&mut self) -> bool {
+        let received = self.scan_rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        let Some(report) = received else {
+            return false;
+        };
+        self.scan_rx = None;
+        let has_drafts = report.as_ref().is_some_and(|r| !r.drafts.is_empty());
+        self.startup_report = report;
+        has_drafts
+    }
+
+    /// Returns `true` once when non-empty recovery drafts exist for `workspace_root`
+    /// and have not yet been surfaced to the Notification Center.
+    pub(crate) fn take_startup_notice_pending(&mut self, workspace_root: &Path) -> bool {
+        if self.scan_notified || self.drafts_for_workspace(workspace_root).is_empty() {
+            return false;
+        }
+        self.scan_notified = true;
+        true
+    }
+
+    fn enqueue_job(&mut self, job: RecoveryJob) {
+        let Some(dir) = self.dir.clone() else {
+            return;
+        };
+        if self.worker.is_none() {
+            let (tx, rx) = mpsc::channel::<RecoveryJob>();
+            let _ = rune::task::spawn("pica-recovery-io", move || {
+                let store = RecoveryStore::new(dir);
+                while let Ok(item) = rx.recv() {
+                    match item {
+                        RecoveryJob::Save(draft) => {
+                            let _ = store.save(&draft);
+                        }
+                        RecoveryJob::Discard(root, path) => {
+                            let _ = store.discard(&root, &path);
+                        }
+                    }
+                }
+            });
+            self.worker = Some(tx);
+        }
+        if let Some(tx) = &self.worker {
+            let _ = tx.send(job);
         }
     }
 
@@ -375,11 +482,11 @@ impl RecoveryController {
         }
     }
 
-    /// Flushes due recovery snapshots onto background workers.
+    /// Flushes due recovery snapshots onto background workers without blocking the UI thread.
     pub(crate) fn flush_due(&mut self, workspace: &WorkspaceSession, now: Instant) -> usize {
-        let (Some(store), Some(dir)) = (&self.store, &self.dir) else {
+        if self.store.is_none() || self.dir.is_none() {
             return 0;
-        };
+        }
         let due: Vec<DocumentId> = self
             .pending
             .iter()
@@ -395,17 +502,24 @@ impl RecoveryController {
                 continue;
             };
             if !doc.is_dirty() {
-                let _ = store.discard(workspace.root(), &rel);
+                if self.async_io {
+                    self.enqueue_job(RecoveryJob::Discard(workspace.root().to_path_buf(), rel));
+                } else if let Some(store) = &self.store {
+                    let _ = store.discard(workspace.root(), &rel);
+                }
                 continue;
             }
             let updated_at_ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
             if let Ok(Some(draft)) = RecoveryDraft::capture(workspace, id, updated_at_ms) {
-                let root = dir.clone();
-                let _ = rune::task::spawn("pica-recovery-write", move || {
-                    let _ = RecoveryStore::new(root).save(&draft);
-                });
+                if self.async_io {
+                    self.enqueue_job(RecoveryJob::Save(draft));
+                } else if let Some(root) = self.dir.clone() {
+                    let _ = rune::task::spawn("pica-recovery-write", move || {
+                        let _ = RecoveryStore::new(root).save(&draft);
+                    });
+                }
                 flushed += 1;
             }
         }
@@ -461,13 +575,18 @@ impl RecoveryController {
 
     /// Discards the recovery draft for `path` after a clean save or user discard.
     pub(crate) fn discard(&mut self, workspace_root: &Path, path: &WorkspacePath) {
-        if let Some(store) = &self.store {
-            let _ = store.discard(workspace_root, path);
-        }
         if let Some(report) = &mut self.startup_report {
             report
                 .drafts
                 .retain(|draft| draft.workspace != workspace_root || draft.path != *path);
+        }
+        if self.async_io {
+            self.enqueue_job(RecoveryJob::Discard(
+                workspace_root.to_path_buf(),
+                path.clone(),
+            ));
+        } else if let Some(store) = &self.store {
+            let _ = store.discard(workspace_root, path);
         }
     }
 
@@ -482,6 +601,12 @@ impl RecoveryController {
     }
 }
 
+#[derive(Debug)]
+enum SessionWriteJob {
+    Session(PathBuf, SessionState),
+    AppState(PathBuf, AppState),
+}
+
 /// Workspace session restore & `AppState` recents persistence controller.
 #[derive(Clone, Debug)]
 pub(crate) struct SessionPersistence {
@@ -492,6 +617,8 @@ pub(crate) struct SessionPersistence {
     pending_save_at: Option<Instant>,
     pub app_state: AppState,
     pub show_gitignored: bool,
+    async_io: bool,
+    writer: Option<mpsc::Sender<SessionWriteJob>>,
 }
 
 impl Default for SessionPersistence {
@@ -511,6 +638,8 @@ impl SessionPersistence {
             pending_save_at: None,
             app_state: AppState::default(),
             show_gitignored: false,
+            async_io: false,
+            writer: None,
         }
     }
 
@@ -523,7 +652,10 @@ impl SessionPersistence {
     ) -> (Self, SessionState) {
         let sessions_dir = user_data_dir().join("sessions");
         let state_file = user_state_path();
-        Self::load_for_workspace_paths(&sessions_dir, state_file, workspace_root, suspended)
+        let (mut ctrl, session) =
+            Self::load_for_workspace_paths(&sessions_dir, state_file, workspace_root, suspended);
+        ctrl.async_io = true;
+        (ctrl, session)
     }
 
     /// Loads global `AppState` for the Welcome screen before any workspace is open.
@@ -538,6 +670,8 @@ impl SessionPersistence {
             pending_save_at: None,
             app_state,
             show_gitignored: false,
+            async_io: true,
+            writer: None,
         }
     }
 
@@ -573,15 +707,39 @@ impl SessionPersistence {
             pending_save_at: None,
             app_state,
             show_gitignored,
+            async_io: false,
+            writer: None,
         };
         (controller, session)
+    }
+
+    fn enqueue_write(&mut self, job: SessionWriteJob) {
+        if self.writer.is_none() {
+            let (tx, rx) = mpsc::channel::<SessionWriteJob>();
+            let _ = rune::task::spawn("pica-session-io", move || {
+                while let Ok(item) = rx.recv() {
+                    match item {
+                        SessionWriteJob::Session(path, session) => {
+                            let _ = session.save(&path);
+                        }
+                        SessionWriteJob::AppState(path, state) => {
+                            let _ = state.save(&path);
+                        }
+                    }
+                }
+            });
+            self.writer = Some(tx);
+        }
+        if let Some(tx) = &self.writer {
+            let _ = tx.send(job);
+        }
     }
 
     /// Replaces one missing recent path with its newly relocated destination and persists `AppState`.
     pub(crate) fn relocate_recent(&mut self, old_path: &Path, new_path: PathBuf, kind: RecentKind) {
         self.app_state.forget_recent(old_path);
         self.app_state.push_recent(new_path, kind);
-        self.save_app_state();
+        self.save_app_state_async();
     }
 
     /// Marks session state dirty so it writes after [`SESSION_DEBOUNCE`].
@@ -597,7 +755,7 @@ impl SessionPersistence {
         !self.suspended && self.pending_save_at.is_some_and(|due| due <= now)
     }
 
-    /// Persists `session` immediately.
+    /// Persists `session` immediately on the calling thread (used for clean shutdown and tests).
     pub(crate) fn save_session_now(&mut self, session: &SessionState) -> Result<(), SettingsError> {
         self.pending_save_at = None;
         if self.suspended {
@@ -609,22 +767,39 @@ impl SessionPersistence {
         Ok(())
     }
 
+    /// Dispatches a debounced `session` write to the serial background I/O worker
+    /// (or writes synchronously in isolated tests).
+    pub(crate) fn save_session_async(&mut self, session: SessionState) {
+        self.pending_save_at = None;
+        if self.suspended {
+            return;
+        }
+        let Some(path) = self.session_file.clone() else {
+            return;
+        };
+        if self.async_io {
+            self.enqueue_write(SessionWriteJob::Session(path, session));
+        } else {
+            let _ = session.save(&path);
+        }
+    }
+
     /// Records a recently opened file or workspace folder and persists `AppState`.
     pub(crate) fn record_recent(&mut self, path: PathBuf, kind: RecentKind) {
         self.app_state.push_recent(path, kind);
-        self.save_app_state();
+        self.save_app_state_async();
     }
 
     /// Forgets one entry from recent history.
     pub(crate) fn forget_recent(&mut self, path: &Path) {
         self.app_state.forget_recent(path);
-        self.save_app_state();
+        self.save_app_state_async();
     }
 
     /// Clears all recent history.
     pub(crate) fn clear_recents(&mut self) {
         self.app_state.clear_recents();
-        self.save_app_state();
+        self.save_app_state_async();
     }
 
     /// Recent entries list.
@@ -633,17 +808,29 @@ impl SessionPersistence {
         self.app_state.recents()
     }
 
-    /// Saves global `AppState` (window frame + recents).
+    /// Saves global `AppState` (window frame + recents) synchronously.
     pub(crate) fn save_app_state(&self) {
         if let Some(path) = &self.state_file {
             let _ = self.app_state.save(path);
         }
     }
 
+    /// Saves global `AppState` on the serial background I/O worker when running interactively.
+    pub(crate) fn save_app_state_async(&mut self) {
+        let Some(path) = self.state_file.clone() else {
+            return;
+        };
+        if self.async_io {
+            self.enqueue_write(SessionWriteJob::AppState(path, self.app_state.clone()));
+        } else {
+            let _ = self.app_state.save(&path);
+        }
+    }
+
     /// Updates remembered window frame bounds in `AppState`.
     pub(crate) fn set_window_frame(&mut self, frame: WindowFrame) {
         self.app_state.window = Some(frame);
-        self.save_app_state();
+        self.save_app_state_async();
     }
 }
 
@@ -905,5 +1092,45 @@ mod tests {
         let session = build_session_state(Vec::new(), 0, true);
         ctrl.save_session_now(&session).expect("no-op ok");
         assert!(!session_path(&dir.path().join("sessions"), &root).exists());
+    }
+
+    #[test]
+    fn deferred_recovery_scans_off_thread_without_blocking_open() {
+        let dir = tempfile::tempdir().expect("dir");
+        let rec_dir = dir.path().join("recovery");
+        let ws_dir = dir.path().join("ws");
+        std::fs::create_dir(&ws_dir).expect("mkdir");
+        std::fs::write(ws_dir.join("note.md"), "saved").expect("write");
+        let mut state = crate::state::WorkbenchState::open_for_tests(&ws_dir).expect("open");
+        let doc_id = state.open_markdown("note.md").expect("open doc");
+        assert!(state.insert_text(" unsaved"));
+        let draft = RecoveryDraft::capture(&state.workspace, doc_id, 1234)
+            .expect("capture")
+            .expect("dirty draft");
+        RecoveryStore::new(rec_dir.clone())
+            .save(&draft)
+            .expect("save draft");
+
+        let mut ctrl = RecoveryController::open_deferred(rec_dir);
+        assert!(
+            ctrl.startup_report().is_none(),
+            "open_deferred must not synchronously scan disk"
+        );
+        let woke = Arc::new(AtomicBool::new(false));
+        let woke_cb = Arc::clone(&woke);
+        ctrl.start_async_scan(Arc::new(move || {
+            woke_cb.store(true, Ordering::Release);
+        }));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !ctrl.poll_scan() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            woke.load(Ordering::Acquire),
+            "background scan must invoke waker"
+        );
+        assert_eq!(ctrl.drafts_for_workspace(state.workspace.root()).len(), 1);
+        assert!(ctrl.take_startup_notice_pending(state.workspace.root()));
+        assert!(!ctrl.take_startup_notice_pending(state.workspace.root()));
     }
 }

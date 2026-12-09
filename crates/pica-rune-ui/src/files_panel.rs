@@ -925,7 +925,19 @@ impl FilesPanel {
     /// Creates the Files panel and loads the workspace root and site marks.
     #[must_use]
     pub(crate) fn new(session: &WorkspaceSession, site_publishing_enabled: bool) -> Self {
+        Self::new_with_gitignore(session, site_publishing_enabled, false)
+    }
+
+    /// Creates the Files panel with an explicit initial `.gitignore` display mode,
+    /// avoiding a duplicate startup directory scan when restoring persisted sessions.
+    #[must_use]
+    pub(crate) fn new_with_gitignore(
+        session: &WorkspaceSession,
+        site_publishing_enabled: bool,
+        show_gitignored: bool,
+    ) -> Self {
         let mut tree = FilesTree::new();
+        tree.show_gitignored = show_gitignored;
         tree.refresh(session);
         let site = if site_publishing_enabled {
             SiteMarks::load(session)

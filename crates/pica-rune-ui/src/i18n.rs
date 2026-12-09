@@ -16,7 +16,7 @@ pub(crate) use pica_workbench::i18n::{
 #[derive(Clone, Debug)]
 pub(crate) struct LocaleHost {
     language: Language,
-    preferred: Option<Vec<String>>,
+    preferred: Vec<String>,
     active_tag: &'static str,
     epoch: u64,
     isolated: bool,
@@ -37,7 +37,7 @@ impl LocaleHost {
         let tag = pica_workbench::i18n::install_with(language, &preferred);
         Self {
             language,
-            preferred: None,
+            preferred,
             active_tag: tag,
             epoch: 1,
             isolated: false,
@@ -53,7 +53,7 @@ impl LocaleHost {
         let tag = pica_workbench::i18n::resolve(language, &preferred);
         Self {
             language,
-            preferred: Some(preferred),
+            preferred,
             active_tag: tag,
             epoch: 1,
             isolated: true,
@@ -66,7 +66,7 @@ impl LocaleHost {
         let tag = pica_workbench::i18n::install_with(language, &preferred);
         Self {
             language,
-            preferred: Some(preferred),
+            preferred,
             active_tag: tag,
             epoch: 1,
             isolated: false,
@@ -75,14 +75,11 @@ impl LocaleHost {
 
     /// Applies a new [`Language`] preference; returns `true` if the resolved tag changed.
     pub(crate) fn apply(&mut self, language: Language) -> bool {
+        if self.language == language {
+            return false;
+        }
         self.language = language;
-        let resolved = match &self.preferred {
-            Some(preferred) => pica_workbench::i18n::resolve(language, preferred),
-            None => {
-                let sys = pica_workbench::i18n::system_locales();
-                pica_workbench::i18n::resolve(language, &sys)
-            }
-        };
+        let resolved = pica_workbench::i18n::resolve(language, &self.preferred);
         if resolved != self.active_tag {
             if !self.isolated {
                 pica_workbench::i18n::set_locale(resolved);

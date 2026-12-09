@@ -27,11 +27,15 @@ pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
 pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 
 /// Builds the primary application and its shared-window lifecycle hooks.
-pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
+pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     crate::menus::install_rune_labels();
     let app_handle_slot = std::rc::Rc::clone(&state.app.app_handle);
     let keybindings = state.app.keybindings.borrow().clone();
     let initial_snapshot = crate::workbench_host::build_menu_snapshot(&state, MAIN_WINDOW_KEY);
+    state.app.last_menu_signature = Some(crate::workbench_host::menu_snapshot_signature(
+        &state,
+        &initial_snapshot,
+    ));
     let initial_size = if !state.isolated {
         state
             .windows

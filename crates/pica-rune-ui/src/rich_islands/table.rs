@@ -16,8 +16,7 @@ use pica_editor::{
 };
 use pica_markdown::SyntaxTree;
 use rune::{
-    Align, Color, El, InlineBox, Side, Span, TextHighlight, TextStyle, Tx, col, el, icon, row,
-    spacer, text,
+    Align, Color, El, Side, Span, TextHighlight, TextStyle, Tx, col, el, icon, row, spacer, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, Placement};
 
@@ -511,8 +510,8 @@ pub(crate) struct ActiveCellDisplay {
     pub caret_at: Option<usize>,
     /// Selection, find-match, inline-code, diagnostic, and agent highlights.
     pub highlights: Vec<(Range<usize>, Color)>,
-    /// Whether the caret should currently be painted (focus + blink state).
-    pub caret_visible: bool,
+    /// Caret mount and blink display state for this active table cell.
+    pub caret: crate::view::CaretDisplay,
     /// Stable leaf-compatible element key (`leaf-{start}-{end}-{idx}`) for pointer offset hits.
     pub leaf_key: String,
 }
@@ -891,17 +890,10 @@ fn build_cell<S: 'static>(
             .spans(edit.spans.clone())
             .strikes(edit.strikes.iter().copied());
         if let Some(at) = edit.caret_at
-            && edit.caret_visible
+            && let crate::view::CaretDisplay::Visible { blink_on } = edit.caret
         {
-            t = t.inline(
-                at,
-                InlineBox::new(2.0, font.line_px()),
-                el().key(crate::view::EDITOR_CARET)
-                    .size(2.0, font.line_px())
-                    .fill(theme.accent)
-                    .a11y_hidden()
-                    .ime_cursor(),
-            );
+            let (slot, bar) = crate::view::caret_slot(theme, font, blink_on);
+            t = t.inline(at, slot, bar);
         }
         for (range, color) in &edit.highlights {
             t = t.text_highlight(TextHighlight::new(range.clone(), *color));

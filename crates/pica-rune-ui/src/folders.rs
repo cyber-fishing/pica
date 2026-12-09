@@ -654,6 +654,17 @@ impl FolderBrowserState {
         state
     }
 
+    /// Creates a Folder Browser bound to `workspace` without scanning disk until
+    /// it becomes visible (`set_visible(true)`), keeping startup off the critical path.
+    #[must_use]
+    pub(crate) fn new_lazy(workspace: &WorkspaceSession, show_gitignored: bool) -> Self {
+        let mut state = Self::empty();
+        state.bind_workspace(workspace);
+        state.show_gitignored = show_gitignored;
+        state.dirty = true;
+        state
+    }
+
     /// Installs the Rune [`Waker`] so completed background previews wake the UI.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
         self.waker = Some(waker);
