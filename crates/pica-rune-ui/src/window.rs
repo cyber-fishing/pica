@@ -20,6 +20,9 @@ use crate::workbench_host::{dispatch_action_id, dispatch_command_effect, dispatc
 use crate::{input, view};
 
 const WINDOW_SIZE: (f32, f32) = (1200.0, 800.0);
+/// Unified titlebar band height in points (centres macOS traffic lights and
+/// matches Windows/Wayland caption buttons via `App::titlebar` + `WindowTitlebar`).
+pub(crate) const TITLEBAR_HEIGHT: f32 = 40.0;
 pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
 pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 
@@ -43,6 +46,7 @@ pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
     let mut app = App::new(spec)
         .init(move || state)
         .centered()
+        .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
         .on_ime(input::ime::<WorkbenchState>)
         .on_key_capture(command_key_capture)
         .on_close_request(close_request)
@@ -64,6 +68,7 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
         view::view,
     )
     .centered()
+    .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
     .on_ime(input::ime::<WorkbenchState>)
     .on_key_capture(command_key_capture)
     .on_close_request(close_request)

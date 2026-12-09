@@ -130,6 +130,46 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
 
     mount_overlays(state, &window_view, cx, &window_key, theme, &mut overlays);
 
+    let kit = theme.kit();
+    let mut chrome_insets = cx.chrome_insets();
+    chrome_insets.leading = chrome_insets.leading.max(cx.titlebar_inset());
+    let titlebar = rune_kit::WindowTitlebar::from_insets(chrome_insets)
+        .key("workspace-titlebar")
+        .height(if chrome_insets.height > 0.0 {
+            chrome_insets.height
+        } else {
+            crate::window::TITLEBAR_HEIGHT
+        })
+        .top_padding(chrome_insets.top)
+        .leading_padding(if chrome_insets.leading > 0.0 {
+            10.0
+        } else {
+            12.0
+        })
+        .gap(10.0)
+        .fill(theme.canvas)
+        .leading(
+            row()
+                .items_center()
+                .gap(10.0)
+                .child(
+                    text("Pica")
+                        .key("app-header")
+                        .font(TextStyle::new(14.0, 620.0).lh(18.0))
+                        .color(theme.ink),
+                )
+                .child(el().w(1.0).h(16.0).fill(theme.rule)),
+        )
+        .tabs(tabs)
+        .trailing(
+            row()
+                .gap(4.0)
+                .items_center()
+                .child(crate::window::new_window_button(theme))
+                .child(crate::window::command_palette_button(theme)),
+        )
+        .build(&kit);
+
     let key_layout = window_key.clone();
     let workbench = col()
         .key("workbench")
@@ -152,36 +192,14 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
             }
         })
         .on_key(input::key::<WorkbenchState>)
-        .child(menubar)
         .child(
             col()
                 .key("workspace-chrome")
                 .w_full()
-                .child(
-                    row()
-                        .w_full()
-                        .min_h(38.0)
-                        .px(12.0)
-                        .gap(10.0)
-                        .items_center()
-                        .child(
-                            text("Pica")
-                                .key("app-header")
-                                .font(TextStyle::new(14.0, 620.0).lh(18.0))
-                                .color(theme.ink),
-                        )
-                        .child(el().w(1.0).h(16.0).fill(theme.rule))
-                        .child(tabs)
-                        .child(
-                            row()
-                                .gap(4.0)
-                                .items_center()
-                                .child(crate::window::new_window_button(theme))
-                                .child(crate::window::command_palette_button(theme)),
-                        ),
-                )
+                .child(titlebar)
                 .child(el().w_full().h(1.0).fill(theme.rule)),
         )
+        .child(menubar)
         .child(
             row()
                 .key("workspace-body")
@@ -2671,5 +2689,33 @@ mod tests {
             });
         });
         assert!(light, "releasing the owner's preview repaints the page");
+    }
+
+    #[test]
+    fn titlebar_clears_macos_traffic_lights_and_collapses_in_fullscreen() {
+        let (_temp, state) = workspace();
+        let mut runtime = runtime(state);
+        let mut mac_insets = rune::ChromeInsets::default();
+        mac_insets.height = crate::window::TITLEBAR_HEIGHT;
+        mac_insets.leading = 78.0;
+        runtime.set_chrome_insets(mac_insets);
+        runtime.frame(1.0 / 60.0);
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        let windowed_x = element(&runtime, "app-header").rect[0];
+        assert!(
+            windowed_x >= 78.0,
+            "app-header must clear macOS traffic-light inset (got x={windowed_x})"
+        );
+
+        runtime.set_chrome_insets(rune::ChromeInsets::default());
+        runtime.frame(1.0 / 60.0);
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        let fullscreen_x = element(&runtime, "app-header").rect[0];
+        assert!(
+            fullscreen_x < 24.0,
+            "app-header returns to leading edge when traffic lights hide in fullscreen (got x={fullscreen_x})"
+        );
     }
 }
