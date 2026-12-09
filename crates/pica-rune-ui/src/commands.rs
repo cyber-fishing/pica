@@ -737,6 +737,12 @@ mod tests {
         fn palette_mut(&mut self, _key: &str) -> Option<&mut Palette> {
             Some(&mut self.palette)
         }
+        fn search_mut(
+            &mut self,
+            key: &str,
+        ) -> Option<&mut crate::workspace_search::WorkspaceSearch> {
+            self.workbench.search_mut(key)
+        }
         fn command_effect(&mut self, effect: CommandEffect, _tx: &mut Tx) {
             self.effects.push(effect);
         }

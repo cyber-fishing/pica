@@ -13,10 +13,12 @@ mod input;
 #[cfg(test)]
 mod input_runtime;
 mod navigation;
+mod search_host;
 mod state;
 mod theme;
 mod view;
 mod window;
+mod workspace_search;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

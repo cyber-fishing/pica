@@ -18,8 +18,9 @@ use rune::{
 use crate::document::{DocumentSnapshot, LeafSnapshot, TextRun, snapshot};
 use crate::input;
 use crate::navigation;
-use crate::state::{WindowHost, WindowView, WorkbenchRead};
+use crate::state::{WindowHost, WindowView, WorkbenchError, WorkbenchRead};
 use crate::theme::{WorkbenchTheme, focus_color};
+use crate::workspace_search::{self, OpenRequest};
 
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
@@ -39,6 +40,7 @@ fn window_view<S: WindowHost>(state: WindowView<'_>, cx: &mut Cx<S>) -> El {
         .to_owned();
     let theme = WorkbenchTheme::new(cx.system_dark());
     let active = state.active_document();
+    let navigation_key = window_key.clone();
     let mut tabs = row()
         .key("document-tabs")
         .role("tablist")
@@ -100,31 +102,52 @@ fn window_view<S: WindowHost>(state: WindowView<'_>, cx: &mut Cx<S>) -> El {
                     el().key("navigation-column")
                         .w(244.0)
                         .h_full()
-                        .child(navigation::view(
-                            &state,
-                            state.navigation(),
-                            cx,
-                            move |state| {
-                                state
-                                    .navigation_mut(&window_key)
-                                    .unwrap_or_else(|| unreachable!("view's Rune window exists"))
-                            },
-                            |state, path, tx| {
-                                state
-                                    .route(S::event_key(tx), |state| state.open_markdown(path))
-                                    .unwrap_or_else(|| {
-                                        Err(crate::state::WorkbenchError::Workspace(
-                                            pica_workspace::WorkspaceError::InvalidPath {
-                                                path: std::path::PathBuf::from(path),
-                                                reason: "unknown Rune window",
+                        .child(
+                            col()
+                                .w_full()
+                                .h_full()
+                                .child(
+                                    el().key("navigation-section")
+                                        .grow(2.0)
+                                        .min_h(0.0)
+                                        .w_full()
+                                        .child(navigation::view(
+                                            &state,
+                                            state.navigation(),
+                                            cx,
+                                            move |state| {
+                                                state
+                                                    .navigation_mut(&navigation_key)
+                                                    .unwrap_or_else(|| {
+                                                        unreachable!(
+                                                            "view's Rune window exists"
+                                                        )
+                                                    })
                                             },
-                                        ))
-                                    })
-                            },
-                            |state, error, tx| {
-                                state.route(S::event_key(tx), |state| state.report(error));
-                            },
-                        )),
+                                            |state, path, tx| {
+                                                state
+                                                    .route(S::event_key(tx), |state| {
+                                                        state.open_markdown(path)
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        Err(crate::state::WorkbenchError::Workspace(
+                                                            pica_workspace::WorkspaceError::InvalidPath {
+                                                                path: std::path::PathBuf::from(path),
+                                                                reason: "unknown Rune window",
+                                                            },
+                                                        ))
+                                                    })
+                                            },
+                                            |state, error, tx| {
+                                                state.route(S::event_key(tx), |state| {
+                                                    state.report(error)
+                                                });
+                                            },
+                                        )),
+                                )
+                                .child(search_section::<S>(&state, cx, &window_key))
+                                .child(outline_section::<S>(&state, cx, &window_key)),
+                        ),
                 )
                 .child(el().w(1.0).h_full().fill(theme.rule))
                 .child(
@@ -206,6 +229,103 @@ fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
             close::<S>,
         ),
     )
+}
+
+/// Opens the workspace search's or outline's target: the document activates
+/// and the caret reveals the captured byte range. Focus returns to the editor
+/// on success; failures are left for the view's `report` callback.
+fn open_request<S: WindowHost>(
+    state: &mut S,
+    request: OpenRequest,
+    tx: &mut rune::Tx,
+) -> Result<DocumentId, WorkbenchError> {
+    let key = S::event_key(tx).to_owned();
+    match state.route(&key, |window| window.open_search_target(&request)) {
+        Some(Ok(id)) => {
+            tx.focus(EDITOR_KEY, false);
+            tx.scroll_into_view(EDITOR_CARET);
+            Ok(id)
+        }
+        Some(Err(error)) => Err(error),
+        None => Err(WorkbenchError::Host("unknown Rune window".to_owned())),
+    }
+}
+
+/// Routes a failed open to the window's status line.
+fn report<S: WindowHost>(state: &mut S, message: String, tx: &mut rune::Tx) {
+    let key = S::event_key(tx).to_owned();
+    state.route(&key, |window| {
+        window.report(WorkbenchError::Host(message));
+    });
+}
+
+/// The workspace search section: shown while `search_open`, hidden otherwise.
+///
+/// Escape closes the section from anywhere inside it (the query field is a
+/// text control, so the key arrives through the preview walk, not `on_key`).
+fn search_section<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>, key: &str) -> El {
+    if !state.window.search_open {
+        return el();
+    }
+    let window_key = key.to_owned();
+    el().key("search-section")
+        .grow(2.0)
+        .min_h(0.0)
+        .w_full()
+        .on_key_preview(|state: &mut S, event: &rune::KeyEvent, tx| {
+            if matches!(event.key, rune::Key::Escape) {
+                let key = S::event_key(tx).to_owned();
+                state.route(&key, |window| window.window.search_open = false);
+                tx.focus(EDITOR_KEY, false);
+                true
+            } else {
+                false
+            }
+        })
+        .child(workspace_search::search_view(
+            state.window.search_host.search(),
+            cx,
+            move |state| {
+                state
+                    .search_mut(&window_key)
+                    .unwrap_or_else(|| unreachable!("view's Rune window exists"))
+            },
+            |state, tx| {
+                let key = S::event_key(tx).to_owned();
+                state.route(&key, |window| {
+                    window.window.search_host.schedule_search(window.workspace);
+                });
+            },
+            open_request::<S>,
+            report::<S>,
+        ))
+}
+
+/// The outline section: always visible, tracking the active document.
+fn outline_section<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>, _key: &str) -> El {
+    el().key("outline-section")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .child(workspace_search::outline_view(
+            state.window.search_host.outline(),
+            cx,
+            |state, tx| {
+                let key = S::event_key(tx).to_owned();
+                state.route(&key, |window| {
+                    let active = window
+                        .active_document()
+                        .and_then(|id| window.document_path(id))
+                        .cloned();
+                    window
+                        .window
+                        .search_host
+                        .refresh_outline(window.workspace, active.as_ref());
+                });
+            },
+            open_request::<S>,
+            report::<S>,
+        ))
 }
 
 fn tab_view<S: WindowHost>(
@@ -1079,5 +1199,213 @@ mod tests {
             Some("Live preview, selected")
         );
         assert!(has_key(&runtime, EDITOR_CARET));
+    }
+
+    /// Drives frames until `probe` holds or the deadline passes. Background
+    /// search/outline workers report through each frame's poll.
+    fn wait_for(
+        runtime: &mut Runtime<WorkbenchState>,
+        probe: impl Fn(&Runtime<WorkbenchState>) -> bool,
+    ) -> bool {
+        for _ in 0..1000 {
+            runtime.frame(1.0 / 60.0);
+            if probe(runtime) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        false
+    }
+
+    fn wait_for_window(
+        runtime: &mut Runtime<WorkbenchState>,
+        key: &str,
+        probe: impl Fn(&Runtime<WorkbenchState>, &str) -> bool,
+    ) -> bool {
+        for _ in 0..1000 {
+            let done = runtime
+                .with_window(key, |window| {
+                    window.frame(1.0 / 60.0);
+                    probe(window, key)
+                })
+                .unwrap_or(false);
+            if done {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        false
+    }
+
+    #[test]
+    fn palette_workspace_search_opens_the_panel_and_results_jump_to_the_hit() {
+        let (temp, mut state) = workspace();
+        write(&temp, "第一篇.md", "# 第一篇\r\n\r\n你好 RUNE🙂\r\n");
+        write(
+            &temp,
+            "nested/second.md",
+            "# Second\r\n\r\nRUNE elsewhere\r\n",
+        );
+        let first = state.open_markdown("第一篇.md").unwrap();
+        let mut runtime =
+            crate::window::app(state).headless_runtime((900.0, 650.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.click(crate::window::COMMANDS_KEY);
+        runtime.frame(1.0 / 60.0);
+        runtime.key(Key::Text("workspace".to_owned()).into());
+        runtime.frame(1.0 / 60.0);
+        runtime.key(KeyEvent::from(Key::Enter));
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        // The palette command opened this window's search section and focused
+        // its native query field.
+        assert!(runtime.state.windows[crate::state::MAIN_WINDOW_KEY].search_open);
+        assert!(has_key(&runtime, crate::workspace_search::SEARCH_KEY));
+        assert!(element(&runtime, crate::workspace_search::SEARCH_FIELD_KEY).focused);
+
+        // Typing schedules a worker; its result publishes through the poll.
+        runtime.key(Key::Text("RUNE".to_owned()).into());
+        let ready = wait_for(&mut runtime, |runtime| {
+            element(runtime, crate::workspace_search::SEARCH_STATUS_KEY)
+                .text
+                .as_deref()
+                == Some("2 matches in 2 files")
+        });
+        assert!(ready, "search results did not publish");
+
+        // Activating a hit opens its document at the captured UTF-8 range.
+        let hit_key = runtime
+            .elements()
+            .into_iter()
+            .filter_map(|element| element.key)
+            .find(|key| key.starts_with("search-hit-"))
+            .expect("a rendered search hit");
+        runtime.click(&hit_key);
+        runtime.frame(1.0 / 60.0);
+        let active = runtime.state.active_document().unwrap();
+        assert_ne!(active, first);
+        assert_eq!(
+            runtime
+                .state
+                .document_path(active)
+                .map(pica_workspace::WorkspacePath::as_str),
+            Some("nested/second.md")
+        );
+        assert_eq!(runtime.state.selected_text().as_deref(), Some("RUNE"));
+        assert!(element(&runtime, EDITOR_KEY).focused);
+    }
+
+    #[test]
+    fn outline_tracks_the_active_document_and_jumps_to_heading_targets() {
+        let (temp, mut state) = workspace();
+        write(
+            &temp,
+            "outline.md",
+            "# 标题 🙂\r\n\r\n## 计划\r\n\r\n正文\r\n",
+        );
+        let id = state.open_markdown("outline.md").unwrap();
+        let mut runtime =
+            crate::window::app(state).headless_runtime((900.0, 650.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        // The poll schedules the outline worker; entries render once it
+        // publishes on a later frame.
+        let ready = wait_for(&mut runtime, |runtime| {
+            has_key(runtime, &crate::workspace_search::outline_entry_key(0))
+        });
+        assert!(ready, "outline entries did not publish");
+        assert_eq!(
+            element(&runtime, crate::workspace_search::OUTLINE_COUNT_KEY)
+                .text
+                .as_deref(),
+            Some("2")
+        );
+
+        runtime.click(&crate::workspace_search::outline_entry_key(1));
+        runtime.frame(1.0 / 60.0);
+        let (_, pane) = runtime.state.document_and_pane(id).unwrap();
+        let selection = pane.selections().primary();
+        assert!(selection.is_empty());
+        let text = runtime.state.document_text(id).unwrap();
+        assert!(
+            text.get(selection.head.get()..)
+                .is_some_and(|rest| rest.starts_with("计划")),
+            "the caret lands at the second heading's title start"
+        );
+        assert!(element(&runtime, EDITOR_KEY).focused);
+    }
+
+    #[test]
+    fn escape_closes_workspace_search_and_returns_focus_to_the_editor() {
+        let (temp, mut state) = workspace();
+        write(&temp, "note.md", "alpha RUNE\n");
+        state.open_markdown("note.md").unwrap();
+        let mut runtime =
+            crate::window::app(state).headless_runtime((900.0, 650.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.click(crate::window::COMMANDS_KEY);
+        runtime.frame(1.0 / 60.0);
+        runtime.key(Key::Text("workspace".to_owned()).into());
+        runtime.frame(1.0 / 60.0);
+        runtime.key(KeyEvent::from(Key::Enter));
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        assert!(element(&runtime, crate::workspace_search::SEARCH_FIELD_KEY).focused);
+
+        runtime.key(KeyEvent::from(Key::Escape));
+        runtime.frame(1.0 / 60.0);
+        assert!(!runtime.state.windows[crate::state::MAIN_WINDOW_KEY].search_open);
+        assert!(element(&runtime, EDITOR_KEY).focused);
+        runtime.settle_all();
+        runtime.frame(1.0 / 60.0);
+        assert!(!has_key(&runtime, crate::workspace_search::SEARCH_KEY));
+    }
+
+    #[test]
+    fn workspace_search_runs_per_window_over_the_shared_workspace() {
+        let (temp, mut state) = workspace();
+        write(&temp, "第一篇.md", "# 第一篇\r\n\r\n你好 RUNE🙂\r\n");
+        write(&temp, "second.md", "second\r\n");
+        let first = state.open_markdown("第一篇.md").unwrap();
+        let mut runtime =
+            crate::window::app(state).headless_runtime((900.0, 650.0), Env::new(true, 1.0));
+        runtime.frame(0.0);
+        runtime.click(crate::window::NEW_WINDOW_KEY);
+        runtime.frame(1.0 / 60.0);
+        let key = "workspace-1".to_owned();
+        runtime.with_window(&key, |window| {
+            window.click(crate::window::COMMANDS_KEY);
+            window.frame(1.0 / 60.0);
+            window.key(Key::Text("workspace".to_owned()).into());
+            window.frame(1.0 / 60.0);
+            window.key(KeyEvent::from(Key::Enter));
+            window.frame(1.0 / 60.0);
+            assert!(window.state.view(Some(&key)).unwrap().window.search_open);
+            window.key(Key::Text("RUNE".to_owned()).into());
+        });
+        // Only the secondary window's search panel opened.
+        assert!(!runtime.state.windows[crate::state::MAIN_WINDOW_KEY].search_open);
+
+        // The secondary window's worker publishes through its own poll.
+        let ready = wait_for_window(&mut runtime, &key, |window, key| {
+            window
+                .state
+                .view(Some(key))
+                .unwrap()
+                .window
+                .search_host
+                .search()
+                .phase()
+                == &crate::workspace_search::SearchPhase::Ready { hits: 1, files: 1 }
+        });
+        assert!(ready, "the secondary window's search did not publish");
+        // The main window's search stayed idle and its tab stayed active.
+        assert_eq!(
+            runtime.state.windows[crate::state::MAIN_WINDOW_KEY]
+                .search_host
+                .search()
+                .phase(),
+            &crate::workspace_search::SearchPhase::Idle
+        );
+        assert_eq!(runtime.state.active_document(), Some(first));
     }
 }

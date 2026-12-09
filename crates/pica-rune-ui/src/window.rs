@@ -19,18 +19,23 @@ pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 
 /// Builds the primary application and its shared-window lifecycle hooks.
 pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
-    App::new(AppSpec::new(
+    let mut spec = AppSpec::new(
         "Pica",
         WINDOW_SIZE,
         || unreachable!("App::init installs the opened workbench state"),
         view::view::<WorkbenchState>,
-    ))
-    .init(move || state)
-    .centered()
-    .on_ime(input::ime::<WorkbenchState>)
-    .on_key_capture(command_key_capture)
-    .on_close_request(close_request)
-    .on_quit_request_with_reason(quit_request)
+    );
+    // Background search/outline workers wake the app through the setup waker
+    // and report through each window's poll.
+    spec.setup = Some(crate::state::setup);
+    spec.poll = Some(crate::state::poll);
+    App::new(spec)
+        .init(move || state)
+        .centered()
+        .on_ime(input::ime::<WorkbenchState>)
+        .on_key_capture(command_key_capture)
+        .on_close_request(close_request)
+        .on_quit_request_with_reason(quit_request)
 }
 
 fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
@@ -46,6 +51,7 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
     .on_close_request(close_request)
     .on_open_failed(window_open_failed)
     .on_close(close_window)
+    .poll(crate::state::poll)
 }
 
 fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {

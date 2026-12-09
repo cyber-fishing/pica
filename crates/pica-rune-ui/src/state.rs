@@ -10,9 +10,9 @@ use std::fmt;
 use std::ops::{Deref, DerefMut, Range};
 use std::path::Path;
 
-#[cfg(test)]
-use pica_buffer::Revision;
-use pica_buffer::{BufferOffset, Selection, SelectionSet, TextSource, Timestamp, Transaction};
+use pica_buffer::{
+    BufferOffset, Revision, Selection, SelectionSet, TextSource, Timestamp, Transaction,
+};
 use pica_editor::{
     Direction, DocumentSession, PaneId, PaneState, ProjectionPolicy, SessionError,
     ViewportProjection, caret_step, commands,
@@ -27,6 +27,8 @@ use pica_workspace::{
 use crate::commands::Palette;
 use crate::find::{FindPanel, FindStep};
 use crate::navigation::Navigation;
+use crate::search_host::SearchHost;
+use crate::workspace_search::OpenRequest;
 
 /// A workspace operation that the Rune workbench could not complete.
 #[derive(Debug)]
@@ -105,6 +107,10 @@ pub(crate) struct WindowState {
     pub(crate) status: Option<String>,
     pub(crate) notice: Option<String>,
     pub(crate) next_window: u64,
+    /// Whether the workspace search section is visible in this window's sidebar.
+    pub(crate) search_open: bool,
+    /// This window's search/outline tasks and their background scheduling.
+    pub(crate) search_host: SearchHost,
 }
 
 impl WindowState {
@@ -119,6 +125,8 @@ impl WindowState {
             status: None,
             notice: None,
             next_window: 1,
+            search_open: false,
+            search_host: SearchHost::new(),
         })
     }
 }
@@ -131,6 +139,10 @@ pub struct WorkbenchState {
     pub(crate) workspace: WorkspaceSession,
     pub(crate) windows: BTreeMap<String, WindowState>,
     next_timestamp: u64,
+    /// The waker from `AppSpec::setup`, shared by every window's search host.
+    /// `None` until startup installs it; workers then still report on the next
+    /// frame, just not promptly.
+    search_waker: Option<rune::Waker>,
 }
 
 /// Read-only state selected by Rune's native window key.
@@ -153,6 +165,7 @@ pub(crate) trait WindowHost: 'static {
     fn navigation_mut(&mut self, key: &str) -> Option<&mut Navigation>;
     fn find_mut(&mut self, key: &str) -> Option<&mut FindPanel>;
     fn palette_mut(&mut self, key: &str) -> Option<&mut Palette>;
+    fn search_mut(&mut self, key: &str) -> Option<&mut crate::workspace_search::WorkspaceSearch>;
     fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx);
     fn route<R>(
         &mut self,
@@ -186,6 +199,10 @@ impl WindowHost for WorkbenchState {
         Some(&mut self.windows.get_mut(key)?.palette)
     }
 
+    fn search_mut(&mut self, key: &str) -> Option<&mut crate::workspace_search::WorkspaceSearch> {
+        Some(self.windows.get_mut(key)?.search_host.search_mut())
+    }
+
     fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx) {
         use crate::commands::CommandEffect;
 
@@ -200,11 +217,8 @@ impl WindowHost for WorkbenchState {
                 crate::window::request_workspace_quit(self, tx);
             }
             CommandEffect::WorkspaceSearch => {
-                self.route(&key, |window| {
-                    window.report(WorkbenchError::Host(
-                        "Workspace search is not available in this Rune build yet.".to_owned(),
-                    ));
-                });
+                self.route(&key, |window| window.window.search_open = true);
+                tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
             }
         }
     }
@@ -239,6 +253,11 @@ pub(crate) trait WorkbenchRead {
     }
     fn document_is_dirty(&self, id: DocumentId) -> Option<bool> {
         self.workspace().document(id).map(DocumentSession::is_dirty)
+    }
+    /// The live revision of an open document, for revision-freshness checks
+    /// (outline tracking, search publication).
+    fn document_revision(&self, id: DocumentId) -> Option<Revision> {
+        self.workspace().document(id).map(DocumentSession::revision)
     }
     fn is_dirty(&self) -> bool {
         self.active_document()
@@ -278,10 +297,6 @@ pub(crate) trait WorkbenchRead {
         self.workspace()
             .document(id)
             .map(|document| document.text().to_string())
-    }
-    #[cfg(test)]
-    fn document_revision(&self, id: DocumentId) -> Option<Revision> {
-        self.workspace().document(id).map(DocumentSession::revision)
     }
     #[cfg(test)]
     fn document_saved_revision(&self, id: DocumentId) -> Option<Revision> {
@@ -344,6 +359,7 @@ impl WorkbenchState {
             workspace,
             windows: BTreeMap::from([(MAIN_WINDOW_KEY.to_owned(), window)]),
             next_timestamp: 0,
+            search_waker: None,
         })
     }
 
@@ -353,6 +369,11 @@ impl WorkbenchState {
         }
         self.windows
             .insert(key.to_owned(), WindowState::new(&self.workspace)?);
+        if let Some(waker) = self.search_waker.clone()
+            && let Some(window) = self.windows.get_mut(key)
+        {
+            window.search_host.install_waker(waker);
+        }
         Ok(())
     }
 
@@ -445,6 +466,7 @@ impl WorkbenchState {
             workspace,
             windows,
             next_timestamp,
+            search_waker: _,
         } = self;
         WindowViewMut {
             workspace,
@@ -616,6 +638,27 @@ impl WindowViewMut<'_> {
                 WorkspacePaneError::NotMarkdown { path } => WorkbenchError::NotMarkdown { path },
             })
             .inspect(|_| self.window.status = None)
+    }
+
+    /// Opens a search hit or outline entry: activate its document and reveal
+    /// the byte range it was captured at.
+    ///
+    /// The range was validated against the revision that produced it; the live
+    /// document may have moved since, in which case the selection is rejected
+    /// and the document simply opens with its caret untouched.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::open_markdown`].
+    pub fn open_search_target(
+        &mut self,
+        request: &OpenRequest,
+    ) -> Result<DocumentId, WorkbenchError> {
+        let id = self.open_markdown(request.path.as_str())?;
+        if let Some(range) = &request.range {
+            self.select_buffer_range(range.clone(), false);
+        }
+        Ok(id)
     }
 
     /// Returns the active document, if any tab is open.
@@ -1136,6 +1179,47 @@ impl WindowViewMut<'_> {
         self.document_path(id)
             .map_or_else(|| "document".to_owned(), ToString::to_string)
     }
+}
+
+/// Installs the `AppSpec::setup` waker into every window's search host and
+/// keeps a copy for windows opened later.
+///
+/// Called once at startup; a worker that finishes afterwards wakes the UI
+/// instead of waiting for the next input event.
+pub(crate) fn setup(state: &mut WorkbenchState, waker: rune::Waker) {
+    state.search_waker = Some(waker.clone());
+    for window in state.windows.values_mut() {
+        window.search_host.install_waker(waker.clone());
+    }
+}
+
+/// Per-frame background maintenance for one Rune window: commit worker results
+/// and keep the outline aligned with the window's active document.
+///
+/// Installed as `AppSpec::poll` for the primary window and as
+/// `SharedWindowSpec::poll` for secondary ones; the emitting window is routed
+/// by its key, so each window drains only its own search host. Returns whether
+/// anything visible changed.
+pub(crate) fn poll(state: &mut WorkbenchState, _now: f64, tx: &mut rune::Tx) -> bool {
+    let key = WorkbenchState::event_key(tx).to_owned();
+    state
+        .route(&key, |window| {
+            let mut changed = window.window.search_host.drain(window.workspace);
+            let active = window
+                .active_document()
+                .and_then(|id| window.document_path(id))
+                .cloned();
+            let revision = window
+                .active_document()
+                .and_then(|id| window.document_revision(id));
+            changed |= window.window.search_host.schedule_outline(
+                window.workspace,
+                active.as_ref(),
+                revision,
+            );
+            changed
+        })
+        .unwrap_or(false)
 }
 
 #[cfg(test)]
