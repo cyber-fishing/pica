@@ -506,6 +506,20 @@ pub(crate) fn table_island_view<S: 'static>(
     callbacks: TableCallbacks<S>,
     overlay_layer: &mut Vec<El>,
 ) -> El {
+    table_island_view_configured(model, menu_state, theme, callbacks, overlay_layer, true)
+}
+
+/// Renders an interactive 2D CST-backed GFM table, optionally omitting the
+/// structural row/column operations trigger when `table_operations` is disabled.
+#[must_use]
+pub(crate) fn table_island_view_configured<S: 'static>(
+    model: &TableModel,
+    menu_state: &TableMenuState,
+    theme: WorkbenchTheme,
+    callbacks: TableCallbacks<S>,
+    overlay_layer: &mut Vec<El>,
+    show_ops_menu: bool,
+) -> El {
     let columns = model.columns.max(1);
     let rows = model.rows();
     let table_key = model.element_key();
@@ -571,18 +585,20 @@ pub(crate) fn table_island_view<S: 'static>(
     }
 
     // Mount floating anchored trigger (`El::anchored_fit`) and `rune_kit::Menu` in `overlay_layer`.
-    let ref_cell = active_cell.unwrap_or((0, 0));
-    mount_table_menu(
-        model,
-        &table_key,
-        &menu_key,
-        ref_cell,
-        is_open,
-        preview_op,
-        theme,
-        &callbacks,
-        overlay_layer,
-    );
+    if show_ops_menu {
+        let ref_cell = active_cell.unwrap_or((0, 0));
+        mount_table_menu(
+            model,
+            &table_key,
+            &menu_key,
+            ref_cell,
+            is_open,
+            preview_op,
+            theme,
+            &callbacks,
+            overlay_layer,
+        );
+    }
 
     table
 }
@@ -616,7 +632,7 @@ fn build_row<S: 'static>(
     } else if is_header {
         theme.sunken
     } else if row_idx.is_multiple_of(2) {
-        theme.hover.alpha(if theme.dark { 0.5 } else { 0.45 })
+        theme.ink.alpha(if theme.dark { 0.045 } else { 0.025 })
     } else {
         Color::TRANSPARENT
     };

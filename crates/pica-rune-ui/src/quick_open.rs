@@ -536,7 +536,8 @@ pub(crate) fn view<S: 'static>(
     );
 
     Some(
-        el().key(QUICK_OPEN_KEY)
+        col()
+            .key(QUICK_OPEN_KEY)
             .w_full()
             .h_full()
             .absolute(0.0, 0.0)

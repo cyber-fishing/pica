@@ -30,19 +30,21 @@ use crate::editor_decorations::{QuickFixPopover, diagnostic_squiggle};
 use crate::input;
 use crate::rich_islands::frontmatter::{frontmatter_island_view, set_frontmatter_draft};
 use crate::rich_islands::highlight::{CodeSource, HighlightSlot};
-use crate::rich_islands::math::{block_math_element, inline_math_element, inline_math_spans};
+use crate::rich_islands::math::{block_math_element, inline_math_box, inline_math_spans};
 use crate::rich_islands::media::{
     IMAGE_BOX_POINTS, MediaCallbacks, detect_media_embeds, handle_media_key, media_island_view,
 };
 use crate::rich_islands::mermaid::is_mermaid_language;
 use crate::rich_islands::table::{
-    TableCallbacks, TableModel, apply_table_op_at, enter_table_cell, table_island_view,
+    TableCallbacks, TableModel, apply_table_op_at, enter_table_cell, table_island_view_configured,
 };
-use crate::state::{WindowHost, WindowView, WorkbenchError, WorkbenchRead, WorkbenchState};
+use crate::state::{
+    CachedSnapshot, WindowHost, WindowView, WorkbenchError, WorkbenchRead, WorkbenchState,
+};
 use crate::theme::{CalloutFamily, WorkbenchTheme, focus_color};
 use crate::workbench_chrome::{
-    activity_bar_view, main_surface_view, menubar_section, mount_overlays, sidebar_view,
-    status_bar_section,
+    activity_bar_view, effective_surface, main_surface_view, menubar_section, mount_overlays,
+    pane_tab_title, sidebar_view, status_bar_section,
 };
 use crate::workbench_host::{ActiveSurface, SidebarTab, handle_editor_file_drop};
 use crate::workspace_search::{self, OpenRequest};
@@ -64,27 +66,53 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let active = window_view.active_document();
     let mut overlays: Vec<El> = Vec::new();
 
+    let active_surface = effective_surface(window_view.window);
     let mut tabs = row()
         .key("document-tabs")
         .role("tablist")
         .label("Open documents")
-        .w_full()
-        .min_h(36.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .min_h(34.0)
         .gap(4.0)
         .items_center()
         .scroll_x();
     for (index, &id) in window_view.tabs().tabs().iter().enumerate() {
-        let is_active = active == Some(id)
-            && !window_view.window.settings_panel.is_open()
-            && window_view.window.sub.active_surface == ActiveSurface::Document;
+        let is_active = active == Some(id) && active_surface == ActiveSurface::Document;
         tabs = tabs.child(tab_view(&window_view, id, is_active, index, theme));
+    }
+    // Also surface non-document tabs (PDF, Resource, Folders, Problems, Review, Settings)
+    // open in the active pane so users can switch or close every surface from the tab bar.
+    let active_slot = window_view.window.sub.dock.active_pane;
+    if let Some(dock_pane) = window_view.window.sub.dock.active() {
+        for (_handle, tab) in dock_pane.ordered_tabs() {
+            if matches!(tab, crate::dock::PaneTab::Document(_)) {
+                continue;
+            }
+            let is_active = match (tab, &active_surface) {
+                (crate::dock::PaneTab::Pdf(a), ActiveSurface::Pdf(b))
+                | (crate::dock::PaneTab::Resource(a), ActiveSurface::Resource(b)) => a == b,
+                (crate::dock::PaneTab::Folders, ActiveSurface::FolderBrowser)
+                | (crate::dock::PaneTab::Problems, ActiveSurface::Problems)
+                | (crate::dock::PaneTab::Review, ActiveSurface::Review)
+                | (crate::dock::PaneTab::Settings, ActiveSurface::Settings) => true,
+                _ => false,
+            };
+            tabs = tabs.child(surface_tab_view(
+                &window_view,
+                &window_key,
+                active_slot,
+                tab,
+                is_active,
+                theme,
+            ));
+        }
     }
 
     let menubar = menubar_section(state, &window_key, theme, &mut overlays);
     let activity = activity_bar_view(state, &window_key, theme, &mut overlays);
     let sidebar = sidebar_view(state, &window_view, cx, &window_key, theme, &mut overlays);
-    let show_find = !window_view.window.settings_panel.is_open()
-        && window_view.window.sub.active_surface == ActiveSurface::Document;
+    let show_find = active_surface == ActiveSurface::Document;
     let find_bar = if show_find {
         find_view(&window_view, cx)
     } else {
@@ -109,11 +137,18 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .w_full()
         .h_full()
         .fill(theme.canvas)
-        .on_layout(move |s: &mut WorkbenchState, rect| {
-            if let Some(w) = s.windows.get_mut(&key_layout)
-                && (w.sub.viewport_width - rect[2]).abs() > 0.5
-            {
-                w.sub.viewport_width = rect[2];
+        .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
+            if let Some(w) = s.windows.get_mut(&key_layout) {
+                if (w.sub.viewport_width - rect[2]).abs() <= 0.5 {
+                    tx.live_only();
+                } else {
+                    let was_compact = w.sub.viewport_width < 720.0;
+                    let now_compact = rect[2] < 720.0;
+                    w.sub.viewport_width = rect[2];
+                    if now_compact && !was_compact && !w.search_open {
+                        w.sub.sidebar_collapsed = true;
+                    }
+                }
             }
         })
         .on_key(input::key::<WorkbenchState>)
@@ -122,25 +157,29 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
             col()
                 .key("workspace-chrome")
                 .w_full()
-                .px(16.0)
-                .pt(8.0)
-                .gap(4.0)
                 .child(
                     row()
                         .w_full()
+                        .min_h(38.0)
+                        .px(12.0)
+                        .gap(10.0)
                         .items_center()
-                        .gap(12.0)
                         .child(
                             text("Pica")
                                 .key("app-header")
-                                .font(TextStyle::new(15.0, 600.0).lh(20.0))
+                                .font(TextStyle::new(14.0, 620.0).lh(18.0))
                                 .color(theme.ink),
                         )
-                        .child(text("Markdown notes").font(theme.detail).color(theme.muted))
-                        .child(crate::window::new_window_button(theme))
-                        .child(crate::window::command_palette_button(theme)),
+                        .child(el().w(1.0).h(16.0).fill(theme.rule))
+                        .child(tabs)
+                        .child(
+                            row()
+                                .gap(4.0)
+                                .items_center()
+                                .child(crate::window::new_window_button(theme))
+                                .child(crate::window::command_palette_button(theme)),
+                        ),
                 )
-                .child(tabs)
                 .child(el().w_full().h(1.0).fill(theme.rule)),
         )
         .child(
@@ -373,21 +412,11 @@ fn tab_view(
         .checked(active)
         .position_in_set(index + 1, state.tabs().tabs().len())
         .focusable(true)
-        .min_h(34.0)
-        .px(12.0)
-        .gap(8.0)
+        .min_h(30.0)
+        .pl(10.0)
+        .pr(4.0)
+        .gap(6.0)
         .items_center()
-        .fill(if active {
-            theme.active_tab
-        } else {
-            Color::TRANSPARENT
-        })
-        .border_sides(
-            [0.0, 0.0, if active { 3.0 } else { 0.0 }, 0.0],
-            theme.accent,
-        )
-        .hover(theme.hover)
-        .press(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
@@ -415,27 +444,123 @@ fn tab_view(
                 })
                 .label(if dirty { "Unsaved" } else { "Saved" }),
         );
-    row().key(tab_item_key(id)).items_center().child(tab).child(
-        row()
-            .key(close_key(id))
-            .role("button")
-            .label(format!("Close {path}"))
-            .focusable(true)
-            .size(28.0, 28.0)
-            .center()
-            .radius(4.0)
-            .hover(theme.hover)
-            .press(theme.hover)
-            .focus_ring(1.5, 1.0, focus_color(theme))
-            .on_press_tx(move |state: &mut WorkbenchState, tx| {
-                // Dirty close stays open; this window's status carries the reason.
-                let key = WorkbenchState::event_key(tx).to_owned();
-                state.route(&key, |state| {
-                    let _ = state.close(id);
-                });
-            })
-            .child(text("×").font(theme.ui).color(theme.muted).a11y_hidden()),
-    )
+    row()
+        .key(tab_item_key(id))
+        .shrink()
+        .max_w(220.0)
+        .items_center()
+        .pr(4.0)
+        .radius(6.0)
+        .fill(if active {
+            theme.active_tab
+        } else {
+            Color::TRANSPARENT
+        })
+        .border_sides(
+            [0.0, 0.0, if active { 2.0 } else { 0.0 }, 0.0],
+            theme.accent,
+        )
+        .hover(theme.hover)
+        .child(tab)
+        .child(
+            row()
+                .key(close_key(id))
+                .role("button")
+                .label(format!("Close {path}"))
+                .focusable(true)
+                .size(22.0, 22.0)
+                .center()
+                .radius(4.0)
+                .hover(theme.hover)
+                .press(theme.hover)
+                .focus_ring(1.5, 1.0, focus_color(theme))
+                .on_press_tx(move |state: &mut WorkbenchState, tx| {
+                    // Dirty close stays open; this window's status carries the reason.
+                    let key = WorkbenchState::event_key(tx).to_owned();
+                    state.route(&key, |state| {
+                        let _ = state.close(id);
+                    });
+                })
+                .child(
+                    text("×")
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                ),
+        )
+}
+
+fn surface_tab_view(
+    state: &WindowView<'_>,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tab: &crate::dock::PaneTab,
+    active: bool,
+    theme: WorkbenchTheme,
+) -> El {
+    let title = pane_tab_title(state, tab);
+    let tab_act = tab.clone();
+    let tab_cls = tab.clone();
+    let k_act = window_key.to_owned();
+    let k_cls = window_key.to_owned();
+    row()
+        .key(format!("surface-tab-{}", tab.tab_key()))
+        .shrink()
+        .max_w(200.0)
+        .items_center()
+        .pr(4.0)
+        .radius(6.0)
+        .fill(if active {
+            theme.active_tab
+        } else {
+            Color::TRANSPARENT
+        })
+        .border_sides(
+            [0.0, 0.0, if active { 2.0 } else { 0.0 }, 0.0],
+            theme.accent,
+        )
+        .hover(theme.hover)
+        .child(
+            row()
+                .role("tab")
+                .label(title.clone())
+                .checked(active)
+                .focusable(true)
+                .min_h(30.0)
+                .pl(10.0)
+                .pr(4.0)
+                .items_center()
+                .focus_ring(1.5, 1.0, focus_color(theme))
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    crate::workbench_host::activate_pane_tab(s, &k_act, slot, &tab_act, tx);
+                })
+                .child(
+                    text(title)
+                        .font(theme.ui)
+                        .color(if active { theme.ink } else { theme.muted })
+                        .truncate()
+                        .a11y_hidden(),
+                ),
+        )
+        .child(
+            row()
+                .role("button")
+                .label("Close tab")
+                .focusable(true)
+                .size(22.0, 22.0)
+                .center()
+                .radius(4.0)
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                    crate::workbench_host::close_pane_tab(s, &k_cls, slot, &tab_cls);
+                })
+                .child(
+                    text("×")
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                ),
+        )
 }
 
 pub(crate) fn empty_state(theme: WorkbenchTheme) -> El {
@@ -484,24 +609,90 @@ pub(crate) fn document_view(
 
     let body = if block_count > VIRTUALIZE_BLOCK_THRESHOLD {
         virtualized_document(host, state, window_key, id, projection, theme, scale)
-    } else {
-        let snapshot = state
-            .document_and_pane(id)
-            .map(|(document, pane)| snapshot(document, pane, projection));
-        snapshot.as_ref().map_or_else(
-            || {
-                text("This document session is unavailable. Reopen the file and try again.")
-                    .font(theme.ui)
-                    .color(theme.error)
-                    .wrap()
-            },
-            |snapshot| {
-                semantic_document(
-                    host, state, window_key, id, snapshot, theme, scale, overlays,
-                )
-            },
+    } else if let Some((document, pane)) = state.document_and_pane(id) {
+        let rev = document.revision().get();
+        let reveal: Vec<Range<BufferOffset>> = pane
+            .selections()
+            .iter()
+            .map(|selection| selection.range())
+            .chain(pane.marked_range())
+            .collect();
+        let mut cache = state.window.snapshot_cache.borrow_mut();
+        let cache_hit = cache.as_ref().is_some_and(|c| {
+            c.id == id && c.revision == rev && c.policy == projection && c.reveal == reveal
+        });
+        if !cache_hit {
+            let snap = snapshot(document, pane, projection);
+            let display_map = DisplayMap::build(
+                document.text(),
+                document.syntax(),
+                projection,
+                &reveal,
+                None,
+            );
+            *cache = Some(CachedSnapshot {
+                id,
+                revision: rev,
+                policy: projection,
+                reveal,
+                snapshot: snap,
+                display_map,
+            });
+        }
+        let cached = cache.as_ref().unwrap_or_else(|| unreachable!("populated"));
+        semantic_document(
+            host,
+            state,
+            window_key,
+            id,
+            &cached.snapshot,
+            &cached.display_map,
+            &cached.reveal,
+            theme,
+            scale,
+            overlays,
         )
+    } else {
+        text("This document session is unavailable. Reopen the file and try again.")
+            .font(theme.ui)
+            .color(theme.error)
+            .wrap()
     };
+
+    let compact = state.window.sub.viewport_width < 720.0;
+    let horiz_pad = if compact { 20.0 } else { 44.0 };
+    let mut header_title = col().min_w(0.0).gap(2.0).child(
+        text(title)
+            .key("document-title")
+            .font(theme.title)
+            .color(theme.ink)
+            .wrap(),
+    );
+    if path != title {
+        header_title = header_title.child(
+            text(path)
+                .key("document-path")
+                .font(theme.detail)
+                .color(theme.muted),
+        );
+    }
+    let doc_header = col()
+        .w_full()
+        .max_w(1000.0)
+        .self_center()
+        .px(horiz_pad)
+        .pt(18.0)
+        .pb(10.0)
+        .child(
+            row()
+                .w_full()
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(header_title)
+                .child(projection_control::<WorkbenchState>(projection, theme)),
+        );
 
     let drop_key = window_key.to_owned();
     let editor = col()
@@ -516,12 +707,12 @@ pub(crate) fn document_view(
         .max_w(1000.0)
         .self_center()
         .min_h(260.0)
-        .px(44.0)
-        .pt(12.0)
+        .px(horiz_pad)
+        .pt(8.0)
         .pb(80.0)
         .fill(theme.paper)
         .cursor(Cursor::Text)
-        .focus_ring(2.0, -2.0, focus_color(theme))
+        .focus_ring(0.0, 0.0, Color::TRANSPARENT)
         .on_focus_change(|state: &mut WorkbenchState, focused, tx| {
             if !focused {
                 let key = WorkbenchState::event_key(tx).to_owned();
@@ -558,18 +749,28 @@ pub(crate) fn document_view(
         .on_pointer_move_local(crate::pointer::drag::<WorkbenchState>)
         .child(body);
 
-    let scroll_host = if block_count > VIRTUALIZE_BLOCK_THRESHOLD {
+    if block_count > VIRTUALIZE_BLOCK_THRESHOLD {
         col()
-            .key("document-scroll")
-            .role("region")
-            .label(format!("Document: {path}"))
+            .key("document")
             .w_full()
             .grow(1.0)
             .min_h(0.0)
             .fill(theme.paper)
-            .child(editor.grow(1.0).min_h(0.0))
+            .child(doc_header)
+            .child(
+                col()
+                    .key("document-scroll")
+                    .role("region")
+                    .label(format!("Document: {path}"))
+                    .w_full()
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .fill(theme.paper)
+                    .child(editor.grow(1.0).min_h(0.0)),
+            )
     } else {
-        col()
+        let kit = theme.kit();
+        let scroll_viewport = col()
             .key("document-scroll")
             .role("region")
             .label(format!("Document: {path}"))
@@ -578,52 +779,25 @@ pub(crate) fn document_view(
             .min_h(0.0)
             .fill(theme.paper)
             .scroll(ScrollSpec::default())
-            .child(editor)
-    };
-
-    col()
-        .key("document")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .fill(theme.paper)
-        .child(
-            col()
-                .w_full()
-                .max_w(1000.0)
-                .self_center()
-                .px(44.0)
-                .pt(18.0)
-                .pb(12.0)
-                .gap(8.0)
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(20.0)
-                        .child(
-                            col()
-                                .min_w(0.0)
-                                .gap(4.0)
-                                .child(
-                                    text(title)
-                                        .key("document-title")
-                                        .font(theme.title)
-                                        .color(theme.ink)
-                                        .wrap(),
-                                )
-                                .child(
-                                    text(path)
-                                        .key("document-path")
-                                        .font(theme.detail)
-                                        .color(theme.muted),
-                                ),
-                        )
-                        .child(projection_control::<WorkbenchState>(projection, theme)),
-                ),
-        )
-        .child(scroll_host)
+            .child(doc_header)
+            .child(editor);
+        col()
+            .key("document")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .fill(theme.paper)
+            .child(
+                rune_kit::scroll_bar(
+                    &kit,
+                    "document-scroll",
+                    "document-scrollbar",
+                    scroll_viewport,
+                )
+                .grow(1.0)
+                .min_h(0.0),
+            )
+    }
 }
 
 fn projection_control<S: WindowHost>(projection: ProjectionPolicy, theme: WorkbenchTheme) -> El {
@@ -631,7 +805,11 @@ fn projection_control<S: WindowHost>(projection: ProjectionPolicy, theme: Workbe
         .key("projection-control")
         .role("group")
         .label("Document projection")
+        .padding(2.0)
         .gap(2.0)
+        .radius(8.0)
+        .fill(theme.sunken)
+        .border(1.0, theme.rule)
         .child(projection_button::<S>(
             "projection-raw",
             "Source",
@@ -666,15 +844,23 @@ fn projection_button<S: WindowHost>(
         })
         .checked(active)
         .focusable(true)
-        .h(31.0)
+        .h(26.0)
         .px(10.0)
         .center()
-        .radius(4.0)
+        .radius(6.0)
         .fill(if active {
-            theme.active_tab
+            theme.raised
         } else {
             Color::TRANSPARENT
         })
+        .border(
+            if active { 1.0 } else { 0.0 },
+            if active {
+                theme.rule
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |state: &mut S, tx| {
@@ -800,9 +986,11 @@ fn render_virtual_block(
             spans,
             caret_at,
             highlights: Vec::new(),
+            inline_widgets: Vec::new(),
         };
-        let _ = (document, policy);
-        block_el = block_el.child(leaf_element(leaf, display, theme, None, None, None));
+        let is_live = policy == ProjectionPolicy::LiveWysiwyg;
+        let _ = document;
+        block_el = block_el.child(leaf_element(leaf, display, theme, is_live, None, None));
     }
     block_el
 }
@@ -814,6 +1002,7 @@ struct LeafDisplay {
     spans: Vec<Span>,
     caret_at: Option<usize>,
     highlights: Vec<(Range<usize>, Color)>,
+    inline_widgets: Vec<(usize, f32, f32, El)>,
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -823,6 +1012,8 @@ fn semantic_document(
     window_key: &str,
     id: DocumentId,
     snapshot: &DocumentSnapshot,
+    map: &DisplayMap,
+    reveal: &[Range<BufferOffset>],
     theme: WorkbenchTheme,
     scale: f32,
     overlays: &mut Vec<El>,
@@ -836,19 +1027,6 @@ fn semantic_document(
     let is_live = snapshot.policy == ProjectionPolicy::LiveWysiwyg;
     let typography = crate::settings_host::applied_typography(state);
 
-    let reveal: Vec<_> = pane
-        .selections()
-        .iter()
-        .map(|selection| selection.range())
-        .chain(pane.marked_range())
-        .collect();
-    let map = DisplayMap::build(
-        document.text(),
-        document.syntax(),
-        snapshot.policy,
-        &reveal,
-        None,
-    );
     let selection = pane.selections().primary();
     let caret_buffer = pane
         .marked_range()
@@ -882,24 +1060,11 @@ fn semantic_document(
         &[]
     };
 
-    // Sync local media embeds when Live + `note_media` plugin enabled.
+    // Local media embeds are synced off-view in `poll_all`; `view()` only reads snapshots.
     let doc_path = state.document_path(id).cloned();
     let doc_rel = doc_path.as_ref().map_or("", |p| p.as_str()).to_owned();
     let media_embeds = if is_live && plugins.enabled(plugin_ids::NOTE_MEDIA) {
-        let embeds = detect_media_embeds(document, pane);
-        if !embeds.is_empty()
-            && let Some(path) = &doc_path
-        {
-            host.app.islands.media.sync_media(
-                window_key,
-                &doc_rel,
-                document.revision(),
-                &state.workspace.media_files(path),
-                &embeds,
-                IMAGE_BOX_POINTS,
-            );
-        }
-        embeds
+        detect_media_embeds(document, pane)
     } else {
         Vec::new()
     };
@@ -908,13 +1073,12 @@ fn semantic_document(
     let mut display_start = 0_usize;
     let mut blocks = col().w_full().gap(typography.paragraph_spacing.max(0.0));
 
-    // Optional Live-mode Frontmatter Card (`workspace_tools` plugin).
+    // Live-mode Frontmatter Card when cursor is outside the frontmatter block.
     let frontmatter_card_shown = is_live
-        && plugins.enabled(plugin_ids::WORKSPACE_TOOLS)
         && !snapshot
             .blocks
             .first()
-            .is_some_and(|b| range_touches_reveal(&b.range, &reveal));
+            .is_some_and(|b| range_touches_reveal(&b.range, reveal));
     if frontmatter_card_shown
         && let Some(card) = frontmatter_island_view::<WorkbenchState>(
             document,
@@ -945,16 +1109,42 @@ fn semantic_document(
     let math_enabled = is_live && plugins.enabled(plugin_ids::MATH_PREVIEW);
     let mermaid_enabled = is_live && plugins.enabled(plugin_ids::MERMAID);
     let highlight_enabled = crate::plugins::syntax_highlighting_active(plugins);
-    let table_enabled = is_live && plugins.enabled(plugin_ids::TABLE_OPERATIONS);
+    let table_ops_enabled = plugins.enabled(plugin_ids::TABLE_OPERATIONS);
     let avail_width = (state.window.sub.viewport_width - 360.0).clamp(320.0, 912.0);
 
     for block in &snapshot.blocks {
+        // Detect block-level Callout or Quote container so multi-leaf callouts and
+        // blockquotes render as ONE cohesive card/rail rather than split per-leaf boxes.
+        let block_callout_kind: Option<String> = if is_live && !block.leaves.is_empty() {
+            let first = block.leaves[0].containers.iter().find_map(|c| match c {
+                Container::Callout { kind, .. } => Some(kind.clone()),
+                _ => None,
+            });
+            first.filter(|kind| {
+                block.leaves.iter().all(|l| {
+                    l.containers
+                        .iter()
+                        .any(|c| matches!(c, Container::Callout { kind: k, .. } if k == kind))
+                })
+            })
+        } else {
+            None
+        };
+        let block_is_quote = is_live
+            && block_callout_kind.is_none()
+            && !block.leaves.is_empty()
+            && block
+                .leaves
+                .iter()
+                .all(|l| l.containers.iter().any(|c| matches!(c, Container::Quote)));
+        let skip_block_container = block_callout_kind.is_some() || block_is_quote;
+
         let mut block_element = col()
             .key(block_key(id, revision, block.index))
             .w_full()
             .gap(typography.leaf_spacing.max(0.0));
 
-        for leaf in &block.leaves {
+        for (leaf_idx, leaf) in block.leaves.iter().enumerate() {
             let display_end = map.to_display(leaf.range.end, Bias::Right).get();
             let is_final_leaf = leaf.range.end == document.text().end();
             let caret_here = !caret_rendered
@@ -963,7 +1153,7 @@ fn semantic_document(
             let caret_start =
                 caret_here.then(|| map.to_display(leaf.range.start, Bias::Right).get());
             let leaf_selection = map.buffer_range_to_display_range(&leaf.range);
-            let leaf_revealed = caret_here || range_touches_reveal(&leaf.range, &reveal);
+            let leaf_revealed = caret_here || range_touches_reveal(&leaf.range, reveal);
 
             // Hide raw Frontmatter text when Live card is active and cursor is outside.
             if frontmatter_card_shown
@@ -1006,7 +1196,13 @@ fn semantic_document(
                         s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
                         tx.focus(EDITOR_KEY, false);
                     });
-                block_element = block_element.child(wrap_containers(leaf, math_el, theme, is_live));
+                block_element = block_element.child(wrap_containers(
+                    leaf,
+                    math_el,
+                    theme,
+                    is_live,
+                    skip_block_container,
+                ));
                 display_start = display_end;
                 continue;
             }
@@ -1019,7 +1215,8 @@ fn semantic_document(
                 } = &leaf.kind
                 && is_mermaid_language(lang)
             {
-                let code = extract_fenced_code_body(document.text(), &leaf.content_range);
+                let (code, _) =
+                    extract_fenced_code_body_with_start(document.text(), &leaf.content_range);
                 let dkey = format!("mermaid-{id:?}-{}", leaf.content_range.start.get());
                 let zkey = dkey.clone();
                 let wkey_z = window_key.to_owned();
@@ -1043,13 +1240,19 @@ fn semantic_document(
                                 .get_mut(&zkey)
                         },
                     );
-                block_element = block_element.child(wrap_containers(leaf, diagram, theme, is_live));
+                block_element = block_element.child(wrap_containers(
+                    leaf,
+                    diagram,
+                    theme,
+                    is_live,
+                    skip_block_container,
+                ));
                 display_start = display_end;
                 continue;
             }
 
             // Live Interactive 2D GFM Table (`TableModel` + anchored `TableMenuState`).
-            if table_enabled
+            if is_live
                 && matches!(leaf.kind, LeafKind::Table)
                 && !leaf_revealed
                 && let Some(table_view) = TableView::at(document.syntax(), leaf.content_range.start)
@@ -1117,27 +1320,35 @@ fn semantic_document(
                         });
                     }),
                 };
-                let table_el = table_island_view(
+                let table_el = table_island_view_configured(
                     &model,
                     &state.window.sub.table_menu,
                     theme,
                     callbacks,
                     overlays,
+                    table_ops_enabled,
                 );
-                block_element =
-                    block_element.child(wrap_containers(leaf, table_el, theme, is_live));
+                block_element = block_element.child(wrap_containers(
+                    leaf,
+                    table_el,
+                    theme,
+                    is_live,
+                    skip_block_container,
+                ));
                 display_start = display_end;
                 continue;
             }
 
-            // Tree-sitter fenced-code highlight spans (when enabled & ready).
+            // Tree-sitter fenced-code highlight spans (when enabled & ready), anchored at
+            // the exact buffer offset right after the opening fence line.
             let code_highlights: Option<Vec<(Range<BufferOffset>, Color)>> = if highlight_enabled
                 && let LeafKind::CodeBlock {
                     language: Some(lang),
                 } = &leaf.kind
             {
-                let code = extract_fenced_code_body(document.text(), &leaf.content_range);
-                CodeSource::from_plain(&code, leaf.content_range.start).and_then(|src| {
+                let (code, body_start) =
+                    extract_fenced_code_body_with_start(document.text(), &leaf.content_range);
+                CodeSource::from_plain(&code, body_start).and_then(|src| {
                     let (_, slot) =
                         host.app
                             .islands
@@ -1160,6 +1371,32 @@ fn semantic_document(
                 None
             };
 
+            // Native inline math widgets (`$...$`) replacing raw TeX inline via `InlineBox`.
+            let inline_math_replacements: Vec<(Range<BufferOffset>, f32, f32, El)> =
+                if math_enabled && !leaf_revealed {
+                    let raw_runs: Vec<pica_editor::Run> = leaf
+                        .runs
+                        .iter()
+                        .map(|r| pica_editor::Run {
+                            range: r.range.clone(),
+                            style: r.style,
+                            class: r.class,
+                            link: r.link.clone(),
+                        })
+                        .collect();
+                    inline_math_spans(document.text(), &raw_runs)
+                        .into_iter()
+                        .filter_map(|sp| {
+                            let body_src = document.text().slice(sp.body.clone()).to_string();
+                            let (w, h, el) =
+                                inline_math_box(&host.app.islands.math, &body_src, theme, scale)?;
+                            Some((sp.range, w, h, el))
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+
             let display = leaf_display(
                 leaf,
                 leaf_selection.start.get(),
@@ -1170,33 +1407,11 @@ fn semantic_document(
                 &find_matches,
                 &agent_ranges,
                 code_highlights.as_deref(),
+                inline_math_replacements,
                 preedit,
                 theme,
             );
             caret_rendered |= display.caret_at.is_some();
-
-            // Inline math chips for non-revealed `$...$` spans in Live mode.
-            let inline_math_widgets: Vec<El> = if math_enabled && !leaf_revealed {
-                let raw_runs: Vec<pica_editor::Run> = leaf
-                    .runs
-                    .iter()
-                    .map(|r| pica_editor::Run {
-                        range: r.range.clone(),
-                        style: r.style,
-                        class: r.class,
-                        link: r.link.clone(),
-                    })
-                    .collect();
-                inline_math_spans(document.text(), &raw_runs)
-                    .into_iter()
-                    .filter_map(|sp| {
-                        let body_src = document.text().slice(sp.body.clone()).to_string();
-                        inline_math_element(&host.app.islands.math, &body_src, theme, scale)
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
 
             // Active diagnostic squiggle for this leaf (click opens QuickFix popover).
             let leaf_diag = active_diags.iter().enumerate().find(|(_, r)| {
@@ -1207,14 +1422,33 @@ fn semantic_document(
                 leaf,
                 display,
                 theme,
+                is_live,
                 leaf_diag.map(|(idx, r)| (idx, r.diagnostic.severity)),
                 Some(window_key),
-                if inline_math_widgets.is_empty() {
-                    None
-                } else {
-                    Some(inline_math_widgets)
-                },
             );
+            // Style the first leaf of a Live callout block as a crisp bold accent title.
+            if leaf_idx == 0
+                && let Some(kind) = &block_callout_kind
+            {
+                let family = CalloutFamily::from_kind(kind);
+                let (accent, _) = theme.callout_colors(family);
+                let badge = match family {
+                    CalloutFamily::Info => "ⓘ",
+                    CalloutFamily::Success => "✦",
+                    CalloutFamily::Warning => "⚠",
+                    CalloutFamily::Danger => "×",
+                };
+                rendered_leaf = row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_center()
+                    .child(
+                        text(badge)
+                            .font(TextStyle::new(14.0, 650.0).lh(20.0))
+                            .color(accent),
+                    )
+                    .child(el().grow(1.0).min_w(0.0).child(rendered_leaf));
+            }
 
             // Attach embedded local media cards referenced inside this leaf.
             for embed in media_embeds
@@ -1284,9 +1518,33 @@ fn semantic_document(
                         ));
             }
 
-            block_element =
-                block_element.child(wrap_containers(leaf, rendered_leaf, theme, is_live));
+            block_element = block_element.child(wrap_containers(
+                leaf,
+                rendered_leaf,
+                theme,
+                is_live,
+                skip_block_container,
+            ));
             display_start = display_end;
+        }
+        if let Some(kind) = block_callout_kind {
+            let family = CalloutFamily::from_kind(&kind);
+            let (accent, fill) = theme.callout_colors(family);
+            block_element = el()
+                .w_full()
+                .px(16.0)
+                .py(12.0)
+                .radius(8.0)
+                .fill(fill)
+                .border_sides([0.0, 0.0, 0.0, 3.0], accent)
+                .child(block_element);
+        } else if block_is_quote {
+            block_element = el()
+                .w_full()
+                .pl(16.0)
+                .py(2.0)
+                .border_sides([0.0, 0.0, 0.0, 3.0], theme.rule)
+                .child(block_element);
         }
         blocks = blocks.child(block_element);
     }
@@ -1330,27 +1588,46 @@ fn range_touches_reveal(range: &Range<BufferOffset>, reveal: &[Range<BufferOffse
     })
 }
 
-fn extract_fenced_code_body(rope: &pica_buffer::Rope, range: &Range<BufferOffset>) -> String {
+fn extract_fenced_code_body_with_start(
+    rope: &pica_buffer::Rope,
+    range: &Range<BufferOffset>,
+) -> (String, BufferOffset) {
     let raw = rope.slice(range.clone()).to_string();
-    let mut lines: Vec<&str> = raw.lines().collect();
-    if lines
-        .first()
-        .is_some_and(|l| l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~"))
-    {
-        lines.remove(0);
+    let mut start_off = 0_usize;
+    let mut end_off = raw.len();
+
+    let first_line_end = raw.find('\n').map_or(raw.len(), |idx| idx + 1);
+    let first_line = raw[..first_line_end].trim_end_matches(['\r', '\n']);
+    if first_line.trim_start().starts_with("```") || first_line.trim_start().starts_with("~~~") {
+        start_off = first_line_end;
     }
-    if lines
-        .last()
-        .is_some_and(|l| l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~"))
+
+    let rest = &raw[start_off..end_off];
+    let trimmed_end = rest.trim_end_matches(['\r', '\n']);
+    let last_line_start = trimmed_end.rfind('\n').map_or(0, |idx| idx + 1);
+    let last_line = &trimmed_end[last_line_start..];
+    if !trimmed_end.is_empty()
+        && (last_line.trim_start().starts_with("```") || last_line.trim_start().starts_with("~~~"))
     {
-        lines.pop();
+        end_off = start_off + last_line_start;
     }
-    lines.join("\n")
+
+    let body = raw[start_off..end_off]
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    let body_start = BufferOffset::new(range.start.get().saturating_add(start_off));
+    (body, body_start)
 }
 
 /// Wraps a rendered leaf in Live-mode Callout cards, Blockquote left rails,
 /// or clickable Task List checkboxes derived strictly from `pica-editor::Container`.
-fn wrap_containers(leaf: &LeafSnapshot, inner: El, theme: WorkbenchTheme, is_live: bool) -> El {
+fn wrap_containers(
+    leaf: &LeafSnapshot,
+    inner: El,
+    theme: WorkbenchTheme,
+    is_live: bool,
+    skip_block_container: bool,
+) -> El {
     if !is_live || leaf.containers.is_empty() {
         return inner;
     }
@@ -1402,25 +1679,25 @@ fn wrap_containers(leaf: &LeafSnapshot, inner: El, theme: WorkbenchTheme, is_liv
                 out = row()
                     .w_full()
                     .gap(8.0)
-                    .items_start()
+                    .items_center()
                     .child(checkbox)
                     .child(el().grow(1.0).min_w(0.0).child(out));
             }
-            Container::Quote => {
+            Container::Quote if !skip_block_container => {
                 out = el()
                     .w_full()
-                    .pl(12.0)
+                    .pl(16.0)
                     .border_sides([0.0, 0.0, 0.0, 3.0], theme.rule)
                     .child(out);
             }
-            Container::Callout { kind, .. } => {
+            Container::Callout { kind, .. } if !skip_block_container => {
                 let family = CalloutFamily::from_kind(kind);
                 let (accent, fill) = theme.callout_colors(family);
                 out = el()
                     .w_full()
-                    .px(12.0)
-                    .py(6.0)
-                    .radius(6.0)
+                    .px(14.0)
+                    .py(8.0)
+                    .radius(8.0)
                     .fill(fill)
                     .border_sides([0.0, 0.0, 0.0, 3.0], accent)
                     .child(out);
@@ -1442,6 +1719,7 @@ fn leaf_display(
     find_matches: &[(Range<pica_editor::DisplayOffset>, bool)],
     agent_ranges: &[Range<pica_editor::DisplayOffset>],
     code_highlights: Option<&[(Range<BufferOffset>, Color)]>,
+    mut inline_math: Vec<(Range<BufferOffset>, f32, f32, El)>,
     preedit: Option<&str>,
     theme: WorkbenchTheme,
 ) -> LeafDisplay {
@@ -1449,12 +1727,37 @@ fn leaf_display(
     let mut spans = Vec::new();
     let mut caret_at = None;
     let mut highlights: Vec<(Range<usize>, Color)> = Vec::new();
+    let mut inline_widgets: Vec<(usize, f32, f32, El)> = Vec::new();
+    let mut pending_math: Vec<_> = inline_math
+        .drain(..)
+        .map(|(r, w, h, el)| (r, Some((w, h, el))))
+        .collect();
     for run in &leaf.runs {
+        if let Some((_, slot)) = pending_math.iter_mut().find(|(math_range, _)| {
+            math_range.start <= run.range.start && run.range.end <= math_range.end
+        }) {
+            if let Some((w, h, el)) = slot.take() {
+                inline_widgets.push((
+                    content.len(),
+                    w + 4.0,
+                    h,
+                    row().px(2.0).items_center().child(el),
+                ));
+            }
+            continue;
+        }
         let start = content.len();
         content.push_str(&run.text);
         let end = content.len();
         if end > start {
             spans.push(run_span(run, start..end, &leaf.kind, theme));
+            if policy == ProjectionPolicy::LiveWysiwyg
+                && !matches!(leaf.kind, LeafKind::CodeBlock { .. })
+                && run.style.contains(RunStyle::CODE)
+                && !run.style.contains(RunStyle::SYNTAX)
+            {
+                highlights.push((start..end, theme.sunken));
+            }
             if let Some(code_spans) = code_highlights {
                 for (buf_range, color) in code_spans {
                     let ov_start = buf_range.start.max(run.range.start);
@@ -1568,6 +1871,7 @@ fn leaf_display(
         spans,
         caret_at,
         highlights,
+        inline_widgets,
     }
 }
 
@@ -1575,17 +1879,18 @@ fn leaf_element(
     leaf: &LeafSnapshot,
     display: LeafDisplay,
     theme: WorkbenchTheme,
+    is_live: bool,
     diag: Option<(usize, pica_markdown::DiagnosticSeverity)>,
     window_key: Option<&str>,
-    inline_math: Option<Vec<El>>,
 ) -> El {
     let LeafDisplay {
         text: content,
         spans,
         caret_at,
         highlights,
+        inline_widgets,
     } = display;
-    let font = leaf_font(leaf, theme);
+    let font = leaf_font(leaf, is_live, theme);
     let label = format!("Markdown {:?}: {}", leaf.kind, content);
     let leaf_k = crate::document::leaf_key(leaf);
     let mut element = text(content)
@@ -1596,6 +1901,9 @@ fn leaf_element(
         .w_full()
         .wrap()
         .spans(spans);
+    for (at, w, h, widget) in inline_widgets {
+        element = element.inline(at, InlineBox::new(w, h), widget);
+    }
     if let Some(at) = caret_at {
         element = element.inline(
             at,
@@ -1607,14 +1915,28 @@ fn leaf_element(
         element = element.text_highlight(TextHighlight::new(range, color));
     }
 
-    let mut out = element;
-    if let Some(widgets) = inline_math {
-        let mut strip = row().w_full().gap(6.0).flex_wrap().items_center();
-        for w in widgets {
-            strip = strip.child(w);
+    let mut out = if is_live && let LeafKind::CodeBlock { language } = &leaf.kind {
+        let mut card = col()
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .gap(6.0)
+            .radius(8.0)
+            .fill(theme.sunken)
+            .border(1.0, theme.rule);
+        if let Some(lang) = language.as_deref().filter(|s| !s.is_empty()) {
+            card = card.child(
+                row().w_full().justify_end().child(
+                    text(lang.to_owned())
+                        .font(TextStyle::new(11.0, 520.0).lh(14.0).mono())
+                        .color(theme.muted),
+                ),
+            );
         }
-        out = col().w_full().gap(2.0).child(out).child(strip);
-    }
+        card.child(element)
+    } else {
+        element
+    };
     if let Some((diag_idx, severity)) = diag
         && let Some(wkey) = window_key
     {
@@ -1646,10 +1968,11 @@ fn caret(theme: WorkbenchTheme, line_px: f32) -> El {
         .a11y_hidden()
 }
 
-fn leaf_font(leaf: &LeafSnapshot, theme: WorkbenchTheme) -> TextStyle {
+fn leaf_font(leaf: &LeafSnapshot, is_live: bool, theme: WorkbenchTheme) -> TextStyle {
     match leaf.kind {
         LeafKind::Heading { level } => theme.heading_style(level),
         LeafKind::CodeBlock { .. } | LeafKind::Frontmatter | LeafKind::HtmlBlock => theme.source,
+        _ if is_live => theme.body,
         _ => theme.source,
     }
 }

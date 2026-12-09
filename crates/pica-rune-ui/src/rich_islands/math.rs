@@ -695,6 +695,37 @@ pub(crate) fn block_math_element(
     }
 }
 
+/// Renders a ready inline (`$ ... $`) math formula with its exact logical
+/// `(width, height, element)` for native Rune [`rune::InlineBox`] embedding
+/// inside a Live paragraph line.
+#[must_use]
+pub(crate) fn inline_math_box(
+    store: &MathStore,
+    source: &str,
+    theme: WorkbenchTheme,
+    scale: f32,
+) -> Option<(f32, f32, El)> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let key = MathKey::new(trimmed, false, theme.body.size, theme.ink, scale);
+    match store.lookup(&key) {
+        Slot::Ready(raster) => {
+            let w = raster.width.max(4.0);
+            let h = raster.height.max(10.0);
+            let element = el()
+                .role("img")
+                .label(trimmed.to_owned())
+                .w(w)
+                .h(h)
+                .pixels(&raster.pixels);
+            Some((w, h, element))
+        }
+        Slot::Pending | Slot::Failed(_) => None,
+    }
+}
+
 /// Renders an inline (`$ ... $`) math element reusable in Live paragraphs and Outline headings.
 ///
 /// Returns `None` while the formula is still typesetting (so callers keep displaying

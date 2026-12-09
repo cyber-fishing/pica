@@ -7,9 +7,9 @@
 
 #[cfg(test)]
 use pica_settings::TypographySettings;
-use rune::{Color, El, Shadow, TextStyle, oklch, oklcha};
+use rune::{Color, El, Shadow, Spring, TextStyle, oklch, oklcha};
 use rune_kit::diff::DiffLook;
-use rune_kit::{Kit, PaletteFocus, PaletteSeed};
+use rune_kit::{Kit, Motion, PaletteFocus, PaletteSeed, Radius};
 use rune_mermaid::DiagramStyle;
 
 /// Tree-sitter / fenced-code semantic highlight scope.
@@ -361,6 +361,44 @@ impl WorkbenchTheme {
         kit.ty.ui = self.ui;
         kit.ty.body = self.body;
         kit.ty.mono = self.source;
+        kit.radius = Radius {
+            xs: 2.0,
+            sm: 4.0,
+            md: 6.0,
+            lg: 8.0,
+            xl: 10.0,
+        };
+        kit.motion = Motion {
+            control: Spring::new(0.2, 0.0),
+            overlay: Spring::new(0.24, 0.0),
+            disclosure: Spring::new(0.3, 0.0),
+            ..Motion::default()
+        };
+        let shadow_alpha = if self.dark { 0.34 } else { 0.08 };
+        kit.elevation.raised = vec![Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 3.0,
+            spread: 0.0,
+            color: Color::BLACK.alpha(shadow_alpha),
+            inset: false,
+        }];
+        kit.elevation.floating = vec![Shadow {
+            x: 0.0,
+            y: 6.0,
+            blur: 18.0,
+            spread: -2.0,
+            color: Color::BLACK.alpha(shadow_alpha * 1.6),
+            inset: false,
+        }];
+        kit.elevation.overlay = vec![Shadow {
+            x: 0.0,
+            y: 12.0,
+            blur: 28.0,
+            spread: -4.0,
+            color: Color::BLACK.alpha(shadow_alpha * 2.0),
+            inset: false,
+        }];
         kit.roles.link = Some(self.syntax.link);
         kit.roles.code = Some(self.syntax.code);
         kit.roles.error = Some(self.error);

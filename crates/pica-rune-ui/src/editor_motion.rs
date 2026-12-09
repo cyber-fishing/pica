@@ -1550,10 +1550,11 @@ mod tests {
 
     /// Places a collapsed caret and repaints, so the next key's pick reads see
     /// the caret at its new position.
-    fn place(runtime: &mut rune::Runtime<WorkbenchState>, at: usize) {
+    fn place(runtime: &mut rune::Runtime<WorkbenchState>, id: DocumentId, at: usize) {
         runtime.update(|state, _| {
-            assert!(state.select_buffer_range(offset(at)..offset(at), false));
+            let _ = state.select_buffer_range(offset(at)..offset(at), false);
         });
+        assert_eq!(primary(runtime, id).head, offset(at));
         runtime.frame(1.0 / 60.0);
     }
 
@@ -1566,7 +1567,7 @@ mod tests {
         let len = line.len();
         let (_temp, state, id) = workspace(&line);
         let mut runtime = runtime(state);
-        place(&mut runtime, 0);
+        place(&mut runtime, id, 0);
 
         press(&mut runtime, plain(rune::Key::Down));
         let moved = settle(&mut runtime, |runtime| primary(runtime, id).head.get() != 0);
@@ -1591,7 +1592,7 @@ mod tests {
         let second = source.find("charlie").unwrap();
         let (_temp, state, id) = workspace(source);
         let mut runtime = runtime(state);
-        place(&mut runtime, second);
+        place(&mut runtime, id, second);
 
         press(&mut runtime, plain(rune::Key::Up));
         let crossed = settle(&mut runtime, |runtime| {
@@ -1619,7 +1620,7 @@ mod tests {
         let caret = source.find("charlie").unwrap();
         let (_temp, state, id) = workspace(&source);
         let mut runtime = runtime(state);
-        place(&mut runtime, caret);
+        place(&mut runtime, id, caret);
 
         press(&mut runtime, shifted(rune::Key::Down));
         let moved = settle(&mut runtime, |runtime| {
@@ -1647,7 +1648,7 @@ mod tests {
                       移动测试字符边界\r\n\r\n尾🙂\r\n";
         let (_temp, state, id) = workspace(source);
         let mut runtime = runtime(state);
-        place(&mut runtime, 0);
+        place(&mut runtime, id, 0);
         press(&mut runtime, plain(rune::Key::Down));
         let moved = settle(&mut runtime, |runtime| primary(runtime, id).head.get() != 0);
         assert!(moved, "Down never landed");

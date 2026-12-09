@@ -1376,7 +1376,8 @@ where
             .grow(1.0)
             .min_h(0.0)
             .px(8.0)
-            .py(8.0)
+            .pt(6.0)
+            .pb(14.0)
             .scroll(ScrollSpec::default())
             .scroll_anchor()
             .child(body),
@@ -1514,8 +1515,8 @@ fn outline_row<S: 'static>(
         .position_in_set(index + 1, count)
         .focusable(true)
         .w_full()
-        .min_h(32.0)
-        .pl(indent)
+        .min_h(26.0)
+        .pl(6.0 + indent)
         .pr(10.0)
         .gap(8.0)
         .items_center()
@@ -1529,14 +1530,16 @@ fn outline_row<S: 'static>(
         .child(
             text(entry.display_title().to_owned())
                 .font(match entry.level {
-                    1 => TextStyle::new(14.0, 600.0).lh(20.0),
-                    2 => TextStyle::new(13.0, 520.0).lh(19.0),
-                    _ => palette.ui,
+                    1 => TextStyle::new(13.0, 560.0).lh(18.0),
+                    2 => TextStyle::new(12.5, 440.0).lh(18.0),
+                    _ => TextStyle::new(12.0, 400.0).lh(17.0),
                 })
                 .color(if entry.title.trim().is_empty() {
                     palette.muted
-                } else {
+                } else if entry.level <= 2 {
                     palette.ink
+                } else {
+                    palette.muted
                 })
                 .truncate()
                 .a11y_hidden(),

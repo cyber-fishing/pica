@@ -22,8 +22,7 @@ use crate::site_export::SiteExportActions;
 use crate::site_visibility::SiteVisibilityActions;
 use crate::state::{WindowView, WorkbenchRead, WorkbenchState};
 use crate::status_chrome::{
-    ActiveTargetStatus, FeishuSyncBadge, PdfStatusInfo, PdfZoomDisplay, StatusBarProps,
-    status_bar_view,
+    ActiveTargetStatus, PdfStatusInfo, PdfZoomDisplay, StatusBarProps, status_bar_view,
 };
 use crate::theme::{WorkbenchTheme, focus_color};
 use crate::workbench_host::{
@@ -547,17 +546,33 @@ pub(crate) fn sidebar_view(
         }
     };
 
+    let k_resize = window_key.to_owned();
+    let resize_handle = el()
+        .key("sidebar-resize-handle")
+        .role("separator")
+        .label("Resize sidebar")
+        .w(5.0)
+        .h_full()
+        .cursor(rune::Cursor::ResizeColumn)
+        .hover(theme.accent.alpha(0.35))
+        .on_drag(move |s: &mut WorkbenchState, drag, _tx| {
+            if let Some(w) = s.windows.get_mut(&k_resize) {
+                w.sub.sidebar_width = (w.sub.sidebar_width + drag.dx).clamp(180.0, 520.0);
+            }
+        })
+        .child(el().w(1.0).h_full().fill(theme.rule));
+
     row()
         .key("navigation-column")
         .w(width)
         .h_full()
         .min_h(0.0)
         .child(el().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body))
-        .child(el().w(1.0).h_full().fill(theme.rule))
+        .child(resize_handle)
 }
 
-/// Renders the active main-pane surface (Document, Settings, Folders, PDF,
-/// Resource, Problems, or Review).
+/// Renders the active main-pane surface — using `rune_kit::Dock` when multiple
+/// split panes are open, or a direct surface when single-pane.
 pub(crate) fn main_surface_view(
     state: &WorkbenchState,
     window_view: &WindowView<'_>,
@@ -571,7 +586,290 @@ pub(crate) fn main_surface_view(
         return crate::settings_host::panel_view(window_view, cx, window_key);
     }
 
-    match &window.sub.active_surface {
+    if window.sub.dock.pane_count() > 1 {
+        let kit = theme.kit();
+        let pane_slots = window.sub.dock.pane_order();
+        let mut rendered: std::collections::BTreeMap<crate::dock::PaneSlotId, El> =
+            std::collections::BTreeMap::new();
+        for slot in pane_slots {
+            let pane_el =
+                render_dock_pane(state, window_view, cx, window_key, slot, theme, overlays);
+            rendered.insert(slot, pane_el);
+        }
+        let cells = std::cell::RefCell::new(rendered);
+        let k_ratio = window_key.to_owned();
+        return rune_kit::Dock::new(&window.sub.dock.layout, move |slot| {
+            cells
+                .borrow_mut()
+                .remove(slot)
+                .unwrap_or_else(|| crate::view::empty_state(theme))
+        })
+        .key(format!("workbench-dock-{window_key}"))
+        .pane_key(|slot| slot.key())
+        .min_pane_size(240.0)
+        .divider_width(1.0)
+        .divider_color(theme.rule)
+        .active_divider_color(theme.accent)
+        .on_ratio_change(move |s: &mut WorkbenchState, path, ratio| {
+            if let Some(w) = s.windows.get_mut(&k_ratio) {
+                w.sub.dock.set_split_ratio(&path, ratio);
+            }
+        })
+        .build(&kit);
+    }
+
+    render_surface(
+        state,
+        window_view,
+        cx,
+        window_key,
+        &effective_surface(window),
+        window_view.active_document(),
+        theme,
+        overlays,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_dock_pane(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    cx: &mut Cx<WorkbenchState>,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    let window = window_view.window;
+    let is_focused = window.sub.dock.active_pane == slot;
+    let pane = window.sub.dock.panes.get(&slot);
+    let active_tab = pane.and_then(crate::dock::DockPane::active_tab).cloned();
+
+    let mut header_tabs = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .items_center()
+        .scroll_x();
+    if let Some(p) = pane {
+        for (_handle, tab) in p.ordered_tabs() {
+            let is_tab_active = active_tab.as_ref() == Some(tab);
+            let title = pane_tab_title(window_view, tab);
+            let tab_click = tab.clone();
+            let tab_close = tab.clone();
+            let k_act = window_key.to_owned();
+            let k_cls = window_key.to_owned();
+            header_tabs = header_tabs.child(
+                row()
+                    .key(format!("{}-tab-{}", slot.key(), tab.tab_key()))
+                    .shrink()
+                    .max_w(200.0)
+                    .h(26.0)
+                    .pl(8.0)
+                    .pr(4.0)
+                    .gap(4.0)
+                    .items_center()
+                    .radius(4.0)
+                    .fill(if is_tab_active {
+                        theme.active_tab
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(theme.hover)
+                    .child(
+                        row()
+                            .role("tab")
+                            .checked(is_tab_active)
+                            .shrink()
+                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                                crate::workbench_host::activate_pane_tab(
+                                    s, &k_act, slot, &tab_click, tx,
+                                );
+                            })
+                            .child(
+                                text(title)
+                                    .font(theme.detail)
+                                    .color(if is_tab_active {
+                                        theme.ink
+                                    } else {
+                                        theme.muted
+                                    })
+                                    .truncate(),
+                            ),
+                    )
+                    .child(
+                        row()
+                            .role("button")
+                            .label("Close tab")
+                            .size(18.0, 18.0)
+                            .center()
+                            .radius(3.0)
+                            .hover(theme.hover)
+                            .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                                crate::workbench_host::close_pane_tab(s, &k_cls, slot, &tab_close);
+                            })
+                            .child(
+                                text("×")
+                                    .font(theme.detail)
+                                    .color(theme.muted)
+                                    .a11y_hidden(),
+                            ),
+                    ),
+            );
+        }
+    }
+
+    let k_close_pane = window_key.to_owned();
+    let k_focus_pane = window_key.to_owned();
+    let pane_header = row()
+        .w_full()
+        .h(32.0)
+        .px(8.0)
+        .gap(6.0)
+        .items_center()
+        .fill(theme.canvas)
+        .border_sides(
+            [if is_focused { 2.0 } else { 0.0 }, 0.0, 1.0, 0.0],
+            if is_focused { theme.accent } else { theme.rule },
+        )
+        .child(header_tabs)
+        .child(
+            row()
+                .key(format!("{}-close-pane", slot.key()))
+                .role("button")
+                .label("Close split pane")
+                .size(22.0, 22.0)
+                .center()
+                .radius(4.0)
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                    if let Some(w) = s.windows.get_mut(&k_close_pane)
+                        && w.sub.dock.close_pane(slot).is_some()
+                    {
+                        crate::workbench_host::sync_active_surface_from_dock(w);
+                    }
+                })
+                .child(
+                    text("×")
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                ),
+        );
+
+    let body = match active_tab {
+        Some(crate::dock::PaneTab::Document(doc_id)) => render_surface(
+            state,
+            window_view,
+            cx,
+            window_key,
+            &ActiveSurface::Document,
+            Some(doc_id),
+            theme,
+            overlays,
+        ),
+        Some(crate::dock::PaneTab::Pdf(path)) => render_surface(
+            state,
+            window_view,
+            cx,
+            window_key,
+            &ActiveSurface::Pdf(path),
+            None,
+            theme,
+            overlays,
+        ),
+        Some(crate::dock::PaneTab::Resource(path)) => render_surface(
+            state,
+            window_view,
+            cx,
+            window_key,
+            &ActiveSurface::Resource(path),
+            None,
+            theme,
+            overlays,
+        ),
+        Some(crate::dock::PaneTab::Folders) => render_surface(
+            state,
+            window_view,
+            cx,
+            window_key,
+            &ActiveSurface::FolderBrowser,
+            None,
+            theme,
+            overlays,
+        ),
+        Some(crate::dock::PaneTab::Problems) => render_surface(
+            state,
+            window_view,
+            cx,
+            window_key,
+            &ActiveSurface::Problems,
+            None,
+            theme,
+            overlays,
+        ),
+        Some(crate::dock::PaneTab::Review) => render_surface(
+            state,
+            window_view,
+            cx,
+            window_key,
+            &ActiveSurface::Review,
+            None,
+            theme,
+            overlays,
+        ),
+        Some(crate::dock::PaneTab::Settings) => {
+            crate::settings_host::panel_view(window_view, cx, window_key)
+        }
+        None => crate::view::empty_state(theme),
+    };
+
+    col()
+        .key(slot.key())
+        .w_full()
+        .h_full()
+        .min_w(0.0)
+        .min_h(0.0)
+        .on_any_press(move |s: &mut WorkbenchState, _btn, _ev, _tx| {
+            if let Some(w) = s.windows.get_mut(&k_focus_pane)
+                && w.sub.dock.active_pane != slot
+            {
+                w.sub.dock.active_pane = slot;
+                crate::workbench_host::sync_active_surface_from_dock(w);
+            }
+        })
+        .child(pane_header)
+        .child(body)
+}
+
+pub(crate) fn pane_tab_title(window_view: &WindowView<'_>, tab: &crate::dock::PaneTab) -> String {
+    match tab {
+        crate::dock::PaneTab::Document(id) => window_view
+            .document_path(*id)
+            .map_or_else(|| "Untitled".to_owned(), |p| p.file_name().to_owned()),
+        crate::dock::PaneTab::Pdf(p) | crate::dock::PaneTab::Resource(p) => {
+            p.file_name().to_owned()
+        }
+        crate::dock::PaneTab::Folders => tr("folders.title"),
+        crate::dock::PaneTab::Problems => tr("panels.problems"),
+        crate::dock::PaneTab::Review => tr("review.title"),
+        crate::dock::PaneTab::Settings => tr("settings.title"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_surface(
+    state: &WorkbenchState,
+    window_view: &WindowView<'_>,
+    _cx: &mut Cx<WorkbenchState>,
+    window_key: &str,
+    surface: &ActiveSurface,
+    doc_override: Option<DocumentId>,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) -> El {
+    let window = window_view.window;
+    match surface {
         ActiveSurface::FolderBrowser => {
             let k_read = window_key.to_owned();
             let k_write = window_key.to_owned();
@@ -697,7 +995,7 @@ pub(crate) fn main_surface_view(
             )
         }
         ActiveSurface::Document | ActiveSurface::Settings => {
-            let active = window_view.active_document();
+            let active = doc_override.or_else(|| window_view.active_document());
             let Some(doc_id) = active else {
                 return crate::view::empty_state(theme);
             };
@@ -782,11 +1080,24 @@ fn location_bar_for_path(
     })
 }
 
+/// Resolves the visible primary surface, treating a closed Settings panel as
+/// returning to `ActiveSurface::Document` even when closed from its own button.
+#[must_use]
+pub(crate) fn effective_surface(window: &crate::state::WindowState) -> ActiveSurface {
+    if window.settings_panel.is_open() {
+        ActiveSurface::Settings
+    } else if matches!(window.sub.active_surface, ActiveSurface::Settings) {
+        ActiveSurface::Document
+    } else {
+        window.sub.active_surface.clone()
+    }
+}
+
 /// Renders the bottom status bar combining `status_chrome::status_bar_view`
 /// (with Task Center + Notification Center popovers) and the preserved
 /// `document-status` / `status-message` notice region.
 pub(crate) fn status_bar_section(
-    state: &WorkbenchState,
+    _state: &WorkbenchState,
     window_view: &WindowView<'_>,
     window_key: &str,
     active: Option<DocumentId>,
@@ -795,7 +1106,8 @@ pub(crate) fn status_bar_section(
 ) -> El {
     let window = window_view.window;
     let plugins = window.settings_panel.applied_settings().plugins;
-    let active_path = match &window.sub.active_surface {
+    let surface = effective_surface(window);
+    let active_path = match &surface {
         ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) => Some(p.as_str().to_owned()),
         ActiveSurface::Document => active
             .and_then(|id| window_view.document_path(id))
@@ -803,7 +1115,7 @@ pub(crate) fn status_bar_section(
         _ => None,
     };
     let dirty = active.is_some_and(|id| window_view.document_is_dirty(id).unwrap_or(false));
-    let target = match &window.sub.active_surface {
+    let target = match &surface {
         ActiveSurface::Document => active.and_then(|id| {
             let (doc, pane) = window_view.document_and_pane(id)?;
             let is_md = window_view
@@ -842,15 +1154,7 @@ pub(crate) fn status_bar_section(
         _ => None,
     };
 
-    let feishu_status = match window.sub.feishu.link_status(&state.workspace, active) {
-        crate::feishu_panel::FeishuLinkStatus::Unlinked => None,
-        crate::feishu_panel::FeishuLinkStatus::Synced => Some(FeishuSyncBadge::Synced),
-        crate::feishu_panel::FeishuLinkStatus::LocalChanges => Some(FeishuSyncBadge::LocalChanges),
-        crate::feishu_panel::FeishuLinkStatus::RemoteUpdated => {
-            Some(FeishuSyncBadge::RemoteUpdated)
-        }
-        crate::feishu_panel::FeishuLinkStatus::Conflict => Some(FeishuSyncBadge::Conflict),
-    };
+    let feishu_status = window.sub.cached_feishu_status;
 
     let props = StatusBarProps {
         viewport_width: window.sub.viewport_width,

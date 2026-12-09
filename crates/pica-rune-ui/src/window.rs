@@ -241,11 +241,24 @@ pub(crate) fn request_workspace_quit(state: &mut WorkbenchState, tx: &mut Tx) {
 
 /// Opens another native window on this same folder and shared document registry.
 pub(crate) fn open_workspace_window(state: &mut WorkbenchState, tx: &mut Tx) {
+    open_workspace_window_with_path(state, None, tx);
+}
+
+/// Opens a new shared window over the current workspace, optionally opening
+/// `initial_path` inside that newly created window.
+pub(crate) fn open_workspace_window_with_path(
+    state: &mut WorkbenchState,
+    initial_path: Option<&str>,
+    tx: &mut Tx,
+) {
     let source = WorkbenchState::event_key(tx).to_owned();
     let key = state.allocate_window_key(&source);
     if let Err(error) = state.add_window(&key) {
         state.route(&source, |window| window.report(error));
         return;
+    }
+    if let Some(path) = initial_path {
+        let _ = crate::workbench_host::open_workspace_path(state, &key, path, false, tx);
     }
     tx.open_shared_window(shared_window(key));
 }

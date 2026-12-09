@@ -1634,21 +1634,14 @@ fn gallery_card<S: 'static>(
 
     let border_color = if selected {
         focus_color(theme)
-    } else if hovered {
-        theme.accent.alpha(0.55)
     } else {
         theme.rule
     };
-    let shadow_alpha = match (theme.dark, hovered) {
-        (true, true) => 0.36,
-        (true, false) => 0.22,
-        (false, true) => 0.14,
-        (false, false) => 0.06,
-    };
+    let shadow_alpha = if theme.dark { 0.22 } else { 0.06 };
     let shadow = Shadow {
         x: 0.0,
-        y: if hovered { 8.0 } else { 2.0 },
-        blur: if hovered { 20.0 } else { 6.0 },
+        y: 2.0,
+        blur: 6.0,
         spread: -2.0,
         color: Color::BLACK.alpha(shadow_alpha),
         inset: false,
@@ -1688,38 +1681,33 @@ fn gallery_card<S: 'static>(
         );
     }
 
-    let (path_hover, write_hover) = (entry.path.clone(), write.clone());
-    let mut outer = wire_entry_clicks(
+    let _ = hovered;
+    let outer = wire_entry_clicks(
         col()
             .role("button")
             .label(entry.name.clone())
             .size(GALLERY_CARD_WIDTH, GALLERY_CARD_HEIGHT)
             .cursor(Cursor::Pointer)
-            .offset(0.0, if hovered { -2.5 } else { 0.0 })
-            .offset_motion(Spring::snappy(0.22, 0.0))
             .hover_motion(Spring::snappy(0.18, 0.0), Spring::smooth(0.22, 0.0))
-            .press_scale(0.985)
-            .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
-                let fb = write_hover(s);
-                if inside {
-                    fb.hovered_path = Some(path_hover.clone());
-                } else if fb.hovered_path.as_deref() == Some(path_hover.as_str()) {
-                    fb.hovered_path = None;
-                }
-            }),
+            .press_scale(0.985),
         entry.path.clone(),
         write,
         on_action,
     );
     if is_dir {
-        // Subtle stacked-card tab bar evokes a physical folder holding notes.
-        outer = outer.child(
-            row().w_full().px(14.0).child(
-                el().w_full()
-                    .h(5.0)
-                    .radius(4.0)
-                    .fill(theme.accent.alpha(if theme.dark { 0.24 } else { 0.18 })),
-            ),
+        // Clean folder-accent top rim inside the card stack.
+        body = body.border_sides(
+            [
+                2.5,
+                if selected { 1.5 } else { 1.0 },
+                if selected { 1.5 } else { 1.0 },
+                if selected { 1.5 } else { 1.0 },
+            ],
+            if selected {
+                focus_color(theme)
+            } else {
+                theme.accent.alpha(if theme.dark { 0.55 } else { 0.45 })
+            },
         );
     }
     outer.child(body)

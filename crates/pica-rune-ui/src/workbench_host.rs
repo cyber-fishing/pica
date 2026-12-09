@@ -245,6 +245,15 @@ pub(crate) struct WindowSubsystems {
     pub(crate) return_origin: Option<ReturnOrigin>,
     /// Optional waker copy for tabs created lazily (PDF / Resource).
     pub(crate) waker: Option<Waker>,
+    /// Deferred startup session loaded from disk and restored in `App::on_ready`
+    /// after Frame 1 with `tx.instant()`.
+    pub(crate) pending_startup_session: Option<pica_settings::SessionState>,
+    /// Cached Feishu link badge updated in `poll_all` (zero disk I/O in `view()`).
+    pub(crate) cached_feishu_status: Option<crate::status_chrome::FeishuSyncBadge>,
+    /// Last `(doc_id, revision)` whose media embeds were synchronized off-view.
+    pub(crate) last_media_sync: Option<(pica_workspace::DocumentId, u64)>,
+    /// Whether deferred post-first-frame startup (`on_app_ready`) has already run.
+    pub(crate) startup_ready_done: bool,
 }
 
 impl WindowSubsystems {
@@ -275,10 +284,11 @@ impl WindowSubsystems {
         let publish_registry = Arc::new(PublishRegistry::builtin());
         let publish_sidebar = PublishSidebarState::new(root.clone(), config, publish_registry);
 
-        let (recovery, session_persistence) = if isolated {
+        let (recovery, session_persistence, pending_startup_session) = if isolated {
             (
                 RecoveryController::disabled(),
                 SessionPersistence::in_memory(),
+                None,
             )
         } else {
             let data_dir = user_data_dir();
@@ -286,19 +296,18 @@ impl WindowSubsystems {
                 .parent()
                 .map_or_else(|| data_dir.clone(), Path::to_path_buf);
             let recovery = RecoveryController::open(data_dir.join("recovery"));
-            let (session_persistence, _session) =
+            let (session_persistence, session) =
                 SessionPersistence::load_for_workspace(&config_dir, &root, auxiliary);
             files_panel
                 .restore_gitignore_visibility(session_persistence.show_gitignored, workspace);
-            (recovery, session_persistence)
+            let pending = (!auxiliary && !session.panes.is_empty()).then_some(session);
+            (recovery, session_persistence, pending)
         };
 
         let feishu = if isolated {
             FeishuHostState::with_store_root(root.join(".pica-test-feishu"))
         } else {
-            let mut host = FeishuHostState::new();
-            host.reload_links(workspace);
-            host
+            FeishuHostState::new()
         };
 
         Self {
@@ -340,6 +349,10 @@ impl WindowSubsystems {
             last_theme_key: None,
             return_origin: None,
             waker: None,
+            pending_startup_session,
+            cached_feishu_status: None,
+            last_media_sync: None,
+            startup_ready_done: isolated,
         }
     }
 
@@ -478,6 +491,20 @@ pub(crate) fn poll_all(
 ) -> bool {
     let mut changed = false;
 
+    // 0. Run deferred post-first-frame startup once after Frame 1 (`tx.instant()`).
+    if window_key == crate::state::MAIN_WINDOW_KEY
+        && state
+            .windows
+            .get(window_key)
+            .is_some_and(|w| !w.sub.startup_ready_done)
+    {
+        if let Some(w) = state.windows.get_mut(window_key) {
+            w.sub.startup_ready_done = true;
+        }
+        on_app_ready(state, tx);
+        changed = true;
+    }
+
     // 1. Poll shared app-level hosts (islands, GitHub, IPC/MCP).
     changed |= state.app.islands.poll(tx.scale().max(1.0));
     changed |= state.app.github.poll(now, Some(tx));
@@ -526,7 +553,8 @@ pub(crate) fn poll_all(
                     let _ = open_workspace_path(state, window_key, rel, false, tx);
                 }
             }
-            IpcEvent::LiveMcpMessage { .. } => {
+            IpcEvent::LiveMcpMessage { payload, .. } => {
+                let _ = state.app.mcp_server.handle_live_message(1, &payload);
                 if let Some(w) = state.windows.get_mut(window_key) {
                     w.sub.review.notify_changed(&mut state.app.mcp_server);
                 }
@@ -604,6 +632,53 @@ pub(crate) fn poll_all(
             window
                 .search_host
                 .schedule_outline(&state.workspace, active_path.as_ref(), active_rev);
+
+        // Synchronize active document media embeds and Feishu link badge off-view
+        // so `view()` performs zero filesystem I/O.
+        let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
+        if let Some(id) = active_id
+            && let Some(rev) = active_rev
+        {
+            let rev_u64 = rev.get();
+            if note_media_enabled && window.sub.last_media_sync != Some((id, rev_u64)) {
+                window.sub.last_media_sync = Some((id, rev_u64));
+                if let Some(doc) = state.workspace.document(id)
+                    && let Some(pane_id) = window.pane.pane(id)
+                    && let Some(pane) = doc.pane(pane_id)
+                    && let Some(path) = active_path.as_ref()
+                {
+                    let embeds = crate::rich_islands::media::detect_media_embeds(doc, pane);
+                    if !embeds.is_empty() {
+                        state.app.islands.media.sync_media(
+                            window_key,
+                            path.as_str(),
+                            rev,
+                            &state.workspace.media_files(path),
+                            &embeds,
+                            crate::rich_islands::media::IMAGE_BOX_POINTS,
+                        );
+                    }
+                }
+            }
+            window.sub.cached_feishu_status =
+                match window.sub.feishu.link_status(&state.workspace, Some(id)) {
+                    crate::feishu_panel::FeishuLinkStatus::Unlinked => None,
+                    crate::feishu_panel::FeishuLinkStatus::Synced => {
+                        Some(crate::status_chrome::FeishuSyncBadge::Synced)
+                    }
+                    crate::feishu_panel::FeishuLinkStatus::LocalChanges => {
+                        Some(crate::status_chrome::FeishuSyncBadge::LocalChanges)
+                    }
+                    crate::feishu_panel::FeishuLinkStatus::RemoteUpdated => {
+                        Some(crate::status_chrome::FeishuSyncBadge::RemoteUpdated)
+                    }
+                    crate::feishu_panel::FeishuLinkStatus::Conflict => {
+                        Some(crate::status_chrome::FeishuSyncBadge::Conflict)
+                    }
+                };
+        } else {
+            window.sub.cached_feishu_status = None;
+        }
 
         // Quick Open, Folder Browser, Problems, Review.
         changed |= window.sub.quick_open.poll();
@@ -1131,9 +1206,14 @@ pub(crate) fn dispatch_command_effect(
                         .get(&key)
                         .map(|w| w.settings_panel.applied_settings().mcp)
                         .unwrap_or_default();
-                    match host.app.workspace_pool.attach(&folder, &mcp_settings) {
-                        Ok(_) => {
+                    let _ = host.app.workspace_pool.attach(&folder, &mcp_settings);
+                    match host.switch_workspace(&folder) {
+                        Ok(()) => {
                             if let Some(w) = host.windows.get_mut(&key) {
+                                w.sub.session_persistence.record_recent(
+                                    folder.clone(),
+                                    pica_settings::RecentKind::Folder,
+                                );
                                 w.sub.toasts.push_info(
                                     format!("Opened workspace {}", folder.display()),
                                     tx.clock(),
@@ -1165,16 +1245,30 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::SplitRight => {
             if let Some(window) = state.windows.get_mut(window_key) {
-                let active = window.sub.dock.active_pane;
-                let _ = window
+                let current_tab = window
                     .sub
                     .dock
-                    .split_pane(active, rune_kit::DockEdge::Right);
+                    .active_tab()
+                    .cloned()
+                    .or_else(|| window.pane.tabs().active().map(PaneTab::Document));
+                let active = window.sub.dock.active_pane;
+                if let Some(new_slot) = window
+                    .sub
+                    .dock
+                    .split_pane(active, rune_kit::DockEdge::Right)
+                    && let Some(tab) = current_tab
+                    && !tab.is_singleton()
+                    && let Some(pane) = window.sub.dock.panes.get_mut(&new_slot)
+                {
+                    pane.open_tab(tab, false, None);
+                }
             }
         }
         CommandEffect::FocusNextPane => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.dock.focus_next_pane();
+            if let Some(window) = state.windows.get_mut(window_key)
+                && window.sub.dock.focus_next_pane()
+            {
+                sync_active_surface_from_dock(window);
             }
         }
         CommandEffect::ReopenClosedTab => {
@@ -1600,8 +1694,7 @@ pub(crate) fn dispatch_files_action(
             let _ = open_workspace_path(state, window_key, &path, false, tx);
         }
         FilesAction::OpenNewWindow(path) => {
-            crate::window::open_workspace_window(state, tx);
-            let _ = open_workspace_path(state, window_key, &path, false, tx);
+            crate::window::open_workspace_window_with_path(state, Some(&path), tx);
         }
         FilesAction::PlayMedia(path) => {
             if open_workspace_path(state, window_key, &path, false, tx).is_ok()
@@ -2051,7 +2144,30 @@ pub(crate) fn dispatch_feishu_action(
         FeishuHostAction::OpenNote(path) => {
             let _ = open_workspace_path(state, window_key, &path, false, tx);
         }
-        FeishuHostAction::ApplyPulledText { .. } => {}
+        FeishuHostAction::ApplyPulledText { path, text } => {
+            if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
+                state.route(window_key, |w| {
+                    if let Some(doc_id) = w.active_document()
+                        && let Some(pane_id) = w.window.pane.pane(doc_id)
+                        && let Some(doc) = w.workspace.document_mut(doc_id)
+                    {
+                        let end = doc.text().end();
+                        let rev = doc.revision();
+                        let edit =
+                            pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
+                                pica_buffer::BufferOffset::ZERO..end,
+                                text,
+                            )]);
+                        let _ = doc.commit(
+                            Some(pane_id),
+                            &edit,
+                            Some(rev),
+                            pica_buffer::Timestamp::from_millis(0),
+                        );
+                    }
+                });
+            }
+        }
         FeishuHostAction::Toast(msg) => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
@@ -2505,5 +2621,244 @@ fn open_disk_comparison_for_active(state: &mut WorkbenchState, window_key: &str)
             &disk,
             &mine,
         );
+    }
+}
+
+/// Deferred post-first-frame startup (`App::on_ready`): restores persisted
+/// workspace tabs (when no explicit CLI document was opened), reloads Feishu
+/// link metadata off the critical first-frame path, and surfaces any crash
+/// recovery report — landing with `tx.instant()` so launch stays still.
+pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
+    let key = crate::state::MAIN_WINDOW_KEY;
+    let has_open_doc = state
+        .windows
+        .get(key)
+        .is_some_and(|w| w.pane.tabs().active().is_some());
+    let pending = state
+        .windows
+        .get_mut(key)
+        .and_then(|w| w.sub.pending_startup_session.take());
+    if let Some(window) = state.windows.get_mut(key) {
+        window.sub.feishu.reload_links(&state.workspace);
+    }
+    if !has_open_doc && let Some(session) = pending {
+        for (pane_idx, pane_sess) in session.panes.iter().enumerate() {
+            if pane_idx > 0
+                && let Some(window) = state.windows.get_mut(key)
+            {
+                let active = window.sub.dock.active_pane;
+                let _ = window
+                    .sub
+                    .dock
+                    .split_pane(active, rune_kit::DockEdge::Right);
+            }
+            let mut active_path = None;
+            for (tab_idx, tab) in pane_sess.tabs.iter().enumerate() {
+                let _ = open_workspace_path(state, key, &tab.path, false, tx);
+                if pane_sess.active == Some(tab_idx) {
+                    active_path = Some(tab.path.as_str());
+                }
+            }
+            if let Some(path) = active_path {
+                let _ = open_workspace_path(state, key, path, false, tx);
+            }
+        }
+    }
+    if let Some(window) = state.windows.get_mut(key)
+        && let Some(report) = window.sub.recovery.startup_report()
+        && !report.drafts.is_empty()
+    {
+        let count = report.drafts.len();
+        window.sub.notifications.show_global(
+            pica_workbench::NoticeKind::Recovery,
+            pica_workbench::NoticeSeverity::Warning,
+            format!("{count} crash recovery draft(s) available"),
+            "Unsaved changes from an earlier session were preserved in recovery storage.",
+        );
+    }
+    tx.instant();
+}
+
+/// Follows a Markdown link clicked with `Mod+Click`: opens `http(s)://`/`mailto:`
+/// externally via `tx.open_url`, or resolves a workspace-relative path against
+/// the active document's folder.
+pub(crate) fn follow_document_link(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    target: &str,
+    tx: &mut Tx,
+) {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return;
+    }
+    if trimmed.starts_with("http://")
+        || trimmed.starts_with("https://")
+        || trimmed.starts_with("mailto:")
+    {
+        let _ = tx.open_url(trimmed);
+        return;
+    }
+    let clean = trimmed.split('#').next().unwrap_or(trimmed);
+    let base_dir = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.pane.tabs().active())
+        .and_then(|id| state.workspace.document_path(id))
+        .and_then(|p| p.as_str().rsplit_once('/').map(|(dir, _)| dir.to_owned()));
+    let candidate = if let Some(dir) = base_dir
+        && !clean.starts_with('/')
+    {
+        format!("{dir}/{clean}")
+    } else {
+        clean.trim_start_matches('/').to_owned()
+    };
+    let _ = open_workspace_path(state, window_key, &candidate, false, tx);
+}
+
+/// Synchronizes `window.sub.active_surface` and `window.pane` active tab from
+/// `window.sub.dock`'s active pane & active tab.
+pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowState) {
+    let Some(tab) = window.sub.dock.active_tab().cloned() else {
+        return;
+    };
+    match tab {
+        PaneTab::Document(id) => {
+            window.settings_panel.set_open(false);
+            window.sub.active_surface = ActiveSurface::Document;
+            let _ = window.pane.activate(id);
+        }
+        PaneTab::Pdf(path) => {
+            window.settings_panel.set_open(false);
+            window.sub.active_surface = ActiveSurface::Pdf(path);
+        }
+        PaneTab::Resource(path) => {
+            window.settings_panel.set_open(false);
+            window.sub.active_surface = ActiveSurface::Resource(path);
+        }
+        PaneTab::Folders => {
+            window.settings_panel.set_open(false);
+            window.sub.active_surface = ActiveSurface::FolderBrowser;
+        }
+        PaneTab::Problems => {
+            window.settings_panel.set_open(false);
+            window.sub.active_surface = ActiveSurface::Problems;
+        }
+        PaneTab::Review => {
+            window.settings_panel.set_open(false);
+            window.sub.active_surface = ActiveSurface::Review;
+        }
+        PaneTab::Settings => {
+            window.settings_panel.set_open(true);
+            window.sub.active_surface = ActiveSurface::Settings;
+        }
+    }
+}
+
+/// Activates a specific `PaneTab` inside `slot` and focuses that split pane.
+pub(crate) fn activate_pane_tab(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tab: &PaneTab,
+    tx: &mut Tx,
+) {
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.dock.active_pane = slot;
+        if let Some(pane) = window.sub.dock.panes.get_mut(&slot)
+            && let Some(handle) = pane.handle_of(tab)
+        {
+            pane.strip.activate(handle);
+        }
+        sync_active_surface_from_dock(window);
+        window
+            .sub
+            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+    }
+    if matches!(tab, PaneTab::Document(_)) {
+        tx.focus(crate::view::EDITOR_KEY, false);
+    }
+}
+
+/// Closes a specific `PaneTab` inside `slot` (with dirty protection for documents).
+pub(crate) fn close_pane_tab(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    tab: &PaneTab,
+) {
+    match tab {
+        PaneTab::Document(id) => {
+            let id = *id;
+            let closed_info = state.route(window_key, |w| {
+                let path = w.document_path(id).map(|p| p.as_str().to_owned());
+                let proj = w
+                    .projection()
+                    .unwrap_or(pica_editor::ProjectionPolicy::RawSource);
+                if w.close(id).is_ok() {
+                    Some((path, proj))
+                } else {
+                    None
+                }
+            });
+            if let Some(Some((Some(path), projection))) = closed_info {
+                state.app.islands.remove_document(&path);
+                if let Some(w) = state.windows.get_mut(window_key) {
+                    w.sub.dock.closed.push(crate::dock::ClosedTab {
+                        pane: slot,
+                        target: ClosedTabTarget::Path(path),
+                        projection,
+                    });
+                    sync_active_surface_from_dock(w);
+                }
+            }
+        }
+        PaneTab::Pdf(path) => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                if let Some(pane) = w.sub.dock.panes.get_mut(&slot) {
+                    pane.close_tab(tab);
+                }
+                let still_open = w.sub.dock.panes.values().any(|p| p.contains(tab));
+                if !still_open {
+                    w.sub.pdf_tabs.remove(path);
+                }
+                w.sub.dock.closed.push(crate::dock::ClosedTab {
+                    pane: slot,
+                    target: ClosedTabTarget::Path(path.as_str().to_owned()),
+                    projection: pica_editor::ProjectionPolicy::RawSource,
+                });
+                sync_active_surface_from_dock(w);
+            }
+        }
+        PaneTab::Resource(path) => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                if let Some(pane) = w.sub.dock.panes.get_mut(&slot) {
+                    pane.close_tab(tab);
+                }
+                let still_open = w.sub.dock.panes.values().any(|p| p.contains(tab));
+                if !still_open {
+                    w.sub.resource_tabs.remove(path);
+                }
+                w.sub.dock.closed.push(crate::dock::ClosedTab {
+                    pane: slot,
+                    target: ClosedTabTarget::Path(path.as_str().to_owned()),
+                    projection: pica_editor::ProjectionPolicy::RawSource,
+                });
+                sync_active_surface_from_dock(w);
+            }
+        }
+        PaneTab::Settings | PaneTab::Problems | PaneTab::Review | PaneTab::Folders => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                if matches!(tab, PaneTab::Settings) {
+                    w.settings_panel.set_open(false);
+                }
+                w.sub.dock.close_singleton(tab);
+                if w.sub.dock.active_tab().is_none() {
+                    w.sub.active_surface = ActiveSurface::Document;
+                } else {
+                    sync_active_surface_from_dock(w);
+                }
+            }
+        }
     }
 }

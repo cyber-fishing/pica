@@ -1141,6 +1141,19 @@ pub(crate) fn view<S: 'static>(
         (active_sec.is_none() || active_sec == Some(sec)) && sec.matches_query(query)
     };
 
+    let card = |content: El| {
+        col()
+            .w_full()
+            .max_w(720.0)
+            .px(20.0)
+            .py(16.0)
+            .gap(14.0)
+            .radius(10.0)
+            .fill(theme.paper)
+            .border(1.0, theme.rule)
+            .child(content)
+    };
+
     let mut body = col()
         .key(SETTINGS_BODY_KEY)
         .role("region")
@@ -1148,69 +1161,79 @@ pub(crate) fn view<S: 'static>(
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(20.0)
+        .pr(12.0)
+        .pb(20.0)
+        .gap(14.0)
         .scroll(ScrollSpec::default());
 
     if show(SettingsSection::Appearance) {
-        body = body
-            .child(section(
-                "Appearance",
-                "Follow the system appearance, or keep light or dark explicitly.",
-                theme,
-            ))
-            .child(choices);
+        body = body.child(card(
+            col()
+                .w_full()
+                .gap(12.0)
+                .child(section(
+                    "Appearance",
+                    "Follow the system appearance, or keep light or dark explicitly.",
+                    theme,
+                ))
+                .child(choices),
+        ));
     }
     if show(SettingsSection::Typography) {
-        body = body
-            .child(section(
-                "Typography",
-                "Persisted document metrics; every value is validated by pica-settings.",
-                theme,
-            ))
-            .child(numbers)
-            .child(sample);
+        body = body.child(card(
+            col()
+                .w_full()
+                .gap(12.0)
+                .child(section(
+                    "Typography",
+                    "Persisted document metrics; every value is validated by pica-settings.",
+                    theme,
+                ))
+                .child(numbers)
+                .child(sample),
+        ));
     }
     if show(SettingsSection::General) {
-        body = body.child(crate::settings_sections::general_section(
+        body = body.child(card(crate::settings_sections::general_section(
             panel,
             theme,
             Rc::clone(&lens),
-        ));
+        )));
     }
     if show(SettingsSection::Editor) {
-        body = body.child(crate::settings_sections::editor_section(
+        body = body.child(card(crate::settings_sections::editor_section(
             panel,
             theme,
             Rc::clone(&lens),
-        ));
+        )));
     }
     if show(SettingsSection::Files) {
-        body = body.child(crate::settings_sections::files_section(
+        body = body.child(card(crate::settings_sections::files_section(
             panel,
             theme,
             Rc::clone(&lens),
-        ));
+        )));
     }
     if show(SettingsSection::Git) {
-        body = body.child(crate::settings_sections::git_section(
+        body = body.child(card(crate::settings_sections::git_section(
             panel,
             theme,
             Rc::clone(&lens),
-        ));
+        )));
     }
     if show(SettingsSection::Export) {
-        body = body.child(crate::settings_sections::export_section(
+        body = body.child(card(crate::settings_sections::export_section(
             panel,
             theme,
             Rc::clone(&lens),
-        ));
+        )));
     }
     if show(SettingsSection::Keybindings) {
-        body = body.child(crate::settings_sections::keybindings_section(
+        body = body.child(card(crate::settings_sections::keybindings_section(
             panel,
             theme,
             Rc::clone(&lens),
-        ));
+        )));
     }
     if show(SettingsSection::Plugins) {
         body = body.child(crate::settings_sections::plugins_section(
@@ -1256,6 +1279,10 @@ pub(crate) fn view<S: 'static>(
         .on_edit(move |host| search_lens(host).search_edit());
 
     let rail = crate::settings_sections::navigation_rail(panel, theme, Rc::clone(&lens));
+    let kit = theme.kit();
+    let scrolled_body = rune_kit::scroll_bar(&kit, SETTINGS_BODY_KEY, "settings-scrollbar", body)
+        .grow(1.0)
+        .min_h(0.0);
     let content_split = row()
         .w_full()
         .grow(1.0)
@@ -1263,7 +1290,7 @@ pub(crate) fn view<S: 'static>(
         .gap(16.0)
         .child(rail)
         .child(el().w(1.0).h_full().fill(theme.rule))
-        .child(body);
+        .child(scrolled_body);
 
     let mut footer = col().w_full().gap(8.0);
     if let Some(note) = panel.preview_note() {
@@ -1296,8 +1323,19 @@ pub(crate) fn view<S: 'static>(
     }
 
     let save_lens = Rc::clone(&lens);
-    let save = control_button(SETTINGS_SAVE_KEY, "Save settings", theme)
+    let save = row()
+        .key(SETTINGS_SAVE_KEY)
+        .role("button")
+        .label("Save settings")
+        .focusable(true)
         .default_button()
+        .h(32.0)
+        .px(14.0)
+        .center()
+        .radius(6.0)
+        .fill(theme.accent)
+        .hover(theme.accent.alpha(0.9))
+        .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |host, tx| {
             let panel = save_lens(host);
             if panel.save() {
@@ -1306,7 +1344,13 @@ pub(crate) fn view<S: 'static>(
                 let message = error.to_owned();
                 tx.announce(message, LiveRegion::Assertive);
             }
-        });
+        })
+        .child(
+            text("Save settings")
+                .font(theme.ui)
+                .color(theme.paper)
+                .a11y_hidden(),
+        );
     let cancel_lens = Rc::clone(&lens);
     let cancel = control_button(SETTINGS_CANCEL_KEY, "Cancel", theme)
         .on_press_tx(move |host, _tx| cancel_lens(host).reload());

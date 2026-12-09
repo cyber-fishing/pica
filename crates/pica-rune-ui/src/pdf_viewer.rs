@@ -3040,8 +3040,14 @@ fn pages_viewport_view<S: 'static>(
         .min_h(0.0)
         .fill(theme.sunken)
         .scroll_xy()
-        .on_layout(move |state: &mut S, rect: [f32; 4]| {
-            layout_mut(state).set_viewport(rect[2], rect[3]);
+        .on_layout_tx(move |state: &mut S, rect: [f32; 4], tx: &mut Tx| {
+            let pdf = layout_mut(state);
+            let (pw, ph) = pdf.viewport;
+            if (pw - rect[2]).abs() < 0.5 && (ph - rect[3]).abs() < 0.5 {
+                tx.live_only();
+            } else {
+                pdf.set_viewport(rect[2], rect[3]);
+            }
         })
         .on_scroll_offset(move |pos: ScrollPos| {
             scroll_live.set([

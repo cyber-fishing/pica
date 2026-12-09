@@ -4,6 +4,7 @@
 //! selections and composition ranges. Rune receives only derived snapshots;
 //! its widgets are never a second editable document buffer.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
@@ -95,6 +96,17 @@ struct Composition {
     text: String,
 }
 
+/// Cached semantic document projection keyed by `(document, revision, policy, reveal)`
+/// so chrome repaints and unrelated state updates skip redundant CST projection.
+pub(crate) struct CachedSnapshot {
+    pub(crate) id: DocumentId,
+    pub(crate) revision: u64,
+    pub(crate) policy: ProjectionPolicy,
+    pub(crate) reveal: Vec<Range<BufferOffset>>,
+    pub(crate) snapshot: crate::document::DocumentSnapshot,
+    pub(crate) display_map: pica_editor::DisplayMap,
+}
+
 /// UI-local state for one native window over the shared workspace.
 pub(crate) struct WindowState {
     pub(crate) pane: WorkspacePane,
@@ -124,6 +136,8 @@ pub(crate) struct WindowState {
     pub(crate) pointer_anchor: Option<pica_buffer::BufferOffset>,
     /// Tracks recent primary press time, window position, and multi-click count (1..=3).
     pub(crate) last_pointer_press: Option<(std::time::Instant, [f32; 2], u8)>,
+    /// Cached derived document snapshot & DisplayMap to avoid per-frame CST rebuilds.
+    pub(crate) snapshot_cache: RefCell<Option<CachedSnapshot>>,
     /// Full-parity workbench subsystems (Files, Folders, PDF, Resource, Problems,
     /// Review, Git, Publish, Export, Site, Feishu, Tasks, Toasts, Persistence, Dock).
     pub(crate) sub: crate::workbench_host::WindowSubsystems,
@@ -153,6 +167,7 @@ impl WindowState {
             settings_panel: crate::settings::SettingsPanel::new(key, settings),
             pointer_anchor: None,
             last_pointer_press: None,
+            snapshot_cache: RefCell::new(None),
             sub: crate::workbench_host::WindowSubsystems::new(
                 workspace, &applied, isolated, auxiliary,
             ),
@@ -206,6 +221,8 @@ pub(crate) trait WindowHost: 'static {
     fn search_mut(&mut self, key: &str) -> Option<&mut crate::workspace_search::WorkspaceSearch>;
     fn settings_panel_mut(&mut self, key: &str) -> Option<&mut crate::settings::SettingsPanel>;
     fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx);
+    /// Follows an inline Markdown link target (`http(s)://` or workspace-relative path).
+    fn follow_link(&mut self, _target: &str, _tx: &mut rune::Tx) {}
     fn route<R>(
         &mut self,
         key: &str,
@@ -245,6 +262,11 @@ impl WindowHost for WorkbenchState {
     fn command_effect(&mut self, effect: crate::commands::CommandEffect, tx: &mut rune::Tx) {
         let key = Self::event_key(tx).to_owned();
         crate::workbench_host::dispatch_command_effect(self, &key, effect, tx);
+    }
+
+    fn follow_link(&mut self, target: &str, tx: &mut rune::Tx) {
+        let key = Self::event_key(tx).to_owned();
+        crate::workbench_host::follow_document_link(self, &key, target, tx);
     }
 
     fn route<R>(
@@ -421,6 +443,51 @@ impl WorkbenchState {
             isolated,
             app,
         })
+    }
+
+    /// Switches the active workspace directory cleanly when no unsaved edits exist.
+    pub(crate) fn switch_workspace(&mut self, folder: &Path) -> Result<(), WorkbenchError> {
+        if let Some((_id, path)) = self.workspace.open_documents().find_map(|(id, path)| {
+            self.workspace
+                .document(id)
+                .is_some_and(DocumentSession::is_dirty)
+                .then(|| (id, path.clone()))
+        }) {
+            return Err(WorkbenchError::UnsavedChanges { path });
+        }
+        let next_workspace = WorkspaceSession::open(folder, WorkspaceConfig::default())?;
+        let applied = self.settings.borrow().applied().clone();
+        self.workspace = next_workspace;
+        self.app.islands.clear_all();
+        if let Ok(mcp_ws) =
+            WorkspaceSession::open(self.workspace.root(), WorkspaceConfig::default())
+        {
+            let mcp_config = pica_mcp::ServerConfig {
+                mode: crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
+                ..pica_mcp::ServerConfig::default()
+            };
+            let mut server = pica_mcp::McpServer::new(mcp_ws, mcp_config);
+            server.set_agent_review(applied.mcp.allow_agent_review);
+            self.app.mcp_server = server;
+        }
+        let keys: Vec<String> = self.windows.keys().cloned().collect();
+        for key in keys {
+            let auxiliary = key != MAIN_WINDOW_KEY;
+            let mut next_win = WindowState::new(
+                &self.workspace,
+                &key,
+                self.settings.clone(),
+                self.isolated,
+                auxiliary,
+            )?;
+            if let Some(waker) = self.search_waker.clone() {
+                next_win.search_host.install_waker(waker.clone());
+                next_win.settings_panel.install_waker(waker.clone());
+                next_win.sub.install_waker(waker);
+            }
+            self.windows.insert(key, next_win);
+        }
+        Ok(())
     }
 
     pub(crate) fn add_window(&mut self, key: &str) -> Result<(), WorkbenchError> {
@@ -699,14 +766,19 @@ impl WindowViewMut<'_> {
     /// or cannot be opened as a document.
     pub fn open_markdown(&mut self, relative: &str) -> Result<DocumentId, WorkbenchError> {
         self.ime_cancel();
-        self.window
+        let id = self
+            .window
             .pane
             .open_markdown(self.workspace, relative)
             .map_err(|error| match error {
                 WorkspacePaneError::Workspace(error) => error.into(),
                 WorkspacePaneError::NotMarkdown { path } => WorkbenchError::NotMarkdown { path },
-            })
-            .inspect(|_| self.window.status = None)
+            })?;
+        self.window.status = None;
+        if let Some(pane) = self.window.sub.dock.active_mut() {
+            pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
+        }
+        Ok(id)
     }
 
     /// Opens a search hit or outline entry: activate its document and reveal
@@ -771,6 +843,9 @@ impl WindowViewMut<'_> {
         self.ime_cancel();
         let last = WorkspacePane::is_last_pane(self.workspace, id);
         self.window.pane.detach_pane(self.workspace, id);
+        for pane in self.window.sub.dock.panes.values_mut() {
+            pane.close_tab(&crate::dock::PaneTab::Document(id));
+        }
         if last {
             drop(self.workspace.close_document(id));
         }

@@ -28,8 +28,8 @@ pub(crate) use highlight::{
 #[allow(unused_imports)]
 pub(crate) use math::{
     InlineMathSpan, MAX_SOURCE_BYTES as MAX_MATH_SOURCE_BYTES, MathError, MathKey, MathRaster,
-    MathStore, RenderedMathSvg, block_math_body, block_math_element, inline_math_element,
-    inline_math_spans, render_math_svg,
+    MathStore, RenderedMathSvg, block_math_body, block_math_element, inline_math_box,
+    inline_math_element, inline_math_spans, render_math_svg,
 };
 #[allow(unused_imports)]
 pub(crate) use media::{
@@ -46,6 +46,7 @@ pub(crate) use mermaid::{
 pub(crate) use table::{
     TableActionItem, TableApplyError, TableCallbacks, TableMenuState, TableModel, apply_table_op,
     apply_table_op_at, enter_table_cell, navigate_table, table_action_items, table_island_view,
+    table_island_view_configured,
 };
 
 use rune::Waker;

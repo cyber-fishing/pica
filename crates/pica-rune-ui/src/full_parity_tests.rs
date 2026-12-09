@@ -328,3 +328,45 @@ fn status_bar_and_location_bar_adapt_to_compact_viewport() {
     assert!(has_key(&rt, crate::status_chrome::STATUS_BAR_KEY));
     assert!(has_key(&rt, "document-status"));
 }
+
+#[test]
+fn split_pane_renders_real_rune_kit_dock_and_closes_cleanly() {
+    let (_temp, state) = make_workspace();
+    let mut rt = boot(state, (1280.0, 800.0));
+    let mods = Mods {
+        cmd: cfg!(target_os = "macos"),
+        ctrl: !cfg!(target_os = "macos"),
+        ..Mods::default()
+    };
+    rt.key(KeyEvent {
+        key: Key::Command('\\'),
+        mods,
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.dock.pane_count(), 2);
+    assert!(has_key(&rt, "workbench-dock-main"));
+    assert!(has_key(&rt, "pane-1"));
+    assert!(has_key(&rt, "pane-2"));
+
+    rt.click("pane-2-close-pane");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.dock.pane_count(), 1);
+    assert!(!has_key(&rt, "pane-2"));
+}
+
+#[test]
+fn switch_workspace_rebinds_files_and_workspace_root() {
+    let (_temp1, mut state) = make_workspace();
+    let temp2 = TempDir::new().unwrap();
+    let root2 = temp2.path().join("other-ws");
+    fs::create_dir_all(&root2).unwrap();
+    fs::write(root2.join("fresh.md"), "# Fresh\n").unwrap();
+
+    state.switch_workspace(&root2).unwrap();
+    assert_eq!(state.workspace.root(), root2.canonicalize().unwrap());
+    let id = state.open_markdown("fresh.md").unwrap();
+    assert_eq!(
+        state.document_path(id).map(|p| p.as_str()),
+        Some("fresh.md")
+    );
+}

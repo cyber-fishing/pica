@@ -1880,7 +1880,15 @@ fn image_body<S: 'static>(
         .grow(1.0)
         .w_full()
         .min_h(0.0)
-        .on_layout(move |s: &mut S, rect| layout_lens(s).set_viewport_size([rect[2], rect[3]]))
+        .on_layout_tx(move |s: &mut S, rect, tx| {
+            let tab = layout_lens(s);
+            let prev = tab.viewport_size;
+            if (prev[0] - rect[2]).abs() < 0.5 && (prev[1] - rect[3]).abs() < 0.5 {
+                tx.live_only();
+            } else {
+                tab.set_viewport_size([rect[2], rect[3]]);
+            }
+        })
         .on_wheel(move |s: &mut S, ev, tx| {
             if let Some(action) = wheel_lens(s).handle_image_wheel(ev) {
                 wheel_action(s, action, tx);

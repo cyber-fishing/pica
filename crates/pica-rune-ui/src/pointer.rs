@@ -37,10 +37,15 @@ use rune::{PointerButton, PointerEvent, Tx};
 
 use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
 
-/// Whether a resolved hit starts a caret placement, multi-click, Shift-extend, or drag.
+/// Whether a resolved hit starts a caret placement, multi-click, Shift-extend,
+/// Mod+Click link follow, or drag.
 #[derive(Clone, Copy)]
 enum Hit {
-    Press { clicks: u8, shift: bool },
+    Press {
+        clicks: u8,
+        shift: bool,
+        follow_link: bool,
+    },
     Drag,
 }
 
@@ -79,6 +84,12 @@ pub(crate) fn press<S: WindowHost>(
             next_clicks
         })
         .unwrap_or(1);
+    let mods = tx.mods();
+    let follow_link = if cfg!(any(target_os = "macos", target_os = "ios")) {
+        mods.cmd && !mods.ctrl
+    } else {
+        mods.ctrl
+    };
     let inside = (0.0..=event.w).contains(&event.x) && (0.0..=event.h).contains(&event.y);
     if inside {
         hit::<S>(
@@ -87,7 +98,8 @@ pub(crate) fn press<S: WindowHost>(
             event.window_y,
             Hit::Press {
                 clicks,
-                shift: tx.mods().shift,
+                shift: mods.shift,
+                follow_link,
             },
         );
     }
@@ -127,11 +139,20 @@ fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
                 return;
             };
             let key = S::event_key(tx).to_owned();
+            let mut link_to_follow: Option<String> = None;
             state.route(&key, |window| match mode {
-                Hit::Press { clicks, shift } => {
+                Hit::Press {
+                    clicks,
+                    shift,
+                    follow_link,
+                } => {
                     let Some(hit) = resolve(window, range, at) else {
                         return;
                     };
+                    if follow_link && let Some(target) = link_target_at(window, hit) {
+                        link_to_follow = Some(target);
+                        return;
+                    }
                     window.window.pointer_anchor = Some(hit);
                     if clicks >= 3 {
                         window.select_block_at(hit);
@@ -154,6 +175,9 @@ fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
                     window.select_buffer_range(hit..hit, true);
                 }
             });
+            if let Some(target) = link_to_follow {
+                state.follow_link(&target, tx);
+            }
         });
     });
 }
@@ -188,6 +212,30 @@ fn resolve(
     let end = map.to_display(leaf.end, Bias::Right);
     let offset = DisplayOffset::new(start.get() + local).min(end);
     Some(map.to_buffer(offset, Bias::Right))
+}
+
+/// Finds the link destination covering `hit` in the active document, if any.
+fn link_target_at(window: &WindowViewMut<'_>, hit: BufferOffset) -> Option<String> {
+    let id = window.active_document()?;
+    let (document, pane) = window.document_and_pane(id)?;
+    let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
+    let snap = crate::document::snapshot(document, pane, policy);
+    for block in &snap.blocks {
+        if hit < block.range.start || hit > block.range.end {
+            continue;
+        }
+        for leaf in &block.leaves {
+            for run in &leaf.runs {
+                if hit >= run.range.start
+                    && hit <= run.range.end
+                    && let Some(link) = &run.link
+                {
+                    return Some(link.destination.clone());
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Parses a leaf element key back into the buffer range it was presented
