@@ -658,6 +658,21 @@ pub(crate) fn poll_all(
     }
 
     // 1. Poll shared app-level hosts (islands, GitHub, IPC/MCP).
+    // Track document scroll motion so background RaTeX math / Tree-sitter highlight
+    // completions coalesce into ONE commit after scrolling settles instead of forcing
+    // mid-scroll view rebuilds on every formula landing.
+    const SCROLL_SETTLE_DELAY_SECS: f64 = 0.14;
+    let mut scroll_settle_deadline = 0.0_f64;
+    for w in state.windows.values_mut() {
+        let tick = w.scroll_tick.get();
+        if tick != w.last_polled_scroll_tick {
+            w.last_polled_scroll_tick = tick;
+            w.scroll_settle_at = now + SCROLL_SETTLE_DELAY_SECS;
+        }
+        scroll_settle_deadline = scroll_settle_deadline.max(w.scroll_settle_at);
+    }
+    let scroll_settling = now < scroll_settle_deadline;
+
     let scale = tx.scale().max(1.0);
     if let Some(w) = state.windows.get_mut(window_key)
         && (w.display_scale - scale).abs() > f32::EPSILON
@@ -665,7 +680,10 @@ pub(crate) fn poll_all(
         w.display_scale = scale;
         changed = true;
     }
-    changed |= state.app.islands.poll(scale);
+    changed |= state.app.islands.poll_deferred(scale, !scroll_settling);
+    if scroll_settling && state.app.islands.has_deferred_work() {
+        tx.wake_at(scroll_settle_deadline + 0.01);
+    }
     if state.app.islands.media.has_active_player() {
         tx.wake_at(now + 1.0 / 30.0);
     }
@@ -868,7 +886,7 @@ pub(crate) fn poll_all(
                 if window.sub.last_media_sync != Some(sync_key) {
                     window.sub.last_media_sync = Some(sync_key);
                     let embeds = crate::rich_islands::media::detect_media_embeds(doc, pane);
-                    state.app.islands.media.sync_media(
+                    changed |= state.app.islands.media.sync_media(
                         window_key,
                         path.as_str(),
                         rev,
@@ -3212,14 +3230,6 @@ pub(crate) fn dispatch_status_action(
         StatusAction::SyncFeishu => {
             dispatch_feishu_command(state, window_key, FeishuCommand::Sync, None, tx);
         }
-        StatusAction::ToggleProjection => {
-            dispatch_action_id(
-                state,
-                window_key,
-                pica_workbench::actions::TOGGLE_PROJECTION_ID,
-                tx,
-            );
-        }
         StatusAction::OpenPdfGoToPage => {
             if let Some(window) = state.windows.get_mut(window_key)
                 && let ActiveSurface::Pdf(path) = &window.sub.active_surface
@@ -3397,15 +3407,6 @@ pub(crate) fn dispatch_location_action(
             save_active_document_with_feedback(state, window_key, tx);
         }
         LocationAction::CompareConflict => open_disk_comparison_for_active(state, window_key),
-        LocationAction::FormatDocument => {
-            dispatch_action_id(
-                state,
-                window_key,
-                pica_workbench::actions::FORMAT_DOCUMENT_ID,
-                tx,
-            );
-        }
-        LocationAction::ExportDocument => open_export_for_active(state, window_key),
     }
 }
 
@@ -3736,7 +3737,11 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
         .get_mut(key)
         .and_then(|w| w.sub.pending_initial_file.take());
     if let Some(rel) = pending_file {
-        let _ = open_workspace_path(state, key, &rel, false, tx);
+        if !state.isolated && !rune::is_headless() {
+            let _ = open_workspace_path_interactive(state, key, &rel, false, tx);
+        } else {
+            let _ = open_workspace_path(state, key, &rel, false, tx);
+        }
     }
     let has_open_tab = state.windows.get(key).is_some_and(|w| {
         w.pane.tabs().active().is_some()

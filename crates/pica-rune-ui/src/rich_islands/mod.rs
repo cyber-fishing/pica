@@ -35,8 +35,8 @@ pub(crate) use math::{
 pub(crate) use media::{
     EmbeddedPlayer, IMAGE_BOX_POINTS, MAX_DECODED_BYTES, MAX_ENCODED_IMAGE_BYTES, MediaCallbacks,
     MediaEmbed, MediaIslandStore, MediaKeyAction, MediaKeyOutcome, MediaSlot, detect_media_embeds,
-    handle_media_key, local_destination, map_media_key, media_element_key, media_island_view,
-    standalone_media_from_leaf,
+    handle_media_key, leaf_media_embeds, local_destination, map_media_key, media_element_key,
+    media_island_view, standalone_media_from_leaf,
 };
 #[allow(unused_imports)]
 pub(crate) use mermaid::{
@@ -103,10 +103,22 @@ impl RichIslandHub {
     /// math formulas, syntax highlights, and media decodes all advance together.
     /// Returns `true` if any store changed visible state.
     pub(crate) fn poll(&self, scale: f32) -> bool {
-        let math_changed = self.math.poll();
-        let highlight_changed = self.highlight.poll();
-        let media_changed = self.media.poll(scale);
+        self.poll_deferred(scale, true)
+    }
+
+    /// Like [`Self::poll`], holding visual promotions when `allow_commit` is `false`
+    /// (during an active scroll) while still keeping background RaTeX/SVG workers fed.
+    pub(crate) fn poll_deferred(&self, scale: f32, allow_commit: bool) -> bool {
+        let math_changed = self.math.poll_deferred(allow_commit);
+        let highlight_changed = self.highlight.poll_deferred(allow_commit);
+        let media_changed = self.media.poll_deferred(scale, allow_commit);
         math_changed | highlight_changed | media_changed
+    }
+
+    /// Returns `true` when any island has in-flight or ready deferred work waiting to commit.
+    #[must_use]
+    pub(crate) fn has_deferred_work(&self) -> bool {
+        !self.is_settled() || self.math.has_deferred_ready() || self.highlight.has_deferred_ready()
     }
 
     /// Propagates a theme or typography epoch change to visual caches whose

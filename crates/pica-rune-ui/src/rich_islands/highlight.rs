@@ -478,6 +478,15 @@ impl HighlightStore {
 
     /// Commits landed background results into the cache. Returns `true` when any slot changed.
     pub(crate) fn poll(&self) -> bool {
+        self.poll_deferred(true)
+    }
+
+    /// Like [`Self::poll`], holding landed highlights without committing while
+    /// `allow_commit` is `false` (during an active scroll).
+    pub(crate) fn poll_deferred(&self, allow_commit: bool) -> bool {
+        if !allow_commit {
+            return false;
+        }
         let mut inner = lock(&self.inner);
         let landed = std::mem::take(&mut inner.landed);
         let mut changed = false;
@@ -511,6 +520,12 @@ impl HighlightStore {
             self.ready_epoch.fetch_add(1, Ordering::AcqRel);
         }
         changed
+    }
+
+    /// Returns `true` when completed background highlights are queued waiting to commit.
+    #[must_use]
+    pub(crate) fn has_deferred_ready(&self) -> bool {
+        !lock(&self.inner).landed.is_empty()
     }
 
     /// Cancels every pending job and drops all cached scopes.

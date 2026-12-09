@@ -98,8 +98,8 @@ struct Composition {
 
 /// Cached semantic document projection keyed by `(document, revision, policy, reveal)`
 /// so chrome repaints and unrelated state updates skip redundant CST projection.
-/// For large virtualized documents (> 64 blocks), `snapshot` stays `None` while
-/// `display_map` is still cached so `El::virtual_rows` remains O(visible).
+/// For large virtualized documents (> 64 blocks), `snapshot` stays `None` and
+/// blocks are projected lazily through `viewport` + `block_cache`.
 pub(crate) struct CachedSnapshot {
     pub(crate) id: DocumentId,
     pub(crate) revision: u64,
@@ -110,7 +110,6 @@ pub(crate) struct CachedSnapshot {
     pub(crate) block_cache: std::cell::RefCell<
         std::collections::HashMap<usize, std::sync::Arc<crate::document::BlockSnapshot>>,
     >,
-    pub(crate) display_map: pica_editor::DisplayMap,
 }
 
 /// UI-local state for one native window over the shared workspace.
@@ -158,12 +157,26 @@ pub(crate) struct WindowState {
     pub(crate) editor_scroll_rect: Option<[f32; 4]>,
     /// Current vertical scroll offset of `"document-scroll"` for drag autoscroll.
     pub(crate) editor_scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Monotonic counter bumped by `on_scroll_offset` whenever the document scroll
+    /// moves, letting `poll_all` coalesce background island commits until scrolling settles.
+    pub(crate) scroll_tick: std::rc::Rc<std::cell::Cell<u64>>,
+    /// Last `scroll_tick` observed by `poll_all`.
+    pub(crate) last_polled_scroll_tick: u64,
+    /// Rune clock timestamp after which scrolling is considered settled (`now >= scroll_settle_at`).
+    pub(crate) scroll_settle_at: f64,
     /// Whether the pointer is hovering a link while `Mod` (Cmd/Ctrl) is held.
     pub(crate) mod_hovering_link: bool,
     /// Index of the last `F6`-focused embedded media player in the active document.
     pub(crate) media_player_focus_index: Option<usize>,
     /// Display scale factor reported by Rune (`tx.scale()`), used for HiDPI math rasterization.
     pub(crate) display_scale: f32,
+    /// Last `cx.system_dark()` observed during `view()`, so pointer hit-testing resolves
+    /// the exact same inline-math theme cache key as the rendered frame.
+    pub(crate) last_system_dark: std::cell::Cell<bool>,
+    /// Whether the right-side collapsible Outline inspector rail is open.
+    pub(crate) outline_inspector_open: bool,
+    /// User-resizable width in points of the right-side Outline inspector rail.
+    pub(crate) outline_inspector_width: f32,
     /// Last OS window title sent via `tx.set_title(...)` to avoid redundant platform calls.
     pub(crate) last_window_title: String,
     /// Last recorded window dimensions `[width, height]` for debounced `AppState` window frame saves.
@@ -213,9 +226,15 @@ impl WindowState {
             caret_onscreen: std::rc::Rc::new(std::cell::Cell::new(true)),
             editor_scroll_rect: None,
             editor_scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            scroll_tick: std::rc::Rc::new(std::cell::Cell::new(0)),
+            last_polled_scroll_tick: 0,
+            scroll_settle_at: 0.0,
             mod_hovering_link: false,
             media_player_focus_index: None,
             display_scale: 1.0,
+            last_system_dark: std::cell::Cell::new(false),
+            outline_inspector_open: true,
+            outline_inspector_width: 224.0,
             last_window_title: String::new(),
             last_window_size: None,
             snapshot_cache: RefCell::new(BTreeMap::new()),
@@ -352,6 +371,16 @@ pub(crate) trait WindowHost: 'static {
     fn cycle_media_player(&mut self, _reverse: bool, _tx: &mut rune::Tx) -> bool {
         false
     }
+    /// Returns whether an inline math body is already rasterized and replacing
+    /// its raw `$...$` runs in the presented frame.
+    fn math_inline_ready(
+        &self,
+        _source: &str,
+        _theme: crate::theme::WorkbenchTheme,
+        _scale: f32,
+    ) -> bool {
+        false
+    }
     fn route<R>(
         &mut self,
         key: &str,
@@ -401,6 +430,15 @@ impl WindowHost for WorkbenchState {
     fn cycle_media_player(&mut self, reverse: bool, tx: &mut rune::Tx) -> bool {
         let key = Self::event_key(tx).to_owned();
         crate::workbench_host::cycle_embedded_media_player(self, &key, reverse, tx)
+    }
+
+    fn math_inline_ready(
+        &self,
+        source: &str,
+        theme: crate::theme::WorkbenchTheme,
+        scale: f32,
+    ) -> bool {
+        self.app.islands.math.is_inline_ready(source, theme, scale)
     }
 
     fn route<R>(

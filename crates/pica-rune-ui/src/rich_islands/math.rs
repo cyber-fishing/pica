@@ -350,6 +350,7 @@ struct MathInner {
     queue: RenderQueue<MathKey>,
     rasterizing: HashMap<MathKey, RasterizingEntry>,
     landed: Vec<LandedSvg>,
+    deferred_failed: Vec<(MathKey, Arc<str>)>,
     epoch: u64,
 }
 
@@ -397,6 +398,7 @@ impl MathStore {
                     queue: RenderQueue::new(),
                     rasterizing: HashMap::new(),
                     landed: Vec::new(),
+                    deferred_failed: Vec::new(),
                     epoch: 0,
                 }),
                 image_cache: ImageCache::new(proxy),
@@ -434,6 +436,7 @@ impl MathStore {
             inner.cache.forget_pending(&key);
         }
         inner.landed.clear();
+        inner.deferred_failed.clear();
         self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -460,10 +463,31 @@ impl MathStore {
         Slot::Pending
     }
 
+    /// Returns `true` when `source` is already rasterized as a ready inline
+    /// math widget for `(theme, scale)`, without enqueueing background work.
+    #[must_use]
+    pub(crate) fn is_inline_ready(&self, source: &str, theme: WorkbenchTheme, scale: f32) -> bool {
+        let trimmed = source.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let key = MathKey::new(trimmed, false, theme.body.size, theme.ink, scale);
+        let mut inner = lock(&self.shared.inner);
+        matches!(inner.cache.get(&key), Some(Slot::Ready(_)))
+    }
+
     /// Advances completed RaTeX SVG jobs into `ImageCache::svg`, promotes decoded
     /// images into [`Slot::Ready`], and starts waiting jobs as permits free up.
     /// Returns `true` when any visible slot changed.
     pub(crate) fn poll(&self) -> bool {
+        self.poll_deferred(true)
+    }
+
+    /// Like [`Self::poll`], but when `allow_commit` is `false` (for example during an
+    /// active scroll), keeps background RaTeX SVG generation and `ImageCache::svg`
+    /// rasterization advancing while holding finished promotions until scrolling settles
+    /// so `poll` does not force mid-scroll view commits.
+    pub(crate) fn poll_deferred(&self, allow_commit: bool) -> bool {
         let mut changed = false;
         let next_jobs = {
             let mut inner = lock(&self.shared.inner);
@@ -486,45 +510,56 @@ impl MathStore {
                             .insert(item.key, RasterizingEntry { svg, image });
                     }
                     Err(err) => {
-                        inner.cache.finish_with_cost(
-                            item.key,
-                            Slot::Failed(Arc::from(err.to_string())),
-                            0,
-                        );
-                        changed = true;
+                        let msg: Arc<str> = Arc::from(err.to_string());
+                        if allow_commit {
+                            inner.cache.finish_with_cost(item.key, Slot::Failed(msg), 0);
+                            changed = true;
+                        } else {
+                            inner.deferred_failed.push((item.key, msg));
+                        }
                     }
                 }
             }
 
-            let finished_keys: Vec<MathKey> = inner
-                .rasterizing
-                .iter()
-                .filter(|(_, entry)| entry.image.is_ready())
-                .map(|(key, _)| key.clone())
-                .collect();
+            if allow_commit {
+                let deferred_failed = std::mem::take(&mut inner.deferred_failed);
+                for (key, msg) in deferred_failed {
+                    inner.cache.finish_with_cost(key, Slot::Failed(msg), 0);
+                    changed = true;
+                }
 
-            for key in finished_keys {
-                let Some(entry) = inner.rasterizing.remove(&key) else {
-                    continue;
-                };
-                if let Some(error) = entry.image.error() {
-                    inner.cache.finish_with_cost(
-                        key,
-                        Slot::Failed(Arc::from(MathError::Raster(error.to_string()).to_string())),
-                        0,
-                    );
-                    changed = true;
-                } else {
-                    let cost = entry.image.decoded_bytes();
-                    let raster = Arc::new(MathRaster {
-                        pixels: entry.image.pixels().clone(),
-                        width: entry.svg.width_pt,
-                        height: entry.svg.height_pt,
-                        baseline: entry.svg.baseline_pt,
-                        cost,
-                    });
-                    inner.cache.finish_with_cost(key, Slot::Ready(raster), cost);
-                    changed = true;
+                let finished_keys: Vec<MathKey> = inner
+                    .rasterizing
+                    .iter()
+                    .filter(|(_, entry)| entry.image.is_ready())
+                    .map(|(key, _)| key.clone())
+                    .collect();
+
+                for key in finished_keys {
+                    let Some(entry) = inner.rasterizing.remove(&key) else {
+                        continue;
+                    };
+                    if let Some(error) = entry.image.error() {
+                        inner.cache.finish_with_cost(
+                            key,
+                            Slot::Failed(Arc::from(
+                                MathError::Raster(error.to_string()).to_string(),
+                            )),
+                            0,
+                        );
+                        changed = true;
+                    } else {
+                        let cost = entry.image.decoded_bytes();
+                        let raster = Arc::new(MathRaster {
+                            pixels: entry.image.pixels().clone(),
+                            width: entry.svg.width_pt,
+                            height: entry.svg.height_pt,
+                            baseline: entry.svg.baseline_pt,
+                            cost,
+                        });
+                        inner.cache.finish_with_cost(key, Slot::Ready(raster), cost);
+                        changed = true;
+                    }
                 }
             }
 
@@ -540,6 +575,17 @@ impl MathStore {
         changed
     }
 
+    /// Returns `true` when finished rasters or failures are waiting to commit once scrolling settles.
+    #[must_use]
+    pub(crate) fn has_deferred_ready(&self) -> bool {
+        let inner = lock(&self.shared.inner);
+        !inner.deferred_failed.is_empty()
+            || inner
+                .rasterizing
+                .values()
+                .any(|entry| entry.image.is_ready())
+    }
+
     /// Clears all cached formulas, waiting requests, and in-flight rasters.
     pub(crate) fn clear(&self) {
         let mut inner = lock(&self.shared.inner);
@@ -551,6 +597,7 @@ impl MathStore {
         inner.cache.clear();
         inner.rasterizing.clear();
         inner.landed.clear();
+        inner.deferred_failed.clear();
         self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -561,6 +608,7 @@ impl MathStore {
         inner.queue.waiting_len() == 0
             && inner.queue.running_len() == 0
             && inner.landed.is_empty()
+            && inner.deferred_failed.is_empty()
             && inner.rasterizing.is_empty()
     }
 
@@ -1002,5 +1050,44 @@ mod tests {
                 .any(|el| el.role == "img" && el.label.as_deref() == Some("x^2")),
             "ready inline math renders as an accessible img element"
         );
+    }
+
+    #[test]
+    fn poll_deferred_advances_background_rasterization_without_mid_scroll_commits() {
+        let store = MathStore::new();
+        store.isolate_gate();
+        let theme = WorkbenchTheme::new(false);
+        let k1 = MathKey::new("a^2 + b^2 = c^2", false, 16.0, theme.ink, 1.0);
+        let k2 = MathKey::new(r"\frac{1}{2}", false, 16.0, theme.ink, 1.0);
+        assert!(matches!(store.lookup(&k1), Slot::Pending));
+        assert!(matches!(store.lookup(&k2), Slot::Pending));
+
+        // While scrolling (`allow_commit = false`), background RaTeX & SVG rasterization
+        // advance to completion, yet poll_deferred never commits (`false`).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            assert!(
+                !store.poll_deferred(false),
+                "deferred poll must never commit view mid-scroll"
+            );
+            if store.has_deferred_ready() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            store.has_deferred_ready(),
+            "background math must become ready while deferred"
+        );
+        assert!(
+            matches!(store.lookup(&k1), Slot::Pending)
+                || matches!(store.lookup(&k2), Slot::Pending)
+        );
+
+        // Once scrolling settles (`allow_commit = true`), one poll promotes ready formulas.
+        assert!(store.poll_deferred(true));
+        settle(&store);
+        assert!(matches!(store.lookup(&k1), Slot::Ready(_)));
+        assert!(matches!(store.lookup(&k2), Slot::Ready(_)));
     }
 }

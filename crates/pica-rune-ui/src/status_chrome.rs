@@ -10,7 +10,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 use pica_buffer::{BufferOffset, Rope};
-use pica_editor::ProjectionPolicy;
 use pica_media::MediaKind;
 use pica_settings::PluginSettings;
 use pica_workbench::plugins::ids::{AGENT_REVIEW, FEISHU, MARKDOWN_CHECKS};
@@ -56,8 +55,6 @@ pub(crate) const STATUS_PDF_KEY: &str = "status-pdf";
 pub(crate) const STATUS_PDF_ZOOM_KEY: &str = "status-pdf-zoom";
 /// Element key of the standalone media kind label.
 pub(crate) const STATUS_MEDIA_KEY: &str = "status-media";
-/// Element key of the Live / Source projection toggle pill.
-pub(crate) const STATUS_PROJECTION_KEY: &str = "status-projection";
 /// Element key of the Notification Center summary trigger (and popover anchor).
 pub(crate) const STATUS_NOTICE_KEY: &str = "status-notice";
 /// Element key of the Task Center trigger button (and popover anchor).
@@ -72,7 +69,7 @@ pub(crate) const NOTICE_POPOVER_KEY: &str = "notice-center-popover";
 /// Window width threshold below which status bar badges collapse to compact form.
 pub(crate) const STATUS_COMPACT_WIDTH: f32 = 720.0;
 /// Fixed logical height of the bottom status bar.
-pub(crate) const STATUS_BAR_HEIGHT: f32 = 28.0;
+pub(crate) const STATUS_BAR_HEIGHT: f32 = 26.0;
 /// Maximum displayed numeric count before switching to `"99+"`.
 pub(crate) const BADGE_COUNT_CAP: usize = 99;
 /// Default auto-dismiss duration for informational and success toasts (seconds).
@@ -1118,10 +1115,6 @@ pub(crate) enum ActiveTargetStatus {
     Editor {
         /// 1-based scalar line and column via [`pica_workbench::line_column`].
         position: LineColumn,
-        /// Whether the document is Markdown (shows Live / Source toggle pill).
-        is_markdown: bool,
-        /// Current Live / Source projection mode.
-        projection: ProjectionPolicy,
     },
     /// Read-only PDF tab (`pdf_reader` plugin).
     Pdf(PdfStatusInfo),
@@ -1132,16 +1125,9 @@ pub(crate) enum ActiveTargetStatus {
 impl ActiveTargetStatus {
     /// Computes an editor status directly from `rope` and `caret` using [`line_column`].
     #[must_use]
-    pub(crate) fn from_editor_rope(
-        rope: &Rope,
-        caret: BufferOffset,
-        is_markdown: bool,
-        projection: ProjectionPolicy,
-    ) -> Self {
+    pub(crate) fn from_editor_rope(rope: &Rope, caret: BufferOffset) -> Self {
         Self::Editor {
             position: line_column(rope, caret),
-            is_markdown,
-            projection,
         }
     }
 }
@@ -1202,8 +1188,6 @@ pub(crate) enum StatusAction {
     OpenPdfGoToPage,
     /// Cycle the active PDF viewer's zoom preset (`FitWidth → 100% → 125% → 150% → FitPage`).
     CyclePdfZoom,
-    /// Toggle active Markdown document between Live Preview and Source (`Mod+/`).
-    ToggleProjection,
     /// Toggle the floating Notification Center popover (`Mod+Shift+N`).
     ToggleNotificationCenter,
     /// Close the floating Notification Center popover.
@@ -1267,11 +1251,11 @@ pub(crate) fn status_bar_view<S: 'static>(
         .role("status")
         .w_full()
         .h(STATUS_BAR_HEIGHT)
-        .px(6.0)
+        .px(8.0)
         .gap(6.0)
         .items_center()
         .fill(theme.canvas)
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.65))
         .child(sidebar_btn);
 
     if let Some(path) = props.active_path.as_deref().filter(|p| !p.is_empty()) {
@@ -1536,11 +1520,7 @@ fn append_target_controls<S: 'static>(
     on_action: impl Fn(&mut S, StatusAction, &mut Tx) + 'static,
 ) -> El {
     match target {
-        ActiveTargetStatus::Editor {
-            position,
-            is_markdown,
-            projection,
-        } => {
+        ActiveTargetStatus::Editor { position } => {
             let pos_label = i18n_text(
                 "status.position",
                 &[
@@ -1552,38 +1532,9 @@ fn append_target_controls<S: 'static>(
             bar = bar.child(
                 text(pos_label)
                     .key(STATUS_POSITION_KEY)
-                    .font(theme.detail)
+                    .font(theme.detail.mono())
                     .color(theme.muted),
             );
-            if is_markdown {
-                let source = projection == ProjectionPolicy::RawSource;
-                let pill_label = tr(if source {
-                    "status.source"
-                } else {
-                    "status.live"
-                });
-                let pill_tip = tr(if source {
-                    "status.projection_source"
-                } else {
-                    "status.projection_live"
-                });
-                bar = bar.child(
-                    Button::new(pill_label)
-                        .variant(if source {
-                            ButtonVariant::Neutral
-                        } else {
-                            ButtonVariant::GhostMuted
-                        })
-                        .control_size(ControlSize::Small)
-                        .pressed(source)
-                        .help(pill_tip)
-                        .on_press_tx(move |s: &mut S, tx| {
-                            on_action(s, StatusAction::ToggleProjection, tx)
-                        })
-                        .build(kit)
-                        .key(STATUS_PROJECTION_KEY),
-                );
-            }
         }
         ActiveTargetStatus::Pdf(pdf) => {
             let shared = std::rc::Rc::new(on_action);
@@ -2906,12 +2857,8 @@ mod tests {
         plugins.set_enabled(FEISHU, true);
 
         let rope = Rope::from("第一行\n你好😀世界");
-        let target = ActiveTargetStatus::from_editor_rope(
-            &rope,
-            BufferOffset::new("第一行\n你好😀".len()),
-            true,
-            ProjectionPolicy::LiveWysiwyg,
-        );
+        let target =
+            ActiveTargetStatus::from_editor_rope(&rope, BufferOffset::new("第一行\n你好😀".len()));
 
         let mut tasks = TaskCenterHost::new();
         let fail_tok = tasks.begin(TaskKind::Publish, Scope::Workspace, "Docs site");

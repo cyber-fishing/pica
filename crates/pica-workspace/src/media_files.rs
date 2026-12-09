@@ -129,6 +129,63 @@ impl MediaFiles {
         let real = sandbox::check_real(&self.root, &path, &shown(&path)).ok()?;
         std::fs::metadata(&real).ok()?.is_file().then_some(real)
     }
+
+    /// Resolves a Markdown image or media `destination` for local in-editor preview,
+    /// strictly inside the workspace sandbox.
+    ///
+    /// Unlike [`Self::resolve`] (which filters strictly for external uploads), local
+    /// preview:
+    /// - accepts note-relative paths (`./fig.png`, `../assets/fig.svg`) **and**
+    ///   workspace-root-relative paths (`/assets/fig.png` resolved strictly under
+    ///   `self.root`, never the OS filesystem root);
+    /// - defers format classification to content probing (ADR 0004) so `.svg` and
+    ///   other valid local assets preview cleanly without premature extension rejection;
+    /// - still refuses URLs, `//` protocol-relative paths, fragments, backslashes,
+    ///   NUL bytes, `..` traversal above the workspace root, symlinks escaping the
+    ///   workspace, and non-files.
+    #[must_use]
+    pub fn resolve_local_preview(&self, destination: &str) -> Option<PathBuf> {
+        let stripped = destination.split(['#', '?']).next().unwrap_or(destination);
+        if stripped.is_empty()
+            || stripped.contains("://")
+            || stripped.starts_with("//")
+            || stripped.starts_with('#')
+            || stripped.contains(['\\', '\0'])
+        {
+            return None;
+        }
+        let head = stripped
+            .trim_start_matches('/')
+            .split('/')
+            .next()
+            .unwrap_or("");
+        if head.contains(':') {
+            return None;
+        }
+        let decoded = decode_link_component_lossy(stripped);
+        let (mut parts, raw_rel) = if let Some(from_root) = decoded.strip_prefix('/') {
+            (Vec::new(), from_root)
+        } else {
+            (self.note_dir.clone(), decoded.as_str())
+        };
+        for component in Path::new(raw_rel).components() {
+            match component {
+                Component::Normal(part) => parts.push(part.to_str()?.to_owned()),
+                Component::ParentDir => {
+                    parts.pop()?;
+                }
+                Component::CurDir => {}
+                Component::RootDir | Component::Prefix(_) => return None,
+            }
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let relative = parts.join("/");
+        let path = sandbox::resolve(&self.root, &relative).ok()?;
+        let real = sandbox::check_real(&self.root, &path, &shown(&path)).ok()?;
+        std::fs::metadata(&real).ok()?.is_file().then_some(real)
+    }
 }
 
 #[cfg(test)]
@@ -289,5 +346,35 @@ mod tests {
             ["ok 图.PNG", "clip.mov", "voice.m4a"],
             "even a workspace that shows hidden and ignored files never uploads them"
         );
+    }
+
+    #[test]
+    fn resolve_local_preview_supports_svg_and_workspace_root_without_escaping_sandbox() {
+        let dir = tempfile::tempdir().expect("dir");
+        fs::create_dir_all(dir.path().join("docs/sub")).expect("docs");
+        fs::create_dir_all(dir.path().join("assets")).expect("assets");
+        fs::write(dir.path().join("assets/diagram.svg"), b"<svg/>").expect("svg");
+        fs::write(dir.path().join("assets/photo 1.png"), b"png").expect("png");
+        let (_session, files) = handle(dir.path(), "docs/sub/note.md");
+        let canonical = fs::canonicalize(dir.path()).expect("canonical");
+        assert_eq!(
+            files.resolve_local_preview("/assets/diagram.svg"),
+            Some(canonical.join("assets/diagram.svg"))
+        );
+        assert_eq!(
+            files.resolve_local_preview("../../assets/photo%201.png?v=1"),
+            Some(canonical.join("assets/photo 1.png"))
+        );
+        for refused in [
+            "../../../etc/passwd",
+            "/etc/passwd",
+            "//example.com/a.png",
+            "https://example.com/a.png",
+            "file:///etc/passwd",
+            "#heading",
+            "",
+        ] {
+            assert_eq!(files.resolve_local_preview(refused), None, "{refused}");
+        }
     }
 }

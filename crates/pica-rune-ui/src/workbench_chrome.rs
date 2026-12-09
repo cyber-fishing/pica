@@ -5,7 +5,6 @@
 
 use std::rc::Rc;
 
-use pica_editor::ProjectionPolicy;
 use pica_settings::PluginSettings;
 use pica_workbench::actions::ActionTarget;
 use pica_workbench::plugins::ids as plugin_ids;
@@ -236,6 +235,9 @@ pub(crate) fn activity_bar_view(
         |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Search, tx),
     ));
 
+    // Subtle visual grouping divider separating document navigation from workspace tools.
+    top = top.child(el().w(18.0).h(1.0).my(4.0).fill(theme.rule.alpha(0.8)));
+
     if plugins.enabled(plugin_ids::GIT) {
         top = top.child(activity_btn(
             ACTIVITY_GIT_KEY,
@@ -360,10 +362,10 @@ pub(crate) fn activity_bar_view(
         .key("activity-bar")
         .role("toolbar")
         .label("Workbench navigation")
-        .w(44.0)
+        .w(42.0)
         .h_full()
         .fill(theme.canvas)
-        .border_sides([0.0, 1.0, 0.0, 0.0], theme.rule)
+        .border_sides([0.0, 1.0, 0.0, 0.0], theme.rule.alpha(0.55))
         .child(top)
         .child(spacer())
         .child(bottom)
@@ -420,15 +422,17 @@ fn activity_btn(
                 .build(&kit),
         );
     }
-    row()
+    let btn = row()
         .key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
+        .help(label)
         .checked(active)
         .focusable(true)
-        .size(34.0, 34.0)
+        .size(32.0, 32.0)
         .center()
         .radius(6.0)
+        .cursor(rune::Cursor::Pointer)
         .fill(if active {
             theme.active_tab
         } else {
@@ -437,7 +441,23 @@ fn activity_btn(
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |s: &mut WorkbenchState, tx| on_press(s, wkey.clone(), tx))
-        .child(inner)
+        .child(inner);
+    row()
+        .w_full()
+        .h(34.0)
+        .items_center()
+        .child(
+            el().w(2.0)
+                .h(if active { 16.0 } else { 0.0 })
+                .radius(1.0)
+                .fill(if active {
+                    theme.accent
+                } else {
+                    Color::TRANSPARENT
+                }),
+        )
+        .child(row().grow(1.0).center().child(btn))
+        .child(el().w(2.0))
 }
 
 /// Renders the collapsible left Sidebar hosting the active [`SidebarTab`].
@@ -491,20 +511,14 @@ pub(crate) fn sidebar_view(
                 },
                 move |s, action, tx| dispatch_files_action(s, &k_act, action, tx),
             );
+            // Dedicated full-height Files panel — Outline lives cleanly in its own
+            // resizable right-side Inspector rail (or the Outline sidebar tab).
             col()
+                .key("navigation-section")
                 .w_full()
                 .h_full()
                 .min_h(0.0)
-                .child(
-                    col()
-                        .key("navigation-section")
-                        .grow(2.0)
-                        .min_h(0.0)
-                        .w_full()
-                        .child(files_el),
-                )
-                .child(el().w_full().h(1.0).fill(theme.rule))
-                .child(crate::view::outline_section(window_view, cx, window_key))
+                .child(files_el)
         }
         SidebarTab::Outline => crate::view::outline_section(window_view, cx, window_key),
         SidebarTab::Search => crate::view::search_section(window_view, cx, window_key),
@@ -560,19 +574,21 @@ pub(crate) fn sidebar_view(
         .h_full()
         .cursor(rune::Cursor::ResizeColumn)
         .hover(theme.accent.alpha(0.35))
-        .on_drag(move |s: &mut WorkbenchState, drag, _tx| {
+        .on_drag(move |s: &mut WorkbenchState, drag, tx| {
             if let Some(w) = s.windows.get_mut(&k_resize) {
                 match drag.phase {
                     rune::Phase::Down if drag.clicks >= 2 => {
                         w.sub.sidebar_width = pica_settings::SIDEBAR_WIDTH_DEFAULT;
                         w.settings_panel
                             .persist_layout(w.sub.sidebar_width, w.sub.sidebar_collapsed);
+                        tx.instant();
                     }
                     rune::Phase::Move => {
                         w.sub.sidebar_width = (w.sub.sidebar_width + drag.dx).clamp(
                             pica_settings::SIDEBAR_WIDTH_MIN,
                             pica_settings::SIDEBAR_WIDTH_MAX,
                         );
+                        tx.instant();
                     }
                     rune::Phase::Up => {
                         w.settings_panel
@@ -581,16 +597,96 @@ pub(crate) fn sidebar_view(
                     rune::Phase::Down => {}
                 }
             }
-        })
-        .child(el().w(1.0).h_full().fill(theme.rule));
+        });
 
     row()
         .key("navigation-column")
         .w(width)
         .h_full()
         .min_h(0.0)
+        .fill(theme.canvas)
         .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body))
         .child(resize_handle)
+}
+
+/// Minimum window width at which the right-side Outline inspector rail stays visible.
+pub(crate) const OUTLINE_INSPECTOR_MIN_VIEWPORT: f32 = 840.0;
+const OUTLINE_INSPECTOR_MIN_W: f32 = 176.0;
+const OUTLINE_INSPECTOR_MAX_W: f32 = 380.0;
+const OUTLINE_INSPECTOR_DEFAULT_W: f32 = 224.0;
+
+/// Whether the right-side resizable Outline inspector rail is currently visible.
+///
+/// Automatically yields when the left sidebar is already displaying Outline
+/// (preventing duplicate keys/content), on narrow viewports, or in multi-pane split mode.
+#[must_use]
+pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> bool {
+    let left_shows_outline = !window.sub.sidebar_collapsed
+        && !window.search_open
+        && window.sub.sidebar_tab == SidebarTab::Outline;
+    window.outline_inspector_open
+        && !left_shows_outline
+        && window.sub.viewport_width >= OUTLINE_INSPECTOR_MIN_VIEWPORT
+        && window.sub.dock.pane_count() == 1
+        && !window.settings_panel.is_open()
+        && matches!(effective_surface(window), ActiveSurface::Document)
+}
+
+/// Renders the collapsible, drag-resizable right-side Outline inspector rail
+/// (OpenCode Rune `SplitView` inspector ergonomics).
+pub(crate) fn outline_inspector_view(
+    window_view: &WindowView<'_>,
+    cx: &mut Cx<WorkbenchState>,
+    window_key: &str,
+    theme: WorkbenchTheme,
+) -> El {
+    let window = window_view.window;
+    if !outline_inspector_visible(window) {
+        return el().key("outline-inspector-collapsed");
+    }
+    let width = window
+        .outline_inspector_width
+        .clamp(OUTLINE_INSPECTOR_MIN_W, OUTLINE_INSPECTOR_MAX_W);
+    let k_resize = window_key.to_owned();
+    let resize_handle = el()
+        .key("outline-resize-handle")
+        .role("separator")
+        .label("Resize outline panel")
+        .w(5.0)
+        .h_full()
+        .cursor(rune::Cursor::ResizeColumn)
+        .hover(theme.accent.alpha(0.35))
+        .on_drag(move |s: &mut WorkbenchState, drag, tx| {
+            if let Some(w) = s.windows.get_mut(&k_resize) {
+                match drag.phase {
+                    rune::Phase::Down if drag.clicks >= 2 => {
+                        w.outline_inspector_width = OUTLINE_INSPECTOR_DEFAULT_W;
+                        tx.instant();
+                    }
+                    rune::Phase::Move => {
+                        w.outline_inspector_width = (w.outline_inspector_width - drag.dx)
+                            .clamp(OUTLINE_INSPECTOR_MIN_W, OUTLINE_INSPECTOR_MAX_W);
+                        tx.instant();
+                    }
+                    rune::Phase::Down | rune::Phase::Up => {}
+                }
+            }
+        });
+    row()
+        .key("outline-inspector")
+        .w(width)
+        .h_full()
+        .min_h(0.0)
+        .fill(theme.canvas)
+        .child(resize_handle)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .child(crate::view::outline_section(window_view, cx, window_key)),
+        )
 }
 
 /// Renders the active main-pane surface — using `rune_kit::Dock` when multiple
@@ -817,8 +913,12 @@ fn render_dock_pane(
         .items_center()
         .fill(theme.canvas)
         .border_sides(
-            [if is_focused { 2.0 } else { 0.0 }, 0.0, 1.0, 0.0],
-            if is_focused { theme.accent } else { theme.rule },
+            [if is_focused { 1.5 } else { 0.0 }, 0.0, 1.0, 0.0],
+            if is_focused {
+                theme.accent.alpha(0.65)
+            } else {
+                theme.rule
+            },
         )
         .child(header_tabs)
         .child(
@@ -1219,7 +1319,7 @@ fn location_bar_for_path(
     window_key: &str,
     relative_path: &str,
     save_state: Option<DocumentSaveState>,
-    is_markdown: bool,
+    _is_markdown: bool,
     projection_slot: Option<El>,
     pane_slot: Option<crate::dock::PaneSlotId>,
     theme: WorkbenchTheme,
@@ -1227,7 +1327,6 @@ fn location_bar_for_path(
     let Some(window) = state.windows.get(window_key) else {
         return el();
     };
-    let plugins = window.settings_panel.applied_settings().plugins;
     let workspace_name = state
         .workspace
         .root()
@@ -1235,8 +1334,14 @@ fn location_bar_for_path(
         .and_then(|n| n.to_str())
         .unwrap_or("Workspace")
         .to_owned();
+    let inspector_w = if outline_inspector_visible(window) {
+        window.outline_inspector_width
+    } else {
+        0.0
+    };
     let pane_width = (window.sub.viewport_width
-        - 44.0
+        - 42.0
+        - inspector_w
         - if window.sub.sidebar_collapsed {
             0.0
         } else {
@@ -1261,8 +1366,6 @@ fn location_bar_for_path(
         key_prefix,
         save_state,
         is_preview,
-        show_format: is_markdown && plugins.enabled(plugin_ids::FORMATTER),
-        show_export: is_markdown && plugins.enabled(plugin_ids::DOCUMENT_EXPORT),
         pane_width,
     };
     let k_act = window_key.to_owned();
@@ -1314,18 +1417,8 @@ pub(crate) fn status_bar_section(
     let target = match &surface {
         ActiveSurface::Document => active.and_then(|id| {
             let (doc, pane) = window_view.document_and_pane(id)?;
-            let is_md = window_view
-                .document_path(id)
-                .is_some_and(|p| p.is_markdown());
             let caret = pane.selections().primary().head;
-            Some(ActiveTargetStatus::from_editor_rope(
-                doc.text(),
-                caret,
-                is_md,
-                window_view
-                    .projection()
-                    .unwrap_or(ProjectionPolicy::RawSource),
-            ))
+            Some(ActiveTargetStatus::from_editor_rope(doc.text(), caret))
         }),
         ActiveSurface::Pdf(path) => window.sub.pdf_tabs.get(path).map(|pdf| {
             let zoom = match pdf.zoom() {

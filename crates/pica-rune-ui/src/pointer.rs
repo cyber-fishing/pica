@@ -31,10 +31,12 @@
 
 use std::ops::Range;
 
-use pica_buffer::{Bias, BufferOffset};
-use pica_editor::{DisplayMap, DisplayOffset, ProjectionPolicy};
-use rune::{PointerButton, PointerEvent, Tx};
+use pica_buffer::{BufferOffset, TextSource as _};
+use pica_editor::{ProjectionPolicy, ViewportProjection};
+use pica_workbench::plugins::ids as plugin_ids;
+use rune::{Picked, PointerButton, PointerEvent, Tx};
 
+use crate::rich_islands::math::inline_math_spans;
 use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
 
 /// Whether a resolved hit starts a caret placement, multi-click, Shift-extend,
@@ -153,19 +155,17 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
     if mod_down {
         let (x, y) = (event.window_x, event.window_y);
         tx.elements_at(x, y, move |state: &mut S, picks, tx| {
-            let Some((elem_key, range)) = picks.iter().find_map(|pick| {
-                let k = pick.key()?;
-                leaf_range(k).map(|range| (k.to_owned(), range))
-            }) else {
+            let Some((elem_key, leaf_hit)) = pick_target_leaf(&picks) else {
                 let wkey = S::event_key(tx).to_owned();
                 state.route(&wkey, |w| w.window.mod_hovering_link = false);
                 return;
             };
             tx.text_offset_at(elem_key, x, y, move |state: &mut S, at, tx| {
                 let wkey = S::event_key(tx).to_owned();
+                let math_ready = resolve_ready_inline_math(state, &wkey, &leaf_hit);
                 state.route(&wkey, |w| {
                     let hovering = at
-                        .and_then(|local| resolve(w, range, local))
+                        .and_then(|local| resolve(w, &leaf_hit, local, &math_ready))
                         .and_then(|hit| link_target_at(w, hit))
                         .is_some();
                     w.window.mod_hovering_link = hovering;
@@ -179,32 +179,30 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
 
 /// Queues the two pick reads that resolve a window point to a leaf hit.
 ///
-/// `elements_at` finds the topmost leaf under the point; `text_offset_at`
-/// then maps the point to a UTF-8 byte offset in that leaf's presented text.
-/// Both run against the last presented frame, after the handler that queued
-/// them (and the second after the first), so the selection lands within two
-/// frames of the physical input.
+/// `elements_at` finds the topmost leaf under the point (bailing out if an
+/// interactive island, button, or floating overlay sits above the leaf);
+/// `text_offset_at` then maps the point to a UTF-8 byte offset in that leaf's
+/// presented text, and [`resolve`] maps that byte offset directly through the
+/// leaf's exact source runs in O(1).
 fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
     tx.elements_at(x, y, move |_state: &mut S, picks, tx| {
-        let Some((key, range)) = picks.iter().find_map(|pick| {
-            let key = pick.key()?;
-            leaf_range(key).map(|range| (key.to_owned(), range))
-        }) else {
+        let Some((key, leaf_hit)) = pick_target_leaf(&picks) else {
             return;
         };
         tx.text_offset_at(key, x, y, move |state: &mut S, at, tx| {
             let Some(at) = at else {
                 return;
             };
-            let key = S::event_key(tx).to_owned();
+            let wkey = S::event_key(tx).to_owned();
+            let math_ready = resolve_ready_inline_math(state, &wkey, &leaf_hit);
             let mut link_to_follow: Option<String> = None;
-            state.route(&key, |window| match mode {
+            state.route(&wkey, |window| match mode {
                 Hit::Press {
                     clicks,
                     shift,
                     follow_link,
                 } => {
-                    let Some(hit) = resolve(window, range, at) else {
+                    let Some(hit) = resolve(window, &leaf_hit, at, &math_ready) else {
                         return;
                     };
                     if follow_link && let Some(target) = link_target_at(window, hit) {
@@ -220,17 +218,19 @@ fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
                         window.select_buffer_range(hit..hit, shift);
                     }
                     tx.focus(crate::view::EDITOR_KEY, false);
+                    tx.instant();
                 }
                 Hit::Drag => {
                     if window.window.pointer_anchor.is_none() {
                         return;
                     }
-                    let Some(hit) = resolve(window, range, at) else {
+                    let Some(hit) = resolve(window, &leaf_hit, at, &math_ready) else {
                         return;
                     };
                     // `extend` keeps the press anchor as the selection's
                     // anchor and moves only the head, backward drags included.
                     window.select_buffer_range(hit..hit, true);
+                    tx.instant();
                 }
             });
             if let Some(target) = link_to_follow {
@@ -240,18 +240,152 @@ fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
     });
 }
 
-/// Maps a leaf hit to a buffer offset through the renderer's display map.
-///
-/// `leaf` is the buffer range the leaf was presented with (parsed from its
-/// element key) and `local` the byte offset into its presented text. The map
-/// is rebuilt exactly as the renderer builds it — same projection policy and
-/// reveal set — so the display offset is valid by construction. Returns
-/// `None` during IME composition, when the presented text includes the
-/// preedit string and no display offset can address it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LeafHit {
+    range: Range<BufferOffset>,
+    index: usize,
+}
+
+/// Returns `true` when `key` belongs to an interactive widget or floating
+/// overlay sitting above a document leaf that owns its own pointer clicks.
+fn is_opaque_above_leaf(key: &str) -> bool {
+    key.starts_with("inline-math-")
+        || key.starts_with("task-checkbox-")
+        || key.starts_with("rich-table-")
+        || key.starts_with("table-")
+        || key.starts_with("diag-squiggle-")
+        || key.starts_with("media-")
+        || key.starts_with("command-palette")
+        || key.starts_with("quick-open")
+        || key.contains("-scrim")
+        || key.contains("-popover")
+        || key.contains("-menu")
+        || key.contains("-dialog")
+        || key.contains("-modal")
+}
+
+/// Walks `picks` topmost-first and returns the first document `leaf-*` unless
+/// an interactive widget or floating overlay sits visually above it.
+fn pick_target_leaf(picks: &[Picked]) -> Option<(String, LeafHit)> {
+    for pick in picks {
+        let Some(key) = pick.key() else {
+            continue;
+        };
+        if let Some(leaf_hit) = parse_leaf_key(key) {
+            return Some((key.to_owned(), leaf_hit));
+        }
+        if is_opaque_above_leaf(key) {
+            return None;
+        }
+    }
+    None
+}
+
+/// Computes the exact inline-math buffer ranges currently replaced by zero-byte
+/// `InlineBox` widgets inside `leaf_hit`, matching `view::render_semantic_block`.
+fn resolve_ready_inline_math<S: WindowHost>(
+    state: &S,
+    window_key: &str,
+    leaf_hit: &LeafHit,
+) -> Vec<Range<BufferOffset>> {
+    let Some(view) = state.view(Some(window_key)) else {
+        return Vec::new();
+    };
+    let Some(id) = view.active_document() else {
+        return Vec::new();
+    };
+    let Some((document, pane)) = view.document_and_pane(id) else {
+        return Vec::new();
+    };
+    if pane.marked_range().is_some() {
+        return Vec::new();
+    }
+    let policy = view.projection().unwrap_or(ProjectionPolicy::RawSource);
+    let applied = view.window.settings_panel.applied_settings();
+    if policy != ProjectionPolicy::LiveWysiwyg || !applied.plugins.enabled(plugin_ids::MATH_PREVIEW)
+    {
+        return Vec::new();
+    }
+    let reveal: Vec<_> = pane
+        .selections()
+        .iter()
+        .map(|s| s.range())
+        .chain(pane.marked_range())
+        .collect();
+    if reveal.iter().any(|r| {
+        if r.start == r.end {
+            r.start >= leaf_hit.range.start && r.start <= leaf_hit.range.end
+        } else {
+            r.start < leaf_hit.range.end && r.end > leaf_hit.range.start
+        }
+    }) {
+        return Vec::new();
+    }
+    let Some(block_idx) = document.syntax().top_level_index_at(leaf_hit.range.start) else {
+        return Vec::new();
+    };
+    let vp = ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
+    let Some(block) = crate::document::block_snapshot_projected(document, &vp, block_idx) else {
+        return Vec::new();
+    };
+    let Some(leaf) = find_matching_leaf(&block, leaf_hit) else {
+        return Vec::new();
+    };
+    let theme = crate::settings_host::applied_theme(&view, view.window.last_system_dark.get());
+    let scale = view.window.display_scale.max(1.0);
+    let raw_runs: Vec<pica_editor::Run> = leaf
+        .runs
+        .iter()
+        .map(|r| pica_editor::Run {
+            range: r.range.clone(),
+            style: r.style,
+            class: r.class,
+            link: r.link.clone(),
+        })
+        .collect();
+    inline_math_spans(document.text(), &raw_runs)
+        .into_iter()
+        .filter_map(|sp| {
+            let body_src = document.text().slice(sp.body).to_string();
+            state
+                .math_inline_ready(&body_src, theme, scale)
+                .then_some(sp.range)
+        })
+        .collect()
+}
+
+fn find_matching_leaf<'a>(
+    block: &'a crate::document::BlockSnapshot,
+    leaf_hit: &LeafHit,
+) -> Option<&'a crate::document::LeafSnapshot> {
+    block
+        .leaves
+        .iter()
+        .find(|l| l.index == leaf_hit.index && l.range == leaf_hit.range)
+        .or_else(|| {
+            block.leaves.iter().find(|l| {
+                l.index == leaf_hit.index
+                    && leaf_hit.range.start >= l.range.start
+                    && leaf_hit.range.end <= l.range.end
+            })
+        })
+        .or_else(|| block.leaves.iter().find(|l| l.range == leaf_hit.range))
+        .or_else(|| {
+            block
+                .leaves
+                .iter()
+                .find(|l| leaf_hit.range.start < l.range.end && leaf_hit.range.end > l.range.start)
+        })
+}
+
+/// Maps a leaf hit to an exact [`BufferOffset`] directly through the single
+/// block's projected runs (O(1) — never rebuilds a full-document `DisplayMap`),
+/// skipping the exact same ready inline-math spans that `leaf_display` omitted.
 fn resolve(
     window: &WindowViewMut<'_>,
-    leaf: Range<BufferOffset>,
+    leaf_hit: &LeafHit,
     local: usize,
+    ready_inline_math: &[Range<BufferOffset>],
 ) -> Option<BufferOffset> {
     let id = window.active_document()?;
     let (document, pane) = window.document_and_pane(id)?;
@@ -259,59 +393,126 @@ fn resolve(
         return None;
     }
     let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
-    let reveal: Vec<_> = pane
-        .selections()
-        .iter()
-        .map(|selection| selection.range())
-        .chain(pane.marked_range())
-        .collect();
-    let map = DisplayMap::build(document.text(), document.syntax(), policy, &reveal, None);
-    let start = map.to_display(leaf.start, Bias::Right);
-    let end = map.to_display(leaf.end, Bias::Right);
-    let offset = DisplayOffset::new(start.get() + local).min(end);
-    Some(map.to_buffer(offset, Bias::Right))
+    let block_idx = document.syntax().top_level_index_at(leaf_hit.range.start)?;
+    let block = {
+        let pane_id = window.window.active_pane_id(id);
+        let cache = window.window.snapshot_cache.borrow();
+        let cached_block = pane_id
+            .and_then(|pid| cache.get(&pid))
+            .filter(|c| c.id == id && c.revision == document.revision().get() && c.policy == policy)
+            .and_then(|c| {
+                c.block_cache.borrow().get(&block_idx).cloned().or_else(|| {
+                    crate::document::block_snapshot_projected(document, &c.viewport, block_idx)
+                        .map(std::sync::Arc::new)
+                })
+            });
+        drop(cache);
+        if let Some(hit) = cached_block {
+            hit
+        } else {
+            let reveal: Vec<_> = pane
+                .selections()
+                .iter()
+                .map(|selection| selection.range())
+                .chain(pane.marked_range())
+                .collect();
+            let vp =
+                ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
+            std::sync::Arc::new(crate::document::block_snapshot_projected(
+                document, &vp, block_idx,
+            )?)
+        }
+    };
+    let leaf = find_matching_leaf(&block, leaf_hit)?;
+    let clip = &leaf_hit.range;
+    let mut emitted = 0usize;
+    let mut last_end: Option<BufferOffset> = None;
+    for run in &leaf.runs {
+        if ready_inline_math
+            .iter()
+            .any(|m| m.start <= run.range.start && run.range.end <= m.end)
+        {
+            continue;
+        }
+        let ov_start = run.range.start.max(clip.start);
+        let ov_end = run.range.end.min(clip.end);
+        if ov_start >= ov_end {
+            continue;
+        }
+        let len = ov_end.get() - ov_start.get();
+        let next = emitted + len;
+        if local <= next {
+            let delta = (local - emitted).min(len);
+            let mut buf = ov_start.get() + delta;
+            let text_end = document.text().end().get();
+            buf = buf.min(text_end);
+            // Snap defensively to a UTF-8 char boundary inside this run.
+            let slice_off = buf
+                .saturating_sub(run.range.start.get())
+                .min(run.text.len());
+            let mut safe = slice_off;
+            while safe > 0 && !run.text.is_char_boundary(safe) {
+                safe -= 1;
+            }
+            return Some(BufferOffset::new(run.range.start.get() + safe));
+        }
+        emitted = next;
+        last_end = Some(ov_end);
+    }
+    Some(last_end.unwrap_or_else(|| leaf.content_range.start.max(clip.start)))
 }
 
-/// Finds the link destination covering `hit` in the active document, if any.
+/// Finds the link destination covering `hit` in the active document, if any
+/// (projects only the single block containing `hit`).
 fn link_target_at(window: &WindowViewMut<'_>, hit: BufferOffset) -> Option<String> {
     let id = window.active_document()?;
     let (document, pane) = window.document_and_pane(id)?;
     let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
-    let snap = crate::document::snapshot(document, pane, policy);
-    for block in &snap.blocks {
-        if hit < block.range.start || hit > block.range.end {
-            continue;
-        }
-        for leaf in &block.leaves {
-            for run in &leaf.runs {
-                if hit >= run.range.start
-                    && hit <= run.range.end
-                    && let Some(link) = &run.link
-                {
-                    return Some(link.destination.clone());
-                }
+    let block_idx = document.syntax().top_level_index_at(hit)?;
+    let reveal: Vec<_> = pane
+        .selections()
+        .iter()
+        .map(|s| s.range())
+        .chain(pane.marked_range())
+        .collect();
+    let vp = ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
+    let block = crate::document::block_snapshot_projected(document, &vp, block_idx)?;
+    for leaf in &block.leaves {
+        for run in &leaf.runs {
+            if hit >= run.range.start
+                && hit <= run.range.end
+                && let Some(link) = &run.link
+            {
+                return Some(link.destination.clone());
             }
         }
     }
     None
 }
 
-/// Parses a leaf element key back into the buffer range it was presented
-/// with.
-///
-/// Leaf keys are rendered by [`crate::view`] as `leaf-{start}-{end}-{index}`
-/// over UTF-8 buffer offsets; any other element key is not a document leaf.
-fn leaf_range(key: &str) -> Option<Range<BufferOffset>> {
-    let rest = key.strip_prefix("leaf-")?;
+/// Parses a leaf element key back into `(range, leaf_index)`, supporting both
+/// primary (`leaf-{start}-{end}-{index}`) and split-pane
+/// (`pane-N-leaf-{start}-{end}-{index}`) keys.
+fn parse_leaf_key(key: &str) -> Option<LeafHit> {
+    let rest = key
+        .strip_prefix("leaf-")
+        .or_else(|| key.rsplit_once("-leaf-").map(|(_, tail)| tail))?;
     let mut parts = rest.split('-');
     let start: usize = parts.next()?.parse().ok()?;
     let end: usize = parts.next()?.parse().ok()?;
     let index: usize = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
+    if parts.next().is_some() || start > end {
         return None;
     }
-    let _ = index;
-    (start <= end).then(|| BufferOffset::new(start)..BufferOffset::new(end))
+    Some(LeafHit {
+        range: BufferOffset::new(start)..BufferOffset::new(end),
+        index,
+    })
+}
+
+#[cfg(test)]
+fn leaf_range(key: &str) -> Option<Range<BufferOffset>> {
+    parse_leaf_key(key).map(|hit| hit.range)
 }
 
 #[cfg(test)]
@@ -347,7 +548,7 @@ mod tests {
         let mut runtime = Runtime::new(
             state,
             crate::view::view,
-            (900.0, 650.0),
+            (1200.0, 650.0),
             Env::new(true, 1.0),
         );
         runtime.frame(0.0);
@@ -545,5 +746,194 @@ mod tests {
         runtime.elements().into_iter().any(|element| {
             element.key.as_deref() == Some(crate::view::EDITOR_KEY) && element.focused
         })
+    }
+
+    fn caret_rect(runtime: &Runtime<WorkbenchState>) -> [f32; 4] {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|element| element.key.as_deref() == Some(crate::view::EDITOR_CARET))
+            .expect("EDITOR_CARET should be mounted")
+            .rect
+    }
+
+    #[test]
+    fn multi_run_leaf_click_places_buffer_and_visual_caret_past_run_zero() {
+        let (temp, mut state) = workspace();
+        write(
+            &temp,
+            "multi.md",
+            "# Heading Title Here\n\nprefix `code_token` **bold_word** tail_suffix\n",
+        );
+        let id = state.open_markdown("multi.md").unwrap();
+        let mut runtime = runtime(state);
+        runtime.state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        runtime.invalidate();
+        runtime.frame(1.0 / 60.0);
+
+        // Click near the tail of the multi-run paragraph (run #3+: `tail_suffix`).
+        let para = leaf(&runtime, "tail_suffix");
+        let (x_tail, y_tail) = point(para.rect, para.rect[2] * 0.45, para.rect[3] / 2.0);
+        runtime.pointer_down(x_tail, y_tail);
+        runtime.pointer_up(x_tail, y_tail);
+        let expected_tail_start = runtime
+            .state
+            .document_text(id)
+            .unwrap()
+            .find("tail_suffix")
+            .unwrap();
+        assert!(
+            settle(&mut runtime, |rt| {
+                primary(rt, id).head.get() >= expected_tail_start
+            }),
+            "click near tail_suffix should land inside tail_suffix, got {:?}",
+            primary(&runtime, id).head
+        );
+
+        // Verify the VISUAL caret bar moved well past column 0 (regression for
+        // leaf_display's old caret_leaf_start bug that pinned caret_at = 0!).
+        let caret_at_tail = caret_rect(&runtime);
+        let para_after = leaf(&runtime, "tail_suffix");
+        assert!(
+            caret_at_tail[0] > para_after.rect[0] + 60.0,
+            "visual caret must NOT be pinned to column 0: caret={caret_at_tail:?} leaf={:?}",
+            para_after.rect
+        );
+
+        // Also click near the end of the heading (`# Heading Title Here`).
+        let heading = leaf(&runtime, "Heading Title");
+        let (hx, hy) = point(heading.rect, heading.rect[2] * 0.35, heading.rect[3] / 2.0);
+        runtime.pointer_down(hx, hy);
+        runtime.pointer_up(hx, hy);
+        assert!(
+            settle(&mut runtime, |rt| {
+                let h = primary(rt, id).head.get();
+                h > 2 && h <= "# Heading Title Here".len()
+            }),
+            "click in heading should land past `# `, got {:?}",
+            primary(&runtime, id).head
+        );
+        let heading_caret = caret_rect(&runtime);
+        let heading_after = leaf(&runtime, "Heading Title");
+        let heading_head = primary(&runtime, id).head;
+        assert!(
+            heading_caret[0] > heading_after.rect[0] + 100.0,
+            "visual caret in multi-run heading must land directly at clicked glyph without spring lag: head={heading_head:?} text={:?} hx={hx} caret={heading_caret:?} leaf={:?}",
+            heading_after.text,
+            heading_after.rect
+        );
+    }
+
+    #[test]
+    fn list_item_and_blockquote_clicks_are_not_shifted_by_container_markers() {
+        let (temp, mut state) = workspace();
+        write(
+            &temp,
+            "containers.md",
+            "- **BoldLead** list_tail_word\n\n> quoted_tail_word\n",
+        );
+        let id = state.open_markdown("containers.md").unwrap();
+        let mut runtime = runtime(state);
+        runtime.state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        runtime.invalidate();
+        runtime.frame(1.0 / 60.0);
+
+        // Click at the very left edge of the list item text (`BoldLead`).
+        let list_leaf = leaf(&runtime, "BoldLead");
+        let (lx, ly) = point(list_leaf.rect, 1.0, list_leaf.rect[3] / 2.0);
+        runtime.pointer_down(lx, ly);
+        runtime.pointer_up(lx, ly);
+        let bold_start = runtime
+            .state
+            .document_text(id)
+            .unwrap()
+            .find("BoldLead")
+            .unwrap();
+        assert!(
+            settle(&mut runtime, |rt| primary(rt, id).head.get() == bold_start),
+            "clicking start of Live list item must land on 'B' ({bold_start}), not before '- ': got {:?}",
+            primary(&runtime, id).head
+        );
+
+        // Click at the left edge of the blockquote (`quoted_tail_word`).
+        let quote_leaf = leaf(&runtime, "quoted_tail_word");
+        let (qx, qy) = point(quote_leaf.rect, 1.0, quote_leaf.rect[3] / 2.0);
+        runtime.pointer_down(qx, qy);
+        runtime.pointer_up(qx, qy);
+        let quote_start = runtime
+            .state
+            .document_text(id)
+            .unwrap()
+            .find("quoted_tail_word")
+            .unwrap();
+        assert!(
+            settle(&mut runtime, |rt| primary(rt, id).head.get() == quote_start),
+            "clicking start of Live blockquote must land on 'q' ({quote_start}), not before '> ': got {:?}",
+            primary(&runtime, id).head
+        );
+    }
+
+    #[test]
+    fn split_pane_leaf_keys_parse_cleanly() {
+        assert_eq!(
+            parse_leaf_key("leaf-12-34-2"),
+            Some(LeafHit {
+                range: BufferOffset::new(12)..BufferOffset::new(34),
+                index: 2,
+            })
+        );
+        assert_eq!(
+            parse_leaf_key("pane-1-leaf-12-34-2"),
+            Some(LeafHit {
+                range: BufferOffset::new(12)..BufferOffset::new(34),
+                index: 2,
+            })
+        );
+        assert_eq!(parse_leaf_key("not-a-leaf"), None);
+    }
+
+    #[test]
+    fn inline_math_omission_does_not_shift_click_resolution_for_trailing_text() {
+        let (temp, mut state) = workspace();
+        write(
+            &temp,
+            "math.md",
+            "intro line\n\n前缀 $x^2 + y^2 = z^2$ 后缀正文\n",
+        );
+        let id = state.open_markdown("math.md").unwrap();
+        state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        // Move caret to line 1 so line 2 stays in Live unrevealed mode.
+        state.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+        });
+        let text = state.document_text(id).unwrap();
+        let math_start = text.find("$x^2").unwrap();
+        let math_end = text[math_start..].find(" 后缀").unwrap() + math_start;
+        let suffix_start = text.find("后缀正文").unwrap();
+        let line2_start = text.find("前缀").unwrap();
+        let line2_end = text.len();
+
+        // Simulate `resolve` when `$x^2 + y^2 = z^2$` was omitted from `text(content)`:
+        // `content` is `"前缀  后缀正文"` (`"前缀 "` = 7 bytes, `" "` = 1 byte -> `'后'` is at local=8).
+        let local_at_suffix = "前缀 ".len() + " ".len();
+        let resolved = state
+            .route(MAIN_WINDOW_KEY, |w| {
+                resolve(
+                    w,
+                    &LeafHit {
+                        range: BufferOffset::new(line2_start)..BufferOffset::new(line2_end),
+                        index: 0,
+                    },
+                    local_at_suffix,
+                    &[BufferOffset::new(math_start)..BufferOffset::new(math_end)],
+                )
+            })
+            .flatten()
+            .expect("resolve should map offset past omitted inline math");
+        assert_eq!(
+            resolved.get(),
+            suffix_start,
+            "clicking '后' after rendered inline math must land on exact byte {suffix_start}, not inside TeX"
+        );
     }
 }

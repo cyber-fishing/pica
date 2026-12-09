@@ -40,9 +40,11 @@ use pica_editor::{
     DocumentSession, Leaf, LeafKind, PaneState, ProjectionPolicy, RunStyle, ViewportProjection,
     present_block,
 };
+use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
 use pica_media::{
-    Command, MAX_AUDIO_BYTES, MAX_VIDEO_BYTES, MediaKind, fit_video, format_clock, fraction_of,
-    key_command, position_at, probe_reader, step_position, step_volume,
+    Command, Container, MAX_AUDIO_BYTES, MAX_RASTER_DIMENSION, MAX_VIDEO_BYTES, MediaKind,
+    fit_video, format_clock, fraction_of, key_command, position_at, probe_reader, step_position,
+    step_volume,
 };
 use pica_workspace::MediaFiles;
 use rune::{
@@ -71,10 +73,12 @@ pub(crate) const IMAGE_BOX_POINTS: f32 = 560.0;
 /// Maximum height for an inline embedded video surface in logical points.
 const MAX_VIDEO_HEIGHT: f32 = 420.0;
 
-/// Preview image decoder side/pixel/allocation ceilings.
-const PREVIEW_MAX_SIDE: u32 = 2048;
-const PREVIEW_MAX_PIXELS: u64 = 2048 * 2048;
-const PREVIEW_MAX_ALLOC: u64 = 64 * 1024 * 1024;
+/// Preview image decoder side/pixel/allocation ceilings (aligned with `pica-media`
+/// so Retina screenshots like 3024×1964 and 4K diagrams decode and downsample cleanly
+/// while still blocking decompression bombs).
+const PREVIEW_MAX_SIDE: u32 = MAX_RASTER_DIMENSION;
+const PREVIEW_MAX_PIXELS: u64 = 32 * 1024 * 1024;
+const PREVIEW_MAX_ALLOC: u64 = 128 * 1024 * 1024;
 
 const REMOTE_MESSAGE: &str = "remote, scheme or absolute media destinations are not fetched";
 
@@ -91,10 +95,14 @@ pub(crate) struct MediaEmbed {
     pub range: Range<BufferOffset>,
 }
 
-/// Detects standalone media embeds (`![alt](destination)`) in `document` through
-/// `pane`'s projection, selections, and IME marked range.
+/// Detects all media embeds (`![alt](destination)`, `![](destination)`,
+/// reference images `![alt][ref]`, inline images inside multi-line paragraphs such
+/// as `如图所示：\n![](fig.png)`, and `<img src="...">` HTML embeds) in `document`
+/// when `pane` is in Live preview mode.
 ///
-/// Raw Source mode and revealed (actively edited) embeds stay source text.
+/// Always includes every embed in the document regardless of where the caret sits
+/// so moving the caret off an image reveals a ready preview immediately instead of
+/// stalling on a permanent loading card.
 #[must_use]
 pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) -> Vec<MediaEmbed> {
     let policy = pane.projection();
@@ -102,11 +110,7 @@ pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) 
         return Vec::new();
     }
     let revision = document.revision();
-    let mut reveal: Vec<Range<BufferOffset>> =
-        pane.selections().iter().map(|sel| sel.range()).collect();
-    reveal.extend(pane.marked_range());
-    let projection =
-        ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
+    let projection = ViewportProjection::new(document.text(), document.syntax(), policy, &[], None);
 
     let mut embeds = Vec::new();
     for index in 0..document.syntax().top_level_count() {
@@ -115,10 +119,22 @@ pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) 
             continue;
         };
         for leaf in &block.leaves {
-            if !matches!(leaf.kind, LeafKind::Paragraph) {
-                continue;
-            }
-            if let Some((destination, alt)) = standalone_media(document.text(), leaf) {
+            let found = media_embeds_in_cst(
+                document.text(),
+                document.syntax(),
+                &leaf.kind,
+                &leaf.content_range,
+            );
+            if !found.is_empty() {
+                for (destination, alt) in found {
+                    embeds.push(MediaEmbed {
+                        revision,
+                        destination,
+                        alt,
+                        range: leaf.range.clone(),
+                    });
+                }
+            } else if let Some((destination, alt)) = standalone_media(document.text(), leaf) {
                 embeds.push(MediaEmbed {
                     revision,
                     destination,
@@ -131,14 +147,147 @@ pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) 
     embeds
 }
 
+/// Extracts all media embeds occurring inside a single leaf (whether standalone or
+/// alongside prose, e.g. `如下所示：\n![](fig.png)`). Returns `(embeds, is_standalone)`.
+#[must_use]
+pub(crate) fn leaf_media_embeds(
+    document: &DocumentSession,
+    leaf: &crate::document::LeafSnapshot,
+) -> (Vec<MediaEmbed>, bool) {
+    if let Some(embed) = standalone_media_from_leaf(document, leaf) {
+        return (vec![embed], true);
+    }
+    let revision = document.revision();
+    let embeds = media_embeds_in_cst(
+        document.text(),
+        document.syntax(),
+        &leaf.kind,
+        &leaf.content_range,
+    )
+    .into_iter()
+    .map(|(destination, alt)| MediaEmbed {
+        revision,
+        destination,
+        alt,
+        range: leaf.range.clone(),
+    })
+    .collect();
+    (embeds, false)
+}
+
+/// Extracts every `SyntaxKind::Image` and `<img src="...">` inside `content_range`,
+/// even when the paragraph also contains surrounding prose or multiple images.
+fn media_embeds_in_cst(
+    rope: &Rope,
+    syntax: &SyntaxTree,
+    kind: &LeafKind,
+    content_range: &Range<BufferOffset>,
+) -> Vec<(String, String)> {
+    match kind {
+        LeafKind::HtmlBlock => {
+            let raw = rope.slice(content_range.clone()).into_owned();
+            extract_all_html_imgs(&raw)
+        }
+        LeafKind::Paragraph => {
+            let Some(para) = find_cst_node_at(syntax, content_range, SyntaxKind::Paragraph) else {
+                return Vec::new();
+            };
+            let Some(inline_content) = para
+                .child_nodes()
+                .find(|n| n.kind() == SyntaxKind::InlineContent)
+            else {
+                return Vec::new();
+            };
+            let inline = syntax.inline(rope, &inline_content);
+            let mut out = Vec::new();
+            let mut stack: Vec<RedNode> = inline.child_nodes().collect();
+            stack.reverse();
+            while let Some(node) = stack.pop() {
+                match node.kind() {
+                    SyntaxKind::Image => {
+                        if let Some(target) = pica_markdown::cst::link_target(rope, syntax, &node)
+                            && !target.destination.is_empty()
+                        {
+                            let alt = node
+                                .child_nodes()
+                                .find(|n| n.kind() == SyntaxKind::LinkText)
+                                .map(|lt| {
+                                    let s = rope.slice(lt.range()).into_owned();
+                                    s.strip_prefix('[')
+                                        .and_then(|s| s.strip_suffix(']'))
+                                        .unwrap_or(&s)
+                                        .to_owned()
+                                })
+                                .unwrap_or_default();
+                            out.push((target.destination, alt));
+                        }
+                    }
+                    SyntaxKind::InlineHtml => {
+                        let raw = rope.slice(node.range()).into_owned();
+                        out.extend(extract_all_html_imgs(&raw));
+                    }
+                    _ => {
+                        let children: Vec<RedNode> = node.child_nodes().collect();
+                        stack.extend(children.into_iter().rev());
+                    }
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Scans an HTML fragment for every `<img ... src="...">` tag in source order.
+fn extract_all_html_imgs(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let bytes = raw.as_bytes();
+    let mut i = 0;
+    while i + 4 < bytes.len() {
+        if bytes[i] == b'<'
+            && bytes[i + 1..i + 4].eq_ignore_ascii_case(b"img")
+            && bytes
+                .get(i + 4)
+                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+            && let Some(rel_end) = find_html_tag_end(&raw[i..])
+        {
+            let attrs = raw[i + 4..i + rel_end].trim_end_matches('/');
+            if let Some(src) = html_attr_value(attrs, "src")
+                && !src.is_empty()
+            {
+                let alt = html_attr_value(attrs, "alt").unwrap_or_default();
+                out.push((src, alt));
+            }
+            i += rel_end + 1;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Detects whether a single projected [`crate::document::LeafSnapshot`] is a
-/// standalone media embed in O(leaf runs), avoiding full-document rescans during
-/// virtualized block rendering.
+/// standalone media embed in O(leaf), supporting empty alt text `![](img.png)`,
+/// reference images `![alt][id]`, and standalone `<img src="...">` HTML embeds.
 #[must_use]
 pub(crate) fn standalone_media_from_leaf(
+    document: &DocumentSession,
     leaf: &crate::document::LeafSnapshot,
-    revision: Revision,
 ) -> Option<MediaEmbed> {
+    let revision = document.revision();
+    if let Some((destination, alt)) = standalone_media_in_cst(
+        document.text(),
+        document.syntax(),
+        &leaf.kind,
+        &leaf.content_range,
+    ) {
+        return Some(MediaEmbed {
+            revision,
+            destination,
+            alt,
+            range: leaf.range.clone(),
+        });
+    }
     if !matches!(leaf.kind, LeafKind::Paragraph) {
         return None;
     }
@@ -170,6 +319,222 @@ pub(crate) fn standalone_media_from_leaf(
     })
 }
 
+/// Inspects the canonical `pica-markdown` CST for a standalone image inside
+/// `content_range` — handles `![](path.png)` (empty alt), `![alt](path.png)`,
+/// reference images `![alt][ref]`, and standalone HTML `<img src="path.png">`.
+fn standalone_media_in_cst(
+    rope: &Rope,
+    syntax: &SyntaxTree,
+    kind: &LeafKind,
+    content_range: &Range<BufferOffset>,
+) -> Option<(String, String)> {
+    match kind {
+        LeafKind::HtmlBlock => {
+            let raw = rope.slice(content_range.clone()).into_owned();
+            parse_standalone_html_img(&raw)
+        }
+        LeafKind::Paragraph => {
+            let para = find_cst_node_at(syntax, content_range, SyntaxKind::Paragraph)?;
+            let inline_content = para
+                .child_nodes()
+                .find(|n| n.kind() == SyntaxKind::InlineContent)?;
+            let inline = syntax.inline(rope, &inline_content);
+            let mut image_node: Option<RedNode> = None;
+            let mut html_only = true;
+            let mut has_html = false;
+            for child in inline.children() {
+                match child {
+                    RedElement::Token(tok) => {
+                        if matches!(tok.kind(), TokenKind::Whitespace | TokenKind::LineEnding)
+                            || rope.slice(tok.range()).trim().is_empty()
+                        {
+                            continue;
+                        }
+                        return None;
+                    }
+                    RedElement::Node(node) => match node.kind() {
+                        SyntaxKind::Image if image_node.is_none() && !has_html => {
+                            html_only = false;
+                            image_node = Some(node);
+                        }
+                        SyntaxKind::InlineHtml if html_only && image_node.is_none() => {
+                            has_html = true;
+                        }
+                        _ => return None,
+                    },
+                }
+            }
+            if let Some(img) = image_node {
+                let target = pica_markdown::cst::link_target(rope, syntax, &img)?;
+                if target.destination.is_empty() {
+                    return None;
+                }
+                let alt = img
+                    .child_nodes()
+                    .find(|n| n.kind() == SyntaxKind::LinkText)
+                    .map(|lt| {
+                        let s = rope.slice(lt.range()).into_owned();
+                        s.strip_prefix('[')
+                            .and_then(|s| s.strip_suffix(']'))
+                            .unwrap_or(&s)
+                            .to_owned()
+                    })
+                    .unwrap_or_default();
+                return Some((target.destination, alt));
+            }
+            if has_html {
+                let raw = rope.slice(content_range.clone()).into_owned();
+                return parse_standalone_html_img(&raw);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn find_cst_node_at(
+    syntax: &SyntaxTree,
+    content_range: &Range<BufferOffset>,
+    target_kind: SyntaxKind,
+) -> Option<RedNode> {
+    let root = syntax.top_level_block_at(content_range.start)?;
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        let range = node.range();
+        if content_range.start < range.start || content_range.end > range.end {
+            continue;
+        }
+        if node.kind() == target_kind && range == *content_range {
+            return Some(node);
+        }
+        for child in node.child_nodes() {
+            stack.push(child);
+        }
+    }
+    None
+}
+
+/// Extracts `(src, alt)` when `raw` is a standalone HTML `<img>` embed
+/// (optionally wrapped in `<p>`, `<div>`, `<figure>`, or `<center>` with no extra text).
+fn parse_standalone_html_img(raw: &str) -> Option<(String, String)> {
+    let mut s = raw.trim();
+    if s.is_empty() || !s.starts_with('<') || !s.ends_with('>') {
+        return None;
+    }
+    // Peel simple outer wrapper tags like `<p align="center">...</p>` or `<div>...</div>`.
+    for _ in 0..4 {
+        let lower = s.to_ascii_lowercase();
+        let wrapper = ["p", "div", "figure", "center"].into_iter().find(|tag| {
+            lower.starts_with(&format!("<{tag}"))
+                && lower
+                    .as_bytes()
+                    .get(tag.len() + 1)
+                    .is_some_and(|b| b.is_ascii_whitespace() || *b == b'>')
+        });
+        let Some(tag) = wrapper else {
+            break;
+        };
+        let open_end = s.find('>')?;
+        let close_pat = format!("</{tag}>");
+        if !lower.ends_with(&close_pat) || open_end + 1 > s.len() - close_pat.len() {
+            return None;
+        }
+        s = s[open_end + 1..s.len() - close_pat.len()].trim();
+    }
+    let lower = s.to_ascii_lowercase();
+    if !lower.starts_with("<img")
+        || !lower
+            .as_bytes()
+            .get(4)
+            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+    {
+        return None;
+    }
+    // Must be a single `<img ...>` tag with no trailing sibling HTML/text.
+    let close = find_html_tag_end(s)?;
+    if close + 1 != s.len() {
+        return None;
+    }
+    let attrs = &s[4..close].trim_end_matches('/');
+    let src = html_attr_value(attrs, "src")?;
+    if src.is_empty() {
+        return None;
+    }
+    let alt = html_attr_value(attrs, "alt").unwrap_or_default();
+    Some((src, alt))
+}
+
+fn find_html_tag_end(tag: &str) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, b) in tag.bytes().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(idx),
+            None => {}
+        }
+    }
+    None
+}
+
+fn html_attr_value(attrs: &str, name: &str) -> Option<String> {
+    let bytes = attrs.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let key_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let key = &attrs[key_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let val = if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+                let q = bytes[i];
+                i += 1;
+                let v_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                let v = &attrs[v_start..i];
+                if i < bytes.len() {
+                    i += 1;
+                }
+                v
+            } else {
+                let v_start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
+                    i += 1;
+                }
+                &attrs[v_start..i]
+            }
+        } else {
+            ""
+        };
+        if key.eq_ignore_ascii_case(name) {
+            return Some(val.trim().to_owned());
+        }
+        if key.is_empty() {
+            i += 1;
+        }
+    }
+    None
+}
+
 fn standalone_media(rope: &Rope, leaf: &Leaf) -> Option<(String, String)> {
     let mut destination: Option<String> = None;
     let mut alt = String::new();
@@ -196,15 +561,23 @@ fn standalone_media(rope: &Rope, leaf: &Leaf) -> Option<(String, String)> {
 }
 
 /// Rejects destinations that must never touch the filesystem: remote URLs, schemes,
-/// absolute paths, backslashes, and NUL bytes. Strips `?query` and `#fragment`.
+/// protocol-relative `//`, backslashes, and NUL bytes. Strips `?query` and `#fragment`.
+///
+/// Accepts note-relative paths (`./fig.png`, `../assets/fig.svg`) and workspace-root
+/// paths (`/assets/fig.png`), both strictly sandboxed inside the workspace by
+/// [`MediaFiles::resolve_local_preview`].
 #[must_use]
 pub(crate) fn local_destination(destination: &str) -> Option<&str> {
     let path = destination.split(['#', '?']).next().unwrap_or(destination);
-    if path.is_empty() || path.starts_with('/') || destination.contains(['\\', '\0']) {
+    if path.is_empty()
+        || path.starts_with("//")
+        || destination.contains(['\\', '\0'])
+        || destination.contains("://")
+    {
         return None;
     }
-    let head = path.split('/').next().unwrap_or(path);
-    if head.contains(':') {
+    let head = path.trim_start_matches('/').split('/').next().unwrap_or("");
+    if head.is_empty() || head.contains(':') {
         return None;
     }
     Some(path)
@@ -676,6 +1049,7 @@ enum EntryState {
     Pending,
     FetchedImage {
         bytes: Arc<[u8]>,
+        is_svg: bool,
     },
     DecodingImage {
         image: Image,
@@ -703,7 +1077,10 @@ impl EntryState {
 }
 
 enum FetchedOutcome {
-    ImageBytes(Arc<[u8]>),
+    ImageBytes {
+        bytes: Arc<[u8]>,
+        is_svg: bool,
+    },
     Player(EmbeddedPlayer),
     Failed {
         message: String,
@@ -996,6 +1373,14 @@ impl MediaIslandStore {
     /// Advances fetched image bytes into Rune's bounded decoder, promotes completed
     /// decodes to [`MediaSlot::ImageReady`], and enforces [`MAX_DECODED_BYTES`] LRU eviction.
     /// Returns `true` when any visible state changed.
+    /// Polls media slots, optionally deferring non-playing image decode commits while scrolling.
+    pub(crate) fn poll_deferred(&self, scale: f32, allow_commit: bool) -> bool {
+        if !allow_commit && !self.has_active_player() {
+            return false;
+        }
+        self.poll(scale)
+    }
+
     pub(crate) fn poll(&self, scale: f32) -> bool {
         let mut changed = false;
         let mut promotions: Vec<(MediaKey, EntryState)> = Vec::new();
@@ -1005,13 +1390,19 @@ impl MediaIslandStore {
             let mut inner = lock(&self.shared.inner);
             for (key, entry) in &inner.slots {
                 match &entry.state {
-                    EntryState::FetchedImage { bytes } => {
-                        let image = self.shared.image_cache.load_scaled_with_limits(
-                            bytes.clone(),
-                            entry.size_pt,
-                            scale,
-                            decode_limits(),
-                        );
+                    EntryState::FetchedImage { bytes, is_svg } => {
+                        let image = if *is_svg {
+                            self.shared
+                                .image_cache
+                                .svg(bytes.clone(), entry.size_pt, scale)
+                        } else {
+                            self.shared.image_cache.load_scaled_with_limits(
+                                bytes.clone(),
+                                entry.size_pt,
+                                scale,
+                                decode_limits(),
+                            )
+                        };
                         promotions.push((key.clone(), EntryState::DecodingImage { image }));
                     }
                     EntryState::DecodingImage { image } => {
@@ -1224,7 +1615,9 @@ impl MediaIslandStore {
                 return;
             }
             let state = match outcome {
-                FetchedOutcome::ImageBytes(bytes) => EntryState::FetchedImage { bytes },
+                FetchedOutcome::ImageBytes { bytes, is_svg } => {
+                    EntryState::FetchedImage { bytes, is_svg }
+                }
                 FetchedOutcome::Player(player) => EntryState::PlayerReady { player },
                 FetchedOutcome::Failed { message, kind } => EntryState::Failed { message, kind },
             };
@@ -1273,9 +1666,9 @@ fn fetch_and_probe(job: &FetchJob) -> FetchedOutcome {
             kind: None,
         };
     };
-    let Some(path) = job.media.resolve(relative) else {
+    let Some(path) = job.media.resolve_local_preview(relative) else {
         return FetchedOutcome::Failed {
-            message: tr("media.unsafe"),
+            message: tr("media.missing"),
             kind: None,
         };
     };
@@ -1315,8 +1708,9 @@ fn fetch_and_probe(job: &FetchJob) -> FetchedOutcome {
 
     match probe.kind {
         MediaKind::Image => {
+            let is_svg = probe.container == Container::Svg;
             match read_bounded_after_seek(&mut file, metadata.len(), MAX_ENCODED_IMAGE_BYTES) {
-                Ok(bytes) => FetchedOutcome::ImageBytes(bytes),
+                Ok(bytes) => FetchedOutcome::ImageBytes { bytes, is_svg },
                 Err(message) => FetchedOutcome::Failed {
                     message,
                     kind: Some(MediaKind::Image),
@@ -2087,5 +2481,56 @@ mod tests {
             elements.iter().filter(|e| e.role == "button").count() >= 2,
             "play/pause and mute/unmute buttons must mount"
         );
+    }
+
+    #[test]
+    fn empty_alt_svg_workspace_root_and_html_img_embeds_all_load_cleanly() {
+        const SVG_SAMPLE: &[u8] =
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="green"/></svg>"#;
+        let src = concat!(
+            "![](assets/empty-alt.png)\n\n",
+            "![diagram](assets/vector.svg)\n\n",
+            "![root](/assets/root-img.png)\n\n",
+            "<p align=\"center\"><img src=\"assets/html-img.png\" alt=\"HTML图\" width=\"400\" /></p>\n\n",
+            "如下图所示（无空行紧接图片）：\n![](assets/inline-after-prose.png)\n",
+        );
+        let (_temp, _session, media) = workspace(&[
+            ("assets/empty-alt.png", PNG_1X1),
+            ("assets/vector.svg", SVG_SAMPLE),
+            ("assets/root-img.png", PNG_1X1),
+            ("assets/html-img.png", PNG_1X1),
+            ("assets/inline-after-prose.png", PNG_1X1),
+        ]);
+        let (doc, pane) = doc_at_end(src);
+        let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+        assert_eq!(embeds.len(), 5, "expected all 5 embeds, got {embeds:?}");
+
+        let store = MediaIslandStore::new_silent_for_test();
+        assert!(store.sync_media(
+            "main",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds,
+            IMAGE_BOX_POINTS,
+        ));
+        settle(&store);
+
+        for dest in [
+            "assets/empty-alt.png",
+            "assets/vector.svg",
+            "/assets/root-img.png",
+            "assets/html-img.png",
+            "assets/inline-after-prose.png",
+        ] {
+            assert!(
+                matches!(
+                    store.snapshot("note.md", dest),
+                    Some(MediaSlot::ImageReady { .. })
+                ),
+                "expected {dest} to decode to ImageReady, got {:?}",
+                store.snapshot("note.md", dest)
+            );
+        }
     }
 }

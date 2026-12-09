@@ -45,8 +45,10 @@ use pica_workspace::{
     WorkspaceSnapshot,
 };
 use rune::{
-    Color, El, InputMode, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, row, text, text_input,
+    Color, Cursor, El, InputMode, ScrollSpec, Span, TextEdit, TextStyle, Tx, col, el, row, text,
+    text_input,
 };
+use rune_kit::ScrollBar as _;
 
 /// Root key of the search panel.
 pub const SEARCH_KEY: &str = "workspace-search";
@@ -1266,7 +1268,9 @@ where
     S: 'static,
     E: fmt::Display + 'static,
 {
-    let palette = SearchPalette::new(dark);
+    let theme = crate::theme::WorkbenchTheme::new(dark);
+    let kit = theme.kit();
+    let palette = SearchPalette::from_theme(theme);
     let refresh: ScheduleAny<S> = Rc::new(refresh);
     let open: OpenAny<S> = Rc::new(move |state, request, tx| {
         open(state, request, tx).map_err(|error| error.to_string())
@@ -1279,12 +1283,13 @@ where
         .label(crate::i18n::tr("outline.refresh"))
         .help(crate::i18n::tr("outline.refresh"))
         .focusable(true)
-        .min_h(26.0)
-        .px(8.0)
+        .h(24.0)
+        .px(7.0)
         .center()
-        .radius(4.0)
+        .radius(5.0)
+        .cursor(Cursor::Pointer)
         .hover(palette.hover)
-        .press(palette.hover)
+        .press(palette.active)
         .focus_ring(1.5, 1.0, palette.accent)
         .on_press_tx({
             let refresh = Rc::clone(&refresh);
@@ -1292,7 +1297,7 @@ where
         })
         .child(
             text(crate::i18n::tr("outline.refresh"))
-                .font(palette.detail)
+                .font(TextStyle::new(11.5, 440.0).lh(15.0))
                 .color(palette.muted)
                 .a11y_hidden(),
         );
@@ -1336,29 +1341,36 @@ where
         .child(
             row()
                 .w_full()
-                .px(14.0)
-                .pt(14.0)
-                .pb(10.0)
+                .h(38.0)
+                .px(12.0)
                 .items_center()
                 .justify_between()
-                .gap(8.0)
-                .child(
-                    text(crate::i18n::tr("panels.outline"))
-                        .font(palette.ui)
-                        .color(palette.ink),
-                )
+                .gap(6.0)
                 .child(
                     row()
-                        .gap(8.0)
                         .items_center()
+                        .gap(6.0)
                         .child(
-                            text(format!("{count}"))
-                                .key(OUTLINE_COUNT_KEY)
-                                .font(palette.detail)
+                            text(crate::i18n::tr("panels.outline"))
+                                .font(TextStyle::new(12.0, 560.0).lh(16.0))
                                 .color(palette.muted),
                         )
-                        .child(refresh_button),
-                ),
+                        .child(
+                            row()
+                                .px(5.0)
+                                .h(16.0)
+                                .center()
+                                .radius(8.0)
+                                .fill(palette.hover)
+                                .child(
+                                    text(format!("{count}"))
+                                        .key(OUTLINE_COUNT_KEY)
+                                        .font(TextStyle::new(10.5, 500.0).lh(13.0).mono())
+                                        .color(palette.muted),
+                                ),
+                        ),
+                )
+                .child(refresh_button),
         );
     if let Some(status) = outline_status(outline) {
         let failed = matches!(outline.phase(), OutlinePhase::Failed(_));
@@ -1371,24 +1383,28 @@ where
                 .color(if failed { palette.error } else { palette.muted })
                 .wrap()
                 .w_full()
-                .px(14.0)
+                .px(12.0)
                 .pb(8.0),
         );
     }
-    panel.child(el().w_full().h(1.0).fill(palette.rule)).child(
-        col()
-            .key(OUTLINE_LIST_KEY)
-            .role("listbox")
-            .label("Document headings")
-            .w_full()
+    let list_viewport = col()
+        .key(OUTLINE_LIST_KEY)
+        .role("listbox")
+        .label("Document headings")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(8.0)
+        .pt(4.0)
+        .pb(14.0)
+        .scroll(ScrollSpec::default())
+        .scroll_anchor()
+        .child(body);
+    panel.child(
+        list_viewport
+            .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(&kit))
             .grow(1.0)
-            .min_h(0.0)
-            .px(8.0)
-            .pt(6.0)
-            .pb(14.0)
-            .scroll(ScrollSpec::default())
-            .scroll_anchor()
-            .child(body),
+            .min_h(0.0),
     )
 }
 
@@ -1535,13 +1551,14 @@ fn outline_row<S: 'static>(
         .focusable(true)
         .w_full()
         .min_h(26.0)
-        .pl(6.0 + indent)
+        .pl(8.0 + indent)
         .pr(10.0)
         .gap(8.0)
         .items_center()
-        .radius(4.0)
+        .radius(5.0)
+        .cursor(Cursor::Pointer)
         .hover(palette.hover)
-        .press(palette.hover)
+        .press(palette.active)
         .focus_ring(1.5, 1.0, palette.accent)
         .on_press_tx(move |host, tx| {
             activate(host, request.clone(), &open, &report, tx);

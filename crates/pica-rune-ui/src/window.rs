@@ -8,9 +8,10 @@ use std::time::Instant;
 
 use pica_workbench::quit::{QuitAttempt, QuitDecision, QuitInput};
 use rune::{
-    App, AppSpec, CloseResponse, El, Key, KeyEvent, QuitReason, QuitResponse, SharedWindowSpec, Tx,
-    row, text,
+    App, AppSpec, CloseResponse, Cursor, El, Key, KeyEvent, QuitReason, QuitResponse,
+    SharedWindowSpec, TextStyle, Tx, icon, row, text,
 };
+use rune_kit::{ControlSize, IconButton, IconButtonVariant, glyphs};
 
 use crate::commands::CommandEffect;
 use crate::menus::MenuCommand;
@@ -25,6 +26,8 @@ const WINDOW_SIZE: (f32, f32) = (1200.0, 800.0);
 pub(crate) const TITLEBAR_HEIGHT: f32 = 40.0;
 pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
 pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
+pub(crate) const TITLEBAR_SIDEBAR_KEY: &str = "titlebar-toggle-sidebar";
+pub(crate) const INSPECTOR_TOGGLE_KEY: &str = "toggle-outline-inspector";
 
 /// Builds the primary application and its shared-window lifecycle hooks.
 pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
@@ -582,45 +585,101 @@ pub(crate) fn open_workspace_window_with_path(
     tx.open_shared_window(shared_window(key));
 }
 
+pub(crate) fn sidebar_toggle_button(open: bool, theme: WorkbenchTheme) -> El {
+    let kit = theme.kit();
+    let label = crate::i18n::tr("status.toggle_sidebar");
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘B"
+    } else {
+        "Ctrl+B"
+    };
+    IconButton::new(&rune_kit::shell::SIDEBAR)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .pressed(open)
+        .label(label.clone())
+        .help(format!("{label}  {shortcut}"))
+        .on_press_tx(|state: &mut WorkbenchState, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            crate::workbench_host::dispatch_status_action(
+                state,
+                &key,
+                crate::status_chrome::StatusAction::ToggleSidebar,
+                tx,
+            );
+        })
+        .build(&kit)
+        .key(TITLEBAR_SIDEBAR_KEY)
+}
+
+pub(crate) fn outline_inspector_button(open: bool, theme: WorkbenchTheme) -> El {
+    let kit = theme.kit();
+    let label = crate::i18n::tr("panels.outline");
+    IconButton::new(&rune_kit::shell::INSPECTOR)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .pressed(open)
+        .label(label.clone())
+        .help(label)
+        .on_press_tx(|state: &mut WorkbenchState, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            if let Some(w) = state.windows.get_mut(&key) {
+                if !w.sub.sidebar_collapsed
+                    && !w.search_open
+                    && w.sub.sidebar_tab == crate::workbench_host::SidebarTab::Outline
+                {
+                    // Switch left sidebar back to Files and show right Outline inspector.
+                    w.sub.sidebar_tab = crate::workbench_host::SidebarTab::Files;
+                    w.outline_inspector_open = true;
+                } else {
+                    w.outline_inspector_open = !w.outline_inspector_open;
+                }
+            }
+        })
+        .build(&kit)
+        .key(INSPECTOR_TOGGLE_KEY)
+}
+
 pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
+    let kit = theme.kit();
     let title = crate::i18n::tr("shell.new_window_btn");
-    row()
-        .key(NEW_WINDOW_KEY)
-        .role("button")
-        .label(title.clone())
+    IconButton::new(&glyphs::PLUS)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .label(title)
         .help(crate::i18n::tr("menu.new_window"))
-        .focusable(true)
-        .min_h(28.0)
-        .px(10.0)
-        .center()
-        .radius(4.0)
-        .hover(theme.hover)
-        .press(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(open_workspace_window)
-        .child(
-            text(title)
-                .font(theme.detail)
-                .color(theme.muted)
-                .a11y_hidden(),
-        )
+        .build(&kit)
+        .key(NEW_WINDOW_KEY)
 }
 
 /// Opens the closed command registry in the originating native window.
 pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
-    let title = crate::i18n::tr("shell.commands_btn");
+    let shortcut = if cfg!(target_os = "macos") {
+        "⌘K"
+    } else {
+        "Ctrl+K"
+    };
+    let label = crate::i18n::tr("command_palette.title");
     row()
         .key(COMMANDS_KEY)
         .role("button")
-        .label(crate::i18n::tr("command_palette.title"))
-        .help(crate::i18n::tr("menu.command_palette"))
+        .label(label)
+        .help(format!(
+            "{}  {shortcut}",
+            crate::i18n::tr("menu.command_palette")
+        ))
         .focusable(true)
-        .min_h(28.0)
-        .px(10.0)
-        .center()
-        .radius(4.0)
+        .h(26.0)
+        .px(8.0)
+        .gap(5.0)
+        .items_center()
+        .radius(6.0)
+        .cursor(Cursor::Pointer)
+        .fill(theme.sunken.alpha(0.65))
+        .border(1.0, theme.rule.alpha(0.8))
         .hover(theme.hover)
-        .press(theme.hover)
+        .press(theme.active_tab)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(|state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
@@ -631,9 +690,10 @@ pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
                 tx.focus(crate::commands::QUERY_KEY, false);
             }
         })
+        .child(icon(&glyphs::SEARCH, 12.0).color(theme.muted).a11y_hidden())
         .child(
-            text(title)
-                .font(theme.detail)
+            text(shortcut)
+                .font(TextStyle::new(11.0, 500.0).lh(14.0).mono())
                 .color(theme.muted)
                 .a11y_hidden(),
         )
