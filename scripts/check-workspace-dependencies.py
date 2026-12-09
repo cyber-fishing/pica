@@ -15,7 +15,7 @@ PRODUCTION = {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-ipc",
         "pica-markdown", "pica-mcp", "pica-settings", "pica-workspace",
     },
-    "pica-desktop": {"pica-settings", "pica-ui"},
+    "pica-desktop": {"pica-rune-ui"},
     "pica-editor": {"pica-buffer", "pica-markdown"},
     "pica-export": {"pica-buffer", "pica-markdown", "pica-media", "pica-workspace"},
     "pica-git": set(),
@@ -25,7 +25,6 @@ PRODUCTION = {
     "pica-markdown": {"pica-buffer"},
     "pica-mcp": {"pica-buffer", "pica-editor", "pica-export", "pica-markdown", "pica-workspace"},
     "pica-media": set(),
-    "pica-media-avf": {"pica-media"},
     "pica-workbench": {
         "pica-buffer", "pica-editor", "pica-export", "pica-markdown",
         "pica-mcp", "pica-settings", "pica-workspace",
@@ -40,12 +39,6 @@ PRODUCTION = {
         "pica-workbench", "pica-workspace",
     },
     "pica-settings": set(),
-    "pica-ui": {
-        "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
-        "pica-ipc", "pica-lark", "pica-markdown", "pica-mcp", "pica-media", "pica-media-avf",
-        "pica-pdf", "pica-publish", "pica-release", "pica-settings", "pica-workbench",
-        "pica-workspace",
-    },
     "pica-workspace": {"pica-buffer", "pica-editor", "pica-markdown", "pica-media"},
 }
 
@@ -56,15 +49,10 @@ DEV_ONLY = {
     "pica-export": {"pica-export", "pica-pdf"},
     "pica-git": {"pica-git"},
     "pica-lark": {"pica-lark"},
-    "pica-ui": {"pica-ui"},
 }
 
-UI_HOSTS = {"pica-desktop", "pica-ui"}
-RUNE_HOSTS = {"pica-rune-ui"}
+RUNE_HOSTS = {"pica-desktop", "pica-rune-ui"}
 MARKDOWN_PARSERS = {"markdown", "pulldown-cmark", "comrak", "markdown-it", "cmark-gfm"}
-# These edges are internal to the chrome library. Pica code cannot import it
-# outside the component facade, where the Markdown views are also forbidden.
-UI_MARKDOWN_EDGES = {("gpui-base", "markdown"), ("gpui-component", "markdown")}
 
 
 def is_gpui(name):
@@ -136,17 +124,14 @@ def check(members, names, versions, nodes):
     for root, name in sorted(members.items(), key=lambda member: member[1]):
         edges = {(names[source], names[target]) for source, target in dependency_edges(root, nodes)}
         gpui = {target for _, target in edges if is_gpui(target)}
-        if name == "pica-ui" and not gpui:
-            yield "the GPUI check no longer recognises pica-ui's GPUI dependencies"
-        if name not in UI_HOSTS and gpui:
-            yield f"{name} links forbidden crates: {', '.join(sorted(gpui))}"
+        if gpui:
+            yield f"{name} links forbidden legacy GPUI crates: {', '.join(sorted(gpui))}"
         rune = {target for _, target in edges if is_rune(target)}
         if name == "pica-rune-ui" and not rune:
             yield "the Rune check no longer recognises pica-rune-ui's Rune dependencies"
         if name not in RUNE_HOSTS and rune:
             yield f"{name} links forbidden Rune crates: {', '.join(sorted(rune))}"
-        allowed_markdown = UI_MARKDOWN_EDGES if name in UI_HOSTS else set()
-        for source, target in sorted(edges - allowed_markdown):
+        for source, target in sorted(edges):
             if target in MARKDOWN_PARSERS:
                 yield f"{name} links forbidden Markdown parser via {source} -> {target}"
 

@@ -1,5 +1,5 @@
 //! Verifies that every static i18n lookup key used in `crates/pica-rune-ui/src/`
-//! exists in BOTH `en` and `zh-CN` inside `crates/pica-ui/locales/ui.yml`.
+//! exists in BOTH `en` and `zh-CN` inside `crates/pica-workbench/locales/ui.yml`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -88,9 +88,9 @@ fn extract_keys_from_source(source: &str) -> Vec<String> {
 fn every_rune_ui_i18n_key_exists_in_en_and_zh_cn() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let ui_yml = manifest_dir
-        .join("../pica-ui/locales/ui.yml")
+        .join("../pica-workbench/locales/ui.yml")
         .canonicalize()
-        .expect("locate crates/pica-ui/locales/ui.yml");
+        .expect("locate crates/pica-workbench/locales/ui.yml");
     let yaml_text = fs::read_to_string(&ui_yml).expect("read ui.yml");
     let catalog = parse_locale_yaml(&yaml_text);
     assert!(

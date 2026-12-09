@@ -27,23 +27,16 @@ pica-pdf = { path = "crates/pica-pdf" }
 pica-publish = { path = "crates/pica-publish" }
 pica-release = { path = "crates/pica-release" }
 pica-media = { path = "crates/pica-media" }
-pica-media-avf = { path = "crates/pica-media-avf" }
-pica-ui = { path = "crates/pica-ui" }
+pica-rune-ui = { path = "crates/pica-rune-ui" }
 
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.
-# GPUI is the gpui-pre snapshot that GPUI Kit 0.11 pins exactly; gpui-kit brings
-# the matching platform backends, gpui-component and the Lucide icon assets. The
-# two pins move together (docs/adr/0001-ui-component-layer.zh-CN.md).
-gpui = { package = "gpui-pre", version = "=0.3.14" }
-gpui-kit = { version = "=0.11.0" }
-# Experimental Rune host. All Rune crates share one exact pin; rune-kit MUST
+# Rune host. All Rune crates share one exact pin; rune-kit MUST
 # keep `default-features = false` (no `markdown` / `pulldown-cmark`).
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
 rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1", default-features = false, features = ["serde"] }
 rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
-clipboard-rs = { version = "0.3.5", default-features = false, features = ["wayland"] }
 criterion = { version = "0.5.1", default-features = false, features = ["cargo_bench_support"] }
 html5ever = "0.40"
 # GitHub account (pica-github): the OS credential store and blocking HTTPS with
@@ -52,7 +45,6 @@ keyring = { version = "3", features = ["apple-native", "windows-native", "sync-s
 secrecy = "0.10"
 markup5ever_rcdom = "0.40"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-futures = "0.3"
 ignore = "0.4"
 proptest = "1"
 regex = "1"
@@ -78,22 +70,16 @@ unicode-segmentation = "1"
 unicode-width = "0.2"
 winresource = "0.1"
 
-# Apple media backend dependencies. Features are kept here so the platform
-# FFI surface has one version and capability source across both media crates.
-objc2 = "0.6"
-objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVPlayerItemOutput", "AVAsset", "AVMediaFormat", "objc2-core-foundation", "objc2-core-media", "objc2-core-video"] }
+# Apple media pixel-buffer types used by pica-media on macOS.
 objc2-core-foundation = "0.3"
-objc2-core-media = { version = "0.3", default-features = false, features = ["std", "CMTime"] }
 objc2-core-video = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSURL", "NSError", "NSDictionary", "NSValue", "NSGeometry", "NSObject", "NSRunLoop", "NSDate"] }
 
-# Interface translations. gpui-component already links rust-i18n 4.2, and its
-# locale is process-global, so one `set_locale` switches both its strings and
-# Pica's. sys-locale reads the operating system's preferred languages.
+# Interface translations (`crates/pica-workbench/locales/ui.yml`).
+# sys-locale reads the operating system's preferred languages.
 rust-i18n = "4.2"
 sys-locale = "0.3"
 
-# Optional fenced-code highlighting in pica-ui. Grammars share the same
+# Optional fenced-code highlighting in pica-rune-ui. Grammars share the same
 # Tree-sitter ABI; no-default-features excludes the entire native backend.
 tree-sitter-highlight = "0.26"
 tree-sitter-rust = "0.24"

@@ -12,8 +12,7 @@ name = "pica-desktop"
 path = "src/main.rs"
 
 [dependencies]
-pica-settings.workspace = true
-pica-ui.workspace = true
+pica-rune-ui.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

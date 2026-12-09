@@ -4,14 +4,14 @@
 //! This crate owns product rules that must behave identically in every host.
 //! It deliberately contains no window, text-rendering or UI executor types.
 
-rust_i18n::i18n!("../pica-ui/locales", fallback = "en");
+rust_i18n::i18n!("locales", fallback = "en");
 
 /// Closed product-action metadata registry (ADR 0005).
 pub mod actions;
 /// Single-document export state, options, and path checks.
 pub mod export_model;
 mod history;
-/// Shared localization over `crates/pica-ui/locales/ui.yml` (ADR 0002).
+/// Shared localization over `crates/pica-workbench/locales/ui.yml` (ADR 0002).
 pub mod i18n;
 /// Keyboard chord parsing, validation, and user override resolution.
 pub mod keybindings;
