@@ -23,6 +23,7 @@ syntax-highlighting = [
 ]
 
 [dependencies]
+ab_glyph.workspace = true
 bitflags.workspace = true
 chrono.workspace = true
 pica-buffer.workspace = true
@@ -41,10 +42,13 @@ pica-release.workspace = true
 pica-settings.workspace = true
 pica-workbench.workspace = true
 pica-workspace.workspace = true
+ratex-font.workspace = true
+ratex-font-loader.workspace = true
 ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-svg.workspace = true
 ratex-types.workspace = true
+resvg.workspace = true
 rune.workspace = true
 rune-kit.workspace = true
 rune-mermaid.workspace = true

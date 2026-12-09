@@ -65,9 +65,18 @@ pub(crate) fn press<S: WindowHost>(
     tx: &mut Tx,
 ) {
     if button != PointerButton::Primary {
+        tx.live_only();
         return;
     }
     let key = S::event_key(tx).to_owned();
+    let inside = (0.0..=event.w).contains(&event.x) && (0.0..=event.h).contains(&event.y);
+    if !inside {
+        state.route(&key, |window| {
+            window.window.pointer_anchor = None;
+        });
+        tx.live_only();
+        return;
+    }
     let now = std::time::Instant::now();
     let pos = [event.window_x, event.window_y];
     let clock = tx.clock();
@@ -94,19 +103,16 @@ pub(crate) fn press<S: WindowHost>(
     } else {
         mods.ctrl
     };
-    let inside = (0.0..=event.w).contains(&event.x) && (0.0..=event.h).contains(&event.y);
-    if inside {
-        hit::<S>(
-            tx,
-            event.window_x,
-            event.window_y,
-            Hit::Press {
-                clicks,
-                shift: mods.shift,
-                follow_link,
-            },
-        );
-    }
+    hit::<S>(
+        tx,
+        event.window_x,
+        event.window_y,
+        Hit::Press {
+            clicks,
+            shift: mods.shift,
+            follow_link,
+        },
+    );
 }
 
 /// The pointer-move handler for the editor column: a held press extends the
@@ -154,26 +160,48 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
     };
     if mod_down {
         let (x, y) = (event.window_x, event.window_y);
+        tx.live_only();
         tx.elements_at(x, y, move |state: &mut S, picks, tx| {
             let Some((elem_key, leaf_hit)) = pick_target_leaf(&picks) else {
                 let wkey = S::event_key(tx).to_owned();
-                state.route(&wkey, |w| w.window.mod_hovering_link = false);
+                let changed = state
+                    .route(&wkey, |w| {
+                        let prev = w.window.mod_hovering_link;
+                        w.window.mod_hovering_link = false;
+                        prev
+                    })
+                    .unwrap_or(false);
+                if !changed {
+                    tx.live_only();
+                }
                 return;
             };
+            tx.live_only();
             tx.text_offset_at(elem_key, x, y, move |state: &mut S, at, tx| {
                 let wkey = S::event_key(tx).to_owned();
                 let math_ready = resolve_ready_inline_math(state, &wkey, &leaf_hit);
-                state.route(&wkey, |w| {
-                    let hovering = at
-                        .and_then(|local| resolve(w, &leaf_hit, local, &math_ready))
-                        .and_then(|hit| link_target_at(w, hit))
-                        .is_some();
-                    w.window.mod_hovering_link = hovering;
-                });
+                let changed = state
+                    .route(&wkey, |w| {
+                        let hovering = at
+                            .and_then(|local| resolve(w, &leaf_hit, local, &math_ready))
+                            .and_then(|hit| link_target_at(w, hit))
+                            .is_some();
+                        let prev = w.window.mod_hovering_link;
+                        w.window.mod_hovering_link = hovering;
+                        prev != hovering
+                    })
+                    .unwrap_or(false);
+                if !changed {
+                    tx.live_only();
+                }
             });
         });
     } else if was_mod_link {
         state.route(&key, |w| w.window.mod_hovering_link = false);
+    } else {
+        // Plain cursor movement (or dragging a sidebar resize handle) never changes
+        // document selection or link-hover state; skip full `view()` rebuilds!
+        tx.live_only();
     }
 }
 

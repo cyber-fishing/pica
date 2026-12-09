@@ -149,7 +149,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
             .label("Open documents")
             .grow(1.0)
             .min_w(0.0)
-            .min_h(34.0)
+            .h(34.0)
             .gap(4.0)
             .items_center()
             .scroll_x();
@@ -213,6 +213,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                         .label(crate::i18n::tr("shell.tab_overflow"))
                         .focusable(true)
                         .size(24.0, 24.0)
+                        .shrink_by(0.0)
                         .center()
                         .radius(4.0)
                         .hover(theme.hover)
@@ -287,6 +288,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .fill(theme.canvas)
         .leading(
             row()
+                .shrink_by(0.0)
                 .items_center()
                 .gap(8.0)
                 .child(
@@ -301,6 +303,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .tabs(tabs)
         .trailing(
             row()
+                .shrink_by(0.0)
                 .gap(4.0)
                 .items_center()
                 .child(crate::window::command_palette_button(theme))
@@ -367,6 +370,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                         .min_w(0.0)
                         .h_full()
                         .min_h(0.0)
+                        .motion(rune::Spring::NONE)
                         .pl(if sidebar_open { 2.0 } else { 6.0 })
                         .pr(if inspector_open { 2.0 } else { 6.0 })
                         .pt(2.0)
@@ -922,6 +926,10 @@ pub(crate) fn outline_section<S: WindowHost>(
         ))
 }
 
+/// Fixed tab width so adjacent tabs never overlap and left-aligned close buttons
+/// line up at the exact same horizontal coordinate for rapid consecutive closing.
+const TAB_ITEM_WIDTH: f32 = 168.0;
+
 #[allow(clippy::too_many_arguments)]
 fn tab_view(
     state: &WindowView<'_>,
@@ -940,17 +948,42 @@ fn tab_view(
         .document_path(id)
         .map_or("Unknown document", |path| path.file_name());
     let dirty = state.document_is_dirty(id).unwrap_or(false);
-    let tab_title = if dirty {
-        format!("{title} — unsaved")
-    } else {
-        title.to_owned()
-    };
     let title_font = if is_preview {
         theme.ui.italic()
     } else {
         theme.ui
     };
     let k_ctx = window_key.to_owned();
+    let close_btn = row()
+        .key(close_key(id))
+        .role("button")
+        .label(format!("Close {path}"))
+        .focusable(true)
+        .size(20.0, 20.0)
+        .shrink_by(0.0)
+        .center()
+        .radius(4.0)
+        .hover(theme.hover)
+        .press(theme.hover)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_press_tx(move |state: &mut WorkbenchState, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            let _ = crate::workbench_host::request_dirty_guarded_action(
+                state,
+                &key,
+                crate::workbench_host::PendingDirtyAction::CloseDocument(id),
+                tx,
+            );
+        })
+        .child(
+            rune::icon(&rune_kit::glyphs::CLOSE, 11.0)
+                .color(if active {
+                    theme.muted
+                } else {
+                    theme.muted.alpha(0.72)
+                })
+                .a11y_hidden(),
+        );
     let tab = row()
         .key(tab_key(id))
         .role("tab")
@@ -962,11 +995,14 @@ fn tab_view(
         .checked(active)
         .position_in_set(index + 1, state.tabs().tabs().len())
         .focusable(true)
-        .min_h(30.0)
-        .pl(10.0)
-        .pr(4.0)
-        .gap(6.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .pl(2.0)
+        .pr(8.0)
+        .gap(5.0)
         .items_center()
+        .clip_rounded(0.0)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
@@ -996,14 +1032,18 @@ fn tab_view(
             );
         })
         .child(
-            text(tab_title)
+            text(title)
                 .font(title_font)
                 .color(if active { theme.ink } else { theme.muted })
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
                 .a11y_hidden(),
         )
         .child(
             el().key(tab_dirty_key(id))
                 .size(5.0, 5.0)
+                .shrink_by(0.0)
                 .radius(3.0)
                 .fill(if dirty {
                     theme.accent
@@ -1014,12 +1054,15 @@ fn tab_view(
         );
     row()
         .key(tab_item_key(id))
-        .shrink()
-        .max_w(220.0)
+        .w(TAB_ITEM_WIDTH)
+        .shrink_by(0.0)
         .h(28.0)
+        .pl(4.0)
+        .gap(2.0)
         .items_center()
-        .pr(4.0)
         .radius(6.5)
+        .clip_rounded(6.5)
+        .motion(rune::Spring::NONE)
         .cursor(Cursor::Pointer)
         .fill(if active {
             theme.paper
@@ -1035,35 +1078,17 @@ fn tab_view(
             },
         )
         .hover(theme.hover)
+        .on_middle_press(move |state: &mut WorkbenchState, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            let _ = crate::workbench_host::request_dirty_guarded_action(
+                state,
+                &key,
+                crate::workbench_host::PendingDirtyAction::CloseDocument(id),
+                tx,
+            );
+        })
+        .child(close_btn)
         .child(tab)
-        .child(
-            row()
-                .key(close_key(id))
-                .role("button")
-                .label(format!("Close {path}"))
-                .focusable(true)
-                .size(22.0, 22.0)
-                .center()
-                .radius(4.0)
-                .hover(theme.hover)
-                .press(theme.hover)
-                .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_press_tx(move |state: &mut WorkbenchState, tx| {
-                    let key = WorkbenchState::event_key(tx).to_owned();
-                    let _ = crate::workbench_host::request_dirty_guarded_action(
-                        state,
-                        &key,
-                        crate::workbench_host::PendingDirtyAction::CloseDocument(id),
-                        tx,
-                    );
-                })
-                .child(
-                    text("×")
-                        .font(theme.detail)
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                ),
-        )
 }
 
 fn surface_tab_view(
@@ -1083,18 +1108,23 @@ fn surface_tab_view(
     };
     let tab_act = tab.clone();
     let tab_cls = tab.clone();
+    let tab_mid = tab.clone();
     let tab_ctx = tab.clone();
     let k_act = window_key.to_owned();
     let k_cls = window_key.to_owned();
+    let k_mid = window_key.to_owned();
     let k_ctx = window_key.to_owned();
     row()
         .key(format!("surface-tab-{}", tab.tab_key()))
-        .shrink()
-        .max_w(200.0)
+        .w(TAB_ITEM_WIDTH)
+        .shrink_by(0.0)
         .h(28.0)
+        .pl(4.0)
+        .gap(2.0)
         .items_center()
-        .pr(4.0)
         .radius(6.5)
+        .clip_rounded(6.5)
+        .motion(rune::Spring::NONE)
         .cursor(Cursor::Pointer)
         .fill(if active {
             theme.paper
@@ -1110,16 +1140,45 @@ fn surface_tab_view(
             },
         )
         .hover(theme.hover)
+        .on_middle_press(move |s: &mut WorkbenchState, tx| {
+            crate::workbench_host::close_pane_tab_guarded(s, &k_mid, slot, &tab_mid, tx);
+        })
+        .child(
+            row()
+                .role("button")
+                .label("Close tab")
+                .focusable(true)
+                .size(20.0, 20.0)
+                .shrink_by(0.0)
+                .center()
+                .radius(4.0)
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    crate::workbench_host::close_pane_tab_guarded(s, &k_cls, slot, &tab_cls, tx);
+                })
+                .child(
+                    rune::icon(&rune_kit::glyphs::CLOSE, 11.0)
+                        .color(if active {
+                            theme.muted
+                        } else {
+                            theme.muted.alpha(0.72)
+                        })
+                        .a11y_hidden(),
+                ),
+        )
         .child(
             row()
                 .role("tab")
                 .label(title.clone())
                 .checked(active)
                 .focusable(true)
-                .min_h(30.0)
-                .pl(10.0)
-                .pr(4.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .pl(2.0)
+                .pr(8.0)
                 .items_center()
+                .clip_rounded(0.0)
                 .focus_ring(1.5, 1.0, focus_color(theme))
                 .on_press_tx(move |s: &mut WorkbenchState, tx| {
                     if active && is_preview {
@@ -1140,26 +1199,9 @@ fn surface_tab_view(
                     text(title)
                         .font(title_font)
                         .color(if active { theme.ink } else { theme.muted })
+                        .grow(1.0)
+                        .min_w(0.0)
                         .truncate()
-                        .a11y_hidden(),
-                ),
-        )
-        .child(
-            row()
-                .role("button")
-                .label("Close tab")
-                .focusable(true)
-                .size(22.0, 22.0)
-                .center()
-                .radius(4.0)
-                .hover(theme.hover)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                    crate::workbench_host::close_pane_tab_guarded(s, &k_cls, slot, &tab_cls, tx);
-                })
-                .child(
-                    text("×")
-                        .font(theme.detail)
-                        .color(theme.muted)
                         .a11y_hidden(),
                 ),
         )
@@ -1444,22 +1486,12 @@ pub(crate) fn document_view(
             }
         })
         .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
-            if !is_focused_pane {
-                tx.live_only();
-                return;
+            if is_focused_pane && let Some(w) = s.windows.get_mut(&scroll_layout_key) {
+                w.editor_scroll_rect = Some(rect);
             }
-            if let Some(w) = s.windows.get_mut(&scroll_layout_key) {
-                if w.editor_scroll_rect.is_some_and(|prev| {
-                    (prev[0] - rect[0]).abs() <= 0.5
-                        && (prev[1] - rect[1]).abs() <= 0.5
-                        && (prev[2] - rect[2]).abs() <= 0.5
-                        && (prev[3] - rect[3]).abs() <= 0.5
-                }) {
-                    tx.live_only();
-                } else {
-                    w.editor_scroll_rect = Some(rect);
-                }
-            }
+            // `view()` never reads `editor_scroll_rect` (only pointer/keyboard handlers do),
+            // so layout changes during live sidebar dragging need zero `view()` commits.
+            tx.live_only();
         });
     if is_focused_pane {
         scroll_viewport = scroll_viewport
@@ -2086,6 +2118,7 @@ fn virtualized_document(
     };
     let wkey_vis = window_key.to_owned();
     let shared_for_build = Rc::clone(&shared_meta);
+    let math_prefetch_enabled = is_live && shared_meta.math_enabled;
 
     stack.child(
         col()
@@ -2093,7 +2126,7 @@ fn virtualized_document(
             .w_full()
             .growth(rune::GrowthSpec::default())
             .whole_rows()
-            .virtual_overscan(0.75, 0.35)
+            .virtual_overscan(1.25, 0.75)
             .on_visible_rows(move |s: &mut WorkbenchState, range| {
                 if is_focused_pane
                     && let Some(w) = s.windows.get(&wkey_vis)
@@ -2101,6 +2134,36 @@ fn virtualized_document(
                     && !range.contains(&cb)
                 {
                     w.caret_onscreen.set(false);
+                }
+                if math_prefetch_enabled && let Some(w) = s.windows.get_mut(&wkey_vis) {
+                    let prev_start = w.sub.last_visible_row_start;
+                    w.sub.last_visible_row_start = range.start;
+                    let bucket = range.start / 8;
+                    let prefetch_key = (id, revision, bucket);
+                    if w.sub.last_math_prefetch != Some(prefetch_key) {
+                        w.sub.last_math_prefetch = Some(prefetch_key);
+                        if let Some(doc) = s.workspace.document(id) {
+                            let total = doc.syntax().top_level_count();
+                            let scrolling_up = range.start < prev_start;
+                            let ahead_range = if scrolling_up {
+                                range.start.saturating_sub(64).min(total)..range.end.min(total)
+                            } else {
+                                range.start.min(total)..range.end.saturating_add(64).min(total)
+                            };
+                            if ahead_range.start < ahead_range.end {
+                                s.app.islands.math.schedule_cst_prefetch(
+                                    doc.text().clone(),
+                                    doc.syntax().clone(),
+                                    ahead_range,
+                                    theme,
+                                    scale,
+                                    crate::rich_islands::MathPriority::Prefetch,
+                                    crate::rich_islands::MAX_VIEWPORT_PREFETCH_KEYS,
+                                    scrolling_up,
+                                );
+                            }
+                        }
+                    }
                 }
                 false
             })
@@ -4780,6 +4843,190 @@ mod tests {
             "table columns must not overlap: c0={:?}, c1={:?}",
             c0.rect,
             c1.rect
+        );
+    }
+
+    #[test]
+    fn tabs_never_overlap_and_left_close_buttons_align_for_rapid_closing() {
+        let (temp, mut state) = workspace();
+        let names = [
+            "01-系统引导与内核启动流程详解.md",
+            "02-x86-64 汇编、过程与 ABI.md",
+            "03-虚拟内存页表与 TLB 缓存分析.md",
+            "04-concurrency-and-lock-free-rings.md",
+        ];
+        let mut ids = Vec::new();
+        for name in names {
+            write(&temp, name, &format!("# {name}\n"));
+            ids.push(state.open_markdown(name).unwrap());
+        }
+        let mut rt = Runtime::new(state, view, (1280.0, 800.0), Env::new(false, 1.0));
+        rt.frame(0.0);
+
+        // Verify adjacent tabs never horizontally overlap and every close button sits
+        // to the LEFT of its tab title button.
+        let mut rects = Vec::new();
+        for &id in &ids {
+            let item = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(tab_item_key(id).as_str()))
+                .expect("tab item mounted");
+            let close = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(close_key(id).as_str()))
+                .expect("tab close button mounted");
+            let tab = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(tab_key(id).as_str()))
+                .expect("tab title button mounted");
+            assert!(
+                close.rect[0] + close.rect[2] <= tab.rect[0] + 0.5,
+                "close button must sit cleanly to the left of tab title: close={:?}, tab={:?}",
+                close.rect,
+                tab.rect
+            );
+            rects.push(item.rect);
+        }
+        for pair in rects.windows(2) {
+            assert!(
+                pair[0][0] + pair[0][2] <= pair[1][0] + 0.5,
+                "adjacent tabs must never overlap: left={:?}, right={:?}",
+                pair[0],
+                pair[1]
+            );
+        }
+
+        // Rapid-click close test: clicking close on tab 0 moves tab 1's close button
+        // to the exact same screen coordinate so the user can click repeatedly in place.
+        let first_close = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(close_key(ids[0]).as_str()))
+            .expect("first close");
+        let cx = first_close.rect[0] + first_close.rect[2] * 0.5;
+        let cy = first_close.rect[1] + first_close.rect[3] * 0.5;
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+
+        let next_close = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(close_key(ids[1]).as_str()))
+            .expect("second tab shifted into first slot");
+        assert!(
+            (next_close.rect[0] - first_close.rect[0]).abs() <= 0.5
+                && (next_close.rect[1] - first_close.rect[1]).abs() <= 0.5,
+            "next tab close button must land directly under the cursor: first={:?}, next={:?}",
+            first_close.rect,
+            next_close.rect
+        );
+    }
+
+    #[test]
+    fn sidebar_and_outline_drag_handles_track_cursor_linearly_via_live_width() {
+        let (temp, mut state) = workspace();
+        write(&temp, "doc.md", "# Heading\n\nParagraph text.\n");
+        state.open_markdown("doc.md").unwrap();
+        let mut rt = Runtime::new(state, view, (1280.0, 800.0), Env::new(false, 1.0));
+        rt.check_live_only(false);
+        rt.frame(0.0);
+        // Let the initial 1200 -> 1280 viewport layout pass settle before measuring drag commits.
+        rt.frame(1.0 / 60.0);
+
+        let initial_sidebar = rt
+            .state
+            .windows
+            .get(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .sidebar_width;
+        let handle = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("sidebar-resize-handle"))
+            .expect("sidebar resize handle");
+        let hx = handle.rect[0] + handle.rect[2] * 0.5;
+        let hy = handle.rect[1] + handle.rect[3] * 0.5;
+
+        let commits_before_drag = rt.stats.commits;
+        rt.pointer_down(hx, hy);
+        rt.frame(1.0 / 60.0);
+        for step in 1..=5 {
+            rt.pointer_move(hx + step as f32 * 8.0, hy);
+            rt.frame(1.0 / 60.0);
+        }
+        let commits_during_drag = rt.stats.commits;
+        assert_eq!(
+            commits_during_drag, commits_before_drag,
+            "live_width drag moves must incur zero full view() commits"
+        );
+        let live_after_moves = rt
+            .state
+            .windows
+            .get(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .sidebar_width_live
+            .get();
+        assert!(
+            (live_after_moves - (initial_sidebar + 40.0)).abs() <= 1.0,
+            "sidebar live width must track total drag linearly (+40pt), not quadratically: init={initial_sidebar}, got={live_after_moves}"
+        );
+        rt.pointer_up(hx + 40.0, hy);
+        rt.frame(1.0 / 60.0);
+        let committed = rt
+            .state
+            .windows
+            .get(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .sidebar_width;
+        assert!(
+            (committed - (initial_sidebar + 40.0)).abs() <= 1.0,
+            "committed sidebar width must match final drag (+40pt): init={initial_sidebar}, got={committed}"
+        );
+
+        // Now verify right Outline inspector drag tracks `-drag.dx` linearly with zero mid-drag commits.
+        let initial_outline = rt
+            .state
+            .windows
+            .get(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .outline_inspector_width;
+        let out_handle = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("outline-resize-handle"))
+            .expect("outline resize handle");
+        let ox = out_handle.rect[0] + out_handle.rect[2] * 0.5;
+        let oy = out_handle.rect[1] + out_handle.rect[3] * 0.5;
+
+        let commits_before_out = rt.stats.commits;
+        rt.pointer_down(ox, oy);
+        rt.frame(1.0 / 60.0);
+        for step in 1..=5 {
+            rt.pointer_move(ox - step as f32 * 6.0, oy);
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            rt.stats.commits, commits_before_out,
+            "outline inspector live_width drag moves must incur zero full view() commits"
+        );
+        rt.pointer_up(ox - 30.0, oy);
+        rt.frame(1.0 / 60.0);
+        let committed_out = rt
+            .state
+            .windows
+            .get(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .outline_inspector_width;
+        assert!(
+            (committed_out - (initial_outline + 30.0)).abs() <= 1.0,
+            "committed outline width must increase linearly by +30pt when dragged left: init={initial_outline}, got={committed_out}"
         );
     }
 }

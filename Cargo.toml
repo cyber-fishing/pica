@@ -96,7 +96,10 @@ yaml-rust2 = "0.13"
 # parsing and CPU rasterisation run on the UI host's background executor.
 hayro = "0.9"
 
-# LaTeX math: RaTeX typesetting (parse, layout, SVG) and the rasteriser for its output.
+# LaTeX math: RaTeX typesetting (parse, layout, cached font outlines) + direct tiny-skia rasterizer.
+ab_glyph = "0.2"
+ratex-font = "0.1.16"
+ratex-font-loader = { version = "0.1.16", features = ["embed-fonts"] }
 ratex-parser = "0.1.16"
 ratex-layout = "0.1.16"
 ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }

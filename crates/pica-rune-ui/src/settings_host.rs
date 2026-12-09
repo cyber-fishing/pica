@@ -58,13 +58,23 @@ fn env_theme_override() -> Option<ThemeSetting> {
 /// A preview applied from any window is shared application state, so this
 /// derivation is identical in every window until the preview is saved or
 /// cancelled.
+/// Resolves `settings` against `system_dark` (respecting `PICA_THEME=light|dark`).
+#[must_use]
+pub(crate) fn theme_for_settings(
+    settings: &pica_settings::Settings,
+    system_dark: bool,
+) -> WorkbenchTheme {
+    let mut resolved = settings.clone();
+    if let Some(forced) = env_theme_override() {
+        resolved.appearance.theme = forced;
+    }
+    crate::settings::workbench_theme(&resolved, system_dark)
+}
+
 #[must_use]
 pub(crate) fn applied_theme(state: &impl WorkbenchRead, system_dark: bool) -> WorkbenchTheme {
-    let mut settings = state.window().settings_panel.applied_settings();
-    if let Some(forced) = env_theme_override() {
-        settings.appearance.theme = forced;
-    }
-    crate::settings::workbench_theme(&settings, system_dark)
+    let settings = state.window().settings_panel.applied_settings();
+    theme_for_settings(&settings, system_dark)
 }
 
 /// The applied document typography for the editor layout (block and leaf

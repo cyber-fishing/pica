@@ -356,6 +356,15 @@ pub(crate) struct WindowSubsystems {
         u64,
         pica_editor::ProjectionPolicy,
     )>,
+    /// Last `(doc_id, revision, dark, body_size_bits, scale_bits)` whose document-wide
+    /// background LaTeX CST pre-warm was scheduled.
+    pub(crate) last_math_warmup: Option<(pica_workspace::DocumentId, u64, bool, u32, u32)>,
+    /// Last `(doc_id, revision, start_bucket)` prefetched from `on_visible_rows`.
+    pub(crate) last_math_prefetch: Option<(pica_workspace::DocumentId, u64, usize)>,
+    /// Last observed first visible virtual row index (used to bias prefetch in scroll direction).
+    pub(crate) last_visible_row_start: usize,
+    /// Last Rune clock timestamp when a periodic mid-scroll math batch committed.
+    pub(crate) last_scroll_commit_at: f64,
     /// Whether deferred post-first-frame startup (`on_app_ready`) has already run.
     pub(crate) startup_ready_done: bool,
     /// Background staged-open runner for large Markdown files (≥ 128 KiB).
@@ -488,6 +497,10 @@ impl WindowSubsystems {
             pending_session_restore_rx: None,
             cached_feishu_status: None,
             last_media_sync: None,
+            last_math_warmup: None,
+            last_math_prefetch: None,
+            last_visible_row_start: 0,
+            last_scroll_commit_at: 0.0,
             startup_ready_done: isolated,
             staged_open: StagedOpenHost::new(),
             staged_open_token: None,
@@ -659,9 +672,14 @@ pub(crate) fn poll_all(
 
     // 1. Poll shared app-level hosts (islands, GitHub, IPC/MCP).
     // Track document scroll motion so background RaTeX math / Tree-sitter highlight
-    // completions coalesce into ONE commit after scrolling settles instead of forcing
-    // mid-scroll view rebuilds on every formula landing.
-    const SCROLL_SETTLE_DELAY_SECS: f64 = 0.14;
+    // completions coalesce into minimal commits:
+    // - Off-screen prefetch/warmup fills the math cache silently with ZERO commits.
+    // - During continuous scrolling, allow at most one coalesced visible-math batch every
+    //   220ms (~4.5 Hz, well under Rune's 25% scroll-commit budget) so newly scrolled-to
+    //   formulas appear quickly instead of waiting until inertial scroll ends.
+    // - Once scrolling pauses for 45ms, commit all pending ready islands immediately.
+    const SCROLL_SETTLE_DELAY_SECS: f64 = 0.045;
+    const SCROLL_PERIODIC_COMMIT_SECS: f64 = 0.22;
     let mut scroll_settle_deadline = 0.0_f64;
     for w in state.windows.values_mut() {
         let tick = w.scroll_tick.get();
@@ -672,6 +690,14 @@ pub(crate) fn poll_all(
         scroll_settle_deadline = scroll_settle_deadline.max(w.scroll_settle_at);
     }
     let scroll_settling = now < scroll_settle_deadline;
+    let last_scroll_commit = state
+        .windows
+        .get(window_key)
+        .map_or(0.0, |w| w.sub.last_scroll_commit_at);
+    let periodic_math_flush = scroll_settling
+        && state.app.islands.math.has_deferred_ready()
+        && (now - last_scroll_commit) >= SCROLL_PERIODIC_COMMIT_SECS;
+    let allow_island_commit = !scroll_settling || periodic_math_flush;
 
     let scale = tx.scale().max(1.0);
     if let Some(w) = state.windows.get_mut(window_key)
@@ -680,9 +706,22 @@ pub(crate) fn poll_all(
         w.display_scale = scale;
         changed = true;
     }
-    changed |= state.app.islands.poll_deferred(scale, !scroll_settling);
+    let islands_changed = state.app.islands.poll_deferred(scale, allow_island_commit);
+    if islands_changed
+        && scroll_settling
+        && let Some(w) = state.windows.get_mut(window_key)
+    {
+        w.sub.last_scroll_commit_at = now;
+    }
+    changed |= islands_changed;
     if scroll_settling && state.app.islands.has_deferred_work() {
-        tx.wake_at(scroll_settle_deadline + 0.01);
+        let periodic_due = if state.app.islands.math.has_deferred_ready() {
+            last_scroll_commit + SCROLL_PERIODIC_COMMIT_SECS + 0.005
+        } else {
+            f64::INFINITY
+        };
+        let next_wake = (scroll_settle_deadline + 0.005).min(periodic_due);
+        tx.wake_at(next_wake);
     }
     if state.app.islands.media.has_active_player() {
         tx.wake_at(now + 1.0 / 30.0);
@@ -866,34 +905,69 @@ pub(crate) fn poll_all(
                 .search_host
                 .schedule_outline(&state.workspace, active_path.as_ref(), active_rev);
 
-        // Synchronize active document media embeds and Feishu link badge off-view
-        // so `view()` performs zero filesystem I/O.
+        // Synchronize active document media embeds, off-thread math CST pre-warming,
+        // and Feishu link badge off-view so `view()` performs zero filesystem or scan I/O.
         let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
+        let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
         if !note_media_enabled {
             window.sub.last_media_sync = None;
+        }
+        if !math_enabled {
+            window.sub.last_math_warmup = None;
+            window.sub.last_math_prefetch = None;
         }
         if let Some(id) = active_id
             && let Some(rev) = active_rev
         {
             let rev_u64 = rev.get();
-            if note_media_enabled
-                && let Some(doc) = state.workspace.document(id)
+            if let Some(doc) = state.workspace.document(id)
                 && let Some(pane_id) = window.pane.pane(id)
                 && let Some(pane) = doc.pane(pane_id)
-                && let Some(path) = active_path.as_ref()
             {
-                let sync_key = (id, rev_u64, pane.projection());
-                if window.sub.last_media_sync != Some(sync_key) {
-                    window.sub.last_media_sync = Some(sync_key);
-                    let embeds = crate::rich_islands::media::detect_media_embeds(doc, pane);
-                    changed |= state.app.islands.media.sync_media(
-                        window_key,
-                        path.as_str(),
-                        rev,
-                        &state.workspace.media_files(path),
-                        &embeds,
-                        crate::rich_islands::media::IMAGE_BOX_POINTS,
+                if note_media_enabled && let Some(path) = active_path.as_ref() {
+                    let sync_key = (id, rev_u64, pane.projection());
+                    if window.sub.last_media_sync != Some(sync_key) {
+                        window.sub.last_media_sync = Some(sync_key);
+                        let embeds = crate::rich_islands::media::detect_media_embeds(doc, pane);
+                        changed |= state.app.islands.media.sync_media(
+                            window_key,
+                            path.as_str(),
+                            rev,
+                            &state.workspace.media_files(path),
+                            &embeds,
+                            crate::rich_islands::media::IMAGE_BOX_POINTS,
+                        );
+                    }
+                }
+                if math_enabled && pane.projection() == pica_editor::ProjectionPolicy::LiveWysiwyg {
+                    let math_theme = crate::settings_host::theme_for_settings(
+                        &applied,
+                        window.last_system_dark.get(),
                     );
+                    let warmup_key = (
+                        id,
+                        rev_u64,
+                        math_theme.dark,
+                        math_theme.body.size.to_bits(),
+                        scale.to_bits(),
+                    );
+                    if window.sub.last_math_warmup != Some(warmup_key) {
+                        window.sub.last_math_warmup = Some(warmup_key);
+                        window.sub.last_math_prefetch = None;
+                        let block_count = doc.syntax().top_level_count();
+                        if block_count > 0 {
+                            state.app.islands.math.schedule_cst_prefetch(
+                                doc.text().clone(),
+                                doc.syntax().clone(),
+                                0..block_count,
+                                math_theme,
+                                scale,
+                                crate::rich_islands::MathPriority::Warmup,
+                                crate::rich_islands::MAX_WARMUP_SCAN_KEYS,
+                                false,
+                            );
+                        }
+                    }
                 }
             }
             window.sub.cached_feishu_status =

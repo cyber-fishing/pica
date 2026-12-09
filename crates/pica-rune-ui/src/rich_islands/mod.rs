@@ -27,9 +27,10 @@ pub(crate) use highlight::{
 };
 #[allow(unused_imports)]
 pub(crate) use math::{
-    InlineMathSpan, MAX_SOURCE_BYTES as MAX_MATH_SOURCE_BYTES, MathError, MathKey, MathRaster,
-    MathStore, RenderedMathSvg, block_math_body, block_math_element, inline_math_box,
-    inline_math_element, inline_math_spans, render_math_svg,
+    InlineMathSpan, MAX_SOURCE_BYTES as MAX_MATH_SOURCE_BYTES, MAX_VIEWPORT_PREFETCH_KEYS,
+    MAX_WARMUP_SCAN_KEYS, MathError, MathKey, MathPriority, MathRaster, MathStore, RenderedMathSvg,
+    block_math_body, block_math_element, extract_math_keys_in_range, inline_math_box,
+    inline_math_element, inline_math_spans, rasterize_math_direct, render_math_svg,
 };
 #[allow(unused_imports)]
 pub(crate) use media::{
@@ -115,10 +116,15 @@ impl RichIslandHub {
         math_changed | highlight_changed | media_changed
     }
 
-    /// Returns `true` when any island has in-flight or ready deferred work waiting to commit.
+    /// Returns `true` when any island has visible in-flight or ready deferred work waiting
+    /// to commit. Pure off-screen math prefetch/warmup work returns `false` so silent
+    /// background pre-warming never schedules unnecessary UI wake timers.
     #[must_use]
     pub(crate) fn has_deferred_work(&self) -> bool {
-        !self.is_settled() || self.math.has_deferred_ready() || self.highlight.has_deferred_ready()
+        self.math.has_visible_work()
+            || !self.highlight.is_settled()
+            || self.highlight.has_deferred_ready()
+            || !self.media.is_settled()
     }
 
     /// Propagates a theme or typography epoch change to visual caches whose

@@ -1,25 +1,47 @@
-//! Asynchronous LaTeX math typesetting via RaTeX + native Rune SVG rasterization.
+//! Asynchronous LaTeX math typesetting via RaTeX + direct `tiny-skia` rasterization
+//! into native Rune [`rune::Pixels`].
 //!
 //! Formulas are extracted strictly from `pica-editor` CST runs (never by re-parsing
 //! Markdown `$` characters), laid out off the UI thread with `ratex-parser` +
-//! `ratex-layout` + `ratex-svg` inside `std::panic::catch_unwind`, and rasterized
-//! natively through [`rune::ImageCache::svg`].
+//! `ratex-layout` inside `std::panic::catch_unwind`, and rasterized directly from
+//! cached glyph outlines (`ratex-font-loader` + thread-local `SystemFontResolver`)
+//! onto a `tiny-skia` pixmap in a single hop — eliminating SVG XML formatting,
+//! `roxmltree`/`usvg` re-parsing, and `ImageCache` FIFO queue contention.
+//!
+//! Scheduling uses a self-pumping multi-core 3-tier priority pool:
+//! - **Visible** (LIFO, highest): formulas currently drawn by `view()`.
+//! - **Prefetch** (FIFO, medium): formulas near the active scroll viewport.
+//! - **Warmup** (FIFO, lowest): off-thread whole-document CST pre-warm.
+//!
+//! Off-screen `Prefetch` and `Warmup` completions populate the cache silently
+//! without waking the UI thread or triggering view commits; only visible formulas
+//! wake the host and commit in coalesced batches.
 
-use std::collections::HashMap;
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use pica_buffer::{BufferOffset, TextSource};
-use pica_editor::{Run, RunStyle};
-use pica_workbench::render_queue::{RenderCache, RenderQueue, Slot};
+use ab_glyph::{Font, FontRef, FontVec, GlyphId, OutlineCurve};
+use pica_buffer::{BufferOffset, Rope, TextSource};
+use pica_editor::{LeafKind, ProjectionPolicy, Run, RunStyle, ViewportProjection, present_block};
+use pica_markdown::SyntaxTree;
+use pica_workbench::render_queue::{RenderCache, Slot};
+use ratex_font::FontId;
+use ratex_font_loader::{OutlineSourceId, ParsedFontSet, SystemFontResolver, outline_cache};
 use ratex_layout::{LayoutOptions, layout, to_display_list, validate_layout};
 use ratex_svg::{SvgOptions, render_to_svg};
 use ratex_types::color::Color as RatexColor;
+use ratex_types::display_item::{DisplayItem, DisplayList};
 use ratex_types::math_style::MathStyle;
+use ratex_types::path_command::PathCommand;
+use resvg::tiny_skia::{
+    FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform,
+};
 use rune::color::srgb_encode;
-use rune::{Color, El, Image, ImageCache, Pixels, Waker, col, el, row, task, text};
+use rune::{Color, El, Pixels, Waker, col, el, row, task, text};
 use rune_kit::{Badge, BadgeVariant};
 
 use crate::theme::WorkbenchTheme;
@@ -27,20 +49,59 @@ use crate::theme::WorkbenchTheme;
 /// Maximum accepted LaTeX source length in UTF-8 bytes.
 pub(crate) const MAX_SOURCE_BYTES: usize = 16 * 1024;
 
-/// Maximum rasterized side in device pixels (matches Rune's SVG ceiling).
+/// Maximum rasterized side in device pixels (safe across Metal/wgpu/WebGL2 atlases).
 const MAX_SIDE_PX: f32 = 4096.0;
 
 /// Maximum rasterized area in device pixels (32 MiB of RGBA).
 const MAX_PIXELS: f64 = 8.0 * 1024.0 * 1024.0;
 
+/// Safety margin around rasterized glyph overhangs / radical hooks in logical points.
+const RASTER_MARGIN_PT: f32 = 1.5;
+
+/// Hard cap on dashed line segments for pathological `\hdashline` widths.
+const MAX_DASHES: usize = 2048;
+
 /// Maximum number of finished math rasters retained per store.
-const CACHE_CAPACITY: usize = 256;
+const CACHE_CAPACITY: usize = 2048;
 
 /// Maximum decoded RGBA bytes retained across all cached math formulas.
-const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_CACHE_BYTES: usize = 48 * 1024 * 1024;
 
 /// Relative scale factor applied to display (`$$ ... $$`) math over body text.
-const BLOCK_MATH_SCALE: f32 = 1.15;
+pub(crate) const BLOCK_MATH_SCALE: f32 = 1.15;
+
+/// Maximum waiting visible requests before oldest entries are dropped.
+const MAX_VISIBLE_WAITING: usize = 256;
+
+/// Maximum waiting near-viewport prefetch requests.
+const MAX_PREFETCH_WAITING: usize = 256;
+
+/// Maximum waiting background whole-document warmup requests.
+const MAX_WARMUP_WAITING: usize = 512;
+
+/// Maximum unique formulas scanned during a single document-wide background warmup.
+pub(crate) const MAX_WARMUP_SCAN_KEYS: usize = 512;
+
+/// Maximum unique formulas scanned during a single near-viewport prefetch window.
+pub(crate) const MAX_VIEWPORT_PREFETCH_KEYS: usize = 128;
+
+thread_local! {
+    /// Per-worker-thread cached system Unicode/CJK/Emoji font resolver so large system
+    /// fonts (e.g., 23 MB `Arial Unicode.ttf`) are parsed at most once per worker thread
+    /// instead of on every formula containing CJK text.
+    static THREAD_SYSTEM_FONTS: SystemFontResolver = SystemFontResolver::new();
+}
+
+/// Scheduling priority tier inside [`MathStore`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum MathPriority {
+    /// Document-wide background pre-warming (silent cache fill; never wakes UI).
+    Warmup = 0,
+    /// Predictive near-viewport prefetch (silent cache fill; never wakes UI).
+    Prefetch = 1,
+    /// Currently visible in `view()` (LIFO newest-first; wakes UI on completion).
+    Visible = 2,
+}
 
 /// Why a LaTeX formula could not be typeset or rasterized.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -62,7 +123,7 @@ pub(crate) enum MathError {
     /// The laid-out formula is invalid or exceeds pixel budgets.
     #[error("{0}")]
     Layout(String),
-    /// Rune's SVG rasterizer rejected the generated SVG.
+    /// Direct pixel rasterization failed.
     #[error("could not rasterise the formula: {0}")]
     Raster(String),
     /// The background worker panicked or could not start.
@@ -196,6 +257,24 @@ impl MathKey {
         }
     }
 
+    /// Canonical key matching [`block_math_element`] for a `$$ ... $$` block.
+    #[must_use]
+    pub(crate) fn for_block(source: &str, theme: WorkbenchTheme, scale: f32) -> Self {
+        Self::new(
+            source,
+            true,
+            theme.body.size * BLOCK_MATH_SCALE,
+            theme.ink,
+            scale,
+        )
+    }
+
+    /// Canonical key matching [`inline_math_box`] and [`inline_math_element`] for inline math.
+    #[must_use]
+    pub(crate) fn for_inline(source: &str, theme: WorkbenchTheme, scale: f32) -> Self {
+        Self::new(source, false, theme.body.size, theme.ink, scale)
+    }
+
     fn font_size(&self) -> f32 {
         f32::from_bits(self.font_bits)
     }
@@ -211,8 +290,9 @@ fn color_to_srgb_bytes(color: Color) -> [u8; 4] {
     [channel(color.r), channel(color.g), channel(color.b), alpha]
 }
 
-/// Pure SVG + logical metrics generated off-thread by RaTeX before Rune rasterization.
+/// Pure SVG + logical metrics generated by RaTeX (retained for export/diagnostics tests).
 #[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)]
 pub(crate) struct RenderedMathSvg {
     /// Complete self-contained SVG document bytes with embedded KaTeX glyph outlines.
     pub svg: Arc<[u8]>,
@@ -225,6 +305,7 @@ pub(crate) struct RenderedMathSvg {
 }
 
 /// Typesets `source` into self-contained SVG bytes via RaTeX with size and panic guards.
+#[allow(dead_code)]
 pub(crate) fn render_math_svg(
     source: &str,
     display: bool,
@@ -247,6 +328,7 @@ pub(crate) fn render_math_svg(
     .unwrap_or(Err(MathError::Internal))
 }
 
+#[allow(dead_code)]
 fn render_math_svg_unguarded(
     source: &str,
     display: bool,
@@ -254,20 +336,7 @@ fn render_math_svg_unguarded(
     color: [u8; 4],
     scale: f32,
 ) -> Result<RenderedMathSvg, MathError> {
-    let ast = ratex_parser::parse(source).map_err(|err| MathError::Parse(err.to_string()))?;
-    let style = if display {
-        MathStyle::Display
-    } else {
-        MathStyle::Text
-    };
-    let [r, g, b, a] = color.map(|c| f32::from(c) / 255.0);
-    let layout_options = LayoutOptions::default()
-        .with_style(style)
-        .with_color(RatexColor::new(r, g, b, a));
-    let boxed = layout(&ast, &layout_options);
-    validate_layout(&boxed).map_err(MathError::Layout)?;
-    let list = to_display_list(&boxed);
-
+    let list = layout_math(source, display, color)?;
     let em = f64::from(font_size.max(1.0));
     let scale = scale.max(0.1);
     let width_pt = (list.width * em).ceil().max(1.0) as f32;
@@ -300,6 +369,22 @@ fn render_math_svg_unguarded(
     })
 }
 
+fn layout_math(source: &str, display: bool, color: [u8; 4]) -> Result<DisplayList, MathError> {
+    let ast = ratex_parser::parse(source).map_err(|err| MathError::Parse(err.to_string()))?;
+    let style = if display {
+        MathStyle::Display
+    } else {
+        MathStyle::Text
+    };
+    let [r, g, b, a] = color.map(|c| f32::from(c) / 255.0);
+    let layout_options = LayoutOptions::default()
+        .with_style(style)
+        .with_color(RatexColor::new(r, g, b, a));
+    let boxed = layout(&ast, &layout_options);
+    validate_layout(&boxed).map_err(MathError::Layout)?;
+    Ok(to_display_list(&boxed))
+}
+
 fn exceeds_pixel_budget(width_px: f32, height_px: f32) -> bool {
     !width_px.is_finite()
         || !height_px.is_finite()
@@ -311,11 +396,11 @@ fn exceeds_pixel_budget(width_px: f32, height_px: f32) -> bool {
 /// A rasterized formula ready to paint as native Rune [`Pixels`].
 #[derive(Clone)]
 pub(crate) struct MathRaster {
-    /// Decoded RGBA pixels managed by Rune's `ImageCache`.
+    /// Decoded straight-alpha RGBA pixels ready for direct GPU atlas upload.
     pub pixels: Pixels,
-    /// Logical width in points.
+    /// Logical width in points (`px_w / scale` for exact 1:1 texel mapping).
     pub width: f32,
-    /// Logical height in points.
+    /// Logical height in points (`px_h / scale` for exact 1:1 texel mapping).
     pub height: f32,
     /// Baseline offset from top in logical points.
     pub baseline: f32,
@@ -334,38 +419,807 @@ impl fmt::Debug for MathRaster {
     }
 }
 
-struct RasterizingEntry {
-    svg: RenderedMathSvg,
-    image: Image,
+/// Typesets and rasterizes `source` directly into [`MathRaster`] (`tiny-skia` → `Pixels`)
+/// in a single pass with size, pixel-budget, and panic guards.
+pub(crate) fn rasterize_math_direct(
+    source: &str,
+    display: bool,
+    font_size: f32,
+    color: [u8; 4],
+    scale: f32,
+) -> Result<MathRaster, MathError> {
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err(MathError::TooLong {
+            len: source.len(),
+            max: MAX_SOURCE_BYTES,
+        });
+    }
+    if source.trim().is_empty() {
+        return Err(MathError::Empty);
+    }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        rasterize_math_direct_unguarded(source, display, font_size, color, scale)
+    }))
+    .unwrap_or(Err(MathError::Internal))
 }
 
-struct LandedSvg {
+fn rasterize_math_direct_unguarded(
+    source: &str,
+    display: bool,
+    font_size: f32,
+    color: [u8; 4],
+    scale: f32,
+) -> Result<MathRaster, MathError> {
+    let list = layout_math(source, display, color)?;
+    let em_pt = font_size.max(1.0);
+    let scale = scale.clamp(0.5, 4.0);
+    let logical_w = (list.width * f64::from(em_pt)) as f32 + 2.0 * RASTER_MARGIN_PT;
+    let logical_h = ((list.height + list.depth) * f64::from(em_pt)) as f32 + 2.0 * RASTER_MARGIN_PT;
+    let width_px = (logical_w * scale).ceil();
+    let height_px = (logical_h * scale).ceil();
+    if exceeds_pixel_budget(width_px, height_px) {
+        return Err(MathError::Layout(format!(
+            "the formula would be {width_px:.0} by {height_px:.0} pixels"
+        )));
+    }
+    let px_w = width_px.max(1.0) as u32;
+    let px_h = height_px.max(1.0) as u32;
+    let mut pixmap = Pixmap::new(px_w, px_h)
+        .ok_or_else(|| MathError::Raster(format!("failed to allocate {px_w}x{px_h} pixmap")))?;
+
+    let fonts = ratex_font_loader::load_fonts_for_items_parsed("", &list.items)
+        .map_err(MathError::Raster)?;
+    let font_refs = build_direct_font_refs(&fonts);
+    let em_px = em_pt * scale;
+    let margin_px = RASTER_MARGIN_PT * scale;
+    let canvas_w = px_w as f32;
+    let canvas_h = px_h as f32;
+
+    THREAD_SYSTEM_FONTS.with(|system_fonts| {
+        for item in &list.items {
+            match item {
+                DisplayItem::GlyphPath {
+                    x,
+                    y,
+                    scale: g_scale,
+                    font,
+                    char_code,
+                    color,
+                } => {
+                    let gx = margin_px + (*x as f32) * em_px;
+                    let gy = margin_px + (*y as f32) * em_px;
+                    let glyph_em = (*g_scale as f32) * em_px;
+                    if let Some(path) = build_glyph_path(
+                        gx,
+                        gy,
+                        glyph_em,
+                        font,
+                        *char_code,
+                        &font_refs,
+                        system_fonts,
+                    ) {
+                        let paint = ratex_paint(color);
+                        pixmap.fill_path(
+                            &path,
+                            &paint,
+                            FillRule::Winding,
+                            Transform::identity(),
+                            None,
+                        );
+                    }
+                }
+                DisplayItem::Line {
+                    x,
+                    y,
+                    width,
+                    thickness,
+                    color,
+                    dashed,
+                } => {
+                    let lx = margin_px + (*x as f32) * em_px;
+                    let lw = (*width as f32) * em_px;
+                    let lh = ((*thickness as f32) * em_px).max(1.0);
+                    let ly = margin_px + (*y as f32) * em_px - lh * 0.5;
+                    let x0 = lx.max(0.0);
+                    let x1 = (lx + lw).min(canvas_w);
+                    let y0 = ly.max(0.0);
+                    let y1 = (ly + lh).min(canvas_h);
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    let paint = ratex_paint(color);
+                    if *dashed {
+                        let dash = (lh * 3.0).max(2.0);
+                        let period = dash * 2.0;
+                        let start_k = ((x0 - lx) / period).floor().max(0.0);
+                        let mut cx = lx + start_k * period;
+                        for _ in 0..MAX_DASHES {
+                            if cx >= x1 {
+                                break;
+                            }
+                            let seg0 = cx.max(x0);
+                            let seg1 = (cx + dash).min(x1);
+                            if seg1 > seg0
+                                && let Some(rect) = Rect::from_xywh(seg0, y0, seg1 - seg0, y1 - y0)
+                            {
+                                pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+                            }
+                            cx += period;
+                        }
+                    } else if let Some(rect) = Rect::from_xywh(x0, y0, x1 - x0, y1 - y0) {
+                        pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+                    }
+                }
+                DisplayItem::Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                    color,
+                } => {
+                    let rx = margin_px + (*x as f32) * em_px;
+                    let ry = margin_px + (*y as f32) * em_px;
+                    let rw = (*width as f32) * em_px;
+                    let rh = (*height as f32) * em_px;
+                    let x0 = rx.max(0.0);
+                    let y0 = ry.max(0.0);
+                    let x1 = (rx + rw).min(canvas_w);
+                    let y1 = (ry + rh).min(canvas_h);
+                    if x1 > x0
+                        && y1 > y0
+                        && let Some(rect) = Rect::from_xywh(x0, y0, x1 - x0, y1 - y0)
+                    {
+                        let paint = ratex_paint(color);
+                        pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+                    }
+                }
+                DisplayItem::Path {
+                    x,
+                    y,
+                    commands,
+                    fill,
+                    color,
+                } => {
+                    let ox = margin_px + (*x as f32) * em_px;
+                    let oy = margin_px + (*y as f32) * em_px;
+                    let mut pb = PathBuilder::new();
+                    for cmd in commands {
+                        match *cmd {
+                            PathCommand::MoveTo { x, y } => {
+                                pb.move_to(ox + (x as f32) * em_px, oy + (y as f32) * em_px);
+                            }
+                            PathCommand::LineTo { x, y } => {
+                                pb.line_to(ox + (x as f32) * em_px, oy + (y as f32) * em_px);
+                            }
+                            PathCommand::QuadTo { x1, y1, x, y } => {
+                                pb.quad_to(
+                                    ox + (x1 as f32) * em_px,
+                                    oy + (y1 as f32) * em_px,
+                                    ox + (x as f32) * em_px,
+                                    oy + (y as f32) * em_px,
+                                );
+                            }
+                            PathCommand::CubicTo {
+                                x1,
+                                y1,
+                                x2,
+                                y2,
+                                x,
+                                y,
+                            } => {
+                                pb.cubic_to(
+                                    ox + (x1 as f32) * em_px,
+                                    oy + (y1 as f32) * em_px,
+                                    ox + (x2 as f32) * em_px,
+                                    oy + (y2 as f32) * em_px,
+                                    ox + (x as f32) * em_px,
+                                    oy + (y as f32) * em_px,
+                                );
+                            }
+                            PathCommand::Close => pb.close(),
+                        }
+                    }
+                    if let Some(path) = pb.finish() {
+                        let paint = ratex_paint(color);
+                        if *fill {
+                            pixmap.fill_path(
+                                &path,
+                                &paint,
+                                FillRule::Winding,
+                                Transform::identity(),
+                                None,
+                            );
+                        } else {
+                            let stroke = Stroke {
+                                width: (1.5 * scale).max(1.0),
+                                line_cap: LineCap::Butt,
+                                line_join: LineJoin::Miter,
+                                ..Stroke::default()
+                            };
+                            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    // Unpremultiply tiny-skia's premultiplied RGBA8 into straight RGBA8 expected by `rune::Pixels`.
+    let src = pixmap.data();
+    let cost = src.len();
+    let mut straight = vec![0u8; cost];
+    for (s, d) in src
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(straight.as_chunks_mut::<4>().0)
+    {
+        let a = s[3];
+        if a == 0 {
+            continue;
+        }
+        if a == 255 {
+            d.copy_from_slice(s);
+        } else {
+            let a_u32 = u32::from(a);
+            let half = a_u32 / 2;
+            d[0] = ((u32::from(s[0]) * 255 + half) / a_u32).min(255) as u8;
+            d[1] = ((u32::from(s[1]) * 255 + half) / a_u32).min(255) as u8;
+            d[2] = ((u32::from(s[2]) * 255 + half) / a_u32).min(255) as u8;
+            d[3] = a;
+        }
+    }
+
+    let pixels = Pixels::from_rgba(px_w, px_h, straight);
+    Ok(MathRaster {
+        pixels,
+        width: px_w as f32 / scale,
+        height: px_h as f32 / scale,
+        baseline: RASTER_MARGIN_PT + (list.height * f64::from(em_pt)) as f32,
+        cost,
+    })
+}
+
+fn ratex_paint(color: &RatexColor) -> Paint<'static> {
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    let r = (color.r.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let g = (color.g.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let b = (color.b.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a = (color.a.clamp(0.0, 1.0) * 255.0).round() as u8;
+    paint.set_color_rgba8(r, g, b, a);
+    paint
+}
+
+enum DirectFont<'a> {
+    Parsed(&'a FontVec),
+    Raw(Box<LazyRawFont<'a>>),
+    System(&'a FontRef<'static>),
+}
+
+struct LazyRawFont<'a> {
+    bytes: &'a [u8],
+    face_index: u32,
+    parsed: OnceCell<Result<FontRef<'a>, ab_glyph::InvalidFont>>,
+}
+
+impl<'a> LazyRawFont<'a> {
+    fn get(&self) -> Option<&FontRef<'a>> {
+        self.parsed
+            .get_or_init(|| FontRef::try_from_slice_and_index(self.bytes, self.face_index))
+            .as_ref()
+            .ok()
+    }
+}
+
+impl DirectFont<'_> {
+    fn glyph_id(&self, ch: char) -> GlyphId {
+        match self {
+            Self::Parsed(font) => font.glyph_id(ch),
+            Self::Raw(raw) => raw.get().map_or(GlyphId(0), |font| font.glyph_id(ch)),
+            Self::System(font) => font.glyph_id(ch),
+        }
+    }
+
+    fn units_per_em(&self) -> Option<f32> {
+        match self {
+            Self::Parsed(font) => font.units_per_em(),
+            Self::Raw(raw) => raw.get().and_then(Font::units_per_em),
+            Self::System(font) => font.units_per_em(),
+        }
+    }
+
+    fn h_advance_unscaled(&self, glyph_id: GlyphId) -> f32 {
+        match self {
+            Self::Parsed(font) => font.h_advance_unscaled(glyph_id),
+            Self::Raw(raw) => raw
+                .get()
+                .map_or(0.0, |font| font.h_advance_unscaled(glyph_id)),
+            Self::System(font) => font.h_advance_unscaled(glyph_id),
+        }
+    }
+
+    fn cached_outline(
+        &self,
+        font_id: FontId,
+        source_id: OutlineSourceId,
+        glyph_id: GlyphId,
+    ) -> Option<Arc<[OutlineCurve]>> {
+        match self {
+            Self::Parsed(font) => {
+                outline_cache::get_or_compute_outline_fontvec(font_id, font, source_id, glyph_id)
+            }
+            Self::Raw(raw) => raw.get().and_then(|font| {
+                outline_cache::get_or_compute_outline_with_source_id(
+                    font_id, font, source_id, glyph_id,
+                )
+            }),
+            Self::System(font) => outline_cache::get_or_compute_outline_with_source_id(
+                font_id, font, source_id, glyph_id,
+            ),
+        }
+    }
+}
+
+struct DirectFontRef<'a> {
+    font: DirectFont<'a>,
+    source_id: OutlineSourceId,
+}
+
+fn build_direct_font_refs(data: &ParsedFontSet) -> HashMap<FontId, DirectFontRef<'_>> {
+    let mut refs = HashMap::new();
+    for (id, font, source_id) in data.iter_with_source() {
+        refs.insert(
+            *id,
+            DirectFontRef {
+                font: DirectFont::Parsed(font),
+                source_id,
+            },
+        );
+    }
+    for (id, bytes, source_id) in data.iter_raw_with_source() {
+        refs.insert(
+            *id,
+            DirectFontRef {
+                font: DirectFont::Raw(Box::new(LazyRawFont {
+                    bytes,
+                    face_index: ratex_font_loader::font_face_index(*id),
+                    parsed: OnceCell::new(),
+                })),
+                source_id,
+            },
+        );
+    }
+    refs
+}
+
+fn build_glyph_path(
+    px: f32,
+    py: f32,
+    glyph_em: f32,
+    font_name: &str,
+    char_code: u32,
+    font_cache: &HashMap<FontId, DirectFontRef<'_>>,
+    system_fonts: &SystemFontResolver,
+) -> Option<resvg::tiny_skia::Path> {
+    let font_id = FontId::parse(font_name).unwrap_or(FontId::MainRegular);
+    let font_entry = font_cache
+        .get(&font_id)
+        .or_else(|| font_cache.get(&FontId::MainRegular))?;
+    let ch = ratex_font::katex_ttf_glyph_char(font_id, char_code);
+    let glyph_id = font_entry.font.glyph_id(ch);
+
+    if glyph_id.0 != 0
+        && let Some(path) = outline_to_path(
+            px,
+            py,
+            glyph_em,
+            font_id,
+            font_entry.source_id,
+            &font_entry.font,
+            glyph_id,
+        )
+    {
+        return Some(path);
+    }
+
+    // Fall back through KaTeX MainRegular → CjkRegular → EmojiFallback → CjkFallback.
+    if font_id != FontId::MainRegular
+        && let Some(main) = font_cache.get(&FontId::MainRegular)
+    {
+        let main_gid = main.font.glyph_id(ch);
+        if main_gid.0 != 0
+            && let Some(path) = outline_to_path(
+                px,
+                py,
+                glyph_em,
+                FontId::MainRegular,
+                main.source_id,
+                &main.font,
+                main_gid,
+            )
+        {
+            return Some(path);
+        }
+    }
+
+    for fallback_id in [
+        FontId::CjkRegular,
+        FontId::EmojiFallback,
+        FontId::CjkFallback,
+    ] {
+        if let Some(entry) = font_cache.get(&fallback_id) {
+            let gid = entry.font.glyph_id(ch);
+            if gid.0 != 0
+                && let Some(path) = outline_to_path(
+                    px,
+                    py,
+                    glyph_em,
+                    fallback_id,
+                    entry.source_id,
+                    &entry.font,
+                    gid,
+                )
+            {
+                return Some(path);
+            }
+            continue;
+        }
+        if let Ok(Some(resolved)) = system_fonts.get(fallback_id) {
+            let sys_font = DirectFont::System(resolved.font());
+            let gid = sys_font.glyph_id(ch);
+            if gid.0 != 0
+                && let Some(path) = outline_to_path(
+                    px,
+                    py,
+                    glyph_em,
+                    fallback_id,
+                    resolved.source_id(),
+                    &sys_font,
+                    gid,
+                )
+            {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn outline_to_path(
+    px: f32,
+    py: f32,
+    em: f32,
+    font_id: FontId,
+    source_id: OutlineSourceId,
+    font: &DirectFont<'_>,
+    glyph_id: GlyphId,
+) -> Option<resvg::tiny_skia::Path> {
+    let curves = font.cached_outline(font_id, source_id, glyph_id)?;
+    let units_per_em = font.units_per_em().unwrap_or(1000.0);
+    if !units_per_em.is_finite() || units_per_em <= 0.0 {
+        return None;
+    }
+    let mut scale = em / units_per_em;
+    if font_id == FontId::EmojiFallback {
+        let actual_advance_em = font.h_advance_unscaled(glyph_id) / units_per_em;
+        if actual_advance_em > 1.01 {
+            scale *= 1.0 / actual_advance_em;
+        }
+    }
+
+    let mut pb = PathBuilder::new();
+    let mut last_end: Option<(f32, f32)> = None;
+    for curve in curves.iter() {
+        let (start, end) = match curve {
+            OutlineCurve::Line(p0, p1) => (
+                (px + p0.x * scale, py - p0.y * scale),
+                (px + p1.x * scale, py - p1.y * scale),
+            ),
+            OutlineCurve::Quad(p0, _, p2) => (
+                (px + p0.x * scale, py - p0.y * scale),
+                (px + p2.x * scale, py - p2.y * scale),
+            ),
+            OutlineCurve::Cubic(p0, _, _, p3) => (
+                (px + p0.x * scale, py - p0.y * scale),
+                (px + p3.x * scale, py - p3.y * scale),
+            ),
+        };
+        let need_move = match last_end {
+            None => true,
+            Some((lx, ly)) => (lx - start.0).abs() > 0.01 || (ly - start.1).abs() > 0.01,
+        };
+        if need_move {
+            if last_end.is_some() {
+                pb.close();
+            }
+            pb.move_to(start.0, start.1);
+        }
+        match curve {
+            OutlineCurve::Line(_, p1) => {
+                pb.line_to(px + p1.x * scale, py - p1.y * scale);
+            }
+            OutlineCurve::Quad(_, p1, p2) => {
+                pb.quad_to(
+                    px + p1.x * scale,
+                    py - p1.y * scale,
+                    px + p2.x * scale,
+                    py - p2.y * scale,
+                );
+            }
+            OutlineCurve::Cubic(_, p1, p2, p3) => {
+                pb.cubic_to(
+                    px + p1.x * scale,
+                    py - p1.y * scale,
+                    px + p2.x * scale,
+                    py - p2.y * scale,
+                    px + p3.x * scale,
+                    py - p3.y * scale,
+                );
+            }
+        }
+        last_end = Some(end);
+    }
+    if last_end.is_some() {
+        pb.close();
+    }
+    pb.finish()
+}
+
+/// Scans `block_range` of an immutable CoW `(rope, tree)` using `pica-editor`'s
+/// canonical CST block projection and returns deduplicated [`MathKey`]s matching
+/// `block_math_element` and `inline_math_box`. Blocks without `'$'` are skipped
+/// in O(bytes) without invoking inline CST projection.
+#[must_use]
+pub(crate) fn extract_math_keys_in_range(
+    rope: &Rope,
+    tree: &SyntaxTree,
+    block_range: Range<usize>,
+    theme: WorkbenchTheme,
+    scale: f32,
+    max_keys: usize,
+) -> Vec<MathKey> {
+    let total = tree.top_level_count();
+    let start = block_range.start.min(total);
+    let end = block_range.end.min(total);
+    if start >= end || max_keys == 0 {
+        return Vec::new();
+    }
+    let projection = ViewportProjection::new(rope, tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+    let mut keys = Vec::new();
+    let mut seen: HashSet<MathKey> = HashSet::new();
+
+    for idx in start..end {
+        if keys.len() >= max_keys {
+            break;
+        }
+        let Some(range) = tree.top_level_range(idx) else {
+            continue;
+        };
+        if !rope.slice(range).contains('$') {
+            continue;
+        }
+        let Some(block) = present_block(rope, tree, &projection, idx) else {
+            continue;
+        };
+        for leaf in &block.leaves {
+            if keys.len() >= max_keys {
+                break;
+            }
+            if matches!(leaf.kind, LeafKind::MathBlock) {
+                if let Some(body) = block_math_body(&leaf.runs) {
+                    let src = rope.slice(body);
+                    if !src.trim().is_empty() {
+                        let key = MathKey::for_block(&src, theme, scale);
+                        if seen.insert(key.clone()) {
+                            keys.push(key);
+                        }
+                    }
+                }
+            } else {
+                for span in inline_math_spans(rope, &leaf.runs) {
+                    if keys.len() >= max_keys {
+                        break;
+                    }
+                    let src = rope.slice(span.body);
+                    if !src.trim().is_empty() {
+                        let key = MathKey::for_inline(&src, theme, scale);
+                        if seen.insert(key.clone()) {
+                            keys.push(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    keys
+}
+
+struct LandedRaster {
     key: MathKey,
-    generation: u64,
-    outcome: Result<RenderedMathSvg, MathError>,
+    outcome: Result<Arc<MathRaster>, Arc<str>>,
 }
 
 struct MathInner {
     cache: RenderCache<MathKey, Arc<MathRaster>>,
-    queue: RenderQueue<MathKey>,
-    rasterizing: HashMap<MathKey, RasterizingEntry>,
-    landed: Vec<LandedSvg>,
-    deferred_failed: Vec<(MathKey, Arc<str>)>,
+    /// LIFO newest-first queue for currently visible formulas.
+    visible_queue: VecDeque<MathKey>,
+    /// FIFO queue for predictive near-viewport formulas.
+    prefetch_queue: VecDeque<MathKey>,
+    /// FIFO queue for whole-document background warmup formulas.
+    warmup_queue: VecDeque<MathKey>,
+    /// Highest queued priority of each waiting key (enables O(1) promotion without scanning deques).
+    queued: HashMap<MathKey, MathPriority>,
+    /// Keys currently being rasterized by a worker loop.
+    in_flight: HashSet<MathKey>,
+    /// Keys requested as visible by `view()` that are waiting for a UI commit once ready.
+    visible_pending: HashSet<MathKey>,
+    /// Finished visible formulas awaiting `poll_deferred(true)` promotion.
+    landed_visible: Vec<LandedRaster>,
+    /// Running worker loops currently draining the queues.
+    active_workers: usize,
+    /// Maximum worker concurrency for this store.
+    max_workers: usize,
+    /// Coalesces UI wakes while `landed_visible` is already non-empty.
+    waker_notified: bool,
+    /// Theme/typography epoch.
     epoch: u64,
+    /// Monotonic generation bumped on epoch change or `clear()` to discard stale jobs.
+    generation: u64,
+}
+
+impl MathInner {
+    fn queued_count(&self) -> usize {
+        self.queued.len()
+    }
+
+    fn has_high_priority_work(&self) -> bool {
+        !self.visible_queue.is_empty() || !self.prefetch_queue.is_empty()
+    }
+
+    fn worker_target(&self) -> usize {
+        if self.has_high_priority_work() {
+            self.max_workers
+        } else {
+            // Keep one thread of headroom when only low-priority background warmup is active.
+            self.max_workers.saturating_sub(1).max(2)
+        }
+    }
+
+    fn enqueue(&mut self, key: MathKey, priority: MathPriority) {
+        if let Some(&existing) = self.queued.get(&key) {
+            if existing >= priority {
+                return;
+            }
+            // Promote to the higher-priority tier; the lower-tier stub will be skipped on pop.
+            self.queued.insert(key.clone(), priority);
+            self.push_to_tier(key, priority);
+            return;
+        }
+        if self.in_flight.contains(&key) {
+            return;
+        }
+        self.queued.insert(key.clone(), priority);
+        self.push_to_tier(key, priority);
+    }
+
+    fn push_to_tier(&mut self, key: MathKey, priority: MathPriority) {
+        match priority {
+            MathPriority::Visible => {
+                self.visible_queue.push_back(key);
+                while self.visible_queue.len() > MAX_VISIBLE_WAITING {
+                    if let Some(evicted) = self.visible_queue.pop_front()
+                        && self.queued.get(&evicted) == Some(&MathPriority::Visible)
+                    {
+                        self.queued.remove(&evicted);
+                        self.visible_pending.remove(&evicted);
+                        if !self.in_flight.contains(&evicted) {
+                            self.cache.forget_pending(&evicted);
+                        }
+                    }
+                }
+            }
+            MathPriority::Prefetch => {
+                self.prefetch_queue.push_back(key);
+                while self.prefetch_queue.len() > MAX_PREFETCH_WAITING {
+                    if let Some(evicted) = self.prefetch_queue.pop_front()
+                        && self.queued.get(&evicted) == Some(&MathPriority::Prefetch)
+                    {
+                        self.queued.remove(&evicted);
+                        if !self.in_flight.contains(&evicted)
+                            && !self.visible_pending.contains(&evicted)
+                        {
+                            self.cache.forget_pending(&evicted);
+                        }
+                    }
+                }
+            }
+            MathPriority::Warmup => {
+                self.warmup_queue.push_back(key);
+                while self.warmup_queue.len() > MAX_WARMUP_WAITING {
+                    if let Some(evicted) = self.warmup_queue.pop_front()
+                        && self.queued.get(&evicted) == Some(&MathPriority::Warmup)
+                    {
+                        self.queued.remove(&evicted);
+                        if !self.in_flight.contains(&evicted)
+                            && !self.visible_pending.contains(&evicted)
+                        {
+                            self.cache.forget_pending(&evicted);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn pop_next(&mut self) -> Option<(MathKey, u64)> {
+        while let Some(key) = self.visible_queue.pop_back() {
+            if self.queued.get(&key) == Some(&MathPriority::Visible) {
+                self.queued.remove(&key);
+                self.in_flight.insert(key.clone());
+                return Some((key, self.generation));
+            }
+        }
+        while let Some(key) = self.prefetch_queue.pop_front() {
+            if self.queued.get(&key) == Some(&MathPriority::Prefetch) {
+                self.queued.remove(&key);
+                self.in_flight.insert(key.clone());
+                return Some((key, self.generation));
+            }
+        }
+        while let Some(key) = self.warmup_queue.pop_front() {
+            if self.queued.get(&key) == Some(&MathPriority::Warmup) {
+                self.queued.remove(&key);
+                self.in_flight.insert(key.clone());
+                return Some((key, self.generation));
+            }
+        }
+        None
+    }
+
+    fn workers_to_spawn(&mut self) -> usize {
+        let pending = self.queued_count();
+        if pending == 0 {
+            return 0;
+        }
+        let target = self.worker_target().min(self.active_workers + pending);
+        let to_spawn = target.saturating_sub(self.active_workers);
+        self.active_workers += to_spawn;
+        to_spawn
+    }
+
+    fn cancel_queued_and_stale(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        for key in self.queued.drain().map(|(k, _)| k) {
+            self.cache.forget_pending(&key);
+        }
+        for key in self.in_flight.drain() {
+            self.cache.forget_pending(&key);
+        }
+        for item in self.landed_visible.drain(..) {
+            self.cache.forget_pending(&item.key);
+        }
+        self.visible_queue.clear();
+        self.prefetch_queue.clear();
+        self.warmup_queue.clear();
+        self.visible_pending.clear();
+        self.waker_notified = false;
+    }
 }
 
 struct MathShared {
     inner: Mutex<MathInner>,
-    image_cache: ImageCache,
     waker: Arc<Mutex<Option<Waker>>>,
     ready_epoch: AtomicU64,
 }
 
 /// Asynchronous, bounded, theme-epoch-aware cache of RaTeX formulas rasterized
-/// through [`rune::ImageCache::svg`].
+/// directly via `tiny-skia` into [`rune::Pixels`].
 ///
-/// Cheap to clone; all clones share one queue, one `ImageCache`, and one lazy
-/// `Option<Waker>` installed once `AppSpec::setup` runs.
+/// Cheap to clone; all clones share one 3-tier priority pool, one byte-budgeted
+/// LRU cache, and one lazy `Option<Waker>` installed once `AppSpec::setup` runs.
 #[derive(Clone)]
 pub(crate) struct MathStore {
     shared: Arc<MathShared>,
@@ -381,37 +1235,40 @@ impl MathStore {
     /// Creates an empty math store before any Rune waker is installed.
     #[must_use]
     pub(crate) fn new() -> Self {
-        let waker_slot: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
-        let proxy: Waker = {
-            let slot = Arc::clone(&waker_slot);
-            Arc::new(move || {
-                let wake = lock(&slot).clone();
-                if let Some(wake) = wake {
-                    wake();
-                }
-            })
-        };
+        let max_workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8));
         Self {
             shared: Arc::new(MathShared {
                 inner: Mutex::new(MathInner {
                     cache: RenderCache::with_cost_limit(CACHE_CAPACITY, MAX_CACHE_BYTES),
-                    queue: RenderQueue::new(),
-                    rasterizing: HashMap::new(),
-                    landed: Vec::new(),
-                    deferred_failed: Vec::new(),
+                    visible_queue: VecDeque::new(),
+                    prefetch_queue: VecDeque::new(),
+                    warmup_queue: VecDeque::new(),
+                    queued: HashMap::new(),
+                    in_flight: HashSet::new(),
+                    visible_pending: HashSet::new(),
+                    landed_visible: Vec::new(),
+                    active_workers: 0,
+                    max_workers,
+                    waker_notified: false,
                     epoch: 0,
+                    generation: 1,
                 }),
-                image_cache: ImageCache::new(proxy),
-                waker: waker_slot,
+                waker: Arc::new(Mutex::new(None)),
                 ready_epoch: AtomicU64::new(0),
             }),
         }
     }
 
-    /// Monotonic counter incremented whenever any formula transitions to Ready/Failed or resets.
+    /// Monotonic counter incremented whenever any visible formula commits or resets.
     #[must_use]
     pub(crate) fn ready_epoch(&self) -> u64 {
         self.shared.ready_epoch.load(Ordering::Acquire)
+    }
+
+    /// Current generation counter (bumped on epoch change or `clear`).
+    #[must_use]
+    pub(crate) fn generation(&self) -> u64 {
+        lock(&self.shared.inner).generation
     }
 
     /// Installs or replaces the Rune waker provided by `AppSpec::setup`.
@@ -426,41 +1283,99 @@ impl MathStore {
             return;
         }
         inner.epoch = epoch;
-        inner.queue.sync_epoch(epoch);
-        let cancelled = inner.queue.take_cancelled();
-        for key in cancelled {
-            inner.cache.forget_pending(&key);
-        }
-        let stale_raster: Vec<MathKey> = inner.rasterizing.drain().map(|(k, _)| k).collect();
-        for key in stale_raster {
-            inner.cache.forget_pending(&key);
-        }
-        inner.landed.clear();
-        inner.deferred_failed.clear();
+        inner.cancel_queued_and_stale();
         self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Looks up `key`, scheduling off-thread RaTeX SVG generation once on a cache miss.
+    /// Looks up `key` for a currently visible formula, scheduling or promoting
+    /// direct off-thread rasterization at [`MathPriority::Visible`] on a cache miss.
     #[must_use]
     pub(crate) fn lookup(&self, key: &MathKey) -> Slot<Arc<MathRaster>> {
-        let jobs = {
+        let to_spawn = {
             let mut inner = lock(&self.shared.inner);
             if let Some(slot) = inner.cache.get(key) {
-                return slot;
+                match slot {
+                    Slot::Ready(_) | Slot::Failed(_) => return slot,
+                    Slot::Pending => {
+                        // A formula already warming/prefetching just scrolled on screen:
+                        // register it as visible-pending and promote it ahead of background work.
+                        inner.visible_pending.insert(key.clone());
+                        if inner.queued.contains_key(key) {
+                            inner.enqueue(key.clone(), MathPriority::Visible);
+                        }
+                        inner.workers_to_spawn()
+                    }
+                }
+            } else {
+                inner.cache.begin(key);
+                inner.visible_pending.insert(key.clone());
+                inner.enqueue(key.clone(), MathPriority::Visible);
+                inner.workers_to_spawn()
             }
-            if inner.cache.begin(key) {
-                inner.queue.push(key.clone());
-                let cancelled = inner.queue.take_cancelled();
-                for stale in cancelled {
-                    inner.cache.forget_pending(&stale);
+        };
+        self.spawn_workers(to_spawn);
+        Slot::Pending
+    }
+
+    /// Enqueues off-screen formulas at `priority` (`Prefetch` or `Warmup`).
+    /// Completions populate the cache silently without waking the UI thread.
+    pub(crate) fn prefetch_batch(&self, keys: Vec<MathKey>, priority: MathPriority) {
+        if keys.is_empty() {
+            return;
+        }
+        let to_spawn = {
+            let mut inner = lock(&self.shared.inner);
+            for key in keys {
+                if let Some(slot) = inner.cache.get(&key) {
+                    if matches!(slot, Slot::Pending) && inner.queued.contains_key(&key) {
+                        inner.enqueue(key, priority);
+                    }
+                    continue;
+                }
+                if inner.cache.begin(&key) {
+                    if priority == MathPriority::Visible {
+                        inner.visible_pending.insert(key.clone());
+                    }
+                    inner.enqueue(key, priority);
                 }
             }
-            drain_ready_jobs(&mut inner.queue)
+            inner.workers_to_spawn()
         };
-        for job in jobs {
-            self.spawn_job(job);
-        }
-        Slot::Pending
+        self.spawn_workers(to_spawn);
+    }
+
+    /// Spawns a lightweight background CST scan over `block_range` of an immutable
+    /// CoW `(rope, tree)` and feeds discovered formulas into [`Self::prefetch_batch`].
+    /// Set `reverse` when scrolling upward so blocks closest to the viewport edge
+    /// enter the FIFO prefetch queue first. Performs zero work on the UI thread.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn schedule_cst_prefetch(
+        &self,
+        rope: Rope,
+        tree: SyntaxTree,
+        block_range: Range<usize>,
+        theme: WorkbenchTheme,
+        scale: f32,
+        priority: MathPriority,
+        max_keys: usize,
+        reverse: bool,
+    ) {
+        let store = self.clone();
+        let expected_gen = self.generation();
+        let _ = task::spawn("pica-math-scan", move || {
+            if store.generation() != expected_gen {
+                return;
+            }
+            let mut keys =
+                extract_math_keys_in_range(&rope, &tree, block_range, theme, scale, max_keys);
+            if reverse {
+                keys.reverse();
+            }
+            if keys.is_empty() || store.generation() != expected_gen {
+                return;
+            }
+            store.prefetch_batch(keys, priority);
+        });
     }
 
     /// Returns `true` when `source` is already rasterized as a ready inline
@@ -471,182 +1386,188 @@ impl MathStore {
         if trimmed.is_empty() {
             return false;
         }
-        let key = MathKey::new(trimmed, false, theme.body.size, theme.ink, scale);
+        let key = MathKey::for_inline(trimmed, theme, scale);
         let mut inner = lock(&self.shared.inner);
         matches!(inner.cache.get(&key), Some(Slot::Ready(_)))
     }
 
-    /// Advances completed RaTeX SVG jobs into `ImageCache::svg`, promotes decoded
-    /// images into [`Slot::Ready`], and starts waiting jobs as permits free up.
-    /// Returns `true` when any visible slot changed.
+    /// Promotes completed visible formulas into the cache and returns `true`
+    /// when any visible slot changed.
     pub(crate) fn poll(&self) -> bool {
         self.poll_deferred(true)
     }
 
-    /// Like [`Self::poll`], but when `allow_commit` is `false` (for example during an
-    /// active scroll), keeps background RaTeX SVG generation and `ImageCache::svg`
-    /// rasterization advancing while holding finished promotions until scrolling settles
-    /// so `poll` does not force mid-scroll view commits.
+    /// Like [`Self::poll`], but when `allow_commit` is `false` (during an active scroll),
+    /// holds finished visible promotions until scrolling settles while background workers
+    /// continue rasterizing both visible and off-screen formulas at full speed.
     pub(crate) fn poll_deferred(&self, allow_commit: bool) -> bool {
-        let mut changed = false;
-        let next_jobs = {
+        if !allow_commit {
+            return false;
+        }
+        let changed = {
             let mut inner = lock(&self.shared.inner);
-            let landed = std::mem::take(&mut inner.landed);
-            for item in landed {
-                let current = inner.queue.finish(item.generation);
-                if !current {
-                    inner.cache.forget_pending(&item.key);
-                    continue;
-                }
-                match item.outcome {
-                    Ok(svg) => {
-                        let size_pt = svg.width_pt.max(svg.height_pt);
-                        let image =
-                            self.shared
-                                .image_cache
-                                .svg(svg.svg.clone(), size_pt, item.key.scale());
-                        inner
-                            .rasterizing
-                            .insert(item.key, RasterizingEntry { svg, image });
-                    }
-                    Err(err) => {
-                        let msg: Arc<str> = Arc::from(err.to_string());
-                        if allow_commit {
+            inner.waker_notified = false;
+            let landed = std::mem::take(&mut inner.landed_visible);
+            if landed.is_empty() {
+                false
+            } else {
+                for item in landed {
+                    inner.visible_pending.remove(&item.key);
+                    match item.outcome {
+                        Ok(raster) => {
+                            let cost = raster.cost;
+                            inner
+                                .cache
+                                .finish_with_cost(item.key, Slot::Ready(raster), cost);
+                        }
+                        Err(msg) => {
                             inner.cache.finish_with_cost(item.key, Slot::Failed(msg), 0);
-                            changed = true;
-                        } else {
-                            inner.deferred_failed.push((item.key, msg));
                         }
                     }
                 }
+                true
             }
-
-            if allow_commit {
-                let deferred_failed = std::mem::take(&mut inner.deferred_failed);
-                for (key, msg) in deferred_failed {
-                    inner.cache.finish_with_cost(key, Slot::Failed(msg), 0);
-                    changed = true;
-                }
-
-                let finished_keys: Vec<MathKey> = inner
-                    .rasterizing
-                    .iter()
-                    .filter(|(_, entry)| entry.image.is_ready())
-                    .map(|(key, _)| key.clone())
-                    .collect();
-
-                for key in finished_keys {
-                    let Some(entry) = inner.rasterizing.remove(&key) else {
-                        continue;
-                    };
-                    if let Some(error) = entry.image.error() {
-                        inner.cache.finish_with_cost(
-                            key,
-                            Slot::Failed(Arc::from(
-                                MathError::Raster(error.to_string()).to_string(),
-                            )),
-                            0,
-                        );
-                        changed = true;
-                    } else {
-                        let cost = entry.image.decoded_bytes();
-                        let raster = Arc::new(MathRaster {
-                            pixels: entry.image.pixels().clone(),
-                            width: entry.svg.width_pt,
-                            height: entry.svg.height_pt,
-                            baseline: entry.svg.baseline_pt,
-                            cost,
-                        });
-                        inner.cache.finish_with_cost(key, Slot::Ready(raster), cost);
-                        changed = true;
-                    }
-                }
-            }
-
-            drain_ready_jobs(&mut inner.queue)
         };
-
-        for job in next_jobs {
-            self.spawn_job(job);
-        }
         if changed {
             self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
         }
         changed
     }
 
-    /// Returns `true` when finished rasters or failures are waiting to commit once scrolling settles.
+    /// Returns `true` when finished visible rasters or failures are waiting to commit.
     #[must_use]
     pub(crate) fn has_deferred_ready(&self) -> bool {
+        !lock(&self.shared.inner).landed_visible.is_empty()
+    }
+
+    /// Returns `true` when any visible formula is still in flight, queued, or waiting to commit.
+    /// Pure off-screen `Prefetch`/`Warmup` work returns `false` so silent pre-warming never
+    /// triggers unnecessary UI wake timers.
+    #[must_use]
+    pub(crate) fn has_visible_work(&self) -> bool {
         let inner = lock(&self.shared.inner);
-        !inner.deferred_failed.is_empty()
-            || inner
-                .rasterizing
-                .values()
-                .any(|entry| entry.image.is_ready())
+        !inner.visible_pending.is_empty() || !inner.landed_visible.is_empty()
     }
 
     /// Clears all cached formulas, waiting requests, and in-flight rasters.
     pub(crate) fn clear(&self) {
         let mut inner = lock(&self.shared.inner);
         inner.epoch = inner.epoch.wrapping_add(1);
-        let epoch = inner.epoch;
-        inner.queue.sync_epoch(epoch);
-        let _ = inner.queue.drain_waiting();
-        let _ = inner.queue.take_cancelled();
+        inner.cancel_queued_and_stale();
         inner.cache.clear();
-        inner.rasterizing.clear();
-        inner.landed.clear();
-        inner.deferred_failed.clear();
         self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Returns `true` when no RaTeX parse or SVG rasterization is pending.
+    /// Returns `true` when no queued, in-flight, or unpromoted math work remains.
     #[must_use]
     pub(crate) fn is_settled(&self) -> bool {
         let inner = lock(&self.shared.inner);
-        inner.queue.waiting_len() == 0
-            && inner.queue.running_len() == 0
-            && inner.landed.is_empty()
-            && inner.deferred_failed.is_empty()
-            && inner.rasterizing.is_empty()
+        inner.queued.is_empty() && inner.in_flight.is_empty() && inner.landed_visible.is_empty()
     }
 
     #[cfg(test)]
     pub(crate) fn isolate_gate(&self) {
-        lock(&self.shared.inner).queue.isolate_gate();
+        // Each `MathStore` already owns its own isolated worker pool.
     }
 
-    fn spawn_job(&self, job: pica_workbench::render_queue::Job<MathKey>) {
-        let store = self.clone();
-        let key = job.key.clone();
-        let generation = job.generation;
-        let work = move || {
-            let _permit = job.permit;
-            let outcome = render_math_svg(
-                &job.key.source,
-                job.key.display,
-                job.key.font_size(),
-                job.key.color,
-                job.key.scale(),
-            );
-            store.land(job.key, generation, outcome);
+    fn spawn_workers(&self, count: usize) {
+        for _ in 0..count {
+            let store = self.clone();
+            if task::spawn("pica-math-worker", move || store.worker_loop()).is_err() {
+                let mut inner = lock(&self.shared.inner);
+                inner.active_workers = inner.active_workers.saturating_sub(1);
+            }
+        }
+    }
+
+    fn worker_loop(&self) {
+        struct WorkerGuard<'a> {
+            store: &'a MathStore,
+            active: bool,
+        }
+        impl Drop for WorkerGuard<'_> {
+            fn drop(&mut self) {
+                if !self.active {
+                    return;
+                }
+                let to_spawn = {
+                    let mut inner = lock(&self.store.shared.inner);
+                    inner.active_workers = inner.active_workers.saturating_sub(1);
+                    inner.workers_to_spawn()
+                };
+                self.store.spawn_workers(to_spawn);
+            }
+        }
+
+        let mut guard = WorkerGuard {
+            store: self,
+            active: true,
         };
-        if task::spawn("pica-math-svg", work).is_err() {
-            self.land(key, generation, Err(MathError::Internal));
+
+        loop {
+            let job = {
+                let mut inner = lock(&self.shared.inner);
+                if let Some(job) = inner.pop_next() {
+                    job
+                } else {
+                    inner.active_workers = inner.active_workers.saturating_sub(1);
+                    guard.active = false;
+                    return;
+                }
+            };
+            let (key, generation) = job;
+            let outcome = rasterize_math_direct(
+                &key.source,
+                key.display,
+                key.font_size(),
+                key.color,
+                key.scale(),
+            )
+            .map(Arc::new)
+            .map_err(|err| Arc::<str>::from(err.to_string()));
+            self.complete_job(key, generation, outcome);
         }
     }
 
-    fn land(&self, key: MathKey, generation: u64, outcome: Result<RenderedMathSvg, MathError>) {
-        {
+    fn complete_job(
+        &self,
+        key: MathKey,
+        generation: u64,
+        outcome: Result<Arc<MathRaster>, Arc<str>>,
+    ) {
+        let should_wake = {
             let mut inner = lock(&self.shared.inner);
-            inner.landed.push(LandedSvg {
-                key,
-                generation,
-                outcome,
-            });
+            if generation != inner.generation {
+                // Epoch changed or store cleared while this worker was running.
+                return;
+            }
+            inner.in_flight.remove(&key);
+            if inner.visible_pending.contains(&key) {
+                inner.landed_visible.push(LandedRaster { key, outcome });
+                if !inner.waker_notified {
+                    inner.waker_notified = true;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                // Off-screen Prefetch/Warmup: silently insert directly into the LRU cache
+                // with zero UI wake and zero view commit.
+                match outcome {
+                    Ok(raster) => {
+                        let cost = raster.cost;
+                        inner.cache.finish_with_cost(key, Slot::Ready(raster), cost);
+                    }
+                    Err(msg) => {
+                        inner.cache.finish_with_cost(key, Slot::Failed(msg), 0);
+                    }
+                }
+                false
+            }
+        };
+        if should_wake {
+            self.wake();
         }
-        self.wake();
     }
 
     fn wake(&self) {
@@ -655,16 +1576,6 @@ impl MathStore {
             wake();
         }
     }
-}
-
-fn drain_ready_jobs(
-    queue: &mut RenderQueue<MathKey>,
-) -> Vec<pica_workbench::render_queue::Job<MathKey>> {
-    let mut jobs = Vec::new();
-    while let Some(job) = queue.start_next() {
-        jobs.push(job);
-    }
-    jobs
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -682,7 +1593,7 @@ pub(crate) fn block_math_element(
 ) -> El {
     let trimmed = source.trim();
     let font_size = theme.body.size * BLOCK_MATH_SCALE;
-    let key = MathKey::new(trimmed, true, font_size, theme.ink, scale);
+    let key = MathKey::for_block(trimmed, theme, scale);
     match store.lookup(&key) {
         Slot::Ready(raster) => row()
             .role("img")
@@ -772,7 +1683,7 @@ pub(crate) fn inline_math_box(
     if trimmed.is_empty() {
         return None;
     }
-    let key = MathKey::new(trimmed, false, theme.body.size, theme.ink, scale);
+    let key = MathKey::for_inline(trimmed, theme, scale);
     match store.lookup(&key) {
         Slot::Ready(raster) => {
             let w = raster.width.max(4.0);
@@ -807,7 +1718,7 @@ pub(crate) fn inline_math_element(
     if trimmed.is_empty() {
         return None;
     }
-    let key = MathKey::new(trimmed, false, theme.body.size, theme.ink, scale);
+    let key = MathKey::for_inline(trimmed, theme, scale);
     match store.lookup(&key) {
         Slot::Ready(raster) => Some(
             el().role("img")
@@ -870,7 +1781,7 @@ mod tests {
                 start.elapsed() < Duration::from_secs(10),
                 "math store did not settle in time"
             );
-            thread::sleep(Duration::from_millis(4));
+            thread::sleep(Duration::from_millis(2));
         }
         store.poll();
     }
@@ -893,31 +1804,49 @@ mod tests {
     }
 
     #[test]
-    fn invalid_empty_oversized_and_pathological_formulas_fail_without_panicking() {
-        assert_eq!(
-            render_math_svg("   \n\t", true, 16.0, [0, 0, 0, 255], 1.0),
-            Err(MathError::Empty)
-        );
-        let huge = "x".repeat(MAX_SOURCE_BYTES + 1);
-        assert_eq!(
-            render_math_svg(&huge, true, 16.0, [0, 0, 0, 255], 1.0),
-            Err(MathError::TooLong {
-                len: MAX_SOURCE_BYTES + 1,
-                max: MAX_SOURCE_BYTES,
-            })
-        );
-        assert!(matches!(
-            render_math_svg(r"\frac{", true, 16.0, [0, 0, 0, 255], 1.0),
-            Err(MathError::Parse(_))
-        ));
-        let nested = format!("{}x{}", r"\frac{".repeat(500), "}{1}".repeat(500));
-        let _ = render_math_svg(&nested, true, 16.0, [0, 0, 0, 255], 1.0);
+    fn direct_rasterizer_renders_complex_math_and_cjk_to_pixels() {
+        for formula in [
+            "x^2 + y^2 = z^2",
+            r"\frac{-b \pm \sqrt{b^2 - 4ac}}{2a}",
+            r"\int_0^\infty e^{-x^2}\,dx = \frac{\sqrt{\pi}}{2}",
+            r"\begin{pmatrix} a & b \\ c & d \end{pmatrix}",
+            r"\text{速度 } v = \frac{\Delta s}{\Delta t}",
+        ] {
+            let raster = rasterize_math_direct(formula, true, 18.0, [235, 235, 240, 255], 2.0)
+                .expect("valid formula directly rasterizes");
+            assert!(raster.width > 4.0 && raster.height > 4.0);
+            assert!(raster.baseline > 0.0 && raster.baseline <= raster.height);
+            assert!(raster.cost > 0);
+            let (pw, ph) = raster.pixels.size();
+            assert!(pw > 4 && ph > 4, "{formula} produced empty pixel buffer");
+        }
     }
 
     #[test]
-    fn math_store_rasterizes_through_rune_svg_cache_and_wakes() {
+    fn invalid_empty_oversized_and_pathological_formulas_fail_without_panicking() {
+        assert_eq!(
+            rasterize_math_direct("   \n\t", true, 16.0, [0, 0, 0, 255], 1.0).unwrap_err(),
+            MathError::Empty
+        );
+        let huge = "x".repeat(MAX_SOURCE_BYTES + 1);
+        assert_eq!(
+            rasterize_math_direct(&huge, true, 16.0, [0, 0, 0, 255], 1.0).unwrap_err(),
+            MathError::TooLong {
+                len: MAX_SOURCE_BYTES + 1,
+                max: MAX_SOURCE_BYTES,
+            }
+        );
+        assert!(matches!(
+            rasterize_math_direct(r"\frac{", true, 16.0, [0, 0, 0, 255], 1.0),
+            Err(MathError::Parse(_))
+        ));
+        let nested = format!("{}x{}", r"\frac{".repeat(500), "}{1}".repeat(500));
+        let _ = rasterize_math_direct(&nested, true, 16.0, [0, 0, 0, 255], 1.0);
+    }
+
+    #[test]
+    fn math_store_direct_rasterizes_and_wakes() {
         let store = MathStore::new();
-        store.isolate_gate();
         let wakes = Arc::new(AtomicUsize::new(0));
         store.install_waker({
             let wakes = Arc::clone(&wakes);
@@ -927,14 +1856,13 @@ mod tests {
         });
 
         let theme = WorkbenchTheme::new(false);
-        let key = MathKey::new(r"\frac{\pi}{2}", true, 18.0, theme.ink, 2.0);
+        let key = MathKey::for_block(r"\frac{\pi}{2}", theme, 2.0);
         assert!(matches!(store.lookup(&key), Slot::Pending));
 
         settle(&store);
         assert!(wakes.load(Ordering::SeqCst) >= 1, "worker must wake host");
 
-        let slot = store.lookup(&key);
-        match slot {
+        match store.lookup(&key) {
             Slot::Ready(raster) => {
                 assert!(raster.width > 4.0);
                 assert!(raster.height > 4.0);
@@ -945,11 +1873,92 @@ mod tests {
     }
 
     #[test]
+    fn offscreen_prefetch_populates_cache_silently_without_waking_ui() {
+        let store = MathStore::new();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        store.install_waker({
+            let wakes = Arc::clone(&wakes);
+            Arc::new(move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+
+        let theme = WorkbenchTheme::new(true);
+        let md = "正文 $a^2 + b^2 = c^2$ 以及 $e^{i\\pi} + 1 = 0$。\n\n$$\n\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}\n$$\n";
+        let rope = Rope::from(md);
+        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+        let keys = extract_math_keys_in_range(
+            &rope,
+            &tree,
+            0..tree.top_level_count(),
+            theme,
+            2.0,
+            MAX_WARMUP_SCAN_KEYS,
+        );
+        assert_eq!(keys.len(), 3);
+
+        store.prefetch_batch(keys.clone(), MathPriority::Warmup);
+        assert!(
+            !store.has_visible_work(),
+            "off-screen warmup must not advertise visible work"
+        );
+        let start = Instant::now();
+        while !store.is_settled() {
+            assert!(
+                !store.poll(),
+                "off-screen prefetch must never trigger a UI commit"
+            );
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            0,
+            "silent off-screen prefetch must not wake UI"
+        );
+        for key in &keys {
+            assert!(
+                matches!(store.lookup(key), Slot::Ready(_)),
+                "scrolled-to formula must hit warm cache on frame 0"
+            );
+        }
+    }
+
+    #[test]
+    fn visible_lookup_promotes_queued_warmup_job_and_renders_large_batch_quickly() {
+        let store = MathStore::new();
+        let theme = WorkbenchTheme::new(true);
+        let keys: Vec<MathKey> = (1..=60)
+            .map(|i| {
+                MathKey::for_inline(
+                    &format!(r"\sum_{{k=1}}^{{{i}}} \frac{{x^k}}{{k!}}"),
+                    theme,
+                    2.0,
+                )
+            })
+            .collect();
+        let start = Instant::now();
+        store.prefetch_batch(keys.clone(), MathPriority::Warmup);
+        // Simulate scrolling straight to the last formula while warmup is underway.
+        let target = keys.last().expect("non-empty").clone();
+        let _ = store.lookup(&target);
+        settle(&store);
+        let elapsed = start.elapsed();
+        assert!(
+            matches!(store.lookup(&target), Slot::Ready(_)),
+            "promoted formula must resolve Ready"
+        );
+        assert!(
+            elapsed < Duration::from_secs(5),
+            "60 direct-rasterized formulas took unexpectedly long: {elapsed:?}"
+        );
+    }
+
+    #[test]
     fn sync_epoch_and_clear_drop_stale_entries() {
         let store = MathStore::new();
-        store.isolate_gate();
         let theme = WorkbenchTheme::new(true);
-        let key = MathKey::new("E = mc^2", true, 18.0, theme.ink, 1.0);
+        let key = MathKey::for_block("E = mc^2", theme, 1.0);
         let _ = store.lookup(&key);
         settle(&store);
         assert!(matches!(store.lookup(&key), Slot::Ready(_)));
@@ -1007,7 +2016,6 @@ mod tests {
         }
 
         let store = MathStore::new();
-        store.isolate_gate();
         let theme = WorkbenchTheme::new(false);
         let _ = block_math_element(&store, r"\frac{", theme, 1.0);
         let _ = inline_math_element(&store, "x^2", theme, 1.0);
@@ -1055,15 +2063,14 @@ mod tests {
     #[test]
     fn poll_deferred_advances_background_rasterization_without_mid_scroll_commits() {
         let store = MathStore::new();
-        store.isolate_gate();
         let theme = WorkbenchTheme::new(false);
-        let k1 = MathKey::new("a^2 + b^2 = c^2", false, 16.0, theme.ink, 1.0);
-        let k2 = MathKey::new(r"\frac{1}{2}", false, 16.0, theme.ink, 1.0);
+        let k1 = MathKey::for_inline("a^2 + b^2 = c^2", theme, 1.0);
+        let k2 = MathKey::for_inline(r"\frac{1}{2}", theme, 1.0);
         assert!(matches!(store.lookup(&k1), Slot::Pending));
         assert!(matches!(store.lookup(&k2), Slot::Pending));
 
-        // While scrolling (`allow_commit = false`), background RaTeX & SVG rasterization
-        // advance to completion, yet poll_deferred never commits (`false`).
+        // While scrolling (`allow_commit = false`), background direct rasterization
+        // advances to completion, yet poll_deferred never commits (`false`).
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
             assert!(
@@ -1073,7 +2080,7 @@ mod tests {
             if store.has_deferred_ready() {
                 break;
             }
-            thread::sleep(Duration::from_millis(5));
+            thread::sleep(Duration::from_millis(2));
         }
         assert!(
             store.has_deferred_ready(),

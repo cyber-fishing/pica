@@ -85,7 +85,7 @@ static ICON_FOLDERS: Icon = Icon {
 static ICON_SETTINGS: Icon = Icon {
     name: "pica-act-settings",
     view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="2.2" stroke="currentColor"/><path d="M8 2.2V3.8M8 12.2V13.8M2.2 8H3.8M12.2 8H13.8M3.9 3.9L5.1 5.1M10.9 10.9L12.1 12.1M12.1 3.9L10.9 5.1M5.1 10.9L3.9 12.1" stroke="currentColor" stroke-linecap="round"/>"#,
+    body: r#"<circle cx="8" cy="8" r="2.1" stroke="currentColor"/><path d="M6.8 2.2H9.2L9.6 3.7C10.1 3.9 10.6 4.2 11.0 4.5L12.5 4.0L13.7 6.1L12.5 7.1C12.6 7.4 12.6 7.7 12.6 8.0C12.6 8.3 12.6 8.6 12.5 8.9L13.7 9.9L12.5 12.0L11.0 11.5C10.6 11.8 10.1 12.1 9.6 12.3L9.2 13.8H6.8L6.4 12.3C5.9 12.1 5.4 11.8 5.0 11.5L3.5 12.0L2.3 9.9L3.5 8.9C3.4 8.6 3.4 8.3 3.4 8.0C3.4 7.7 3.4 7.4 3.5 7.1L2.3 6.1L3.5 4.0L5.0 4.5C5.4 4.2 5.9 3.9 6.4 3.7L6.8 2.2Z" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
 
 /// Builds the cross-platform in-window [`rune_kit::Menubar`] (mounted on non-macOS
@@ -566,46 +566,87 @@ pub(crate) fn sidebar_view(
     };
 
     let k_resize = window_key.to_owned();
-    let resize_handle = el()
+    let resize_handle = row()
         .key("sidebar-resize-handle")
         .role("separator")
         .label("Resize sidebar")
-        .w(5.0)
+        .w(6.0)
+        .shrink_by(0.0)
         .h_full()
-        .cursor(rune::Cursor::ResizeColumn)
-        .hover(theme.accent.alpha(0.35))
+        .justify_center()
+        .cursor(rune::Cursor::ResizeEw)
+        .hover(theme.accent.alpha(0.28))
         .on_drag(move |s: &mut WorkbenchState, drag, tx| {
             if let Some(w) = s.windows.get_mut(&k_resize) {
                 match drag.phase {
                     rune::Phase::Down if drag.clicks >= 2 => {
-                        w.sub.sidebar_width = pica_settings::SIDEBAR_WIDTH_DEFAULT;
+                        let reset = pica_settings::SIDEBAR_WIDTH_DEFAULT;
+                        w.sub.sidebar_width = reset;
+                        w.sidebar_width_live.set(reset);
                         w.settings_panel
-                            .persist_layout(w.sub.sidebar_width, w.sub.sidebar_collapsed);
+                            .persist_layout(reset, w.sub.sidebar_collapsed);
                         tx.instant();
                     }
-                    rune::Phase::Move => {
-                        w.sub.sidebar_width = (w.sub.sidebar_width + drag.dx).clamp(
+                    rune::Phase::Down => {
+                        // `drag.dx` is total travel since press; capture the starting width once.
+                        drag.data = w.sub.sidebar_width.clamp(
                             pica_settings::SIDEBAR_WIDTH_MIN,
                             pica_settings::SIDEBAR_WIDTH_MAX,
                         );
-                        tx.instant();
+                        tx.live_only();
+                    }
+                    rune::Phase::Move => {
+                        // Patch only Taffy width via `Live<f32>` + `live_only` — zero `view()`
+                        // rebuilds while dragging for crisp 120fps responsiveness.
+                        let next = (drag.data + drag.dx).round().clamp(
+                            pica_settings::SIDEBAR_WIDTH_MIN,
+                            pica_settings::SIDEBAR_WIDTH_MAX,
+                        );
+                        if (w.sidebar_width_live.get() - next).abs() > 0.01 {
+                            w.sidebar_width_live.set(next);
+                        }
+                        tx.live_only();
                     }
                     rune::Phase::Up => {
+                        let final_w = if drag.cancelled() {
+                            drag.data
+                        } else {
+                            (drag.data + drag.dx).round().clamp(
+                                pica_settings::SIDEBAR_WIDTH_MIN,
+                                pica_settings::SIDEBAR_WIDTH_MAX,
+                            )
+                        };
+                        w.sub.sidebar_width = final_w;
+                        w.sidebar_width_live.set(final_w);
                         w.settings_panel
-                            .persist_layout(w.sub.sidebar_width, w.sub.sidebar_collapsed);
+                            .persist_layout(final_w, w.sub.sidebar_collapsed);
+                        tx.instant();
                     }
-                    rune::Phase::Down => {}
                 }
             }
-        });
+        })
+        .child(el().w(1.0).h_full().fill(theme.rule.alpha(0.45)));
 
     row()
         .key("navigation-column")
         .w(width)
+        .live_width(&window.sidebar_width_live)
+        .shrink_by(0.0)
+        .min_w(0.0)
         .h_full()
         .min_h(0.0)
+        .clip_rounded(0.0)
+        .motion(rune::Spring::NONE)
         .fill(theme.canvas)
-        .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .clip_rounded(0.0)
+                .child(body),
+        )
         .child(resize_handle)
 }
 
@@ -648,35 +689,65 @@ pub(crate) fn outline_inspector_view(
         .outline_inspector_width
         .clamp(OUTLINE_INSPECTOR_MIN_W, OUTLINE_INSPECTOR_MAX_W);
     let k_resize = window_key.to_owned();
-    let resize_handle = el()
+    let resize_handle = row()
         .key("outline-resize-handle")
         .role("separator")
         .label("Resize outline panel")
-        .w(5.0)
+        .w(6.0)
+        .shrink_by(0.0)
         .h_full()
-        .cursor(rune::Cursor::ResizeColumn)
-        .hover(theme.accent.alpha(0.35))
+        .justify_center()
+        .cursor(rune::Cursor::ResizeEw)
+        .hover(theme.accent.alpha(0.28))
         .on_drag(move |s: &mut WorkbenchState, drag, tx| {
             if let Some(w) = s.windows.get_mut(&k_resize) {
                 match drag.phase {
                     rune::Phase::Down if drag.clicks >= 2 => {
                         w.outline_inspector_width = OUTLINE_INSPECTOR_DEFAULT_W;
+                        w.outline_width_live.set(OUTLINE_INSPECTOR_DEFAULT_W);
                         tx.instant();
+                    }
+                    rune::Phase::Down => {
+                        drag.data = w
+                            .outline_inspector_width
+                            .clamp(OUTLINE_INSPECTOR_MIN_W, OUTLINE_INSPECTOR_MAX_W);
+                        tx.live_only();
                     }
                     rune::Phase::Move => {
-                        w.outline_inspector_width = (w.outline_inspector_width - drag.dx)
+                        let next = (drag.data - drag.dx)
+                            .round()
                             .clamp(OUTLINE_INSPECTOR_MIN_W, OUTLINE_INSPECTOR_MAX_W);
+                        if (w.outline_width_live.get() - next).abs() > 0.01 {
+                            w.outline_width_live.set(next);
+                        }
+                        tx.live_only();
+                    }
+                    rune::Phase::Up => {
+                        let final_w = if drag.cancelled() {
+                            drag.data
+                        } else {
+                            (drag.data - drag.dx)
+                                .round()
+                                .clamp(OUTLINE_INSPECTOR_MIN_W, OUTLINE_INSPECTOR_MAX_W)
+                        };
+                        w.outline_inspector_width = final_w;
+                        w.outline_width_live.set(final_w);
                         tx.instant();
                     }
-                    rune::Phase::Down | rune::Phase::Up => {}
                 }
             }
-        });
+        })
+        .child(el().w(1.0).h_full().fill(theme.rule.alpha(0.45)));
     row()
         .key("outline-inspector")
         .w(width)
+        .live_width(&window.outline_width_live)
+        .shrink_by(0.0)
+        .min_w(0.0)
         .h_full()
         .min_h(0.0)
+        .clip_rounded(0.0)
+        .motion(rune::Spring::NONE)
         .fill(theme.canvas)
         .child(resize_handle)
         .child(
@@ -685,6 +756,7 @@ pub(crate) fn outline_inspector_view(
                 .min_w(0.0)
                 .h_full()
                 .min_h(0.0)
+                .clip_rounded(0.0)
                 .child(crate::view::outline_section(window_view, cx, window_key)),
         )
 }
@@ -1046,7 +1118,7 @@ fn render_dock_pane(
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .on_any_press(move |s: &mut WorkbenchState, _btn, ev, _tx| {
+        .on_any_press(move |s: &mut WorkbenchState, _btn, ev, tx| {
             if ev.x >= 0.0
                 && ev.y >= 0.0
                 && ev.x <= ev.w
@@ -1056,6 +1128,8 @@ fn render_dock_pane(
             {
                 w.sub.dock.active_pane = slot;
                 crate::workbench_host::sync_active_surface_from_dock(w);
+            } else {
+                tx.live_only();
             }
         })
         .on_drop_files(move |s: &mut WorkbenchState, paths, tx| {
