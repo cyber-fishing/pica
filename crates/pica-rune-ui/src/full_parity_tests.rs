@@ -12,9 +12,10 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use tempfile::TempDir;
 
 use crate::state::{MAIN_WINDOW_KEY, WorkbenchState};
+use crate::status_chrome::{STATUS_PROBLEMS_KEY, STATUS_REVIEW_KEY};
+use crate::window::INSPECTOR_TOGGLE_KEY;
 use crate::workbench_chrome::{
-    ACTIVITY_FILES_KEY, ACTIVITY_FOLDERS_KEY, ACTIVITY_GIT_KEY, ACTIVITY_OUTLINE_KEY,
-    ACTIVITY_PROBLEMS_KEY, ACTIVITY_PUBLISH_KEY, ACTIVITY_REVIEW_KEY, ACTIVITY_SEARCH_KEY,
+    ACTIVITY_FILES_KEY, ACTIVITY_GIT_KEY, ACTIVITY_PUBLISH_KEY, ACTIVITY_SEARCH_KEY,
     ACTIVITY_SETTINGS_KEY,
 };
 use crate::workbench_host::{ActiveSurface, SidebarTab};
@@ -65,29 +66,37 @@ fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
     let (_temp, state) = make_workspace();
     let mut rt = boot(state, (1280.0, 800.0));
 
-    // Activity Bar mounts every plugin-enabled entry.
+    // Activity Bar mounts strictly workspace-level navigation (Single Source of Truth:
+    // Outline lives in the right inspector; Problems & Review live in the status bar).
     for key in [
         ACTIVITY_FILES_KEY,
-        ACTIVITY_OUTLINE_KEY,
         ACTIVITY_SEARCH_KEY,
         ACTIVITY_GIT_KEY,
         ACTIVITY_PUBLISH_KEY,
-        ACTIVITY_PROBLEMS_KEY,
-        ACTIVITY_REVIEW_KEY,
-        ACTIVITY_FOLDERS_KEY,
         ACTIVITY_SETTINGS_KEY,
     ] {
         assert!(has_key(&rt, key), "missing activity bar button {key}");
     }
+    assert!(has_key(&rt, INSPECTOR_TOGGLE_KEY));
+    assert!(has_key(&rt, STATUS_PROBLEMS_KEY));
+    assert!(has_key(&rt, STATUS_REVIEW_KEY));
 
-    // Sidebar switches: Outline -> Search -> Git -> Publish -> Files.
-    rt.click(ACTIVITY_OUTLINE_KEY);
+    // Toggle right-side Outline Inspector via its single titlebar button.
+    let initial_inspector = rt.state.windows[MAIN_WINDOW_KEY].outline_inspector_open;
+    rt.click(INSPECTOR_TOGGLE_KEY);
     rt.frame(1.0 / 60.0);
     assert_eq!(
-        rt.state.windows[MAIN_WINDOW_KEY].sub.sidebar_tab,
-        SidebarTab::Outline
+        rt.state.windows[MAIN_WINDOW_KEY].outline_inspector_open,
+        !initial_inspector
+    );
+    rt.click(INSPECTOR_TOGGLE_KEY);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].outline_inspector_open,
+        initial_inspector
     );
 
+    // Sidebar switches: Search -> Git -> Publish -> Files.
     rt.click(ACTIVITY_SEARCH_KEY);
     rt.frame(1.0 / 60.0);
     assert_eq!(
@@ -118,26 +127,27 @@ fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
         SidebarTab::Files
     );
 
-    // Main surfaces: Problems -> Review -> Folders -> Settings -> back to Document.
-    rt.click(ACTIVITY_PROBLEMS_KEY);
+    // Main surfaces via their canonical single-source entry points:
+    // Problems & Review in status bar -> Folders via breadcrumb -> Settings -> back to Document.
+    rt.click("location-crumb-root");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
+        ActiveSurface::FolderBrowser
+    );
+
+    rt.click(STATUS_PROBLEMS_KEY);
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
         ActiveSurface::Problems
     );
 
-    rt.click(ACTIVITY_REVIEW_KEY);
+    rt.click(STATUS_REVIEW_KEY);
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
         ActiveSurface::Review
-    );
-
-    rt.click(ACTIVITY_FOLDERS_KEY);
-    rt.frame(1.0 / 60.0);
-    assert_eq!(
-        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
-        ActiveSurface::FolderBrowser
     );
 
     rt.click(ACTIVITY_SETTINGS_KEY);
@@ -286,8 +296,8 @@ fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
     let (_temp, state) = make_workspace();
     let mut rt = boot(state, (1280.0, 800.0));
 
-    // Open Problems page first.
-    rt.click(ACTIVITY_PROBLEMS_KEY);
+    // Open Problems page via its unique status-bar trigger.
+    rt.click(STATUS_PROBLEMS_KEY);
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
@@ -312,7 +322,7 @@ fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
         ActiveSurface::Document,
         "disabling markdown_checks must close the Problems page"
     );
-    assert!(!has_key(&rt, ACTIVITY_PROBLEMS_KEY));
+    assert!(!has_key(&rt, STATUS_PROBLEMS_KEY));
     assert!(!has_key(&rt, ACTIVITY_GIT_KEY));
 }
 

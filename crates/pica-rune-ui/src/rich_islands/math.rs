@@ -76,7 +76,7 @@ const MAX_CACHE_BYTES: usize = 48 * 1024 * 1024;
 pub(crate) const BLOCK_MATH_SCALE: f32 = 1.15;
 
 /// Table header cell font size (shared between `table.rs` and background CST warmup).
-pub(crate) const TABLE_HEADER_FONT_SIZE: f32 = 13.0;
+pub(crate) const TABLE_HEADER_FONT_SIZE: f32 = 12.5;
 
 /// Table body cell font size (shared between `table.rs` and background CST warmup).
 pub(crate) const TABLE_BODY_FONT_SIZE: f32 = 13.5;
@@ -98,13 +98,11 @@ pub(crate) fn leaf_inline_math_size(kind: &LeafKind, theme: WorkbenchTheme) -> f
 /// keeping Outline math rendering and background CST warmup on identical cache keys.
 #[must_use]
 pub(crate) fn outline_heading_style(level: u8, theme: WorkbenchTheme) -> (f32, Color) {
-    let size = match level {
-        1 => 13.0,
-        2 => 12.5,
-        _ => 12.0,
-    };
-    let color = if level <= 2 { theme.ink } else { theme.muted };
-    (size, color)
+    match level {
+        1 => (12.5, theme.ink.alpha(0.86)),
+        2 => (12.0, theme.ink.alpha(0.72)),
+        _ => (11.5, theme.muted.alpha(0.88)),
+    }
 }
 
 /// Ordered inline piece of a heading extracted strictly from `pica-markdown`'s CST.

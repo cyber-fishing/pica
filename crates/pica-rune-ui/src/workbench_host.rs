@@ -999,6 +999,14 @@ pub(crate) fn poll_all(
             changed = true;
         }
 
+        // Keep Files sidebar active highlight synchronized with the active document tab.
+        if window.sub.active_surface == ActiveSurface::Document
+            && window.sub.files_panel.active_path() != active_path.as_ref()
+        {
+            window.sub.files_panel.set_active(active_path.clone());
+            changed = true;
+        }
+
         // Caret blink cadence via `Live<Color>` so blinking never rebuilds `view()`,
         // never triggers idle-poll streaks, and pauses offscreen / unfocused / after 60s idle.
         let caret_accent = crate::theme::WorkbenchTheme::new(
@@ -3297,9 +3305,6 @@ pub(crate) fn dispatch_status_action(
         }
         StatusAction::ShowReview => {
             dispatch_command_effect(state, window_key, CommandEffect::OpenReview, tx);
-        }
-        StatusAction::CopyDocumentPath(path) => {
-            tx.copy(path);
         }
         StatusAction::SyncFeishu => {
             dispatch_feishu_command(state, window_key, FeishuCommand::Sync, None, tx);

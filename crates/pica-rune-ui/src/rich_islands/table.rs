@@ -697,12 +697,16 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         .or_else(|| menu_state.active_cell_for(&model.range));
     let preview_op = menu_state.hovered_op_for(&model.range);
 
-    let outline_color = if is_open { theme.accent } else { theme.rule };
+    let outline_color = if is_open {
+        theme.accent.alpha(0.55)
+    } else {
+        Color::TRANSPARENT
+    };
     let (tracks, total_min_w) = compute_column_tracks(model);
     let inline_corner_trigger = show_ops_menu && overlay_layer.is_none();
 
-    let header_font = TextStyle::new(TABLE_HEADER_FONT_SIZE, 620.0).lh(19.0);
-    let body_font = TextStyle::new(TABLE_BODY_FONT_SIZE, 420.0).lh(20.0);
+    let header_font = TextStyle::new(TABLE_HEADER_FONT_SIZE, 580.0).lh(18.0);
+    let body_font = TextStyle::new(TABLE_BODY_FONT_SIZE, 400.0).lh(20.0);
 
     let mut grid = col().w_full();
     if total_min_w > 680.0 {
@@ -797,9 +801,9 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         .column_count(columns)
         .w_full()
         .fill(theme.paper)
-        .border(1.0, outline_color)
-        .radius(8.0)
-        .clip_rounded(8.0);
+        .border(if is_open { 1.0 } else { 0.0 }, outline_color)
+        .radius(6.0)
+        .clip_rounded(6.0);
 
     if total_min_w > 680.0 {
         table = table.child(el().w_full().scroll_x().child(grid));
@@ -943,11 +947,9 @@ fn build_row<S: 'static>(
     let is_last_row = row_idx + 1 == model.rows();
 
     let row_fill = if delete_row_hit {
-        theme.error.alpha(if theme.dark { 0.26 } else { 0.18 })
+        theme.error.alpha(if theme.dark { 0.24 } else { 0.16 })
     } else if is_header {
-        theme.sunken
-    } else if row_idx.is_multiple_of(2) {
-        theme.ink.alpha(if theme.dark { 0.032 } else { 0.018 })
+        theme.ink.alpha(if theme.dark { 0.028 } else { 0.024 })
     } else {
         Color::TRANSPARENT
     };
@@ -966,9 +968,9 @@ fn build_row<S: 'static>(
             if delete_row_hit {
                 theme.error
             } else if is_header {
-                theme.rule
+                theme.rule.alpha(0.85)
             } else {
-                theme.rule.alpha(0.65)
+                theme.rule.alpha(0.45)
             },
         );
 
@@ -1052,10 +1054,10 @@ fn build_cell<S: 'static>(
         .column_index(col_idx + 1)
         .label(label)
         .min_w(0.0)
-        .min_h(32.0)
-        .pl(12.0)
-        .pr(if reserve_right_pad { 34.0 } else { 12.0 })
-        .py(8.0)
+        .min_h(34.0)
+        .pl(14.0)
+        .pr(if reserve_right_pad { 34.0 } else { 14.0 })
+        .py(9.0)
         .clip_soft(0.0)
         .hover(theme.hover)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
@@ -1075,8 +1077,6 @@ fn build_cell<S: 'static>(
         cell = cell.border_sides([0.0, INSERT_PREVIEW_BAR_PT, 0.0, 0.0], theme.accent);
     } else if is_active {
         cell = cell.border(1.5, focus_color(theme));
-    } else if col_idx > 0 {
-        cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], theme.rule.alpha(0.65));
     }
 
     if let Some(edit) = cell_edit {
@@ -1250,7 +1250,7 @@ fn mount_table_menu<S: 'static>(
     let toggle_range = model.range.clone();
     let on_toggle = Rc::clone(&callbacks.on_toggle_menu);
     let trigger_btn = Button::new("⋯")
-        .variant(ButtonVariant::Outline)
+        .variant(ButtonVariant::GhostMuted)
         .control_size(ControlSize::Small)
         .expanded(is_open)
         .help(tr("table.current_scope"))

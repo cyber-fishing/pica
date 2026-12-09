@@ -35,16 +35,10 @@ use crate::theme::{WorkbenchTheme, frosted_surface};
 
 /// Element key of the bottom status bar container.
 pub(crate) const STATUS_BAR_KEY: &str = "status-bar";
-/// Element key of the sidebar toggle button.
-pub(crate) const STATUS_SIDEBAR_KEY: &str = "status-sidebar";
 /// Element key of the Workspace Problems status badge button.
 pub(crate) const STATUS_PROBLEMS_KEY: &str = "status-problems";
 /// Element key of the Agent Review status badge button.
 pub(crate) const STATUS_REVIEW_KEY: &str = "status-review";
-/// Element key of the active document path button.
-pub(crate) const STATUS_PATH_KEY: &str = "status-path";
-/// Element key of the active document dirty indicator dot.
-pub(crate) const STATUS_DIRTY_KEY: &str = "status-dirty";
 /// Element key of the Feishu sync badge button.
 pub(crate) const STATUS_FEISHU_KEY: &str = "status-feishu";
 /// Element key of the editor cursor position readout.
@@ -69,7 +63,7 @@ pub(crate) const NOTICE_POPOVER_KEY: &str = "notice-center-popover";
 /// Window width threshold below which status bar badges collapse to compact form.
 pub(crate) const STATUS_COMPACT_WIDTH: f32 = 720.0;
 /// Fixed logical height of the bottom status bar.
-pub(crate) const STATUS_BAR_HEIGHT: f32 = 26.0;
+pub(crate) const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Maximum displayed numeric count before switching to `"99+"`.
 pub(crate) const BADGE_COUNT_CAP: usize = 99;
 /// Default auto-dismiss duration for informational and success toasts (seconds).
@@ -79,11 +73,6 @@ pub(crate) const ACTION_TOAST_SECS: f64 = 7.0;
 /// Auto-dismiss duration for error toasts (seconds).
 pub(crate) const ERROR_TOAST_SECS: f64 = 8.0;
 
-static ICON_SIDEBAR: Icon = Icon {
-    name: "pica-sidebar",
-    view: 16.0,
-    body: r#"<rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor"/><path d="M6 2.5V13.5" stroke="currentColor"/>"#,
-};
 static ICON_BOT: Icon = Icon {
     name: "pica-bot",
     view: 16.0,
@@ -1137,12 +1126,6 @@ impl ActiveTargetStatus {
 pub(crate) struct StatusBarProps {
     /// Window width in logical points (`< 720.0` enables compact badge layout).
     pub viewport_width: f32,
-    /// Whether the left sidebar is currently visible.
-    pub sidebar_open: bool,
-    /// Workspace-relative path of the active document/PDF/resource, if any.
-    pub active_path: Option<String>,
-    /// Whether the active editable document has unsaved edits.
-    pub dirty: bool,
     /// Active official plugin settings (`markdown_checks`, `agent_review`, `feishu`).
     pub plugins: PluginSettings,
     /// Workspace diagnostic count (`markdown_checks`).
@@ -1159,9 +1142,6 @@ impl Default for StatusBarProps {
     fn default() -> Self {
         Self {
             viewport_width: 1200.0,
-            sidebar_open: true,
-            active_path: None,
-            dirty: false,
             plugins: PluginSettings::new(),
             problem_count: 0,
             review_pending_count: 0,
@@ -1180,8 +1160,6 @@ pub(crate) enum StatusAction {
     ShowProblems,
     /// Open or focus the Agent Review Center page.
     ShowReview,
-    /// Active document path was copied to the clipboard.
-    CopyDocumentPath(String),
     /// Trigger Feishu sync for the active linked note.
     SyncFeishu,
     /// Open the PDF Go-to-Page dialog.
@@ -1238,39 +1216,19 @@ pub(crate) fn status_bar_view<S: 'static>(
 ) -> El {
     let kit = theme.kit();
     let compact = is_compact_status_bar(props.viewport_width);
-    let sidebar_tip = tr("status.toggle_sidebar");
-    let sidebar_cb = on_action.clone();
-    let sidebar_btn = small_icon_button(&ICON_SIDEBAR, sidebar_tip)
-        .pressed(props.sidebar_open)
-        .on_press_tx(move |s: &mut S, tx| sidebar_cb(s, StatusAction::ToggleSidebar, tx))
-        .build(&kit)
-        .key(STATUS_SIDEBAR_KEY);
 
+    // Single Source of Truth status bar: sidebar toggle lives in the titlebar,
+    // document path lives in the location bar, and dirty state lives on the tab.
     let mut bar = row()
         .key(STATUS_BAR_KEY)
         .role("status")
         .w_full()
         .h(STATUS_BAR_HEIGHT)
-        .px(8.0)
-        .gap(6.0)
+        .px(10.0)
+        .gap(8.0)
         .items_center()
         .fill(theme.canvas)
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.65))
-        .child(sidebar_btn);
-
-    if let Some(path) = props.active_path.as_deref().filter(|p| !p.is_empty()) {
-        bar = bar.child(path_button(path, compact, &kit, on_action.clone()));
-        if props.dirty {
-            bar = bar.child(
-                el().key(STATUS_DIRTY_KEY)
-                    .role("status")
-                    .label("Unsaved")
-                    .size(6.0, 6.0)
-                    .radius(3.0)
-                    .fill(theme.accent),
-            );
-        }
-    }
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.45));
 
     if props.plugins.enabled(FEISHU)
         && let Some(feishu_state) = props.feishu_status
@@ -1378,34 +1336,6 @@ fn small_icon_button(glyph: &'static Icon, label: String) -> IconButton {
         .control_size(ControlSize::Small)
         .label(label.clone())
         .help(label)
-}
-
-fn path_button<S: 'static>(
-    path: &str,
-    compact: bool,
-    kit: &Kit,
-    on_action: impl Fn(&mut S, StatusAction, &mut Tx) + 'static,
-) -> El {
-    let file_name = path.rsplit('/').next().unwrap_or(path);
-    let tooltip = format!("{} · {path}", tr("workbench.document_details"));
-    let copied = path.to_owned();
-    let shown = if compact {
-        file_name.to_owned()
-    } else {
-        path.to_owned()
-    };
-    let shown_inner = shown.clone();
-    small_ghost_button(shown)
-        .icon(&glyphs::FILE_TEXT)
-        .label_with(move |font, ink| text(shown_inner).font(font).color(ink).truncate().shrink())
-        .help(tooltip)
-        .on_press_tx(move |s: &mut S, tx| {
-            tx.copy(copied.clone());
-            on_action(s, StatusAction::CopyDocumentPath(copied.clone()), tx);
-        })
-        .build(kit)
-        .key(STATUS_PATH_KEY)
-        .max_w(if compact { 140.0 } else { 260.0 })
 }
 
 fn feishu_badge_button<S: 'static>(
@@ -1532,8 +1462,8 @@ fn append_target_controls<S: 'static>(
             bar = bar.child(
                 text(pos_label)
                     .key(STATUS_POSITION_KEY)
-                    .font(theme.detail.mono())
-                    .color(theme.muted),
+                    .font(rune::TextStyle::new(11.5, 420.0).lh(15.0))
+                    .color(theme.muted.alpha(0.82)),
             );
         }
         ActiveTargetStatus::Pdf(pdf) => {
@@ -2884,9 +2814,6 @@ mod tests {
             App {
                 props: StatusBarProps {
                     viewport_width: 1024.0,
-                    sidebar_open: true,
-                    active_path: Some("notes/周记.md".to_owned()),
-                    dirty: true,
                     plugins,
                     problem_count: 150,
                     review_pending_count: 120,
@@ -2910,7 +2837,6 @@ mod tests {
         assert!(texts.iter().any(|t| t == &tr("status.review_short")));
         assert!(texts.iter().any(|t| t.contains('2') && t.contains('4')));
         assert!(rt.find(STATUS_FEISHU_KEY).is_some());
-        assert!(rt.find(STATUS_DIRTY_KEY).is_some());
         assert!(rt.find(STATUS_TASKS_ATTENTION_KEY).is_some());
 
         // Compact < 720px hides short words while keeping the 99+ badge count.

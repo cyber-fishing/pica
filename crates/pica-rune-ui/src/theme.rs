@@ -231,28 +231,29 @@ impl WorkbenchTheme {
         if dark {
             Self {
                 dark: true,
-                canvas: oklch(0.168, 0.006, 175.0),
-                paper: oklch(0.208, 0.007, 170.0),
-                raised: oklch(0.252, 0.008, 170.0),
-                sunken: oklch(0.146, 0.006, 175.0),
-                ink: oklch(0.930, 0.008, 160.0),
-                muted: oklch(0.680, 0.010, 165.0),
-                rule: oklcha(0.92, 0.008, 165.0, 0.11),
-                hover: oklcha(0.92, 0.008, 165.0, 0.065),
-                active_tab: oklcha(0.92, 0.008, 165.0, 0.095),
-                accent: oklch(0.76, 0.105, 155.0),
-                selection: oklch(0.52, 0.09, 235.0).alpha(0.55),
-                find_match: oklch(0.68, 0.13, 85.0).alpha(0.32),
-                find_active: oklch(0.74, 0.15, 70.0).alpha(0.58),
-                agent_highlight: oklch(0.68, 0.12, 153.0).alpha(0.22),
-                preedit: oklch(0.80, 0.10, 190.0),
-                error: oklch(0.77, 0.12, 30.0),
-                warning: oklch(0.82, 0.13, 80.0),
-                info: oklch(0.77, 0.11, 240.0),
-                saved: oklch(0.75, 0.10, 155.0),
+                canvas: oklch(0.172, 0.004, 175.0),
+                paper: oklch(0.205, 0.004, 170.0),
+                raised: oklch(0.246, 0.005, 170.0),
+                sunken: oklch(0.184, 0.004, 172.0),
+                ink: oklch(0.892, 0.005, 160.0),
+                muted: oklch(0.615, 0.006, 165.0),
+                // Opaque low-contrast hairline: avoids linear-light sRGB alpha blowup on dark GPU surfaces.
+                rule: oklch(0.258, 0.004, 170.0),
+                hover: oklcha(0.62, 0.005, 170.0, 0.055),
+                active_tab: oklcha(0.65, 0.006, 170.0, 0.088),
+                accent: oklch(0.73, 0.092, 158.0),
+                selection: oklch(0.52, 0.085, 235.0).alpha(0.48),
+                find_match: oklch(0.68, 0.12, 85.0).alpha(0.30),
+                find_active: oklch(0.74, 0.14, 70.0).alpha(0.54),
+                agent_highlight: oklch(0.68, 0.11, 153.0).alpha(0.20),
+                preedit: oklch(0.78, 0.09, 190.0),
+                error: oklch(0.74, 0.115, 28.0),
+                warning: oklch(0.79, 0.115, 80.0),
+                info: oklch(0.74, 0.10, 240.0),
+                saved: oklch(0.73, 0.092, 158.0),
                 syntax,
                 title: TextStyle::new(23.0, 520.0).lh(31.0),
-                ui: TextStyle::new(13.0, 480.0).lh(19.0),
+                ui: TextStyle::new(13.0, 460.0).lh(19.0),
                 detail: TextStyle::new(12.0, 420.0).lh(17.0),
                 source: TextStyle::new(14.0, 400.0).lh(23.0).mono(),
                 body: TextStyle::new(16.0, 400.0).lh(28.0),
@@ -260,28 +261,28 @@ impl WorkbenchTheme {
         } else {
             Self {
                 dark: false,
-                canvas: oklch(0.946, 0.006, 160.0),
-                paper: oklch(0.992, 0.003, 155.0),
-                raised: oklch(0.998, 0.002, 155.0),
-                sunken: oklch(0.918, 0.008, 160.0),
-                ink: oklch(0.245, 0.014, 165.0),
-                muted: oklch(0.490, 0.014, 165.0),
-                rule: oklcha(0.25, 0.015, 165.0, 0.12),
-                hover: oklcha(0.25, 0.015, 165.0, 0.055),
-                active_tab: oklcha(0.25, 0.015, 165.0, 0.075),
-                accent: oklch(0.45, 0.095, 155.0),
-                selection: oklch(0.73, 0.10, 235.0).alpha(0.48),
-                find_match: oklch(0.84, 0.14, 90.0).alpha(0.45),
-                find_active: oklch(0.76, 0.16, 65.0).alpha(0.65),
-                agent_highlight: oklch(0.74, 0.11, 153.0).alpha(0.22),
+                canvas: oklch(0.958, 0.003, 160.0),
+                paper: oklch(0.992, 0.002, 155.0),
+                raised: oklch(0.998, 0.001, 155.0),
+                sunken: oklch(0.948, 0.003, 160.0),
+                ink: oklch(0.242, 0.010, 165.0),
+                muted: oklch(0.515, 0.009, 165.0),
+                rule: oklch(0.892, 0.004, 165.0),
+                hover: oklcha(0.25, 0.010, 165.0, 0.042),
+                active_tab: oklcha(0.25, 0.010, 165.0, 0.068),
+                accent: oklch(0.45, 0.092, 156.0),
+                selection: oklch(0.73, 0.095, 235.0).alpha(0.42),
+                find_match: oklch(0.84, 0.13, 90.0).alpha(0.42),
+                find_active: oklch(0.76, 0.15, 65.0).alpha(0.60),
+                agent_highlight: oklch(0.74, 0.10, 153.0).alpha(0.20),
                 preedit: oklch(0.44, 0.09, 210.0),
-                error: oklch(0.47, 0.13, 30.0),
-                warning: oklch(0.52, 0.14, 72.0),
-                info: oklch(0.46, 0.13, 245.0),
-                saved: oklch(0.45, 0.095, 155.0),
+                error: oklch(0.47, 0.125, 28.0),
+                warning: oklch(0.52, 0.13, 72.0),
+                info: oklch(0.46, 0.12, 245.0),
+                saved: oklch(0.45, 0.092, 156.0),
                 syntax,
                 title: TextStyle::new(23.0, 520.0).lh(31.0),
-                ui: TextStyle::new(13.0, 480.0).lh(19.0),
+                ui: TextStyle::new(13.0, 460.0).lh(19.0),
                 detail: TextStyle::new(12.0, 420.0).lh(17.0),
                 source: TextStyle::new(14.0, 400.0).lh(23.0).mono(),
                 body: TextStyle::new(16.0, 400.0).lh(28.0),
@@ -354,11 +355,15 @@ impl WorkbenchTheme {
         kit.c.text_base = self.ink;
         kit.c.text_muted = self.muted;
         kit.c.border_base = self.rule;
-        kit.c.border_muted = self.rule;
-        kit.c.border_strong = if self.dark {
-            oklcha(0.92, 0.008, 165.0, 0.24)
+        kit.c.border_muted = if self.dark {
+            oklch(0.236, 0.004, 170.0)
         } else {
-            oklcha(0.25, 0.015, 165.0, 0.26)
+            oklch(0.918, 0.003, 165.0)
+        };
+        kit.c.border_strong = if self.dark {
+            oklch(0.320, 0.005, 170.0)
+        } else {
+            oklch(0.820, 0.006, 165.0)
         };
         kit.c.hover = self.hover;
         kit.c.bg_accent = self.accent;
@@ -457,7 +462,7 @@ pub(crate) fn frosted_surface(element: El, theme: WorkbenchTheme, radius: f32) -
         .backdrop_blur(14.0)
         .fill(tint)
         .radius(radius)
-        .border(1.0, theme.rule)
+        .border(1.0, theme.rule.alpha(0.85))
         .box_shadow(Shadow {
             x: 0.0,
             y: 12.0,

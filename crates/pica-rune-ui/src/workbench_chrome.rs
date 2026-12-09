@@ -10,7 +10,7 @@ use pica_workbench::actions::ActionTarget;
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
 use rune::{Color, Cx, El, Icon, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Dialog, glyphs};
+use rune_kit::{Button, ButtonVariant, Dialog, glyphs};
 
 use crate::document_location::{DocumentSaveState, LocationBarProps};
 use crate::export_panel::ExportPanelActions;
@@ -29,28 +29,19 @@ use crate::workbench_host::{
     dispatch_files_action, dispatch_folder_action, dispatch_git_action, dispatch_location_action,
     dispatch_menu_command, dispatch_pdf_action, dispatch_problems_command,
     dispatch_quick_open_action, dispatch_resource_action, dispatch_result_action,
-    dispatch_review_command, dispatch_status_action, open_folder_browser, select_sidebar_tab,
+    dispatch_review_command, dispatch_status_action, select_sidebar_tab,
 };
 
 pub(crate) const ACTIVITY_FILES_KEY: &str = "activity-files";
-pub(crate) const ACTIVITY_OUTLINE_KEY: &str = "activity-outline";
 pub(crate) const ACTIVITY_SEARCH_KEY: &str = "activity-search";
 pub(crate) const ACTIVITY_GIT_KEY: &str = "activity-git";
 pub(crate) const ACTIVITY_PUBLISH_KEY: &str = "activity-publish";
-pub(crate) const ACTIVITY_PROBLEMS_KEY: &str = "activity-problems";
-pub(crate) const ACTIVITY_REVIEW_KEY: &str = "activity-review";
-pub(crate) const ACTIVITY_FOLDERS_KEY: &str = "activity-folders";
 pub(crate) const ACTIVITY_SETTINGS_KEY: &str = "activity-settings";
 
 static ICON_FILES: Icon = Icon {
     name: "pica-act-files",
     view: 16.0,
     body: r#"<path d="M2.5 3.5H6.5L8 5H13.5V12.5H2.5V3.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
-};
-static ICON_OUTLINE: Icon = Icon {
-    name: "pica-act-outline",
-    view: 16.0,
-    body: r#"<path d="M3 4H13M5 8H13M5 12H11" stroke="currentColor" stroke-linecap="round"/>"#,
 };
 static ICON_SEARCH: Icon = Icon {
     name: "pica-act-search",
@@ -66,21 +57,6 @@ static ICON_PUBLISH: Icon = Icon {
     name: "pica-act-publish",
     view: 16.0,
     body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor"/><path d="M2.5 8H13.5M8 2.5C9.7 4.2 9.7 11.8 8 13.5M8 2.5C6.3 4.2 6.3 11.8 8 13.5" stroke="currentColor"/>"#,
-};
-static ICON_PROBLEMS: Icon = Icon {
-    name: "pica-act-problems",
-    view: 16.0,
-    body: r#"<circle cx="8" cy="8" r="5.5" stroke="currentColor"/><path d="M8 5V8.5M8 10.8V11.2" stroke="currentColor" stroke-linecap="round"/>"#,
-};
-static ICON_REVIEW: Icon = Icon {
-    name: "pica-act-review",
-    view: 16.0,
-    body: r#"<rect x="2.5" y="4.5" width="11" height="8" rx="2" stroke="currentColor"/><path d="M8 2V4.5M5.75 8.5H6.25M9.75 8.5H10.25" stroke="currentColor" stroke-linecap="round"/>"#,
-};
-static ICON_FOLDERS: Icon = Icon {
-    name: "pica-act-folders",
-    view: 16.0,
-    body: r#"<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" stroke="currentColor"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor"/><rect x="9" y="9" width="4.5" height="4.5" rx="1" stroke="currentColor"/>"#,
 };
 static ICON_SETTINGS: Icon = Icon {
     name: "pica-act-settings",
@@ -180,8 +156,12 @@ pub(crate) fn active_action_target(state: &WorkbenchState, window_key: &str) -> 
     }
 }
 
-/// Renders the left vertical Activity Bar hosting all sidebar/page switches and
-/// the bottom GitHub Account avatar button.
+/// Renders the left vertical Activity Bar strictly for workspace-level navigation
+/// (Files, Search, Git, Publish) plus account & settings at the bottom.
+///
+/// Outline lives uniquely in the right inspector rail (with its titlebar toggle),
+/// and Problems / Agent Review live uniquely in the bottom status bar so no control
+/// or status counter is duplicated across the workbench.
 pub(crate) fn activity_bar_view(
     state: &WorkbenchState,
     window_key: &str,
@@ -192,12 +172,11 @@ pub(crate) fn activity_bar_view(
         return el();
     };
     let plugins = window.settings_panel.applied_settings().plugins;
-    let collapsed = window.sub.sidebar_collapsed;
+    let collapsed = window.sub.sidebar_collapsed && !window.search_open;
     let active_tab = window.sub.sidebar_tab;
-    let surface = &window.sub.active_surface;
     let settings_open = window.settings_panel.is_open();
-    let problem_count = window.sub.problems.badge_count();
-    let review_count = window.sub.review.pending_count();
+    let has_git = plugins.enabled(plugin_ids::GIT);
+    let has_publish = plugins.enabled(plugin_ids::SITE_PUBLISHING);
 
     let mut top = col().w_full().items_center().gap(4.0).pt(6.0);
 
@@ -206,119 +185,47 @@ pub(crate) fn activity_bar_view(
         &ICON_FILES,
         tr("panels.files"),
         !collapsed && active_tab == SidebarTab::Files,
-        0,
-        BadgeVariant::Neutral,
         theme,
         window_key,
         |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Files, tx),
-    ));
-    top = top.child(activity_btn(
-        ACTIVITY_OUTLINE_KEY,
-        &ICON_OUTLINE,
-        tr("panels.outline"),
-        !collapsed && active_tab == SidebarTab::Outline,
-        0,
-        BadgeVariant::Neutral,
-        theme,
-        window_key,
-        |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Outline, tx),
     ));
     top = top.child(activity_btn(
         ACTIVITY_SEARCH_KEY,
         &ICON_SEARCH,
         tr("panels.search"),
         !collapsed && (active_tab == SidebarTab::Search || window.search_open),
-        0,
-        BadgeVariant::Neutral,
         theme,
         window_key,
         |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Search, tx),
     ));
 
-    // Subtle visual grouping divider separating document navigation from workspace tools.
-    top = top.child(el().w(18.0).h(1.0).my(4.0).fill(theme.rule.alpha(0.8)));
+    if has_git || has_publish {
+        top = top.child(el().w(16.0).h(1.0).my(4.0).fill(theme.rule.alpha(0.6)));
+    }
 
-    if plugins.enabled(plugin_ids::GIT) {
+    if has_git {
         top = top.child(activity_btn(
             ACTIVITY_GIT_KEY,
             &ICON_GIT,
             tr("git.panel"),
             !collapsed && active_tab == SidebarTab::Git,
-            0,
-            BadgeVariant::Neutral,
             theme,
             window_key,
             |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Git, tx),
         ));
     }
 
-    if plugins.enabled(plugin_ids::SITE_PUBLISHING) {
+    if has_publish {
         top = top.child(activity_btn(
             ACTIVITY_PUBLISH_KEY,
             &ICON_PUBLISH,
             tr("publish_center.panel"),
             !collapsed && active_tab == SidebarTab::Publish,
-            0,
-            BadgeVariant::Neutral,
             theme,
             window_key,
             |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Publish, tx),
         ));
     }
-
-    if plugins.enabled(plugin_ids::MARKDOWN_CHECKS) {
-        top = top.child(activity_btn(
-            ACTIVITY_PROBLEMS_KEY,
-            &ICON_PROBLEMS,
-            tr("panels.problems"),
-            *surface == ActiveSurface::Problems,
-            problem_count,
-            BadgeVariant::Danger,
-            theme,
-            window_key,
-            |s, key, tx| {
-                crate::workbench_host::dispatch_command_effect(
-                    s,
-                    &key,
-                    crate::commands::CommandEffect::OpenProblems,
-                    tx,
-                );
-            },
-        ));
-    }
-
-    if plugins.enabled(plugin_ids::AGENT_REVIEW) {
-        top = top.child(activity_btn(
-            ACTIVITY_REVIEW_KEY,
-            &ICON_REVIEW,
-            tr("status.agent_review"),
-            *surface == ActiveSurface::Review,
-            review_count,
-            BadgeVariant::Accent,
-            theme,
-            window_key,
-            |s, key, tx| {
-                crate::workbench_host::dispatch_command_effect(
-                    s,
-                    &key,
-                    crate::commands::CommandEffect::OpenReview,
-                    tx,
-                );
-            },
-        ));
-    }
-
-    top = top.child(activity_btn(
-        ACTIVITY_FOLDERS_KEY,
-        &ICON_FOLDERS,
-        tr("folders.title"),
-        *surface == ActiveSurface::FolderBrowser,
-        0,
-        BadgeVariant::Neutral,
-        theme,
-        window_key,
-        |s, key, _| open_folder_browser(s, &key, None),
-    ));
 
     let mut bottom = col().w_full().items_center().gap(6.0).pb(8.0);
     if plugins.enabled(plugin_ids::GITHUB) {
@@ -333,8 +240,6 @@ pub(crate) fn activity_bar_view(
         &ICON_SETTINGS,
         tr("settings.title"),
         settings_open,
-        0,
-        BadgeVariant::Neutral,
         theme,
         window_key,
         |s, key, tx| {
@@ -365,7 +270,10 @@ pub(crate) fn activity_bar_view(
         .w(42.0)
         .h_full()
         .fill(theme.canvas)
-        .border_sides([0.0, 1.0, 0.0, 0.0], theme.rule.alpha(0.55))
+        .border_sides(
+            [0.0, if collapsed { 0.0 } else { 1.0 }, 0.0, 0.0],
+            theme.rule.alpha(0.55),
+        )
         .child(top)
         .child(spacer())
         .child(bottom)
@@ -402,26 +310,11 @@ fn activity_btn(
     glyph: &'static Icon,
     label: String,
     active: bool,
-    badge_count: usize,
-    badge_variant: BadgeVariant,
     theme: WorkbenchTheme,
     window_key: &str,
     on_press: impl Fn(&mut WorkbenchState, String, &mut Tx) + 'static,
 ) -> El {
-    let kit = theme.kit();
     let wkey = window_key.to_owned();
-    let mut inner = col()
-        .items_center()
-        .justify_center()
-        .gap(1.0)
-        .child(icon(glyph, 16.0).color(if active { theme.ink } else { theme.muted }));
-    if badge_count > 0 {
-        inner = inner.child(
-            Badge::new(crate::status_chrome::format_badge_count(badge_count))
-                .variant(badge_variant)
-                .build(&kit),
-        );
-    }
     let btn = row()
         .key(key)
         .role("button")
@@ -441,14 +334,18 @@ fn activity_btn(
         .hover(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |s: &mut WorkbenchState, tx| on_press(s, wkey.clone(), tx))
-        .child(inner);
+        .child(icon(glyph, 16.0).color(if active {
+            theme.ink
+        } else {
+            theme.muted.alpha(0.85)
+        }));
     row()
         .w_full()
         .h(34.0)
         .items_center()
         .child(
             el().w(2.0)
-                .h(if active { 16.0 } else { 0.0 })
+                .h(if active { 14.0 } else { 0.0 })
                 .radius(1.0)
                 .fill(if active {
                     theme.accent
@@ -575,7 +472,7 @@ pub(crate) fn sidebar_view(
         .h_full()
         .justify_center()
         .cursor(rune::Cursor::ResizeEw)
-        .hover(theme.accent.alpha(0.28))
+        .hover(theme.accent.alpha(0.32))
         .on_drag(move |s: &mut WorkbenchState, drag, tx| {
             if let Some(w) = s.windows.get_mut(&k_resize) {
                 match drag.phase {
@@ -624,8 +521,7 @@ pub(crate) fn sidebar_view(
                     }
                 }
             }
-        })
-        .child(el().w(1.0).h_full().fill(theme.rule.alpha(0.45)));
+        });
 
     row()
         .key("navigation-column")
@@ -699,7 +595,7 @@ pub(crate) fn outline_inspector_view(
         .h_full()
         .justify_center()
         .cursor(rune::Cursor::ResizeEw)
-        .hover(theme.accent.alpha(0.28))
+        .hover(theme.accent.alpha(0.32))
         .on_drag(move |s: &mut WorkbenchState, drag, tx| {
             if let Some(w) = s.windows.get_mut(&k_resize) {
                 match drag.phase {
@@ -737,8 +633,7 @@ pub(crate) fn outline_inspector_view(
                     }
                 }
             }
-        })
-        .child(el().w(1.0).h_full().fill(theme.rule.alpha(0.45)));
+        });
     row()
         .key("outline-inspector")
         .w(width)
@@ -1486,13 +1381,6 @@ pub(crate) fn status_bar_section(
     let window = window_view.window;
     let plugins = window.settings_panel.applied_settings().plugins;
     let surface = effective_surface(window);
-    let active_path = match &surface {
-        ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) => Some(p.as_str().to_owned()),
-        ActiveSurface::Document => active
-            .and_then(|id| window_view.document_path(id))
-            .map(|p| p.as_str().to_owned()),
-        _ => None,
-    };
     let dirty = active.is_some_and(|id| window_view.document_is_dirty(id).unwrap_or(false));
     let target = match &surface {
         ActiveSurface::Document => active.and_then(|id| {
@@ -1527,9 +1415,6 @@ pub(crate) fn status_bar_section(
 
     let props = StatusBarProps {
         viewport_width: window.sub.viewport_width,
-        sidebar_open: !window.sub.sidebar_collapsed,
-        active_path,
-        dirty,
         plugins,
         problem_count: window.sub.problems.badge_count(),
         review_pending_count: window.sub.review.pending_count(),

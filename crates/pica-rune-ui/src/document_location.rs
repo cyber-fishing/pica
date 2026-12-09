@@ -203,13 +203,12 @@ pub(crate) fn view_with_projection<S: 'static>(
     row()
         .key(format!("{pfx}document-location-bar"))
         .w_full()
-        .h(38.0)
+        .h(36.0)
         .px(16.0)
         .items_center()
         .justify_between()
         .gap(12.0)
         .fill(theme.paper)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.65))
         .child(left)
         .child(right)
 }
@@ -231,24 +230,9 @@ fn save_indicator_view<S: 'static>(
     on_action: impl Fn(&mut S, LocationAction, &mut Tx) + Clone + 'static,
 ) -> El {
     match state {
-        DocumentSaveState::Saved => row()
-            .items_center()
-            .gap(5.0)
-            .help(tr("save_state.saved"))
-            .child(
-                el().size(6.0, 6.0)
-                    .radius(3.0)
-                    .fill(theme.saved.alpha(0.72)),
-            ),
-        DocumentSaveState::Unsaved => row()
-            .items_center()
-            .gap(5.0)
-            .child(el().size(6.0, 6.0).radius(3.0).fill(theme.warning))
-            .child(
-                text(tr("save_state.unsaved"))
-                    .font(theme.detail)
-                    .color(theme.warning),
-            ),
+        // Quiet default: Saved is normal resting state, and Unsaved is uniquely
+        // signaled by the active tab's dirty indicator.
+        DocumentSaveState::Saved | DocumentSaveState::Unsaved => el(),
         DocumentSaveState::Saving => text(tr("save_state.saving"))
             .font(theme.detail)
             .color(theme.muted),

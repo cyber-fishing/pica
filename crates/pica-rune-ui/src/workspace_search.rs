@@ -1318,30 +1318,33 @@ where
     });
     let report: ReportAny<S> = Rc::new(report);
 
-    let refresh_button = row()
-        .key(OUTLINE_REFRESH_KEY)
-        .role("button")
-        .label(crate::i18n::tr("outline.refresh"))
-        .help(crate::i18n::tr("outline.refresh"))
-        .focusable(true)
-        .h(24.0)
-        .px(7.0)
-        .center()
-        .radius(5.0)
-        .cursor(Cursor::Pointer)
-        .hover(palette.hover)
-        .press(palette.active)
-        .focus_ring(1.5, 1.0, palette.accent)
-        .on_press_tx({
-            let refresh = Rc::clone(&refresh);
-            move |host, tx| refresh(host, tx)
-        })
-        .child(
-            text(crate::i18n::tr("outline.refresh"))
-                .font(TextStyle::new(11.5, 440.0).lh(15.0))
-                .color(palette.muted)
-                .a11y_hidden(),
-        );
+    let is_failed = matches!(outline.phase(), OutlinePhase::Failed(_));
+    let retry_button = is_failed.then(|| {
+        row()
+            .key(OUTLINE_REFRESH_KEY)
+            .role("button")
+            .label(crate::i18n::tr("outline.refresh"))
+            .help(crate::i18n::tr("outline.refresh"))
+            .focusable(true)
+            .h(22.0)
+            .px(6.0)
+            .center()
+            .radius(4.0)
+            .cursor(Cursor::Pointer)
+            .hover(palette.hover)
+            .press(palette.active)
+            .focus_ring(1.5, 1.0, palette.accent)
+            .on_press_tx({
+                let refresh = Rc::clone(&refresh);
+                move |host, tx| refresh(host, tx)
+            })
+            .child(
+                text(crate::i18n::tr("outline.refresh"))
+                    .font(TextStyle::new(11.0, 440.0).lh(14.0))
+                    .color(palette.muted)
+                    .a11y_hidden(),
+            )
+    });
 
     let count = outline.entries().len();
     let mut body = col().w_full().gap(2.0);
@@ -1371,6 +1374,33 @@ where
         }
     }
 
+    let mut header = row()
+        .w_full()
+        .h(36.0)
+        .px(12.0)
+        .items_center()
+        .justify_between()
+        .gap(6.0)
+        .child(
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(
+                    text(crate::i18n::tr("panels.outline"))
+                        .font(TextStyle::new(11.5, 540.0).lh(15.0))
+                        .color(palette.muted),
+                )
+                .child(
+                    text(format!("{count}"))
+                        .key(OUTLINE_COUNT_KEY)
+                        .font(TextStyle::new(11.0, 440.0).lh(14.0).mono())
+                        .color(palette.muted.alpha(0.62)),
+                ),
+        );
+    if let Some(btn) = retry_button {
+        header = header.child(btn);
+    }
+
     let mut panel = col()
         .key(OUTLINE_KEY)
         .role("region")
@@ -1380,40 +1410,7 @@ where
         .min_w(0.0)
         .min_h(0.0)
         .fill(palette.canvas)
-        .child(
-            row()
-                .w_full()
-                .h(38.0)
-                .px(12.0)
-                .items_center()
-                .justify_between()
-                .gap(6.0)
-                .child(
-                    row()
-                        .items_center()
-                        .gap(6.0)
-                        .child(
-                            text(crate::i18n::tr("panels.outline"))
-                                .font(TextStyle::new(12.0, 560.0).lh(16.0))
-                                .color(palette.muted),
-                        )
-                        .child(
-                            row()
-                                .px(5.0)
-                                .h(16.0)
-                                .center()
-                                .radius(8.0)
-                                .fill(palette.hover)
-                                .child(
-                                    text(format!("{count}"))
-                                        .key(OUTLINE_COUNT_KEY)
-                                        .font(TextStyle::new(10.5, 500.0).lh(13.0).mono())
-                                        .color(palette.muted),
-                                ),
-                        ),
-                )
-                .child(refresh_button),
-        );
+        .child(header);
     if let Some(status) = outline_status(outline) {
         let failed = matches!(outline.phase(), OutlinePhase::Failed(_));
         panel = panel.child(
@@ -1586,17 +1583,27 @@ fn outline_row<S: 'static>(
         &[("level".to_owned(), entry.level.to_string())],
         &format!("Heading level {}", entry.level),
     );
-    let font = match entry.level {
-        1 => TextStyle::new(13.0, 560.0).lh(18.0),
-        2 => TextStyle::new(12.5, 440.0).lh(18.0),
-        _ => TextStyle::new(12.0, 400.0).lh(17.0),
-    };
-    let ink = if entry.title.trim().is_empty() {
-        palette.muted
-    } else if entry.level <= 2 {
-        palette.ink
-    } else {
-        palette.muted
+    let (font, ink) = match entry.level {
+        1 => (
+            TextStyle::new(12.5, 540.0).lh(17.0),
+            if entry.title.trim().is_empty() {
+                palette.muted
+            } else {
+                palette.ink.alpha(0.86)
+            },
+        ),
+        2 => (
+            TextStyle::new(12.0, 440.0).lh(17.0),
+            if entry.title.trim().is_empty() {
+                palette.muted
+            } else {
+                palette.ink.alpha(0.72)
+            },
+        ),
+        _ => (
+            TextStyle::new(11.5, 400.0).lh(16.0),
+            palette.muted.alpha(0.88),
+        ),
     };
 
     let title_el = build_outline_title(index, entry, font, ink, math_ctx);
@@ -1608,7 +1615,7 @@ fn outline_row<S: 'static>(
         .position_in_set(index + 1, count)
         .focusable(true)
         .w_full()
-        .min_h(26.0)
+        .min_h(24.0)
         .pl(8.0 + indent)
         .pr(10.0)
         .gap(8.0)

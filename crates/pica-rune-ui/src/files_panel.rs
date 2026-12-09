@@ -2666,15 +2666,18 @@ fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .map(|(_, valid)| *valid);
 
     let bg = match drop_state {
-        Some(true) => theme.accent.alpha(0.18),
+        Some(true) => theme.accent.alpha(0.16),
         Some(false) => theme.error.alpha(0.14),
-        None if highlighted || is_selected => theme.active_tab,
+        None if highlighted => theme.active_tab,
+        None if is_selected => theme.hover,
         None => Color::TRANSPARENT,
     };
     let name_color = if kind == EntryKind::Other || hidden.is_some() {
-        theme.muted
-    } else {
+        theme.muted.alpha(0.85)
+    } else if highlighted {
         theme.ink
+    } else {
+        theme.ink.alpha(0.76)
     };
     let tooltip = match hidden {
         Some(reason) => format!("{path}\n{}", reason.tooltip()),

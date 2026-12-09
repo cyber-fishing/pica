@@ -373,20 +373,27 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                         .h_full()
                         .min_h(0.0)
                         .motion(rune::Spring::NONE)
-                        .pl(if sidebar_open { 2.0 } else { 6.0 })
-                        .pr(if inspector_open { 2.0 } else { 6.0 })
+                        .pl(if sidebar_open { 0.0 } else { 4.0 })
+                        .pr(if inspector_open { 0.0 } else { 4.0 })
                         .pt(2.0)
-                        .pb(6.0)
+                        .pb(4.0)
                         .child(
                             col()
                                 .key("document-stage-card")
                                 .w_full()
                                 .grow(1.0)
                                 .min_h(0.0)
-                                .radius(10.0)
-                                .clip_rounded(10.0)
+                                .radius(8.0)
+                                .clip_rounded(8.0)
                                 .fill(theme.paper)
-                                .border(1.0, theme.rule)
+                                .border(
+                                    if theme.dark { 0.0 } else { 1.0 },
+                                    if theme.dark {
+                                        Color::TRANSPARENT
+                                    } else {
+                                        theme.rule.alpha(0.55)
+                                    },
+                                )
                                 .child(recovery_banner)
                                 .child(find_bar)
                                 .child(
@@ -1090,14 +1097,6 @@ fn tab_view(
         } else {
             Color::TRANSPARENT
         })
-        .border(
-            if active { 1.0 } else { 0.0 },
-            if active {
-                theme.rule
-            } else {
-                Color::TRANSPARENT
-            },
-        )
         .hover(theme.hover)
         .on_middle_press(move |state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
@@ -1152,14 +1151,6 @@ fn surface_tab_view(
         } else {
             Color::TRANSPARENT
         })
-        .border(
-            if active { 1.0 } else { 0.0 },
-            if active {
-                theme.rule
-            } else {
-                Color::TRANSPARENT
-            },
-        )
         .hover(theme.hover)
         .on_middle_press(move |s: &mut WorkbenchState, tx| {
             crate::workbench_host::close_pane_tab_guarded(s, &k_mid, slot, &tab_mid, tx);
@@ -1548,8 +1539,8 @@ pub(crate) fn projection_control(
         .label("Document projection")
         .padding(2.0)
         .gap(2.0)
-        .radius(7.0)
-        .fill(theme.sunken)
+        .radius(6.5)
+        .fill(theme.canvas)
         .child(projection_button(
             window_key,
             pane_slot,
@@ -1602,14 +1593,6 @@ fn projection_button(
         } else {
             Color::TRANSPARENT
         })
-        .border(
-            if active { 1.0 } else { 0.0 },
-            if active {
-                theme.rule
-            } else {
-                Color::TRANSPARENT
-            },
-        )
         .hover(if active { theme.raised } else { theme.hover })
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |state: &mut WorkbenchState, tx| {
@@ -3643,7 +3626,7 @@ fn leaf_element(
             .radius(8.0)
             .clip_rounded(8.0)
             .fill(theme.sunken)
-            .border(1.0, theme.rule);
+            .border(1.0, theme.rule.alpha(0.55));
         if let Some(lang) = language.as_deref().filter(|s| !s.is_empty()) {
             card = card.child(
                 row()
@@ -3651,11 +3634,11 @@ fn leaf_element(
                     .px(14.0)
                     .py(6.0)
                     .items_center()
-                    .fill(theme.ink.alpha(if theme.dark { 0.03 } else { 0.025 }))
-                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.6))
+                    .fill(theme.ink.alpha(0.02))
+                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
                     .child(
                         text(lang.to_owned())
-                            .font(TextStyle::new(11.0, 560.0).lh(14.0).mono())
+                            .font(TextStyle::new(11.0, 520.0).lh(14.0).mono())
                             .color(theme.muted),
                     ),
             );
@@ -3672,13 +3655,12 @@ fn leaf_element(
                 .w_full()
                 .pt(if is_first_leaf_in_doc { 0.0 } else { 20.0 })
                 .pb(10.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.75))
+                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.65))
                 .child(element),
             2 => col()
                 .w_full()
                 .pt(if is_first_leaf_in_doc { 4.0 } else { 24.0 })
-                .pb(6.0)
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
+                .pb(4.0)
                 .child(element),
             3 => col()
                 .w_full()

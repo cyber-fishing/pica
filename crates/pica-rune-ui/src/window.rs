@@ -624,16 +624,7 @@ pub(crate) fn outline_inspector_button(open: bool, theme: WorkbenchTheme) -> El 
         .on_press_tx(|state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
             if let Some(w) = state.windows.get_mut(&key) {
-                if !w.sub.sidebar_collapsed
-                    && !w.search_open
-                    && w.sub.sidebar_tab == crate::workbench_host::SidebarTab::Outline
-                {
-                    // Switch left sidebar back to Files and show right Outline inspector.
-                    w.sub.sidebar_tab = crate::workbench_host::SidebarTab::Files;
-                    w.outline_inspector_open = true;
-                } else {
-                    w.outline_inspector_open = !w.outline_inspector_open;
-                }
+                w.outline_inspector_open = !w.outline_inspector_open;
             }
         })
         .build(&kit)
@@ -676,9 +667,8 @@ pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
         .items_center()
         .radius(6.0)
         .cursor(Cursor::Pointer)
-        .fill(theme.sunken.alpha(0.65))
-        .border(1.0, theme.rule.alpha(0.8))
-        .hover(theme.hover)
+        .fill(theme.hover)
+        .hover(theme.active_tab)
         .press(theme.active_tab)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(|state: &mut WorkbenchState, tx| {
