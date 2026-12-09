@@ -23,7 +23,7 @@ Each accepted ADR in `docs/adr/` is binding for its area. The ones that come up 
 
 | ADR | Constraint |
 | --- | --- |
-| 0001 | Chrome component layer behind the `pica_ui::components` facade (see invariant 9) |
+| 0001 | Superseded by ADR 0012 (historical GPUI chrome boundary; the rule against using external UI-kit Markdown/text-editor widgets for document text still holds under Rune) |
 | 0002 | i18n: one language pack `crates/pica-workbench/locales/ui.yml`; core crates emit `DiagnosticCode` + structured args + English fallback, never translated strings |
 | 0003 | PDF is a read-only workspace resource; it never enters the `Rope` |
 | 0004 | Media embeds: `MediaBackend` trait; entire workspace enforces `unsafe_code = "forbid"` |
@@ -34,7 +34,7 @@ Each accepted ADR in `docs/adr/` is binding for its area. The ones that come up 
 | 0009 | Cargo dependency policy, enforced by `scripts/check-boundaries.sh` |
 | 0010 | Publish adapter layer (`pica-publish`): preview (offline) → plan (read-only) → publish |
 | 0011 | Headless application state lives in `pica-workbench`; `pica-rune-ui` adapts events, effects and rendering without duplicating product rules |
-| 0012 | The Rune host pins every upstream patch to one revision; only `pica-desktop` and `pica-rune-ui` link Rune, never its TextEdit or Markdown parser for document text |
+| 0012 | The Rune host pins every upstream patch to one revision; zero GPUI in workspace; only `pica-desktop` and `pica-rune-ui` link Rune, never its `TextEdit` or `rune-kit/markdown` for document text |
 
 ## Commands
 
@@ -81,11 +81,8 @@ scripts/check-boundaries.sh --graph
 | --- | --- | --- |
 | Real `git push` path (`pica-git` `real_push`, `pica-cli` `publish_site`) | `scripts/check-git-push-tests.sh` | An environment where `git push` is allowed |
 | Real Pandoc/Typst export | `PICA_TEST_EXPORT_RUNTIME=<dir> cargo test -p pica-export --test real_pandoc --locked -- --ignored --test-threads=1` (and `cargo test -p pica-mcp --test export --locked -- --include-ignored --test-threads=1`) | An installed `export-runtime` directory |
-| M4 performance acceptance | `cargo test -p pica-ui --test m4_performance --release --locked -- --ignored --nocapture --test-threads=1` | Release build |
-| GPUI first-frame memory baseline | `scripts/memory_baseline.sh` (`PICA_MEMORY_UI=1` adds the UI pass) | — |
-| Workbench screenshots / UI path timings | `PICA_SCREENSHOT_DIR=<dir> cargo test -p pica-ui --test rendering`; `scripts/ui_acceptance.sh [OUT_CSV] [default\|compact\|zoomed]` | macOS or Linux (headless GPUI renderer) |
-| Live MCP review flow against a real window | `xvfb-run -a python3 scripts/check-live-review.py <dir-with-pica-desktop-and-pica>` | Built `pica-desktop` + `pica` |
-| AVFoundation playback | `PICA_AVF_TEST=1 cargo test -p pica-media-avf --test playback` | macOS with audio services |
+| Rune headless visual & macOS chrome audit | `python3 scripts/rune-visual-check.py --build` | Headless software/GPU Rune renderer |
+| Live review flow against a real window | `xvfb-run -a python3 scripts/check-live-review.py <dir-with-pica-desktop-and-pica>` | Built `pica-desktop` + `pica` |
 | Bundled export runtime | `scripts/fetch-export-runtime.py --dev` (fetch/verify/install); `scripts/accept-export-runtime.sh <dir>` (real-artifact acceptance) | Network for fetch; macOS for acceptance |
 | Python helpers | `python3 -I -m unittest discover -s scripts -p 'test_*.py'` | — |
 
@@ -112,47 +109,46 @@ cargo bench -p pica-buffer --bench buffer --locked -- --measurement-time 1 --war
 ## Non-negotiable architectural invariants
 
 1. **Single source of truth (`Rope`) & single-instance sharing**: The immutable Copy-on-Write `Rope` buffer is the sole persistent and runtime text truth. Saving writes `Rope` bytes atomically (preserving CRLF/LF and untouched formatting). `DocumentRegistry` ensures the same canonical file shares one `DocumentSession`; every committed `Transaction` broadcasts its `Vec<TextEdit>` to adjust selections/anchors across all attached `PaneState`s, and `dirty` is derived from `saved_revision`.
-2. **Two core coordinate spaces**: Use strong newtypes `BufferOffset` (UTF-8 byte offset in `Rope`) and `DisplayOffset` / `DisplayPoint` (post-`DisplayMap` projection). Never pass raw `usize` across layers. UTF-16 exists **only** at the OS/GPUI `EntityInputHandler` boundary via `Rope`'s `O(log N)` UTF-16 summary.
-3. **One parser across the whole product (`pica-markdown`)**: Live WYSIWYG, source mode, structural editing commands, diagnostics, workspace outline/backlinks, Pandoc JSON AST export (for all file formats: HTML, PDF, DOCX, EPUB, etc.), and `pica-mcp` must all consume the same incremental lossless Green/Red CST. Never add a second Markdown parser or regex preprocessor; Pandoc only receives JSON AST via `--from=json` and never parses Markdown.
+2. **Two core coordinate spaces**: Use strong newtypes `BufferOffset` (UTF-8 byte offset in `Rope`) and `DisplayOffset` / `DisplayPoint` (post-`DisplayMap` projection). Never pass raw `usize` across layers. UTF-16 exists **only** at the OS IME boundary via `Rope`'s `O(log N)` UTF-16 summary.
+3. **One parser across the whole product (`pica-markdown`)**: Live WYSIWYG, source mode, structural editing commands, diagnostics, workspace outline/backlinks, Pandoc JSON AST export (for all file formats: HTML, PDF, DOCX, EPUB, etc.), and CLI/MCP semantic tools must all consume the same incremental lossless Green/Red CST. Never add a second Markdown parser or regex preprocessor; Pandoc only receives JSON AST via `--from=json` and never parses Markdown.
 4. **Incremental equivalence**: Incremental CST reparsing must produce a Green Tree, `ReferenceIndex`, and `DiagnosticSet` 100% identical to a full reparse from scratch. Verify with property-based random-edit fuzzing.
 5. **Unclosed fence/math contract**: Combine **container-aware auto-closing pair transactions** (frozen during IME composition, with guardrails against duplicate closing fences) on input with **strict spec parsing + single non-cascading `VMD001`/`VMD002` diagnostic + multi-strategy QuickFix `CodeAction`s** when malformed. Never mutate standard grammar rules to hide errors.
-6. **Direct-painted single `EditorView`, `DirtyFlags`, and Scroll Anchoring**: One `EditorView` owns one `FocusHandle` and one `EntityInputHandler`, painting the document viewport through a single custom `EditorCanvasElement` (bypassing Taffy for document body blocks). Use `DirtyFlags` + `BlockLayoutCache` keyed by `GreenNode` identity + `HeightSumTree` with `ScrollAnchor` compensation so cursor blinks cost < 0.1ms and variable-height/async updates never jump the viewport. Run LaTeX, Mermaid, bounded image decoding, and timeout-guarded scope-cached Tree-sitter highlighting asynchronously off the paint thread, and chunk overlong single lines (> 4 KB). Remote image fetching with SSRF protection is still design-only; only the local image pipeline exists.
-7. **IME, security, search, and AI/MCP safety**: Freeze auto-pairing, Markdown shortcuts, and delimiter folding while IME `marked_range` is active; step carets by UAX #29 grapheme clusters; enforce URI scheme allowlists on clicked links. All MCP write tools must require `expected_revision`, enforce canonical workspace path sandboxing, use `stdio` or per-user local IPC only, and support `read_only` / `review_required` / `auto_apply` modes with `TransactionOrigin::Agent`.
-8. **Workspace compilation boundaries**: Follow [ADR 0009](docs/adr/0009-workspace-dependency-policy.zh-CN.md) and `scripts/check-boundaries.sh` for allowed Cargo edges and GPUI isolation. Keep core logic, workspace indexing, and MCP tools headlessly testable in Rust. Keep optional Tree-sitter features compiling under `--no-default-features`.
-9. **Chrome-only component layer** (`docs/adr/0001-ui-component-layer.zh-CN.md`): Window chrome (buttons, dialogs, menus, tooltips, fields, toggles, selects, toasts) uses gpui-component only through the `pica_ui::components` facade; nothing outside `crates/pica-ui/src/components/` names `gpui_kit` / `gpui_component` / `gpui_base`. Never use the library's rich-text / Markdown / HTML views, syntax highlighter, or multi-line / code-editor inputs (enforced by `clippy.toml` and `crates/pica-ui/tests/component_boundary.rs`). Every window's root view is `components::WindowRoot` (open windows with `components::open_window`), and chrome colours/sizes come from `ShellTheme` tokens, derived one way into the component theme.
+6. **Direct Rune document rendering, scroll coalescing, and async islands**: `pica-rune-ui` renders document blocks directly from `DocumentSession` and CST runs (never via `rune::TextEdit`), switching to `El::virtual_rows` for large documents (> 64 top-level blocks). Pointer hit-testing and caret placement operate directly on per-block projected `BufferOffset` runs with `Spring::NONE` + `tx.instant()` so clicks snap cleanly without gliding. Run RaTeX math, `rune-mermaid`, bounded local image/SVG decoding, timeout-guarded Tree-sitter highlighting, and `hayro` PDF rasterization asynchronously off the paint path, coalescing `poll` view commits during active scroll windows. Remote image fetching with SSRF protection is still design-only; only the local image pipeline exists.
+7. **IME, security, search, and CLI/Agent safety**: Freeze auto-pairing, Markdown shortcuts, and delimiter folding while IME composition is active; step carets by UAX #29 grapheme clusters; enforce URI scheme allowlists on clicked links. All CLI/MCP write operations must require `expected_revision`, enforce canonical workspace path sandboxing, use per-user local Unix IPC (`pica-ipc`) or headless disk mode only, and support `read_only` / `review_required` / `auto_apply` modes with `TransactionOrigin::Agent`.
+8. **Workspace compilation boundaries**: Follow [ADR 0009](docs/adr/0009-workspace-dependency-policy.zh-CN.md), [ADR 0011](docs/adr/0011-headless-workbench.zh-CN.md), [ADR 0012](docs/adr/0012-rune-experimental-host.zh-CN.md), and `scripts/check-boundaries.sh` for allowed Cargo edges, zero GPUI, and Rune isolation (`pica-rune-ui` and `pica-desktop` only). Keep core logic, `pica-workbench`, workspace indexing, and semantic tools headlessly testable in Rust. Keep `pica-rune-ui` compiling and passing tests under `--no-default-features`.
+9. **No external document widgets**: `rune-kit` must keep `default-features = false` (no `markdown` / `pulldown-cmark`), and chrome widgets (`rune-kit`) are strictly for surrounding workbench chrome (buttons, dialogs, menus, inputs, settings), never for rendering or editing Markdown document bodies.
 
 ## Architecture
 
 ### Crate graph
 
-The workspace is a strict one-way DAG. `scripts/check-workspace-dependencies.py` holds the allow-list (add a new member there or the gate fails), and `--graph` prints the resolved edges. Only `pica-ui` and `pica-desktop` may link GPUI.
+The workspace is a strict one-way DAG. `scripts/check-workspace-dependencies.py` holds the allow-list (add a new member there or the gate fails), and `--graph` prints the resolved edges. Zero GPUI is permitted; only `pica-rune-ui` and `pica-desktop` may link Rune.
 
 ```text
 pica-buffer ──► pica-markdown ──► pica-editor ──► pica-workspace ──► pica-export ──► pica-mcp
-   (Rope,        (CST, diag,       (session,        (registry, tree,   (Pandoc JSON    (MCP server)
-    Transaction,  QuickFix)         panes,           search, index,     AST, site)
+   (Rope,        (CST, diag,       (session,        (registry, tree,   (Pandoc JSON    (semantic
+    Transaction,  QuickFix)         panes,           search, index,     AST, site)      engine)
     Undo)                           DisplayMap,      save, sandbox)
                                     commands)
 
-leaf crates (no GPUI, no internal deps):  pica-settings, pica-ipc, pica-git, pica-github,
-                                          pica-pdf, pica-release, pica-media
-pica-media-avf  = macOS AVFoundation backend for pica-media
+leaf crates (no UI framework, no internal deps): pica-settings, pica-ipc, pica-git, pica-github,
+                                                 pica-pdf, pica-release, pica-media
 pica-lark       = Feishu sync on buffer + editor + markdown
 pica-publish    = publish adapters on export + git + settings + workspace
-pica-cli        = `pica` binary over the headless crates
-pica-workbench  = UI-framework-free application state on pica-mcp
-pica-rune-ui    = experimental Rune host; no GPUI, Rune TextEdit or second Markdown parser
-pica-ui         = the only GPUI crate; depends on nearly everything
-pica-desktop    = thin app entry over pica-settings + pica-ui
+pica-cli        = `pica` CLI control plane & workspace tools over the headless crates + pica-ipc
+pica-workbench  = UI-framework-free application state & plugin gating on pica-mcp
+pica-rune-ui    = the sole Rune desktop host; no GPUI, Rune TextEdit, or second Markdown parser
+pica-desktop    = thin app entry over pica-rune-ui
 ```
 
 ### Data flow
 
 ```text
-User input / key / pointer / IME            External agents (MCP)
+User input / key / pointer / IME            External agents & scripts (pica CLI / Skill)
         │                                            │
         ▼                                            ▼
-pica-editor commands → Transaction(User)     pica-mcp (stdio / local IPC) → Transaction(Agent)
+pica-editor commands → Transaction(User)     pica-cli → pica-ipc (Unix socket) / Headless
+        │                                       → pica-mcp engine → Transaction(Agent)
         └────────────────────┬───────────────────────┘
                              ▼
 pica-workspace  WorkspaceSession + DocumentRegistry (single instance per canonical file)
@@ -160,35 +156,31 @@ pica-workspace  WorkspaceSession + DocumentRegistry (single instance per canonic
 pica-editor     DocumentSession  = Rope + UndoHistory + incremental CST + diagnostics
                              │   (committed TextEdits broadcast to every attached pane)
                              ▼
-pica-editor     PaneState (per pane) = selection + DisplayMap (Live/Raw) + FindState
-                                       + HeightSumTree + ScrollAnchor
+pica-workbench  Headless WorkbenchState = panes, tabs, splits, plugins, review queue, persistence
                              ▼
-pica-ui         BlockLayoutCache + async sub-renderers (LaTeX / Mermaid / image / Tree-sitter)
-                             ▼
-pica-ui         EditorView → EditorCanvasElement (single direct-painted canvas)
+pica-rune-ui    Rune view tree + El::virtual_rows + scroll-coalesced async rich islands
+                (RaTeX / rune-mermaid / local media & SVG / Tree-sitter / 2D tables / hayro PDF)
 ```
 
-Export, workspace search/outline/backlinks, and MCP resources all read the same `DocumentSession` CST rather than re-parsing.
+Export, workspace search/outline/backlinks, and CLI/Agent semantic commands all read the same `DocumentSession` CST rather than re-parsing.
 
 ### State ownership
 
 - `pica-buffer` owns `Rope`, `BufferMetadata`, `Transaction`, `UndoHistory`, `Revision`, coordinates, anchors, selections.
 - `pica-markdown` owns `SyntaxTree`, `DialectFlags`, `ReferenceIndex`, diagnostics and `CodeAction`s. It performs no file or network I/O.
-- `pica-editor` owns `DocumentSession` (shared Rope / Undo / CST) and `PaneState` (selection, projection, find, scroll). `commands` produce transactions; `pica-ui` turns platform events into commands or transactions.
-- `pica-workspace` owns the workspace root, config, document registry, file watch, and the on-demand file tree and indexes. `SavePlan`, `WorkspaceSnapshot`, and `SiteConfigSnapshot` are operation/analysis boundaries.
-- `pica-workbench` owns UI-framework-free application state and pure transitions. It must not name GPUI/Rune window, rendering, focus or executor types; UI hosts consume it rather than copying its rules.
-- `pica-ui` `WorkspaceModel` holds the shared workspace through `McpServer` and bridges events; the shell owns tabs, panels, navigation, and task lifetimes; `SettingsManager` owns committed settings with one preview owner, and each settings panel keeps its own draft. Layout persistence only writes `[layout]` and must not reinstall the theme or invalidate body caches.
-- `pica-ui` `shell` is the entry point for windows, tabs, splits, close, and restore; `components`, `theme`, `locales/ui.yml`, `action_registry`, and `keymap` are the entry points for chrome, theming, language, and shortcuts.
+- `pica-editor` owns `DocumentSession` (shared Rope / Undo / CST) and `PaneState` (selection, projection, find, scroll). `commands` produce transactions; `pica-rune-ui` turns platform events into commands or transactions.
+- `pica-workspace` owns the workspace root, config, document registry, file watch, local preview media sandboxing, and the on-demand file tree and indexes. `SavePlan`, `WorkspaceSnapshot`, and `SiteConfigSnapshot` are operation/analysis boundaries.
+- `pica-workbench` owns UI-framework-free application state, plugin gating, i18n language pack (`locales/ui.yml`), and pure transitions. It must not name Rune window, rendering, focus, or executor types; `pica-rune-ui` consumes it rather than copying its rules.
+- `pica-rune-ui` owns platform event adaptation, `WorkbenchHost` / `WindowState`, live Unix IPC bridging (`pica-ipc`), async rich islands (`rich_islands/`), OpenCode-style 3-tier shell chrome (`window.rs`, `workbench_chrome.rs`, `document_location.rs`, `status_chrome.rs`, `theme.rs`), and headless/live Rune rendering.
 
 ### Mechanical guards worth knowing
 
-- **Lints**: the workspace forbids `unsafe_code` (only `pica-media-avf` opts out), warns on `missing_docs`, and warns on clippy `unwrap_used` / `expect_used` / `panic` / `todo` / `unimplemented` / `dbg_macro` (allowed in tests via `clippy.toml`). The gate runs with `-D warnings`.
-- **Component boundary**: `crates/pica-ui/tests/component_boundary.rs` scans sources for `gpui_kit` / `gpui_component` / `gpui_base` outside `src/components/` and for forbidden library items including the `EditorState` / `TextareaState` aliases. Integration tests may use `gpui_kit::test` helpers only.
-- **i18n keys**: `crates/pica-ui/tests/i18n_keys.rs` fails when the code asks for a key missing from `locales/ui.yml` in any locale.
+- **Lints**: the workspace forbids `unsafe_code`, warns on `missing_docs`, and warns on clippy `unwrap_used` / `expect_used` / `panic` / `todo` / `unimplemented` / `dbg_macro` (allowed in tests via `clippy.toml`). The gate runs with `-D warnings`.
+- **Dependency boundaries**: `scripts/check-boundaries.sh` (`scripts/check-workspace-dependencies.py`) fails if any GPUI crate appears anywhere, if any crate outside `{pica-desktop, pica-rune-ui}` links Rune, or if any external Markdown parser enters the resolved Cargo graph.
+- **i18n keys**: `crates/pica-rune-ui/tests/i18n_keys.rs` fails when the code asks for a key missing from `crates/pica-workbench/locales/ui.yml` in any locale.
 - **CommonMark ratchet**: `crates/pica-markdown/tests/spec_html.rs` compares against the official 652 examples; `tests/spec/known_failures.txt` must list exactly the failing example numbers (currently none).
-- **Test seams**: crates expose a `test-support` feature (`pica-export`, `pica-git`, `pica-github`, `pica-lark`, `pica-media`, `pica-ui`) that is never enabled in product builds; a crate's own tests enable it through a self dev-dependency.
-- **Test binaries with a custom `main`**: `pica-ui --test rendering` and `pica-media-avf --test playback` are `harness = false`, so they take no libtest filters.
-- **Environment overrides**: `PICA_CONFIG_DIR`, `PICA_DATA_DIR`, `PICA_IPC_DIR` redirect settings, data, and the IPC socket for portable launches and tests; `PICA_MCP_CREDENTIAL` carries the Live MCP token to `pica mcp --live`.
+- **Test seams**: crates expose a `test-support` feature (`pica-export`, `pica-git`, `pica-github`, `pica-lark`, `pica-media`) that is never enabled in product builds; a crate's own tests enable it through a self dev-dependency.
+- **Environment overrides**: `PICA_CONFIG_DIR`, `PICA_DATA_DIR`, `PICA_IPC_DIR` redirect settings, data, and the IPC socket for portable launches and tests; `PICA_THEME=light|dark` forces theme mode for launches and visual checks.
 
 ## Implementation order
 
@@ -207,7 +199,7 @@ M1–M4 are implemented. M5 is partly in place: Live-Attached MCP with the Agent
 - Code, comments, and commit messages are written in English (a handful of files still carry Chinese comments); docs and the UI language pack are Chinese-first (`zh-CN` docs, English + 简体中文 UI).
 - Branch from latest `main` as `feat/…`, `fix/…`, `docs/…`, `refactor/…`. One focused topic per commit, conventional prefixes such as `fix(editor): …`.
 - PR descriptions must state the milestone, the crates and boundaries touched, the effect on incremental equivalence / coordinate mapping / lossless save / diagnostics, the verification commands actually run with their results, and uncovered edges. If user-visible capability changed, update `docs/feature-status.zh-CN.md` with a baseline of "PR number + the `main` commit the PR was based on".
-- `skills/pica-notes/SKILL.md` is the agent-facing guide for driving a Pica workspace over MCP. Keep it in sync when MCP tools or the review flow change.
+- `skills/pica/SKILL.md` is the primary agent-facing guide for driving a Pica workspace via the `pica` CLI control plane (keep it in sync when CLI commands or the review flow change).
 
 ## Verification discipline
 
