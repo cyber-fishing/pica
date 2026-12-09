@@ -41,7 +41,7 @@ rune-kit = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd
 rune-mermaid = { git = "https://github.com/anomalyco/rune.git", rev = "7e77045e680dd6c162f1b4a7fcfe9df3d7e66be1" }
 bitflags = "2"
 clap = { version = "4", features = ["derive"] }
-criterion = { version = "0.5.1", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 html5ever = "0.40"
 # GitHub account (pica-github): the OS credential store and blocking HTTPS with
 # rustls only. Cookies, redirects and gzip are off; see docs/adr/0008.
