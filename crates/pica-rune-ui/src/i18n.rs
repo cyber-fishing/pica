@@ -19,6 +19,7 @@ pub(crate) struct LocaleHost {
     preferred: Option<Vec<String>>,
     active_tag: &'static str,
     epoch: u64,
+    isolated: bool,
 }
 
 impl Default for LocaleHost {
@@ -39,6 +40,7 @@ impl LocaleHost {
             preferred: None,
             active_tag: tag,
             epoch: 1,
+            isolated: false,
         }
     }
 
@@ -54,6 +56,7 @@ impl LocaleHost {
             preferred: Some(preferred),
             active_tag: tag,
             epoch: 1,
+            isolated: true,
         }
     }
 
@@ -66,6 +69,7 @@ impl LocaleHost {
             preferred: Some(preferred),
             active_tag: tag,
             epoch: 1,
+            isolated: false,
         }
     }
 
@@ -80,7 +84,9 @@ impl LocaleHost {
             }
         };
         if resolved != self.active_tag {
-            pica_workbench::i18n::set_locale(resolved);
+            if !self.isolated {
+                pica_workbench::i18n::set_locale(resolved);
+            }
             self.active_tag = resolved;
             self.epoch = self.epoch.saturating_add(1);
             true

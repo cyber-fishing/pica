@@ -139,7 +139,7 @@ pub(crate) fn menubar_section(
             .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
             .child(menubar_view::<WorkbenchState>(
                 &snapshot,
-                keybindings,
+                &keybindings,
                 &kit,
                 overlays,
                 move |s, open| {
@@ -385,8 +385,9 @@ fn toggle_or_select_sidebar(
             if tab == SidebarTab::Search {
                 w.search_open = false;
             }
-            w.sub
-                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            w.settings_panel
+                .persist_layout(w.sub.sidebar_width, w.sub.sidebar_collapsed);
+            w.sub.sync_visibility(&mut state.workspace);
         }
     } else {
         select_sidebar_tab(state, window_key, tab, tx);
@@ -453,7 +454,10 @@ pub(crate) fn sidebar_view(
         return el();
     }
     let applied = window.settings_panel.applied_settings();
-    let width = window.sub.sidebar_width.clamp(200.0, 420.0);
+    let width = window.sub.sidebar_width.clamp(
+        pica_settings::SIDEBAR_WIDTH_MIN,
+        pica_settings::SIDEBAR_WIDTH_MAX,
+    );
 
     let effective_tab = if window.search_open {
         SidebarTab::Search
@@ -558,7 +562,24 @@ pub(crate) fn sidebar_view(
         .hover(theme.accent.alpha(0.35))
         .on_drag(move |s: &mut WorkbenchState, drag, _tx| {
             if let Some(w) = s.windows.get_mut(&k_resize) {
-                w.sub.sidebar_width = (w.sub.sidebar_width + drag.dx).clamp(180.0, 520.0);
+                match drag.phase {
+                    rune::Phase::Down if drag.clicks >= 2 => {
+                        w.sub.sidebar_width = pica_settings::SIDEBAR_WIDTH_DEFAULT;
+                        w.settings_panel
+                            .persist_layout(w.sub.sidebar_width, w.sub.sidebar_collapsed);
+                    }
+                    rune::Phase::Move => {
+                        w.sub.sidebar_width = (w.sub.sidebar_width + drag.dx).clamp(
+                            pica_settings::SIDEBAR_WIDTH_MIN,
+                            pica_settings::SIDEBAR_WIDTH_MAX,
+                        );
+                    }
+                    rune::Phase::Up => {
+                        w.settings_panel
+                            .persist_layout(w.sub.sidebar_width, w.sub.sidebar_collapsed);
+                    }
+                    rune::Phase::Down => {}
+                }
             }
         })
         .child(el().w(1.0).h_full().fill(theme.rule));
@@ -1130,6 +1151,8 @@ fn render_surface(
                 Some(DocumentSaveState::Conflict)
             } else if window.sub.save_flow.is_saving(doc_id) {
                 Some(DocumentSaveState::Saving)
+            } else if let Some(err) = window.sub.save_errors.get(&doc_id) {
+                Some(DocumentSaveState::Failed(err.clone()))
             } else if window_view.document_is_dirty(doc_id).unwrap_or(false) {
                 Some(DocumentSaveState::Unsaved)
             } else {
@@ -1323,11 +1346,11 @@ pub(crate) fn status_bar_section(
     // rich status bar.
     let status_text = window.notice.as_deref().or_else(|| window_view.status());
     let save_state = match active {
-        Some(_) if dirty => "Unsaved changes",
-        Some(_) => "Saved",
-        None => "No open document",
+        Some(_) if dirty => tr("shell.unsaved_changes"),
+        Some(_) => tr("save_state.saved"),
+        None => tr("outline.no_document"),
     };
-    let display_msg = status_text.unwrap_or(save_state);
+    let display_msg = status_text.map_or(save_state, str::to_owned);
     let is_error = status_text.is_some_and(|s| {
         s.starts_with("could not")
             || s.starts_with("save changes before closing")
@@ -1339,7 +1362,7 @@ pub(crate) fn status_bar_section(
     col()
         .key("document-status")
         .role("status")
-        .label(display_msg)
+        .label(display_msg.clone())
         .w_full()
         .child(if status_text.is_some() {
             row()
@@ -1616,7 +1639,7 @@ pub(crate) fn mount_overlays(
                     .sub
                     .feishu
             },
-            move |s| {
+            move |s, tx| {
                 let cli_path = s
                     .windows
                     .get(&k_disp)
@@ -1628,12 +1651,7 @@ pub(crate) fn mount_overlays(
                     .map(|w| w.sub.feishu.drain(&mut s.workspace, &cli_path))
                     .unwrap_or_default();
                 for act in actions {
-                    if let crate::feishu_panel::FeishuHostAction::Toast(msg) = act
-                        && let Some(w) = s.windows.get_mut(&k_disp)
-                    {
-                        let clock = w.sub.toasts.last_clock();
-                        w.sub.toasts.push_info(msg, clock, None);
-                    }
+                    dispatch_feishu_action(s, &k_disp, act, tx);
                 }
             },
             overlays,
@@ -1905,7 +1923,6 @@ pub(crate) fn mount_overlays(
         },
         move |s, action, tx| dispatch_result_action(s, &k_res_act, action, tx),
     ));
-    let _ = dispatch_feishu_action;
 }
 
 /// Renders the top Disk Conflict banner when the active document diverged on disk

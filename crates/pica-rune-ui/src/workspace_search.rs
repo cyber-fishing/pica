@@ -1066,9 +1066,9 @@ where
     let field = text_input(&search.query, palette.ui)
         .key(SEARCH_FIELD_KEY)
         .role("searchbox")
-        .label("Search workspace Markdown")
-        .help("Searches open documents at their unsaved revision and every other file on disk.")
-        .placeholder("Search workspace", palette.muted)
+        .label(crate::i18n::tr("search.in_workspace"))
+        .help(crate::i18n::tr("search.empty_description"))
+        .placeholder(crate::i18n::tr("search.in_workspace"), palette.muted)
         .single_line()
         .input_mode(InputMode::Search)
         .color(palette.ink)
@@ -1122,7 +1122,7 @@ where
     let opts = search.options();
     let option_chip = |key: &'static str,
                        short: &'static str,
-                       label: &'static str,
+                       label: String,
                        active: bool,
                        toggle: Box<dyn Fn(&mut WorkspaceSearch)>| {
         let lens = Rc::clone(&lens);
@@ -1168,7 +1168,7 @@ where
         .child(option_chip(
             SEARCH_CASE_KEY,
             "Aa",
-            "Match case",
+            crate::i18n::tr("search.case"),
             opts.case_sensitive,
             Box::new(|s| {
                 s.toggle_case_sensitive();
@@ -1177,7 +1177,7 @@ where
         .child(option_chip(
             SEARCH_WORD_KEY,
             "ab",
-            "Whole word",
+            crate::i18n::tr("search.whole_word"),
             opts.whole_word,
             Box::new(|s| {
                 s.toggle_whole_word();
@@ -1186,7 +1186,7 @@ where
         .child(option_chip(
             SEARCH_REGEX_KEY,
             ".*",
-            "Use regular expression",
+            crate::i18n::tr("search.regex"),
             opts.regex,
             Box::new(|s| {
                 s.toggle_regex();
@@ -1197,7 +1197,7 @@ where
     col()
         .key(SEARCH_KEY)
         .role("region")
-        .label("Workspace search")
+        .label(crate::i18n::tr("search.in_workspace"))
         .w_full()
         .h_full()
         .min_w(0.0)
@@ -1212,7 +1212,11 @@ where
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .child(text("Search").font(palette.ui).color(palette.ink))
+                .child(
+                    text(crate::i18n::tr("panels.search"))
+                        .font(palette.ui)
+                        .color(palette.ink),
+                )
                 .child(
                     text(summary.clone())
                         .key(SEARCH_STATUS_KEY)
@@ -1272,8 +1276,8 @@ where
     let refresh_button = row()
         .key(OUTLINE_REFRESH_KEY)
         .role("button")
-        .label("Refresh outline")
-        .help("Rebuild the outline from the current unsaved document revision")
+        .label(crate::i18n::tr("outline.refresh"))
+        .help(crate::i18n::tr("outline.refresh"))
         .focusable(true)
         .min_h(26.0)
         .px(8.0)
@@ -1287,7 +1291,7 @@ where
             move |host, tx| refresh(host, tx)
         })
         .child(
-            text("Refresh")
+            text(crate::i18n::tr("outline.refresh"))
                 .font(palette.detail)
                 .color(palette.muted)
                 .a11y_hidden(),
@@ -1338,7 +1342,11 @@ where
                 .items_center()
                 .justify_between()
                 .gap(8.0)
-                .child(text("Outline").font(palette.ui).color(palette.ink))
+                .child(
+                    text(crate::i18n::tr("panels.outline"))
+                        .font(palette.ui)
+                        .color(palette.ink),
+                )
                 .child(
                     row()
                         .gap(8.0)
@@ -1451,7 +1459,14 @@ fn result_row<S: 'static>(
                         .bold(),
                 );
             }
-            let location = format!("{} · line {}", path.as_str(), line.saturating_add(1));
+            let location = crate::i18n::text(
+                "search.line_location",
+                &[
+                    ("path".to_owned(), path.as_str().to_owned()),
+                    ("line".to_owned(), line.saturating_add(1).to_string()),
+                ],
+                &format!("{} · line {}", path.as_str(), line.saturating_add(1)),
+            );
             row()
                 .key(search_hit_key(path, range))
                 .role("option")
@@ -1507,7 +1522,11 @@ fn outline_row<S: 'static>(
 ) -> El {
     let request = OpenRequest::new(path.clone(), Some(entry.caret_range()));
     let indent = f32::from(entry.level.saturating_sub(1)) * 12.0;
-    let location = format!("Heading level {}", entry.level);
+    let location = crate::i18n::text(
+        "outline.heading_level",
+        &[("level".to_owned(), entry.level.to_string())],
+        &format!("Heading level {}", entry.level),
+    );
     row()
         .key(outline_entry_key(index))
         .role("option")
@@ -1548,12 +1567,19 @@ fn outline_row<S: 'static>(
 
 fn outline_status(outline: &Outline) -> Option<String> {
     match outline.phase() {
-        OutlinePhase::Loading if !outline.entries().is_empty() => Some(format!(
-            "Refreshing headings of {}…",
-            outline.path().map_or("the document", WorkspacePath::as_str)
+        OutlinePhase::Loading if !outline.entries().is_empty() => Some(crate::i18n::text(
+            "outline.refreshing",
+            &[(
+                "path".to_owned(),
+                outline
+                    .path()
+                    .map_or("the document", WorkspacePath::as_str)
+                    .to_owned(),
+            )],
+            "Refreshing headings…",
         )),
         OutlinePhase::Loading => None,
-        OutlinePhase::Cancelled => Some("Outline update was stopped.".to_owned()),
+        OutlinePhase::Cancelled => Some(crate::i18n::tr("outline.stopped")),
         OutlinePhase::Failed(error) => Some(error.clone()),
         OutlinePhase::Idle | OutlinePhase::Ready => None,
     }
@@ -1563,24 +1589,41 @@ fn summary(search: &WorkspaceSearch) -> (String, bool) {
     match search.phase() {
         SearchPhase::Idle => (
             if search.query().trim().is_empty() {
-                "Type to search this workspace".to_owned()
+                crate::i18n::tr("search.idle_hint")
             } else {
-                "Press Enter to search".to_owned()
+                crate::i18n::tr("search.press_enter")
             },
             false,
         ),
-        SearchPhase::Searching => ("Searching…".to_owned(), false),
-        SearchPhase::Cancelled => ("Search stopped".to_owned(), false),
+        SearchPhase::Searching => (crate::i18n::tr("search.searching"), false),
+        SearchPhase::Cancelled => (crate::i18n::tr("search.stopped"), false),
         SearchPhase::Failed(error) => (error.clone(), true),
         SearchPhase::Ready { hits, files } => {
-            let match_word = if *hits == 1 { "match" } else { "matches" };
-            let file_word = if *files == 1 { "file" } else { "files" };
-            let mut summary = format!("{hits} {match_word} in {files} {file_word}");
+            let mut summary = if crate::i18n::current_locale() == crate::i18n::ENGLISH {
+                let match_word = if *hits == 1 { "match" } else { "matches" };
+                let file_word = if *files == 1 { "file" } else { "files" };
+                format!("{hits} {match_word} in {files} {file_word}")
+            } else {
+                let more = if search.truncated() { "+" } else { "" };
+                crate::i18n::text(
+                    "search.summary",
+                    &[
+                        ("hits".to_owned(), hits.to_string()),
+                        ("more".to_owned(), more.to_owned()),
+                        ("files".to_owned(), files.to_string()),
+                    ],
+                    &format!("{hits}{more} results in {files} files"),
+                )
+            };
             if search.truncated() {
-                summary.push_str(" · limited");
+                summary.push_str(&crate::i18n::tr("search.limited_suffix"));
             }
             if !search.skipped().is_empty() {
-                summary.push_str(&format!(" · {} unreadable", search.skipped().len()));
+                summary.push_str(&crate::i18n::text(
+                    "search.unreadable_suffix",
+                    &[("count".to_owned(), search.skipped().len().to_string())],
+                    &format!(" · {} unreadable", search.skipped().len()),
+                ));
             }
             (summary, false)
         }
@@ -1588,36 +1631,12 @@ fn summary(search: &WorkspaceSearch) -> (String, bool) {
 }
 
 fn idle_guidance(palette: SearchPalette) -> El {
+    let title = crate::i18n::tr("search.empty_title");
+    let desc = crate::i18n::tr("search.empty_description");
     col()
         .key(SEARCH_IDLE_KEY)
         .role("status")
-        .label("Search across workspace Markdown. Open documents are searched at their unsaved revision.")
-        .w_full()
-        .px(12.0)
-        .py(22.0)
-        .gap(8.0)
-        .child(
-            text("Search across every Markdown file")
-                .font(palette.ui)
-                .color(palette.ink)
-                .wrap()
-                .a11y_hidden(),
-        )
-        .child(
-            text("Open documents are searched at their unsaved revision; other files are read from disk.")
-                .font(palette.detail)
-                .color(palette.muted)
-                .wrap()
-                .a11y_hidden(),
-        )
-}
-
-fn no_matches(query: &str, palette: SearchPalette) -> El {
-    let title = format!("No matches for “{}”", query.trim());
-    col()
-        .key(SEARCH_EMPTY_KEY)
-        .role("status")
-        .label(format!("{title}."))
+        .label(format!("{title}. {desc}"))
         .w_full()
         .px(12.0)
         .py(22.0)
@@ -1630,7 +1649,34 @@ fn no_matches(query: &str, palette: SearchPalette) -> El {
                 .a11y_hidden(),
         )
         .child(
-            text("Try another term or enable a different match option.")
+            text(desc)
+                .font(palette.detail)
+                .color(palette.muted)
+                .wrap()
+                .a11y_hidden(),
+        )
+}
+
+fn no_matches(_query: &str, palette: SearchPalette) -> El {
+    let title = crate::i18n::tr("search.no_results");
+    let desc = crate::i18n::tr("search.no_results_description");
+    col()
+        .key(SEARCH_EMPTY_KEY)
+        .role("status")
+        .label(format!("{title}. {desc}"))
+        .w_full()
+        .px(12.0)
+        .py(22.0)
+        .gap(8.0)
+        .child(
+            text(title)
+                .font(palette.ui)
+                .color(palette.ink)
+                .wrap()
+                .a11y_hidden(),
+        )
+        .child(
+            text(desc)
                 .font(palette.detail)
                 .color(palette.muted)
                 .wrap()
@@ -1639,15 +1685,17 @@ fn no_matches(query: &str, palette: SearchPalette) -> El {
 }
 
 fn no_document(palette: SearchPalette) -> El {
+    let title = crate::i18n::tr("outline.no_document");
+    let desc = crate::i18n::tr("outline.no_document_description");
     col()
         .key(OUTLINE_NO_DOCUMENT_KEY)
         .role("status")
-        .label("No document open. Open a Markdown file to see its headings.")
+        .label(format!("{title}. {desc}"))
         .w_full()
         .px(12.0)
         .py(22.0)
         .child(
-            text("No document open")
+            text(title)
                 .font(palette.ui)
                 .color(palette.ink)
                 .a11y_hidden(),
@@ -1655,15 +1703,17 @@ fn no_document(palette: SearchPalette) -> El {
 }
 
 fn no_headings(palette: SearchPalette) -> El {
+    let title = crate::i18n::tr("outline.empty");
+    let desc = crate::i18n::tr("outline.empty_description");
     col()
         .key(OUTLINE_EMPTY_KEY)
         .role("status")
-        .label("This document has no headings.")
+        .label(format!("{title}. {desc}"))
         .w_full()
         .px(12.0)
         .py(22.0)
         .child(
-            text("No headings yet")
+            text(title)
                 .font(palette.ui)
                 .color(palette.ink)
                 .a11y_hidden(),
@@ -1671,16 +1721,20 @@ fn no_headings(palette: SearchPalette) -> El {
 }
 
 fn loading(path: &WorkspacePath, palette: SearchPalette) -> El {
-    let label = format!("Reading headings of {}.", path.as_str());
+    let label = crate::i18n::text(
+        "outline.refreshing",
+        &[("path".to_owned(), path.as_str().to_owned())],
+        &format!("Refreshing headings of {}…", path.as_str()),
+    );
     col()
         .key(OUTLINE_LOADING_KEY)
         .role("status")
-        .label(label)
+        .label(label.clone())
         .w_full()
         .px(12.0)
         .py(22.0)
         .child(
-            text("Reading headings…")
+            text(label)
                 .font(palette.detail)
                 .color(palette.muted)
                 .a11y_hidden(),

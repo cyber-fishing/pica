@@ -155,6 +155,12 @@ impl MediaImportHost {
         self.waker = Some(waker);
     }
 
+    /// Whether a background media import batch is currently in flight.
+    #[must_use]
+    pub(crate) fn is_busy(&self) -> bool {
+        self.active_cancel.is_some()
+    }
+
     /// Cancels the currently active import batch, if any.
     pub(crate) fn cancel_active(&mut self) {
         if let Some((_, cancel)) = &self.active_cancel {

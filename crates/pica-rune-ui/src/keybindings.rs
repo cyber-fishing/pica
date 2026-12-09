@@ -5,7 +5,10 @@
 //! user overrides from `keybindings.toml` (with atomic writes and conflict checks),
 //! and exposes display labels for menus, the command palette, and Settings.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use pica_settings::{KeybindingsIssue, KeybindingsStore, SettingsError};
 use pica_workbench::keybindings::{
@@ -14,6 +17,23 @@ use pica_workbench::keybindings::{
 };
 use rune::{Key, KeyEvent};
 
+/// Maximum pause between strokes of a multi-stroke user chord.
+const CHORD_TIMEOUT: Duration = Duration::from_millis(1500);
+
+/// Process-wide shared keybindings handle synced across every window.
+pub(crate) type SharedKeybindings = Rc<RefCell<KeybindingsHost>>;
+
+/// Result of feeding one live [`KeyEvent`] into [`KeybindingsHost::match_key_event`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ChordMatch {
+    /// Complete binding matched this product action ID.
+    Matched(String),
+    /// Event matched a multi-stroke chord prefix; consume and await next stroke.
+    PendingPrefix,
+    /// Event did not match any user binding or prefix.
+    None,
+}
+
 /// Runtime owner of user keybindings (`keybindings.toml`) and resolved chords.
 #[derive(Clone, Debug)]
 pub(crate) struct KeybindingsHost {
@@ -21,6 +41,8 @@ pub(crate) struct KeybindingsHost {
     platform: ShortcutPlatform,
     fixed: Vec<FixedBinding>,
     resolved: ResolvedBindings,
+    pending_prefix: Option<(Vec<KeyStroke>, Instant)>,
+    generation: u64,
 }
 
 impl Default for KeybindingsHost {
@@ -52,7 +74,28 @@ impl KeybindingsHost {
             platform,
             fixed,
             resolved,
+            pending_prefix: None,
+            generation: 1,
         }
+    }
+
+    /// Creates a shared keybindings host backed by the user's `keybindings.toml`.
+    #[must_use]
+    pub(crate) fn shared_user() -> SharedKeybindings {
+        Rc::new(RefCell::new(Self::user()))
+    }
+
+    /// Creates an isolated in-memory shared keybindings host (for tests).
+    #[must_use]
+    pub(crate) fn shared_in_memory() -> SharedKeybindings {
+        Rc::new(RefCell::new(Self::in_memory()))
+    }
+
+    /// Monotonic counter incremented on every rebind/unbind/reset so menus &
+    /// sibling windows know when to refresh shortcut labels.
+    #[must_use]
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Target shortcut platform.
@@ -146,10 +189,55 @@ impl KeybindingsHost {
     fn apply_entries(&mut self, next: BTreeMap<String, String>) -> Result<(), SettingsError> {
         self.store.replace(next)?;
         self.resolved = resolve_bindings(&self.store, self.platform, &self.fixed);
+        self.pending_prefix = None;
+        self.generation = self.generation.saturating_add(1);
         Ok(())
     }
 
-    /// Matches a live Rune [`KeyEvent`] against all effective registered actions.
+    /// Matches a live Rune [`KeyEvent`] against single- and multi-stroke bindings.
+    pub(crate) fn match_key_event(&mut self, event: &KeyEvent, now: Instant) -> ChordMatch {
+        if let Some((_, started)) = &self.pending_prefix
+            && now.duration_since(*started) > CHORD_TIMEOUT
+        {
+            self.pending_prefix = None;
+        }
+        if matches!(event.key, Key::Escape) && self.pending_prefix.is_some() {
+            self.pending_prefix = None;
+            return ChordMatch::PendingPrefix;
+        }
+        let Some(stroke) = key_event_to_stroke(event, self.platform) else {
+            return ChordMatch::None;
+        };
+
+        if let Some((mut strokes, _)) = self.pending_prefix.take() {
+            strokes.push(stroke.clone());
+            let combined = KeyChord {
+                strokes: strokes.clone(),
+            };
+            if let Some(action_id) = self.resolved.action_for_chord(&combined) {
+                return ChordMatch::Matched(action_id.to_owned());
+            }
+            if self.resolved.has_prefix(&strokes) {
+                self.pending_prefix = Some((strokes, now));
+                return ChordMatch::PendingPrefix;
+            }
+        }
+
+        let single = KeyChord {
+            strokes: vec![stroke.clone()],
+        };
+        if let Some(action_id) = self.resolved.action_for_chord(&single) {
+            return ChordMatch::Matched(action_id.to_owned());
+        }
+        if self.resolved.has_prefix(std::slice::from_ref(&stroke)) {
+            self.pending_prefix = Some((vec![stroke], now));
+            return ChordMatch::PendingPrefix;
+        }
+        ChordMatch::None
+    }
+
+    /// Matches a live Rune [`KeyEvent`] against all effective single-stroke registered actions.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn match_action(&self, event: &KeyEvent) -> Option<&str> {
         let stroke = key_event_to_stroke(event, self.platform)?;

@@ -2335,7 +2335,7 @@ impl FeishuHostState {
 
 type Get<S> = Rc<dyn for<'a> Fn(&'a S) -> &'a FeishuHostState>;
 type GetMut<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut FeishuHostState>;
-type Dispatch<S> = Rc<dyn Fn(&mut S)>;
+type Dispatch<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 
 struct ModalCx<S> {
     theme: WorkbenchTheme,
@@ -2351,13 +2351,29 @@ impl<S: 'static> ModalCx<S> {
         move |s: &mut S| get_mut(s).close_modal()
     }
 
-    fn action(&self, action: PendingModalAction) -> impl Fn(&mut S) + 'static {
+    fn action(&self, action: PendingModalAction) -> impl Fn(&mut S, &mut Tx) + 'static {
         let get_mut = Rc::clone(&self.get_mut);
         let dispatch = Rc::clone(&self.dispatch);
-        move |s: &mut S| {
+        move |s: &mut S, tx: &mut Tx| {
             get_mut(s).queue_action(action);
-            dispatch(s);
+            dispatch(s, tx);
         }
+    }
+
+    fn btn_tx(
+        &self,
+        key: &'static str,
+        label: String,
+        variant: ButtonVariant,
+        disabled: bool,
+        on_press: impl Fn(&mut S, &mut Tx) + 'static,
+    ) -> El {
+        Button::new(label)
+            .variant(variant)
+            .disabled(disabled)
+            .on_press_tx(on_press)
+            .build(&self.kit)
+            .key(key)
     }
 
     fn btn(
@@ -2473,7 +2489,7 @@ impl<S: 'static> ModalCx<S> {
             .radius(6.0)
             .focus_ring(1.5, 1.0, focus_color(self.theme))
             .on_edit(lens)
-            .on_submit(move |s: &mut S, _tx: &mut Tx| submit(s))
+            .on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx))
     }
 }
 
@@ -2559,7 +2575,7 @@ pub(crate) fn modal_view<S: 'static>(
     theme: WorkbenchTheme,
     get: impl for<'a> Fn(&'a S) -> &'a FeishuHostState + 'static,
     get_mut: impl for<'a> Fn(&'a mut S) -> &'a mut FeishuHostState + 'static,
-    on_dispatch: impl Fn(&mut S) + 'static,
+    on_dispatch: impl Fn(&mut S, &mut Tx) + 'static,
     layer: &mut Vec<El>,
 ) {
     let mcx = ModalCx {
@@ -2677,7 +2693,7 @@ fn build_url_dialog<S: 'static>(
     let footer = row()
         .gap(8.0)
         .child(mcx.cancel_btn("feishu-cancel"))
-        .child(mcx.btn(
+        .child(mcx.btn_tx(
             "feishu-url-submit",
             i18n::tr(start_key),
             ButtonVariant::Submit,
@@ -2831,7 +2847,7 @@ fn build_import_preview_dialog<S: 'static>(
     let footer = row()
         .gap(8.0)
         .child(mcx.cancel_btn("feishu-import-preview-cancel"))
-        .child(mcx.btn(
+        .child(mcx.btn_tx(
             "feishu-import-preview-confirm",
             i18n::tr("feishu_sync.import_start"),
             ButtonVariant::Submit,
@@ -2872,14 +2888,14 @@ fn build_first_link_dialog<S: 'static>(
         .gap(8.0)
         .flex_wrap()
         .child(mcx.cancel_btn("feishu-link-cancel"))
-        .child(mcx.btn(
+        .child(mcx.btn_tx(
             "feishu-link-local",
             i18n::tr("feishu_sync.keep_local"),
             ButtonVariant::Outline,
             false,
             mcx.action(PendingModalAction::FirstLinkChoice { keep_remote: false }),
         ))
-        .child(mcx.btn(
+        .child(mcx.btn_tx(
             "feishu-link-remote",
             i18n::tr("feishu_sync.keep_remote"),
             ButtonVariant::Submit,
@@ -2946,7 +2962,7 @@ fn build_create_dialog<S: 'static>(
                 back,
             ))
             .child(mcx.cancel_btn("feishu-create-cancel"))
-            .child(mcx.btn(
+            .child(mcx.btn_tx(
                 "feishu-create-confirm",
                 i18n::tr("feishu_sync.create_confirm"),
                 ButtonVariant::Submit,
@@ -2989,7 +3005,7 @@ fn build_create_dialog<S: 'static>(
         row()
             .gap(8.0)
             .child(mcx.cancel_btn("feishu-create-cancel"))
-            .child(mcx.btn(
+            .child(mcx.btn_tx(
                 "feishu-create-next",
                 i18n::tr("feishu_sync.create_next"),
                 ButtonVariant::Submit,
@@ -3189,7 +3205,7 @@ fn build_review_dialog<S: 'static>(
     let footer = row()
         .gap(8.0)
         .child(mcx.cancel_btn("feishu-review-cancel"))
-        .child(mcx.btn(
+        .child(mcx.btn_tx(
             "feishu-review-confirm",
             i18n::tr(confirm_key),
             variant,
@@ -3291,21 +3307,21 @@ fn build_conflict_dialog<S: 'static>(
         .gap(8.0)
         .flex_wrap()
         .child(mcx.cancel_btn("feishu-conflict-cancel"))
-        .child(mcx.btn(
+        .child(mcx.btn_tx(
             "feishu-keep-local",
             i18n::tr("feishu_sync.keep_local"),
             ButtonVariant::Outline,
             false,
             mcx.action(PendingModalAction::ApplyConflict(Some(Keep::Local))),
         ))
-        .child(mcx.btn(
+        .child(mcx.btn_tx(
             "feishu-keep-remote",
             i18n::tr("feishu_sync.keep_remote"),
             ButtonVariant::Outline,
             false,
             mcx.action(PendingModalAction::ApplyConflict(Some(Keep::Remote))),
         ))
-        .child(mcx.btn(
+        .child(mcx.btn_tx(
             "feishu-conflict-apply",
             i18n::tr("feishu_sync.conflict_apply"),
             ButtonVariant::Submit,
@@ -3798,7 +3814,7 @@ mod tests {
                 theme,
                 |h| &h.feishu,
                 |h| &mut h.feishu,
-                |h| {
+                |h, _tx| {
                     let _ = h.feishu.process_pending(&mut h.ws, "");
                 },
                 &mut layer,

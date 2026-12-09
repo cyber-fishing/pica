@@ -341,6 +341,7 @@ impl IpcConnection {
             handshake.credential,
         ) {
             (LEGACY_VERSION, _, _, None) => true,
+            (PROTOCOL_VERSION, ClientKind::Desktop | ClientKind::Cli, _, None) => true,
             (PROTOCOL_VERSION, ClientKind::Mcp, Some(workspace), Some(secret)) => {
                 authorize(workspace, secret)
             }
@@ -565,6 +566,48 @@ impl IpcClient {
             Response::Opened => Ok(()),
             _ => Err(IpcError::Protocol(
                 "expected an activation response".to_owned(),
+            )),
+        }
+    }
+
+    /// Connects a `pica` CLI control-plane client over the current-user private socket.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, permission, timeout, or version failures.
+    pub fn connect_cli(endpoint: &Endpoint, workspace: Option<PathBuf>) -> Result<Self, IpcError> {
+        let mut handshake = Handshake::new(ClientKind::Cli);
+        handshake.version = PROTOCOL_VERSION;
+        handshake.workspace = workspace;
+        let mut client = Self::connect_inner(endpoint, handshake)?;
+        client.use_long_request_timeout()?;
+        Ok(client)
+    }
+
+    /// Sends one structured control-plane command and returns its JSON payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, timeout, protocol, or remote-host failures.
+    pub fn command(
+        endpoint: &Endpoint,
+        workspace: Option<PathBuf>,
+        command: impl Into<String>,
+        args: serde_json::Value,
+        client_name: Option<String>,
+        mode: Option<String>,
+    ) -> Result<serde_json::Value, IpcError> {
+        let mut client = Self::connect_cli(endpoint, workspace.clone())?;
+        match client.request(&Request::Command {
+            workspace,
+            command: command.into(),
+            args,
+            client: client_name,
+            mode,
+        })? {
+            Response::CommandResult { data } => Ok(data),
+            _ => Err(IpcError::Protocol(
+                "expected a command_result response".to_owned(),
             )),
         }
     }

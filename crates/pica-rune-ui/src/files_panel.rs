@@ -1754,6 +1754,12 @@ impl FilesPanel {
     // ── Live dialog validation ───────────────────────────────────────────────
 
     /// Live-validates the active Create/Rename/Move dialog after text changes.
+    /// Whether a Files modal dialog (New File, New Folder, Rename, Delete) is open.
+    #[must_use]
+    pub(crate) fn has_active_dialog(&self) -> bool {
+        self.dialog.is_some()
+    }
+
     pub(crate) fn validate_active_dialog(&mut self, session: &WorkspaceSession) {
         match self.dialog.clone() {
             Some(FilesDialog::Create(create)) => {

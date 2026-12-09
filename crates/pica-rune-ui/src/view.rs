@@ -1447,7 +1447,7 @@ fn projection_control(
             window_key,
             pane_slot,
             format!("{key_prefix}projection-raw"),
-            "Source",
+            crate::i18n::tr("settings.markdown_view_source"),
             ProjectionPolicy::RawSource,
             projection,
             theme,
@@ -1456,7 +1456,7 @@ fn projection_control(
             window_key,
             pane_slot,
             format!("{key_prefix}projection-live"),
-            "Live preview",
+            crate::i18n::tr("settings.markdown_view_live"),
             ProjectionPolicy::LiveWysiwyg,
             projection,
             theme,
@@ -1468,7 +1468,7 @@ fn projection_button(
     window_key: &str,
     pane_slot: Option<crate::dock::PaneSlotId>,
     key: String,
-    label: &'static str,
+    label: String,
     policy: ProjectionPolicy,
     current: ProjectionPolicy,
     theme: WorkbenchTheme,
@@ -1614,7 +1614,7 @@ impl<'a> BlockRenderCtx<'a> {
             .window
             .sub
             .agent_decorations
-            .snapshots(document)
+            .snapshots_for_doc(id, document)
             .into_iter()
             .map(|snap| map.buffer_range_to_display_range(&snap.range))
             .collect();

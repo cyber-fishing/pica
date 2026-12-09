@@ -20,9 +20,17 @@ pub enum CliError {
     /// Git failed while publishing; the message says what to do.
     #[error("{0}")]
     Git(#[from] pica_git::GitError),
-    /// Live-Attached IPC failed; there is no implicit disk-session fallback.
-    #[error("Live MCP IPC: {0}")]
+    /// Live desktop IPC failed.
+    #[error("live desktop IPC: {0}")]
     Ipc(#[from] pica_ipc::IpcError),
+    /// A control-plane or document command returned a structured domain error.
+    #[error("{code}: {message}")]
+    CommandFailed {
+        /// Machine-readable error code.
+        code: String,
+        /// Human-readable error message.
+        message: String,
+    },
     /// A file or stream could not be read or written.
     #[error("{context}: {source}")]
     Io {

@@ -14,7 +14,9 @@ pub(crate) const LEGACY_VERSION: u32 = 1;
 pub enum ClientKind {
     /// A second desktop process forwarding a file or folder.
     Desktop,
-    /// A CLI process attaching its MCP stdio session to the desktop.
+    /// A `pica` CLI process sending a structured control-plane command.
+    Cli,
+    /// Legacy MCP client kind (retained until GPUI removal in M5).
     Mcp,
 }
 
@@ -65,6 +67,24 @@ pub enum Request {
         /// The file or folder to open.
         path: PathBuf,
     },
+    /// Execute a structured control-plane command against the running desktop UI /
+    /// workspace engine.
+    Command {
+        /// Optional workspace path to verify against the open desktop workspace.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<PathBuf>,
+        /// Command name (e.g. `ui_status`, `doc_read`, `doc_edit_section`, `proposal_list`).
+        command: String,
+        /// Structured JSON arguments object.
+        #[serde(default)]
+        args: serde_json::Value,
+        /// Optional caller label shown in Agent activity / review history.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client: Option<String>,
+        /// Optional write-mode override (`read_only`, `review_required`, `auto_apply`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+    },
     /// Handle one newline-free MCP JSON-RPC message.
     Mcp {
         /// The complete JSON-RPC message.
@@ -83,6 +103,11 @@ pub enum Response {
     },
     /// The desktop accepted the open request.
     Opened,
+    /// Structured JSON result of a [`Request::Command`].
+    CommandResult {
+        /// Command response payload.
+        data: serde_json::Value,
+    },
     /// The MCP response; notifications have no response body.
     Mcp {
         /// A JSON-RPC response, or `None` for a notification.

@@ -462,6 +462,24 @@ search:
   failed:
     en: "Search failed"
     zh-CN: "搜索失败"
+  idle_hint:
+    en: "Type to search this workspace"
+    zh-CN: "输入关键词搜索工作区"
+  press_enter:
+    en: "Press Enter to search"
+    zh-CN: "按 Enter 开始搜索"
+  stopped:
+    en: "Search stopped"
+    zh-CN: "已停止搜索"
+  limited_suffix:
+    en: " · limited"
+    zh-CN: " · 已截断"
+  unreadable_suffix:
+    en: " · %{count} unreadable"
+    zh-CN: " · %{count} 个不可读"
+  line_location:
+    en: "%{path} · line %{line}"
+    zh-CN: "%{path} · 第 %{line} 行"
 
 find:
   options:
@@ -515,6 +533,18 @@ find:
   close:
     en: "Close Find Bar (Escape)"
     zh-CN: "关闭查找栏 (Escape)"
+  type_to_find:
+    en: "Type to find in the document"
+    zh-CN: "输入以在文档中查找"
+  placeholder_find_doc:
+    en: "Find in document"
+    zh-CN: "在文档中查找"
+  placeholder_replace_with:
+    en: "Replace with"
+    zh-CN: "替换为"
+  replace_all_label:
+    en: "Replace all"
+    zh-CN: "全部替换"
 
 outline:
   untitled:
@@ -532,6 +562,18 @@ outline:
   empty_description:
     en: "Add a Markdown heading to build the outline."
     zh-CN: "添加 Markdown 标题以生成大纲。"
+  refresh:
+    en: "Refresh"
+    zh-CN: "刷新"
+  refreshing:
+    en: "Refreshing headings of %{path}…"
+    zh-CN: "正在刷新 %{path} 的标题…"
+  stopped:
+    en: "Outline update was stopped."
+    zh-CN: "大纲更新已停止。"
+  heading_level:
+    en: "Heading level %{level}"
+    zh-CN: "%{level} 级标题"
 
 problems:
   severity_error:
@@ -834,6 +876,9 @@ pdf:
   zoom_fit_page:
     en: "Fit Page"
     zh-CN: "适合页面"
+  zoom_cycle_tip:
+    en: "Click to cycle PDF zoom"
+    zh-CN: "点击切换 PDF 缩放比例"
   zoom_percent:
     en: "%{percent}%"
     zh-CN: "%{percent}%"
@@ -898,6 +943,24 @@ shell:
   split_tooltip:
     en: "Split Editor Right (%{mod}+\\)"
     zh-CN: "向右分屏 (%{mod}+\\)"
+  new_window_btn:
+    en: "New window"
+    zh-CN: "新建窗口"
+  commands_btn:
+    en: "Commands"
+    zh-CN: "命令"
+  unsaved_changes:
+    en: "Unsaved changes"
+    zh-CN: "有未保存更改"
+  up_to_date:
+    en: "Up to date"
+    zh-CN: "已是最新"
+  pdf_link_inserted:
+    en: "Inserted link to PDF page %{page}"
+    zh-CN: "已插入 PDF 第 %{page} 页链接"
+  pdf_link_no_note:
+    en: "Open a Markdown note beside this PDF to insert a page link."
+    zh-CN: "请先在旁边打开一篇 Markdown 笔记，再插入页码链接。"
   pane_limit:
     en: Close a pane before opening another split
     zh-CN: 请先关闭一个窗格，再打开新的分屏
@@ -1928,6 +1991,93 @@ settings:
   about:
     en: "Pica is a lightweight, AI-native Markdown notes workbench."
     zh-CN: "Pica 是一个轻量、AI 原生的 Markdown 笔记工作台。"
+  all_sections:
+    en: "All settings"
+    zh-CN: "全部设置"
+  save_settings:
+    en: "Save settings"
+    zh-CN: "保存设置"
+  close_settings:
+    en: "Close settings"
+    zh-CN: "关闭设置"
+  previewing_unsaved:
+    en: "Previewing unsaved changes."
+    zh-CN: "正在预览未保存的更改。"
+  previewing_other_window:
+    en: "Another window is previewing unsaved settings. Save here to replace it."
+    zh-CN: "另一个窗口正在预览未保存的设置，在此保存将覆盖它。"
+  settings_saved:
+    en: "Settings saved."
+    zh-CN: "设置已保存。"
+  typography_preview:
+    en: "Typography preview"
+    zh-CN: "排版预览"
+  auto_save_delay_range:
+    en: "Auto-save delay (1000–60000 ms)"
+    zh-CN: "自动保存延迟（1000–60000 毫秒）"
+  export_runtime_unchecked:
+    en: "Bundled Pandoc & Typst runtime not verified yet."
+    zh-CN: "尚未校验内置 Pandoc 与 Typst 运行时。"
+  export_runtime_checking:
+    en: "Verifying bundled Pandoc & Typst runtime digests…"
+    zh-CN: "正在校验内置 Pandoc 与 Typst 运行时摘要…"
+  export_runtime_ready:
+    en: "Ready · Pandoc %{pandoc} · Typst %{typst}"
+    zh-CN: "已就绪 · Pandoc %{pandoc} · Typst %{typst}"
+  export_runtime_unavailable:
+    en: "Unavailable: %{detail}"
+    zh-CN: "不可用：%{detail}"
+  export_recheck:
+    en: "Check runtime"
+    zh-CN: "检查运行时"
+  last_publish_record:
+    en: "Last publish: %{summary}"
+    zh-CN: "最近一次发布：%{summary}"
+  no_publish_record:
+    en: "No publish recorded in this workspace yet."
+    zh-CN: "当前工作区暂无发布记录。"
+  cli_control_plane_note:
+    en: "Local CLI control plane is active over this user's private socket. Use `pica` CLI or the Pica Agent skill to inspect, edit, or review open documents."
+    zh-CN: "本机 CLI 控制面已通过当前用户私有套接字就绪。可使用 `pica` CLI 或 Pica Agent Skill 直接查看、编辑或审阅打开中的文档。"
+  note_media_assets_hint:
+    en: "Assets are stored under “%{dir}” (editable in Files)."
+    zh-CN: "媒体资源保存在 “%{dir}” 目录中（可在「文件」分区修改）。"
+  kb_hint:
+    en: "Click any shortcut box to record a new chord. Escape cancels; Backspace clears."
+    zh-CN: "点击任意快捷键框以录制新组合键。Esc 取消，Backspace 清除。"
+  kb_clear:
+    en: "Clear"
+    zh-CN: "清除"
+  kb_updated:
+    en: "Updated shortcut for %{action}."
+    zh-CN: "已更新 %{action} 的快捷键。"
+  kb_reassigned:
+    en: "Reassigned shortcut to %{action}."
+    zh-CN: "已将快捷键重新分配给 %{action}。"
+  kb_cleared:
+    en: "Cleared shortcut for %{action}."
+    zh-CN: "已清除 %{action} 的快捷键。"
+  kb_reset_one:
+    en: "Reset shortcut for %{action}."
+    zh-CN: "已恢复 %{action} 的默认快捷键。"
+  kb_reset_all_done:
+    en: "All keybindings reset to defaults."
+    zh-CN: "已将全部快捷键恢复为默认值。"
+  feishu_ready:
+    en: "Ready to test lark-cli executable and account."
+    zh-CN: "准备就绪，可测试 lark-cli 与飞书账号。"
+  feishu_connected:
+    en: "Connected · lark-cli %{version}"
+    zh-CN: "已连接 · lark-cli %{version}"
+  about_host_version:
+    en: "Pica v%{version} (Rune desktop)"
+    zh-CN: "Pica v%{version}（Rune 桌面端）"
+  about_update_available_pair:
+    en: "Update available: v%{latest} (current v%{current})"
+    zh-CN: "发现新版本：v%{latest}（当前 v%{current}）"
+  about_up_to_date_version:
+    en: "Up to date (v%{version})"
+    zh-CN: "已是最新版本（v%{version}）"
 
 components:
   ok:
@@ -2174,6 +2324,30 @@ command_palette:
   unavailable_markdown:
     en: "Open a Markdown editor to use this command."
     zh-CN: "请先打开 Markdown 编辑器再使用此命令。"
+  search_placeholder:
+    en: "Search commands"
+    zh-CN: "搜索命令"
+  count_of:
+    en: "%{visible} of %{total}"
+    zh-CN: "%{visible} / %{total}"
+  no_match_for:
+    en: "No commands match “%{query}”"
+    zh-CN: "没有匹配 “%{query}” 的命令"
+  no_match_hint:
+    en: "Try a command name, alias or exact ID."
+    zh-CN: "请尝试命令名称、别名或完整 ID。"
+  reason_no_doc:
+    en: "Open a Markdown document first."
+    zh-CN: "请先打开一篇 Markdown 文档。"
+  reason_nothing_undo:
+    en: "Nothing to undo."
+    zh-CN: "没有可撤销的操作。"
+  reason_nothing_redo:
+    en: "Nothing to redo."
+    zh-CN: "没有可重做的操作。"
+  reason_plugin_disabled:
+    en: "Enable the corresponding plugin in Settings."
+    zh-CN: "请先在设置中启用对应插件。"
 
 pdf_find:
   searching:

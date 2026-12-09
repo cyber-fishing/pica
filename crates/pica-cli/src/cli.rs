@@ -16,8 +16,18 @@ pub struct Cli {
 /// The subcommands.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Serve a workspace to an AI agent over MCP on stdin/stdout.
-    Mcp(McpArgs),
+    /// Inspect the live Pica desktop control plane (or report offline status).
+    Status(StatusArgs),
+    /// Open a folder or file in the running Pica desktop window.
+    Open(OpenArgs),
+    /// Control the running Pica desktop UI (tabs, focus, save, projection, caret).
+    Ui(UiArgs),
+    /// Read and edit Markdown documents via Pica's lossless CST (live-first, headless fallback).
+    Doc(DocArgs),
+    /// Inspect and decide pending Agent Review Center proposals in the running desktop.
+    Proposal(ProposalArgs),
+    /// Invoke any control-plane command directly with JSON arguments.
+    Call(CallArgs),
     /// Report Markdown diagnostics (exit code 1 when any is an error).
     Check(CheckArgs),
     /// Format Markdown with the same CST rules as the desktop editor.
@@ -101,21 +111,386 @@ pub enum TargetFormat {
     Markdown,
 }
 
-/// Arguments of `pica mcp`.
+impl ModeArg {
+    /// Wire representation sent over live desktop IPC.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::ReviewRequired => "review-required",
+            Self::AutoApply => "auto-apply",
+        }
+    }
+}
+
+/// Shared connection and output flags for live/headless control-plane commands.
+#[derive(Clone, Debug, Args)]
+pub struct ControlConnArgs {
+    /// Workspace directory (default: current directory).
+    #[arg(long, global = true, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Force disk-backed headless execution even when Pica desktop is running.
+    #[arg(long, global = true, conflicts_with = "live")]
+    pub headless: bool,
+    /// Require the running Pica desktop; fail instead of falling back to headless mode.
+    #[arg(long, global = true)]
+    pub live: bool,
+    /// Write policy (`read-only`, `review-required`, `auto-apply`).
+    #[arg(long, global = true, value_enum)]
+    pub mode: Option<ModeArg>,
+    /// Caller identity recorded in edit attribution and Agent Review history.
+    #[arg(long, global = true, value_name = "NAME", default_value = "pica-cli")]
+    pub client: String,
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Override the Unix IPC socket directory (defaults to the current user's desktop socket).
+    #[arg(long, global = true, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+}
+
+/// Arguments of `pica status`.
 #[derive(Debug, Args)]
-pub struct McpArgs {
-    /// The workspace directory to serve or attach to (default: current directory).
+pub struct StatusArgs {
+    /// Workspace directory to report if desktop is offline (default: current directory).
     #[arg(long, value_name = "DIR", default_value = ".")]
     pub workspace: PathBuf,
-    /// Force an independent disk-backed Headless server, even when a desktop runs.
-    #[arg(long, conflicts_with = "live")]
-    pub headless: bool,
-    /// Require Live-Attached mode; connection failure is an error, never a fallback.
+    /// Emit machine-readable JSON output.
     #[arg(long)]
-    pub live: bool,
-    /// The write policy for Headless edits; a Live desktop remains authoritative.
-    #[arg(long, value_enum, default_value = "read-only")]
-    pub mode: ModeArg,
+    pub json: bool,
+    /// Override the Unix IPC socket directory.
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+}
+
+/// Arguments of `pica open`.
+#[derive(Debug, Args)]
+pub struct OpenArgs {
+    /// File or workspace folder to open in the running Pica desktop.
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+    /// Override the Unix IPC socket directory.
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+}
+
+/// Arguments of `pica ui`.
+#[derive(Debug, Args)]
+pub struct UiArgs {
+    /// Shared connection and output flags.
+    #[command(flatten)]
+    pub conn: ControlConnArgs,
+    /// Live UI action to perform.
+    #[command(subcommand)]
+    pub action: UiAction,
+}
+
+/// Live UI subcommands (`pica ui ...`).
+#[derive(Debug, Subcommand)]
+pub enum UiAction {
+    /// Focus the running Pica desktop window (and optionally activate a document path).
+    Focus {
+        /// Optional workspace-relative document path to activate.
+        #[arg(value_name = "PATH")]
+        path: Option<String>,
+    },
+    /// Save the active document, a named document, or all dirty documents.
+    Save {
+        /// Optional workspace-relative path (defaults to the active document).
+        #[arg(value_name = "PATH", conflicts_with = "all")]
+        path: Option<String>,
+        /// Save every dirty document open in the desktop.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Close the active tab or a named document tab.
+    Close {
+        /// Optional workspace-relative path (defaults to the active document).
+        #[arg(value_name = "PATH")]
+        path: Option<String>,
+        /// Discard unsaved edits without prompting.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Switch the active editor's Markdown projection (`live`, `raw`, or `toggle`).
+    Projection {
+        /// Target projection mode.
+        #[arg(value_enum, default_value = "toggle")]
+        mode: ProjectionArg,
+    },
+    /// Inspect the active editor's path, revision, cursor, selection, and heading slug.
+    Context,
+    /// Open a document in the live desktop and scroll the caret to a heading or byte offset.
+    Reveal {
+        /// Workspace-relative Markdown path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Heading slug from `pica doc outline`.
+        #[arg(long, conflicts_with = "offset")]
+        section: Option<String>,
+        /// UTF-8 byte offset inside the document.
+        #[arg(long)]
+        offset: Option<usize>,
+    },
+}
+
+/// Projection mode argument for `pica ui projection`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ProjectionArg {
+    /// Live WYSIWYG preview projection.
+    Live,
+    /// Raw Markdown source projection.
+    Raw,
+    /// Toggle between live and raw.
+    Toggle,
+}
+
+impl ProjectionArg {
+    /// Wire value for `ui_projection`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Live => "live",
+            Self::Raw => "raw",
+            Self::Toggle => "toggle",
+        }
+    }
+}
+
+/// Section edit operation for `pica doc edit-section`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum SectionOpArg {
+    /// Replace the section body (keeping the heading).
+    Replace,
+    /// Append to the end of the section.
+    Append,
+    /// Insert immediately after the heading line.
+    Prepend,
+    /// Insert after the entire section as a sibling.
+    InsertAfter,
+}
+
+impl SectionOpArg {
+    /// Wire value expected by `doc_edit_section`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Replace => "replace",
+            Self::Append => "append",
+            Self::Prepend => "prepend",
+            Self::InsertAfter => "insert_after",
+        }
+    }
+}
+
+/// Arguments of `pica doc`.
+#[derive(Debug, Args)]
+pub struct DocArgs {
+    /// Shared connection and output flags.
+    #[command(flatten)]
+    pub conn: ControlConnArgs,
+    /// Document command to run.
+    #[command(subcommand)]
+    pub action: DocAction,
+}
+
+/// Semantic document subcommands (`pica doc ...`).
+#[derive(Debug, Subcommand)]
+pub enum DocAction {
+    /// List files and folders inside the workspace (or one subdirectory).
+    List {
+        /// Optional workspace-relative subdirectory.
+        #[arg(value_name = "DIR")]
+        dir: Option<String>,
+    },
+    /// Read a Markdown document with its opaque revision token.
+    Read {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Read only one heading section by slug.
+        #[arg(long)]
+        section: Option<String>,
+        /// 1-based inclusive start line (requires `--end-line`).
+        #[arg(long, requires = "end_line")]
+        start_line: Option<u64>,
+        /// 1-based inclusive end line (requires `--start-line`).
+        #[arg(long, requires = "start_line")]
+        end_line: Option<u64>,
+    },
+    /// List headings, slugs, levels, and byte ranges from the lossless CST.
+    Outline {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// Return the Pandoc JSON AST (API 1.23.1) built from Pica's CST.
+    Ast {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// Read leading YAML/TOML frontmatter as structured JSON.
+    Frontmatter {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// List incoming links pointing to a document across the workspace.
+    Backlinks {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// List structural, semantic, and lint diagnostics plus available quick fixes.
+    Diagnostics {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+    /// Create (or overwrite) a Markdown document.
+    Create {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Inline Markdown content.
+        #[arg(long, conflicts_with_all = ["content_file", "stdin"])]
+        content: Option<String>,
+        /// Read Markdown content from a file.
+        #[arg(long, value_name = "FILE", conflicts_with = "stdin")]
+        content_file: Option<PathBuf>,
+        /// Read Markdown content from standard input.
+        #[arg(long)]
+        stdin: bool,
+        /// Allow overwriting an existing file.
+        #[arg(long)]
+        overwrite: bool,
+        /// Expected revision when overwriting an existing file.
+        #[arg(long)]
+        revision: Option<u64>,
+    },
+    /// Edit a heading section atomically (`replace`, `append`, `prepend`, `insert-after`).
+    EditSection {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Revision token returned by `pica doc read` (required in live mode; optional in one-shot headless mode).
+        #[arg(long)]
+        revision: Option<u64>,
+        /// Heading slug returned by `pica doc outline`.
+        #[arg(long)]
+        section: String,
+        /// Section edit operation.
+        #[arg(long, value_enum, default_value = "replace")]
+        op: SectionOpArg,
+        /// Inline Markdown payload.
+        #[arg(long, conflicts_with_all = ["markdown_file", "stdin"])]
+        markdown: Option<String>,
+        /// Read Markdown payload from a file.
+        #[arg(long, value_name = "FILE", conflicts_with = "stdin")]
+        markdown_file: Option<PathBuf>,
+        /// Read Markdown payload from standard input.
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Patch or remove YAML/TOML frontmatter fields atomically.
+    SetFrontmatter {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Revision token returned by `pica doc read` or `pica doc frontmatter` (required in live mode).
+        #[arg(long)]
+        revision: Option<u64>,
+        /// JSON object of key/value pairs to set or update.
+        #[arg(long, value_name = "JSON")]
+        patch_json: Option<String>,
+        /// Frontmatter keys to remove (repeatable).
+        #[arg(long = "remove", value_name = "KEY")]
+        remove_keys: Vec<String>,
+    },
+    /// Apply all safe VML lint fixes to a document atomically.
+    Fix {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Revision token returned by `pica doc read` or `pica doc diagnostics` (required in live mode).
+        #[arg(long)]
+        revision: Option<u64>,
+    },
+    /// Rename or move a Markdown document and rewrite workspace references via CST.
+    Rename {
+        /// Current workspace-relative path.
+        #[arg(value_name = "FROM")]
+        from: String,
+        /// Destination workspace-relative path.
+        #[arg(value_name = "TO")]
+        to: String,
+        /// Move the file without rewriting incoming/outgoing Markdown links.
+        #[arg(long)]
+        no_update_links: bool,
+        /// Proceed even if some workspace Markdown files cannot be read.
+        #[arg(long)]
+        allow_incomplete: bool,
+    },
+}
+
+/// Arguments of `pica proposal`.
+#[derive(Debug, Args)]
+pub struct ProposalArgs {
+    /// Shared connection and output flags.
+    #[command(flatten)]
+    pub conn: ControlConnArgs,
+    /// Proposal review action.
+    #[command(subcommand)]
+    pub action: ProposalAction,
+}
+
+/// Review Center proposal subcommands (`pica proposal ...`).
+#[derive(Debug, Subcommand)]
+pub enum ProposalAction {
+    /// List pending proposals awaiting review in the running desktop.
+    List,
+    /// Show the exact diff hunks of one pending proposal.
+    Show {
+        /// Numeric proposal id.
+        #[arg(value_name = "ID")]
+        id: u64,
+        /// Optional pagination cursor returned by a previous `show` call.
+        #[arg(long)]
+        cursor: Option<String>,
+    },
+    /// Accept and apply a pending proposal into the live desktop buffer.
+    Accept {
+        /// Numeric proposal id.
+        #[arg(value_name = "ID")]
+        id: u64,
+        /// Optional SHA-256 plan hash to verify before applying.
+        #[arg(long)]
+        plan_hash: Option<String>,
+    },
+    /// Reject and discard a pending proposal.
+    Reject {
+        /// Numeric proposal id.
+        #[arg(value_name = "ID")]
+        id: u64,
+    },
+}
+
+/// Arguments of `pica call`.
+#[derive(Debug, Args)]
+pub struct CallArgs {
+    /// Control-plane command name (e.g. `doc_apply_edits`, `doc_edit_table`, `ui_status`).
+    #[arg(value_name = "COMMAND")]
+    pub command: String,
+    /// JSON object of arguments (defaults to `{}`).
+    #[arg(long, value_name = "JSON")]
+    pub args_json: Option<String>,
+    /// Shared connection and output flags.
+    #[command(flatten)]
+    pub conn: ControlConnArgs,
 }
 
 /// Arguments of `pica check`.

@@ -1,13 +1,15 @@
 //! Extended Settings sections (General, Editor, Files, Git, Export, Keybindings,
-//! Plugins with Live MCP & Feishu config, and About with update check) plus
+//! Plugins with Feishu & Note Media config, and About with update check) plus
 //! live section search and left-rail navigation for [`crate::settings`].
+//!
+//! 100% localized via `crate::i18n::{tr, text}` so English and Simplified Chinese
+//! render cleanly with zero hardcoded UI prose.
 
 use std::rc::Rc;
 
 use pica_export::RuntimeStatus;
 use pica_settings::{
-    AgentRole, AutoSaveMode, FileOpenGesture, FileOpenLocation, Language, MarkdownViewMode,
-    McpWriteMode, PushCommand,
+    AutoSaveMode, FileOpenGesture, FileOpenLocation, Language, MarkdownViewMode, PushCommand,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::plugins::{OFFICIAL_PLUGINS, PluginCategory, ids as plugin_ids};
@@ -16,14 +18,14 @@ use rune::{
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, ShortcutRecorder, Switch};
 
-use crate::i18n::tr;
+use crate::i18n::{text as tr_text, tr};
 use crate::keybindings::rune_shortcut_to_chord;
 use crate::settings::{
     ExportHealthState, FeishuProbeState, PanelLens, SettingsPanel, UpdateCheckState,
 };
 use crate::theme::{WorkbenchTheme, focus_color};
 
-/// All ten Settings sections matching the GPUI workbench.
+/// All ten Settings sections matching the Pica workbench.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsSection {
     /// Appearance (Light / Dark / System).
@@ -36,15 +38,15 @@ pub(crate) enum SettingsSection {
     Editor,
     /// File opening, autosave, and asset directory.
     Files,
-    /// Git push command preferences.
+    /// Git push command preferences and last publish summary.
     Git,
     /// Bundled Pandoc / Typst export runtime health.
     Export,
     /// Customizable action keybindings (`rune_kit::ShortcutRecorder`).
     Keybindings,
-    /// All 17 official bundled plugins and plugin-specific settings.
+    /// Official bundled plugins and plugin-specific settings.
     Plugins,
-    /// App version and manual release update check.
+    /// App version, control-plane status, and manual release update check.
     About,
 }
 
@@ -64,21 +66,21 @@ impl SettingsSection {
         Self::About,
     ];
 
-    /// Section title shown in the navigation rail and heading.
+    /// Localized section title shown in the navigation rail and heading.
     #[must_use]
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Appearance => "Appearance",
-            Self::Typography => "Typography",
-            Self::General => "General",
-            Self::Editor => "Editor",
-            Self::Files => "Files",
-            Self::Git => "Git",
-            Self::Export => "Export",
-            Self::Keybindings => "Keybindings",
-            Self::Plugins => "Plugins",
-            Self::About => "About",
-        }
+    pub(crate) fn label(self) -> String {
+        tr(match self {
+            Self::Appearance => "settings.section_appearance",
+            Self::Typography => "settings.section_typography",
+            Self::General => "settings.section_general",
+            Self::Editor => "settings.section_editor",
+            Self::Files => "settings.section_files",
+            Self::Git => "settings.section_git",
+            Self::Export => "settings.section_export",
+            Self::Keybindings => "keybindings.section_title",
+            Self::Plugins => "settings.section_plugins",
+            Self::About => "settings.section_about",
+        })
     }
 
     /// Stable element key for the section navigation button.
@@ -111,13 +113,13 @@ impl SettingsSection {
             Self::Files => {
                 "files open click preview autosave delay assets folder 文件 自动保存 延迟 资源目录"
             }
-            Self::Git => "git push send-pack remote 推送 版本控制",
+            Self::Git => "git push send-pack remote publish 推送 版本控制 发布",
             Self::Export => "export pandoc typst pdf docx html runtime 导出 运行时 健康检查",
             Self::Keybindings => "keybindings shortcut hotkey rebind 快捷键 绑定",
             Self::Plugins => {
-                "plugins extensions mcp feishu lark mermaid math pdf media git github publish 插件 扩展 飞书"
+                "plugins extensions feishu lark mermaid math pdf media git github publish review 插件 扩展 飞书 审阅"
             }
-            Self::About => "about version update release github 关于 版本 更新",
+            Self::About => "about version update release github cli skill 关于 版本 更新 命令行",
         }
     }
 
@@ -128,17 +130,22 @@ impl SettingsSection {
         if needle.is_empty() {
             return true;
         }
-        if self.keywords().to_ascii_lowercase().contains(&needle) {
+        if self.keywords().to_ascii_lowercase().contains(&needle)
+            || self.label().to_ascii_lowercase().contains(&needle)
+        {
             return true;
         }
         match self {
-            Self::Plugins => OFFICIAL_PLUGINS.iter().any(|plugin| {
-                plugin.id.to_ascii_lowercase().contains(&needle)
-                    || tr(plugin.title_key).to_ascii_lowercase().contains(&needle)
-                    || tr(plugin.description_key)
-                        .to_ascii_lowercase()
-                        .contains(&needle)
-            }),
+            Self::Plugins => OFFICIAL_PLUGINS
+                .iter()
+                .filter(|p| p.id != plugin_ids::LIVE_MCP)
+                .any(|plugin| {
+                    plugin.id.to_ascii_lowercase().contains(&needle)
+                        || tr(plugin.title_key).to_ascii_lowercase().contains(&needle)
+                        || tr(plugin.description_key)
+                            .to_ascii_lowercase()
+                            .contains(&needle)
+                }),
             Self::Keybindings => rebindable_actions().iter().any(|action| {
                 action.id.to_ascii_lowercase().contains(&needle)
                     || tr(action.title_key).to_ascii_lowercase().contains(&needle)
@@ -159,7 +166,7 @@ pub(crate) fn navigation_rail<S: 'static>(
     let mut rail = col()
         .key("settings-nav-rail")
         .role("navigation")
-        .label("Settings sections")
+        .label(tr("settings.title"))
         .w(164.0)
         .h_full()
         .gap(2.0)
@@ -168,7 +175,7 @@ pub(crate) fn navigation_rail<S: 'static>(
     let all_lens = Rc::clone(&lens);
     rail = rail.child(nav_item(
         "settings-nav-all",
-        "All settings",
+        tr("settings.all_sections"),
         active.is_none(),
         theme,
         move |host| all_lens(host).set_active_section(None),
@@ -191,7 +198,7 @@ pub(crate) fn navigation_rail<S: 'static>(
 
 fn nav_item<S: 'static>(
     key: &'static str,
-    label: &'static str,
+    label: String,
     selected: bool,
     theme: WorkbenchTheme,
     on_press: impl Fn(&mut S) + 'static,
@@ -199,7 +206,7 @@ fn nav_item<S: 'static>(
     row()
         .key(key)
         .role("button")
-        .label(label)
+        .label(label.clone())
         .checked(selected)
         .focusable(true)
         .w_full()
@@ -231,22 +238,30 @@ pub(crate) fn general_section<S: 'static>(
 ) -> El {
     let current = panel.draft().general.language;
     let choices = [
-        (Language::System, "settings-lang-system", "System"),
-        (Language::English, "settings-lang-en", "English"),
+        (
+            Language::System,
+            "settings-lang-system",
+            tr("settings.language_system"),
+        ),
+        (
+            Language::English,
+            "settings-lang-en",
+            tr("settings.language_english"),
+        ),
         (
             Language::SimplifiedChinese,
             "settings-lang-zh-cn",
-            "简体中文",
+            tr("settings.language_chinese"),
         ),
     ];
-    let mut group = radio_group("settings-language-group", "Language");
+    let mut group = radio_group("settings-language-group", tr("settings.language"));
     for (idx, (lang, key, label)) in choices.into_iter().enumerate() {
         let l = Rc::clone(&lens);
         group = group.child(radio_chip(
             key,
             label,
             idx,
-            choices.len(),
+            3,
             current == lang,
             theme,
             move |host| {
@@ -255,8 +270,8 @@ pub(crate) fn general_section<S: 'static>(
         ));
     }
     section_block(
-        "General",
-        "Interface language. System follows your operating system locale.",
+        tr("settings.section_general"),
+        tr("settings.language_description"),
         theme,
     )
     .child(group)
@@ -270,17 +285,28 @@ pub(crate) fn editor_section<S: 'static>(
 ) -> El {
     let current = panel.draft().editor.default_markdown_view;
     let choices = [
-        (MarkdownViewMode::Live, "settings-editor-live", "Live"),
-        (MarkdownViewMode::Source, "settings-editor-source", "Source"),
+        (
+            MarkdownViewMode::Live,
+            "settings-editor-live",
+            tr("settings.markdown_view_live"),
+        ),
+        (
+            MarkdownViewMode::Source,
+            "settings-editor-source",
+            tr("settings.markdown_view_source"),
+        ),
     ];
-    let mut group = radio_group("settings-editor-view-group", "Default Markdown view");
+    let mut group = radio_group(
+        "settings-editor-view-group",
+        tr("settings.default_markdown_view"),
+    );
     for (idx, (mode, key, label)) in choices.into_iter().enumerate() {
         let l = Rc::clone(&lens);
         group = group.child(radio_chip(
             key,
             label,
             idx,
-            choices.len(),
+            2,
             current == mode,
             theme,
             move |host| {
@@ -289,8 +315,8 @@ pub(crate) fn editor_section<S: 'static>(
         ));
     }
     section_block(
-        "Editor",
-        "Initial projection mode when opening a new Markdown tab.",
+        tr("settings.section_editor"),
+        tr("settings.default_markdown_view_description"),
         theme,
     )
     .child(group)
@@ -305,26 +331,30 @@ pub(crate) fn files_section<S: 'static>(
     let files = &panel.draft().files;
 
     let gestures = [
-        (FileOpenGesture::Preview, "settings-open-preview", "Preview"),
+        (
+            FileOpenGesture::Preview,
+            "settings-open-preview",
+            tr("settings.file_click_preview"),
+        ),
         (
             FileOpenGesture::SingleClick,
             "settings-open-single",
-            "Single click",
+            tr("settings.file_single_click"),
         ),
         (
             FileOpenGesture::DoubleClick,
             "settings-open-double",
-            "Double click",
+            tr("settings.file_double_click"),
         ),
     ];
-    let mut gesture_group = radio_group("settings-gesture-group", "File open gesture");
+    let mut gesture_group = radio_group("settings-gesture-group", tr("settings.file_open_gesture"));
     for (idx, (gesture, key, label)) in gestures.into_iter().enumerate() {
         let l = Rc::clone(&lens);
         gesture_group = gesture_group.child(radio_chip(
             key,
             label,
             idx,
-            gestures.len(),
+            3,
             files.open_gesture == gesture,
             theme,
             move |host| {
@@ -337,22 +367,23 @@ pub(crate) fn files_section<S: 'static>(
         (
             FileOpenLocation::CurrentWindow,
             "settings-open-current-win",
-            "Current window",
+            tr("settings.file_open_current_window"),
         ),
         (
             FileOpenLocation::NewWindow,
             "settings-open-new-win",
-            "New window",
+            tr("settings.file_open_new_window"),
         ),
     ];
-    let mut location_group = radio_group("settings-location-group", "File open location");
+    let mut location_group =
+        radio_group("settings-location-group", tr("settings.file_open_location"));
     for (idx, (loc, key, label)) in locations.into_iter().enumerate() {
         let l = Rc::clone(&lens);
         location_group = location_group.child(radio_chip(
             key,
             label,
             idx,
-            locations.len(),
+            2,
             files.open_location == loc,
             theme,
             move |host| {
@@ -362,26 +393,30 @@ pub(crate) fn files_section<S: 'static>(
     }
 
     let autosaves = [
-        (AutoSaveMode::Off, "settings-autosave-off", "Off"),
+        (
+            AutoSaveMode::Off,
+            "settings-autosave-off",
+            tr("settings.auto_save_off"),
+        ),
         (
             AutoSaveMode::AfterDelay,
             "settings-autosave-delay",
-            "After delay",
+            tr("settings.auto_save_after_delay"),
         ),
         (
             AutoSaveMode::OnFocusChange,
             "settings-autosave-focus",
-            "On focus change",
+            tr("settings.auto_save_on_focus_change"),
         ),
     ];
-    let mut autosave_group = radio_group("settings-autosave-group", "Auto-save mode");
+    let mut autosave_group = radio_group("settings-autosave-group", tr("settings.auto_save"));
     for (idx, (mode, key, label)) in autosaves.into_iter().enumerate() {
         let l = Rc::clone(&lens);
         autosave_group = autosave_group.child(radio_chip(
             key,
             label,
             idx,
-            autosaves.len(),
+            3,
             files.auto_save == mode,
             theme,
             move |host| {
@@ -392,7 +427,7 @@ pub(crate) fn files_section<S: 'static>(
 
     let delay_input = styled_input(
         "settings-autosave-delay-ms",
-        "Auto-save delay (ms)",
+        tr("settings.auto_save_delay"),
         panel.auto_save_delay_text(),
         InputMode::Numeric,
         120.0,
@@ -410,15 +445,23 @@ pub(crate) fn files_section<S: 'static>(
     );
 
     let mut block = section_block(
-        "Files",
-        "File tree opening behavior, auto-save timing, and imported asset paths.",
+        tr("settings.section_files"),
+        tr("settings.section_files_description"),
         theme,
     )
-    .child(labeled_row("Open gesture", gesture_group, theme))
-    .child(labeled_row("Open location", location_group, theme))
-    .child(labeled_row("Auto-save", autosave_group, theme))
     .child(labeled_row(
-        "Auto-save delay (1000–60000 ms)",
+        tr("settings.file_open_gesture"),
+        gesture_group,
+        theme,
+    ))
+    .child(labeled_row(
+        tr("settings.file_open_location"),
+        location_group,
+        theme,
+    ))
+    .child(labeled_row(tr("settings.auto_save"), autosave_group, theme))
+    .child(labeled_row(
+        tr("settings.auto_save_delay_range"),
         delay_input,
         theme,
     ));
@@ -426,7 +469,7 @@ pub(crate) fn files_section<S: 'static>(
     if panel.draft().plugins.enabled(plugin_ids::NOTE_MEDIA) {
         let asset_input = styled_input(
             "settings-asset-directory",
-            "Asset directory",
+            tr("settings.asset_directory"),
             panel.asset_directory_text(),
             InputMode::Text,
             180.0,
@@ -442,12 +485,16 @@ pub(crate) fn files_section<S: 'static>(
                 }
             },
         );
-        block = block.child(labeled_row("Asset directory", asset_input, theme));
+        block = block.child(labeled_row(
+            tr("settings.asset_directory"),
+            asset_input,
+            theme,
+        ));
     }
     block
 }
 
-/// Builds the Git section (push command selector).
+/// Builds the Git section (push command selector + last workspace publish record).
 pub(crate) fn git_section<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
@@ -455,21 +502,25 @@ pub(crate) fn git_section<S: 'static>(
 ) -> El {
     let current = panel.draft().git.push_command;
     let choices = [
-        (PushCommand::Push, "settings-git-push", "git push"),
+        (
+            PushCommand::Push,
+            "settings-git-push",
+            tr("settings.push_command_push"),
+        ),
         (
             PushCommand::SendPack,
             "settings-git-send-pack",
-            "git send-pack",
+            tr("settings.push_command_send_pack"),
         ),
     ];
-    let mut group = radio_group("settings-git-push-group", "Git push command");
+    let mut group = radio_group("settings-git-push-group", tr("settings.push_command"));
     for (idx, (cmd, key, label)) in choices.into_iter().enumerate() {
         let l = Rc::clone(&lens);
         group = group.child(radio_chip(
             key,
             label,
             idx,
-            choices.len(),
+            2,
             current == cmd,
             theme,
             move |host| {
@@ -477,12 +528,27 @@ pub(crate) fn git_section<S: 'static>(
             },
         ));
     }
+    let publish_note = match panel.last_publish_summary() {
+        Some(summary) => tr_text(
+            "settings.last_publish_record",
+            &[("summary".to_owned(), summary.to_owned())],
+            &format!("Last publish: {summary}"),
+        ),
+        None => tr("settings.no_publish_record"),
+    };
     section_block(
-        "Git",
-        "Choose the command used when pushing branches or publishing sites.",
+        tr("settings.section_git"),
+        tr("settings.push_command_description"),
         theme,
     )
-    .child(labeled_row("Push command", group, theme))
+    .child(labeled_row(tr("settings.push_command"), group, theme))
+    .child(
+        text(publish_note)
+            .key("settings-git-last-publish")
+            .font(theme.detail)
+            .color(theme.muted)
+            .wrap(),
+    )
 }
 
 /// Builds the Export section (bundled Pandoc/Typst health check + recheck button).
@@ -492,34 +558,39 @@ pub(crate) fn export_section<S: 'static>(
     lens: PanelLens<S>,
 ) -> El {
     let (status_text, status_color) = match panel.export_health() {
-        ExportHealthState::Unchecked => (
-            "Bundled Pandoc & Typst runtime not verified yet.".to_owned(),
-            theme.muted,
-        ),
-        ExportHealthState::Checking => (
-            "Verifying bundled Pandoc & Typst runtime digests…".to_owned(),
-            theme.info,
-        ),
+        ExportHealthState::Unchecked => (tr("settings.export_runtime_unchecked"), theme.muted),
+        ExportHealthState::Checking => (tr("settings.export_runtime_checking"), theme.info),
         ExportHealthState::Checked(RuntimeStatus::Ready(ready)) => (
-            format!(
-                "Ready · Pandoc {} · Typst {}",
-                ready.pandoc().version,
-                ready.typst().version
+            tr_text(
+                "settings.export_runtime_ready",
+                &[
+                    ("pandoc".to_owned(), ready.pandoc().version.clone()),
+                    ("typst".to_owned(), ready.typst().version.clone()),
+                ],
+                &format!(
+                    "Ready · Pandoc {} · Typst {}",
+                    ready.pandoc().version,
+                    ready.typst().version
+                ),
             ),
             theme.saved,
         ),
-        ExportHealthState::Checked(status) => (
-            format!(
-                "Unavailable: {}",
-                status.problem().unwrap_or("runtime verification failed")
-            ),
-            theme.error,
-        ),
+        ExportHealthState::Checked(status) => {
+            let detail = status.problem().unwrap_or("runtime verification failed");
+            (
+                tr_text(
+                    "settings.export_runtime_unavailable",
+                    &[("detail".to_owned(), detail.to_owned())],
+                    &format!("Unavailable: {detail}"),
+                ),
+                theme.error,
+            )
+        }
     };
     let recheck_lens = Rc::clone(&lens);
     let recheck = small_button(
         "settings-export-recheck",
-        "Check runtime",
+        tr("settings.export_recheck"),
         theme,
         move |host, _tx| {
             recheck_lens(host).start_export_health_check();
@@ -527,8 +598,8 @@ pub(crate) fn export_section<S: 'static>(
     );
 
     section_block(
-        "Export",
-        "Pica uses its bundled, checksum-verified Pandoc and Typst runtime.",
+        tr("settings.section_export"),
+        tr("settings.section_export_description"),
         theme,
     )
     .child(
@@ -559,15 +630,23 @@ pub(crate) fn keybindings_section<S: 'static>(
     let kit = theme.kit();
     let query = panel.search_query().trim().to_ascii_lowercase();
     let mut block = section_block(
-        "Keybindings",
-        "Click any shortcut box to record a new chord. Escape cancels; Backspace clears.",
+        tr("keybindings.section_title"),
+        tr("settings.kb_hint"),
         theme,
     );
 
-    if let Some((action_id, chord, conflict_id)) = panel.pending_keybinding_conflict() {
+    if let Some((_action_id, chord, conflict_id)) = panel.pending_keybinding_conflict() {
         let confirm_lens = Rc::clone(&lens);
         let cancel_lens = Rc::clone(&lens);
         let label = chord.label(panel.keybindings().platform());
+        let conflict_msg = tr_text(
+            "keybindings.conflict_action",
+            &[
+                ("chord".to_owned(), label),
+                ("names".to_owned(), conflict_id.to_owned()),
+            ],
+            "Shortcut conflict",
+        );
         block = block.child(
             row()
                 .key("settings-keybinding-conflict-banner")
@@ -581,20 +660,18 @@ pub(crate) fn keybindings_section<S: 'static>(
                 .justify_between()
                 .gap(8.0)
                 .child(
-                    text(format!(
-                        "{label} is already assigned to {conflict_id}. Reassign to {action_id}?"
-                    ))
-                    .font(theme.detail)
-                    .color(theme.ink)
-                    .wrap()
-                    .grow(1.0),
+                    text(conflict_msg)
+                        .font(theme.detail)
+                        .color(theme.ink)
+                        .wrap()
+                        .grow(1.0),
                 )
                 .child(
                     row()
                         .gap(6.0)
                         .child(small_button(
                             "settings-keybinding-conflict-replace",
-                            "Replace",
+                            tr("keybindings.replace"),
                             theme,
                             move |host, _tx| {
                                 confirm_lens(host).confirm_keybinding_conflict();
@@ -602,7 +679,7 @@ pub(crate) fn keybindings_section<S: 'static>(
                         ))
                         .child(small_button(
                             "settings-keybinding-conflict-cancel",
-                            "Cancel",
+                            tr("keybindings.cancel"),
                             theme,
                             move |host, _tx| {
                                 cancel_lens(host).clear_keybinding_conflict();
@@ -667,7 +744,7 @@ pub(crate) fn keybindings_section<S: 'static>(
         let reset_lens = Rc::clone(&lens);
         let reset_btn = small_button(
             format!("settings-kb-reset-{action_id}"),
-            "Reset",
+            tr("settings.reset"),
             theme,
             move |host, _tx| {
                 reset_lens(host).reset_action_binding(action_id);
@@ -676,7 +753,7 @@ pub(crate) fn keybindings_section<S: 'static>(
         let unbind_lens = Rc::clone(&lens);
         let unbind_btn = small_button(
             format!("settings-kb-unbind-{action_id}"),
-            "Clear",
+            tr("settings.kb_clear"),
             theme,
             move |host, _tx| {
                 let _ = unbind_lens(host).unbind_action(action_id);
@@ -712,7 +789,7 @@ pub(crate) fn keybindings_section<S: 'static>(
     let reset_all_lens = Rc::clone(&lens);
     block.child(row().w_full().pt(6.0).child(small_button(
         "settings-kb-reset-all",
-        "Reset all keybindings",
+        tr("keybindings.reset_all"),
         theme,
         move |host, _tx| {
             reset_all_lens(host).reset_all_keybindings();
@@ -720,8 +797,9 @@ pub(crate) fn keybindings_section<S: 'static>(
     )))
 }
 
-/// Builds the Plugins section with all 17 bundled plugins in 5 categories plus
-/// expandable configuration cards for Live MCP, Feishu, and Note Media.
+/// Builds the Plugins section with bundled plugins in 5 categories plus
+/// expandable configuration cards for Feishu and Note Media.
+/// (MCP UI entry points are intentionally omitted in favor of the local `pica` CLI control plane.)
 pub(crate) fn plugins_section<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
@@ -729,8 +807,8 @@ pub(crate) fn plugins_section<S: 'static>(
 ) -> El {
     let query = panel.search_query().trim().to_ascii_lowercase();
     let mut block = section_block(
-        "Plugins",
-        "Enable or disable official Pica capabilities. Changes apply immediately on save.",
+        tr("settings.section_plugins"),
+        tr("settings.section_plugins_description"),
         theme,
     );
 
@@ -738,7 +816,8 @@ pub(crate) fn plugins_section<S: 'static>(
         let plugins: Vec<_> = OFFICIAL_PLUGINS
             .iter()
             .filter(|p| {
-                p.category == category
+                p.id != plugin_ids::LIVE_MCP
+                    && p.category == category
                     && (query.is_empty()
                         || SettingsSection::Plugins
                             .keywords()
@@ -764,10 +843,7 @@ pub(crate) fn plugins_section<S: 'static>(
             let plugin_desc = tr(plugin.description_key);
             let enabled = panel.draft().plugins.enabled(id);
             let toggle_lens = Rc::clone(&lens);
-            let has_config = matches!(
-                id,
-                plugin_ids::LIVE_MCP | plugin_ids::FEISHU | plugin_ids::NOTE_MEDIA
-            );
+            let has_config = matches!(id, plugin_ids::FEISHU | plugin_ids::NOTE_MEDIA);
             let expanded = panel.expanded_plugin() == Some(id);
 
             let mut right = row().items_center().gap(6.0);
@@ -775,7 +851,11 @@ pub(crate) fn plugins_section<S: 'static>(
                 let expand_lens = Rc::clone(&lens);
                 right = right.child(small_button(
                     format!("settings-plugin-cfg-{id}"),
-                    if expanded { "Hide" } else { "Configure" },
+                    if expanded {
+                        tr("settings.plugin_hide_settings")
+                    } else {
+                        tr("settings.plugin_show_settings")
+                    },
                     theme,
                     move |host, _tx| {
                         expand_lens(host).toggle_expanded_plugin(id);
@@ -827,22 +907,22 @@ pub(crate) fn plugins_section<S: 'static>(
 
             if expanded && enabled {
                 match id {
-                    plugin_ids::LIVE_MCP => {
-                        card = card.child(live_mcp_config_card(panel, theme, Rc::clone(&lens)));
-                    }
                     plugin_ids::FEISHU => {
                         card = card.child(feishu_config_card(panel, theme, Rc::clone(&lens)));
                     }
                     plugin_ids::NOTE_MEDIA => {
-                        card = card.child(
-                            text(format!(
+                        let hint = tr_text(
+                            "settings.note_media_assets_hint",
+                            &[(
+                                "dir".to_owned(),
+                                panel.draft().files.asset_directory.clone(),
+                            )],
+                            &format!(
                                 "Assets are stored under “{}” (editable in Files).",
                                 panel.draft().files.asset_directory
-                            ))
-                            .font(theme.detail)
-                            .color(theme.muted)
-                            .wrap(),
+                            ),
                         );
+                        card = card.child(text(hint).font(theme.detail).color(theme.muted).wrap());
                     }
                     _ => {}
                 }
@@ -853,172 +933,6 @@ pub(crate) fn plugins_section<S: 'static>(
     block
 }
 
-fn live_mcp_config_card<S: 'static>(
-    panel: &SettingsPanel,
-    theme: WorkbenchTheme,
-    lens: PanelLens<S>,
-) -> El {
-    let mcp = &panel.draft().mcp;
-    let modes = [
-        (McpWriteMode::ReadOnly, "settings-mcp-ro", "Read only"),
-        (
-            McpWriteMode::ReviewRequired,
-            "settings-mcp-review",
-            "Review required",
-        ),
-        (McpWriteMode::AutoApply, "settings-mcp-auto", "Auto apply"),
-    ];
-    let mut mode_group = radio_group("settings-mcp-write-mode", "MCP write mode");
-    for (idx, (mode, key, label)) in modes.into_iter().enumerate() {
-        let l = Rc::clone(&lens);
-        mode_group = mode_group.child(radio_chip(
-            key,
-            label,
-            idx,
-            modes.len(),
-            mcp.write_mode == mode,
-            theme,
-            move |host| {
-                l(host).set_mcp_write_mode(mode);
-            },
-        ));
-    }
-
-    let review_lens = Rc::clone(&lens);
-    let allow_review = mcp.allow_agent_review;
-    let review_toggle = small_button(
-        "settings-mcp-allow-agent-review",
-        if allow_review {
-            "Agent review: Allowed"
-        } else {
-            "Agent review: Disabled"
-        },
-        theme,
-        move |host, _tx| {
-            review_lens(host).set_mcp_allow_agent_review(!allow_review);
-        },
-    );
-
-    let author_lens = Rc::clone(&lens);
-    let reviewer_lens = Rc::clone(&lens);
-    let mut card = col()
-        .w_full()
-        .pt(6.0)
-        .gap(8.0)
-        .child(el().w_full().h(1.0).fill(theme.rule))
-        .child(labeled_row("Write policy", mode_group, theme))
-        .child(
-            row()
-                .gap(8.0)
-                .items_center()
-                .child(review_toggle)
-                .child(small_button(
-                    "settings-mcp-issue-author",
-                    "Issue Author token",
-                    theme,
-                    move |host, _tx| {
-                        author_lens(host).issue_mcp_credential(AgentRole::Author);
-                    },
-                ))
-                .child(small_button(
-                    "settings-mcp-issue-reviewer",
-                    "Issue Reviewer token",
-                    theme,
-                    move |host, _tx| {
-                        reviewer_lens(host).issue_mcp_credential(AgentRole::Reviewer);
-                    },
-                )),
-        );
-
-    if let Some((secret, role)) = panel.issued_mcp_secret() {
-        let copy_secret = secret.to_owned();
-        let dismiss_lens = Rc::clone(&lens);
-        card = card.child(
-            row()
-                .key("settings-mcp-issued-secret")
-                .w_full()
-                .px(8.0)
-                .py(6.0)
-                .radius(4.0)
-                .fill(theme.raised)
-                .outline(1.0, 0.0, theme.accent)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(format!("New {role:?} token (shown once): {secret}"))
-                        .font(theme.detail)
-                        .color(theme.ink)
-                        .wrap()
-                        .grow(1.0),
-                )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .child(small_button(
-                            "settings-mcp-copy-secret",
-                            "Copy",
-                            theme,
-                            move |_host: &mut S, tx| {
-                                tx.copy(copy_secret.clone());
-                            },
-                        ))
-                        .child(small_button(
-                            "settings-mcp-dismiss-secret",
-                            "Dismiss",
-                            theme,
-                            move |host, _tx| {
-                                dismiss_lens(host).clear_issued_mcp_secret();
-                            },
-                        )),
-                ),
-        );
-    }
-
-    for agent in mcp.credentials.agents() {
-        let principal = agent.principal().to_owned();
-        let role = agent.role();
-        let rot_principal = principal.clone();
-        let rev_principal = principal.clone();
-        let rot_lens = Rc::clone(&lens);
-        let rev_lens = Rc::clone(&lens);
-        card = card.child(
-            row()
-                .key(format!("settings-mcp-agent-{}", agent.fingerprint()))
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(format!("{} · {role:?}", agent.fingerprint()))
-                        .font(theme.detail)
-                        .color(theme.ink),
-                )
-                .child(
-                    row()
-                        .gap(6.0)
-                        .child(small_button(
-                            format!("settings-mcp-rotate-{}", agent.fingerprint()),
-                            "Rotate",
-                            theme,
-                            move |host, _tx| {
-                                rot_lens(host).rotate_mcp_credential(&rot_principal, role);
-                            },
-                        ))
-                        .child(small_button(
-                            format!("settings-mcp-revoke-{}", agent.fingerprint()),
-                            "Revoke",
-                            theme,
-                            move |host, _tx| {
-                                rev_lens(host).revoke_mcp_credential(&rev_principal);
-                            },
-                        )),
-                ),
-        );
-    }
-    card
-}
-
 fn feishu_config_card<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
@@ -1026,7 +940,7 @@ fn feishu_config_card<S: 'static>(
 ) -> El {
     let cli_input = styled_input(
         "settings-feishu-cli-path",
-        "Feishu lark-cli executable path (empty for PATH)",
+        tr("settings.feishu_cli_path_description"),
         panel.feishu_cli_path_text(),
         InputMode::Text,
         240.0,
@@ -1043,20 +957,51 @@ fn feishu_config_card<S: 'static>(
         },
     );
     let probe_lens = Rc::clone(&lens);
+    let cancel_lens = Rc::clone(&lens);
+    let is_checking = matches!(panel.feishu_probe(), FeishuProbeState::Checking);
     let (probe_msg, probe_color) = match panel.feishu_probe() {
-        FeishuProbeState::Idle => ("Ready to test lark-cli executable.".to_owned(), theme.muted),
-        FeishuProbeState::Checking => ("Checking lark-cli version…".to_owned(), theme.info),
-        FeishuProbeState::Done(Ok(version)) => {
-            (format!("Connected · lark-cli {version}"), theme.saved)
-        }
+        FeishuProbeState::Idle => (tr("settings.feishu_ready"), theme.muted),
+        FeishuProbeState::Checking => (tr("settings.feishu_checking"), theme.info),
+        FeishuProbeState::Done(Ok(version)) => (
+            tr_text(
+                "settings.feishu_connected",
+                &[("version".to_owned(), version.clone())],
+                &format!("Connected · lark-cli {version}"),
+            ),
+            theme.saved,
+        ),
         FeishuProbeState::Done(Err(err)) => (err.clone(), theme.error),
     };
+    let mut probe_actions = row().gap(6.0).items_center();
+    if is_checking {
+        probe_actions = probe_actions.child(small_button(
+            "settings-feishu-probe-cancel",
+            tr("settings.feishu_cancel"),
+            theme,
+            move |host, _tx| {
+                cancel_lens(host).cancel_feishu_probe();
+            },
+        ));
+    } else {
+        probe_actions = probe_actions.child(small_button(
+            "settings-feishu-probe",
+            tr("settings.feishu_check"),
+            theme,
+            move |host, _tx| {
+                probe_lens(host).start_feishu_probe();
+            },
+        ));
+    }
     col()
         .w_full()
         .pt(6.0)
         .gap(8.0)
         .child(el().w_full().h(1.0).fill(theme.rule))
-        .child(labeled_row("lark-cli path", cli_input, theme))
+        .child(labeled_row(
+            tr("settings.feishu_cli_path"),
+            cli_input,
+            theme,
+        ))
         .child(
             row()
                 .w_full()
@@ -1071,18 +1016,11 @@ fn feishu_config_card<S: 'static>(
                         .wrap()
                         .grow(1.0),
                 )
-                .child(small_button(
-                    "settings-feishu-probe",
-                    "Test connection",
-                    theme,
-                    move |host, _tx| {
-                        probe_lens(host).start_feishu_probe();
-                    },
-                )),
+                .child(probe_actions),
         )
 }
 
-/// Builds the About section (version + manual `pica-release` update check).
+/// Builds the About section (version, platform, CLI control-plane info, and manual update check).
 pub(crate) fn about_section<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
@@ -1091,7 +1029,7 @@ pub(crate) fn about_section<S: 'static>(
     let check_lens = Rc::clone(&lens);
     let mut actions = row().gap(8.0).items_center().child(small_button(
         "settings-about-check-updates",
-        "Check for updates",
+        tr("settings.about_check_updates"),
         theme,
         move |host, _tx| {
             check_lens(host).start_update_check();
@@ -1099,59 +1037,89 @@ pub(crate) fn about_section<S: 'static>(
     ));
     let (status_text, status_color) = match panel.update_check() {
         UpdateCheckState::Idle => (
-            format!("Pica v{} (Rune desktop host)", env!("CARGO_PKG_VERSION")),
+            tr_text(
+                "settings.about_host_version",
+                &[("version".to_owned(), env!("CARGO_PKG_VERSION").to_owned())],
+                &format!("Pica v{} (Rune desktop)", env!("CARGO_PKG_VERSION")),
+            ),
             theme.muted,
         ),
-        UpdateCheckState::Checking => ("Checking GitHub Releases…".to_owned(), theme.info),
+        UpdateCheckState::Checking => (tr("settings.about_update_checking"), theme.info),
         UpdateCheckState::Done(Ok(check)) => {
             if check.is_update_available() {
                 let url = check.release_url.clone();
                 actions = actions.child(small_button(
                     "settings-about-open-release",
-                    "Open release page",
+                    tr("settings.about_open_release"),
                     theme,
                     move |_host: &mut S, tx| {
                         let _ = tx.open_url(&url);
                     },
                 ));
                 (
-                    format!(
-                        "Update available: v{} (current v{})",
-                        check.latest, check.current
+                    tr_text(
+                        "settings.about_update_available_pair",
+                        &[
+                            ("latest".to_owned(), check.latest.to_string()),
+                            ("current".to_owned(), check.current.to_string()),
+                        ],
+                        &format!(
+                            "Update available: v{} (current v{})",
+                            check.latest, check.current
+                        ),
                     ),
                     theme.accent,
                 )
             } else {
-                (format!("Up to date (v{})", check.current), theme.saved)
+                (
+                    tr_text(
+                        "settings.about_up_to_date_version",
+                        &[("version".to_owned(), check.current.to_string())],
+                        &format!("Up to date (v{})", check.current),
+                    ),
+                    theme.saved,
+                )
             }
         }
         UpdateCheckState::Done(Err(err)) => (err.clone(), theme.error),
     };
 
-    section_block(
-        "About Pica",
-        "Version information and manual release check (never runs automatically).",
-        theme,
-    )
-    .child(
-        row()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .child(
-                text(status_text)
-                    .key("settings-about-status")
-                    .font(theme.detail)
-                    .color(status_color)
-                    .wrap()
-                    .grow(1.0),
-            )
-            .child(actions),
-    )
+    section_block(tr("settings.section_about"), tr("settings.about"), theme)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    text(status_text)
+                        .key("settings-about-status")
+                        .font(theme.detail)
+                        .color(status_color)
+                        .wrap()
+                        .grow(1.0),
+                )
+                .child(actions),
+        )
+        .child(
+            text(format!(
+                "{}: {} / {}",
+                tr("settings.about_platform"),
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ))
+            .font(theme.detail)
+            .color(theme.muted),
+        )
+        .child(
+            text(tr("settings.cli_control_plane_note"))
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap(),
+        )
 }
 
-fn section_block(title: &'static str, description: &'static str, theme: WorkbenchTheme) -> El {
+fn section_block(title: String, description: String, theme: WorkbenchTheme) -> El {
     col()
         .w_full()
         .gap(8.0)
@@ -1164,7 +1132,7 @@ fn section_block(title: &'static str, description: &'static str, theme: Workbenc
         )
 }
 
-fn radio_group(key: &'static str, label: &'static str) -> El {
+fn radio_group(key: &'static str, label: String) -> El {
     row()
         .key(key)
         .role("radiogroup")
@@ -1177,7 +1145,7 @@ fn radio_group(key: &'static str, label: &'static str) -> El {
 #[allow(clippy::too_many_arguments)]
 fn radio_chip<S: 'static>(
     key: &'static str,
-    label: &'static str,
+    label: String,
     index: usize,
     count: usize,
     selected: bool,
@@ -1187,7 +1155,7 @@ fn radio_chip<S: 'static>(
     row()
         .key(key)
         .role("radio")
-        .label(label)
+        .label(label.clone())
         .checked(selected)
         .focus_selected(selected)
         .position_in_set(index + 1, count)
@@ -1214,7 +1182,7 @@ fn radio_chip<S: 'static>(
         )
 }
 
-fn labeled_row(label: &'static str, control: El, theme: WorkbenchTheme) -> El {
+fn labeled_row(label: String, control: El, theme: WorkbenchTheme) -> El {
     row()
         .w_full()
         .items_center()
@@ -1227,7 +1195,7 @@ fn labeled_row(label: &'static str, control: El, theme: WorkbenchTheme) -> El {
 #[allow(clippy::too_many_arguments)]
 fn styled_input<S: 'static>(
     key: &'static str,
-    label: &'static str,
+    label: String,
     edit: &TextEdit,
     mode: InputMode,
     width: f32,
@@ -1256,7 +1224,7 @@ fn styled_input<S: 'static>(
 
 fn small_button<S: 'static>(
     key: impl Into<String>,
-    label: &'static str,
+    label: String,
     theme: WorkbenchTheme,
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {

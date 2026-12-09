@@ -272,8 +272,51 @@ impl CommandSpec {
         (!label.is_empty()).then_some(label)
     }
 
+    /// Localized visible title for the active UI language.
+    #[must_use]
+    pub fn display_title(&self) -> String {
+        if let Some(action) = pica_workbench::actions::action_by_id(self.command.id()) {
+            return action.title();
+        }
+        let key = match self.command {
+            CommandId::Save => Some("menu.save"),
+            CommandId::NewWindow => Some("menu.new_window"),
+            CommandId::SourceProjection => Some("settings.markdown_view_source"),
+            CommandId::LiveProjection => Some("settings.markdown_view_live"),
+            CommandId::Undo => Some("menu.undo"),
+            CommandId::Redo => Some("menu.redo"),
+            CommandId::SelectAll => Some("menu.select_all"),
+            CommandId::WorkspaceSearch => Some("menu.search_workspace"),
+            CommandId::Find => Some("menu.find"),
+            CommandId::Settings => Some("settings.title"),
+            CommandId::CloseTab => Some("menu.close_tab"),
+            CommandId::Quit => Some("menu.quit"),
+            CommandId::QuickOpen => Some("menu.go_to_file"),
+            CommandId::OpenFolder => Some("menu.open_folder"),
+            CommandId::NewNote => Some("menu.new_file"),
+            CommandId::SplitRight => Some("menu.split_right"),
+            CommandId::FocusNextPane => Some("menu.focus_next_pane"),
+            CommandId::ReopenClosedTab => Some("menu.reopen_closed_tab"),
+            CommandId::ToggleSidebar => Some("menu.toggle_sidebar"),
+            CommandId::ToggleNotifications => Some("menu.view_notifications"),
+            CommandId::OpenFolders => Some("activity.folders"),
+            CommandId::OpenProblems => Some("problems.title"),
+            CommandId::OpenReview => Some("review.title"),
+            CommandId::OpenGit => Some("activity.git"),
+            CommandId::OpenPublish => Some("activity.publish"),
+            _ => None,
+        };
+        key.map_or_else(|| self.title.to_owned(), crate::i18n::tr)
+    }
+
     fn haystack(&self) -> String {
-        format!("{} {} {}", self.title, self.keywords, self.command.id())
+        format!(
+            "{} {} {} {}",
+            self.title,
+            self.display_title(),
+            self.keywords,
+            self.command.id()
+        )
     }
 }
 
@@ -696,9 +739,12 @@ pub fn view<S: WindowHost>(
     let field = text_input(&palette.query, theme.ui)
         .key(QUERY_KEY)
         .role("textbox")
-        .label("Search commands")
-        .help("Type a command name, alias or exact ID. Enter runs the first match.")
-        .placeholder("Search commands", theme.muted)
+        .label(crate::i18n::tr("command_palette.search_placeholder"))
+        .help(crate::i18n::tr("command_palette.no_match_hint"))
+        .placeholder(
+            crate::i18n::tr("command_palette.search_placeholder"),
+            theme.muted,
+        )
         .single_line()
         .input_mode(InputMode::Search)
         .color(theme.ink)
@@ -732,7 +778,7 @@ pub fn view<S: WindowHost>(
     let mut list = col()
         .key(LIST_KEY)
         .role("listbox")
-        .label("Commands")
+        .label(crate::i18n::tr("shell.commands_btn"))
         .w_full()
         .max_h(320.0)
         .gap(2.0)
@@ -761,7 +807,7 @@ pub fn view<S: WindowHost>(
     col()
         .key(PALETTE_KEY)
         .role("dialog")
-        .label("Command palette")
+        .label(crate::i18n::tr("command_palette.title"))
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -807,12 +853,23 @@ pub fn view<S: WindowHost>(
                             .items_center()
                             .justify_between()
                             .px(4.0)
-                            .child(text("Commands").font(theme.detail).color(theme.muted))
                             .child(
-                                text(format!("{} of {}", palette.visible.len(), COMMANDS.len()))
-                                    .key("command-palette-count")
+                                text(crate::i18n::tr("shell.commands_btn"))
                                     .font(theme.detail)
                                     .color(theme.muted),
+                            )
+                            .child(
+                                text(crate::i18n::text(
+                                    "command_palette.count_of",
+                                    &[
+                                        ("visible".to_owned(), palette.visible.len().to_string()),
+                                        ("total".to_owned(), COMMANDS.len().to_string()),
+                                    ],
+                                    &format!("{} of {}", palette.visible.len(), COMMANDS.len()),
+                                ))
+                                .key("command-palette-count")
+                                .font(theme.detail)
+                                .color(theme.muted),
                             ),
                     )
                     .child(field)
@@ -829,6 +886,16 @@ pub fn view<S: WindowHost>(
         )
 }
 
+fn localized_reason(reason: &'static str) -> String {
+    match reason {
+        NO_DOCUMENT_REASON => crate::i18n::tr("command_palette.reason_no_doc"),
+        NOTHING_TO_UNDO_REASON => crate::i18n::tr("command_palette.reason_nothing_undo"),
+        NOTHING_TO_REDO_REASON => crate::i18n::tr("command_palette.reason_nothing_redo"),
+        PLUGIN_DISABLED_REASON => crate::i18n::tr("command_palette.reason_plugin_disabled"),
+        other => other.to_owned(),
+    }
+}
+
 fn command_row<S: WindowHost>(
     state: &impl WorkbenchRead,
     spec: &'static CommandSpec,
@@ -838,23 +905,21 @@ fn command_row<S: WindowHost>(
     sink: Sink<S>,
 ) -> El {
     let command = spec.command;
-    let reason = availability(state, command).err();
+    let title = spec.display_title();
+    let reason = availability(state, command).err().map(localized_reason);
     let enabled = reason.is_none();
-    let label = reason.map_or_else(
-        || spec.title.to_owned(),
-        |reason| format!("{}, unavailable: {reason}", spec.title),
+    let label = reason.as_ref().map_or_else(
+        || title.clone(),
+        |reason| format!("{title}, unavailable: {reason}"),
     );
-    let trailing = reason.map_or_else(
-        || {
-            state
-                .window()
-                .settings_panel
-                .keybindings()
-                .label(command.id())
-                .unwrap_or_else(|| spec.shortcut().unwrap_or_default().to_owned())
-        },
-        str::to_owned,
-    );
+    let trailing = reason.unwrap_or_else(|| {
+        state
+            .window()
+            .settings_panel
+            .keybindings()
+            .label(command.id())
+            .unwrap_or_else(|| spec.shortcut().unwrap_or_default().to_owned())
+    });
     row()
         .key(row_key(command))
         .role("option")
@@ -878,7 +943,7 @@ fn command_row<S: WindowHost>(
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |host: &mut S, tx| run(host, tx, command, &lens, &sink))
         .child(
-            text(spec.title)
+            text(title)
                 .font(theme.ui)
                 .color(if enabled { theme.ink } else { theme.muted })
                 .truncate()
@@ -895,23 +960,22 @@ fn command_row<S: WindowHost>(
 }
 
 fn no_matches(query: &str, theme: WorkbenchTheme) -> El {
+    let heading = crate::i18n::text(
+        "command_palette.no_match_for",
+        &[("query".to_owned(), query.to_owned())],
+        &format!("No commands match “{query}”"),
+    );
+    let hint = crate::i18n::tr("command_palette.no_match_hint");
     col()
         .key(EMPTY_KEY)
         .role("status")
-        .label(format!(
-            "No commands match “{query}”. Try a command name, alias or exact ID."
-        ))
+        .label(format!("{heading}. {hint}"))
         .w_full()
         .px(12.0)
         .py(22.0)
+        .child(text(heading).font(theme.ui).color(theme.ink).wrap())
         .child(
-            text(format!("No commands match “{query}”"))
-                .font(theme.ui)
-                .color(theme.ink)
-                .wrap(),
-        )
-        .child(
-            text("Try a command name, alias or exact ID.")
+            text(hint)
                 .font(theme.detail)
                 .color(theme.muted)
                 .wrap()

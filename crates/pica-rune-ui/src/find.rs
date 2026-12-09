@@ -233,12 +233,23 @@ impl FindPanel {
             return error.clone();
         }
         if self.query.text.is_empty() {
-            return "Type to find in the document".to_owned();
+            return crate::i18n::tr("find.type_to_find");
         }
         match (self.total, self.active) {
-            (0, _) => "No results".to_owned(),
-            (total, Some(active)) => format!("{active} of {total}"),
-            (total, None) => format!("{total} found"),
+            (0, _) => crate::i18n::tr("find.no_results"),
+            (total, Some(active)) => crate::i18n::text(
+                "find.of_total",
+                &[
+                    ("active".to_owned(), active.to_string()),
+                    ("total".to_owned(), total.to_string()),
+                ],
+                &format!("{active} of {total}"),
+            ),
+            (total, None) => crate::i18n::text(
+                "find.found",
+                &[("total".to_owned(), total.to_string())],
+                &format!("{total} found"),
+            ),
         }
     }
 
@@ -472,11 +483,9 @@ pub fn view<S: 'static>(
     let query_input = text_input(&panel.query, theme.ui)
         .key(QUERY_KEY)
         .role("textbox")
-        .label("Find query")
-        .help(
-            "Enter finds the next match. Shift+Enter finds the previous match. Escape closes Find.",
-        )
-        .placeholder("Find in document", theme.muted)
+        .label(crate::i18n::tr("find.placeholder_find"))
+        .help(crate::i18n::tr("find.next"))
+        .placeholder(crate::i18n::tr("find.placeholder_find_doc"), theme.muted)
         .single_line()
         .input_mode(InputMode::Search)
         .color(theme.ink)
@@ -528,9 +537,12 @@ pub fn view<S: 'static>(
     let replacement_input = text_input(&panel.replacement, theme.ui)
         .key(REPLACEMENT_KEY)
         .role("textbox")
-        .label("Replacement text")
-        .help("Enter replaces the active match. Shift+Enter replaces all matches. Escape closes Find.")
-        .placeholder("Replace with", theme.muted)
+        .label(crate::i18n::tr("find.placeholder_replace"))
+        .help(crate::i18n::tr("find.replace_tooltip"))
+        .placeholder(
+            crate::i18n::tr("find.placeholder_replace_with"),
+            theme.muted,
+        )
         .single_line()
         .input_mode(InputMode::Text)
         .color(theme.ink)
@@ -599,7 +611,7 @@ pub fn view<S: 'static>(
             IconButton::new(&glyphs::CHEVRON_UP)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .label("Previous match")
+                .label(crate::i18n::tr("find.previous"))
                 .on_press_tx(move |host, tx| previous(host, tx))
                 .build(&kit)
                 .key(PREVIOUS_KEY),
@@ -608,7 +620,7 @@ pub fn view<S: 'static>(
             IconButton::new(&glyphs::CHEVRON_DOWN)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .label("Next match")
+                .label(crate::i18n::tr("find.next"))
                 .on_press_tx(move |host, tx| next(host, tx))
                 .build(&kit)
                 .key(NEXT_KEY),
@@ -617,7 +629,7 @@ pub fn view<S: 'static>(
         .child(toggle_button::<S>(
             CASE_KEY,
             "Aa",
-            "Case sensitive".to_owned(),
+            crate::i18n::tr("find.case"),
             options.case_sensitive,
             theme,
             Rc::clone(&lens),
@@ -627,7 +639,7 @@ pub fn view<S: 'static>(
         .child(toggle_button::<S>(
             WORD_KEY,
             "Ab",
-            "Whole word".to_owned(),
+            crate::i18n::tr("find.whole_word"),
             options.whole_word,
             theme,
             Rc::clone(&lens),
@@ -637,7 +649,7 @@ pub fn view<S: 'static>(
         .child(toggle_button::<S>(
             REGEX_KEY,
             ".*",
-            "Regular expression".to_owned(),
+            crate::i18n::tr("find.regex"),
             options.regex,
             theme,
             Rc::clone(&lens),
@@ -648,7 +660,7 @@ pub fn view<S: 'static>(
             IconButton::new(&glyphs::CLOSE)
                 .variant(IconButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
-                .label("Close find")
+                .label(crate::i18n::tr("find.close"))
                 .on_press_tx(move |host, tx| close(host, tx))
                 .build(&kit)
                 .key(CLOSE_KEY),
@@ -660,19 +672,19 @@ pub fn view<S: 'static>(
         .gap(6.0)
         .child(replacement)
         .child(
-            Button::new("Replace")
+            Button::new(crate::i18n::tr("find.replace"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
-                .help("Replace the active match")
+                .help(crate::i18n::tr("find.replace_tooltip"))
                 .on_press_tx(move |host, tx| replace(host, tx))
                 .build(&kit)
                 .key(REPLACE_KEY),
         )
         .child(
-            Button::new("Replace all")
+            Button::new(crate::i18n::tr("find.replace_all_label"))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .help("Replace every match in one undo step")
+                .help(crate::i18n::tr("find.replace_all_tooltip"))
                 .on_press_tx(move |host, tx| replace_all(host, tx))
                 .build(&kit)
                 .key(REPLACE_ALL_KEY),
@@ -1421,7 +1433,7 @@ mod tests {
         assert_eq!(runtime.state.panel.total(), 2);
         assert_eq!(
             element(&runtime, CASE_KEY).label.as_deref(),
-            Some("Case sensitive, off")
+            Some("Match Case, off")
         );
 
         runtime.click(CASE_KEY);
@@ -1430,7 +1442,7 @@ mod tests {
         assert_eq!(runtime.state.panel.total(), 1);
         assert_eq!(
             element(&runtime, CASE_KEY).label.as_deref(),
-            Some("Case sensitive, on")
+            Some("Match Case, on")
         );
 
         runtime.click(REPLACE_KEY);

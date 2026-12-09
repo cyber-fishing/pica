@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pica_github::{Client as GitHubClient, Endpoints as GitHubEndpoints};
-use pica_mcp::{McpServer, ServerConfig};
+use pica_mcp::{PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome};
 use pica_publish::{
     MemoryCredentials, PublishContext, PublishService, Registry as PublishRegistry,
 };
@@ -23,8 +23,7 @@ use pica_workbench::tasks::{
     TaskToken,
 };
 use pica_workspace::{
-    DiskState, DocumentId, OpenStart, RecoveryDraft, WorkspaceConfig, WorkspacePath,
-    WorkspaceSession,
+    DiskState, DocumentId, OpenStart, RecoveryDraft, WorkspacePath, WorkspaceSession,
 };
 use rune::{Tx, Waker};
 
@@ -42,7 +41,10 @@ use crate::github_panel::{
     DocsPublishContext, GitHubHostAction, GitHubHostState, GitHubNoticeKind,
 };
 use crate::i18n::LocaleHost;
-use crate::ipc_mcp_host::{IpcEvent, SingleInstanceHost, WorkspacePool, map_write_mode};
+use crate::ipc_mcp_host::{
+    IpcEvent, LiveWorkspace, SingleInstanceHost, WorkspacePool, map_write_mode,
+    parse_write_mode_override,
+};
 use crate::media_import::{
     ImportEvent, MediaImportHost, commit_imported_references, partition_dropped_files,
 };
@@ -188,31 +190,30 @@ pub(crate) struct AppSubsystems {
     pub(crate) islands: RichIslandHub,
     /// App-wide GitHub OAuth account, device flow, repo creation, and Docs Site publish.
     pub(crate) github: GitHubHostState,
-    /// Shared MCP server backing Agent Review Center and Live-Attached MCP sessions.
-    pub(crate) mcp_server: McpServer,
+    /// Session-scoped in-memory publish credentials shared across Publish sidebar and wizard.
+    pub(crate) publish_credentials: Arc<MemoryCredentials>,
+    /// Process-wide shared user keybindings (`keybindings.toml`) synced across windows.
+    pub(crate) keybindings: crate::keybindings::SharedKeybindings,
+    /// Rune [`AppHandle`] for dynamic native macOS/Win32 menu bar rebuilds.
+    pub(crate) app_handle: std::rc::Rc<std::cell::RefCell<Option<rune::AppHandle<WorkbenchState>>>>,
+    /// Last native-menu state fingerprint pushed through [`rune::AppHandle::set_menu`].
+    pub(crate) last_menu_signature: Option<u64>,
     /// macOS 2-second double-`Cmd+Q` quit confirmation state.
     pub(crate) quit_confirmation: QuitConfirmation<String>,
 }
 
 impl AppSubsystems {
-    /// Initializes application-wide subsystems for `workspace_root`.
+    /// Initializes application-wide subsystems.
     pub(crate) fn new(
-        workspace_root: &Path,
         settings: &Settings,
         isolated: bool,
-    ) -> Result<Self, WorkbenchError> {
+        single_instance: Option<SingleInstanceHost>,
+    ) -> Self {
         let locale = if isolated {
             LocaleHost::isolated(settings.general.language)
         } else {
             LocaleHost::new(settings.general.language)
         };
-        let mcp_workspace = WorkspaceSession::open(workspace_root, WorkspaceConfig::default())?;
-        let mcp_config = ServerConfig {
-            mode: map_write_mode(settings.mcp.write_mode),
-            ..ServerConfig::default()
-        };
-        let mut mcp_server = McpServer::new(mcp_workspace, mcp_config);
-        mcp_server.set_agent_review(settings.mcp.allow_agent_review);
 
         let github = if isolated {
             GitHubHostState::new(Arc::new(
@@ -227,19 +228,27 @@ impl AppSubsystems {
             gh
         };
         let single_instance = if isolated {
-            None
+            single_instance
         } else {
-            SingleInstanceHost::acquire_user().ok()
+            single_instance.or_else(|| SingleInstanceHost::acquire_user().ok())
         };
-        Ok(Self {
+        let keybindings = if isolated {
+            crate::keybindings::KeybindingsHost::shared_in_memory()
+        } else {
+            crate::keybindings::KeybindingsHost::shared_user()
+        };
+        Self {
             locale,
             workspace_pool: WorkspacePool::default(),
             single_instance,
             islands: RichIslandHub::new(),
             github,
-            mcp_server,
+            publish_credentials: Arc::new(MemoryCredentials::new()),
+            keybindings,
+            app_handle: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            last_menu_signature: None,
             quit_confirmation: QuitConfirmation::default(),
-        })
+        }
     }
 
     /// Installs the Rune [`Waker`] into app-level background hosts.
@@ -344,6 +353,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) staged_open: StagedOpenHost,
     /// Active Task Center token for an in-flight staged open, if any.
     pub(crate) staged_open_token: Option<TaskToken>,
+    /// Live cancellable Task Center tokens keyed by subsystem [`TaskKind`].
+    pub(crate) tracked_tasks: Vec<(TaskKind, TaskToken)>,
+    /// Last per-document save failure message shown in Document Location bar with Retry.
+    pub(crate) save_errors: BTreeMap<DocumentId, String>,
     /// Non-Markdown file passed on the CLI to open once the app is ready.
     pub(crate) pending_initial_file: Option<String>,
     /// Active Save / Don't Save / Cancel modal prompt.
@@ -379,7 +392,8 @@ impl WindowSubsystems {
         let config = *workspace.config();
         let site_enabled = settings.plugins.enabled(plugin_ids::SITE_PUBLISHING);
         let mut files_panel = FilesPanel::new(workspace, site_enabled);
-        let folder_browser = FolderBrowserState::new(workspace);
+        let mut folder_browser = FolderBrowserState::new(workspace);
+        folder_browser.set_open_gesture(settings.files.open_gesture);
 
         let mut problems = ProblemsState::new();
         problems.set_enabled(settings.plugins.enabled(plugin_ids::MARKDOWN_CHECKS));
@@ -463,6 +477,8 @@ impl WindowSubsystems {
             startup_ready_done: isolated,
             staged_open: StagedOpenHost::new(),
             staged_open_token: None,
+            tracked_tasks: Vec::new(),
+            save_errors: BTreeMap::new(),
             pending_initial_file: None,
             unsaved_prompt: None,
             discard_recovery_confirm: None,
@@ -501,13 +517,13 @@ impl WindowSubsystems {
     }
 
     /// Synchronizes visibility gates when switching sidebar tabs or surfaces.
-    pub(crate) fn sync_visibility(&mut self, workspace: &WorkspaceSession, mcp: &mut McpServer) {
+    pub(crate) fn sync_visibility(&mut self, workspace: &mut LiveWorkspace) {
         let folder_visible = self.active_surface == ActiveSurface::FolderBrowser;
         self.folder_browser.set_visible(folder_visible);
         let problems_visible = self.active_surface == ActiveSurface::Problems;
         self.problems.set_visible(problems_visible, workspace);
         let review_visible = self.active_surface == ActiveSurface::Review;
-        self.review.set_visible(review_visible, mcp);
+        self.review.set_visible(review_visible, workspace.mcp_mut());
         let git_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Git;
         self.git_panel.set_visible(git_visible);
         let pub_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Publish;
@@ -527,8 +543,7 @@ impl WindowSubsystems {
         &mut self,
         transition: &PluginTransition,
         settings: &Settings,
-        workspace: &WorkspaceSession,
-        mcp: &mut McpServer,
+        workspace: &mut LiveWorkspace,
     ) {
         for &plugin_id in &transition.disabled {
             self.tasks.retire_plugin(plugin_id);
@@ -600,7 +615,7 @@ impl WindowSubsystems {
             workspace,
             settings.plugins.enabled(plugin_ids::SITE_PUBLISHING),
         );
-        self.sync_visibility(workspace, mcp);
+        self.sync_visibility(workspace);
     }
 }
 
@@ -687,18 +702,25 @@ pub(crate) fn poll_all(
         reconcile_open_documents(state, window_key, tx);
     }
 
-    // Poll Unix single-instance IPC (desktop open requests & Live MCP frames).
+    // Poll Unix single-instance & CLI control-plane IPC.
     let applied_settings = state
         .windows
         .get(window_key)
         .map(|w| w.settings_panel.applied_settings())
         .unwrap_or_default();
-    let live_mcp_enabled = applied_settings.plugins.enabled(plugin_ids::LIVE_MCP);
+    state
+        .workspace
+        .mcp_mut()
+        .set_mode(map_write_mode(applied_settings.mcp.write_mode));
+    state
+        .workspace
+        .mcp_mut()
+        .set_agent_review(applied_settings.mcp.allow_agent_review);
     let ipc_events = state
         .app
         .single_instance
         .as_ref()
-        .map(|ipc| ipc.poll(live_mcp_enabled, &applied_settings.mcp.credentials))
+        .map(SingleInstanceHost::poll)
         .unwrap_or_default();
     for event in ipc_events {
         changed = true;
@@ -707,15 +729,32 @@ pub(crate) fn poll_all(
                 tx.focus_window(window_key);
             }
             IpcEvent::OpenPath(path) => {
-                if let Some(rel) = path.to_str() {
-                    let _ = open_workspace_path(state, window_key, rel, false, tx);
-                }
+                open_recent_path(state, window_key, &path, tx);
+                tx.focus_window(window_key);
             }
-            IpcEvent::LiveMcpMessage { payload, .. } => {
-                let _ = state.app.mcp_server.handle_live_message(1, &payload);
-                if let Some(w) = state.windows.get_mut(window_key) {
-                    w.sub.review.notify_changed(&mut state.app.mcp_server);
-                }
+            IpcEvent::CliCommand {
+                workspace,
+                command,
+                args,
+                client,
+                mode,
+                mut conn,
+            } => {
+                let result = handle_cli_command(
+                    state,
+                    window_key,
+                    workspace.as_deref(),
+                    &command,
+                    args,
+                    client.as_deref(),
+                    mode.as_deref(),
+                    tx,
+                );
+                let response = match result {
+                    Ok(data) => pica_ipc::Response::CommandResult { data },
+                    Err((code, message)) => pica_ipc::Response::Error { code, message },
+                };
+                let _ = conn.respond(&response);
             }
         }
     }
@@ -777,6 +816,10 @@ pub(crate) fn poll_all(
             .sub
             .git_panel
             .set_push_command(applied.git.push_command);
+        window
+            .sub
+            .folder_browser
+            .set_open_gesture(applied.files.open_gesture);
 
         // Outline sync for active document.
         let active_id = window.pane.tabs().active();
@@ -874,7 +917,7 @@ pub(crate) fn poll_all(
         changed |= window.sub.quick_open.poll();
         changed |= window.sub.folder_browser.poll();
         changed |= window.sub.problems.poll(&state.workspace);
-        let review_actions = window.sub.review.poll(&mut state.app.mcp_server);
+        let review_actions = window.sub.review.poll(state.workspace.mcp_mut());
         if !review_actions.is_empty() {
             changed = true;
             for action in review_actions {
@@ -934,20 +977,26 @@ pub(crate) fn poll_all(
                 }
                 payload
             });
-            if matches!(event, ExportTerminalEvent::Succeeded { .. }) {
-                let tok = window.sub.tasks.begin(
-                    TaskKind::Export,
-                    TaskScope::Workspace,
-                    toast.message.clone(),
-                );
-                window.sub.tasks.finish(
-                    tok,
-                    Completion::Succeeded,
-                    toast.message.clone(),
-                    Vec::new(),
-                    action.clone().into_iter().collect::<Vec<_>>(),
-                );
-            }
+            let completion = match &event {
+                ExportTerminalEvent::Succeeded { .. } => Completion::Succeeded,
+                ExportTerminalEvent::Cancelled => Completion::Cancelled,
+                ExportTerminalEvent::Failed { .. } => Completion::Failed,
+            };
+            let tok = take_tracked_task(&mut window.sub.tracked_tasks, TaskKind::Export)
+                .unwrap_or_else(|| {
+                    window.sub.tasks.begin(
+                        TaskKind::Export,
+                        TaskScope::Plugin(plugin_ids::DOCUMENT_EXPORT),
+                        toast.message.clone(),
+                    )
+                });
+            window.sub.tasks.finish(
+                tok,
+                completion,
+                toast.message.clone(),
+                Vec::new(),
+                action.clone().into_iter().collect::<Vec<_>>(),
+            );
             deferred_toasts.push(ToastItem {
                 severity,
                 title: toast.message,
@@ -975,10 +1024,26 @@ pub(crate) fn poll_all(
                 }
                 payload
             });
-            let _ = &event;
-            if matches!(event, SiteExportTerminalEvent::Succeeded { .. }) {
-                changed = true;
-            }
+            let completion = match &event {
+                SiteExportTerminalEvent::Succeeded { .. } => Completion::Succeeded,
+                SiteExportTerminalEvent::Cancelled => Completion::Cancelled,
+                SiteExportTerminalEvent::Failed { .. } => Completion::Failed,
+            };
+            let tok = take_tracked_task(&mut window.sub.tracked_tasks, TaskKind::SiteExport)
+                .unwrap_or_else(|| {
+                    window.sub.tasks.begin(
+                        TaskKind::SiteExport,
+                        TaskScope::Plugin(plugin_ids::SITE_PUBLISHING),
+                        toast.message.clone(),
+                    )
+                });
+            window.sub.tasks.finish(
+                tok,
+                completion,
+                toast.message.clone(),
+                Vec::new(),
+                action.clone().into_iter().collect::<Vec<_>>(),
+            );
             deferred_toasts.push(ToastItem {
                 severity,
                 title: toast.message,
@@ -987,6 +1052,64 @@ pub(crate) fn poll_all(
                 duration_secs: None,
             });
         }
+
+        // Keep live cancellable Task Center entries synchronized with active background jobs.
+        sync_tracked_task(
+            &mut window.sub.tasks,
+            &mut window.sub.tracked_tasks,
+            TaskKind::Export,
+            TaskScope::Plugin(plugin_ids::DOCUMENT_EXPORT),
+            window.sub.export_panel.is_running(),
+            crate::i18n::tr("menu.export"),
+        );
+        sync_tracked_task(
+            &mut window.sub.tasks,
+            &mut window.sub.tracked_tasks,
+            TaskKind::SiteExport,
+            TaskScope::Plugin(plugin_ids::SITE_PUBLISHING),
+            window.sub.site_export.is_active(),
+            crate::i18n::tr("site_export.exporting"),
+        );
+        sync_tracked_task(
+            &mut window.sub.tasks,
+            &mut window.sub.tracked_tasks,
+            TaskKind::Publish,
+            TaskScope::Plugin(plugin_ids::SITE_PUBLISHING),
+            window.sub.publish_wizard.is_busy(),
+            crate::i18n::tr("site_publish.title"),
+        );
+        sync_tracked_task(
+            &mut window.sub.tasks,
+            &mut window.sub.tracked_tasks,
+            TaskKind::Git,
+            TaskScope::Plugin(plugin_ids::GIT),
+            window.sub.git_panel.is_running(),
+            crate::i18n::tr("git.panel"),
+        );
+        sync_tracked_task(
+            &mut window.sub.tasks,
+            &mut window.sub.tracked_tasks,
+            TaskKind::Check,
+            TaskScope::Plugin(plugin_ids::MARKDOWN_CHECKS),
+            window.sub.problems.is_scanning(),
+            crate::i18n::tr("status.workspace_problems"),
+        );
+        sync_tracked_task(
+            &mut window.sub.tasks,
+            &mut window.sub.tracked_tasks,
+            TaskKind::Search,
+            TaskScope::Workspace,
+            window.search_host.is_searching(),
+            crate::i18n::tr("search.in_workspace"),
+        );
+        sync_tracked_task(
+            &mut window.sub.tasks,
+            &mut window.sub.tracked_tasks,
+            TaskKind::Import,
+            TaskScope::Workspace,
+            window.sub.media_import.is_busy() || window.sub.feishu.is_busy(),
+            crate::i18n::tr("menu.insert_image"),
+        );
 
         let feishu_actions = window
             .sub
@@ -1023,6 +1146,17 @@ pub(crate) fn poll_all(
                 Ok(pica_workspace::SaveOutcome::Saved) => {
                     window.sub.autosave.clear_conflict(doc_id);
                     window.sub.autosave.clear_failure(doc_id);
+                    window.sub.save_errors.remove(&doc_id);
+                    let notice_gen = window
+                        .sub
+                        .notifications
+                        .generation(doc_id, pica_workbench::NoticeKind::Save);
+                    window.sub.notifications.clear_for(
+                        doc_id,
+                        pica_workbench::NoticeKind::Save,
+                        notice_gen,
+                    );
+                    window.sub.files_panel.sync_open_documents(&state.workspace);
                     if let Some(rel) = state.workspace.document_path(doc_id).cloned() {
                         window.sub.recovery.discard(state.workspace.root(), &rel);
                     }
@@ -1032,6 +1166,22 @@ pub(crate) fn poll_all(
                 }
                 Err(pica_workspace::WorkspaceError::DiskChanged { .. }) => {
                     window.sub.autosave.mark_conflict(doc_id);
+                    window.sub.save_errors.remove(&doc_id);
+                    let path_str = state
+                        .workspace
+                        .document_path(doc_id)
+                        .map(|p| p.as_str().to_owned());
+                    window
+                        .sub
+                        .notifications
+                        .show_document(pica_workbench::NoticeDraft {
+                            document: Some(doc_id),
+                            kind: pica_workbench::NoticeKind::Conflict,
+                            severity: pica_workbench::NoticeSeverity::Warning,
+                            path: path_str,
+                            summary: crate::i18n::tr("save_state.conflict"),
+                            detail: crate::i18n::tr("save_state.conflict"),
+                        });
                     deferred_toasts.push(ToastItem {
                         severity: ToastSeverity::Warning,
                         title: crate::i18n::tr("save_state.conflict"),
@@ -1041,6 +1191,23 @@ pub(crate) fn poll_all(
                     });
                 }
                 Err(error) => {
+                    let err_text = error.to_string();
+                    window.sub.save_errors.insert(doc_id, err_text.clone());
+                    let path_str = state
+                        .workspace
+                        .document_path(doc_id)
+                        .map(|p| p.as_str().to_owned());
+                    window
+                        .sub
+                        .notifications
+                        .show_document(pica_workbench::NoticeDraft {
+                            document: Some(doc_id),
+                            kind: pica_workbench::NoticeKind::Save,
+                            severity: pica_workbench::NoticeSeverity::Error,
+                            path: path_str,
+                            summary: crate::i18n::tr("save_state.failed"),
+                            detail: err_text.clone(),
+                        });
                     let kind = match &error {
                         pica_workspace::WorkspaceError::Io { source, .. } => source.kind(),
                         _ => std::io::ErrorKind::Other,
@@ -1048,7 +1215,7 @@ pub(crate) fn poll_all(
                     if window.sub.autosave.should_report_failure(doc_id, kind) {
                         deferred_toasts.push(ToastItem {
                             severity: ToastSeverity::Error,
-                            title: error.to_string(),
+                            title: err_text,
                             description: None,
                             action: None,
                             duration_secs: None,
@@ -1115,10 +1282,11 @@ pub(crate) fn poll_all(
         }
 
         // Prune expired 5s Agent edit highlights and schedule wake for the next expiry.
-        if let Some(doc_id) = active_id
-            && let Some(doc) = state.workspace.document_mut(doc_id)
-            && window.sub.agent_decorations.prune_expired(doc, now_inst)
-        {
+        if window.sub.agent_decorations.prune_expired_in_workspace(
+            &mut state.workspace,
+            active_id,
+            now_inst,
+        ) {
             changed = true;
         }
         if let Some(expiry) = window.sub.agent_decorations.next_expiry() {
@@ -1252,9 +1420,6 @@ pub(crate) fn poll_all(
             .map(|w| w.settings_panel.applied_settings())
             .unwrap_or_default();
         state.app.islands.apply_plugin_transition(&transition);
-        if transition.is_disabled(plugin_ids::LIVE_MCP) {
-            let _ = state.app.mcp_server.end_all_live_sessions();
-        }
         state
             .app
             .github
@@ -1263,12 +1428,9 @@ pub(crate) fn poll_all(
             state.app.github.teardown();
         }
         for window in state.windows.values_mut() {
-            window.sub.apply_plugin_transition(
-                &transition,
-                &applied,
-                &state.workspace,
-                &mut state.app.mcp_server,
-            );
+            window
+                .sub
+                .apply_plugin_transition(&transition, &applied, &mut state.workspace);
         }
     }
 
@@ -1289,7 +1451,93 @@ pub(crate) fn poll_all(
         dispatch_resource_action(state, window_key, action, tx);
     }
 
+    sync_native_menu(state, window_key);
     changed
+}
+
+/// Captures a [`crate::menus::MenuSnapshot`] for `window_key`.
+pub(crate) fn build_menu_snapshot(
+    state: &WorkbenchState,
+    window_key: &str,
+) -> crate::menus::MenuSnapshot {
+    let target = crate::workbench_chrome::active_action_target(state, window_key);
+    let Some(window) = state.windows.get(window_key) else {
+        return crate::menus::MenuSnapshot {
+            open_menu: None,
+            plugins: pica_settings::PluginSettings::default(),
+            target,
+            recents: Vec::new(),
+            can_undo: false,
+            can_redo: false,
+            can_go_back: false,
+            can_go_forward: false,
+            has_closed_tab: false,
+            can_split: true,
+            can_close_pane: false,
+            sidebar_visible: true,
+        };
+    };
+    let active_doc = window.pane.tabs().active();
+    let (can_undo, can_redo) = active_doc
+        .and_then(|id| state.workspace.document(id))
+        .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
+    crate::menus::MenuSnapshot {
+        open_menu: window.sub.open_menu.clone(),
+        plugins: window.settings_panel.applied_settings().plugins,
+        target,
+        recents: window.sub.session_persistence.app_state.recents().to_vec(),
+        can_undo,
+        can_redo,
+        can_go_back: window.sub.dock.history.has_previous(),
+        can_go_forward: window.sub.dock.history.has_next(),
+        has_closed_tab: !window.sub.dock.closed.is_empty(),
+        can_split: window.sub.dock.can_split(),
+        can_close_pane: window.sub.dock.pane_count() > 1,
+        sidebar_visible: !window.sub.sidebar_collapsed,
+    }
+}
+
+/// Rebuilds the native OS menu bar via [`rune::AppHandle::set_menu`] whenever
+/// language, keybindings, plugins, recents, or active document capabilities change.
+pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
+    use std::hash::{Hash as _, Hasher as _};
+    let Some(handle) = state.app.app_handle.borrow().clone() else {
+        return;
+    };
+    let snapshot = build_menu_snapshot(state, window_key);
+    let kb_gen = state.app.keybindings.borrow().generation();
+    let locale_epoch = state.app.locale.epoch();
+
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    locale_epoch.hash(&mut hasher);
+    kb_gen.hash(&mut hasher);
+    format!("{:?}", snapshot.plugins).hash(&mut hasher);
+    format!("{:?}", snapshot.target).hash(&mut hasher);
+    snapshot.recents.len().hash(&mut hasher);
+    for recent in snapshot.recents.iter().take(10) {
+        recent.path.hash(&mut hasher);
+    }
+    snapshot.can_undo.hash(&mut hasher);
+    snapshot.can_redo.hash(&mut hasher);
+    snapshot.can_go_back.hash(&mut hasher);
+    snapshot.can_go_forward.hash(&mut hasher);
+    snapshot.has_closed_tab.hash(&mut hasher);
+    snapshot.can_split.hash(&mut hasher);
+    snapshot.can_close_pane.hash(&mut hasher);
+    snapshot.sidebar_visible.hash(&mut hasher);
+    let sig = hasher.finish();
+
+    if state.app.last_menu_signature == Some(sig) {
+        return;
+    }
+    state.app.last_menu_signature = Some(sig);
+    let kb = state.app.keybindings.borrow();
+    let items = crate::menus::native_menu_items::<WorkbenchState>(&snapshot, &kb, |s, cmd, tx| {
+        let key = WorkbenchState::event_key(tx).to_owned();
+        dispatch_menu_command(s, &key, cmd, tx);
+    });
+    drop(kb);
+    let _ = handle.set_menu(items);
 }
 
 /// Smart workspace path router: opens directories in Folder Browser, Markdown
@@ -1417,9 +1665,7 @@ pub(crate) fn open_workspace_path(
                 .sub
                 .session_persistence
                 .record_recent(abs.clone(), pica_settings::RecentKind::File);
-            window
-                .sub
-                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            window.sub.sync_visibility(&mut state.workspace);
         }
         mark_session_dirty(state, window_key);
         return Ok(());
@@ -1465,8 +1711,9 @@ pub(crate) fn open_workspace_path(
             .session_persistence
             .record_recent(abs, pica_settings::RecentKind::File);
         window
-            .sub
-            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            .settings_panel
+            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
+        window.sub.sync_visibility(&mut state.workspace);
     }
     mark_session_dirty(state, window_key);
     Ok(())
@@ -1487,8 +1734,9 @@ pub(crate) fn open_folder_browser(
         window.sub.active_surface = ActiveSurface::FolderBrowser;
         window.sub.dock.open_singleton(PaneTab::Folders);
         window
-            .sub
-            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            .settings_panel
+            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
+        window.sub.sync_visibility(&mut state.workspace);
     }
 }
 
@@ -1508,8 +1756,9 @@ pub(crate) fn select_sidebar_tab(
             window.search_open = tab == SidebarTab::Search;
         }
         window
-            .sub
-            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            .settings_panel
+            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
+        window.sub.sync_visibility(&mut state.workspace);
     }
     if tab == SidebarTab::Search {
         tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
@@ -1526,8 +1775,25 @@ pub(crate) fn dispatch_command_effect(
     match effect {
         CommandEffect::NewWindow => crate::window::open_workspace_window(state, tx),
         CommandEffect::Find => {
-            state.route(window_key, |window| window.window.find.open());
-            tx.focus(crate::find::QUERY_KEY, false);
+            let active_pdf =
+                state
+                    .windows
+                    .get(window_key)
+                    .and_then(|w| match &w.sub.active_surface {
+                        ActiveSurface::Pdf(path) => Some(path.clone()),
+                        _ => None,
+                    });
+            if let Some(pdf_path) = active_pdf {
+                if let Some(window) = state.windows.get_mut(window_key)
+                    && let Some(pdf) = window.sub.pdf_tabs.get_mut(&pdf_path)
+                {
+                    pdf.open_find(Some(tx));
+                }
+                tx.focus_when_shown(crate::pdf_viewer::PDF_FIND_INPUT_KEY, false);
+            } else {
+                state.route(window_key, |window| window.window.find.open());
+                tx.focus(crate::find::QUERY_KEY, false);
+            }
         }
         CommandEffect::Quit => crate::window::request_workspace_quit(state, tx),
         CommandEffect::WorkspaceSearch => {
@@ -1535,9 +1801,7 @@ pub(crate) fn dispatch_command_effect(
                 window.search_open = true;
                 window.sub.sidebar_collapsed = false;
                 window.sub.sidebar_tab = SidebarTab::Search;
-                window
-                    .sub
-                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                window.sub.sync_visibility(&mut state.workspace);
             }
             tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
         }
@@ -1628,8 +1892,7 @@ pub(crate) fn dispatch_command_effect(
                                 pane.open_tab(tab, false, None);
                             }
                             sync_active_surface_from_dock(w);
-                            w.sub
-                                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                            w.sub.sync_visibility(&mut state.workspace);
                         }
                     }
                     mark_session_dirty(state, window_key);
@@ -1648,9 +1911,7 @@ pub(crate) fn dispatch_command_effect(
                 && window.sub.dock.focus_next_pane()
             {
                 sync_active_surface_from_dock(window);
-                window
-                    .sub
-                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                window.sub.sync_visibility(&mut state.workspace);
                 focused_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
             }
             if focused_doc {
@@ -1687,8 +1948,9 @@ pub(crate) fn dispatch_command_effect(
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.sidebar_collapsed = !window.sub.sidebar_collapsed;
                 window
-                    .sub
-                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                    .settings_panel
+                    .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
+                window.sub.sync_visibility(&mut state.workspace);
             }
         }
         CommandEffect::ToggleNotifications => {
@@ -1702,9 +1964,7 @@ pub(crate) fn dispatch_command_effect(
                 window.settings_panel.set_open(false);
                 window.sub.active_surface = ActiveSurface::Problems;
                 window.sub.dock.open_singleton(PaneTab::Problems);
-                window
-                    .sub
-                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                window.sub.sync_visibility(&mut state.workspace);
             }
         }
         CommandEffect::OpenReview => {
@@ -1712,9 +1972,7 @@ pub(crate) fn dispatch_command_effect(
                 window.settings_panel.set_open(false);
                 window.sub.active_surface = ActiveSurface::Review;
                 window.sub.dock.open_singleton(PaneTab::Review);
-                window
-                    .sub
-                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                window.sub.sync_visibility(&mut state.workspace);
             }
         }
         CommandEffect::OpenGit => select_sidebar_tab(state, window_key, SidebarTab::Git, tx),
@@ -1761,6 +2019,11 @@ pub(crate) fn dispatch_menu_command(
             dispatch_action_id(state, window_key, action_id, tx);
         }
         MenuCommand::About => {
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window
+                    .settings_panel
+                    .set_active_section(Some(crate::settings_sections::SettingsSection::About));
+            }
             dispatch_command_effect(state, window_key, CommandEffect::Settings, tx);
         }
         MenuCommand::Quit => crate::window::request_workspace_quit(state, tx),
@@ -1791,24 +2054,7 @@ pub(crate) fn dispatch_menu_command(
             dispatch_command_effect(state, window_key, CommandEffect::NewNote, tx);
         }
         MenuCommand::Save => {
-            state.route(window_key, |w| {
-                let _ = w.save_active();
-            });
-            if let Some(doc_id) = state
-                .windows
-                .get(window_key)
-                .and_then(|w| w.pane.tabs().active())
-                && !state
-                    .workspace
-                    .document(doc_id)
-                    .is_some_and(pica_editor::DocumentSession::is_dirty)
-                && let Some(rel) = state.workspace.document_path(doc_id).cloned()
-                && let Some(window) = state.windows.get_mut(window_key)
-            {
-                window.sub.autosave.clear_conflict(doc_id);
-                window.sub.hidden_conflict_docs.remove(&doc_id);
-                window.sub.recovery.discard(state.workspace.root(), &rel);
-            }
+            save_active_document_with_feedback(state, window_key, tx);
         }
         MenuCommand::SaveAs => {
             open_save_as_dialog(state, window_key, None, tx);
@@ -1884,6 +2130,27 @@ pub(crate) fn dispatch_menu_command(
             }
         }
         MenuCommand::ZoomIn | MenuCommand::ZoomOut | MenuCommand::ZoomReset => {
+            let active_pdf =
+                state
+                    .windows
+                    .get(window_key)
+                    .and_then(|w| match &w.sub.active_surface {
+                        ActiveSurface::Pdf(path) => Some(path.clone()),
+                        _ => None,
+                    });
+            if let Some(pdf_path) = active_pdf {
+                if let Some(window) = state.windows.get_mut(window_key)
+                    && let Some(pdf) = window.sub.pdf_tabs.get_mut(&pdf_path)
+                {
+                    match command {
+                        MenuCommand::ZoomIn => pdf.zoom_in(Some(tx)),
+                        MenuCommand::ZoomOut => pdf.zoom_out(Some(tx)),
+                        _ => pdf.set_zoom(crate::pdf_viewer::PdfZoomMode::FitWidth, Some(tx)),
+                    }
+                }
+                mark_session_dirty(state, window_key);
+                return;
+            }
             let step = match command {
                 MenuCommand::ZoomIn => pica_settings::ZoomStep::In,
                 MenuCommand::ZoomOut => pica_settings::ZoomStep::Out,
@@ -2103,7 +2370,15 @@ pub(crate) fn dispatch_files_action(
 ) {
     match action {
         FilesAction::OpenFile(path) => {
-            let _ = open_workspace_path(state, window_key, &path, false, tx);
+            let open_new_window = state.windows.get(window_key).is_some_and(|w| {
+                w.settings_panel.applied_settings().files.open_location
+                    == pica_settings::FileOpenLocation::NewWindow
+            });
+            if open_new_window {
+                crate::window::open_workspace_window_with_path(state, Some(&path), tx);
+            } else {
+                let _ = open_workspace_path(state, window_key, &path, false, tx);
+            }
         }
         FilesAction::PreviewFile(path) => {
             let _ = open_workspace_path(state, window_key, &path, true, tx);
@@ -2191,6 +2466,15 @@ pub(crate) fn dispatch_folder_action(
             }
         }
         FolderAction::OpenFile { path, preview } => {
+            let open_new_window = !preview
+                && state.windows.get(window_key).is_some_and(|w| {
+                    w.settings_panel.applied_settings().files.open_location
+                        == pica_settings::FileOpenLocation::NewWindow
+                });
+            if open_new_window {
+                crate::window::open_workspace_window_with_path(state, Some(&path), tx);
+                return;
+            }
             let folder = state
                 .windows
                 .get(window_key)
@@ -2269,19 +2553,37 @@ pub(crate) fn dispatch_pdf_action(
             tx.copy(content);
         }
         PdfAction::InsertPageLink { path, page } => {
+            let mut inserted = false;
             if let Some(active_id) = state
                 .windows
                 .get(window_key)
                 .and_then(|w| w.pane.tabs().active())
                 && let Some(from) = state.workspace.document_path(active_id).cloned()
+                && from.is_markdown()
             {
                 let name = path.file_name();
                 if let Some(link) =
                     pica_workbench::links::relative_pdf_link(&from, &path, page, name)
                 {
                     state.route(window_key, |w| {
-                        let _ = w.insert_text(&link);
+                        inserted = w.insert_text(&link);
                     });
+                }
+            }
+            if let Some(window) = state.windows.get_mut(window_key) {
+                if inserted {
+                    let msg = crate::i18n::text(
+                        "shell.pdf_link_inserted",
+                        &[("page".to_owned(), page.to_string())],
+                        &format!("Inserted link to PDF page {page}"),
+                    );
+                    window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
+                } else {
+                    window.sub.toasts.push_warning(
+                        crate::i18n::tr("shell.pdf_link_no_note"),
+                        tx.clock(),
+                        Some(tx),
+                    );
                 }
             }
         }
@@ -2373,8 +2675,9 @@ pub(crate) fn open_source_text_path(
             .problems
             .set_active_document(Some(id), &state.workspace);
         window
-            .sub
-            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            .settings_panel
+            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
+        window.sub.sync_visibility(&mut state.workspace);
     }
     tx.focus(crate::view::EDITOR_KEY, false);
     Ok(())
@@ -2474,9 +2777,10 @@ pub(crate) fn dispatch_review_command(
         Some(window) => window
             .sub
             .review
-            .handle_command(command, &mut state.app.mcp_server),
+            .handle_command(command, state.workspace.mcp_mut()),
         None => return,
     };
+    drain_live_workspace_effects(state, window_key, tx);
     for action in actions {
         match action {
             ReviewAction::RevealHunk {
@@ -2581,6 +2885,9 @@ pub(crate) fn dispatch_github_action(
         GitHubHostAction::DocsSitePublished { url, .. } => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.publish_sidebar.refresh();
+                window
+                    .settings_panel
+                    .set_last_publish_summary(Some(format!("GitHub Pages · {url}")));
                 window.sub.toasts.push_with_action(
                     ToastSeverity::Success,
                     crate::i18n::tr("tasks.succeeded"),
@@ -2623,10 +2930,17 @@ pub(crate) fn dispatch_publish_action(
         PublishHostAction::ManageSiteVisibility => {
             dispatch_command_effect(state, window_key, CommandEffect::ManageSiteVisibility, tx);
         }
-        PublishHostAction::TargetPublished { url, .. } => {
+        PublishHostAction::TargetPublished { kind, url } => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.publish_sidebar.refresh();
                 window.sub.git_panel.refresh();
+                let summary = match &url {
+                    Some(u) => format!("{kind} · {u}"),
+                    None => kind,
+                };
+                window
+                    .settings_panel
+                    .set_last_publish_summary(Some(summary));
                 if let Some(url) = url {
                     window.sub.toasts.push_with_action(
                         ToastSeverity::Success,
@@ -2769,6 +3083,19 @@ pub(crate) fn dispatch_status_action(
             }
             tx.focus(crate::pdf_viewer::PDF_GOTO_INPUT_KEY, false);
         }
+        StatusAction::CyclePdfZoom => {
+            let mut cycled = false;
+            if let Some(window) = state.windows.get_mut(window_key)
+                && let ActiveSurface::Pdf(path) = &window.sub.active_surface
+                && let Some(pdf) = window.sub.pdf_tabs.get_mut(path)
+            {
+                pdf.cycle_zoom(Some(tx));
+                cycled = true;
+            }
+            if cycled {
+                mark_session_dirty(state, window_key);
+            }
+        }
         StatusAction::ToggleNotificationCenter => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.notifications.toggle();
@@ -2811,7 +3138,24 @@ pub(crate) fn dispatch_status_action(
         }
         StatusAction::CancelTask(task_id) => {
             if let Some(window) = state.windows.get_mut(window_key) {
+                let kind = window.sub.tasks.active_kind(task_id);
                 let _ = window.sub.staged_open.cancel_task(task_id);
+                match kind {
+                    Some(TaskKind::Export) => window.sub.export_panel.cancel_export(),
+                    Some(TaskKind::SiteExport) => window.sub.site_export.cancel_and_queue(),
+                    Some(TaskKind::Publish) => window.sub.publish_wizard.cancel_work(),
+                    Some(TaskKind::Git) => window.sub.git_panel.cancel_running(),
+                    Some(TaskKind::Check) => window.sub.problems.cancel_workspace_scan(),
+                    Some(TaskKind::Search) => window.search_host.cancel_search(),
+                    Some(TaskKind::Import) => {
+                        window.sub.media_import.cancel_active();
+                        window.sub.feishu.cancel_active_job();
+                    }
+                    _ => {}
+                }
+                if let Some(k) = kind {
+                    let _ = take_tracked_task(&mut window.sub.tracked_tasks, k);
+                }
                 window.sub.tasks.cancel(task_id);
             }
         }
@@ -2904,9 +3248,7 @@ pub(crate) fn dispatch_location_action(
             open_folder_browser(state, window_key, Some(&folder));
         }
         LocationAction::RetrySave => {
-            state.route(window_key, |w| {
-                let _ = w.save_active();
-            });
+            save_active_document_with_feedback(state, window_key, tx);
         }
         LocationAction::CompareConflict => open_disk_comparison_for_active(state, window_key),
         LocationAction::FormatDocument => {
@@ -3148,7 +3490,7 @@ fn open_publish_wizard(state: &mut WorkbenchState, window_key: &str, launch: Opt
             config,
             environment: Arc::new(pica_export::BundledEnvironment::installed()),
             git: pica_git::GitConfig::system().with_push(push_command),
-            credentials: Arc::new(MemoryCredentials::new()),
+            credentials: state.app.publish_credentials.clone(),
         },
     );
     if let Some(window) = state.windows.get_mut(window_key) {
@@ -3518,8 +3860,9 @@ pub(crate) fn activate_pane_tab(
         }
         sync_active_surface_from_dock(window);
         window
-            .sub
-            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            .settings_panel
+            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
+        window.sub.sync_visibility(&mut state.workspace);
     }
     if matches!(tab, PaneTab::Document(_)) {
         tx.focus(crate::view::EDITOR_KEY, false);
@@ -3680,8 +4023,9 @@ fn finish_attaching_markdown_doc(
             .problems
             .set_active_document(Some(id), &state.workspace);
         window
-            .sub
-            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            .settings_panel
+            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
+        window.sub.sync_visibility(&mut state.workspace);
     }
     mark_session_dirty(state, window_key);
     tx.focus(crate::view::EDITOR_KEY, false);
@@ -4000,8 +4344,9 @@ pub(crate) fn restore_session_state(
         window.sub.dock.active_pane = slot;
         sync_active_surface_from_dock(window);
         window
-            .sub
-            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            .settings_panel
+            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
+        window.sub.sync_visibility(&mut state.workspace);
     }
 }
 
@@ -5089,9 +5434,7 @@ fn close_document_in_slot(
                 });
             }
             sync_active_surface_from_dock(window);
-            window
-                .sub
-                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            window.sub.sync_visibility(&mut state.workspace);
         }
         if let Some(pid) = removed_pid
             && pid != surviving_pid
@@ -5122,8 +5465,7 @@ fn close_tab_in_slot_unchecked(
         | PaneTab::Folders => {
             close_pane_tab(state, window_key, slot, tab);
             if let Some(w) = state.windows.get_mut(window_key) {
-                w.sub
-                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                w.sub.sync_visibility(&mut state.workspace);
             }
         }
     }
@@ -5147,8 +5489,7 @@ fn close_split_pane_unchecked(
     if let Some(w) = state.windows.get_mut(window_key) {
         if w.sub.dock.close_pane(slot).is_some() {
             sync_active_surface_from_dock(w);
-            w.sub
-                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            w.sub.sync_visibility(&mut state.workspace);
         }
         if w.sub.tab_overflow_open == Some(slot) {
             w.sub.tab_overflow_open = None;
@@ -5181,9 +5522,7 @@ pub(crate) fn activate_pane_digit(
             .is_some_and(|p| p.activate_digit(digit));
         if activated {
             sync_active_surface_from_dock(window);
-            window
-                .sub
-                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            window.sub.sync_visibility(&mut state.workspace);
             is_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
         }
     }
@@ -5206,8 +5545,9 @@ pub(crate) fn cycle_active_pane_tab(
     {
         sync_active_surface_from_dock(window);
         window
-            .sub
-            .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            .settings_panel
+            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
+        window.sub.sync_visibility(&mut state.workspace);
         is_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
     }
     if is_doc {
@@ -5302,8 +5642,7 @@ pub(crate) fn move_or_split_tab(
         if moved {
             if let Some(w) = state.windows.get_mut(window_key) {
                 sync_active_surface_from_dock(w);
-                w.sub
-                    .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+                w.sub.sync_visibility(&mut state.workspace);
             }
             mark_session_dirty(state, window_key);
         }
@@ -5317,8 +5656,7 @@ pub(crate) fn move_or_split_tab(
     if moved {
         if let Some(w) = state.windows.get_mut(window_key) {
             sync_active_surface_from_dock(w);
-            w.sub
-                .sync_visibility(&state.workspace, &mut state.app.mcp_server);
+            w.sub.sync_visibility(&mut state.workspace);
         }
         mark_session_dirty(state, window_key);
     }
@@ -5429,5 +5767,751 @@ pub(crate) fn rebase_renamed_path(state: &mut WorkbenchState, from: &str, to: &s
         window.sub.files_panel.sync_open_documents(&state.workspace);
         window.sub.feishu.reload_links(&state.workspace);
         window.sub.session_persistence.mark_dirty(Instant::now());
+    }
+}
+
+fn take_tracked_task(
+    tracked: &mut Vec<(TaskKind, TaskToken)>,
+    kind: TaskKind,
+) -> Option<TaskToken> {
+    let idx = tracked.iter().position(|(k, _)| *k == kind)?;
+    Some(tracked.swap_remove(idx).1)
+}
+
+/// Keeps one subsystem's active background job synchronized with [`TaskCenterHost`],
+/// starting a cancellable running entry when `active` flips true and finishing it when idle.
+fn sync_tracked_task(
+    tasks: &mut TaskCenterHost,
+    tracked: &mut Vec<(TaskKind, TaskToken)>,
+    kind: TaskKind,
+    scope: TaskScope,
+    active: bool,
+    title: String,
+) {
+    if active {
+        if !tracked.iter().any(|(k, _)| *k == kind) {
+            let tok = tasks.begin(kind, scope, title);
+            let live = tasks
+                .enter(
+                    tok,
+                    TaskPhase::Running,
+                    TaskProgress::Indeterminate,
+                    Some(Box::new(|| {})),
+                )
+                .unwrap_or(tok);
+            tracked.push((kind, live));
+        }
+    } else if let Some(tok) = take_tracked_task(tracked, kind) {
+        tasks.finish(
+            tok,
+            Completion::Succeeded,
+            crate::i18n::tr("tasks.succeeded"),
+            Vec::new(),
+            Vec::new(),
+        );
+    }
+}
+
+/// Saves the active document in `window_key` and synchronizes save-error indicators,
+/// [`NotificationCenterHost`], recovery drafts, and Files dirty dots.
+pub(crate) fn save_active_document_with_feedback(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) {
+    let active_doc = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.pane.tabs().active());
+    let Some(doc_id) = active_doc else {
+        return;
+    };
+    let save_res = state
+        .route(window_key, |w| w.save_active())
+        .unwrap_or(Ok(()));
+    match save_res {
+        Ok(()) => {
+            if let Some(rel) = state.workspace.document_path(doc_id).cloned()
+                && let Some(window) = state.windows.get_mut(window_key)
+            {
+                window.sub.autosave.clear_conflict(doc_id);
+                window.sub.autosave.clear_failure(doc_id);
+                window.sub.save_errors.remove(&doc_id);
+                window.sub.hidden_conflict_docs.remove(&doc_id);
+                let notice_gen = window
+                    .sub
+                    .notifications
+                    .generation(doc_id, pica_workbench::NoticeKind::Save);
+                window.sub.notifications.clear_for(
+                    doc_id,
+                    pica_workbench::NoticeKind::Save,
+                    notice_gen,
+                );
+                window.sub.recovery.discard(state.workspace.root(), &rel);
+                window.sub.files_panel.sync_open_documents(&state.workspace);
+            }
+        }
+        Err(err) => {
+            let err_text = err.to_string();
+            let path_str = state
+                .workspace
+                .document_path(doc_id)
+                .map(|p| p.as_str().to_owned());
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.save_errors.insert(doc_id, err_text.clone());
+                window
+                    .sub
+                    .notifications
+                    .show_document(pica_workbench::NoticeDraft {
+                        document: Some(doc_id),
+                        kind: pica_workbench::NoticeKind::Save,
+                        severity: pica_workbench::NoticeSeverity::Error,
+                        path: path_str,
+                        summary: crate::i18n::tr("save_state.failed"),
+                        detail: err_text.clone(),
+                    });
+                window.sub.toasts.push_error(err_text, tx.clock(), Some(tx));
+            }
+        }
+    }
+}
+
+/// Captures the active Markdown pane's selection state into `LiveWorkspace`
+/// before dispatching a live CLI control-plane command (e.g. `editor_context`).
+fn sync_live_editor_context(state: &mut WorkbenchState, window_key: &str) {
+    let active_snapshot = state.windows.get(window_key).and_then(|window| {
+        if window.sub.active_surface != ActiveSurface::Document {
+            return None;
+        }
+        let doc_id = window.pane.tabs().active()?;
+        let pane_id = window.active_pane_id(doc_id)?;
+        let selections = state
+            .workspace
+            .document(doc_id)?
+            .pane(pane_id)?
+            .selections()
+            .clone();
+        Some((doc_id, selections))
+    });
+    if let Some((doc_id, selections)) = active_snapshot {
+        state
+            .workspace
+            .mcp_mut()
+            .set_live_editor(doc_id, &selections, None);
+    } else {
+        state.workspace.mcp_mut().clear_live_editor();
+    }
+}
+
+/// Broadcasts post-command live edits (`AgentChange`) and navigation effects
+/// (`RevealRequest`) from `LiveWorkspace` into every Rune window:
+/// - clears derived snapshot caches so editors repaint immediately,
+/// - records 5-second transient Agent highlight decorations on the mutated ranges,
+/// - syncs Files dirty indicators, Problems diagnostics, Review Center, and Git,
+/// - navigates and scrolls to any `editor_reveal` target.
+pub(crate) fn drain_live_workspace_effects(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) -> bool {
+    let changes = state.workspace.mcp_mut().take_agent_changes();
+    let reveal = state.workspace.mcp_mut().take_reveal();
+    let mut changed = false;
+
+    if !changes.is_empty() {
+        changed = true;
+        let now_clock = tx.clock();
+        for change in &changes {
+            for window in state.windows.values_mut() {
+                window.snapshot_cache.borrow_mut().clear();
+                if let Some(doc) = state.workspace.document_mut(change.document) {
+                    window.sub.agent_decorations.record_change_for_doc(
+                        change.document,
+                        doc,
+                        change,
+                    );
+                }
+                window.sub.files_panel.sync_open_documents(&state.workspace);
+                window.sub.problems.recompute_active_rows(&state.workspace);
+                window
+                    .sub
+                    .problems
+                    .notify_document_changed(Some(change.document), &state.workspace);
+                window.sub.git_panel.refresh();
+            }
+            if let Some(err) = &change.save_error
+                && let Some(window) = state.windows.get_mut(window_key)
+            {
+                let msg = format!("{}: {err}", change.path);
+                window
+                    .sub
+                    .notifications
+                    .show_document(pica_workbench::notices::NoticeDraft {
+                        document: Some(change.document),
+                        kind: pica_workbench::notices::NoticeKind::Save,
+                        severity: pica_workbench::notices::NoticeSeverity::Error,
+                        path: Some(change.path.as_str().to_owned()),
+                        summary: crate::i18n::tr("save_state.failed"),
+                        detail: msg.clone(),
+                    });
+                window.sub.toasts.push_error(msg, now_clock, Some(tx));
+            }
+        }
+        tx.wake_at(now_clock + 5.05);
+    }
+
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.review.notify_changed(state.workspace.mcp_mut());
+    }
+
+    if let Some(req) = reveal {
+        changed = true;
+        if open_workspace_path(state, window_key, req.path.as_str(), false, tx).is_ok() {
+            state.route(window_key, |w| {
+                w.select_buffer_range(req.offset..req.offset, false);
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+            tx.focus_window(window_key);
+            tx.scroll_into_view(crate::view::EDITOR_CARET);
+        }
+    }
+
+    changed
+}
+
+fn serialize_preview_status(status: &PreviewStatus) -> serde_json::Value {
+    match status {
+        PreviewStatus::Ready => serde_json::json!({ "state": "ready" }),
+        PreviewStatus::Stale { current } => serde_json::json!({
+            "state": "stale",
+            "current_revision": current.map(pica_mcp::RevisionToken::get),
+        }),
+        PreviewStatus::FileOperation => serde_json::json!({ "state": "file_operation" }),
+    }
+}
+
+fn serialize_manifest(manifest: &ProposalManifest) -> serde_json::Value {
+    serde_json::json!({
+        "id": manifest.id.get(),
+        "client": manifest.client,
+        "kind": manifest.kind,
+        "paths": manifest.paths,
+        "skipped": manifest.skipped,
+        "file_count": manifest.file_count,
+        "edit_count": manifest.edit_count,
+        "plan_hash": manifest.plan_hash,
+        "status": serialize_preview_status(&manifest.status),
+    })
+}
+
+fn serialize_proposal_outcome(outcome: &ProposalOutcome) -> serde_json::Value {
+    match outcome {
+        ProposalOutcome::Edited {
+            path,
+            revision,
+            save_error,
+        } => serde_json::json!({
+            "kind": "edited",
+            "path": path.as_str(),
+            "revision": revision.get(),
+            "saved": save_error.is_none(),
+            "save_error": save_error.as_ref().map(|e| e.message.clone()),
+        }),
+        ProposalOutcome::Created { path } => serde_json::json!({
+            "kind": "created",
+            "path": path.as_str(),
+        }),
+        ProposalOutcome::Exported {
+            path,
+            revision,
+            output_path,
+            bytes,
+            ..
+        } => serde_json::json!({
+            "kind": "exported",
+            "path": path.as_str(),
+            "revision": revision.get(),
+            "output_path": output_path.as_str(),
+            "bytes": bytes,
+        }),
+        ProposalOutcome::Renamed {
+            from,
+            to,
+            updates,
+            retry,
+            ..
+        } => serde_json::json!({
+            "kind": "renamed",
+            "from": from.as_str(),
+            "to": to.as_str(),
+            "updated_files": updates.len(),
+            "retry_proposal_id": retry.map(ProposalId::get),
+        }),
+    }
+}
+
+fn canonical_path_lossy(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Dispatches a live CLI control-plane command against the running desktop's
+/// canonical [`LiveWorkspace`] and Rune window chrome.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_cli_command(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    workspace_hint: Option<&Path>,
+    command: &str,
+    args: serde_json::Value,
+    client: Option<&str>,
+    mode: Option<&str>,
+    tx: &mut Tx,
+) -> Result<serde_json::Value, (String, String)> {
+    // Verify workspace alignment unless inspecting status or opening/focusing.
+    if !matches!(command, "ui_status" | "ui_open" | "ui_focus") {
+        if !state.has_workspace {
+            return Err((
+                "no_workspace".to_owned(),
+                "Pica desktop has no workspace open".to_owned(),
+            ));
+        }
+        if let Some(hint) = workspace_hint {
+            let active_root = canonical_path_lossy(state.workspace.root());
+            let requested = canonical_path_lossy(hint);
+            if requested != active_root {
+                return Err((
+                    "workspace_mismatch".to_owned(),
+                    format!(
+                        "desktop workspace is {}, requested {}",
+                        active_root.display(),
+                        requested.display()
+                    ),
+                ));
+            }
+        }
+    }
+
+    match command {
+        "ui_status" => {
+            let active_root = state
+                .has_workspace
+                .then(|| state.workspace.root().display().to_string());
+            let mut active_surface = "document".to_owned();
+            let mut active_doc_path = None;
+            let mut active_doc_dirty = false;
+            let mut projection = None;
+            let mut open_tabs = Vec::new();
+            if let Some(window) = state.windows.get(window_key) {
+                active_surface = match &window.sub.active_surface {
+                    ActiveSurface::Document => "document".to_owned(),
+                    ActiveSurface::FolderBrowser => "folders".to_owned(),
+                    ActiveSurface::Pdf(p) => format!("pdf:{p}"),
+                    ActiveSurface::Resource(p) => format!("resource:{p}"),
+                    ActiveSurface::Problems => "problems".to_owned(),
+                    ActiveSurface::Review => "review".to_owned(),
+                    ActiveSurface::Settings => "settings".to_owned(),
+                };
+                if let Some(doc_id) = window.pane.tabs().active() {
+                    active_doc_path = state
+                        .workspace
+                        .document_path(doc_id)
+                        .map(|p| p.as_str().to_owned());
+                    if let Some(doc) = state.workspace.document(doc_id) {
+                        active_doc_dirty = doc.is_dirty();
+                        if let Some(pid) = window.active_pane_id(doc_id)
+                            && let Some(pane) = doc.pane(pid)
+                        {
+                            projection = Some(match pane.projection() {
+                                pica_editor::ProjectionPolicy::LiveWysiwyg => "live",
+                                pica_editor::ProjectionPolicy::RawSource => "raw",
+                            });
+                        }
+                    }
+                }
+                for id in window.pane.tabs().tabs() {
+                    if let Some(path) = state.workspace.document_path(*id) {
+                        let dirty = state
+                            .workspace
+                            .document(*id)
+                            .is_some_and(pica_editor::DocumentSession::is_dirty);
+                        open_tabs.push(serde_json::json!({
+                            "path": path.as_str(),
+                            "dirty": dirty,
+                        }));
+                    }
+                }
+            }
+            let pending_proposals = state.workspace.mcp().proposals().count();
+            let write_mode = match state
+                .windows
+                .get(window_key)
+                .map(|w| w.settings_panel.applied_settings().mcp.write_mode)
+                .unwrap_or_default()
+            {
+                pica_settings::McpWriteMode::ReadOnly => "read-only",
+                pica_settings::McpWriteMode::ReviewRequired => "review-required",
+                pica_settings::McpWriteMode::AutoApply => "auto-apply",
+            };
+            let mut commands = vec![
+                "ui_status",
+                "ui_open",
+                "ui_focus",
+                "ui_save",
+                "ui_close_tab",
+                "ui_projection",
+                "ui_proposal_list",
+                "ui_proposal_show",
+                "ui_proposal_accept",
+                "ui_proposal_reject",
+            ];
+            commands.extend(state.workspace.mcp().available_commands());
+            Ok(serde_json::json!({
+                "live": true,
+                "has_workspace": state.has_workspace,
+                "workspace": active_root,
+                "active_surface": active_surface,
+                "active_document": active_doc_path,
+                "active_document_dirty": active_doc_dirty,
+                "projection": projection,
+                "open_tabs": open_tabs,
+                "pending_proposals": pending_proposals,
+                "write_mode": write_mode,
+                "commands": commands,
+            }))
+        }
+        "ui_open" => {
+            let raw_path = args
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    (
+                        "invalid_argument".to_owned(),
+                        "ui_open requires a string `path` argument".to_owned(),
+                    )
+                })?;
+            let path = Path::new(raw_path);
+            if path.is_absolute() {
+                open_recent_path(state, window_key, path, tx);
+            } else if state.has_workspace {
+                open_workspace_path(state, window_key, raw_path, false, tx)
+                    .map_err(|err| ("open_failed".to_owned(), err.to_string()))?;
+            } else if let Some(hint) = workspace_hint {
+                open_recent_path(state, window_key, &hint.join(path), tx);
+            } else {
+                return Err((
+                    "no_workspace".to_owned(),
+                    "relative path requires an open workspace or --workspace".to_owned(),
+                ));
+            }
+            tx.focus_window(window_key);
+            let active_doc = state
+                .windows
+                .get(window_key)
+                .and_then(|w| w.pane.tabs().active())
+                .and_then(|id| state.workspace.document_path(id))
+                .map(|p| p.as_str().to_owned());
+            Ok(serde_json::json!({
+                "opened": raw_path,
+                "workspace": state.has_workspace.then(|| state.workspace.root().display().to_string()),
+                "active_document": active_doc,
+            }))
+        }
+        "ui_focus" => {
+            if let Some(rel) = args.get("path").and_then(serde_json::Value::as_str)
+                && state.has_workspace
+            {
+                open_workspace_path(state, window_key, rel, false, tx)
+                    .map_err(|err| ("open_failed".to_owned(), err.to_string()))?;
+            }
+            tx.focus_window(window_key);
+            Ok(serde_json::json!({ "focused": true }))
+        }
+        "ui_save" => {
+            let save_all = args
+                .get("all")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let target_path = args.get("path").and_then(serde_json::Value::as_str);
+            let doc_ids: Vec<DocumentId> = if save_all {
+                state
+                    .workspace
+                    .open_documents()
+                    .filter_map(|(id, _)| {
+                        state
+                            .workspace
+                            .document(id)
+                            .is_some_and(pica_editor::DocumentSession::is_dirty)
+                            .then_some(id)
+                    })
+                    .collect()
+            } else if let Some(rel) = target_path {
+                let resolved = state
+                    .workspace
+                    .resolve(rel)
+                    .map_err(|err| ("invalid_path".to_owned(), err.to_string()))?;
+                let id = state.workspace.find_open(&resolved).ok_or_else(|| {
+                    (
+                        "not_open".to_owned(),
+                        format!("document is not open: {rel}"),
+                    )
+                })?;
+                vec![id]
+            } else {
+                let id = state
+                    .windows
+                    .get(window_key)
+                    .and_then(|w| w.pane.tabs().active())
+                    .ok_or_else(|| {
+                        (
+                            "no_document".to_owned(),
+                            "no active document to save".to_owned(),
+                        )
+                    })?;
+                vec![id]
+            };
+            let mut saved_paths = Vec::new();
+            for id in doc_ids {
+                state
+                    .workspace
+                    .save_document(id)
+                    .map_err(|err| ("save_failed".to_owned(), err.to_string()))?;
+                if let Some(path) = state.workspace.document_path(id) {
+                    saved_paths.push(path.as_str().to_owned());
+                }
+            }
+            for window in state.windows.values_mut() {
+                window.sub.files_panel.sync_open_documents(&state.workspace);
+            }
+            Ok(serde_json::json!({ "saved": saved_paths }))
+        }
+        "ui_close_tab" => {
+            let force = args
+                .get("force")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let target_id = if let Some(rel) = args.get("path").and_then(serde_json::Value::as_str)
+            {
+                let resolved = state
+                    .workspace
+                    .resolve(rel)
+                    .map_err(|err| ("invalid_path".to_owned(), err.to_string()))?;
+                state.workspace.find_open(&resolved).ok_or_else(|| {
+                    (
+                        "not_open".to_owned(),
+                        format!("document is not open: {rel}"),
+                    )
+                })?
+            } else {
+                state
+                    .windows
+                    .get(window_key)
+                    .and_then(|w| w.pane.tabs().active())
+                    .ok_or_else(|| {
+                        (
+                            "no_document".to_owned(),
+                            "no active document tab to close".to_owned(),
+                        )
+                    })?
+            };
+            let dirty = state
+                .workspace
+                .document(target_id)
+                .is_some_and(pica_editor::DocumentSession::is_dirty);
+            if dirty && !force {
+                return Err((
+                    "unsaved_changes".to_owned(),
+                    "document has unsaved changes; pass force=true or save first".to_owned(),
+                ));
+            }
+            close_document_cleanly(state, window_key, target_id, force);
+            for window in state.windows.values_mut() {
+                window.sub.files_panel.sync_open_documents(&state.workspace);
+            }
+            Ok(serde_json::json!({ "closed": true }))
+        }
+        "ui_projection" => {
+            let requested = args
+                .get("mode")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("toggle");
+            let doc_id = state
+                .windows
+                .get(window_key)
+                .and_then(|w| w.pane.tabs().active())
+                .ok_or_else(|| ("no_document".to_owned(), "no active document".to_owned()))?;
+            let pane_id = state
+                .windows
+                .get(window_key)
+                .and_then(|w| w.active_pane_id(doc_id))
+                .ok_or_else(|| {
+                    (
+                        "no_pane".to_owned(),
+                        "active document has no pane".to_owned(),
+                    )
+                })?;
+            let next_policy = {
+                let doc = state.workspace.document_mut(doc_id).ok_or_else(|| {
+                    (
+                        "no_document".to_owned(),
+                        "active document missing".to_owned(),
+                    )
+                })?;
+                let pane = doc.pane_mut(pane_id).ok_or_else(|| {
+                    (
+                        "no_pane".to_owned(),
+                        "active document has no pane".to_owned(),
+                    )
+                })?;
+                let current = pane.projection();
+                let target = match requested {
+                    "live" => pica_editor::ProjectionPolicy::LiveWysiwyg,
+                    "raw" | "source" => pica_editor::ProjectionPolicy::RawSource,
+                    "toggle" => match current {
+                        pica_editor::ProjectionPolicy::LiveWysiwyg => {
+                            pica_editor::ProjectionPolicy::RawSource
+                        }
+                        pica_editor::ProjectionPolicy::RawSource => {
+                            pica_editor::ProjectionPolicy::LiveWysiwyg
+                        }
+                    },
+                    other => {
+                        return Err((
+                            "invalid_argument".to_owned(),
+                            format!(
+                                "unknown projection mode `{other}` (expected live, raw, or toggle)"
+                            ),
+                        ));
+                    }
+                };
+                pane.set_projection(target);
+                target
+            };
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.snapshot_cache.borrow_mut().clear();
+            }
+            let label = match next_policy {
+                pica_editor::ProjectionPolicy::LiveWysiwyg => "live",
+                pica_editor::ProjectionPolicy::RawSource => "raw",
+            };
+            Ok(serde_json::json!({ "projection": label }))
+        }
+        "ui_proposal_list" => {
+            let manifests = state.workspace.mcp_mut().review_manifests();
+            let items: Vec<_> = manifests.iter().map(serialize_manifest).collect();
+            Ok(serde_json::json!({
+                "count": items.len(),
+                "proposals": items,
+            }))
+        }
+        "ui_proposal_show" => {
+            let id = args
+                .get("id")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    (
+                        "invalid_argument".to_owned(),
+                        "ui_proposal_show requires numeric `id`".to_owned(),
+                    )
+                })?;
+            let cursor = args.get("cursor").and_then(serde_json::Value::as_str);
+            let page = state
+                .workspace
+                .mcp_mut()
+                .review_preview_page(ProposalId::new(id), cursor)
+                .map_err(|err| ("proposal_error".to_owned(), err.to_string()))?;
+            let hunks: Vec<_> = page
+                .hunks
+                .iter()
+                .map(|h| {
+                    serde_json::json!({
+                        "edit_index": h.edit_index,
+                        "path": h.path,
+                        "start": h.start.get(),
+                        "before": h.before,
+                        "after": h.after,
+                        "before_complete": h.before_complete,
+                        "after_complete": h.after_complete,
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "manifest": serialize_manifest(&page.manifest),
+                "hunks": hunks,
+                "next_cursor": page.next_cursor,
+            }))
+        }
+        "ui_proposal_accept" => {
+            let id = args
+                .get("id")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    (
+                        "invalid_argument".to_owned(),
+                        "ui_proposal_accept requires numeric `id`".to_owned(),
+                    )
+                })?;
+            let proposal_id = ProposalId::new(id);
+            let plan_hash = match args.get("plan_hash").and_then(serde_json::Value::as_str) {
+                Some(h) => h.to_owned(),
+                None => state
+                    .workspace
+                    .mcp_mut()
+                    .review_manifests()
+                    .into_iter()
+                    .find(|m| m.id == proposal_id)
+                    .map(|m| m.plan_hash)
+                    .ok_or_else(|| ("not_found".to_owned(), format!("proposal {id} not found")))?,
+            };
+            let outcome = state
+                .workspace
+                .mcp_mut()
+                .accept_proposal(proposal_id, &plan_hash)
+                .map_err(|err| ("proposal_error".to_owned(), err.to_string()))?;
+            drain_live_workspace_effects(state, window_key, tx);
+            Ok(serde_json::json!({
+                "accepted": id,
+                "outcome": serialize_proposal_outcome(&outcome),
+            }))
+        }
+        "ui_proposal_reject" => {
+            let id = args
+                .get("id")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    (
+                        "invalid_argument".to_owned(),
+                        "ui_proposal_reject requires numeric `id`".to_owned(),
+                    )
+                })?;
+            state
+                .workspace
+                .mcp_mut()
+                .reject_proposal(ProposalId::new(id))
+                .map_err(|err| ("proposal_error".to_owned(), err.to_string()))?;
+            drain_live_workspace_effects(state, window_key, tx);
+            Ok(serde_json::json!({ "rejected": id }))
+        }
+        other => {
+            sync_live_editor_context(state, window_key);
+            let mode_override = match mode {
+                Some(raw) => Some(parse_write_mode_override(raw).ok_or_else(|| {
+                    (
+                        "invalid_mode".to_owned(),
+                        format!(
+                            "unknown write mode `{raw}` (expected read-only, review-required, or auto-apply)"
+                        ),
+                    )
+                })?),
+                None => None,
+            };
+            let caller = client.unwrap_or("pica-cli");
+            let outcome =
+                state
+                    .workspace
+                    .mcp_mut()
+                    .execute_command(caller, other, args, mode_override);
+            drain_live_workspace_effects(state, window_key, tx);
+            outcome.map_err(|failure| (failure.code.as_str().to_owned(), failure.message))
+        }
     }
 }

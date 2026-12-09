@@ -31,6 +31,7 @@ pub(crate) struct QuickFixPopover {
 /// One live Agent edit annotation tracked through `DocumentSession::track`.
 #[derive(Clone, Debug)]
 struct AgentDecoration {
+    doc_id: Option<pica_workspace::DocumentId>,
     track: TrackId,
     client: String,
     expires_at: Instant,
@@ -53,13 +54,25 @@ pub(crate) struct AgentDecorationStore {
 
 #[allow(dead_code)]
 impl AgentDecorationStore {
+    /// Records ranges from an [`AgentChange`] scoped to `doc_id` with a 5-second TTL.
+    pub(crate) fn record_change_for_doc(
+        &mut self,
+        doc_id: pica_workspace::DocumentId,
+        document: &mut DocumentSession,
+        change: &AgentChange,
+    ) {
+        let client = change.client().unwrap_or("pica-cli");
+        let ranges: Vec<_> = change.edits.iter().map(|edit| edit.after.clone()).collect();
+        self.add_ranges_for_doc(Some(doc_id), document, client, ranges);
+    }
+
     /// Records ranges from an [`AgentChange`] with a 5-second TTL.
     pub(crate) fn record_change(&mut self, document: &mut DocumentSession, change: &AgentChange) {
         let Some(client) = change.client() else {
             return;
         };
         let ranges: Vec<_> = change.edits.iter().map(|edit| edit.after.clone()).collect();
-        self.add_ranges(document, client, ranges);
+        self.add_ranges_for_doc(None, document, client, ranges);
     }
 
     /// Highlights one review hunk range after jumping from Agent Review Center.
@@ -69,16 +82,54 @@ impl AgentDecorationStore {
         client: &str,
         ranges: impl IntoIterator<Item = Range<BufferOffset>>,
     ) {
+        self.add_ranges_for_doc(None, document, client, ranges);
+    }
+
+    /// Highlights ranges scoped to an optional [`pica_workspace::DocumentId`].
+    pub(crate) fn add_ranges_for_doc(
+        &mut self,
+        doc_id: Option<pica_workspace::DocumentId>,
+        document: &mut DocumentSession,
+        client: &str,
+        ranges: impl IntoIterator<Item = Range<BufferOffset>>,
+    ) {
         let expires_at = Instant::now() + AGENT_DECORATION_TTL;
         for range in ranges {
             let track =
                 document.track(SelectionSet::single(Selection::new(range.start, range.end)));
             self.entries.push(AgentDecoration {
+                doc_id,
                 track,
                 client: client.to_owned(),
                 expires_at,
             });
         }
+    }
+
+    /// Removes expired entries across all open workspace documents. Returns `true`
+    /// if any decoration expired.
+    pub(crate) fn prune_expired_in_workspace(
+        &mut self,
+        workspace: &mut pica_workspace::WorkspaceSession,
+        active_doc: Option<pica_workspace::DocumentId>,
+        now: Instant,
+    ) -> bool {
+        let before = self.entries.len();
+        let mut remaining = Vec::with_capacity(self.entries.len());
+        for entry in self.entries.drain(..) {
+            if entry.expires_at <= now {
+                let target_doc = entry.doc_id.or(active_doc);
+                if let Some(id) = target_doc
+                    && let Some(doc) = workspace.document_mut(id)
+                {
+                    doc.untrack(entry.track);
+                }
+            } else {
+                remaining.push(entry);
+            }
+        }
+        self.entries = remaining;
+        self.entries.len() != before
     }
 
     /// Removes expired entries and untracks them from `document`. Returns `true`
@@ -102,6 +153,29 @@ impl AgentDecorationStore {
         for entry in self.entries.drain(..) {
             document.untrack(entry.track);
         }
+    }
+
+    /// Returns currently valid mapped decoration ranges for `doc_id`.
+    #[must_use]
+    pub(crate) fn snapshots_for_doc(
+        &self,
+        doc_id: pica_workspace::DocumentId,
+        document: &DocumentSession,
+    ) -> Vec<AgentDecorationSnapshot> {
+        let now = Instant::now();
+        self.entries
+            .iter()
+            .filter(|entry| {
+                entry.expires_at > now && (entry.doc_id.is_none() || entry.doc_id == Some(doc_id))
+            })
+            .filter_map(|entry| {
+                let range = document.tracked(entry.track)?.primary().range();
+                Some(AgentDecorationSnapshot {
+                    client: entry.client.clone(),
+                    range,
+                })
+            })
+            .collect()
     }
 
     /// Returns currently valid mapped decoration ranges.

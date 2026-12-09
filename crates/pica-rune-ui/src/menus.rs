@@ -321,7 +321,7 @@ pub(crate) fn menubar_view<S: 'static>(
         .item(item(
             tr("menu.find"),
             Some(format!("{primary}F")),
-            has_doc,
+            has_doc || matches!(snapshot.target, ActionTarget::Pdf),
             MenuCommand::Find,
         ));
     edit_menu = append_plugin_items(edit_menu, MenuSection::Edit);
@@ -458,95 +458,460 @@ pub(crate) fn menubar_view<S: 'static>(
         .build(kit, overlays)
 }
 
-/// Builds native OS [`rune::MenuItem`] entries installed on [`rune::App`].
+/// Installs Rune's localized label resolver so native macOS menu headers
+/// (`File`, `Edit`, `View`, `Go`, `Window`) and AppKit/Win32 system labels
+/// follow the active Pica interface language (`tr(...)`).
+pub(crate) fn install_rune_labels() {
+    use std::sync::Once;
+    static INSTALLED: Once = Once::new();
+    INSTALLED.call_once(|| {
+        rune::set_labels(|label| match label {
+            rune::Label::Menu("File") => Some(tr("menu.file")),
+            rune::Label::Menu("Edit") => Some(tr("menu.edit")),
+            rune::Label::Menu("View") => Some(tr("menu.view")),
+            rune::Label::Menu("Go") => Some(tr("menu.go")),
+            rune::Label::Menu("Window") => Some(tr("menu.window")),
+            rune::Label::Cut => Some(tr("menu.cut")),
+            rune::Label::Copy => Some(tr("menu.copy")),
+            rune::Label::Paste => Some(tr("menu.paste")),
+            rune::Label::SelectAll => Some(tr("menu.select_all")),
+            rune::Label::Undo => Some(tr("menu.undo")),
+            rune::Label::Redo => Some(tr("menu.redo")),
+            rune::Label::About(_) => Some(tr("menu.about")),
+            rune::Label::Services => Some(tr("menu.services")),
+            rune::Label::Hide(_) => Some(tr("menu.hide")),
+            rune::Label::HideOthers => Some(tr("menu.hide_others")),
+            rune::Label::ShowAll => Some(tr("menu.show_all")),
+            rune::Label::Quit(_) => Some(tr("menu.quit")),
+            rune::Label::CloseTab => Some(tr("tabs.close")),
+            _ => None,
+        });
+    });
+}
+
+/// Builds native OS [`rune::MenuItem`] entries installed on [`rune::App`] and
+/// refreshed dynamically via [`rune::AppHandle::set_menu`] whenever language,
+/// keybindings, plugins, recents, or active document target change.
 pub(crate) fn native_menu_items<S: 'static>(
+    snapshot: &MenuSnapshot,
     keybindings: &KeybindingsHost,
     dispatch: impl Fn(&mut S, MenuCommand, &mut Tx) + Clone + Send + Sync + 'static,
 ) -> Vec<rune::MenuItem<S>> {
-    let make = |title: String,
+    let parse_fixed = |spec: &str| -> Option<rune::Shortcut> { spec.parse().ok() };
+    let primary_prefix = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+
+    let make = |id: &str,
+                title: String,
                 top: &'static str,
-                action_id: Option<&str>,
+                shortcut: Option<rune::Shortcut>,
+                enabled: bool,
                 cmd: MenuCommand|
      -> rune::MenuItem<S> {
         let cb = dispatch.clone();
         let mut entry = rune::MenuItem::with_action(title, move |s: &mut S, tx: &mut Tx| {
             cb(s, cmd.clone(), tx);
         })
-        .menu(top);
-        if let Some(sc) = action_id
-            .and_then(|id| keybindings.chord(id))
-            .and_then(|chord| chord.strokes.first())
-            .and_then(crate::keybindings::stroke_to_rune_shortcut)
-        {
+        .id(id)
+        .menu(top)
+        .enabled(enabled)
+        .keys_first();
+        if let Some(sc) = shortcut {
             entry = entry.key_equivalent(sc);
         }
         entry
     };
 
-    vec![
-        make(tr("menu.new_file"), "File", None, MenuCommand::NewFile),
+    let action_shortcut = |action_id: &str| -> Option<rune::Shortcut> {
+        keybindings
+            .chord(action_id)
+            .and_then(|chord| chord.strokes.first())
+            .and_then(crate::keybindings::stroke_to_rune_shortcut)
+    };
+
+    let append_plugin_items =
+        |items: &mut Vec<rune::MenuItem<S>>, top: &'static str, section: MenuSection| {
+            let mut added = false;
+            for resolved in
+                actions::visible_actions(ActionSurface::Menu, &snapshot.target, &snapshot.plugins)
+            {
+                if resolved.spec.menu_section != Some(section) {
+                    continue;
+                }
+                if matches!(
+                    resolved.spec.id,
+                    actions::OPEN_SETTINGS_ID
+                        | actions::NEW_WINDOW_ID
+                        | actions::SHOW_COMMAND_PALETTE_ID
+                        | actions::TOGGLE_PROJECTION_ID
+                ) {
+                    continue;
+                }
+                if !added {
+                    items.push(rune::MenuItem::separator().menu(top));
+                    added = true;
+                }
+                items.push(make(
+                    &format!("native-action-{}", resolved.spec.id),
+                    resolved.spec.title(),
+                    top,
+                    action_shortcut(resolved.spec.id),
+                    resolved.enabled,
+                    MenuCommand::Action(resolved.spec.id),
+                ));
+            }
+        };
+
+    let has_doc = snapshot.target.document().is_some();
+    let has_tab = snapshot.target != ActionTarget::NoDocument;
+    let mut items = Vec::new();
+
+    // App menu: Settings & About
+    let about_cb = dispatch.clone();
+    items.push(
+        rune::MenuItem::with_action(tr("menu.about"), move |s: &mut S, tx: &mut Tx| {
+            about_cb(s, MenuCommand::About, tx);
+        })
+        .id("native-app-about"),
+    );
+    let settings_cb = dispatch.clone();
+    let mut app_settings =
+        rune::MenuItem::with_action(tr("menu.settings"), move |s: &mut S, tx: &mut Tx| {
+            settings_cb(s, MenuCommand::Action(actions::OPEN_SETTINGS_ID), tx);
+        })
+        .id("native-app-settings")
+        .keys_first();
+    if let Some(sc) = action_shortcut(actions::OPEN_SETTINGS_ID) {
+        app_settings = app_settings.key_equivalent(sc);
+    }
+    items.push(app_settings);
+
+    // File menu
+    items.push(make(
+        "native-file-new",
+        tr("menu.new_file"),
+        "File",
+        parse_fixed(&format!("{primary_prefix}+N")),
+        true,
+        MenuCommand::NewFile,
+    ));
+    items.push(make(
+        "native-file-new-window",
+        tr("menu.new_window"),
+        "File",
+        action_shortcut(actions::NEW_WINDOW_ID),
+        true,
+        MenuCommand::Action(actions::NEW_WINDOW_ID),
+    ));
+    items.push(make(
+        "native-file-quick-open",
+        tr("menu.go_to_file"),
+        "File",
+        parse_fixed(&format!("{primary_prefix}+P")),
+        true,
+        MenuCommand::QuickOpen,
+    ));
+    items.push(make(
+        "native-file-open-file",
+        tr("menu.open_file"),
+        "File",
+        parse_fixed(&format!("{primary_prefix}+Shift+O")),
+        true,
+        MenuCommand::OpenFile,
+    ));
+    items.push(make(
+        "native-file-open-folder",
+        tr("menu.open_folder"),
+        "File",
+        parse_fixed(&format!("{primary_prefix}+O")),
+        true,
+        MenuCommand::OpenFolder,
+    ));
+
+    // Open Recent submenu
+    let mut recent_children = Vec::new();
+    for (idx, recent) in snapshot.recents.iter().take(10).enumerate() {
+        let path_str = recent.path.display().to_string();
+        let label = recent
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&path_str)
+            .to_owned();
+        let cb = dispatch.clone();
+        recent_children.push(
+            rune::MenuItem::with_action(label, move |s: &mut S, tx: &mut Tx| {
+                cb(s, MenuCommand::OpenRecent(path_str.clone()), tx);
+            })
+            .id(format!("native-recent-{idx}")),
+        );
+    }
+    if !recent_children.is_empty() {
+        recent_children.push(rune::MenuItem::separator());
+    }
+    let clear_cb = dispatch.clone();
+    recent_children.push(
+        rune::MenuItem::with_action(tr("menu.clear_recents"), move |s: &mut S, tx: &mut Tx| {
+            clear_cb(s, MenuCommand::ClearRecents, tx);
+        })
+        .id("native-recent-clear")
+        .enabled(!snapshot.recents.is_empty()),
+    );
+    items.push(
+        rune::MenuItem::submenu(tr("menu.open_recent"), recent_children)
+            .id("native-file-open-recent")
+            .menu("File"),
+    );
+
+    items.push(rune::MenuItem::separator().menu("File"));
+    items.push(make(
+        "native-file-save",
+        tr("menu.save"),
+        "File",
+        parse_fixed(&format!("{primary_prefix}+S")),
+        has_doc,
+        MenuCommand::Save,
+    ));
+    items.push(make(
+        "native-file-save-as",
+        tr("menu.save_as"),
+        "File",
+        parse_fixed(&format!("{primary_prefix}+Shift+S")),
+        has_doc,
+        MenuCommand::SaveAs,
+    ));
+    items.push(make(
+        "native-file-rename",
+        tr("menu.rename_entry"),
+        "File",
+        parse_fixed("F2"),
+        has_doc,
+        MenuCommand::RenameEntry,
+    ));
+    append_plugin_items(&mut items, "File", MenuSection::File);
+    items.push(rune::MenuItem::separator().menu("File"));
+    items.push(make(
+        "native-file-close-tab",
+        tr("menu.close_tab"),
+        "File",
+        parse_fixed(&format!("{primary_prefix}+W")),
+        has_tab,
+        MenuCommand::CloseTab,
+    ));
+    items.push(make(
+        "native-file-reopen-tab",
+        tr("menu.reopen_closed_tab"),
+        "File",
+        parse_fixed(&format!("{primary_prefix}+Shift+T")),
+        snapshot.has_closed_tab,
+        MenuCommand::ReopenClosedTab,
+    ));
+
+    // Edit menu
+    items.push(make(
+        "native-edit-undo",
+        tr("menu.undo"),
+        "Edit",
+        parse_fixed(&format!("{primary_prefix}+Z")),
+        snapshot.can_undo,
+        MenuCommand::Undo,
+    ));
+    items.push(make(
+        "native-edit-redo",
+        tr("menu.redo"),
+        "Edit",
+        parse_fixed(&format!("{primary_prefix}+Shift+Z")),
+        snapshot.can_redo,
+        MenuCommand::Redo,
+    ));
+    items.push(rune::MenuItem::separator().menu("Edit"));
+    items.push(make(
+        "native-edit-cut",
+        tr("menu.cut"),
+        "Edit",
+        parse_fixed(&format!("{primary_prefix}+X")),
+        has_doc,
+        MenuCommand::Cut,
+    ));
+    items.push(make(
+        "native-edit-copy",
+        tr("menu.copy"),
+        "Edit",
+        parse_fixed(&format!("{primary_prefix}+C")),
+        has_doc,
+        MenuCommand::Copy,
+    ));
+    items.push(make(
+        "native-edit-paste",
+        tr("menu.paste"),
+        "Edit",
+        parse_fixed(&format!("{primary_prefix}+V")),
+        has_doc,
+        MenuCommand::Paste,
+    ));
+    items.push(make(
+        "native-edit-select-all",
+        tr("menu.select_all"),
+        "Edit",
+        parse_fixed(&format!("{primary_prefix}+A")),
+        has_doc,
+        MenuCommand::SelectAll,
+    ));
+    items.push(rune::MenuItem::separator().menu("Edit"));
+    items.push(make(
+        "native-edit-find",
+        tr("menu.find"),
+        "Edit",
+        parse_fixed(&format!("{primary_prefix}+F")),
+        has_doc || matches!(snapshot.target, ActionTarget::Pdf),
+        MenuCommand::Find,
+    ));
+    append_plugin_items(&mut items, "Edit", MenuSection::Edit);
+
+    // View menu
+    items.push(
         make(
-            tr("menu.new_window"),
-            "File",
-            Some(actions::NEW_WINDOW_ID),
-            MenuCommand::Action(actions::NEW_WINDOW_ID),
-        ),
-        make(tr("menu.go_to_file"), "File", None, MenuCommand::QuickOpen),
-        make(tr("menu.save"), "File", None, MenuCommand::Save),
-        make(
-            tr("menu.export"),
-            "File",
-            Some(actions::EXPORT_DOCUMENT_ID),
-            MenuCommand::Action(actions::EXPORT_DOCUMENT_ID),
-        ),
-        make(
-            tr("menu.settings"),
-            "File",
-            Some(actions::OPEN_SETTINGS_ID),
-            MenuCommand::Action(actions::OPEN_SETTINGS_ID),
-        ),
-        make(tr("menu.close_tab"), "File", None, MenuCommand::CloseTab),
-        make(tr("menu.quit"), "File", None, MenuCommand::Quit),
-        make(tr("menu.undo"), "Edit", None, MenuCommand::Undo),
-        make(tr("menu.redo"), "Edit", None, MenuCommand::Redo),
-        make(tr("menu.find"), "Edit", None, MenuCommand::Find),
-        make(
-            tr("menu.format_document"),
-            "Edit",
-            Some(actions::FORMAT_DOCUMENT_ID),
-            MenuCommand::Action(actions::FORMAT_DOCUMENT_ID),
-        ),
-        make(
-            tr("command_palette.title"),
-            "View",
-            Some(actions::SHOW_COMMAND_PALETTE_ID),
-            MenuCommand::Action(actions::SHOW_COMMAND_PALETTE_ID),
-        ),
-        make(
-            tr("menu.toggle_projection"),
-            "View",
-            Some(actions::TOGGLE_PROJECTION_ID),
-            MenuCommand::Action(actions::TOGGLE_PROJECTION_ID),
-        ),
-        make(
+            "native-view-sidebar",
             tr("menu.toggle_sidebar"),
             "View",
-            None,
+            parse_fixed(&format!("{primary_prefix}+Shift+B")),
+            true,
             MenuCommand::ToggleSidebar,
-        ),
-        make(tr("menu.go_back"), "Go", None, MenuCommand::GoBack),
-        make(tr("menu.go_forward"), "Go", None, MenuCommand::GoForward),
-        make(
-            tr("menu.split_right"),
-            "Window",
-            None,
-            MenuCommand::SplitRight,
-        ),
-        make(
-            tr("menu.close_pane"),
-            "Window",
-            None,
-            MenuCommand::ClosePane,
-        ),
-    ]
+        )
+        .checked(snapshot.sidebar_visible),
+    );
+    items.push(make(
+        "native-view-notifications",
+        tr("menu.view_notifications"),
+        "View",
+        parse_fixed(&format!("{primary_prefix}+Shift+N")),
+        true,
+        MenuCommand::ToggleNotifications,
+    ));
+    items.push(make(
+        "native-view-palette",
+        tr("command_palette.title"),
+        "View",
+        action_shortcut(actions::SHOW_COMMAND_PALETTE_ID),
+        true,
+        MenuCommand::Action(actions::SHOW_COMMAND_PALETTE_ID),
+    ));
+    items.push(rune::MenuItem::separator().menu("View"));
+    items.push(make(
+        "native-view-projection",
+        tr("menu.toggle_projection"),
+        "View",
+        action_shortcut(actions::TOGGLE_PROJECTION_ID),
+        snapshot.target.is_markdown(),
+        MenuCommand::Action(actions::TOGGLE_PROJECTION_ID),
+    ));
+    items.push(make(
+        "native-view-theme",
+        tr("menu.toggle_theme"),
+        "View",
+        None,
+        true,
+        MenuCommand::ToggleTheme,
+    ));
+    items.push(rune::MenuItem::separator().menu("View"));
+    items.push(make(
+        "native-view-zoom-in",
+        tr("menu.zoom_in"),
+        "View",
+        parse_fixed(&format!("{primary_prefix}+=")),
+        true,
+        MenuCommand::ZoomIn,
+    ));
+    items.push(make(
+        "native-view-zoom-out",
+        tr("menu.zoom_out"),
+        "View",
+        parse_fixed(&format!("{primary_prefix}+-")),
+        true,
+        MenuCommand::ZoomOut,
+    ));
+    items.push(make(
+        "native-view-zoom-reset",
+        tr("menu.actual_size"),
+        "View",
+        parse_fixed(&format!("{primary_prefix}+0")),
+        true,
+        MenuCommand::ZoomReset,
+    ));
+    append_plugin_items(&mut items, "View", MenuSection::View);
+
+    // Go menu
+    items.push(make(
+        "native-go-back",
+        tr("menu.go_back"),
+        "Go",
+        parse_fixed(if cfg!(target_os = "macos") {
+            "Cmd+["
+        } else {
+            "Alt+Left"
+        }),
+        snapshot.can_go_back,
+        MenuCommand::GoBack,
+    ));
+    items.push(make(
+        "native-go-forward",
+        tr("menu.go_forward"),
+        "Go",
+        parse_fixed(if cfg!(target_os = "macos") {
+            "Cmd+]"
+        } else {
+            "Alt+Right"
+        }),
+        snapshot.can_go_forward,
+        MenuCommand::GoForward,
+    ));
+
+    // Window menu
+    items.push(make(
+        "native-window-split-right",
+        tr("menu.split_right"),
+        "Window",
+        parse_fixed(&format!("{primary_prefix}+\\")),
+        snapshot.can_split,
+        MenuCommand::SplitRight,
+    ));
+    items.push(make(
+        "native-window-close-pane",
+        tr("menu.close_pane"),
+        "Window",
+        parse_fixed(&format!("{primary_prefix}+Shift+W")),
+        snapshot.can_close_pane,
+        MenuCommand::ClosePane,
+    ));
+    items.push(make(
+        "native-window-focus-next-pane",
+        tr("menu.focus_next_pane"),
+        "Window",
+        parse_fixed(&format!("{primary_prefix}+Alt+Right")),
+        snapshot.can_close_pane,
+        MenuCommand::FocusNextPane,
+    ));
+    items.push(rune::MenuItem::separator().menu("Window"));
+    items.push(make(
+        "native-window-prev-tab",
+        tr("menu.previous_tab"),
+        "Window",
+        parse_fixed(&format!("{primary_prefix}+Shift+[")),
+        true,
+        MenuCommand::PrevTab,
+    ));
+    items.push(make(
+        "native-window-next-tab",
+        tr("menu.next_tab"),
+        "Window",
+        parse_fixed(&format!("{primary_prefix}+Shift+]")),
+        true,
+        MenuCommand::NextTab,
+    ));
+
+    items
 }

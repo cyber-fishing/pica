@@ -106,37 +106,46 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
     };
     let target = resolve_launch_target(&launch)?;
 
-    // When running interactively (without headless tooling args), forward to an
-    // existing desktop instance if one already holds the single-instance socket.
-    if launch.rune_args.is_empty()
-        && let Err(endpoint) = ipc_mcp_host::SingleInstanceHost::acquire_user()
-    {
-        let forward_path = match &target {
-            LaunchTarget::Welcome => None,
-            LaunchTarget::Workspace {
-                folder,
-                initial_file,
-            } => Some(
-                initial_file
-                    .as_ref()
-                    .map_or_else(|| folder.clone(), |rel| folder.join(rel)),
-            ),
-        };
-        if ipc_mcp_host::SingleInstanceHost::forward_launch(&endpoint, forward_path) {
-            return Ok(());
+    // When running interactively (without headless tooling args), acquire the
+    // single-instance IPC socket ONCE and hand ownership directly to `WorkbenchState`
+    // (avoiding any drop/re-acquire race). If another instance already holds the
+    // socket, forward the launch target to it and exit cleanly.
+    let single_instance = if launch.rune_args.is_empty() {
+        match ipc_mcp_host::SingleInstanceHost::acquire_user() {
+            Ok(host) => Some(host),
+            Err(endpoint) => {
+                let forward_path = match &target {
+                    LaunchTarget::Welcome => None,
+                    LaunchTarget::Workspace {
+                        folder,
+                        initial_file,
+                    } => Some(
+                        initial_file
+                            .as_ref()
+                            .map_or_else(|| folder.clone(), |rel| folder.join(rel)),
+                    ),
+                };
+                if ipc_mcp_host::SingleInstanceHost::forward_launch(&endpoint, forward_path) {
+                    return Ok(());
+                }
+                None
+            }
         }
-    }
+    } else {
+        None
+    };
 
     let state = match target {
-        LaunchTarget::Welcome => state::WorkbenchState::open_welcome()
+        LaunchTarget::Welcome => state::WorkbenchState::open_welcome_with_ipc(single_instance)
             .map_err(|error| format!("could not open welcome screen: {error}"))?,
         LaunchTarget::Workspace {
             folder,
             initial_file,
         } => {
-            let mut state = state::WorkbenchState::open(&folder).map_err(|error| {
-                format!("could not open workspace {}: {error}", folder.display())
-            })?;
+            let mut state = state::WorkbenchState::open_with_ipc(&folder, single_instance)
+                .map_err(|error| {
+                    format!("could not open workspace {}: {error}", folder.display())
+                })?;
             if let Some(relative) = initial_file {
                 let is_md = state
                     .workspace

@@ -26,7 +26,6 @@ pub(crate) enum DocumentSaveState {
     /// Non-blocking atomic save in flight.
     Saving,
     /// Last save attempt failed; offers one-click Retry.
-    #[allow(dead_code)]
     Failed(String),
     /// Disk changed externally while document has unsaved edits; offers Compare.
     Conflict,

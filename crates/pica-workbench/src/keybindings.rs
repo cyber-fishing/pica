@@ -348,6 +348,18 @@ impl ResolvedBindings {
         })
     }
 
+    /// Returns whether any effective multi-stroke chord starts with `prefix`
+    /// and expects at least one further stroke.
+    #[must_use]
+    pub fn has_prefix(&self, prefix: &[KeyStroke]) -> bool {
+        if prefix.is_empty() {
+            return false;
+        }
+        self.chords.values().flatten().any(|chord| {
+            chord.strokes.len() > prefix.len() && chord.strokes[..prefix.len()] == *prefix
+        })
+    }
+
     /// Checks whether binding `action_id` to `candidate` conflicts with existing
     /// effective bindings or fixed built-in shortcuts.
     #[must_use]

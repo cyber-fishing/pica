@@ -11,14 +11,16 @@ mod output;
 use std::io::{BufRead, Write};
 
 pub use cli::{
-    CheckArgs, Cli, Command, ExportArgs, ExportSiteArgs, FormatArgs, McpArgs, ModeArg,
-    OutputFormat, PublishSiteArgs, SearchArgs, SiteBuildArgs, SiteTheme, TargetFormat,
+    CallArgs, CheckArgs, Cli, Command, ControlConnArgs, DocAction, DocArgs, ExportArgs,
+    ExportSiteArgs, FormatArgs, ModeArg, OpenArgs, OutputFormat, ProjectionArg, ProposalAction,
+    ProposalArgs, PublishSiteArgs, SearchArgs, SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs,
+    TargetFormat, UiAction, UiArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
 
-/// Runs the parsed command line. `input` is read by `mcp` only; `output`
-/// receives everything a command prints to standard output.
+/// Runs the parsed command line. `input` is read by interactive/stdin commands;
+/// `output` receives everything a command prints to standard output.
 ///
 /// # Errors
 ///
@@ -30,7 +32,12 @@ pub fn run(
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
     match &cli.command {
-        Command::Mcp(args) => commands::mcp::run(args, input, output),
+        Command::Status(args) => commands::control::run_status(args, output),
+        Command::Open(args) => commands::control::run_open(args, output),
+        Command::Ui(args) => commands::control::run_ui(args, output),
+        Command::Doc(args) => commands::control::run_doc(args, input, output),
+        Command::Proposal(args) => commands::control::run_proposal(args, output),
+        Command::Call(args) => commands::control::run_call(args, output),
         Command::Check(args) => commands::check::run(args, output),
         Command::Format(args) => commands::format::run(args, output),
         Command::Export(args) => commands::export::run(args, output),

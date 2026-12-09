@@ -1943,6 +1943,18 @@ impl PdfTabState {
         self.set_zoom(PdfZoomMode::reset(), tx);
     }
 
+    /// Cycles zoom through `FitWidth → 100% → 125% → 150% → FitPage → FitWidth`.
+    pub(crate) fn cycle_zoom(&mut self, tx: Option<&mut Tx>) {
+        let next = match self.zoom {
+            PdfZoomMode::FitWidth => PdfZoomMode::Custom(1.0),
+            PdfZoomMode::Custom(s) if s < 1.125 => PdfZoomMode::Custom(1.25),
+            PdfZoomMode::Custom(s) if s < 1.375 => PdfZoomMode::Custom(1.5),
+            PdfZoomMode::Custom(_) => PdfZoomMode::FitPage,
+            PdfZoomMode::FitPage => PdfZoomMode::FitWidth,
+        };
+        self.set_zoom(next, tx);
+    }
+
     /// Sets zoom to Fit Page.
     pub(crate) fn fit_page(&mut self, tx: Option<&mut Tx>) {
         self.set_zoom(PdfZoomMode::fit_page(), tx);
@@ -2146,6 +2158,50 @@ impl PdfTabState {
     }
 
     /// Extends an active drag selection on 0-based `page` to `page_pt` (in PDF points).
+    /// Extends an active drag selection from `origin_page` using page-local logical
+    /// coordinates `(local_x, local_y)`, seamlessly crossing vertical page boundaries
+    /// so dragging onto adjacent pages selects text across pages.
+    pub(crate) fn extend_selection_from_page_drag(
+        &mut self,
+        origin_page: usize,
+        local_x: f32,
+        local_y: f32,
+    ) {
+        if !self.selecting {
+            return;
+        }
+        let Some(origin_slot) = self.layout.pages.get(origin_page).copied() else {
+            return;
+        };
+        let Some(pages) = self.document().map(|doc| doc.pages()) else {
+            return;
+        };
+        if self.layout.pages.is_empty() {
+            return;
+        }
+        let doc_y = origin_slot.top + local_y;
+        let target_page = self
+            .layout
+            .pages
+            .iter()
+            .enumerate()
+            .find(|(_, slot)| doc_y <= slot.top + slot.height + PAGE_GAP * 0.5)
+            .map_or(self.layout.pages.len().saturating_sub(1), |(idx, _)| idx);
+        let Some(target_slot) = self.layout.pages.get(target_page).copied() else {
+            return;
+        };
+        let Some(target_scale) = page_scale(&self.layout, pages, target_page) else {
+            return;
+        };
+        let target_local_y = (doc_y - target_slot.top).clamp(0.0, target_slot.height);
+        let target_local_x = local_x.clamp(0.0, target_slot.width);
+        let scale = target_scale.max(0.0001);
+        self.extend_selection_on_page(
+            target_page,
+            (target_local_x / scale, target_local_y / scale),
+        );
+    }
+
     pub(crate) fn extend_selection_on_page(&mut self, page: usize, page_pt: (f32, f32)) {
         if !self.selecting {
             return;
@@ -3146,7 +3202,9 @@ fn build_page_row<S: 'static>(
                         tx.focus(PDF_ROOT_KEY, false);
                         drag_mut(state).begin_selection_on_page(page, pt, drag.clicks);
                     }
-                    Phase::Move => drag_mut(state).extend_selection_on_page(page, pt),
+                    Phase::Move => {
+                        drag_mut(state).extend_selection_from_page_drag(page, drag.x, drag.y)
+                    }
                     Phase::Up => drag_mut(state).end_selection(drag.cancelled()),
                 }
             },

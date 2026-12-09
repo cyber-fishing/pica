@@ -1,0 +1,137 @@
+---
+name: pica
+description: Control the running Pica Markdown workbench or edit Markdown workspaces cleanly via the `pica` CLI (live-first over local Unix IPC with automatic lossless-CST headless fallback).
+---
+
+# Pica CLI Control Skill
+
+Use the `pica` CLI as the single interface for reading, linting, searching, editing, exporting, and controlling a Pica Markdown workspace.
+
+## Core Model
+
+1. **Live-first, headless fallback**:
+   - When **Pica desktop** is running on the target workspace, `pica doc ...`, `pica ui ...`, `pica proposal ...`, and `pica call ...` talk directly to the desktop's local current-user Unix socket (`pica-ipc`) and operate on the **exact live in-memory `Rope` and lossless CST** (including unsaved edits, undo history, and 5-second visual Agent highlights).
+   - When Pica desktop is not running (or open on a different folder), `pica doc ...` and `pica call ...` automatically fall back to headless disk mode using the same CST engine.
+   - Pass `--live` to require a live desktop connection (never fall back), or `--headless` to force disk-only mode.
+2. **Always use `--json` for structured agent workflows** so revision tokens, heading slugs, byte spans, and proposal IDs are exact.
+3. **Optimistic revision locking**:
+   - Read a document first (`pica doc read <path> --json`) to capture its `revision` token.
+   - Pass `--revision <REV>` on edits (`edit-section`, `set-frontmatter`, `fix`, `doc_apply_edits`, `doc_edit_table`). If a human edited the file meanwhile, Pica returns `REVISION_CONFLICT` instead of clobbering their work.
+
+## Command Quick Reference
+
+### 1. Inspect Live Desktop & Open Files
+```bash
+# Check if Pica desktop is running, active workspace, open tabs, write mode, pending proposals
+pica status --json
+
+# Open a workspace folder or document in the running desktop
+pica open /path/to/workspace/or/note.md --json
+```
+
+### 2. Inspect & Navigate Live UI (`pica ui`)
+```bash
+# Read active document path, revision, cursor offset, selection, selected Markdown, heading slug
+pica ui context --workspace . --json
+
+# Jump & scroll the desktop editor to a heading slug or UTF-8 byte offset
+pica ui reveal notes/design.md --section architecture --workspace . --json
+pica ui reveal notes/design.md --offset 420 --workspace . --json
+
+# Switch Live Preview / Raw Source projection, focus, save, or close tabs
+pica ui projection live --workspace . --json
+pica ui projection raw --workspace . --json
+pica ui save --workspace . --json
+pica ui save --all --workspace . --json
+pica ui focus notes/design.md --workspace . --json
+pica ui close notes/design.md --workspace . --json
+```
+
+### 3. Semantic Document Operations (`pica doc`)
+All `pica doc` commands accept `--workspace <DIR>`, `--json`, `--live | --headless`, `--mode <read-only|review-required|auto-apply>`, and `--client <NAME>` (shown in the desktop's 5s Agent highlight and Review Center).
+
+```bash
+# List workspace entries
+pica doc list --workspace . --json
+pica doc list notes --workspace . --json
+
+# Read document (whole file, single heading section, or 1-based line range)
+pica doc read notes/guide.md --workspace . --json
+pica doc read notes/guide.md --section setup --workspace . --json
+pica doc read notes/guide.md --start-line 1 --end-line 40 --workspace . --json
+
+# Inspect structure, frontmatter, backlinks, Pandoc AST, and diagnostics
+pica doc outline notes/guide.md --workspace . --json
+pica doc frontmatter notes/guide.md --workspace . --json
+pica doc backlinks notes/guide.md --workspace . --json
+pica doc diagnostics notes/guide.md --workspace . --json
+pica doc ast notes/guide.md --workspace . --json
+
+# Create a note (inline, from file, or via --stdin)
+pica doc create notes/new.md --content "# New Note\n" --workspace . --json
+
+# Atomically edit a heading section (`replace`, `append`, `prepend`, `insert-after`)
+pica doc edit-section notes/guide.md \
+  --revision 1 \
+  --section setup \
+  --op replace \
+  --stdin \
+  --client "agent" \
+  --workspace . --json <<'EOF'
+Updated setup instructions with lossless formatting.
+EOF
+
+# Patch or remove YAML/TOML frontmatter keys
+pica doc set-frontmatter notes/guide.md \
+  --revision 2 \
+  --patch-json '{"status":"reviewed","tags":["spec"]}' \
+  --remove draft \
+  --workspace . --json
+
+# Apply all safe VML lint fixes atomically
+pica doc fix notes/guide.md --revision 3 --workspace . --json
+
+# Rename/move a note and automatically rewrite every incoming/outgoing Markdown link via CST
+pica doc rename notes/old.md notes/new.md --workspace . --json
+```
+
+### 4. Review Queue (`pica proposal`)
+When the desktop is in `review-required` mode, write commands queue an exact diff proposal in the Agent Review Center instead of mutating immediately.
+
+```bash
+pica proposal list --workspace . --json
+pica proposal show 1 --workspace . --json
+pica proposal accept 1 --workspace . --json
+pica proposal reject 1 --workspace . --json
+```
+
+### 5. Universal Control-Plane Escape Hatch (`pica call`)
+Use `pica call <COMMAND> --args-json '<JSON>'` for fine-grained CST operations such as byte/line-range edits (`doc_apply_edits`), 2D table edits (`doc_edit_table`), single diagnostic quick fixes (`doc_apply_quickfix`), batch workspace fixes (`workspace_apply_safe_fixes`), or `doc_export`.
+
+```bash
+# Edit a pipe table cell atomically
+pica call doc_edit_table --workspace . --json --args-json '{
+  "path": "notes/spec.md",
+  "expected_revision": 4,
+  "table_index": 0,
+  "op": { "type": "set_cell", "row": 1, "column": 2, "text": "Done" }
+}'
+```
+
+### 6. Fast Workspace Batch Tools
+```bash
+pica search "query" --workspace . --format json
+pica check --workspace . --format json
+pica format --workspace . --write notes/guide.md
+pica export notes/guide.md --to pdf -o out/guide.pdf
+pica export-site --workspace . -o out/site
+pica publish-site --workspace . --branch gh-pages
+```
+
+## Recommended Agent Editing Loop
+
+1. Run `pica status --json` to see if the desktop is open and what document is active.
+2. Run `pica doc outline <path> --json` and `pica doc read <path> --json` to get heading slugs and `revision`.
+3. Prefer semantic edits (`pica doc edit-section`, `pica doc set-frontmatter`, `pica call doc_edit_table`, `pica doc rename`) over rewriting whole files so CST formatting, links, and undo history stay intact.
+4. Pass `--client "<your-name>"` so the desktop highlights your exact changed ranges for 5 seconds and attributes them in the Review Center.
+5. Verify with `pica doc diagnostics <path> --json` (or `pica check --workspace . --format json`).

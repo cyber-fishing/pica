@@ -171,6 +171,7 @@ impl WindowState {
         workspace: &WorkspaceSession,
         key: &str,
         settings: crate::settings::SharedSettings,
+        keybindings: crate::keybindings::SharedKeybindings,
         isolated: bool,
         auxiliary: bool,
     ) -> Result<Self, WorkbenchError> {
@@ -187,7 +188,11 @@ impl WindowState {
             next_window: 1,
             search_open: false,
             search_host: SearchHost::new(),
-            settings_panel: crate::settings::SettingsPanel::new(key, settings),
+            settings_panel: crate::settings::SettingsPanel::new_with_keybindings(
+                key,
+                settings,
+                keybindings,
+            ),
             pointer_anchor: None,
             last_pointer_press: None,
             editor_focused: true,
@@ -264,7 +269,7 @@ impl WindowState {
 /// Document text remains owned by each workspace `DocumentSession`. Snapshots
 /// returned by this type are derived for painting and are not editable state.
 pub struct WorkbenchState {
-    pub(crate) workspace: WorkspaceSession,
+    pub(crate) workspace: crate::ipc_mcp_host::LiveWorkspace,
     /// `false` when launched without a workspace folder (renders the Welcome screen).
     pub(crate) has_workspace: bool,
     /// Temporary empty directory kept alive only while `has_workspace == false`.
@@ -514,15 +519,30 @@ impl WorkbenchState {
     ///
     /// Returns an error when the workspace root or its configuration cannot be
     /// loaded.
+    #[allow(dead_code)]
     pub fn open(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
-        Self::open_with_settings(root, crate::settings::user_settings(), false)
+        Self::open_with_settings(root, crate::settings::user_settings(), false, None)
+    }
+
+    /// Opens a workspace rooted at an existing directory using a pre-acquired
+    /// single-instance IPC listener (so startup never double-binds the socket).
+    pub(crate) fn open_with_ipc(
+        root: impl AsRef<Path>,
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
+    ) -> Result<Self, WorkbenchError> {
+        Self::open_with_settings(
+            root,
+            crate::settings::user_settings(),
+            false,
+            single_instance,
+        )
     }
 
     /// Opens a workspace over an explicit settings session, so tests never
     /// touch the platform user configuration.
     #[cfg(test)]
     pub(crate) fn open_for_tests(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
-        Self::open_with_settings(root, crate::settings::in_memory_session(), true)
+        Self::open_with_settings(root, crate::settings::in_memory_session(), true, None)
     }
 
     /// Opens a workspace over a settings session backed by one explicit file,
@@ -533,23 +553,32 @@ impl WorkbenchState {
         root: impl AsRef<Path>,
         settings: crate::settings::SharedSettings,
     ) -> Result<Self, WorkbenchError> {
-        Self::open_with_settings(root, settings, true)
+        Self::open_with_settings(root, settings, true, None)
     }
 
     /// Opens the no-workspace Welcome screen backed by user `AppState` recents.
+    #[allow(dead_code)]
     pub fn open_welcome() -> Result<Self, WorkbenchError> {
-        Self::open_welcome_inner(crate::settings::user_settings(), false)
+        Self::open_welcome_inner(crate::settings::user_settings(), false, None)
+    }
+
+    /// Opens the no-workspace Welcome screen using a pre-acquired IPC listener.
+    pub(crate) fn open_welcome_with_ipc(
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
+    ) -> Result<Self, WorkbenchError> {
+        Self::open_welcome_inner(crate::settings::user_settings(), false, single_instance)
     }
 
     /// Opens an isolated no-workspace Welcome screen for headless tests.
     #[cfg(test)]
     pub(crate) fn open_welcome_for_tests() -> Result<Self, WorkbenchError> {
-        Self::open_welcome_inner(crate::settings::in_memory_session(), true)
+        Self::open_welcome_inner(crate::settings::in_memory_session(), true, None)
     }
 
     fn open_welcome_inner(
         settings: crate::settings::SharedSettings,
         isolated: bool,
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
     ) -> Result<Self, WorkbenchError> {
         let placeholder = std::env::temp_dir().join(format!(
             "pica-welcome-{}-{}",
@@ -559,13 +588,19 @@ impl WorkbenchState {
                 .map_or(0, |d| d.as_nanos())
         ));
         let _ = std::fs::create_dir_all(&placeholder);
-        let workspace = WorkspaceSession::open(&placeholder, WorkspaceConfig::default())?;
         let applied = settings.borrow().applied().clone();
-        let app = crate::workbench_host::AppSubsystems::new(workspace.root(), &applied, isolated)?;
+        let workspace = crate::ipc_mcp_host::LiveWorkspace::open(
+            &placeholder,
+            WorkspaceConfig::default(),
+            crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
+            applied.mcp.allow_agent_review,
+        )?;
+        let app = crate::workbench_host::AppSubsystems::new(&applied, isolated, single_instance);
         let mut window = WindowState::new(
             &workspace,
             MAIN_WINDOW_KEY,
             settings.clone(),
+            app.keybindings.clone(),
             isolated,
             false,
         )?;
@@ -592,14 +627,21 @@ impl WorkbenchState {
         root: impl AsRef<Path>,
         settings: crate::settings::SharedSettings,
         isolated: bool,
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
     ) -> Result<Self, WorkbenchError> {
-        let workspace = WorkspaceSession::open(root.as_ref(), WorkspaceConfig::default())?;
         let applied = settings.borrow().applied().clone();
-        let app = crate::workbench_host::AppSubsystems::new(workspace.root(), &applied, isolated)?;
+        let workspace = crate::ipc_mcp_host::LiveWorkspace::open(
+            root.as_ref(),
+            WorkspaceConfig::default(),
+            crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
+            applied.mcp.allow_agent_review,
+        )?;
+        let app = crate::workbench_host::AppSubsystems::new(&applied, isolated, single_instance);
         let mut window = WindowState::new(
             &workspace,
             MAIN_WINDOW_KEY,
             settings.clone(),
+            app.keybindings.clone(),
             isolated,
             false,
         )?;
@@ -640,8 +682,13 @@ impl WorkbenchState {
 
     /// Switches the active workspace directory unconditionally (after dirty prompt resolution).
     pub(crate) fn force_switch_workspace(&mut self, folder: &Path) -> Result<(), WorkbenchError> {
-        let next_workspace = WorkspaceSession::open(folder, WorkspaceConfig::default())?;
         let applied = self.settings.borrow().applied().clone();
+        let next_workspace = crate::ipc_mcp_host::LiveWorkspace::open(
+            folder,
+            WorkspaceConfig::default(),
+            crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
+            applied.mcp.allow_agent_review,
+        )?;
         if let Some(placeholder) = self.welcome_placeholder.take() {
             let _ = std::fs::remove_dir_all(placeholder);
         }
@@ -650,17 +697,6 @@ impl WorkbenchState {
         self.workspace_pool
             .insert(self.workspace.root().to_path_buf());
         self.app.islands.clear_all();
-        if let Ok(mcp_ws) =
-            WorkspaceSession::open(self.workspace.root(), WorkspaceConfig::default())
-        {
-            let mcp_config = pica_mcp::ServerConfig {
-                mode: crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
-                ..pica_mcp::ServerConfig::default()
-            };
-            let mut server = pica_mcp::McpServer::new(mcp_ws, mcp_config);
-            server.set_agent_review(applied.mcp.allow_agent_review);
-            self.app.mcp_server = server;
-        }
         let keys: Vec<String> = self.windows.keys().cloned().collect();
         for key in keys {
             let auxiliary = key != MAIN_WINDOW_KEY;
@@ -668,6 +704,7 @@ impl WorkbenchState {
                 &self.workspace,
                 &key,
                 self.settings.clone(),
+                self.app.keybindings.clone(),
                 self.isolated,
                 auxiliary,
             )?;
@@ -694,7 +731,14 @@ impl WorkbenchState {
         let settings = self.settings.clone();
         self.windows.insert(
             key.to_owned(),
-            WindowState::new(&self.workspace, key, settings, self.isolated, true)?,
+            WindowState::new(
+                &self.workspace,
+                key,
+                settings,
+                self.app.keybindings.clone(),
+                self.isolated,
+                true,
+            )?,
         );
         if let Some(waker) = self.search_waker.clone()
             && let Some(window) = self.windows.get_mut(key)

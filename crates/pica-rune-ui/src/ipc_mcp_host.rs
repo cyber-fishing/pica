@@ -1,14 +1,83 @@
-//! Multi-window independent workspace pool (with ancestor/descendant overlap
-//! rejection), Unix single-instance IPC host (`pica-ipc`), and Live-Attached
-//! MCP bridge (`pica-mcp` + `McpCredentials`).
+//! Unified single-truth [`LiveWorkspace`] (one canonical `WorkspaceSession` +
+//! live control-plane engine), multi-window disjoint workspace pool, and Unix
+//! single-instance + CLI control-plane IPC host (`pica-ipc`).
 
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 
-use pica_ipc::{ClientKind, Endpoint, IpcClient, Request, Response, SingleInstance};
+use pica_ipc::{ClientKind, Endpoint, IpcClient, IpcConnection, Request, Response, SingleInstance};
 use pica_mcp::{McpServer, ServerConfig, WriteMode};
-use pica_settings::{McpCredentials, McpSettings, McpWriteMode};
+use pica_settings::{McpSettings, McpWriteMode};
 use pica_workspace::{WorkspaceConfig, WorkspaceError, WorkspaceSession};
+
+/// Single canonical workspace host uniting [`WorkspaceSession`] (editor Rope,
+/// lossless CST, open documents, undo history) and the live control-plane engine
+/// (`McpServer` command dispatcher + proposal store) over ONE `WorkspaceSession`.
+///
+/// Derefs directly to [`WorkspaceSession`] so every UI/editor call site works
+/// against the exact same live documents that CLI control-plane commands read
+/// and mutate.
+pub struct LiveWorkspace {
+    server: McpServer,
+}
+
+impl LiveWorkspace {
+    /// Opens a workspace root wrapped in a live-enabled control-plane server.
+    pub(crate) fn open(
+        root: &Path,
+        config: WorkspaceConfig,
+        write_mode: WriteMode,
+        allow_agent_review: bool,
+    ) -> Result<Self, WorkspaceError> {
+        let session = WorkspaceSession::open(root, config)?;
+        Ok(Self::from_session(session, write_mode, allow_agent_review))
+    }
+
+    /// Wraps an already-opened [`WorkspaceSession`] in a live control-plane server.
+    #[must_use]
+    pub(crate) fn from_session(
+        session: WorkspaceSession,
+        write_mode: WriteMode,
+        allow_agent_review: bool,
+    ) -> Self {
+        let server_cfg = ServerConfig {
+            mode: write_mode,
+            ..ServerConfig::default()
+        };
+        let mut server = McpServer::new(session, server_cfg);
+        server.enable_live();
+        server.set_agent_review(allow_agent_review);
+        Self { server }
+    }
+
+    /// Read access to the underlying control-plane engine.
+    #[must_use]
+    pub(crate) fn mcp(&self) -> &McpServer {
+        &self.server
+    }
+
+    /// Mutable access to the underlying control-plane engine (sharing the exact
+    /// same `WorkspaceSession` as the Rune editor).
+    #[must_use]
+    pub(crate) fn mcp_mut(&mut self) -> &mut McpServer {
+        &mut self.server
+    }
+}
+
+impl Deref for LiveWorkspace {
+    type Target = WorkspaceSession;
+
+    fn deref(&self) -> &Self::Target {
+        self.server.workspace()
+    }
+}
+
+impl DerefMut for LiveWorkspace {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.server.workspace_mut()
+    }
+}
 
 /// Canonical identity for one open workspace root.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,7 +139,7 @@ pub(crate) fn roots_overlap(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-/// One shared workspace instance backed by a live-capable [`McpServer`].
+/// One shared workspace instance in [`WorkspacePool`].
 pub(crate) struct SharedWorkspaceHost {
     /// Canonical workspace root.
     pub root: WorkspaceRootKey,
@@ -78,14 +147,10 @@ pub(crate) struct SharedWorkspaceHost {
     pub mcp: McpServer,
     /// Number of windows currently attached to this root.
     pub refcount: usize,
-    /// Last Live MCP transport/auth error shown in Settings → MCP.
-    pub last_live_error: Option<String>,
-    /// Next synthetic Live MCP session ID.
-    next_session_id: u64,
 }
 
 impl SharedWorkspaceHost {
-    /// Opens a workspace root with Live MCP enabled and applies `mcp_settings`.
+    /// Opens a workspace root with live control-plane capabilities enabled.
     pub(crate) fn open(root: &Path, mcp_settings: &McpSettings) -> Result<Self, WorkspaceError> {
         let key =
             WorkspaceRootKey(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()));
@@ -95,44 +160,13 @@ impl SharedWorkspaceHost {
             ..ServerConfig::default()
         };
         let mut mcp = McpServer::new(session, config);
+        mcp.enable_live();
         mcp.set_agent_review(mcp_settings.allow_agent_review);
         Ok(Self {
             root: key,
             mcp,
             refcount: 1,
-            last_live_error: None,
-            next_session_id: 1,
         })
-    }
-
-    /// Updates MCP write policy & agent-review setting at runtime.
-    pub(crate) fn apply_mcp_settings(&mut self, settings: &McpSettings) {
-        self.mcp.set_mode(map_write_mode(settings.write_mode));
-        self.mcp.set_agent_review(settings.allow_agent_review);
-    }
-
-    /// Ends all active live MCP sessions (called when `live_mcp` plugin is disabled).
-    pub(crate) fn end_all_live_sessions(&mut self) {
-        let _ = self.mcp.end_all_live_sessions();
-    }
-
-    /// Allocates a fresh Live MCP session ID.
-    pub(crate) fn allocate_session_id(&mut self) -> u64 {
-        let id = self.next_session_id;
-        self.next_session_id = self.next_session_id.saturating_add(1);
-        id
-    }
-
-    /// Number of initialized live MCP clients attached to this workspace.
-    #[must_use]
-    pub(crate) fn live_client_count(&self) -> usize {
-        self.mcp.live_client_count()
-    }
-
-    /// Number of pending agent proposals in this workspace.
-    #[must_use]
-    pub(crate) fn pending_proposals(&self) -> usize {
-        self.mcp.proposals().count()
     }
 }
 
@@ -143,6 +177,17 @@ pub(crate) fn map_write_mode(mode: McpWriteMode) -> WriteMode {
         McpWriteMode::ReadOnly => WriteMode::ReadOnly,
         McpWriteMode::ReviewRequired => WriteMode::ReviewRequired,
         McpWriteMode::AutoApply => WriteMode::AutoApply,
+    }
+}
+
+/// Parses an optional CLI write-mode string (`read-only`, `review-required`, `auto-apply`).
+#[must_use]
+pub(crate) fn parse_write_mode_override(raw: &str) -> Option<WriteMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "read-only" | "read_only" | "ro" => Some(WriteMode::ReadOnly),
+        "review-required" | "review_required" | "review" => Some(WriteMode::ReviewRequired),
+        "auto-apply" | "auto_apply" | "auto" => Some(WriteMode::AutoApply),
+        _ => None,
     }
 }
 
@@ -191,54 +236,37 @@ impl WorkspacePool {
         }
     }
 
-    /// Finds an open workspace root that contains `file_or_dir`.
-    #[must_use]
-    pub(crate) fn root_containing(&self, file_or_dir: &Path) -> Option<WorkspaceRootKey> {
-        let canonical = std::fs::canonicalize(file_or_dir).ok()?;
-        self.hosts
-            .keys()
-            .find(|root| canonical.starts_with(root.path()))
-            .cloned()
-    }
-
     /// Read access to one workspace host.
     #[must_use]
     pub(crate) fn get(&self, key: &WorkspaceRootKey) -> Option<&SharedWorkspaceHost> {
         self.hosts.get(key)
     }
-
-    /// Mutable access to one workspace host.
-    #[must_use]
-    pub(crate) fn get_mut(&mut self, key: &WorkspaceRootKey) -> Option<&mut SharedWorkspaceHost> {
-        self.hosts.get_mut(key)
-    }
-
-    /// Iterates over all open workspace roots.
-    pub(crate) fn iter_mut(
-        &mut self,
-    ) -> impl Iterator<Item = (&WorkspaceRootKey, &mut SharedWorkspaceHost)> {
-        self.hosts.iter_mut()
-    }
 }
 
-/// Incoming IPC command accepted by the primary desktop instance.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Incoming IPC event accepted by the primary desktop instance.
 pub(crate) enum IpcEvent {
     /// Focus the existing desktop instance.
     Activate,
-    /// Open a folder or file path in the matching window or a new disjoint window.
+    /// Open a folder or file path in the matching window or switch workspace.
     OpenPath(PathBuf),
-    /// Forwarded Live MCP JSON-RPC message for an authenticated workspace client.
-    LiveMcpMessage {
-        /// Requested workspace path.
-        workspace: PathBuf,
-        /// Raw JSON-RPC request payload.
-        payload: String,
+    /// Structured CLI control-plane command awaiting a socket response on `conn`.
+    CliCommand {
+        /// Optional workspace path to verify against the open desktop workspace.
+        workspace: Option<PathBuf>,
+        /// Registered command name (e.g. `ui_status`, `doc_read`, `doc_edit_section`).
+        command: String,
+        /// Structured JSON arguments object.
+        args: serde_json::Value,
+        /// Caller identifier shown in Agent highlights / review history.
+        client: Option<String>,
+        /// Optional write-mode override (`read-only`, `review-required`, `auto-apply`).
+        mode: Option<String>,
+        /// Live socket connection expecting [`Response::CommandResult`] or [`Response::Error`].
+        conn: IpcConnection,
     },
 }
 
-/// Single-instance IPC listener (`pica-ipc`) for secondary launch routing and
-/// Live-Attached MCP connections.
+/// Single-instance & CLI control-plane IPC listener (`pica-ipc`).
 pub(crate) struct SingleInstanceHost {
     listener: Option<SingleInstance>,
 }
@@ -292,19 +320,13 @@ impl SingleInstanceHost {
     }
 
     /// Polls pending non-blocking IPC connections and dispatches them into [`IpcEvent`]s.
-    pub(crate) fn poll(
-        &self,
-        live_mcp_enabled: bool,
-        credentials: &McpCredentials,
-    ) -> Vec<IpcEvent> {
+    pub(crate) fn poll(&self) -> Vec<IpcEvent> {
         let Some(listener) = &self.listener else {
             return Vec::new();
         };
         let mut events = Vec::new();
         while let Ok(Some(pending)) = listener.try_accept_pending() {
-            let Ok(mut conn) = pending.handshake_with(|_workspace, secret| {
-                live_mcp_enabled && credentials.authenticate(&secret).is_some()
-            }) else {
+            let Ok(mut conn) = pending.handshake() else {
                 continue;
             };
             match conn.kind() {
@@ -319,10 +341,49 @@ impl SingleInstanceHost {
                                 let _ = conn.respond(&Response::Opened);
                                 events.push(IpcEvent::OpenPath(path));
                             }
-                            Request::Mcp { .. } => {
+                            Request::Command { .. } | Request::Mcp { .. } => {
                                 let _ = conn.respond(&Response::Error {
                                     code: "invalid_request".to_owned(),
-                                    message: "desktop connection cannot carry MCP frames"
+                                    message:
+                                        "desktop connection only accepts activate/open requests"
+                                            .to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                ClientKind::Cli => {
+                    let handshake_ws = conn.workspace().map(Path::to_path_buf);
+                    if let Ok(Some(req)) = conn.receive() {
+                        match req {
+                            Request::Command {
+                                workspace,
+                                command,
+                                args,
+                                client,
+                                mode,
+                            } => {
+                                events.push(IpcEvent::CliCommand {
+                                    workspace: workspace.or(handshake_ws),
+                                    command,
+                                    args,
+                                    client,
+                                    mode,
+                                    conn,
+                                });
+                            }
+                            Request::Activate => {
+                                let _ = conn.respond(&Response::Opened);
+                                events.push(IpcEvent::Activate);
+                            }
+                            Request::Open { path } => {
+                                let _ = conn.respond(&Response::Opened);
+                                events.push(IpcEvent::OpenPath(path));
+                            }
+                            Request::Mcp { .. } => {
+                                let _ = conn.respond(&Response::Error {
+                                    code: "unsupported".to_owned(),
+                                    message: "MCP frames are removed; use structured CLI commands"
                                         .to_owned(),
                                 });
                             }
@@ -330,13 +391,10 @@ impl SingleInstanceHost {
                     }
                 }
                 ClientKind::Mcp => {
-                    let workspace = conn.workspace().map(Path::to_path_buf).unwrap_or_default();
-                    if let Ok(Some(Request::Mcp { message })) = conn.receive() {
-                        events.push(IpcEvent::LiveMcpMessage {
-                            workspace,
-                            payload: message,
-                        });
-                    }
+                    let _ = conn.respond(&Response::Error {
+                        code: "unsupported".to_owned(),
+                        message: "MCP protocol is removed; use `pica` CLI commands".to_owned(),
+                    });
                 }
             }
         }

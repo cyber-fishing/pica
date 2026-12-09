@@ -122,6 +122,18 @@ impl SearchHost {
         self.waker = Some(waker);
     }
 
+    /// Whether a background workspace search scan is currently running.
+    #[must_use]
+    pub(crate) fn is_searching(&self) -> bool {
+        self.latest_search.is_some()
+    }
+
+    /// Cancels any in-flight workspace search scan.
+    pub(crate) fn cancel_search(&mut self) {
+        self.latest_search = None;
+        self.search.clear();
+    }
+
     /// The search panel state the view reads.
     #[must_use]
     pub fn search(&self) -> &WorkspaceSearch {

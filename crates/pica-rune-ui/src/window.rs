@@ -28,11 +28,10 @@ pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 
 /// Builds the primary application and its shared-window lifecycle hooks.
 pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
-    let keybindings = state
-        .windows
-        .get(MAIN_WINDOW_KEY)
-        .map(|w| w.settings_panel.keybindings().clone())
-        .unwrap_or_default();
+    crate::menus::install_rune_labels();
+    let app_handle_slot = std::rc::Rc::clone(&state.app.app_handle);
+    let keybindings = state.app.keybindings.borrow().clone();
+    let initial_snapshot = crate::workbench_host::build_menu_snapshot(&state, MAIN_WINDOW_KEY);
     let initial_size = if !state.isolated {
         state
             .windows
@@ -73,12 +72,17 @@ pub(crate) fn app(state: WorkbenchState) -> App<WorkbenchState> {
         .on_open_url(handle_open_url)
         .on_close_request(close_request)
         .on_quit_request_with_reason(quit_request);
-    for item in crate::menus::native_menu_items::<WorkbenchState>(&keybindings, |s, cmd, tx| {
-        let key = WorkbenchState::event_key(tx).to_owned();
-        dispatch_menu_command(s, &key, cmd, tx);
-    }) {
+    for item in crate::menus::native_menu_items::<WorkbenchState>(
+        &initial_snapshot,
+        &keybindings,
+        |s, cmd, tx| {
+            let key = WorkbenchState::event_key(tx).to_owned();
+            dispatch_menu_command(s, &key, cmd, tx);
+        },
+    ) {
         app = app.menu_item(item);
     }
+    *app_handle_slot.borrow_mut() = Some(app.handle());
     app
 }
 
@@ -155,11 +159,82 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
         event.mods.ctrl
     };
 
-    // Built-in workbench global shortcuts.
+    // 1. User-rebindable product actions (`keybindings.toml`, single- and multi-stroke
+    //    chords) ALWAYS take precedence over built-in hardcoded shortcuts.
+    let chord_match = state
+        .app
+        .keybindings
+        .borrow_mut()
+        .match_key_event(event, Instant::now());
+    match chord_match {
+        crate::keybindings::ChordMatch::Matched(action_id) => {
+            dispatch_action_id(state, &key, &action_id, tx);
+            return true;
+        }
+        crate::keybindings::ChordMatch::PendingPrefix => {
+            return true;
+        }
+        crate::keybindings::ChordMatch::None => {}
+    }
+
+    // 2. Non-primary global navigation / rename keys.
+    if !primary && !event.mods.cmd && !event.mods.ctrl && !event.mods.logo {
+        // Alt+Left / Alt+Right navigate history on Linux/Windows (and macOS fallback).
+        if event.mods.alt && !event.mods.shift {
+            match event.key {
+                Key::Left => {
+                    dispatch_menu_command(state, &key, MenuCommand::GoBack, tx);
+                    return true;
+                }
+                Key::Right => {
+                    dispatch_menu_command(state, &key, MenuCommand::GoForward, tx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        // F2 renames the active entry when no blocking modal/palette/settings/find is open.
+        if !event.mods.alt
+            && !event.mods.shift
+            && matches!(event.key, Key::Function(2))
+            && state.windows.get(&key).is_some_and(|w| {
+                !w.palette.is_open()
+                    && !w.find.is_open()
+                    && !w.settings_panel.is_open()
+                    && !w.sub.quick_open.is_open()
+                    && !w.sub.files_panel.has_active_dialog()
+                    && w.sub.unsaved_prompt.is_none()
+            })
+        {
+            dispatch_menu_command(state, &key, MenuCommand::RenameEntry, tx);
+            return true;
+        }
+    }
+
+    // 3. Mod+Alt+Right -> Focus Next Split Pane.
+    if primary
+        && event.mods.alt
+        && !event.mods.shift
+        && !event.mods.logo
+        && matches!(event.key, Key::Right)
+    {
+        dispatch_menu_command(state, &key, MenuCommand::FocusNextPane, tx);
+        return true;
+    }
+
+    // Extract ASCII command char from either `Key::Command(ch)` or `Key::Text(s)` while
+    // `primary` is held (platform backends vary for punctuation like `[`, `]`, `\`).
+    let primary_char = match &event.key {
+        Key::Command(ch) => Some(ch.to_ascii_lowercase()),
+        Key::Text(s) if s.chars().count() == 1 => s.chars().next().map(|c| c.to_ascii_lowercase()),
+        _ => None,
+    };
+
+    // 4. Built-in workbench global primary-modifier shortcuts.
     if primary
         && !event.mods.alt
         && !event.mods.logo
-        && let Key::Command(command) = event.key
+        && let Some(command) = primary_char
     {
         match (command, event.mods.shift) {
             ('p', true) | ('k', false) => {
@@ -182,6 +257,47 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 dispatch_command_effect(state, &key, CommandEffect::Settings, tx);
                 return true;
             }
+            ('n', false) => {
+                dispatch_menu_command(state, &key, MenuCommand::NewFile, tx);
+                return true;
+            }
+            ('o', false) => {
+                dispatch_menu_command(state, &key, MenuCommand::OpenFolder, tx);
+                return true;
+            }
+            ('o', true) => {
+                dispatch_menu_command(state, &key, MenuCommand::OpenFile, tx);
+                return true;
+            }
+            ('s', true) => {
+                dispatch_menu_command(state, &key, MenuCommand::SaveAs, tx);
+                return true;
+            }
+            ('w', false) => {
+                dispatch_menu_command(state, &key, MenuCommand::CloseTab, tx);
+                return true;
+            }
+            ('w', true) => {
+                dispatch_menu_command(state, &key, MenuCommand::ClosePane, tx);
+                return true;
+            }
+            ('q', false) => {
+                dispatch_menu_command(state, &key, MenuCommand::Quit, tx);
+                return true;
+            }
+            ('f', false) => {
+                // Only intercept `Mod+F` globally when a PDF tab is active; Markdown
+                // editor `input.rs` handles `Mod+F` directly so focus/tests stay unchanged.
+                if state.windows.get(&key).is_some_and(|w| {
+                    matches!(
+                        w.sub.active_surface,
+                        crate::workbench_host::ActiveSurface::Pdf(_)
+                    )
+                }) {
+                    dispatch_command_effect(state, &key, CommandEffect::Find, tx);
+                    return true;
+                }
+            }
             ('b', true) => {
                 dispatch_command_effect(state, &key, CommandEffect::ToggleSidebar, tx);
                 return true;
@@ -198,7 +314,23 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 dispatch_command_effect(state, &key, CommandEffect::SplitRight, tx);
                 return true;
             }
-            ('=' | '+', false) => {
+            ('[', false) => {
+                dispatch_menu_command(state, &key, MenuCommand::GoBack, tx);
+                return true;
+            }
+            (']', false) => {
+                dispatch_menu_command(state, &key, MenuCommand::GoForward, tx);
+                return true;
+            }
+            ('[' | '{', true) => {
+                dispatch_menu_command(state, &key, MenuCommand::PrevTab, tx);
+                return true;
+            }
+            (']' | '}', true) => {
+                dispatch_menu_command(state, &key, MenuCommand::NextTab, tx);
+                return true;
+            }
+            ('=' | '+', false) | ('+', true) => {
                 dispatch_menu_command(state, &key, MenuCommand::ZoomIn, tx);
                 return true;
             }
@@ -217,17 +349,6 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
             }
             _ => {}
         }
-    }
-
-    // User-rebindable product actions (`keybindings.toml`).
-    let matched = state
-        .windows
-        .get(&key)
-        .and_then(|w| w.settings_panel.keybindings().match_action(event))
-        .map(str::to_owned);
-    if let Some(action_id) = matched {
-        dispatch_action_id(state, &key, &action_id, tx);
-        return true;
     }
 
     false
@@ -458,11 +579,12 @@ pub(crate) fn open_workspace_window_with_path(
 }
 
 pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
+    let title = crate::i18n::tr("shell.new_window_btn");
     row()
         .key(NEW_WINDOW_KEY)
         .role("button")
-        .label("New workspace window for this folder")
-        .help("Independent tabs and selections; documents and edits stay in sync")
+        .label(title.clone())
+        .help(crate::i18n::tr("menu.new_window"))
         .focusable(true)
         .min_h(28.0)
         .px(10.0)
@@ -473,7 +595,7 @@ pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(open_workspace_window)
         .child(
-            text("New window")
+            text(title)
                 .font(theme.detail)
                 .color(theme.muted)
                 .a11y_hidden(),
@@ -482,11 +604,12 @@ pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
 
 /// Opens the closed command registry in the originating native window.
 pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
+    let title = crate::i18n::tr("shell.commands_btn");
     row()
         .key(COMMANDS_KEY)
         .role("button")
-        .label("Open command palette")
-        .help("Search every available workbench command (Cmd/Ctrl+Shift+P)")
+        .label(crate::i18n::tr("command_palette.title"))
+        .help(crate::i18n::tr("menu.command_palette"))
         .focusable(true)
         .min_h(28.0)
         .px(10.0)
@@ -505,7 +628,7 @@ pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
             }
         })
         .child(
-            text("Commands")
+            text(title)
                 .font(theme.detail)
                 .color(theme.muted)
                 .a11y_hidden(),

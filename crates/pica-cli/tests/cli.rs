@@ -16,9 +16,15 @@ fn help_succeeds_and_lists_every_command() {
     let out = pica(&["--help"]);
     assert_eq!(out.status.code(), Some(0));
     let text = String::from_utf8(out.stdout).unwrap();
-    for command in ["mcp", "check", "export", "search"] {
+    for command in [
+        "status", "open", "ui", "doc", "proposal", "call", "check", "format", "export", "search",
+    ] {
         assert!(text.contains(command), "{text}");
     }
+    assert!(
+        !text.contains("\n  mcp "),
+        "legacy mcp subcommand removed: {text}"
+    );
 }
 
 #[test]

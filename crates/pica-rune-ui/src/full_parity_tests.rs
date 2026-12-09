@@ -388,12 +388,8 @@ fn enable_all_plugins(state: &mut WorkbenchState) {
     if let Some(transition) = transition {
         state.app.islands.apply_plugin_transition(&transition);
         for w in state.windows.values_mut() {
-            w.sub.apply_plugin_transition(
-                &transition,
-                &applied,
-                &state.workspace,
-                &mut state.app.mcp_server,
-            );
+            w.sub
+                .apply_plugin_transition(&transition, &applied, &mut state.workspace);
         }
     }
 }
@@ -1631,4 +1627,359 @@ fn m3_tab_reorder_split_overflow_forward_and_rename_rebasing() {
         rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
         crate::workbench_host::ActiveSurface::Resource(expected)
     );
+}
+
+#[test]
+fn m4_user_keybinding_chord_precedence_and_native_menu_sync() {
+    let (_temp, state) = make_workspace();
+    let mut rt = boot(state, (1280.0, 800.0));
+
+    // Rebind ToggleProjection to a custom 2-stroke chord (`ctrl-k ctrl-p`) on the shared host.
+    let chord = pica_workbench::keybindings::KeyChord::parse("ctrl-k ctrl-p").unwrap();
+    rt.state
+        .app
+        .keybindings
+        .borrow_mut()
+        .rebind(pica_workbench::actions::TOGGLE_PROJECTION_ID, chord, false)
+        .unwrap();
+
+    let proj_before = rt.state.projection();
+    let now = std::time::Instant::now();
+    let ctrl_mods = Mods {
+        cmd: true,
+        ctrl: true,
+        alt: false,
+        shift: false,
+        logo: false,
+    };
+
+    // First stroke `Ctrl+K` enters pending prefix without toggling projection yet.
+    let k_ev = KeyEvent {
+        key: Key::Command('k'),
+        mods: ctrl_mods,
+    };
+    let m1 = rt
+        .state
+        .app
+        .keybindings
+        .borrow_mut()
+        .match_key_event(&k_ev, now);
+    assert_eq!(m1, crate::keybindings::ChordMatch::PendingPrefix);
+
+    // Second stroke `Ctrl+P` completes the chord and matches `TOGGLE_PROJECTION_ID`.
+    let p_ev = KeyEvent {
+        key: Key::Command('p'),
+        mods: ctrl_mods,
+    };
+    let m2 = rt
+        .state
+        .app
+        .keybindings
+        .borrow_mut()
+        .match_key_event(&p_ev, now + std::time::Duration::from_millis(200));
+    assert_eq!(
+        m2,
+        crate::keybindings::ChordMatch::Matched(
+            pica_workbench::actions::TOGGLE_PROJECTION_ID.to_owned()
+        )
+    );
+
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_action_id(
+            s,
+            MAIN_WINDOW_KEY,
+            pica_workbench::actions::TOGGLE_PROJECTION_ID,
+            tx,
+        );
+    });
+    assert_ne!(
+        rt.state.projection(),
+        proj_before,
+        "custom chord action must toggle projection"
+    );
+
+    // Native menu builder constructs full localized File/Edit/View/Go/Window trees cleanly.
+    let snapshot = crate::workbench_host::build_menu_snapshot(&rt.state, MAIN_WINDOW_KEY);
+    let kb = rt.state.app.keybindings.borrow();
+    let items =
+        crate::menus::native_menu_items(&snapshot, &kb, |_s: &mut WorkbenchState, _cmd, _tx| {});
+    assert!(
+        items.len() >= 30,
+        "expected full File, Edit, View, Go, Window menu items, got {}",
+        items.len()
+    );
+}
+
+#[test]
+fn m4_full_zh_cn_localization_has_no_mcp_ui_and_translates_chrome() {
+    let _guard = crate::i18n::lock_global_locale_for_test();
+    let (_temp, mut state) = make_workspace();
+    {
+        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel
+            .set_language(pica_settings::Language::SimplifiedChinese);
+        assert!(w.settings_panel.save());
+    }
+    let mut rt = boot(state, (1280.0, 800.0));
+    rt.frame(2.0 / 60.0);
+
+    // Verify Chinese locale is active on the app host.
+    assert_eq!(rt.state.app.locale.tag(), "zh-CN");
+
+    // Open Settings → Plugins and verify NO MCP plugin card exists anywhere!
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::Settings,
+            tx,
+        );
+    });
+    rt.state
+        .windows
+        .get_mut(MAIN_WINDOW_KEY)
+        .unwrap()
+        .settings_panel
+        .set_active_section(Some(crate::settings_sections::SettingsSection::Plugins));
+    rt.frame(3.0 / 60.0);
+    assert!(
+        !has_key(&rt, "plugin-card-live_mcp"),
+        "MCP plugin card must be removed from Settings UI"
+    );
+    assert!(
+        !has_key(&rt, "settings-mcp-generate"),
+        "MCP token controls must be removed from Settings UI"
+    );
+
+    // Open Command Palette & verify localized Chinese UI renders.
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_action_id(
+            s,
+            MAIN_WINDOW_KEY,
+            pica_workbench::actions::SHOW_COMMAND_PALETTE_ID,
+            tx,
+        );
+    });
+    rt.frame(4.0 / 60.0);
+    assert!(has_key(&rt, "command-palette"));
+}
+
+#[cfg(unix)]
+#[test]
+fn m4_live_control_plane_ipc_edits_open_buffer_highlights_and_handles_proposals() {
+    let (_temp, mut state) = make_workspace();
+    let root = state.workspace.root().to_path_buf();
+    fs::write(
+        root.join("spec.md"),
+        "# Spec\n\n## Intro\n\nOriginal intro.\n\n## Details\n\nKeep me.\n",
+    )
+    .unwrap();
+    let ipc_dir = tempfile::tempdir().unwrap();
+    let listener =
+        crate::ipc_mcp_host::SingleInstanceHost::acquire_at(ipc_dir.path().to_path_buf())
+            .unwrap()
+            .unwrap();
+    state.app.single_instance = Some(listener);
+
+    let mut rt = boot(state, (1280.0, 800.0));
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "spec.md", false, tx)
+            .unwrap();
+    });
+    rt.frame(1.0 / 60.0);
+    let spec_id = rt.state.active_document().unwrap();
+
+    // Helper: run one `IpcClient::command` on a worker thread while driving `rt.frame(...)`
+    // on the UI thread to process the Unix IPC socket!
+    let endpoint = pica_ipc::Endpoint::new(ipc_dir.path().to_path_buf());
+    let run_cli = |rt: &mut Runtime<WorkbenchState>,
+                   cmd: &'static str,
+                   args: serde_json::Value,
+                   mode: Option<&'static str>|
+     -> serde_json::Value {
+        let ep = endpoint.clone();
+        let ws = root.clone();
+        let handle = std::thread::spawn(move || {
+            pica_ipc::IpcClient::command(
+                &ep,
+                Some(ws),
+                cmd,
+                args,
+                Some("test-agent".to_owned()),
+                mode.map(str::to_owned),
+            )
+            .unwrap()
+        });
+        for i in 0..200 {
+            rt.frame(0.1 + f64::from(i) * 0.01);
+            if handle.is_finished() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        handle.join().unwrap()
+    };
+
+    // 1. `ui_status` reports the live open document.
+    let status = run_cli(&mut rt, "ui_status", serde_json::json!({}), None);
+    assert_eq!(status["live"], serde_json::Value::Bool(true));
+    assert_eq!(status["active_document"], "spec.md");
+
+    // 2. `doc_read` returns revision for the live open buffer.
+    let read = run_cli(
+        &mut rt,
+        "doc_read",
+        serde_json::json!({ "path": "spec.md" }),
+        None,
+    );
+    let rev1 = read["revision"].as_u64().unwrap();
+
+    // 3. `doc_edit_section` in `auto-apply` mode edits the live Rope directly AND records 5s Agent highlight!
+    let edited = run_cli(
+        &mut rt,
+        "doc_edit_section",
+        serde_json::json!({
+            "path": "spec.md",
+            "expected_revision": rev1,
+            "section_slug": "intro",
+            "mode": "replace",
+            "markdown": "Updated from CLI control plane.",
+        }),
+        Some("auto-apply"),
+    );
+    let rev2 = edited["revision"].as_u64().unwrap();
+    assert_ne!(rev2, rev1);
+    let live_text = rt.state.document_text(spec_id).unwrap();
+    assert!(
+        live_text.contains("Updated from CLI control plane."),
+        "live Rope must reflect CLI edit immediately: {live_text}"
+    );
+    assert!(
+        !rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .agent_decorations
+            .is_empty(),
+        "live CLI edit must record 5s Agent highlight decoration"
+    );
+
+    // 4. `doc_edit_section` in `review-required` mode queues a proposal, then `ui_proposal_list` & `ui_proposal_accept` commit it!
+    let queued = run_cli(
+        &mut rt,
+        "doc_edit_section",
+        serde_json::json!({
+            "path": "spec.md",
+            "expected_revision": rev2,
+            "section_slug": "details",
+            "mode": "append",
+            "markdown": "Appended via review queue.",
+        }),
+        Some("review-required"),
+    );
+    let prop_id = queued["proposal_id"].as_u64().unwrap();
+    let list = run_cli(&mut rt, "ui_proposal_list", serde_json::json!({}), None);
+    assert_eq!(list["count"].as_u64(), Some(1));
+
+    let accepted = run_cli(
+        &mut rt,
+        "ui_proposal_accept",
+        serde_json::json!({ "id": prop_id }),
+        None,
+    );
+    assert_eq!(accepted["accepted"].as_u64(), Some(prop_id));
+    let final_text = rt.state.document_text(spec_id).unwrap();
+    assert!(
+        final_text.contains("Appended via review queue."),
+        "accepting proposal must apply to live Rope: {final_text}"
+    );
+
+    // 5. `editor_reveal` moves caret to requested byte offset in active editor.
+    let _ = run_cli(
+        &mut rt,
+        "editor_reveal",
+        serde_json::json!({ "path": "spec.md", "offset": 4 }),
+        None,
+    );
+    let (_, pane) = rt.state.document_and_pane(spec_id).unwrap();
+    assert_eq!(pane.selections().primary().head.get(), 4);
+}
+
+#[test]
+fn m4_save_failure_retry_notification_files_dirty_and_pdf_zoom_cycle() {
+    let (_temp, state) = make_workspace();
+    let root = state.workspace.root().to_path_buf();
+    fs::write(root.join("sample.pdf"), b"%PDF-1.4\n%%EOF\n").unwrap();
+    let mut rt = boot(state, (1280.0, 800.0));
+    let doc_id = rt.state.active_document().unwrap();
+
+    // Inject a save failure via `rt.update` so Rune repaints, and verify Retry button renders!
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .save_errors
+            .insert(doc_id, "disk full".to_owned());
+    });
+    rt.frame(2.0 / 60.0);
+    assert!(
+        has_key(&rt, "location-retry-save"),
+        "failed save state must render Retry Save button"
+    );
+
+    // Clicking Retry Save runs save_active_document_with_feedback and clears error!
+    rt.click("location-retry-save");
+    rt.frame(3.0 / 60.0);
+    assert!(
+        !rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .save_errors
+            .contains_key(&doc_id),
+        "successful Retry Save must clear save_errors"
+    );
+
+    // Verify InsertPageLink inserts a Markdown link into active note and emits toast!
+    let pdf_rel = rt.state.workspace.resolve("sample.pdf").unwrap();
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_pdf_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::pdf_viewer::PdfAction::InsertPageLink {
+                path: pdf_rel.clone(),
+                page: 3,
+            },
+            tx,
+        );
+    });
+    assert!(
+        rt.state
+            .document_text(doc_id)
+            .unwrap()
+            .contains("sample.pdf#page=3"),
+        "InsertPageLink must insert relative PDF page link into active note"
+    );
+
+    // Verify PDF zoom cycle transitions through FitWidth -> 100% -> 125% -> 150% -> FitPage -> FitWidth.
+    rt.update(|s, tx| {
+        let _ =
+            crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "sample.pdf", false, tx);
+    });
+    let expected_modes = [
+        crate::pdf_viewer::PdfZoomMode::Custom(1.0),
+        crate::pdf_viewer::PdfZoomMode::Custom(1.25),
+        crate::pdf_viewer::PdfZoomMode::Custom(1.5),
+        crate::pdf_viewer::PdfZoomMode::FitPage,
+        crate::pdf_viewer::PdfZoomMode::FitWidth,
+    ];
+    for expected in expected_modes {
+        rt.update(|s, tx| {
+            crate::workbench_host::dispatch_status_action(
+                s,
+                MAIN_WINDOW_KEY,
+                crate::status_chrome::StatusAction::CyclePdfZoom,
+                tx,
+            );
+        });
+        let actual = rt.state.windows[MAIN_WINDOW_KEY].sub.pdf_tabs[&pdf_rel].zoom();
+        assert_eq!(actual, expected);
+    }
 }

@@ -50,8 +50,10 @@ pub(crate) const STATUS_DIRTY_KEY: &str = "status-dirty";
 pub(crate) const STATUS_FEISHU_KEY: &str = "status-feishu";
 /// Element key of the editor cursor position readout.
 pub(crate) const STATUS_POSITION_KEY: &str = "status-position";
-/// Element key of the clickable PDF page/zoom button.
+/// Element key of the clickable PDF page button.
 pub(crate) const STATUS_PDF_KEY: &str = "status-pdf";
+/// Element key of the clickable PDF zoom-cycle button.
+pub(crate) const STATUS_PDF_ZOOM_KEY: &str = "status-pdf-zoom";
 /// Element key of the standalone media kind label.
 pub(crate) const STATUS_MEDIA_KEY: &str = "status-media";
 /// Element key of the Live / Source projection toggle pill.
@@ -369,6 +371,16 @@ impl TaskCenterHost {
                 || self.registry.history().iter().any(|t| t.token.id.0 == *id)
         });
         true
+    }
+
+    /// Returns the [`TaskKind`] of an active task, if still running.
+    #[must_use]
+    pub(crate) fn active_kind(&self, id: TaskId) -> Option<TaskKind> {
+        self.registry
+            .active()
+            .iter()
+            .find(|t| t.token.id == id)
+            .map(|t| t.kind)
     }
 
     /// Requests cancellation of the active task identified by `id` and runs its callback once.
@@ -1064,18 +1076,23 @@ pub(crate) struct PdfStatusInfo {
 }
 
 impl PdfStatusInfo {
-    /// Formats the localized `Page X / Y · Z%` status button label.
+    /// Localized page label (e.g. `"Page 2 / 10"`).
     #[must_use]
-    pub(crate) fn label(&self) -> String {
-        let page_str = i18n_text(
+    pub(crate) fn page_label(&self) -> String {
+        i18n_text(
             "pdf.page_status",
             &[
                 ("page".to_owned(), self.page.to_string()),
                 ("count".to_owned(), self.page_count.to_string()),
             ],
             &format!("Page {} / {}", self.page, self.page_count),
-        );
-        let zoom_str = match self.zoom {
+        )
+    }
+
+    /// Localized zoom label (e.g. `"Fit width"` or `"125%"`).
+    #[must_use]
+    pub(crate) fn zoom_label(&self) -> String {
+        match self.zoom {
             PdfZoomDisplay::FitWidth => tr("pdf.zoom_fit_width"),
             PdfZoomDisplay::FitPage => tr("pdf.zoom_fit_page"),
             PdfZoomDisplay::Percent(percent) => i18n_text(
@@ -1083,8 +1100,14 @@ impl PdfStatusInfo {
                 &[("percent".to_owned(), percent.to_string())],
                 &format!("{percent}%"),
             ),
-        };
-        format!("{page_str} · {zoom_str}")
+        }
+    }
+
+    /// Formats the localized `Page X / Y · Z%` status button label.
+    #[must_use]
+    #[allow(dead_code)]
+    pub(crate) fn label(&self) -> String {
+        format!("{} · {}", self.page_label(), self.zoom_label())
     }
 }
 
@@ -1177,6 +1200,8 @@ pub(crate) enum StatusAction {
     SyncFeishu,
     /// Open the PDF Go-to-Page dialog.
     OpenPdfGoToPage,
+    /// Cycle the active PDF viewer's zoom preset (`FitWidth → 100% → 125% → 150% → FitPage`).
+    CyclePdfZoom,
     /// Toggle active Markdown document between Live Preview and Source (`Mod+/`).
     ToggleProjection,
     /// Toggle the floating Notification Center popover (`Mod+Shift+N`).
@@ -1561,15 +1586,28 @@ fn append_target_controls<S: 'static>(
             }
         }
         ActiveTargetStatus::Pdf(pdf) => {
-            bar = bar.child(
-                small_ghost_button(pdf.label())
-                    .help(tr("pdf.goto_title"))
-                    .on_press_tx(move |s: &mut S, tx| {
-                        on_action(s, StatusAction::OpenPdfGoToPage, tx)
-                    })
-                    .build(kit)
-                    .key(STATUS_PDF_KEY),
-            );
+            let shared = std::rc::Rc::new(on_action);
+            let on_goto = std::rc::Rc::clone(&shared);
+            let on_zoom = shared;
+            bar = bar
+                .child(
+                    small_ghost_button(pdf.page_label())
+                        .help(tr("pdf.goto_title"))
+                        .on_press_tx(move |s: &mut S, tx| {
+                            on_goto(s, StatusAction::OpenPdfGoToPage, tx)
+                        })
+                        .build(kit)
+                        .key(STATUS_PDF_KEY),
+                )
+                .child(
+                    small_ghost_button(pdf.zoom_label())
+                        .help(tr("pdf.zoom_cycle_tip"))
+                        .on_press_tx(move |s: &mut S, tx| {
+                            on_zoom(s, StatusAction::CyclePdfZoom, tx)
+                        })
+                        .build(kit)
+                        .key(STATUS_PDF_ZOOM_KEY),
+                );
         }
         ActiveTargetStatus::Media(kind) => {
             let label = tr(match kind {
@@ -2977,7 +3015,7 @@ mod tests {
         assert!(rt.state.notices.is_empty());
         assert!(!rt.state.notices.is_open());
 
-        // PDF status button renders Page X / Y · Z% and emits OpenPdfGoToPage.
+        // PDF status renders separate Page X / Y (Go to page) and Z% (Cycle zoom) buttons.
         rt.update(|s, _| {
             s.props.target = Some(ActiveTargetStatus::Pdf(PdfStatusInfo {
                 page: 3,
@@ -2990,11 +3028,15 @@ mod tests {
         assert!(
             pdf_texts
                 .iter()
-                .any(|t| t.contains('3') && t.contains("12") && t.contains("125%"))
+                .any(|t| t.contains('3') && t.contains("12"))
         );
+        assert!(pdf_texts.iter().any(|t| t.contains("125%")));
         rt.click(STATUS_PDF_KEY);
         settle(&mut rt);
         assert!(rt.state.actions.contains(&StatusAction::OpenPdfGoToPage));
+        rt.click(STATUS_PDF_ZOOM_KEY);
+        settle(&mut rt);
+        assert!(rt.state.actions.contains(&StatusAction::CyclePdfZoom));
 
         // Media target renders localized media kind badge.
         rt.update(|s, _| s.props.target = Some(ActiveTargetStatus::Media(MediaKind::Audio)));
