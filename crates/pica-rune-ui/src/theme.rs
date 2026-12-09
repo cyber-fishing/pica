@@ -254,8 +254,8 @@ impl WorkbenchTheme {
                 title: TextStyle::new(23.0, 520.0).lh(31.0),
                 ui: TextStyle::new(13.0, 480.0).lh(19.0),
                 detail: TextStyle::new(12.0, 400.0).lh(18.0),
-                source: TextStyle::new(15.0, 400.0).lh(26.0).mono(),
-                body: TextStyle::new(16.0, 400.0).lh(26.0),
+                source: TextStyle::new(14.0, 400.0).lh(23.0).mono(),
+                body: TextStyle::new(16.0, 400.0).lh(28.0),
             }
         } else {
             Self {
@@ -283,8 +283,8 @@ impl WorkbenchTheme {
                 title: TextStyle::new(23.0, 520.0).lh(31.0),
                 ui: TextStyle::new(13.0, 480.0).lh(19.0),
                 detail: TextStyle::new(12.0, 400.0).lh(18.0),
-                source: TextStyle::new(15.0, 400.0).lh(26.0).mono(),
-                body: TextStyle::new(16.0, 400.0).lh(26.0),
+                source: TextStyle::new(14.0, 400.0).lh(23.0).mono(),
+                body: TextStyle::new(16.0, 400.0).lh(28.0),
             }
         }
     }
@@ -311,16 +311,16 @@ impl WorkbenchTheme {
     #[must_use]
     pub(crate) fn heading_style(self, level: u8) -> TextStyle {
         let base = self.body.size;
-        let (factor, weight) = match level {
-            1 => (1.65, 680.0),
-            2 => (1.36, 640.0),
-            3 => (1.16, 600.0),
-            4 => (1.05, 600.0),
-            _ => (1.0, 580.0),
+        let (factor, weight, tracking) = match level {
+            1 => (1.72, 700.0, -0.45),
+            2 => (1.38, 660.0, -0.25),
+            3 => (1.16, 620.0, -0.10),
+            4 => (1.04, 600.0, 0.0),
+            _ => (1.0, 580.0, 0.0),
         };
         let size = (base * factor).round();
-        let lh = (size * 1.32).round().max(size + 4.0);
-        TextStyle::new(size, weight).lh(lh)
+        let lh = (size * 1.34).round().max(size + 6.0);
+        TextStyle::new(size, weight).lh(lh).tracking(tracking)
     }
 
     /// Accent and subtle background tint for a callout family.

@@ -123,26 +123,16 @@ pub struct TextRun {
     pub link: Option<LinkTarget>,
 }
 
-/// Projects one top-level CST block on demand for Rune's [`El::virtual_rows`].
-///
-/// Only the visible blocks plus overscan are projected during scroll or paint,
-/// keeping 100k-line documents O(visible) instead of cloning the full buffer.
+/// Projects one top-level CST block on demand using a prebuilt incremental
+/// [`ViewportProjection`], keeping 100k-line documents O(visible) without
+/// reconstructing projection state per row.
 #[must_use]
-pub fn block_snapshot(
+pub fn block_snapshot_projected(
     document: &DocumentSession,
-    pane: &PaneState,
-    policy: ProjectionPolicy,
+    projection: &ViewportProjection,
     index: usize,
 ) -> Option<BlockSnapshot> {
-    let mut reveal: Vec<_> = pane
-        .selections()
-        .iter()
-        .map(|selection| selection.range())
-        .collect();
-    reveal.extend(pane.marked_range());
-    let projection =
-        ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
-    let block = present_block(document.text(), document.syntax(), &projection, index)?;
+    let block = present_block(document.text(), document.syntax(), projection, index)?;
     Some(BlockSnapshot {
         index,
         range: block.range,

@@ -106,6 +106,10 @@ pub(crate) struct CachedSnapshot {
     pub(crate) policy: ProjectionPolicy,
     pub(crate) reveal: Vec<Range<BufferOffset>>,
     pub(crate) snapshot: Option<crate::document::DocumentSnapshot>,
+    pub(crate) viewport: pica_editor::ViewportProjection,
+    pub(crate) block_cache: std::cell::RefCell<
+        std::collections::HashMap<usize, std::sync::Arc<crate::document::BlockSnapshot>>,
+    >,
     pub(crate) display_map: pica_editor::DisplayMap,
 }
 
@@ -138,12 +142,18 @@ pub(crate) struct WindowState {
     pub(crate) pointer_anchor: Option<pica_buffer::BufferOffset>,
     /// Tracks recent primary press time, window position, and multi-click count (1..=3).
     pub(crate) last_pointer_press: Option<(std::time::Instant, [f32; 2], u8)>,
+    /// Whether the OS window hosting this workbench currently has focus.
+    pub(crate) window_focused: bool,
     /// Whether the main editor surface currently has keyboard focus (for caret hiding/blink).
     pub(crate) editor_focused: bool,
     /// Rune clock timestamp of the last caret activity (typing, navigation, click, focus).
     pub(crate) caret_activity_at: f64,
     /// Current caret blink phase (`true` = visible; always `true` in headless mode).
     pub(crate) caret_blink_visible: bool,
+    /// Live GPU fill color for `EDITOR_CARET` so blinking updates without rebuilding `view()`.
+    pub(crate) caret_fill: rune::Live<rune::Color>,
+    /// Whether `EDITOR_CARET` is currently visible inside the scroll viewport (`El::on_visible`).
+    pub(crate) caret_onscreen: std::rc::Rc<std::cell::Cell<bool>>,
     /// Measured window rect `[x, y, w, h]` of the document scroll viewport for drag autoscroll and paging.
     pub(crate) editor_scroll_rect: Option<[f32; 4]>,
     /// Current vertical scroll offset of `"document-scroll"` for drag autoscroll.
@@ -195,9 +205,12 @@ impl WindowState {
             ),
             pointer_anchor: None,
             last_pointer_press: None,
+            window_focused: true,
             editor_focused: true,
             caret_activity_at: 0.0,
             caret_blink_visible: true,
+            caret_fill: rune::Live::new(crate::theme::WorkbenchTheme::new(false).accent),
+            caret_onscreen: std::rc::Rc::new(std::cell::Cell::new(true)),
             editor_scroll_rect: None,
             editor_scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             mod_hovering_link: false,
@@ -1930,6 +1943,7 @@ impl WindowViewMut<'_> {
             dock_pane.keep_preview(&doc_tab);
         }
         self.window.caret_blink_visible = true;
+        self.window.caret_onscreen.set(true);
         self.sync_table_menu(id);
     }
 
@@ -1947,6 +1961,7 @@ impl WindowViewMut<'_> {
     pub(crate) fn touch_caret(&mut self, clock: f64) {
         self.window.caret_activity_at = clock;
         self.window.caret_blink_visible = true;
+        self.window.caret_onscreen.set(true);
     }
 
     fn history(

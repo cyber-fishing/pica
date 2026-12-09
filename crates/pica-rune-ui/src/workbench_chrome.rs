@@ -451,7 +451,7 @@ pub(crate) fn sidebar_view(
 ) -> El {
     let window = window_view.window;
     if window.sub.sidebar_collapsed && !window.search_open {
-        return el();
+        return el().key("navigation-column-collapsed");
     }
     let applied = window.settings_panel.applied_settings();
     let width = window.sub.sidebar_width.clamp(
@@ -1041,6 +1041,7 @@ fn render_surface(
                 path.as_str(),
                 None,
                 false,
+                None,
                 pane_slot,
                 theme,
             );
@@ -1080,6 +1081,7 @@ fn render_surface(
                 path.as_str(),
                 None,
                 false,
+                None,
                 pane_slot,
                 theme,
             );
@@ -1161,12 +1163,37 @@ fn render_surface(
             let is_md = window_view
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
+            let projection_slot = if is_md {
+                let is_focused = pane_slot.is_none_or(|s| s == window.sub.dock.active_pane);
+                let pfx = match pane_slot {
+                    Some(slot) if !is_focused => format!("{}-", slot.key()),
+                    _ => String::new(),
+                };
+                let proj = window_view
+                    .document_and_pane_in_slot(pane_slot, doc_id)
+                    .map(|(_, pane, _)| pane.projection())
+                    .or_else(|| window_view.projection())
+                    .unwrap_or(pica_editor::ProjectionPolicy::RawSource);
+                Some(crate::view::projection_control(
+                    window_key, pane_slot, &pfx, proj, theme,
+                ))
+            } else {
+                None
+            };
             let loc = location_bar_for_path(
-                state, window_key, rel_path, save_state, is_md, pane_slot, theme,
+                state,
+                window_key,
+                rel_path,
+                save_state,
+                is_md,
+                projection_slot,
+                pane_slot,
+                theme,
             );
             let conflict_banner =
                 disk_conflict_banner_view(state, window_view, window_key, doc_id, theme);
             col()
+                .key("document-surface-col")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -1193,6 +1220,7 @@ fn location_bar_for_path(
     relative_path: &str,
     save_state: Option<DocumentSaveState>,
     is_markdown: bool,
+    projection_slot: Option<El>,
     pane_slot: Option<crate::dock::PaneSlotId>,
     theme: WorkbenchTheme,
 ) -> El {
@@ -1238,9 +1266,14 @@ fn location_bar_for_path(
         pane_width,
     };
     let k_act = window_key.to_owned();
-    crate::document_location::view::<WorkbenchState>(&props, theme, move |s, action, tx| {
-        dispatch_location_action(s, &k_act, action, tx);
-    })
+    crate::document_location::view_with_projection::<WorkbenchState>(
+        &props,
+        projection_slot,
+        theme,
+        move |s, action, tx| {
+            dispatch_location_action(s, &k_act, action, tx);
+        },
+    )
 }
 
 /// Resolves the visible primary surface, treating a closed Settings panel as
@@ -1938,7 +1971,7 @@ fn disk_conflict_banner_view(
     if !window.sub.autosave.is_conflicted(doc_id)
         || window.sub.hidden_conflict_docs.contains(&doc_id)
     {
-        return el();
+        return el().key("disk-conflict-banner-empty");
     }
     let name = window_view
         .document_path(doc_id)
@@ -2043,7 +2076,7 @@ pub(crate) fn recovery_banner_view(
         .recovery
         .drafts_for_workspace(state.workspace.root());
     if drafts.is_empty() {
-        return el();
+        return el().key("crash-recovery-banner-empty");
     }
     let kit = theme.kit();
     let mut rows = col()

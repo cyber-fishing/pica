@@ -668,7 +668,6 @@ pub(crate) fn poll_all(
     changed |= state.app.islands.poll(scale);
     if state.app.islands.media.has_active_player() {
         tx.wake_at(now + 1.0 / 30.0);
-        changed = true;
     }
     changed |= state.app.github.poll(now, Some(tx));
     let gh_notices = state.app.github.take_notices();
@@ -908,24 +907,43 @@ pub(crate) fn poll_all(
             changed = true;
         }
 
-        // Caret blink cadence while the editor has focus (disabled in headless runs for determinism).
-        if window.editor_focused
+        // Caret blink cadence via `Live<Color>` so blinking never rebuilds `view()`,
+        // never triggers idle-poll streaks, and pauses offscreen / unfocused / after 60s idle.
+        let caret_accent = crate::theme::WorkbenchTheme::new(
+            applied.appearance.theme == pica_settings::ThemeSetting::Dark,
+        )
+        .accent;
+        const BLINK_PERIOD: f64 = 0.55;
+        const BLINK_IDLE_LIMIT_SECS: f64 = 60.0;
+        let elapsed = (now - window.caret_activity_at).max(0.0);
+        if window.window_focused
+            && window.editor_focused
+            && window.caret_onscreen.get()
             && !rune::is_headless()
             && window.sub.active_surface == ActiveSurface::Document
             && active_id.is_some()
+            && elapsed < BLINK_IDLE_LIMIT_SECS
         {
-            const BLINK_PERIOD: f64 = 0.55;
-            let elapsed = (now - window.caret_activity_at).max(0.0);
             let step = (elapsed / BLINK_PERIOD).floor();
             let visible = (step as u64).is_multiple_of(2);
-            if window.caret_blink_visible != visible {
-                window.caret_blink_visible = visible;
-                changed = true;
+            window.caret_blink_visible = visible;
+            let target_color = if visible {
+                caret_accent
+            } else {
+                rune::Color::TRANSPARENT
+            };
+            if window.caret_fill.get() != target_color {
+                window.caret_fill.set(target_color);
             }
             let next_edge = window.caret_activity_at + (step + 1.0) * BLINK_PERIOD;
-            tx.wake_at(next_edge.max(now + 0.05));
-        } else if !window.caret_blink_visible {
+            if next_edge - window.caret_activity_at < BLINK_IDLE_LIMIT_SECS {
+                tx.wake_at(next_edge.max(now + 0.05));
+            }
+        } else {
             window.caret_blink_visible = true;
+            if window.caret_fill.get() != caret_accent {
+                window.caret_fill.set(caret_accent);
+            }
         }
 
         // Quick Open, Folder Browser, Problems, Review.

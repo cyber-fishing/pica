@@ -77,9 +77,11 @@ pub(crate) struct LocationBarProps {
     pub pane_width: f32,
 }
 
-/// Renders one pane's Document Location header bar.
-pub(crate) fn view<S: 'static>(
+/// Renders one pane's Document Location header bar with an optional inline
+/// `Source | Live preview` segmented control tucked neatly on the right.
+pub(crate) fn view_with_projection<S: 'static>(
     props: &LocationBarProps,
+    projection_slot: Option<El>,
     theme: WorkbenchTheme,
     on_action: impl Fn(&mut S, LocationAction, &mut Tx) + Clone + 'static,
 ) -> El {
@@ -177,7 +179,13 @@ pub(crate) fn view<S: 'static>(
         left = left.child(text("/").font(theme.detail).color(theme.muted));
     }
 
-    left = left.child(text(filename).font(theme.ui).color(theme.ink).truncate());
+    left = left.child(
+        text(filename)
+            .key(format!("{pfx}document-title"))
+            .font(theme.ui)
+            .color(theme.ink)
+            .truncate(),
+    );
 
     if props.is_preview {
         left = left.child(
@@ -196,6 +204,16 @@ pub(crate) fn view<S: 'static>(
             theme,
             on_action.clone(),
         ));
+    }
+
+    if let Some(projection_el) = projection_slot {
+        right = right
+            .child(el().w(1.0).h(14.0).fill(theme.rule))
+            .child(projection_el);
+    }
+
+    if props.show_format || props.show_export {
+        right = right.child(el().w(1.0).h(14.0).fill(theme.rule));
     }
 
     if props.show_format {
@@ -241,13 +259,14 @@ pub(crate) fn view<S: 'static>(
     row()
         .key(format!("{pfx}document-location-bar"))
         .w_full()
-        .min_h(32.0)
+        .min_h(36.0)
         .px(16.0)
         .py(4.0)
         .items_center()
         .justify_between()
         .gap(8.0)
         .fill(theme.canvas)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(left)
         .child(right)
 }

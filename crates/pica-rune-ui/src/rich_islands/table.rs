@@ -16,7 +16,8 @@ use pica_editor::{
 };
 use pica_markdown::SyntaxTree;
 use rune::{
-    Align, Color, El, Side, Span, TextHighlight, TextStyle, Tx, col, el, icon, row, spacer, text,
+    Align, Color, El, GridTrack, Side, Span, TextHighlight, TextStyle, Tx, col, el, icon, row,
+    spacer, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, Placement};
 
@@ -40,6 +41,15 @@ pub(crate) enum TableApplyError {
     Session(#[from] SessionError),
 }
 
+/// Lightweight styled span inside a projected read-only table cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CellRunSpan {
+    /// UTF-8 byte range inside the cell's projected text.
+    pub range: Range<usize>,
+    /// Inline Markdown presentation style (`STRONG`, `EMPHASIS`, `CODE`, `LINK`, `STRIKETHROUGH`).
+    pub style: RunStyle,
+}
+
 /// Read-only 2D projection of one CST `Table` leaf at a single document revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TableModel {
@@ -49,8 +59,12 @@ pub(crate) struct TableModel {
     pub range: Range<BufferOffset>,
     /// Projected header cell strings, padded to [`Self::columns`].
     pub header: Vec<String>,
+    /// Inline styles for each header cell, aligned with [`Self::header`].
+    pub header_spans: Vec<Vec<CellRunSpan>>,
     /// Projected body cell strings row-by-row, each padded to [`Self::columns`].
     pub body: Vec<Vec<String>>,
+    /// Inline styles for each body cell, aligned with [`Self::body`].
+    pub body_spans: Vec<Vec<Vec<CellRunSpan>>>,
     /// Column alignments parsed from the delimiter row.
     pub alignments: Vec<ColumnAlignment>,
     /// Number of displayed columns (widest row across header and body).
@@ -87,25 +101,43 @@ impl TableModel {
     ) -> Self {
         let columns = table.display_column_count();
         let schema_columns = table.column_count();
-        let cell_text = |row_idx: usize, col_idx: usize| {
-            table
-                .cell_range(row_idx, col_idx)
-                .map_or_else(String::new, |content| {
-                    projected_cell_text(rope, runs, &content)
-                })
+        let cell_rich = |row_idx: usize, col_idx: usize| {
+            table.cell_range(row_idx, col_idx).map_or_else(
+                || (String::new(), Vec::new()),
+                |content| projected_cell_rich(rope, runs, &content),
+            )
         };
-        let header: Vec<String> = (0..columns).map(|col| cell_text(0, col)).collect();
-        let body: Vec<Vec<String>> = (1..=table.body_row_count())
-            .map(|r| (0..columns).map(|c| cell_text(r, c)).collect())
-            .collect();
-        let cell_ranges: Vec<Vec<Option<Range<BufferOffset>>>> = (0..=table.body_row_count())
+        let mut header = Vec::with_capacity(columns);
+        let mut header_spans = Vec::with_capacity(columns);
+        for col in 0..columns {
+            let (txt, sp) = cell_rich(0, col);
+            header.push(txt);
+            header_spans.push(sp);
+        }
+        let body_count = table.body_row_count();
+        let mut body = Vec::with_capacity(body_count);
+        let mut body_spans = Vec::with_capacity(body_count);
+        for r in 1..=body_count {
+            let mut row_texts = Vec::with_capacity(columns);
+            let mut row_spans = Vec::with_capacity(columns);
+            for c in 0..columns {
+                let (txt, sp) = cell_rich(r, c);
+                row_texts.push(txt);
+                row_spans.push(sp);
+            }
+            body.push(row_texts);
+            body_spans.push(row_spans);
+        }
+        let cell_ranges: Vec<Vec<Option<Range<BufferOffset>>>> = (0..=body_count)
             .map(|r| (0..columns).map(|c| table.cell_range(r, c)).collect())
             .collect();
         Self {
             revision,
             range: table.range(),
             header,
+            header_spans,
             body,
+            body_spans,
             alignments: table.alignments().to_vec(),
             columns,
             schema_columns,
@@ -142,8 +174,13 @@ impl TableModel {
     }
 }
 
-fn projected_cell_text(rope: &Rope, runs: &[Run], content: &Range<BufferOffset>) -> String {
+fn projected_cell_rich(
+    rope: &Rope,
+    runs: &[Run],
+    content: &Range<BufferOffset>,
+) -> (String, Vec<CellRunSpan>) {
     let mut out = String::new();
+    let mut spans = Vec::new();
     for run in runs {
         if run.style.contains(RunStyle::SYNTAX) {
             continue;
@@ -151,10 +188,26 @@ fn projected_cell_text(rope: &Rope, runs: &[Run], content: &Range<BufferOffset>)
         let start = run.range.start.max(content.start);
         let end = run.range.end.min(content.end);
         if start < end {
+            let local_start = out.len();
             out.push_str(&rope.slice(start..end));
+            let local_end = out.len();
+            if local_end > local_start
+                && run.style.intersects(
+                    RunStyle::STRONG
+                        | RunStyle::EMPHASIS
+                        | RunStyle::CODE
+                        | RunStyle::LINK
+                        | RunStyle::STRIKETHROUGH,
+                )
+            {
+                spans.push(CellRunSpan {
+                    range: local_start..local_end,
+                    style: run.style,
+                });
+            }
         }
     }
-    out
+    (out, spans)
 }
 
 /// Transient UI state for one window's interactive table actions menu and preview overlay.
@@ -578,21 +631,68 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     let preview_op = menu_state.hovered_op_for(&model.range);
 
     let outline_color = if is_open { theme.accent } else { theme.rule };
-    let mut table = col()
-        .key(table_key.clone())
-        .role("table")
-        .label(format!("Table: {rows} rows, {columns} columns"))
-        .row_count(rows)
-        .column_count(columns)
-        .w_full()
-        .fill(theme.paper)
-        .border(1.0, outline_color)
-        .radius(6.0);
+    let (tracks, total_min_w) = compute_column_tracks(model);
+    let inline_corner_trigger = show_ops_menu && overlay_layer.is_none();
 
     let header_font = TextStyle::new(13.0, 620.0).lh(19.0);
-    let body_font = TextStyle::new(13.0, 440.0).lh(19.0);
+    let body_font = TextStyle::new(13.5, 420.0).lh(20.0);
 
-    if show_ops_menu && overlay_layer.is_none() {
+    let mut grid = col().w_full();
+    if total_min_w > 680.0 {
+        grid = grid.min_w(total_min_w);
+    }
+
+    if matches!(preview_op, Some(TableOp::InsertRow { at: 0 })) {
+        grid = grid.child(insert_row_bar(&table_key, 0, theme));
+    }
+
+    let header_row = build_row(
+        model,
+        0,
+        true,
+        &model.header,
+        &model.header_spans,
+        columns,
+        &tracks,
+        header_font,
+        active_cell,
+        active_edit,
+        preview_op,
+        inline_corner_trigger,
+        theme,
+        &callbacks,
+    );
+    grid = grid.child(header_row);
+
+    for (idx, cells) in model.body.iter().enumerate() {
+        let row_idx = idx + 1;
+        if matches!(preview_op, Some(TableOp::InsertRow { at }) if *at == row_idx) {
+            grid = grid.child(insert_row_bar(&table_key, row_idx, theme));
+        }
+        let row_spans = model.body_spans.get(idx).map_or(&[][..], Vec::as_slice);
+        grid = grid.child(build_row(
+            model,
+            row_idx,
+            false,
+            cells,
+            row_spans,
+            columns,
+            &tracks,
+            body_font,
+            active_cell,
+            active_edit,
+            preview_op,
+            false,
+            theme,
+            &callbacks,
+        ));
+    }
+
+    if matches!(preview_op, Some(TableOp::InsertRow { at }) if *at >= rows) {
+        grid = grid.child(insert_row_bar(&table_key, rows, theme));
+    }
+
+    if inline_corner_trigger {
         let kit = theme.kit();
         let ref_cell = active_cell.unwrap_or((0, 0));
         let toggle_range = model.range.clone();
@@ -610,58 +710,29 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
             .trigger(trigger_btn)
             .open(is_open)
             .build_trigger(&kit);
-        table = table.child(
-            row()
-                .w_full()
-                .px(6.0)
-                .py(2.0)
-                .justify_end()
-                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
+        grid = grid.child(
+            el().key(format!("{table_key}-corner-ops"))
+                .pin(None, Some(4.0), Some(6.0), None)
                 .child(trigger),
         );
     }
 
-    if matches!(preview_op, Some(TableOp::InsertRow { at: 0 })) {
-        table = table.child(insert_row_bar(&table_key, 0, theme));
-    }
+    let mut table = col()
+        .key(table_key.clone())
+        .role("table")
+        .label(format!("Table: {rows} rows, {columns} columns"))
+        .row_count(rows)
+        .column_count(columns)
+        .w_full()
+        .fill(theme.paper)
+        .border(1.0, outline_color)
+        .radius(8.0)
+        .clip_rounded(8.0);
 
-    let header_row = build_row(
-        model,
-        0,
-        true,
-        &model.header,
-        columns,
-        header_font,
-        active_cell,
-        active_edit,
-        preview_op,
-        theme,
-        &callbacks,
-    );
-    table = table.child(header_row);
-
-    for (idx, cells) in model.body.iter().enumerate() {
-        let row_idx = idx + 1;
-        if matches!(preview_op, Some(TableOp::InsertRow { at }) if *at == row_idx) {
-            table = table.child(insert_row_bar(&table_key, row_idx, theme));
-        }
-        table = table.child(build_row(
-            model,
-            row_idx,
-            false,
-            cells,
-            columns,
-            body_font,
-            active_cell,
-            active_edit,
-            preview_op,
-            theme,
-            &callbacks,
-        ));
-    }
-
-    if matches!(preview_op, Some(TableOp::InsertRow { at }) if *at >= rows) {
-        table = table.child(insert_row_bar(&table_key, rows, theme));
+    if total_min_w > 680.0 {
+        table = table.child(el().w_full().scroll_x().child(grid));
+    } else {
+        table = table.child(grid);
     }
 
     // Mount floating anchored trigger (`El::anchored_fit`) and `rune_kit::Menu` in `overlay_layer`.
@@ -740,17 +811,57 @@ fn insert_row_bar(table_key: &str, at: usize, theme: WorkbenchTheme) -> El {
         .a11y_hidden()
 }
 
+/// Estimates proportional CSS grid tracks (`minmax(min, share fr)`) from cell
+/// contents so compact columns stay tight, prose columns get room, and wide
+/// multi-column tables engage smooth horizontal scrolling instead of overlapping.
+fn compute_column_tracks(model: &TableModel) -> (Vec<GridTrack>, f32) {
+    let cols = model.columns.max(1);
+    let mut max_ems = vec![4.0_f32; cols];
+    let measure = |s: &str| -> f32 {
+        let mut width = 0.0_f32;
+        for ch in s.chars() {
+            width += if (ch as u32) >= 0x1100 { 1.85 } else { 0.95 };
+        }
+        width
+    };
+    for (c, cell) in model.header.iter().enumerate() {
+        if let Some(slot) = max_ems.get_mut(c) {
+            *slot = slot.max(measure(cell));
+        }
+    }
+    for row_cells in &model.body {
+        for (c, cell) in row_cells.iter().enumerate() {
+            if let Some(slot) = max_ems.get_mut(c) {
+                *slot = slot.max(measure(cell));
+            }
+        }
+    }
+    let min_cap = if cols >= 6 { 180.0 } else { 220.0 };
+    let mut tracks = Vec::with_capacity(cols);
+    let mut total_min = 0.0_f32;
+    for em in max_ems {
+        let min_w = (em * 7.8 + 28.0).clamp(72.0, min_cap);
+        let share = em.clamp(4.0, 32.0);
+        total_min += min_w;
+        tracks.push(GridTrack::new(min_w, share));
+    }
+    (tracks, total_min)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_row<S: 'static>(
     model: &TableModel,
     row_idx: usize,
     is_header: bool,
     cells: &[String],
+    row_spans: &[Vec<CellRunSpan>],
     columns: usize,
+    tracks: &[GridTrack],
     font: TextStyle,
     active_cell: Option<(usize, usize)>,
     active_edit: Option<&ActiveCellDisplay>,
     preview_op: Option<&TableOp>,
+    reserve_corner_trigger: bool,
     theme: WorkbenchTheme,
     callbacks: &TableCallbacks<S>,
 ) -> El {
@@ -762,7 +873,7 @@ fn build_row<S: 'static>(
     } else if is_header {
         theme.sunken
     } else if row_idx.is_multiple_of(2) {
-        theme.ink.alpha(if theme.dark { 0.045 } else { 0.025 })
+        theme.ink.alpha(if theme.dark { 0.032 } else { 0.018 })
     } else {
         Color::TRANSPARENT
     };
@@ -774,31 +885,37 @@ fn build_row<S: 'static>(
         .role("row")
         .row_index(row_idx + 1)
         .w_full()
-        .equal_columns(columns)
+        .grid_columns(tracks)
         .fill(row_fill)
         .border_sides(
             [0.0, 0.0, bottom_rule, left_accent],
             if delete_row_hit {
                 theme.error
-            } else {
+            } else if is_header {
                 theme.rule
+            } else {
+                theme.rule.alpha(0.65)
             },
         );
 
     for col_idx in 0..columns {
         let value = cells.get(col_idx).map_or("", String::as_str);
+        let spans = row_spans.get(col_idx).map_or(&[][..], Vec::as_slice);
         let cell_edit = active_edit.filter(|e| e.cell == (row_idx, col_idx));
+        let extra_pr = reserve_corner_trigger && col_idx + 1 == columns;
         r = r.child(build_cell(
             model,
             row_idx,
             col_idx,
             is_header,
             value,
+            spans,
             align_of(model.alignment(col_idx)),
             font,
             active_cell == Some((row_idx, col_idx)),
             cell_edit,
             preview_op,
+            extra_pr,
             theme,
             callbacks,
         ));
@@ -813,11 +930,13 @@ fn build_cell<S: 'static>(
     col_idx: usize,
     is_header: bool,
     value: &str,
+    cell_spans: &[CellRunSpan],
     align: Align,
     font: TextStyle,
     is_active: bool,
     cell_edit: Option<&ActiveCellDisplay>,
     preview_op: Option<&TableOp>,
+    reserve_right_pad: bool,
     theme: WorkbenchTheme,
     callbacks: &TableCallbacks<S>,
 ) -> El {
@@ -854,9 +973,11 @@ fn build_cell<S: 'static>(
         .column_index(col_idx + 1)
         .label(label)
         .min_w(0.0)
-        .min_h(28.0)
-        .px(10.0)
-        .py(6.0)
+        .min_h(32.0)
+        .pl(12.0)
+        .pr(if reserve_right_pad { 34.0 } else { 12.0 })
+        .py(8.0)
+        .clip_soft(0.0)
         .hover(theme.hover)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
             on_click(s, range_click.clone(), row_idx, col_idx, tx);
@@ -876,7 +997,7 @@ fn build_cell<S: 'static>(
     } else if is_active {
         cell = cell.border(1.5, focus_color(theme));
     } else if col_idx > 0 {
-        cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], theme.rule);
+        cell = cell.border_sides([0.0, 0.0, 0.0, 1.0], theme.rule.alpha(0.65));
     }
 
     if let Some(edit) = cell_edit {
@@ -887,12 +1008,23 @@ fn build_cell<S: 'static>(
             .align(align)
             .w_full()
             .wrap()
+            .wrap_anywhere()
             .spans(edit.spans.clone())
             .strikes(edit.strikes.iter().copied());
         if let Some(at) = edit.caret_at
-            && let crate::view::CaretDisplay::Visible { blink_on } = edit.caret
+            && let crate::view::CaretDisplay::Visible {
+                blink_on,
+                live_fill,
+                onscreen,
+            } = &edit.caret
         {
-            let (slot, bar) = crate::view::caret_slot(theme, font, blink_on);
+            let (slot, bar) = crate::view::caret_slot(
+                theme,
+                font,
+                *blink_on,
+                live_fill,
+                std::rc::Rc::clone(onscreen),
+            );
             t = t.inline(at, slot, bar);
         }
         for (range, color) in &edit.highlights {
@@ -900,14 +1032,52 @@ fn build_cell<S: 'static>(
         }
         cell = cell.child(t);
     } else if !value.is_empty() {
-        cell = cell.child(
-            text(value)
-                .font(font)
-                .color(theme.ink)
-                .align(align)
-                .wrap()
-                .a11y_hidden(),
-        );
+        let mut spans = Vec::with_capacity(cell_spans.len());
+        let mut strikes = Vec::new();
+        let code_bg = if theme.dark {
+            theme.ink.alpha(0.08)
+        } else {
+            theme.ink.alpha(0.06)
+        };
+        for cs in cell_spans {
+            let mut sp = Span::new(cs.range.start, cs.range.end);
+            if cs.style.contains(RunStyle::STRONG) {
+                sp = sp.bold();
+            }
+            if cs.style.contains(RunStyle::EMPHASIS) {
+                sp = sp.italic();
+            }
+            if cs.style.contains(RunStyle::CODE) {
+                sp = sp
+                    .mono()
+                    .size((font.size * 0.90).max(10.5))
+                    .color(theme.syntax.code)
+                    .bg(code_bg, 4.0);
+            }
+            if cs.style.contains(RunStyle::LINK) {
+                sp = sp.color(theme.accent).underline(theme.accent);
+            }
+            if cs.style.contains(RunStyle::STRIKETHROUGH) {
+                sp = sp.color(theme.muted);
+                strikes.push((cs.range.start, cs.range.end, Some(theme.muted)));
+            }
+            spans.push(sp);
+        }
+        let mut t = text(value)
+            .font(font)
+            .color(theme.ink)
+            .align(align)
+            .w_full()
+            .wrap()
+            .wrap_anywhere()
+            .a11y_hidden();
+        if !spans.is_empty() {
+            t = t.spans(spans);
+        }
+        if !strikes.is_empty() {
+            t = t.strikes(strikes);
+        }
+        cell = cell.child(t);
     }
     cell
 }

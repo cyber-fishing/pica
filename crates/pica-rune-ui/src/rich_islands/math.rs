@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pica_buffer::{BufferOffset, TextSource};
@@ -356,6 +357,7 @@ struct MathShared {
     inner: Mutex<MathInner>,
     image_cache: ImageCache,
     waker: Arc<Mutex<Option<Waker>>>,
+    ready_epoch: AtomicU64,
 }
 
 /// Asynchronous, bounded, theme-epoch-aware cache of RaTeX formulas rasterized
@@ -399,8 +401,15 @@ impl MathStore {
                 }),
                 image_cache: ImageCache::new(proxy),
                 waker: waker_slot,
+                ready_epoch: AtomicU64::new(0),
             }),
         }
+    }
+
+    /// Monotonic counter incremented whenever any formula transitions to Ready/Failed or resets.
+    #[must_use]
+    pub(crate) fn ready_epoch(&self) -> u64 {
+        self.shared.ready_epoch.load(Ordering::Acquire)
     }
 
     /// Installs or replaces the Rune waker provided by `AppSpec::setup`.
@@ -425,6 +434,7 @@ impl MathStore {
             inner.cache.forget_pending(&key);
         }
         inner.landed.clear();
+        self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Looks up `key`, scheduling off-thread RaTeX SVG generation once on a cache miss.
@@ -524,6 +534,9 @@ impl MathStore {
         for job in next_jobs {
             self.spawn_job(job);
         }
+        if changed {
+            self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
+        }
         changed
     }
 
@@ -538,6 +551,7 @@ impl MathStore {
         inner.cache.clear();
         inner.rasterizing.clear();
         inner.landed.clear();
+        self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Returns `true` when no RaTeX parse or SVG rasterization is pending.
@@ -626,12 +640,13 @@ pub(crate) fn block_math_element(
             .role("img")
             .label(format!("Math formula: {trimmed}"))
             .w_full()
-            .px(12.0)
-            .py(10.0)
+            .px(16.0)
+            .py(14.0)
             .justify_center()
             .items_center()
-            .fill(theme.sunken.alpha(0.45))
-            .radius(6.0)
+            .fill(theme.sunken.alpha(if theme.dark { 0.45 } else { 0.35 }))
+            .border(1.0, theme.rule.alpha(0.55))
+            .radius(8.0)
             .scroll_x()
             .child(
                 el().w(raster.width)
@@ -696,15 +711,15 @@ pub(crate) fn block_math_element(
 }
 
 /// Renders a ready inline (`$ ... $`) math formula with its exact logical
-/// `(width, height, element)` for native Rune [`rune::InlineBox`] embedding
-/// inside a Live paragraph line.
+/// `(width, height, baseline, element)` for native Rune [`rune::InlineBox`]
+/// embedding inside a Live paragraph line.
 #[must_use]
 pub(crate) fn inline_math_box(
     store: &MathStore,
     source: &str,
     theme: WorkbenchTheme,
     scale: f32,
-) -> Option<(f32, f32, El)> {
+) -> Option<(f32, f32, f32, El)> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return None;
@@ -714,13 +729,14 @@ pub(crate) fn inline_math_box(
         Slot::Ready(raster) => {
             let w = raster.width.max(4.0);
             let h = raster.height.max(10.0);
+            let baseline = raster.baseline.clamp(0.0, h);
             let element = el()
                 .role("img")
                 .label(trimmed.to_owned())
                 .w(w)
                 .h(h)
                 .pixels(&raster.pixels);
-            Some((w, h, element))
+            Some((w, h, baseline, element))
         }
         Slot::Pending | Slot::Failed(_) => None,
     }

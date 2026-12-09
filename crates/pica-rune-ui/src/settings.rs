@@ -121,6 +121,8 @@ pub(crate) fn in_memory_session() -> SharedSettings {
 pub(crate) struct SettingsSession {
     store: SettingsStore,
     preview: Option<Preview>,
+    async_layout_io: bool,
+    layout_writer: Option<std::sync::mpsc::Sender<(std::path::PathBuf, Settings)>>,
 }
 
 /// One validated preview and the Rune window key that applied it.
@@ -131,7 +133,9 @@ struct Preview {
 
 impl SettingsSession {
     fn user() -> Self {
-        Self::from_store(SettingsStore::user())
+        let mut session = Self::from_store(SettingsStore::user());
+        session.async_layout_io = true;
+        session
     }
 
     #[cfg(test)]
@@ -148,6 +152,8 @@ impl SettingsSession {
         Self {
             store,
             preview: None,
+            async_layout_io: false,
+            layout_writer: None,
         }
     }
 
@@ -225,7 +231,8 @@ impl SettingsSession {
     }
 
     /// Persists sidebar geometry into `Settings.layout` without discarding any
-    /// unrelated unsaved preview draft.
+    /// unrelated unsaved preview draft. Writes off the main thread in interactive
+    /// sessions so sidebar drag/collapse handlers never stall the UI thread.
     pub(crate) fn persist_layout(&mut self, sidebar_width: f32, sidebar_collapsed: bool) {
         let clamped = sidebar_width.clamp(
             pica_settings::SIDEBAR_WIDTH_MIN,
@@ -240,7 +247,32 @@ impl SettingsSession {
         let mut next = current.clone();
         next.layout.sidebar_width = clamped;
         next.layout.sidebar_collapsed = sidebar_collapsed;
-        let _ = self.store.save(next);
+        if self.async_layout_io
+            && let Some(path) = self.store.path().map(std::path::Path::to_path_buf)
+        {
+            let _ = self.store.set_runtime(next.clone());
+            if self.layout_writer.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel::<(std::path::PathBuf, Settings)>();
+                let _ = rune::task::spawn("pica-settings-layout-io", move || {
+                    while let Ok((dest, latest)) = rx.recv() {
+                        let mut final_dest = dest;
+                        let mut final_settings = latest;
+                        while let Ok((d, s)) = rx.try_recv() {
+                            final_dest = d;
+                            final_settings = s;
+                        }
+                        let mut disk = SettingsStore::load(&final_dest);
+                        let _ = disk.save(final_settings);
+                    }
+                });
+                self.layout_writer = Some(tx);
+            }
+            if let Some(tx) = &self.layout_writer {
+                let _ = tx.send((path, next));
+            }
+        } else {
+            let _ = self.store.save(next);
+        }
         if let Some(preview) = &mut self.preview {
             preview.settings.layout.sidebar_width = clamped;
             preview.settings.layout.sidebar_collapsed = sidebar_collapsed;

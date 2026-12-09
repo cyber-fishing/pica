@@ -36,6 +36,7 @@ pub(crate) use media::{
     EmbeddedPlayer, IMAGE_BOX_POINTS, MAX_DECODED_BYTES, MAX_ENCODED_IMAGE_BYTES, MediaCallbacks,
     MediaEmbed, MediaIslandStore, MediaKeyAction, MediaKeyOutcome, MediaSlot, detect_media_embeds,
     handle_media_key, local_destination, map_media_key, media_element_key, media_island_view,
+    standalone_media_from_leaf,
 };
 #[allow(unused_imports)]
 pub(crate) use mermaid::{

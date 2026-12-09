@@ -131,6 +131,45 @@ pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) 
     embeds
 }
 
+/// Detects whether a single projected [`crate::document::LeafSnapshot`] is a
+/// standalone media embed in O(leaf runs), avoiding full-document rescans during
+/// virtualized block rendering.
+#[must_use]
+pub(crate) fn standalone_media_from_leaf(
+    leaf: &crate::document::LeafSnapshot,
+    revision: Revision,
+) -> Option<MediaEmbed> {
+    if !matches!(leaf.kind, LeafKind::Paragraph) {
+        return None;
+    }
+    let mut destination: Option<String> = None;
+    let mut alt = String::new();
+    let mut image_runs = 0_usize;
+    for run in &leaf.runs {
+        if run.text.trim().is_empty() {
+            continue;
+        }
+        if run.style.contains(RunStyle::SYNTAX) || !run.style.contains(RunStyle::IMAGE) {
+            return None;
+        }
+        let link = run.link.as_ref()?;
+        match &destination {
+            None => destination = Some(link.destination.clone()),
+            Some(seen) if seen != &link.destination => return None,
+            Some(_) => {}
+        }
+        alt.push_str(&run.text);
+        image_runs += 1;
+    }
+    let destination = destination?;
+    (image_runs > 0 && !destination.is_empty()).then(|| MediaEmbed {
+        revision,
+        destination,
+        alt,
+        range: leaf.range.clone(),
+    })
+}
+
 fn standalone_media(rope: &Rope, leaf: &Leaf) -> Option<(String, String)> {
     let mut destination: Option<String> = None;
     let mut alt = String::new();
@@ -1003,7 +1042,7 @@ impl MediaIslandStore {
                         ready_images.push((entry.last_used, key.clone(), *cost));
                     }
                     EntryState::PlayerReady { player } => {
-                        if player.is_playing() || player.is_loading() {
+                        if player.is_playing() {
                             changed = true;
                         }
                     }
@@ -1085,7 +1124,7 @@ impl MediaIslandStore {
         lock(&self.shared.inner).slots.values().any(|entry| {
             matches!(
                 &entry.state,
-                EntryState::PlayerReady { player } if player.is_playing() || player.is_loading()
+                EntryState::PlayerReady { player } if player.is_playing()
             )
         })
     }

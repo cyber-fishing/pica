@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
@@ -362,6 +362,7 @@ impl Inner {
 #[derive(Clone, Default)]
 pub(crate) struct HighlightStore {
     inner: Arc<Mutex<Inner>>,
+    ready_epoch: Arc<AtomicU64>,
 }
 
 impl HighlightStore {
@@ -369,6 +370,12 @@ impl HighlightStore {
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// Monotonic counter incremented whenever any highlight batch lands or clears.
+    #[must_use]
+    pub(crate) fn ready_epoch(&self) -> u64 {
+        self.ready_epoch.load(Ordering::Acquire)
     }
 
     /// Installs or replaces the Rune waker notified when a background parse lands.
@@ -500,6 +507,9 @@ impl HighlightStore {
             inner.evict();
             changed = true;
         }
+        if changed {
+            self.ready_epoch.fetch_add(1, Ordering::AcqRel);
+        }
         changed
     }
 
@@ -516,6 +526,7 @@ impl HighlightStore {
         inner.cancelled = inner.cancelled.saturating_add(cancelled);
         inner.entries.clear();
         inner.landed.clear();
+        self.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     /// Returns the cached failure reason for `key`, if any.
