@@ -35,9 +35,9 @@ use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
 use rune::{
     Color, Cx, El, InputMode, LiveRegion, Orientation, ScrollSpec, ShortcutError, TextEdit,
-    TextStyle, Waker, col, el, row, text, text_input,
+    TextStyle, Waker, col, el, icon, row, text, text_input,
 };
-use rune_kit::ShortcutRecorderState;
+use rune_kit::{Button, ButtonVariant, ControlSize, ShortcutRecorderState, glyphs};
 
 use crate::keybindings::{KeybindingsHost, RebindError, chord_to_rune_shortcut};
 use crate::plugins::PluginTransition;
@@ -1260,7 +1260,7 @@ pub(crate) fn view<S: 'static>(
     }
 
     let search_lens = Rc::clone(&lens);
-    let search_box = text_input(&panel.search, theme.detail)
+    let search_input = text_input(&panel.search, theme.detail)
         .key("settings-search")
         .role("searchbox")
         .label("Search settings")
@@ -1269,14 +1269,21 @@ pub(crate) fn view<S: 'static>(
         .input_mode(InputMode::Search)
         .color(theme.ink)
         .caret(theme.accent, theme.selection)
-        .w(220.0)
+        .grow(1.0)
+        .min_w(0.0)
+        .py(5.0)
+        .on_edit(move |host| search_lens(host).search_edit());
+    let search_box = row()
+        .w(230.0)
         .h(30.0)
         .px(10.0)
-        .fill(theme.paper)
-        .outline(1.0, 0.0, theme.rule)
+        .gap(6.0)
+        .items_center()
         .radius(6.0)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_edit(move |host| search_lens(host).search_edit());
+        .fill(theme.paper)
+        .border(1.0, theme.rule)
+        .child(icon(&glyphs::SEARCH, 13.0).color(theme.muted).a11y_hidden())
+        .child(search_input);
 
     let rail = crate::settings_sections::navigation_rail(panel, theme, Rc::clone(&lens));
     let kit = theme.kit();
@@ -1292,7 +1299,11 @@ pub(crate) fn view<S: 'static>(
         .child(el().w(1.0).h_full().fill(theme.rule))
         .child(scrolled_body);
 
-    let mut footer = col().w_full().gap(8.0);
+    let mut footer = col()
+        .w_full()
+        .pt(12.0)
+        .gap(8.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule);
     if let Some(note) = panel.preview_note() {
         footer = footer.child(
             text(note)
@@ -1323,19 +1334,9 @@ pub(crate) fn view<S: 'static>(
     }
 
     let save_lens = Rc::clone(&lens);
-    let save = row()
-        .key(SETTINGS_SAVE_KEY)
-        .role("button")
-        .label("Save settings")
-        .focusable(true)
-        .default_button()
-        .h(32.0)
-        .px(14.0)
-        .center()
-        .radius(6.0)
-        .fill(theme.accent)
-        .hover(theme.accent.alpha(0.9))
-        .focus_ring(1.5, 1.0, focus_color(theme))
+    let save = Button::new("Save settings")
+        .variant(ButtonVariant::Submit)
+        .control_size(ControlSize::Regular)
         .on_press_tx(move |host, tx| {
             let panel = save_lens(host);
             if panel.save() {
@@ -1345,18 +1346,23 @@ pub(crate) fn view<S: 'static>(
                 tx.announce(message, LiveRegion::Assertive);
             }
         })
-        .child(
-            text("Save settings")
-                .font(theme.ui)
-                .color(theme.paper)
-                .a11y_hidden(),
-        );
+        .build(&kit)
+        .key(SETTINGS_SAVE_KEY)
+        .default_button();
     let cancel_lens = Rc::clone(&lens);
-    let cancel = control_button(SETTINGS_CANCEL_KEY, "Cancel", theme)
-        .on_press_tx(move |host, _tx| cancel_lens(host).reload());
+    let cancel = Button::new("Cancel")
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Regular)
+        .on_press_tx(move |host, _tx| cancel_lens(host).reload())
+        .build(&kit)
+        .key(SETTINGS_CANCEL_KEY);
     let close_lens = Rc::clone(&lens);
-    let close = control_button(SETTINGS_CLOSE_KEY, "Close settings", theme)
-        .on_press_tx(move |host, _tx| close_lens(host).set_open(false));
+    let close = Button::new("Close settings")
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Regular)
+        .on_press_tx(move |host, _tx| close_lens(host).set_open(false))
+        .build(&kit)
+        .key(SETTINGS_CLOSE_KEY);
 
     col()
         .key(SETTINGS_PANEL_KEY)
@@ -1402,16 +1408,14 @@ pub(crate) fn view<S: 'static>(
         )
         .child(content_split)
         .child(
-            footer
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .gap(8.0)
-                        .child(save)
-                        .child(cancel),
-                )
-                .child(el().w_full().h(1.0).fill(theme.rule)),
+            footer.child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .child(save)
+                    .child(cancel),
+            ),
         )
 }
 
@@ -1491,11 +1495,11 @@ fn number_row<S: 'static>(
         .color(theme.ink)
         .caret(theme.accent, theme.selection)
         .w(120.0)
-        .h(30.0)
-        .px(8.0)
+        .px(9.0)
+        .py(5.0)
         .fill(theme.paper)
         .outline(1.0, 0.0, theme.rule)
-        .radius(4.0)
+        .radius(6.0)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_edit(move |host| edit_lens(host).number_edit(field))
         .on_input_change(move |host, _tx| {
@@ -1511,28 +1515,6 @@ fn number_row<S: 'static>(
         .gap(16.0)
         .child(text(field.label()).font(theme.detail).color(theme.ink))
         .child(input)
-}
-
-fn control_button(key: &'static str, label: &'static str, theme: WorkbenchTheme) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .min_h(32.0)
-        .px(14.0)
-        .center()
-        .radius(4.0)
-        .fill(theme.active_tab)
-        .hover(theme.hover)
-        .press(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .child(
-            text(label)
-                .font(theme.detail)
-                .color(theme.ink)
-                .a11y_hidden(),
-        )
 }
 
 #[cfg(test)]

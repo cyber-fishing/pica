@@ -424,6 +424,8 @@ pub(crate) struct ResourceTabState {
     /// Content-addressed Rune image cache, dropped whenever the tab is hidden.
     pub(crate) image_cache: Option<ImageCache>,
     decoded_image: Option<Image>,
+    /// Tracks whether `poll()` already signaled a repaint once `decoded_image` settled.
+    image_ready_reported: bool,
     /// Runtime waker forwarded to async workers, image decodes, and media players.
     pub(crate) waker: Option<Waker>,
     last_media_clock: f64,
@@ -435,14 +437,15 @@ pub(crate) struct ResourceTabState {
 }
 
 impl ResourceTabState {
-    /// Opens a resource tab and immediately starts off-thread classification.
+    /// Opens a resource tab with an optional [`Waker`] installed before classification starts.
     #[must_use]
-    pub(crate) fn open(
+    pub(crate) fn open_with_waker(
         workspace_root: PathBuf,
         config: WorkspaceConfig,
         path: WorkspacePath,
         media_preview_enabled: bool,
         visible: bool,
+        waker: Option<Waker>,
     ) -> Self {
         let abs_path = workspace_root.join(path.as_str());
         let mut state = Self::new_skeleton(
@@ -454,8 +457,31 @@ impl ResourceTabState {
             media_preview_enabled,
             visible,
         );
+        if let Some(w) = waker {
+            state.install_waker(w);
+        }
         state.schedule_classify(false);
         state
+    }
+
+    /// Opens a resource tab and immediately starts off-thread classification.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn open(
+        workspace_root: PathBuf,
+        config: WorkspaceConfig,
+        path: WorkspacePath,
+        media_preview_enabled: bool,
+        visible: bool,
+    ) -> Self {
+        Self::open_with_waker(
+            workspace_root,
+            config,
+            path,
+            media_preview_enabled,
+            visible,
+            None,
+        )
     }
 
     /// Creates a tab from an already-completed [`ClassifiedResource`],
@@ -557,6 +583,7 @@ impl ResourceTabState {
             audio_clip_error: None,
             image_cache: None,
             decoded_image: None,
+            image_ready_reported: false,
             waker: None,
             last_media_clock: -1.0,
             last_poll_tick: 0.0,
@@ -831,6 +858,14 @@ impl ResourceTabState {
         }
         if let Some(outcome) = self.audio_worker.take() {
             self.apply_audio_decode(outcome);
+            tx.instant();
+            changed = true;
+        }
+        if !self.image_ready_reported
+            && let Some(img) = &self.decoded_image
+            && (img.is_ready() || img.error().is_some())
+        {
+            self.image_ready_reported = true;
             tx.instant();
             changed = true;
         }
@@ -1417,10 +1452,12 @@ impl ResourceTabState {
             .get_or_insert_with(|| ImageCache::new(waker));
         self.decoded_image =
             Some(cache.file(&self.abs_path, SVG_RASTER_TARGET_PT, self.scale_factor));
+        self.image_ready_reported = false;
     }
 
     fn release_image(&mut self) {
         self.decoded_image = None;
+        self.image_ready_reported = false;
         self.image_cache = None;
         self.image_swipe = None;
     }
@@ -1626,7 +1663,8 @@ pub(crate) fn view<S: 'static>(
         .role("region")
         .label(viewer_a11y_label(state))
         .w_full()
-        .h_full()
+        .grow(1.0)
+        .min_h(0.0)
         .fill(theme.canvas)
         .focusable(true)
         .focus_on_press()
@@ -3165,6 +3203,50 @@ mod tests {
             bin_els
                 .iter()
                 .any(|e| e.key.as_deref() == Some("resource-status-card"))
+        );
+    }
+
+    #[test]
+    fn poll_reports_change_when_decoded_image_becomes_ready() {
+        let dir = TempDir::new().unwrap();
+        fs::write(
+            dir.path().join("shot.png"),
+            tiny_png(8, 6, [12, 180, 96, 255]),
+        )
+        .unwrap();
+        let session = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).unwrap();
+        let path = session.resolve("shot.png").unwrap();
+        let mut tab = ResourceTabState::open(
+            session.root().to_path_buf(),
+            *session.config(),
+            path,
+            true,
+            true,
+        );
+        let mut tx = Tx::default();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut reported_ready = false;
+        let mut t = 0.0;
+        while Instant::now() < deadline {
+            t += 0.016;
+            let changed = tab.poll(t, &mut tx);
+            if tab.kind() == &ResourceKind::Image
+                && tab.decoded_image.as_ref().is_some_and(Image::is_ready)
+                && (changed || tab.image_ready_reported)
+            {
+                reported_ready = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            reported_ready,
+            "poll() must signal a repaint once ImageCache finishes decoding"
+        );
+        assert!(tab.image_ready_reported);
+        assert!(
+            !tab.poll(t + 0.016, &mut tx),
+            "subsequent idle polls must not request redundant repaints"
         );
     }
 }

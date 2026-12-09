@@ -1216,7 +1216,7 @@ pub(crate) fn view<S: 'static>(
     }
     actions_bar = actions_bar.child(
         Button::new(tr("problems.fix_safe_all"))
-            .variant(ButtonVariant::Contrast)
+            .variant(ButtonVariant::Submit)
             .control_size(ControlSize::Small)
             .disabled(scanning || counts.fixable_files == 0)
             .on_press_tx(move |s: &mut S, tx| {

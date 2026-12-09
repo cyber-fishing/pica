@@ -2106,7 +2106,7 @@ fn file_list_view<S: 'static>(
     let selected_sig = panel.selected.as_ref().map(|r| (r.section, r.path.clone()));
     let version = (panel.list_rev, selected_sig, panel.is_running(), theme.dark);
 
-    col()
+    let scroll = col()
         .key("git-files-scroll")
         .w_full()
         .grow(1.0)
@@ -2166,7 +2166,11 @@ fn file_list_view<S: 'static>(
                     },
                 )
                 .virtual_rows_version(version),
-        )
+        );
+    rune_kit::scroll_bar(kit, "git-files-scroll", "git-files-scrollbar", scroll)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
 }
 
 fn section_header_row<S: 'static>(

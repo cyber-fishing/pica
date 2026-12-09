@@ -530,7 +530,16 @@ pub(crate) fn view<S: 'static>(
                         panel.schedule_rank();
                     }),
             )
-            .child(list),
+            .child(
+                rune_kit::scroll_bar(
+                    &theme.kit(),
+                    "quick-open-list",
+                    "quick-open-scrollbar",
+                    list,
+                )
+                .w_full()
+                .max_h(340.0),
+            ),
         theme,
         12.0,
     );
@@ -541,7 +550,7 @@ pub(crate) fn view<S: 'static>(
             .w_full()
             .h_full()
             .absolute(0.0, 0.0)
-            .fill(rune::Color::BLACK.alpha(if theme.dark { 0.36 } else { 0.16 }))
+            .fill(theme.kit().c.scrim)
             .items_center()
             .pt(72.0)
             .on_press_tx(move |state: &mut S, tx| backdrop_close(state, tx))

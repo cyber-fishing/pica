@@ -1102,6 +1102,11 @@ pub(crate) fn view<S: 'static>(
         .combined(Transition::opacity())
         .springs(SpringPair::new(Spring::SNAPPY, Spring::SMOOTH));
 
+    let scrolled_body = rune_kit::scroll_bar(&kit, "export-body", "export-scrollbar", body)
+        .w_full()
+        .shrink()
+        .min_h(0.0);
+
     let card = frosted_surface(
         col()
             .key(EXPORT_PANEL_KEY)
@@ -1130,7 +1135,7 @@ pub(crate) fn view<S: 'static>(
             })
             .child(header)
             .child(el().w_full().h(1.0).fill(theme.rule))
-            .child(body)
+            .child(scrolled_body)
             .child(el().w_full().h(1.0).fill(theme.rule))
             .child(footer_section(panel, &kit, lens, actions)),
         theme,
@@ -1182,21 +1187,34 @@ fn runtime_section<S: 'static>(
         RuntimeCheck::Done(_) => (i18n::tr("export.runtime_blocked"), BadgeVariant::Danger),
     };
     let broken = needs_repair_hint(panel.check());
-    let mut box_el = card_box("export-runtime-status", theme.sunken, theme.rule).child(
+    let mut box_el = card_box(
+        "export-runtime-status",
+        if broken {
+            theme.error.alpha(if theme.dark { 0.12 } else { 0.06 })
+        } else {
+            theme.sunken
+        },
+        if broken {
+            theme.error.alpha(0.32)
+        } else {
+            theme.rule
+        },
+    )
+    .child(
         row()
             .w_full()
             .items_center()
             .justify_between()
             .gap(8.0)
-            .child(
-                text(status_text)
-                    .font(theme.detail)
-                    .color(if broken { theme.error } else { theme.muted })
-                    .wrap()
-                    .grow(1.0)
-                    .shrink(),
-            )
             .child(Badge::new(badge_label).variant(badge_variant).build(kit)),
+    )
+    .child(
+        text(status_text)
+            .font(theme.detail)
+            .color(if broken { theme.error } else { theme.muted })
+            .wrap()
+            .w_full()
+            .min_w(0.0),
     );
     if broken {
         let open_settings = Rc::clone(&actions.open_settings);
@@ -1383,27 +1401,51 @@ fn option_sections<S: 'static>(
 ) -> Vec<El> {
     let controls = panel.controls();
     let mut sections = Vec::new();
+    let switch_row = |label: String, switch_el: El, disabled: bool| {
+        row()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap(12.0)
+            .child(
+                text(label)
+                    .font(theme.detail)
+                    .color(if disabled { theme.muted } else { theme.ink })
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .wrap(),
+            )
+            .child(switch_el)
+    };
     if controls.standalone {
         let next = !panel.options.standalone;
         let standalone_lens = lens.clone();
-        sections.push(
+        let label = i18n::tr("export.standalone");
+        sections.push(switch_row(
+            label.clone(),
             Switch::new(panel.options.standalone)
-                .label(i18n::tr("export.standalone"))
+                .label(label)
+                .hide_label()
                 .on_toggle(move |state: &mut S| standalone_lens(state).set_standalone(next))
                 .build(kit)
                 .key("export-standalone"),
-        );
+            false,
+        ));
     }
     if controls.portable {
         let next = !panel.is_portable();
         let portable_lens = lens.clone();
-        let mut portable_col = col().w_full().gap(4.0).child(
+        let label = i18n::tr("export.portable");
+        let mut portable_col = col().w_full().gap(4.0).child(switch_row(
+            label.clone(),
             Switch::new(panel.is_portable())
-                .label(i18n::tr("export.portable"))
+                .label(label)
+                .hide_label()
                 .on_toggle(move |state: &mut S| portable_lens(state).set_portable(next))
                 .build(kit)
                 .key("export-portable"),
-        );
+            false,
+        ));
         if panel.is_portable() {
             portable_col = portable_col.child(detail_wrap(
                 i18n::tr("export.portable_hint"),
@@ -1416,14 +1458,18 @@ fn option_sections<S: 'static>(
     if controls.embed_resources {
         let next = !panel.options.embed_resources;
         let disabled = !panel.options.effective_standalone() || panel.is_portable();
-        sections.push(
+        let label = i18n::tr("export.embed");
+        sections.push(switch_row(
+            label.clone(),
             Switch::new(panel.options.effective_embed())
-                .label(i18n::tr("export.embed"))
+                .label(label)
+                .hide_label()
                 .disabled(disabled)
                 .on_toggle(move |state: &mut S| lens(state).set_embed_resources(next))
                 .build(kit)
                 .key("export-embed"),
-        );
+            disabled,
+        ));
     }
     sections
 }

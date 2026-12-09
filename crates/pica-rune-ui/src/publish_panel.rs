@@ -1653,17 +1653,57 @@ impl PublishWizardState {
 
         match &self.step {
             WizardStep::SelectTarget => {
-                let mut list = col().gap(8.0);
+                let mut list = col().w_full().gap(8.0);
                 if let Some(service) = &self.service {
                     for (idx, target) in service.registry().iter().enumerate() {
                         let kind = target.kind();
+                        let title = i18n::tr(target.name());
+                        let subtitle = if kind == GITHUB_PAGES_KIND {
+                            "Guided repository setup & GitHub Pages deployment"
+                        } else {
+                            "Push generated static site to any Git remote branch"
+                        };
                         let a_choice = access.clone();
                         list = list.child(
-                            Button::new(i18n::tr(target.name()))
-                                .variant(ButtonVariant::Outline)
+                            row()
+                                .key(format!("publish-target-choice-{idx}"))
+                                .role("button")
+                                .label(title.clone())
+                                .focusable(true)
+                                .w_full()
+                                .px(14.0)
+                                .py(12.0)
+                                .gap(12.0)
+                                .items_center()
+                                .justify_between()
+                                .radius(8.0)
+                                .fill(theme.paper)
+                                .border(1.0, theme.rule)
+                                .hover(theme.hover)
+                                .cursor(rune::Cursor::Pointer)
                                 .on_press(move |s: &mut S| a_choice(s).choose_target(kind, None))
-                                .build(&kit)
-                                .key(format!("publish-target-choice-{idx}")),
+                                .child(
+                                    col()
+                                        .grow(1.0)
+                                        .min_w(0.0)
+                                        .gap(2.0)
+                                        .child(
+                                            text(title)
+                                                .font(rune::TextStyle::new(13.5, 560.0).lh(19.0))
+                                                .color(theme.ink),
+                                        )
+                                        .child(
+                                            text(subtitle)
+                                                .font(theme.detail)
+                                                .color(theme.muted)
+                                                .wrap(),
+                                        ),
+                                )
+                                .child(
+                                    rune::icon(&rune_kit::glyphs::CHEVRON_RIGHT, 14.0)
+                                        .color(theme.muted)
+                                        .a11y_hidden(),
+                                ),
                         );
                     }
                 }

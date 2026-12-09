@@ -71,7 +71,8 @@ use std::rc::Rc;
 
 use pica_buffer::{BufferOffset, Revision, Rope, Transaction};
 use pica_editor::{FindOptions, FindState, PaneState};
-use rune::{Color, El, InputMode, TextEdit, col, el, row, text, text_input};
+use rune::{Color, El, InputMode, TextEdit, col, el, icon, row, text, text_input};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, glyphs};
 
 use crate::theme::{WorkbenchTheme, focus_color};
 
@@ -467,7 +468,8 @@ pub fn view<S: 'static>(
     let search = Rc::clone(&actions.search);
     let close = Rc::clone(&actions.close);
 
-    let query = text_input(&panel.query, theme.ui)
+    let kit = theme.kit();
+    let query_input = text_input(&panel.query, theme.ui)
         .key(QUERY_KEY)
         .role("textbox")
         .label("Find query")
@@ -479,13 +481,10 @@ pub fn view<S: 'static>(
         .input_mode(InputMode::Search)
         .color(theme.ink)
         .caret(theme.accent, theme.selection)
-        .w_full()
-        .min_h(34.0)
-        .px(10.0)
-        .fill(theme.paper)
-        .outline(1.0, 0.0, theme.rule)
-        .radius(4.0)
-        .focus_ring(1.5, 1.0, focus_color(theme))
+        .autofocus()
+        .grow(1.0)
+        .min_w(0.0)
+        .py(5.0)
         .on_edit({
             let lens = Rc::clone(&lens);
             move |host| lens(host).query_edit()
@@ -513,8 +512,20 @@ pub fn view<S: 'static>(
             let next = Rc::clone(&next);
             move |host, tx| next(host, tx)
         });
+    let query = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(30.0)
+        .px(9.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .fill(theme.paper)
+        .border(1.0, theme.rule)
+        .child(icon(&glyphs::SEARCH, 13.0).color(theme.muted).a11y_hidden())
+        .child(query_input);
 
-    let replacement = text_input(&panel.replacement, theme.ui)
+    let replacement_input = text_input(&panel.replacement, theme.ui)
         .key(REPLACEMENT_KEY)
         .role("textbox")
         .label("Replacement text")
@@ -524,13 +535,9 @@ pub fn view<S: 'static>(
         .input_mode(InputMode::Text)
         .color(theme.ink)
         .caret(theme.accent, theme.selection)
-        .w_full()
-        .min_h(34.0)
-        .px(10.0)
-        .fill(theme.paper)
-        .outline(1.0, 0.0, theme.rule)
-        .radius(4.0)
-        .focus_ring(1.5, 1.0, focus_color(theme))
+        .grow(1.0)
+        .min_w(0.0)
+        .py(5.0)
         .on_edit({
             let lens = Rc::clone(&lens);
             move |host| lens(host).replacement_edit()
@@ -554,6 +561,16 @@ pub fn view<S: 'static>(
             let replace = Rc::clone(&replace);
             move |host, tx| replace(host, tx)
         });
+    let replacement = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .h(30.0)
+        .px(9.0)
+        .items_center()
+        .radius(6.0)
+        .fill(theme.paper)
+        .border(1.0, theme.rule)
+        .child(replacement_input);
 
     let status = panel.status_text();
     let status_color = if panel.error().is_some() {
@@ -563,11 +580,11 @@ pub fn view<S: 'static>(
     };
     let options = panel.options();
 
-    let mut find_row = row()
+    let find_row = row()
         .w_full()
         .items_center()
-        .gap(6.0)
-        .child(el().grow(1.0).min_w(0.0).child(query))
+        .gap(5.0)
+        .child(query)
         .child(
             text(status.clone())
                 .key(STATUS_KEY)
@@ -575,128 +592,109 @@ pub fn view<S: 'static>(
                 .label(status)
                 .font(theme.detail)
                 .color(status_color)
+                .px(4.0)
                 .a11y_hidden(),
         )
-        .child(action_button::<S>(
-            PREVIOUS_KEY,
-            "↑",
-            "Previous match".to_owned(),
-            false,
+        .child(
+            IconButton::new(&glyphs::CHEVRON_UP)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Previous match")
+                .on_press_tx(move |host, tx| previous(host, tx))
+                .build(&kit)
+                .key(PREVIOUS_KEY),
+        )
+        .child(
+            IconButton::new(&glyphs::CHEVRON_DOWN)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Next match")
+                .on_press_tx(move |host, tx| next(host, tx))
+                .build(&kit)
+                .key(NEXT_KEY),
+        )
+        .child(el().w(1.0).h(16.0).mx(2.0).fill(theme.rule).a11y_hidden())
+        .child(toggle_button::<S>(
+            CASE_KEY,
+            "Aa",
+            "Case sensitive".to_owned(),
+            options.case_sensitive,
             theme,
-            previous,
+            Rc::clone(&lens),
+            Rc::clone(&search),
+            FindPanel::toggle_case_sensitive,
         ))
-        .child(action_button::<S>(
-            NEXT_KEY,
-            "↓",
-            "Next match".to_owned(),
-            false,
+        .child(toggle_button::<S>(
+            WORD_KEY,
+            "Ab",
+            "Whole word".to_owned(),
+            options.whole_word,
             theme,
-            next,
-        ));
-    find_row = find_row.child(toggle_button::<S>(
-        CASE_KEY,
-        "Aa",
-        "Case sensitive".to_owned(),
-        options.case_sensitive,
-        theme,
-        Rc::clone(&lens),
-        Rc::clone(&search),
-        FindPanel::toggle_case_sensitive,
-    ));
-    find_row = find_row.child(toggle_button::<S>(
-        WORD_KEY,
-        "Ab",
-        "Whole word".to_owned(),
-        options.whole_word,
-        theme,
-        Rc::clone(&lens),
-        Rc::clone(&search),
-        FindPanel::toggle_whole_word,
-    ));
-    find_row = find_row.child(toggle_button::<S>(
-        REGEX_KEY,
-        ".*",
-        "Regular expression".to_owned(),
-        options.regex,
-        theme,
-        Rc::clone(&lens),
-        Rc::clone(&search),
-        FindPanel::toggle_regex,
-    ));
-    find_row = find_row.child(action_button::<S>(
-        CLOSE_KEY,
-        "×",
-        "Close find".to_owned(),
-        false,
-        theme,
-        close,
-    ));
+            Rc::clone(&lens),
+            Rc::clone(&search),
+            FindPanel::toggle_whole_word,
+        ))
+        .child(toggle_button::<S>(
+            REGEX_KEY,
+            ".*",
+            "Regular expression".to_owned(),
+            options.regex,
+            theme,
+            Rc::clone(&lens),
+            Rc::clone(&search),
+            FindPanel::toggle_regex,
+        ))
+        .child(
+            IconButton::new(&glyphs::CLOSE)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label("Close find")
+                .on_press_tx(move |host, tx| close(host, tx))
+                .build(&kit)
+                .key(CLOSE_KEY),
+        );
 
     let replace_row = row()
         .w_full()
         .items_center()
         .gap(6.0)
-        .child(el().grow(1.0).min_w(0.0).child(replacement))
-        .child(wide_button::<S>(
-            REPLACE_KEY,
-            "Replace",
-            "Replace the active match".to_owned(),
-            theme,
-            replace,
-        ))
-        .child(wide_button::<S>(
-            REPLACE_ALL_KEY,
-            "Replace all",
-            "Replace every match in one undo step".to_owned(),
-            theme,
-            replace_all,
-        ));
+        .child(replacement)
+        .child(
+            Button::new("Replace")
+                .variant(ButtonVariant::Neutral)
+                .control_size(ControlSize::Small)
+                .help("Replace the active match")
+                .on_press_tx(move |host, tx| replace(host, tx))
+                .build(&kit)
+                .key(REPLACE_KEY),
+        )
+        .child(
+            Button::new("Replace all")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .help("Replace every match in one undo step")
+                .on_press_tx(move |host, tx| replace_all(host, tx))
+                .build(&kit)
+                .key(REPLACE_ALL_KEY),
+        );
 
-    col()
+    row()
         .key(FIND_PANEL_KEY)
         .role("search")
         .label("Find and replace in the active document")
         .w_full()
         .px(20.0)
-        .py(10.0)
-        .gap(8.0)
+        .py(8.0)
+        .justify_center()
         .fill(theme.canvas)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-        .child(find_row)
-        .child(replace_row)
-}
-
-fn action_button<S: 'static>(
-    key: &'static str,
-    glyph: &'static str,
-    description: String,
-    checked: bool,
-    theme: WorkbenchTheme,
-    action: Action<S>,
-) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(description)
-        .checked(checked)
-        .focusable(true)
-        .size(30.0, 30.0)
-        .center()
-        .radius(4.0)
-        .fill(if checked {
-            theme.active_tab
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(theme.hover)
-        .press(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |host, tx| action(host, tx))
         .child(
-            text(glyph)
-                .font(theme.detail)
-                .color(if checked { theme.ink } else { theme.muted })
-                .a11y_hidden(),
+            col()
+                .w_full()
+                .max_w(720.0)
+                .gap(6.0)
+                .child(find_row)
+                .child(replace_row),
         )
 }
 
@@ -718,14 +716,22 @@ fn toggle_button<S: 'static>(
         .label(description)
         .checked(checked)
         .focusable(true)
-        .size(30.0, 30.0)
+        .size(26.0, 26.0)
         .center()
-        .radius(4.0)
+        .radius(5.0)
         .fill(if checked {
             theme.active_tab
         } else {
             Color::TRANSPARENT
         })
+        .border(
+            1.0,
+            if checked {
+                theme.accent.alpha(0.45)
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .hover(theme.hover)
         .press(theme.hover)
         .focus_ring(1.5, 1.0, focus_color(theme))
@@ -736,35 +742,7 @@ fn toggle_button<S: 'static>(
         .child(
             text(glyph)
                 .font(theme.detail)
-                .color(if checked { theme.ink } else { theme.muted })
-                .a11y_hidden(),
-        )
-}
-
-fn wide_button<S: 'static>(
-    key: &'static str,
-    label: &'static str,
-    description: String,
-    theme: WorkbenchTheme,
-    action: Action<S>,
-) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(description)
-        .focusable(true)
-        .h(30.0)
-        .px(10.0)
-        .center()
-        .radius(4.0)
-        .hover(theme.hover)
-        .press(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |host, tx| action(host, tx))
-        .child(
-            text(label)
-                .font(theme.detail)
-                .color(theme.muted)
+                .color(if checked { theme.accent } else { theme.muted })
                 .a11y_hidden(),
         )
 }

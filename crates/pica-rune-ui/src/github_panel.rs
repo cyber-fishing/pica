@@ -31,10 +31,16 @@ use pica_publish::{
 };
 use pica_workspace::{ScanCancel, WorkspaceConfig, uri::encode_path};
 use rune::task::spawn;
-use rune::{El, TextEdit, TextStyle, Tx, Waker, col, el, row, spacer, text};
+use rune::{El, Icon, TextEdit, TextStyle, Tx, Waker, col, el, icon, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, CopyButton, CopyButtonState,
-    Dialog, Menu, MenuItem, Placement, Progress, Spinner, TextInput,
+    Dialog, IconButton, IconButtonVariant, Menu, MenuItem, Placement, Progress, Spinner, TextInput,
+};
+
+static ICON_GITHUB: Icon = Icon {
+    name: "pica-github-mark",
+    view: 16.0,
+    body: r#"<path d="M8 1.5a6.5 6.5 0 0 0-2.05 12.67c.32.06.44-.14.44-.31v-1.1c-1.81.39-2.19-.87-2.19-.87-.3-.75-.72-.95-.72-.95-.59-.4.04-.4.04-.4.65.05 1 .67 1 .67.58 1 1.52.71 1.89.54.06-.42.23-.71.41-.87-1.45-.16-2.97-.72-2.97-3.22 0-.71.25-1.29.67-1.75-.07-.16-.29-.83.06-1.72 0 0 .55-.18 1.79.67a6.2 6.2 0 0 1 3.26 0c1.24-.85 1.79-.67 1.79-.67.35.89.13 1.56.06 1.72.42.46.67 1.04.67 1.75 0 2.51-1.52 3.06-2.98 3.22.23.2.44.6.44 1.21v1.8c0 .17.12.37.44.31A6.5 6.5 0 0 0 8 1.5Z" fill="currentColor"/>"#,
 };
 
 use crate::i18n;
@@ -2780,16 +2786,21 @@ impl GitHubHostState {
                     .build(&kit, overlays)
             }
             AccountState::Unreadable => {
-                let trigger = Button::new("GH")
-                    .variant(ButtonVariant::Ghost)
-                    .control_size(ControlSize::Small)
+                let trigger = row()
+                    .key(ACCOUNT_BUTTON_KEY)
+                    .role("button")
+                    .label(i18n::tr("github.unreadable"))
                     .help(i18n::tr("github.unreadable"))
+                    .focusable(true)
+                    .size(34.0, 34.0)
+                    .center()
+                    .radius(6.0)
+                    .hover(theme.hover)
                     .on_press(move |s: &mut S| {
                         let gh = access(s);
                         gh.menu_open = !gh.menu_open;
                     })
-                    .build(&kit)
-                    .key(ACCOUNT_BUTTON_KEY);
+                    .child(icon(&ICON_GITHUB, 16.0).color(theme.warning));
                 Menu::new(ACCOUNT_MENU_KEY)
                     .label(i18n::tr("github.sign_in"))
                     .trigger(trigger)
@@ -2814,9 +2825,10 @@ impl GitHubHostState {
                     )
                     .build(&kit, overlays)
             }
-            AccountState::SignedOut | AccountState::Restoring => Button::new("GH")
-                .variant(ButtonVariant::Ghost)
-                .control_size(ControlSize::Small)
+            AccountState::SignedOut | AccountState::Restoring => IconButton::new(&ICON_GITHUB)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Regular)
+                .label(i18n::tr("github.sign_in"))
                 .help(i18n::tr("github.sign_in"))
                 .on_press(move |s: &mut S| access(s).start_sign_in(None))
                 .build(&kit)

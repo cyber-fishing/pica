@@ -696,8 +696,8 @@ pub fn view<S: WindowHost>(
         .caret(theme.accent, theme.selection)
         .autofocus()
         .w_full()
-        .min_h(38.0)
         .px(12.0)
+        .py(8.0)
         .fill(theme.paper)
         .outline(1.0, 0.0, theme.rule)
         .radius(6.0)
@@ -744,6 +744,11 @@ pub fn view<S: WindowHost>(
         }
     }
 
+    let kit = theme.kit();
+    let scrolled_list = rune_kit::scroll_bar(&kit, LIST_KEY, "commands-scrollbar", list)
+        .w_full()
+        .max_h(320.0);
+
     col()
         .key(PALETTE_KEY)
         .role("dialog")
@@ -752,7 +757,7 @@ pub fn view<S: WindowHost>(
         .w_full()
         .h_full()
         .center()
-        .fill(Color::BLACK.alpha(0.28))
+        .fill(kit.c.scrim)
         .modal(true, {
             let lens = Rc::clone(&lens);
             move |host: &mut S| lens(host).close()
@@ -803,7 +808,7 @@ pub fn view<S: WindowHost>(
                     )
                     .child(field)
                     .child(el().w_full().h(1.0).fill(theme.rule))
-                    .child(list),
+                    .child(scrolled_list),
                 theme,
                 10.0,
             )

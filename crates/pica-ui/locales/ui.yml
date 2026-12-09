@@ -49,6 +49,12 @@ menu:
   insert_image:
     en: "Insert Image or Media…"
     zh-CN: "插入图片或音视频…"
+  insert_media:
+    en: "Insert Media…"
+    zh-CN: "插入媒体…"
+  command_palette:
+    en: "Command Palette…"
+    zh-CN: "命令面板…"
   format_document:
     en: "Format Document"
     zh-CN: "格式化文档"

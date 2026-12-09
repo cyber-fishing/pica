@@ -492,7 +492,8 @@ pub(crate) fn sidebar_view(
                 .h_full()
                 .min_h(0.0)
                 .child(
-                    el().key("navigation-section")
+                    col()
+                        .key("navigation-section")
                         .grow(2.0)
                         .min_h(0.0)
                         .w_full()
@@ -567,7 +568,7 @@ pub(crate) fn sidebar_view(
         .w(width)
         .h_full()
         .min_h(0.0)
-        .child(el().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body))
+        .child(col().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(body))
         .child(resize_handle)
 }
 

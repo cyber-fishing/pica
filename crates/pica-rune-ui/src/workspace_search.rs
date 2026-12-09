@@ -1074,11 +1074,11 @@ where
         .color(palette.ink)
         .caret(palette.accent, palette.active)
         .w_full()
-        .min_h(34.0)
         .px(10.0)
+        .py(6.0)
         .fill(palette.paper)
         .outline(1.0, 0.0, palette.rule)
-        .radius(4.0)
+        .radius(6.0)
         .focus_ring(1.5, 1.0, palette.accent)
         .on_edit({
             let lens = Rc::clone(&lens);

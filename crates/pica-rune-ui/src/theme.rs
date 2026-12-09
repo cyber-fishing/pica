@@ -358,6 +358,17 @@ impl WorkbenchTheme {
         kit.c.bg_accent = self.accent;
         kit.c.text_accent = self.accent;
         kit.c.border_focus = self.accent;
+        // Brand primary / contrast buttons use Pica's emerald accent instead of stark white in dark mode.
+        let on_accent = if self.dark {
+            oklch(0.16, 0.02, 160.0)
+        } else {
+            oklch(0.99, 0.004, 155.0)
+        };
+        kit.c.bg_contrast = self.accent;
+        kit.c.text_contrast = on_accent;
+        kit.c.bg_icon_button_contrast = self.accent;
+        kit.c.submit_fg = on_accent;
+        kit.c.scrim = Color::BLACK.alpha(if self.dark { 0.56 } else { 0.34 });
         kit.ty.ui = self.ui;
         kit.ty.body = self.body;
         kit.ty.mono = self.source;

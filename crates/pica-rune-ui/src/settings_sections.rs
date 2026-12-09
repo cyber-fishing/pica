@@ -14,7 +14,7 @@ use pica_workbench::plugins::{OFFICIAL_PLUGINS, PluginCategory, ids as plugin_id
 use rune::{
     Color, El, InputMode, Orientation, ShortcutError, TextEdit, Tx, col, el, row, text, text_input,
 };
-use rune_kit::ShortcutRecorder;
+use rune_kit::{Button, ButtonVariant, ControlSize, ShortcutRecorder, Switch};
 
 use crate::i18n::tr;
 use crate::keybindings::rune_shortcut_to_chord;
@@ -783,44 +783,26 @@ pub(crate) fn plugins_section<S: 'static>(
                 ));
             }
             right = right.child(
-                row()
-                    .key(format!("settings-plugin-toggle-{id}"))
-                    .role("switch")
+                Switch::new(enabled)
                     .label(plugin_name.clone())
-                    .checked(enabled)
-                    .focusable(true)
-                    .min_h(26.0)
-                    .px(10.0)
-                    .center()
-                    .radius(4.0)
-                    .fill(if enabled {
-                        theme.active_tab
-                    } else {
-                        theme.paper
-                    })
-                    .outline(1.0, 0.0, if enabled { theme.accent } else { theme.rule })
-                    .hover(theme.hover)
-                    .focus_ring(1.5, 1.0, focus_color(theme))
-                    .on_press_tx(move |host, _tx| {
+                    .hide_label()
+                    .on_toggle(move |host| {
                         toggle_lens(host).set_plugin_enabled(id, !enabled);
                     })
-                    .child(
-                        text(if enabled { "Enabled" } else { "Disabled" })
-                            .font(theme.detail)
-                            .color(if enabled { theme.accent } else { theme.muted })
-                            .a11y_hidden(),
-                    ),
+                    .build(&theme.kit())
+                    .key(format!("settings-plugin-toggle-{id}")),
             );
 
             let mut card = col()
                 .key(format!("settings-plugin-card-{id}"))
                 .w_full()
-                .px(10.0)
-                .py(8.0)
+                .max_w(720.0)
+                .px(14.0)
+                .py(11.0)
                 .gap(8.0)
-                .radius(6.0)
+                .radius(8.0)
                 .fill(theme.paper)
-                .outline(1.0, 0.0, theme.rule)
+                .border(1.0, theme.rule)
                 .child(
                     row()
                         .w_full()
@@ -1173,7 +1155,6 @@ fn section_block(title: &'static str, description: &'static str, theme: Workbenc
     col()
         .w_full()
         .gap(8.0)
-        .child(el().w_full().h(1.0).fill(theme.rule))
         .child(text(title).font(theme.ui).color(theme.ink))
         .child(
             text(description)
@@ -1263,11 +1244,11 @@ fn styled_input<S: 'static>(
         .color(theme.ink)
         .caret(theme.accent, theme.selection)
         .w(width)
-        .h(30.0)
-        .px(8.0)
+        .px(9.0)
+        .py(5.0)
         .fill(theme.paper)
         .outline(1.0, 0.0, theme.rule)
-        .radius(4.0)
+        .radius(6.0)
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_edit(on_edit)
         .on_input_change(move |host, _tx| on_change(host))
@@ -1279,24 +1260,10 @@ fn small_button<S: 'static>(
     theme: WorkbenchTheme,
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(label)
-        .focusable(true)
-        .min_h(26.0)
-        .px(10.0)
-        .center()
-        .radius(4.0)
-        .fill(theme.active_tab)
-        .hover(theme.hover)
-        .press(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
+    Button::new(label)
+        .variant(ButtonVariant::Neutral)
+        .control_size(ControlSize::Small)
         .on_press_tx(on_press)
-        .child(
-            text(label)
-                .font(theme.detail)
-                .color(theme.ink)
-                .a11y_hidden(),
-        )
+        .build(&theme.kit())
+        .key(key)
 }

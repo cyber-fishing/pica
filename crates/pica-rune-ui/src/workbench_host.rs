@@ -250,8 +250,12 @@ pub(crate) struct WindowSubsystems {
     pub(crate) pending_startup_session: Option<pica_settings::SessionState>,
     /// Cached Feishu link badge updated in `poll_all` (zero disk I/O in `view()`).
     pub(crate) cached_feishu_status: Option<crate::status_chrome::FeishuSyncBadge>,
-    /// Last `(doc_id, revision)` whose media embeds were synchronized off-view.
-    pub(crate) last_media_sync: Option<(pica_workspace::DocumentId, u64)>,
+    /// Last `(doc_id, revision, projection)` whose media embeds were synchronized off-view.
+    pub(crate) last_media_sync: Option<(
+        pica_workspace::DocumentId,
+        u64,
+        pica_editor::ProjectionPolicy,
+    )>,
     /// Whether deferred post-first-frame startup (`on_app_ready`) has already run.
     pub(crate) startup_ready_done: bool,
 }
@@ -636,28 +640,31 @@ pub(crate) fn poll_all(
         // Synchronize active document media embeds and Feishu link badge off-view
         // so `view()` performs zero filesystem I/O.
         let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
+        if !note_media_enabled {
+            window.sub.last_media_sync = None;
+        }
         if let Some(id) = active_id
             && let Some(rev) = active_rev
         {
             let rev_u64 = rev.get();
-            if note_media_enabled && window.sub.last_media_sync != Some((id, rev_u64)) {
-                window.sub.last_media_sync = Some((id, rev_u64));
-                if let Some(doc) = state.workspace.document(id)
-                    && let Some(pane_id) = window.pane.pane(id)
-                    && let Some(pane) = doc.pane(pane_id)
-                    && let Some(path) = active_path.as_ref()
-                {
+            if note_media_enabled
+                && let Some(doc) = state.workspace.document(id)
+                && let Some(pane_id) = window.pane.pane(id)
+                && let Some(pane) = doc.pane(pane_id)
+                && let Some(path) = active_path.as_ref()
+            {
+                let sync_key = (id, rev_u64, pane.projection());
+                if window.sub.last_media_sync != Some(sync_key) {
+                    window.sub.last_media_sync = Some(sync_key);
                     let embeds = crate::rich_islands::media::detect_media_embeds(doc, pane);
-                    if !embeds.is_empty() {
-                        state.app.islands.media.sync_media(
-                            window_key,
-                            path.as_str(),
-                            rev,
-                            &state.workspace.media_files(path),
-                            &embeds,
-                            crate::rich_islands::media::IMAGE_BOX_POINTS,
-                        );
-                    }
+                    state.app.islands.media.sync_media(
+                        window_key,
+                        path.as_str(),
+                        rev,
+                        &state.workspace.media_files(path),
+                        &embeds,
+                        crate::rich_islands::media::IMAGE_BOX_POINTS,
+                    );
                 }
             }
             window.sub.cached_feishu_status =
@@ -1079,12 +1086,14 @@ pub(crate) fn open_workspace_path(
             .resource_tabs
             .entry(resolved.clone())
             .or_insert_with(|| {
-                let mut tab =
-                    ResourceTabState::open(root, ws_cfg, resolved.clone(), media_enabled, true);
-                if let Some(w) = waker {
-                    tab.install_waker(w);
-                }
-                tab
+                ResourceTabState::open_with_waker(
+                    root,
+                    ws_cfg,
+                    resolved.clone(),
+                    media_enabled,
+                    true,
+                    waker,
+                )
             });
         tab.set_media_preview_enabled(media_enabled);
         window.settings_panel.set_open(false);

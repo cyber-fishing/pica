@@ -2371,13 +2371,19 @@ fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .w_full()
         .h(34.0)
         .px(8.0)
-        .gap(4.0)
+        .gap(6.0)
         .items_center()
+        .justify_between()
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(root_entry)
-        .child(new_note_btn)
-        .child(gitignore_btn)
-        .child(workspace_menu)
+        .child(
+            row()
+                .items_center()
+                .gap(2.0)
+                .child(new_note_btn)
+                .child(gitignore_btn)
+                .child(workspace_menu),
+        )
 }
 
 fn build_workspace_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
@@ -2994,71 +3000,73 @@ fn build_context_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         let p_reveal = entry.clone();
         let ed_del = hooks.edit.clone();
 
-        menu = menu
-            .separator()
-            .item(
-                MenuItem::new(tr("files.rename"))
-                    .shortcut("F2")
-                    .on_select_tx(move |s: &mut S, tx| {
+        let rename_label = tr("files.rename")
+            .trim_end_matches(" (F2)")
+            .trim_end_matches("（F2）")
+            .to_owned();
+        menu =
+            menu.separator()
+                .item(MenuItem::new(rename_label).shortcut("F2").on_select_tx(
+                    move |s: &mut S, tx| {
                         let p = ed_rename(s).0;
                         p.context_menu = None;
                         p.start_rename(p_rename.clone());
                         tx.focus_when_shown(FILES_DIALOG_INPUT_KEY, false);
-                    }),
-            )
-            .item(
-                MenuItem::new(tr("files.move_to_folder")).on_select_tx(move |s: &mut S, tx| {
-                    let (p, ws) = ed_move(s);
-                    p.context_menu = None;
-                    p.start_move_dialog(p_move.clone(), ws);
-                    tx.focus_when_shown(FILES_MOVE_FILTER_KEY, false);
-                }),
-            )
-            .item(MenuItem::new(tr("files.copy_relative_path")).on_select_tx(
-                move |s: &mut S, tx| {
-                    ed_copy(s).0.context_menu = None;
-                    tx.copy(p_copy.clone());
-                },
-            ))
-            .item(
-                MenuItem::new(tr("files.show_in_file_manager")).on_select_tx(
+                    },
+                ))
+                .item(MenuItem::new(tr("files.move_to_folder")).on_select_tx(
                     move |s: &mut S, tx| {
-                        let notice = {
-                            let (p, ws) = (reveal_hooks.edit)(s);
-                            p.context_menu = None;
-                            match ws
-                                .sandboxed_real_path(&p_reveal)
-                                .map_err(|e| {
-                                    path_error("files.reveal_failed", "show", &p_reveal, &e)
-                                })
-                                .and_then(|real| {
-                                    tx.reveal_path(&real).map_err(|e| {
+                        let (p, ws) = ed_move(s);
+                        p.context_menu = None;
+                        p.start_move_dialog(p_move.clone(), ws);
+                        tx.focus_when_shown(FILES_MOVE_FILTER_KEY, false);
+                    },
+                ))
+                .item(MenuItem::new(tr("files.copy_relative_path")).on_select_tx(
+                    move |s: &mut S, tx| {
+                        ed_copy(s).0.context_menu = None;
+                        tx.copy(p_copy.clone());
+                    },
+                ))
+                .item(
+                    MenuItem::new(tr("files.show_in_file_manager")).on_select_tx(
+                        move |s: &mut S, tx| {
+                            let notice = {
+                                let (p, ws) = (reveal_hooks.edit)(s);
+                                p.context_menu = None;
+                                match ws
+                                    .sandboxed_real_path(&p_reveal)
+                                    .map_err(|e| {
                                         path_error("files.reveal_failed", "show", &p_reveal, &e)
                                     })
-                                }) {
-                                Ok(()) => None,
-                                Err(msg) => {
-                                    p.error = Some(msg.clone());
-                                    Some(msg)
+                                    .and_then(|real| {
+                                        tx.reveal_path(&real).map_err(|e| {
+                                            path_error("files.reveal_failed", "show", &p_reveal, &e)
+                                        })
+                                    }) {
+                                    Ok(()) => None,
+                                    Err(msg) => {
+                                        p.error = Some(msg.clone());
+                                        Some(msg)
+                                    }
                                 }
+                            };
+                            if let Some(msg) = notice {
+                                (reveal_hooks.on_action)(s, FilesAction::ShowNotice(msg), tx);
                             }
-                        };
-                        if let Some(msg) = notice {
-                            (reveal_hooks.on_action)(s, FilesAction::ShowNotice(msg), tx);
-                        }
-                    },
-                ),
-            )
-            .separator()
-            .item(
-                MenuItem::new(tr("files.move_to_trash"))
-                    .danger(true)
-                    .on_select_tx(move |s: &mut S, _tx| {
-                        let p = ed_del(s).0;
-                        p.context_menu = None;
-                        p.start_delete(entry.clone());
-                    }),
-            );
+                        },
+                    ),
+                )
+                .separator()
+                .item(
+                    MenuItem::new(tr("files.move_to_trash"))
+                        .danger(true)
+                        .on_select_tx(move |s: &mut S, _tx| {
+                            let p = ed_del(s).0;
+                            p.context_menu = None;
+                            p.start_delete(entry.clone());
+                        }),
+                );
     } else {
         menu = append_workspace_plugin_items(menu, &config.plugins, None, hooks);
     }
