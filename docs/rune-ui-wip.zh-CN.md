@@ -46,11 +46,12 @@
 
 ## A 组工作计划：做什么与从 main 借什么
 
-### A1 精确 pointer hit-testing（1–2 会话，A2/A3 的前置）
+### A1 精确 pointer hit-testing（1–2 会话，A2/A3 的前置）—— **已交付 `6dcb814`**（本地提交，未推送）
 
 - **做什么**：文档区 pointer 事件 → 单击放光标（单击=折叠 selection 到点击点）、基础拖选（down 记 anchor、move 更新 head）。不做：双击选词、三击选段、链接点击、checkbox 切换（都是优化项）。
 - **从 main 借**：Rune 自带真实布局 API——`Tx::text_offset_at`（窗口点 → keyed text 元素的 UTF-8 偏移）、`Tx::element_at`/pick stack；满足 ADR 0012 #9"禁止按假设字宽伪造偏移"。`pica-editor` 的 DisplayMap display↔buffer 坐标映射和 PaneState selection 模型（anchor/head）已在 rune-ui 使用，直接复用。GPUI `editor/pointer.rs` 的 `block_at` 语义（块命中+内联命中）仅作概念参考，实现不可替代 Rune 布局。
 - **注意**：leaf 需以稳定 key 参与命中（现有 `block_key` 是块级；需要叶子级 key 或块内偏移映射）；`text_offset_at` 基于上一呈现帧，编辑后首帧的命中要验证新鲜度。
+- **交付记录**：新 `pointer.rs` 按叶子 key（`leaf-{start}-{end}-{index}` 编码 buffer 区间）解析命中叶子，`elements_at` → `text_offset_at` 两级 pick read（落在物理输入后两帧内），经渲染同款 DisplayMap（同 projection policy、同 reveal 集）映到 BufferOffset；press 折叠 selection 并聚焦编辑器，pressing 时 move 经 `extend` 从 anchor 扩展（反向拖选保持 anchor/head 方向）；每次 press 先清 anchor，空白纸张/块间隙拖选不会扩展陈旧 selection；IME 组合中 preedit 进入呈现文本故命中跳过至提交。已知限制：移出编辑器列的跟踪停止（保留最后界内点）、拖选不出窗口外自动滚动、双击/三击/链接/checkbox 未做、命中可有一帧陈旧。测试 3 个 runtime（UTF-8 边界点击+聚焦、正反向拖选、空白 no-op），共 118 passed。
 
 ### A2 visual-row motion（0.5–1 会话，依赖 A1）
 
