@@ -94,22 +94,49 @@ impl ExportJob {
         progress: &mut dyn FnMut(ExportStage),
     ) -> Result<ExportReport, ExportError> {
         let budget = Budget::starting_now(self.timeout, cancel);
-        if let OutputLayout::PortableDirectory {
-            file_name,
-            resource_root,
-        } = &self.layout
-        {
-            return self.run_portable(
-                &PortableTarget {
-                    file_name,
-                    resource_root,
-                },
-                environment,
-                runtime,
-                cancel,
-                &budget,
-                progress,
-            );
+        match &self.layout {
+            OutputLayout::PortableDirectory {
+                file_name,
+                resource_root,
+            } => {
+                return self.run_portable(
+                    &PortableTarget {
+                        file_name,
+                        resource_root,
+                    },
+                    environment,
+                    runtime,
+                    cancel,
+                    &budget,
+                    progress,
+                );
+            }
+            OutputLayout::PortableMarkdownBundle {
+                file_name,
+                resource_root,
+                assets_dir,
+                split_by_kind,
+                media_base_url,
+                public_url_profile,
+            } => {
+                progress(ExportStage::Preparing);
+                return crate::markdown_bundle::export_markdown_bundle(
+                    &crate::markdown_bundle::MarkdownBundleRequest {
+                        tree: &self.tree,
+                        source: &self.source,
+                        revision: self.revision,
+                        document_dir: &self.document_dir,
+                        resource_root,
+                        output_dir: &self.output,
+                        file_name,
+                        assets_dir,
+                        split_by_kind: *split_by_kind,
+                        media_base_url: media_base_url.as_deref(),
+                        public_url_profile: public_url_profile.as_deref(),
+                    },
+                );
+            }
+            OutputLayout::SingleFile => {}
         }
         progress(ExportStage::Preparing);
         let prepared = prepare_export_within(

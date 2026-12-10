@@ -41,8 +41,10 @@ mod visibility;
 mod watch;
 
 pub use asset::{
-    AssetError, AssetKind, AssetStore, ImportHooks, MAX_ASSET_DIMENSION, MAX_AUDIO_BYTES,
-    MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, StoredAsset, is_importable_media_path,
+    AssetError, AssetImportMeta, AssetKind, AssetLedger, AssetOrigin, AssetProvenance, AssetStore,
+    DEFAULT_AUTO_GC_GRACE_SECS, ImportHooks, MAX_ASSET_DIMENSION, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES,
+    MAX_VIDEO_BYTES, MEDIA_LEDGER_FILE, MediaGcReport, MediaVaultReport, StoredAsset,
+    VaultAssetStatus, VaultKindStats, gc_media_vault, is_importable_media_path, scan_media_vault,
 };
 pub use changes::FileChanges;
 pub use diagnostics::{
@@ -85,5 +87,22 @@ pub use snapshot::WorkspaceSnapshot;
 pub use staged_open::{LoadedDocument, OpenStart, StagedOpen};
 /// The reserved directory for rebuildable workspace-local Pica artifacts.
 pub const WORKSPACE_CACHE_DIR: &str = ".pica-cache";
+/// The unified hidden workspace vault for managed media (`images/`, `audio/`, `video/` + `ledger.json`).
+pub const MANAGED_MEDIA_DIR: &str = ".pica-assets";
+
+/// Returns `true` when `path` resides inside the unified managed media vault (`.pica-assets`).
+#[must_use]
+pub fn is_managed_media_path(path: &WorkspacePath) -> bool {
+    path.components()
+        .next()
+        .is_some_and(|head| head.eq_ignore_ascii_case(MANAGED_MEDIA_DIR))
+}
+
+/// Returns `true` when normalized workspace-relative string `rel` resides inside `.pica-assets`.
+#[must_use]
+pub fn is_managed_media_rel(rel: &str) -> bool {
+    let head = rel.split('/').next().unwrap_or("");
+    head.eq_ignore_ascii_case(MANAGED_MEDIA_DIR)
+}
 
 pub use watch::FileWatchUpdate;

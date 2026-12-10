@@ -530,6 +530,7 @@ pub(crate) struct SettingsPanel {
     last_publish_summary: Option<String>,
     usage_insights: crate::usage_stats::UsageInsightsSnapshot,
     stats_refresh_requested: bool,
+    media_vault_gc_requested: bool,
     async_tx: Sender<SettingsAsyncMessage>,
     async_rx: Receiver<SettingsAsyncMessage>,
     waker: Option<Waker>,
@@ -611,6 +612,7 @@ impl SettingsPanel {
             last_publish_summary: None,
             usage_insights: crate::usage_stats::UsageInsightsSnapshot::default(),
             stats_refresh_requested: false,
+            media_vault_gc_requested: false,
             async_tx,
             async_rx,
             waker: None,
@@ -646,6 +648,16 @@ impl SettingsPanel {
     /// Consumes a pending Statistics refresh request, if any.
     pub(crate) fn take_stats_refresh_requested(&mut self) -> bool {
         std::mem::take(&mut self.stats_refresh_requested)
+    }
+
+    /// Flags that the user clicked Clean Up Unreferenced Media in Settings → Statistics.
+    pub(crate) fn request_media_vault_gc(&mut self) {
+        self.media_vault_gc_requested = true;
+    }
+
+    /// Consumes a pending Media Vault orphan GC request, if any.
+    pub(crate) fn take_media_vault_gc_requested(&mut self) -> bool {
+        std::mem::take(&mut self.media_vault_gc_requested)
     }
 
     /// Installs the Rune waker for background health, update, and Feishu probes.
@@ -1790,10 +1802,12 @@ pub(crate) fn view<S: 'static>(
     }
     if show(SettingsSection::Statistics) {
         let stats_lens = Rc::clone(&lens);
+        let gc_lens = Rc::clone(&lens);
         body = body.child(crate::usage_stats::statistics_section_view(
             panel.usage_insights(),
             theme,
             move |host| stats_lens(host).request_stats_refresh(),
+            move |host| gc_lens(host).request_media_vault_gc(),
         ));
     }
     if show(SettingsSection::About) {

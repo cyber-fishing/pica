@@ -4978,3 +4978,53 @@ sync:
   err_save_dirty:
     en: "Could not save open documents before running sync."
     zh-CN: "执行前保存已打开文档失败，已取消操作。"
+
+media_vault:
+  title:
+    en: "Unified Media Vault"
+    zh-CN: "统一媒体资源库"
+  subtitle:
+    en: "Images, audio, and video are stored separately by kind with SHA-256 provenance, keeping note folders clean."
+    zh-CN: "图片、音频、视频按类型分目录统一收纳并做 SHA-256 唯一溯源，让笔记目录保持纯净。"
+  summary:
+    en: "%{total} tracked · %{referenced} linked · %{orphans} unreferenced"
+    zh-CN: "共 %{total} 项 · %{referenced} 项已引用 · %{orphans} 项未引用"
+  all_clean:
+    en: "All managed media files are referenced by notes."
+    zh-CN: "所有受管媒体资源均已被笔记引用，无冗余文件。"
+  orphans_reclaimable:
+    en: "%{count} unreferenced media files (%{size}) can be cleaned up."
+    zh-CN: "发现 %{count} 个未被笔记引用的媒体文件，可释放 %{size}。"
+  gc_button:
+    en: "Clean Up Unreferenced Media"
+    zh-CN: "清理未引用媒体"
+  gc_running:
+    en: "Cleaning…"
+    zh-CN: "正在清理…"
+  gc_toast_cleaned:
+    en: "Cleaned %{count} unreferenced media files (reclaimed %{size})."
+    zh-CN: "已清理 %{count} 个未引用媒体文件，释放 %{size}。"
+  gc_toast_none:
+    en: "Media vault is already clean — no unreferenced files found."
+    zh-CN: "媒体资源库很干净，没有未引用的媒体文件。"
+  kind_images:
+    en: "Images (images/)"
+    zh-CN: "图片（images/）"
+  kind_audio:
+    en: "Audio (audio/)"
+    zh-CN: "音频（audio/）"
+  kind_video:
+    en: "Video (video/)"
+    zh-CN: "视频（video/）"
+  kind_detail:
+    en: "%{linked} linked · %{orphans} orphan · %{size}"
+    zh-CN: "%{linked} 已用 · %{orphans} 未用 · %{size}"
+  export_assets_dir:
+    en: "Media subfolder"
+    zh-CN: "媒体导出目录"
+  export_assets_dir_hint:
+    en: "Relative folder inside the export bundle (e.g. images, assets, or .)."
+    zh-CN: "导出包内媒体资源子目录（如 images、assets，填 . 表示与笔记同级）。"
+  export_split_by_kind:
+    en: "Separate by kind (images / audio / video)"
+    zh-CN: "按类型分目录存放（images / audio / video）"

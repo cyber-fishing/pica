@@ -287,23 +287,30 @@ impl SyncPanelState {
         }
     }
 
-    /// Polls background worker completions and drains host actions.
-    pub(crate) fn poll(&mut self) -> Vec<SyncHostAction> {
+    /// Polls background worker completions, returning `(state_changed, host_actions)`.
+    pub(crate) fn poll(&mut self) -> (bool, Vec<SyncHostAction>) {
+        let mut changed = false;
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
                 Ok(result) => {
                     self.rx = None;
                     self.busy = None;
                     self.apply_worker_result(result);
+                    changed = true;
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.rx = None;
                     self.busy = None;
+                    changed = true;
                 }
             }
         }
-        std::mem::take(&mut self.pending_actions)
+        let actions = std::mem::take(&mut self.pending_actions);
+        if !actions.is_empty() {
+            changed = true;
+        }
+        (changed, actions)
     }
 
     fn apply_worker_result(&mut self, result: SyncWorkerResult) {
@@ -501,7 +508,30 @@ impl SyncPanelState {
             format!("pica-{}", &sha256_hex(seed.as_bytes())[..12])
         });
 
-        let mut secrets = self.credentials.load_all(&repo_id).unwrap_or_default();
+        let mut secrets = RepoSecrets::default();
+        if self.backend_choice == BackendChoice::S3 && self.s3_secret_key.text.trim().is_empty() {
+            secrets.s3_secret_key = self
+                .credentials
+                .get(&repo_id, SecretSlot::S3SecretKey)
+                .ok()
+                .flatten();
+        }
+        if self.backend_choice == BackendChoice::WebDav
+            && self.webdav_password.text.trim().is_empty()
+        {
+            secrets.webdav_password = self
+                .credentials
+                .get(&repo_id, SecretSlot::WebDavPassword)
+                .ok()
+                .flatten();
+        }
+        if self.e2ee_enabled && self.e2ee_passphrase.text.is_empty() {
+            secrets.e2ee_passphrase = self
+                .credentials
+                .get(&repo_id, SecretSlot::E2eePassphrase)
+                .ok()
+                .flatten();
+        }
         let backend = match self.backend_choice {
             BackendChoice::S3 => {
                 let endpoint = self.s3_endpoint.text.trim().to_owned();
@@ -708,7 +738,7 @@ impl SyncPanelState {
             let result = match op {
                 PendingSyncOp::Backup => {
                     let res = (|| -> Result<(BackupReport, Vec<SnapshotManifest>), String> {
-                        let secrets = creds.load_all(&cfg.repo_id).map_err(|e| e.to_string())?;
+                        let secrets = load_required_secrets(&cfg, creds.as_ref())?;
                         let backend =
                             open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
                         let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
@@ -723,7 +753,7 @@ impl SyncPanelState {
                 }
                 PendingSyncOp::Sync => {
                     let res = (|| -> Result<(SyncReport, Vec<SnapshotManifest>), String> {
-                        let secrets = creds.load_all(&cfg.repo_id).map_err(|e| e.to_string())?;
+                        let secrets = load_required_secrets(&cfg, creds.as_ref())?;
                         let backend =
                             open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
                         let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
@@ -738,7 +768,7 @@ impl SyncPanelState {
                 }
                 PendingSyncOp::Restore(snapshot_id) => {
                     let res = (|| -> Result<RestoreReport, String> {
-                        let secrets = creds.load_all(&cfg.repo_id).map_err(|e| e.to_string())?;
+                        let secrets = load_required_secrets(&cfg, creds.as_ref())?;
                         let backend =
                             open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
                         let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
@@ -779,7 +809,7 @@ impl SyncPanelState {
         self.rx = Some(rx);
         if spawn("pica-sync-gc".to_owned(), move || {
             let res = (|| -> Result<(GcReport, Vec<SnapshotManifest>), String> {
-                let secrets = creds.load_all(&cfg.repo_id).map_err(|e| e.to_string())?;
+                let secrets = load_required_secrets(&cfg, creds.as_ref())?;
                 let backend = open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
                 let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
                     .map_err(|e| e.to_string())?;
@@ -802,12 +832,40 @@ impl SyncPanelState {
     }
 }
 
+/// Queries only the OS Keychain slots actually needed by `cfg` so unencrypted
+/// local-folder backups never touch platform keyring services.
+fn load_required_secrets(
+    cfg: &SyncRepoConfig,
+    creds: &dyn SyncCredentialStore,
+) -> Result<RepoSecrets, String> {
+    let mut secrets = RepoSecrets::default();
+    match &cfg.backend {
+        BackendConfig::S3 { .. } => {
+            secrets.s3_secret_key = creds
+                .get(&cfg.repo_id, SecretSlot::S3SecretKey)
+                .map_err(|e| e.to_string())?;
+        }
+        BackendConfig::WebDav { .. } => {
+            secrets.webdav_password = creds
+                .get(&cfg.repo_id, SecretSlot::WebDavPassword)
+                .map_err(|e| e.to_string())?;
+        }
+        BackendConfig::LocalDir { .. } => {}
+    }
+    if cfg.encrypted {
+        secrets.e2ee_passphrase = creds
+            .get(&cfg.repo_id, SecretSlot::E2eePassphrase)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(secrets)
+}
+
 fn load_snapshots_blocking(
     root: &Path,
     cfg: &SyncRepoConfig,
     creds: &dyn SyncCredentialStore,
 ) -> Result<Vec<SnapshotManifest>, String> {
-    let secrets = creds.load_all(&cfg.repo_id).map_err(|e| e.to_string())?;
+    let secrets = load_required_secrets(cfg, creds)?;
     let backend = open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
     let engine =
         SyncEngine::open(root, cfg, backend.as_ref(), &secrets).map_err(|e| e.to_string())?;
@@ -922,15 +980,18 @@ pub(crate) fn view<S: 'static>(
             SyncOpKind::Gc => "sync.busy_gc",
         };
         content = content.child(
-            row()
+            col()
                 .key("sync-busy-banner")
                 .w_full()
+                .min_w(0.0)
                 .px(10.0)
                 .py(7.0)
                 .radius(6.0)
                 .fill(theme.accent.alpha(if theme.dark { 0.14 } else { 0.10 }))
                 .child(
                     text(tr(label_key))
+                        .w_full()
+                        .min_w(0.0)
                         .font(theme.detail)
                         .color(theme.ink)
                         .wrap(),
@@ -941,14 +1002,22 @@ pub(crate) fn view<S: 'static>(
     if let Some((is_error, msg)) = &panel.notice {
         let tint = if *is_error { theme.error } else { theme.saved };
         content = content.child(
-            row()
+            col()
                 .key("sync-notice-banner")
                 .w_full()
+                .min_w(0.0)
                 .px(10.0)
                 .py(7.0)
                 .radius(6.0)
                 .fill(tint.alpha(if theme.dark { 0.14 } else { 0.10 }))
-                .child(text(msg.clone()).font(theme.detail).color(tint).wrap()),
+                .child(
+                    text(msg.clone())
+                        .w_full()
+                        .min_w(0.0)
+                        .font(theme.detail)
+                        .color(tint)
+                        .wrap(),
+                ),
         );
     }
 
@@ -1575,13 +1644,15 @@ mod tests {
     fn wait_until_idle(panel: &mut SyncPanelState) -> Vec<SyncHostAction> {
         let mut collected = Vec::new();
         for _ in 0..200 {
-            collected.extend(panel.poll());
+            let (_, actions) = panel.poll();
+            collected.extend(actions);
             if !panel.is_running() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        collected.extend(panel.poll());
+        let (_, actions) = panel.poll();
+        collected.extend(actions);
         collected
     }
 
@@ -1605,7 +1676,7 @@ mod tests {
 
         // Request backup -> SaveAllThen -> proceed -> 1 snapshot created.
         panel.request_backup();
-        let actions = panel.poll();
+        let (_, actions) = panel.poll();
         assert!(matches!(
             actions.as_slice(),
             [SyncHostAction::SaveAllThen(PendingSyncOp::Backup)]

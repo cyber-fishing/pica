@@ -5,10 +5,11 @@ use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
-use pica_buffer::BufferMetadata;
+use pica_buffer::{BufferMetadata, Revision, Rope};
 use pica_export::{
     AstOptions, BundledEnvironment, ExportEnvironment, ExportFormat, ExportRequest, ExportTheme,
-    ImagePolicy, PandocDocument, prepare_export, require_ready, to_pandoc,
+    ImagePolicy, MarkdownBundleRequest, PandocDocument, export_markdown_bundle, prepare_export,
+    require_ready, to_pandoc,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -66,15 +67,47 @@ pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
             "--output <OUTPUT> is required for every format except json".to_owned(),
         ));
     };
+    let document_dir = match args.input.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    if args.portable && format == ExportFormat::Markdown {
+        let resource_root = args.workspace.as_deref().unwrap_or(document_dir);
+        let file_name = args
+            .input
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("document.md");
+        let rope = Rope::from(text.as_str());
+        let report = export_markdown_bundle(&MarkdownBundleRequest {
+            tree: &tree,
+            source: &rope,
+            revision: Revision::default(),
+            document_dir,
+            resource_root,
+            output_dir: output,
+            file_name,
+            assets_dir: &args.assets_dir,
+            split_by_kind: args.split_media_by_kind,
+            media_base_url: args.media_base_url.as_deref(),
+            public_url_profile: args.public_url_profile.as_deref(),
+        })?;
+        write_line(
+            out,
+            &format!(
+                "Exported {} ({} media assets copied, {} bytes).",
+                report.output.display(),
+                report.assets,
+                report.bytes
+            ),
+        )?;
+        return Ok(Outcome::Success);
+    }
     let environment = BundledEnvironment::installed();
     let status = environment.status();
     let runtime = require_ready(&status)?;
     // The same preparation as the desktop panel and MCP: diagrams rendered,
     // local images contained and copied into a private directory.
-    let document_dir = match args.input.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
     let prepared = prepare_export(&tree, &text, document_dir, format, ExportTheme::Light)?;
     let mut resource_paths = vec![document_dir.to_path_buf()];
     resource_paths.extend_from_slice(prepared.resource_paths());

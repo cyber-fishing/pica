@@ -122,7 +122,8 @@ impl MediaFiles {
         let relative = parts.join("/");
         let path = sandbox::resolve(&self.root, &relative).ok()?;
         if !is_importable_media_path(Path::new(&relative))
-            || !tree::is_listed(&self.root, &self.config, &path).ok()?
+            || (!crate::is_managed_media_path(&path)
+                && !tree::is_listed(&self.root, &self.config, &path).ok()?)
         {
             return None;
         }

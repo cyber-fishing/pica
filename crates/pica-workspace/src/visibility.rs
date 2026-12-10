@@ -32,6 +32,16 @@ pub(crate) fn is_workspace_cache(root: &Path, path: &Path) -> bool {
         .is_some_and(|component| component.eq_ignore_ascii_case(crate::WORKSPACE_CACHE_DIR))
 }
 
+/// The unified managed media vault (`.pica-assets`) is hidden from interactive
+/// note folders so note directories stay free of image/audio/video clutter.
+pub(crate) fn is_managed_media_dir(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root)
+        .ok()
+        .and_then(|path| path.components().next())
+        .and_then(|component| component.as_os_str().to_str())
+        .is_some_and(|component| component.eq_ignore_ascii_case(crate::MANAGED_MEDIA_DIR))
+}
+
 /// The ignore rules that live in one directory.
 struct DirRules {
     ignore: Gitignore,
@@ -74,7 +84,10 @@ impl Visibility {
             .file_name()
             .map(|name| name.to_string_lossy())
             .unwrap_or_default();
-        if name == GIT_DIR || is_workspace_cache(&self.root, path) {
+        if name == GIT_DIR
+            || is_workspace_cache(&self.root, path)
+            || is_managed_media_dir(&self.root, path)
+        {
             return false;
         }
         if self.respect_gitignore {

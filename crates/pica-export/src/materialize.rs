@@ -311,9 +311,15 @@ impl Materializer {
             return Ok(None);
         };
         let hidden = real.strip_prefix(&self.root).is_ok_and(|relative| {
-            relative
+            let rel_str = relative
                 .components()
-                .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            !pica_workspace::is_managed_media_rel(&rel_str)
+                && relative
+                    .components()
+                    .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
         });
         if hidden || !self.is_portable() {
             return Ok(None);

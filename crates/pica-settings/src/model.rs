@@ -439,7 +439,7 @@ impl Default for FilesSettings {
         Self {
             open_gesture: FileOpenGesture::default(),
             open_location: FileOpenLocation::default(),
-            asset_directory: "assets".to_owned(),
+            asset_directory: ".pica-assets".to_owned(),
             auto_save: AutoSaveMode::default(),
             auto_save_delay_ms: AUTO_SAVE_DELAY_DEFAULT,
         }
@@ -767,7 +767,7 @@ mod tests {
         let decoded = Settings::from_toml(&encoded).expect("parse");
         assert_eq!(decoded, settings);
         assert_eq!(decoded.version, SETTINGS_VERSION);
-        assert_eq!(decoded.files.asset_directory, "assets");
+        assert_eq!(decoded.files.asset_directory, ".pica-assets");
         assert!(!encoded.contains("[export]"), "{encoded}");
     }
 

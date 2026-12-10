@@ -12,7 +12,9 @@ mod kind;
 mod stream;
 #[cfg(test)]
 mod tests;
+mod vault;
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -22,6 +24,11 @@ use pica_media::{RasterDecodeError, copy_hashed, decode_raster, mark_process_sta
 
 pub use self::kind::{
     AssetKind, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, is_importable_media_path,
+};
+pub use self::vault::{
+    AssetImportMeta, AssetLedger, AssetOrigin, AssetProvenance, DEFAULT_AUTO_GC_GRACE_SECS,
+    MEDIA_LEDGER_FILE, MediaGcReport, MediaVaultReport, VaultAssetStatus, VaultKindStats,
+    gc_media_vault, scan_media_vault,
 };
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
@@ -155,19 +162,27 @@ impl AssetStore {
         validate_directory(directory)?;
         mark_process_start();
         let directory = sandbox::resolve(&root, directory)?;
-        let absolute = directory
-            .components()
-            .fold(root.clone(), |path, part| path.join(part));
-        if !Visibility::new(&root, &config).admits_chain(&absolute)
-            || !tree::is_listed(&root, &config, &directory)?
-        {
-            return Err(AssetError::Ignored(directory));
+        if !crate::is_managed_media_path(&directory) {
+            let absolute = directory
+                .components()
+                .fold(root.clone(), |path, part| path.join(part));
+            if !Visibility::new(&root, &config).admits_chain(&absolute)
+                || !tree::is_listed(&root, &config, &directory)?
+            {
+                return Err(AssetError::Ignored(directory));
+            }
         }
         Ok(Self {
             root,
             directory,
             config,
         })
+    }
+
+    /// Whether this store writes into Pica's hidden categorized media vault (`.pica-assets`).
+    #[must_use]
+    pub fn is_managed_vault(&self) -> bool {
+        crate::is_managed_media_path(&self.directory)
     }
 
     /// Validates and atomically imports encoded image bytes. Identical bytes
@@ -182,6 +197,28 @@ impl AssetStore {
         document: &WorkspacePath,
         bytes: &[u8],
     ) -> Result<StoredAsset, AssetError> {
+        self.import_bytes_with_meta(
+            document,
+            bytes,
+            &AssetImportMeta {
+                origin: AssetOrigin::Clipboard,
+                original_name: None,
+            },
+        )
+    }
+
+    /// Like [`Self::import_bytes`], attaching explicit provenance metadata recorded in
+    /// the vault ledger (`.pica-assets/ledger.json`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::import_bytes`].
+    pub fn import_bytes_with_meta(
+        &self,
+        document: &WorkspacePath,
+        bytes: &[u8],
+        meta: &AssetImportMeta,
+    ) -> Result<StoredAsset, AssetError> {
         let digest = copy_hashed(
             &mut &bytes[..],
             &mut std::io::sink(),
@@ -191,7 +228,7 @@ impl AssetStore {
         )
         .map_err(|_| too_large(AssetKind::Image))?
         .digest;
-        self.store_image(document, bytes, &digest)
+        self.store_image(document, bytes, &digest, meta)
     }
 
     /// Validates `bytes` (whose SHA-256 is `digest`) and stores them.
@@ -200,9 +237,10 @@ impl AssetStore {
         document: &WorkspacePath,
         bytes: &[u8],
         digest: &str,
+        meta: &AssetImportMeta,
     ) -> Result<StoredAsset, AssetError> {
         let (extension, width, height) = validate_image(bytes)?;
-        let (path, real) = self.destination(digest, extension)?;
+        let (path, real) = self.destination(AssetKind::Image, digest, extension)?;
         let reused = match std::fs::metadata(&real) {
             Ok(metadata) => {
                 if !metadata.is_file() {
@@ -229,6 +267,15 @@ impl AssetStore {
             }
             Err(error) => return Err(WorkspaceError::from_io(shown(&path), error).into()),
         };
+        self.record_provenance_if_managed(
+            digest,
+            &path,
+            AssetKind::Image,
+            bytes.len() as u64,
+            Some((width, height)),
+            document,
+            meta,
+        );
         let (destination, markdown) = self.reference(document, &path, "");
         Ok(StoredAsset {
             path,
@@ -271,6 +318,34 @@ impl AssetStore {
         source: &Path,
         hooks: ImportHooks<'_>,
     ) -> Result<StoredAsset, AssetError> {
+        let original_name = source
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(str::to_owned);
+        self.import_file_with_meta(
+            document,
+            source,
+            hooks,
+            &AssetImportMeta {
+                origin: AssetOrigin::FilePicker,
+                original_name,
+            },
+        )
+    }
+
+    /// Like [`Self::import_file_with`], attaching explicit provenance metadata recorded in
+    /// the vault ledger (`.pica-assets/ledger.json`).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::import_file_with`].
+    pub fn import_file_with_meta(
+        &self,
+        document: &WorkspacePath,
+        source: &Path,
+        hooks: ImportHooks<'_>,
+        meta: &AssetImportMeta,
+    ) -> Result<StoredAsset, AssetError> {
         hooks.check()?;
         let mut file =
             File::open(source).map_err(|error| WorkspaceError::from_io(source, error))?;
@@ -302,26 +377,67 @@ impl AssetStore {
                 &mut |done| hooks.report(done, metadata.len()),
             )
             .map_err(|error| stream::asset_error(error, kind, source, &self.directory))?;
-            return self.store_image(document, &bytes, &copied.digest);
+            return self.store_image(document, &bytes, &copied.digest, meta);
         }
-        self.import_stream(document, source, file, &probe, metadata.len(), hooks)
+        self.import_stream(document, source, file, &probe, metadata.len(), hooks, meta)
     }
 
     /// The workspace path and real location of `pica-<digest>.<extension>`,
-    /// checked for visibility and the sandbox.
-    fn destination(
+    /// categorized into `images/` / `audio/` / `video/` inside `.pica-assets`
+    /// and checked against the workspace sandbox.
+    pub(super) fn destination(
         &self,
+        kind: AssetKind,
         digest: &str,
         extension: &str,
     ) -> Result<(WorkspacePath, PathBuf), AssetError> {
-        let path = self
-            .directory
-            .join(&format!("pica-{}.{extension}", &digest[..32]));
-        if !tree::is_listed(&self.root, &self.config, &path)? {
+        let base_dir = if self.is_managed_vault() {
+            self.directory.join(kind.vault_subdir())
+        } else {
+            self.directory.clone()
+        };
+        let path = base_dir.join(&format!("pica-{}.{extension}", &digest[..32]));
+        if !self.is_managed_vault() && !tree::is_listed(&self.root, &self.config, &path)? {
             return Err(AssetError::Ignored(path));
         }
         let real = sandbox::check_real(&self.root, &path, &shown(&path))?;
         Ok((path, real))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_provenance_if_managed(
+        &self,
+        digest: &str,
+        path: &WorkspacePath,
+        kind: AssetKind,
+        bytes: u64,
+        dimensions: Option<(u32, u32)>,
+        document: &WorkspacePath,
+        meta: &AssetImportMeta,
+    ) {
+        if !self.is_managed_vault() {
+            return;
+        }
+        let Ok(vault_abs) =
+            sandbox::check_real(&self.root, &self.directory, &shown(&self.directory))
+        else {
+            return;
+        };
+        vault::record_provenance(
+            &vault_abs,
+            AssetProvenance {
+                asset_id: format!("sha256:{digest}"),
+                relative_path: path.as_str().to_owned(),
+                kind,
+                bytes,
+                dimensions,
+                imported_at_secs: vault::now_unix_secs(),
+                origin: meta.origin,
+                original_name: meta.original_name.clone(),
+                first_inserted_in: Some(document.as_str().to_owned()),
+                public_urls: BTreeMap::new(),
+            },
+        );
     }
 
     /// Creates the missing parents of `path` and revalidates it immediately

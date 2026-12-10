@@ -14,6 +14,7 @@ mod emoji;
 mod environment;
 mod error;
 mod job;
+mod markdown_bundle;
 mod materialize;
 mod media;
 mod mermaid;
@@ -31,6 +32,7 @@ pub use emoji::contains_emoji;
 pub use environment::{BundledEnvironment, ExportEnvironment, require_ready};
 pub use error::ExportError;
 pub use job::{ExportJob, ExportReport, ExportStage};
+pub use markdown_bundle::{MarkdownBundleRequest, export_markdown_bundle, validate_assets_dir};
 pub use pandoc::{
     CancelToken, ExportFormat, ExportRequest, StagedExport, run_export, stage_export,
 };

@@ -473,3 +473,182 @@ fn simultaneous_imports_of_the_same_bytes_all_succeed_and_store_one_file() {
         "no staging left"
     );
 }
+
+#[test]
+fn managed_vault_separates_images_audio_video_tracks_provenance_hides_from_tree_and_gcs_orphans() {
+    let (root, session, document) = workspace();
+    let sources = tempfile::tempdir().expect("sources");
+
+    let store = session
+        .asset_store(crate::MANAGED_MEDIA_DIR)
+        .expect("managed vault store");
+    assert!(store.is_managed_vault());
+
+    // 1. Import an image, an audio clip, a video clip, and one extra orphan image.
+    let img_live = store
+        .import_bytes_with_meta(
+            &document,
+            &png(4, 3, [10, 20, 30, 255]),
+            &AssetImportMeta {
+                origin: AssetOrigin::Clipboard,
+                original_name: Some("diagram.png".to_owned()),
+            },
+        )
+        .expect("live image");
+    let img_orphan = store
+        .import_bytes(&document, &png(2, 2, [200, 10, 10, 255]))
+        .expect("orphan image");
+    let audio_src = source(&sources, "podcast.wav", &wav(2048));
+    let audio_live = store
+        .import_file_with_meta(
+            &document,
+            &audio_src,
+            ImportHooks::default(),
+            &AssetImportMeta {
+                origin: AssetOrigin::FileDrop,
+                original_name: Some("podcast.wav".to_owned()),
+            },
+        )
+        .expect("live audio");
+    let video_src = source(&sources, "demo.mp4", &mp4());
+    let video_live = store
+        .import_file_with_meta(
+            &document,
+            &video_src,
+            ImportHooks::default(),
+            &AssetImportMeta {
+                origin: AssetOrigin::FilePicker,
+                original_name: Some("demo.mp4".to_owned()),
+            },
+        )
+        .expect("live video");
+
+    // Verify categorized subfolders!
+    assert!(
+        img_live
+            .path
+            .as_str()
+            .starts_with(".pica-assets/images/pica-")
+    );
+    assert!(
+        audio_live
+            .path
+            .as_str()
+            .starts_with(".pica-assets/audio/pica-")
+    );
+    assert!(
+        video_live
+            .path
+            .as_str()
+            .starts_with(".pica-assets/video/pica-")
+    );
+
+    // 2. Hidden from interactive folder listings (note folders stay 100% clean!).
+    let root_entries = session.list_dir(None).expect("list root");
+    assert!(
+        root_entries
+            .iter()
+            .all(|e| e.name != crate::MANAGED_MEDIA_DIR),
+        ".pica-assets must be hidden from Files tree: {root_entries:?}"
+    );
+
+    // 3. MediaProber & MediaFiles STILL resolve and probe vault assets cleanly.
+    let prober = crate::MediaProber::new(session.root().to_path_buf(), *session.config());
+    assert!(prober.probe(&img_live.path).is_ok());
+    assert!(prober.probe(&audio_live.path).is_ok());
+    assert!(prober.probe(&video_live.path).is_ok());
+    let media_files = session.media_files(&document);
+    assert!(media_files.resolve(&img_live.destination).is_some());
+    assert!(
+        media_files
+            .resolve_local_preview(&video_live.destination)
+            .is_some()
+    );
+
+    // 4. Ledger records unique cryptographic provenance and supports publish URL assignment.
+    let vault_abs = root.path().join(crate::MANAGED_MEDIA_DIR);
+    let mut ledger = AssetLedger::load(&vault_abs);
+    assert_eq!(ledger.entries.len(), 4);
+    let img_record = ledger
+        .by_relative_path(img_live.path.as_str())
+        .expect("image provenance")
+        .clone();
+    assert!(img_record.asset_id.starts_with("sha256:"));
+    assert_eq!(img_record.origin, AssetOrigin::Clipboard);
+    assert_eq!(img_record.original_name.as_deref(), Some("diagram.png"));
+    assert_eq!(
+        img_record.first_inserted_in.as_deref(),
+        Some("notes/doc.md")
+    );
+    assert!(ledger.set_public_url(
+        &img_record.asset_id,
+        "default",
+        "https://cdn.example.com/images/diagram.png"
+    ));
+    ledger.save(&vault_abs).expect("save ledger");
+    let reloaded = AssetLedger::load(&vault_abs);
+    assert_eq!(
+        reloaded.entries[&img_record.asset_id]
+            .public_urls
+            .get("default")
+            .map(String::as_str),
+        Some("https://cdn.example.com/images/diagram.png")
+    );
+
+    // 5. Write Markdown referencing image + video (via HTML) + orphan inside a fenced code block
+    //    (code block must NOT count as a live reference!), plus audio in an unsaved open buffer!
+    let doc_md = format!(
+        "# 笔记\n\n{}\n\n<video src=\"{}\"></video>\n\n```markdown\n{}\n```\n",
+        img_live.markdown, video_live.destination, img_orphan.markdown
+    );
+    std::fs::write(root.path().join("notes/doc.md"), &doc_md).expect("write doc");
+    let unsaved_note = WorkspacePath::from_normalized("notes/draft.md".to_owned());
+    let open_docs = vec![(unsaved_note, format!("Draft: {}\n", audio_live.markdown))];
+
+    let report = scan_media_vault(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &open_docs,
+    )
+    .expect("scan vault");
+    assert_eq!(report.total_assets, 4);
+    assert_eq!(report.referenced_assets, 3);
+    assert_eq!(report.orphan_assets, 1);
+    assert_eq!(report.images.total_count, 2);
+    assert_eq!(report.images.orphan_count, 1);
+    assert_eq!(report.audio.referenced_count, 1);
+    assert_eq!(report.video.referenced_count, 1);
+
+    // 6. Auto-GC with 24h grace period skips the brand-new orphan.
+    let grace_gc = gc_media_vault(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &open_docs,
+        DEFAULT_AUTO_GC_GRACE_SECS,
+        false,
+    )
+    .expect("grace gc");
+    assert_eq!(grace_gc.removed_files, 0);
+    assert_eq!(grace_gc.skipped_recent, 1);
+    assert!(root.path().join(img_orphan.path.as_str()).is_file());
+
+    // 7. Manual GC (`min_age_secs = 0`) removes ONLY the orphan and compacts ledger.json!
+    let manual_gc = gc_media_vault(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &open_docs,
+        0,
+        false,
+    )
+    .expect("manual gc");
+    assert_eq!(manual_gc.removed_files, 1);
+    assert_eq!(manual_gc.removed_paths, vec![img_orphan.path.as_str()]);
+    assert!(!root.path().join(img_orphan.path.as_str()).exists());
+    assert!(root.path().join(img_live.path.as_str()).is_file());
+    assert!(root.path().join(audio_live.path.as_str()).is_file());
+    assert!(root.path().join(video_live.path.as_str()).is_file());
+    assert_eq!(AssetLedger::load(&vault_abs).entries.len(), 3);
+}

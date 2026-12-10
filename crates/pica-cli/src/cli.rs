@@ -48,6 +48,8 @@ pub enum Command {
     Search(SearchArgs),
     /// Content-addressed incremental backup and multi-device sync (Local, S3/R2/OSS, WebDAV).
     Backup(BackupArgs),
+    /// Inspect, garbage-collect, and assign publish URLs for the unified media vault (`.pica-assets`).
+    Media(MediaArgs),
 }
 
 /// Exit codes of `pica search`, shown by `pica search --help`.
@@ -664,6 +666,29 @@ pub struct ExportArgs {
     /// input file's directory are embedded.
     #[arg(long)]
     pub allow_remote_images: bool,
+    /// Export into a portable self-contained directory alongside referenced media.
+    /// For `--to markdown`, runs pure-Rust lossless CST rewriting with zero Pandoc dependency.
+    #[arg(long)]
+    pub portable: bool,
+    /// Relative media subfolder inside a `--portable` Markdown export directory
+    /// (e.g. `images`, `assets`, `img/2026`, or `.` to place media directly beside the `.md` file).
+    #[arg(long, value_name = "DIR", default_value = "assets")]
+    pub assets_dir: String,
+    /// Separate exported media into `images/`, `audio/`, and `video/` subfolders under `--assets-dir`.
+    #[arg(long)]
+    pub split_media_by_kind: bool,
+    /// Optional public CDN base URL (e.g. `https://cdn.example.com/blog`) for rewriting
+    /// media links during `--portable` Markdown export.
+    #[arg(long, value_name = "URL")]
+    pub media_base_url: Option<String>,
+    /// Optional `.pica-assets/ledger.json` public URL profile (e.g. `default`) used to rewrite
+    /// media links to assigned per-asset URLs during `--portable` Markdown export.
+    #[arg(long, value_name = "PROFILE")]
+    pub public_url_profile: Option<String>,
+    /// Workspace root directory sandboxing local media reads during `--portable` export
+    /// (defaults to the input document's parent directory).
+    #[arg(long, value_name = "DIR")]
+    pub workspace: Option<PathBuf>,
 }
 
 /// The colours of an exported site.
@@ -880,6 +905,49 @@ pub enum BackupAction {
         /// Number of newest snapshots to keep.
         #[arg(long)]
         keep: Option<usize>,
+    },
+}
+
+/// Arguments of `pica media`.
+#[derive(Debug, Args)]
+pub struct MediaArgs {
+    /// Workspace root containing the media vault (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Managed vault directory inside the workspace (default: `.pica-assets`).
+    #[arg(long, value_name = "DIR", default_value = ".pica-assets")]
+    pub vault: String,
+    /// Output format (`text` or `json`).
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+    /// Media vault action to run.
+    #[command(subcommand)]
+    pub action: MediaAction,
+}
+
+/// Subcommands under `pica media`.
+#[derive(Debug, Subcommand)]
+pub enum MediaAction {
+    /// Audit managed images, audio, and video against all Markdown notes via lossless CST.
+    Status,
+    /// Remove unreferenced orphan media files from the vault and compact `ledger.json`.
+    Gc {
+        /// Skip unreferenced files modified more recently than this many seconds ago.
+        #[arg(long, default_value_t = 0)]
+        min_age_secs: u64,
+        /// Preview which files would be removed without deleting anything.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Assign a published public/CDN HTTPS URL to a unique media `asset_id` (`sha256:...`).
+    SetUrl {
+        /// Unique asset identifier from `pica media status --format json` (`sha256:<64-hex>`).
+        asset_id: String,
+        /// Public `https://` or `http://` URL to associate with this asset.
+        url: String,
+        /// Publish profile key inside `ledger.json` (default: `default`).
+        #[arg(long, default_value = "default")]
+        profile: String,
     },
 }
 

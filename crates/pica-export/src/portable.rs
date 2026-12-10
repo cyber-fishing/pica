@@ -60,6 +60,23 @@ pub enum OutputLayout {
         /// workspace root); the document's directory must be inside it too.
         resource_root: PathBuf,
     },
+    /// A lossless Markdown bundle with a user-chosen media subdirectory (e.g.
+    /// `"images"`, `"assets"`, `"."`), optional kind separation (`images/`, `audio/`,
+    /// `video/`), and optional CDN base URL rewriting.
+    PortableMarkdownBundle {
+        /// The exported Markdown file name inside `ExportJob::output`.
+        file_name: String,
+        /// Local resources must be inside this directory (workspace root).
+        resource_root: PathBuf,
+        /// Target relative subdirectory for exported media (`"assets"`, `"images"`, `"."`).
+        assets_dir: String,
+        /// Separate exported media into `images/`, `audio/`, and `video/` subfolders.
+        split_by_kind: bool,
+        /// Optional public CDN base URL for rewriting media links.
+        media_base_url: Option<String>,
+        /// Optional `.pica-assets/ledger.json` public URL profile name.
+        public_url_profile: Option<String>,
+    },
 }
 
 /// Whether `format` has a portable directory form: the formats whose output

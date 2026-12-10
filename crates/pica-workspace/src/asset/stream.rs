@@ -10,7 +10,9 @@ use pica_media::{CopyError, MediaProbe, copy_hashed, probe_reader, sweep_stale_s
 use tempfile::{Builder, NamedTempFile};
 
 use super::kind::stored_extension;
-use super::{AssetError, AssetKind, AssetStore, ImportHooks, StoredAsset, too_large};
+use super::{
+    AssetError, AssetImportMeta, AssetKind, AssetStore, ImportHooks, StoredAsset, too_large,
+};
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 use crate::session::shown;
@@ -41,6 +43,7 @@ fn is_import_staging(name: &str) -> bool {
 }
 
 impl AssetStore {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn import_stream(
         &self,
         document: &WorkspacePath,
@@ -49,6 +52,7 @@ impl AssetStore {
         probe: &MediaProbe,
         expected: u64,
         hooks: ImportHooks<'_>,
+        meta: &AssetImportMeta,
     ) -> Result<StoredAsset, AssetError> {
         let kind = AssetKind::from(probe.kind);
         let extension = stored_extension(probe, source);
@@ -75,7 +79,7 @@ impl AssetStore {
             .map_err(|error| WorkspaceError::from_io(shown(&self.directory), error))?;
         verify_staged(&mut staging, probe)?;
 
-        let (path, real) = self.destination(&copied.digest, extension)?;
+        let (path, real) = self.destination(kind, &copied.digest, extension)?;
         let reused = match std::fs::metadata(&real) {
             Ok(_) => {
                 self.verify_existing(&path, &real, &copied, kind, hooks)?;
@@ -97,6 +101,15 @@ impl AssetStore {
             }
             Err(error) => return Err(WorkspaceError::from_io(shown(&path), error).into()),
         };
+        self.record_provenance_if_managed(
+            &copied.digest,
+            &path,
+            kind,
+            copied.bytes,
+            None,
+            document,
+            meta,
+        );
         let label = source
             .file_stem()
             .map(|stem| stem.to_string_lossy().into_owned())

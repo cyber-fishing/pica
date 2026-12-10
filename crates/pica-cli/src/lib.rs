@@ -47,5 +47,6 @@ pub fn run(
         Command::PublishSite(args) => commands::publish_site::run(args, input, output),
         Command::Search(args) => commands::search::run(args, output),
         Command::Backup(args) => commands::backup::run(args, output),
+        Command::Media(args) => commands::media::run(args, output),
     }
 }

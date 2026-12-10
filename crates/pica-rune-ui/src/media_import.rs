@@ -12,8 +12,8 @@ use std::sync::{Arc, mpsc};
 use pica_buffer::{SelectionSet, TextEdit, Timestamp, Transaction, TransactionOrigin};
 use pica_editor::{DocumentSession, PaneId, TrackId};
 use pica_workspace::{
-    AssetError, AssetStore, DocumentId, ImportHooks, StoredAsset, WorkspacePath, WorkspaceSession,
-    is_importable_media_path,
+    AssetError, AssetImportMeta, AssetOrigin, AssetStore, DocumentId, ImportHooks, StoredAsset,
+    WorkspacePath, WorkspaceSession, is_importable_media_path,
 };
 use rune::Waker;
 
@@ -187,7 +187,11 @@ impl MediaImportHost {
         let _ = rune::task::spawn("pica-import-png", move || {
             let mut stored = Vec::new();
             let mut errors = Vec::new();
-            match store.import_bytes(&doc_path, &png_bytes) {
+            let meta = AssetImportMeta {
+                origin: AssetOrigin::Clipboard,
+                original_name: None,
+            };
+            match store.import_bytes_with_meta(&doc_path, &png_bytes, &meta) {
                 Ok(asset) => stored.push(asset),
                 Err(error) => errors.push(error.to_string()),
             }
@@ -207,7 +211,8 @@ impl MediaImportHost {
         Ok(job_id)
     }
 
-    /// Imports one or more media files off the UI thread with progress & cancellation.
+    /// Imports one or more media files off the UI thread with progress, cancellation,
+    /// and provenance origin tracking (`FileDrop` vs `FilePicker`).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn import_files(
         &mut self,
@@ -218,6 +223,7 @@ impl MediaImportHost {
         asset_dir: &str,
         track: TrackId,
         files: Vec<PathBuf>,
+        origin: AssetOrigin,
     ) -> Result<(u64, ImportCancel), AssetError> {
         let store = AssetStore::new(workspace.root(), asset_dir)?;
         let job_id = self.allocate_job();
@@ -257,7 +263,11 @@ impl MediaImportHost {
                     cancel: Some(&worker_cancel.0),
                     progress: Some(&progress_cb),
                 };
-                match store.import_file_with(&doc_path, file, hooks) {
+                let meta = AssetImportMeta {
+                    origin,
+                    original_name: file.file_name().and_then(|n| n.to_str()).map(str::to_owned),
+                };
+                match store.import_file_with_meta(&doc_path, file, hooks, &meta) {
                     Ok(asset) => stored.push(asset),
                     Err(AssetError::Cancelled) => {
                         was_cancelled = true;

@@ -8,6 +8,7 @@ pub mod control;
 pub mod export;
 pub mod export_site;
 pub mod format;
+pub mod media;
 pub mod publish_site;
 pub mod search;
 pub mod style;

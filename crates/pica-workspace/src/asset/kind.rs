@@ -3,12 +3,14 @@
 use std::path::Path;
 
 use pica_media::{Container, MediaKind, MediaProbe};
+use serde::{Deserialize, Serialize};
 
 pub use pica_media::{MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES};
 
 /// What an imported file is, decided by its content (ADR 0004), never by its
 /// extension.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum AssetKind {
     /// A raster image.
     Image,
@@ -28,6 +30,16 @@ impl AssetKind {
             Self::Video => MediaKind::Video,
         };
         kind.max_copy_bytes()
+    }
+
+    /// Categorized subdirectory inside the unified managed media vault (`.pica-assets`).
+    #[must_use]
+    pub const fn vault_subdir(self) -> &'static str {
+        match self {
+            Self::Image => "images",
+            Self::Audio => "audio",
+            Self::Video => "video",
+        }
     }
 }
 

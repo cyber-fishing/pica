@@ -20,7 +20,10 @@ use std::time::{Duration, Instant};
 use chrono::{Duration as ChronoDuration, Local};
 use pica_buffer::Revision;
 use pica_settings::user_data_dir;
-use pica_workspace::DocumentId;
+use pica_workspace::{
+    DocumentId, MANAGED_MEDIA_DIR, MediaGcReport, MediaVaultReport, VaultKindStats,
+    WorkspaceConfig, WorkspacePath, gc_media_vault, scan_media_vault,
+};
 use rune::{Cursor, El, Icon, TextStyle, Waker, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Spinner};
 use serde::{Deserialize, Serialize};
@@ -189,6 +192,7 @@ pub(crate) struct WorkspaceStats {
     pub total_bytes: u64,
     pub total_files: usize,
     pub truncated: bool,
+    pub media_vault: Option<MediaVaultReport>,
 }
 
 impl WorkspaceStats {
@@ -322,17 +326,28 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
     }
 
     stats.reading_seconds = reading_seconds_for_words(stats.markdown_words);
+    stats.media_vault =
+        scan_media_vault(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
     stats
 }
 
-/// Non-blocking per-window background workspace stats scanner.
+/// Completed background Media Vault GC reply.
+pub(crate) struct MediaGcOutcome {
+    pub notify_user: bool,
+    pub result: Result<MediaGcReport, String>,
+}
+
+/// Non-blocking per-window background workspace stats scanner and Media Vault GC runner.
 pub(crate) struct WorkspaceStatsHost {
     root: PathBuf,
     tx: Sender<(u64, WorkspaceStats)>,
     rx: Receiver<(u64, WorkspaceStats)>,
+    gc_tx: Sender<MediaGcOutcome>,
+    gc_rx: Receiver<MediaGcOutcome>,
     waker: Option<Waker>,
     generation: u64,
     scanning: bool,
+    gc_running: bool,
     latest: Option<WorkspaceStats>,
 }
 
@@ -341,13 +356,17 @@ impl WorkspaceStatsHost {
     #[must_use]
     pub(crate) fn new(root: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
+        let (gc_tx, gc_rx) = mpsc::channel();
         Self {
             root,
             tx,
             rx,
+            gc_tx,
+            gc_rx,
             waker: None,
             generation: 0,
             scanning: false,
+            gc_running: false,
             latest: None,
         }
     }
@@ -372,6 +391,58 @@ impl WorkspaceStatsHost {
                 waker();
             }
         });
+    }
+
+    /// Starts an off-thread orphan media GC job against `vault_dir` while protecting
+    /// any media referenced by unsaved `open_documents`.
+    pub(crate) fn start_media_gc(
+        &mut self,
+        vault_dir: String,
+        open_documents: Vec<(WorkspacePath, String)>,
+        min_age_secs: u64,
+        notify_user: bool,
+    ) {
+        if self.gc_running {
+            return;
+        }
+        self.gc_running = true;
+        let root = self.root.clone();
+        let gc_tx = self.gc_tx.clone();
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-media-vault-gc", move || {
+            let result = gc_media_vault(
+                &root,
+                &WorkspaceConfig::default(),
+                &vault_dir,
+                &open_documents,
+                min_age_secs,
+                false,
+            )
+            .map_err(|err| err.to_string());
+            let _ = gc_tx.send(MediaGcOutcome {
+                notify_user,
+                result,
+            });
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+    }
+
+    /// Drains any completed background Media Vault GC run.
+    pub(crate) fn poll_media_gc(&mut self) -> Option<MediaGcOutcome> {
+        let mut latest_outcome = None;
+        while let Ok(outcome) = self.gc_rx.try_recv() {
+            self.gc_running = false;
+            latest_outcome = Some(outcome);
+        }
+        latest_outcome
+    }
+
+    /// Whether a Media Vault orphan GC job is currently running.
+    #[must_use]
+    pub(crate) const fn is_gc_running(&self) -> bool {
+        self.gc_running
     }
 
     /// Starts an initial scan only if no scan has completed or is in flight yet.
@@ -478,6 +549,7 @@ pub(crate) struct UsageInsightsSnapshot {
     pub last_7_days: Vec<DailyChartBar>,
     pub workspace: Option<WorkspaceStats>,
     pub workspace_scanning: bool,
+    pub media_gc_running: bool,
     pub active_doc_name: Option<String>,
     pub active_doc_stats: Option<DocumentTextStats>,
 }
@@ -606,6 +678,7 @@ impl AppUsageTracker {
         &self,
         workspace: Option<WorkspaceStats>,
         workspace_scanning: bool,
+        media_gc_running: bool,
         active_doc_name: Option<String>,
         active_doc_stats: Option<DocumentTextStats>,
     ) -> UsageInsightsSnapshot {
@@ -663,6 +736,7 @@ impl AppUsageTracker {
             last_7_days,
             workspace,
             workspace_scanning,
+            media_gc_running,
             active_doc_name,
             active_doc_stats,
         }
@@ -886,6 +960,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
     snap: &UsageInsightsSnapshot,
     theme: WorkbenchTheme,
     on_refresh: impl Fn(&mut S) + 'static,
+    on_gc_media: impl Fn(&mut S) + 'static,
 ) -> El {
     let kit = theme.kit();
     let ws = snap.workspace.as_ref();
@@ -1129,6 +1204,15 @@ pub(crate) fn statistics_section_view<S: 'static>(
     // Media Assets & Workspace Storage Breakdown
     if let Some(w) = ws {
         content = content.child(media_and_storage_card(w, theme));
+        if let Some(vault) = &w.media_vault {
+            content = content.child(media_vault_card(
+                vault,
+                snap.media_gc_running,
+                theme,
+                &kit,
+                on_gc_media,
+            ));
+        }
     }
 
     col()
@@ -1502,6 +1586,193 @@ fn media_and_storage_card(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
         )
 }
 
+fn media_vault_card<S: 'static>(
+    vault: &MediaVaultReport,
+    gc_running: bool,
+    theme: WorkbenchTheme,
+    kit: &rune_kit::Kit,
+    on_gc_media: impl Fn(&mut S) + 'static,
+) -> El {
+    let vault_tile = |key: &'static str, title: String, stats: VaultKindStats| -> El {
+        let detail = i18n_text(
+            "media_vault.kind_detail",
+            &[
+                ("linked".to_owned(), stats.referenced_count.to_string()),
+                ("orphans".to_owned(), stats.orphan_count.to_string()),
+                ("size".to_owned(), format_bytes(stats.total_bytes)),
+            ],
+            &format!(
+                "{} linked · {} orphan · {}",
+                stats.referenced_count,
+                stats.orphan_count,
+                format_bytes(stats.total_bytes)
+            ),
+        );
+        col()
+            .key(key)
+            .grow(1.0)
+            .min_w(0.0)
+            .px(10.0)
+            .py(8.0)
+            .gap(3.0)
+            .radius(6.0)
+            .fill(theme.paper)
+            .border(1.0, theme.rule.alpha(0.55))
+            .child(
+                text(title)
+                    .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                    .color(theme.muted)
+                    .truncate(),
+            )
+            .child(
+                text(format_grouped(stats.total_count as u64))
+                    .font(TextStyle::new(15.0, 620.0).lh(20.0).mono())
+                    .color(theme.ink)
+                    .truncate(),
+            )
+            .child(
+                text(detail)
+                    .font(TextStyle::new(10.5, 420.0).lh(14.0))
+                    .color(if stats.orphan_count > 0 {
+                        theme.warning
+                    } else {
+                        theme.muted
+                    })
+                    .wrap(),
+            )
+    };
+
+    let summary = i18n_text(
+        "media_vault.summary",
+        &[
+            ("total".to_owned(), vault.total_assets.to_string()),
+            ("referenced".to_owned(), vault.referenced_assets.to_string()),
+            ("orphans".to_owned(), vault.orphan_assets.to_string()),
+        ],
+        &format!(
+            "{} tracked · {} linked · {} orphan",
+            vault.total_assets, vault.referenced_assets, vault.orphan_assets
+        ),
+    );
+
+    let status_line = if vault.orphan_assets == 0 {
+        text(tr("media_vault.all_clean"))
+            .font(theme.detail)
+            .color(theme.saved)
+            .wrap()
+    } else {
+        text(i18n_text(
+            "media_vault.orphans_reclaimable",
+            &[
+                ("count".to_owned(), vault.orphan_assets.to_string()),
+                ("size".to_owned(), format_bytes(vault.orphan_bytes)),
+            ],
+            &format!(
+                "{} unreferenced ({})",
+                vault.orphan_assets,
+                format_bytes(vault.orphan_bytes)
+            ),
+        ))
+        .font(theme.detail)
+        .color(theme.warning)
+        .wrap()
+    };
+
+    let gc_label = if gc_running {
+        tr("media_vault.gc_running")
+    } else {
+        tr("media_vault.gc_button")
+    };
+
+    col()
+        .key("stats-media-vault-card")
+        .w_full()
+        .min_w(0.0)
+        .px(14.0)
+        .py(12.0)
+        .gap(10.0)
+        .radius(8.0)
+        .fill(theme.sunken)
+        .border(1.0, theme.rule.alpha(0.75))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    row()
+                        .items_center()
+                        .gap(6.0)
+                        .child(
+                            text(tr("media_vault.title"))
+                                .font(TextStyle::new(12.0, 600.0).lh(16.0))
+                                .color(theme.ink),
+                        )
+                        .child(
+                            text(vault.vault_dir.clone())
+                                .font(TextStyle::new(11.0, 440.0).lh(15.0).mono())
+                                .color(theme.muted),
+                        ),
+                )
+                .child(
+                    text(summary)
+                        .font(TextStyle::new(11.0, 440.0).lh(15.0).mono())
+                        .color(theme.muted),
+                ),
+        )
+        .child(
+            text(tr("media_vault.subtitle"))
+                .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                .color(theme.muted)
+                .wrap(),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(vault_tile(
+                    "stats-vault-images",
+                    tr("media_vault.kind_images"),
+                    vault.images,
+                ))
+                .child(vault_tile(
+                    "stats-vault-audio",
+                    tr("media_vault.kind_audio"),
+                    vault.audio,
+                ))
+                .child(vault_tile(
+                    "stats-vault-video",
+                    tr("media_vault.kind_video"),
+                    vault.video,
+                )),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(10.0)
+                .child(status_line.grow(1.0).min_w(0.0))
+                .child(
+                    Button::new(gc_label)
+                        .variant(if vault.orphan_assets > 0 {
+                            ButtonVariant::Submit
+                        } else {
+                            ButtonVariant::Outline
+                        })
+                        .control_size(ControlSize::Small)
+                        .disabled(gc_running || vault.orphan_assets == 0)
+                        .on_press(on_gc_media)
+                        .build(kit)
+                        .key("stats-media-vault-gc-btn"),
+                ),
+        )
+}
+
 /// Renders a quiet clickable word-count chip for the bottom status bar.
 pub(crate) fn status_word_count_chip<S: 'static>(
     key: &'static str,
@@ -1631,7 +1902,7 @@ mod tests {
 
         // Reopen: total_opens increments to 2, lifetime processed lines preserved!
         let t2 = AppUsageTracker::load_at(file);
-        let snap = t2.snapshot(None, false, None, None);
+        let snap = t2.snapshot(None, false, false, None, None);
         assert_eq!(snap.total_opens, 2);
         assert_eq!(snap.today_opens, 2);
         assert_eq!(snap.active_days, 1);

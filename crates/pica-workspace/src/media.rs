@@ -130,9 +130,11 @@ impl MediaProber {
             }
             Err(error) => return Err(MediaProbeError::Io(error.to_string())),
         };
-        match tree::is_listed(&self.root, &self.config, path) {
-            Ok(true) => {}
-            Ok(false) | Err(_) => return Err(MediaProbeError::Unsafe),
+        if !crate::is_managed_media_path(path) {
+            match tree::is_listed(&self.root, &self.config, path) {
+                Ok(true) => {}
+                Ok(false) | Err(_) => return Err(MediaProbeError::Unsafe),
+            }
         }
         let probe = match cached_probe(&version) {
             Some(probe) => probe,

@@ -1048,6 +1048,69 @@ pub(crate) fn poll_all(
             window.sub.workspace_stats.refresh();
             changed = true;
         }
+        if window.settings_panel.take_media_vault_gc_requested() {
+            let open_docs: Vec<(WorkspacePath, String)> = state
+                .workspace
+                .open_documents()
+                .filter_map(|(id, path)| {
+                    let doc = state.workspace.document(id)?;
+                    Some((path.clone(), doc.text().to_string()))
+                })
+                .collect();
+            window.sub.workspace_stats.start_media_gc(
+                pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+                open_docs,
+                0,
+                true,
+            );
+            changed = true;
+        }
+        if let Some(gc_outcome) = window.sub.workspace_stats.poll_media_gc() {
+            changed = true;
+            window.sub.workspace_stats.refresh();
+            if gc_outcome.notify_user {
+                match gc_outcome.result {
+                    Ok(report) if report.removed_files > 0 => {
+                        let msg = crate::i18n::text(
+                            "media_vault.gc_toast_cleaned",
+                            &[
+                                ("count".to_owned(), report.removed_files.to_string()),
+                                (
+                                    "size".to_owned(),
+                                    crate::usage_stats::format_bytes(report.reclaimed_bytes),
+                                ),
+                            ],
+                            &format!("Cleaned {} unreferenced media files.", report.removed_files),
+                        );
+                        deferred_toasts.push(ToastItem {
+                            severity: ToastSeverity::Success,
+                            title: msg,
+                            description: None,
+                            action: None,
+                            duration_secs: None,
+                        });
+                    }
+                    Ok(_) => {
+                        deferred_toasts.push(ToastItem {
+                            severity: ToastSeverity::Info,
+                            title: crate::i18n::tr("media_vault.gc_toast_none"),
+                            description: None,
+                            action: None,
+                            duration_secs: None,
+                        });
+                    }
+                    Err(err) => {
+                        deferred_toasts.push(ToastItem {
+                            severity: ToastSeverity::Error,
+                            title: err,
+                            description: None,
+                            action: None,
+                            duration_secs: None,
+                        });
+                    }
+                }
+            }
+        }
         if stats_visible {
             window.sub.workspace_stats.ensure_scanned();
             let active_doc_name = active_path.as_ref().map(|p| p.file_name().to_owned());
@@ -1057,6 +1120,7 @@ pub(crate) fn poll_all(
             let snap = state.app.usage_tracker.snapshot(
                 window.sub.workspace_stats.latest().cloned(),
                 window.sub.workspace_stats.is_scanning(),
+                window.sub.workspace_stats.is_gc_running(),
                 active_doc_name,
                 active_doc_stats,
             );
@@ -1228,11 +1292,11 @@ pub(crate) fn poll_all(
         }
 
         // Backup & Sync, Publish, Export, Site Export, Feishu.
-        let sync_actions = window.sub.sync_panel.poll();
-        if !sync_actions.is_empty() {
+        let (sync_changed, sync_actions) = window.sub.sync_panel.poll();
+        if sync_changed {
             changed = true;
-            deferred_sync_actions.extend(sync_actions);
         }
+        deferred_sync_actions.extend(sync_actions);
         changed |= window.sub.publish_sidebar.poll();
         deferred_publish_actions.extend(window.sub.publish_sidebar.take_actions());
         changed |= window.sub.publish_wizard.poll(now, Some(tx));
@@ -3138,7 +3202,13 @@ pub(crate) fn open_insert_media_dialog(state: &mut WorkbenchState, window_key: &
         options,
         move |s: &mut WorkbenchState, result, tx| match result {
             Ok(Some(paths)) if !paths.is_empty() => {
-                handle_editor_file_drop(s, &key, &paths, tx);
+                handle_editor_media_import(
+                    s,
+                    &key,
+                    &paths,
+                    pica_workspace::AssetOrigin::FilePicker,
+                    tx,
+                );
             }
             Ok(_) => {}
             Err(err) => {
@@ -3751,11 +3821,12 @@ pub(crate) fn dispatch_comparison_resolution(
     }
 }
 
-/// Handles external files dropped directly onto the Markdown editor surface.
-pub(crate) fn handle_editor_file_drop(
+/// Imports external files onto the active Markdown editor with explicit provenance origin.
+fn handle_editor_media_import(
     state: &mut WorkbenchState,
     window_key: &str,
     paths: &[PathBuf],
+    origin: pica_workspace::AssetOrigin,
     tx: &mut Tx,
 ) {
     let Some((doc_id, pane_id, doc_path, note_media, asset_dir)) =
@@ -3796,6 +3867,7 @@ pub(crate) fn handle_editor_file_drop(
             &asset_dir,
             track,
             partitioned.media,
+            origin,
         )
     {
         window
@@ -3803,6 +3875,22 @@ pub(crate) fn handle_editor_file_drop(
             .toasts
             .push_error(err.to_string(), tx.clock(), Some(tx));
     }
+}
+
+/// Handles OS file drops onto the active Markdown editor with `AssetOrigin::FileDrop`.
+pub(crate) fn handle_editor_file_drop(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    paths: &[PathBuf],
+    tx: &mut Tx,
+) {
+    handle_editor_media_import(
+        state,
+        window_key,
+        paths,
+        pica_workspace::AssetOrigin::FileDrop,
+        tx,
+    );
 }
 
 fn open_export_for_active(state: &mut WorkbenchState, window_key: &str) {
@@ -3998,6 +4086,24 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
             window.sub.feishu.reload_links_async(&state.workspace);
         }
         window.sub.workspace_stats.ensure_scanned();
+        if !state.isolated {
+            // Quiet periodic startup orphan media GC with a 24h grace period so
+            // unsaved drafts or freshly imported media are never touched.
+            let open_docs: Vec<(WorkspacePath, String)> = state
+                .workspace
+                .open_documents()
+                .filter_map(|(id, path)| {
+                    let doc = state.workspace.document(id)?;
+                    Some((path.clone(), doc.text().to_string()))
+                })
+                .collect();
+            window.sub.workspace_stats.start_media_gc(
+                pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+                open_docs,
+                pica_workspace::DEFAULT_AUTO_GC_GRACE_SECS,
+                false,
+            );
+        }
     }
     if !has_open_tab && let Some(session) = pending {
         if !state.isolated && !rune::is_headless() {
@@ -7541,6 +7647,7 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
     let snap = state.app.usage_tracker.snapshot(
         window.sub.workspace_stats.latest().cloned(),
         window.sub.workspace_stats.is_scanning(),
+        window.sub.workspace_stats.is_gc_running(),
         active_doc_name,
         active_doc_stats,
     );

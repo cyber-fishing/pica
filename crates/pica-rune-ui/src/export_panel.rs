@@ -213,6 +213,8 @@ pub(crate) struct ExportPanel {
     options: ExportOptions,
     output: PathBuf,
     output_edit: TextEdit,
+    assets_dir_edit: TextEdit,
+    split_media_by_kind: bool,
     format_picker: SelectState,
     state: ExportState,
     pending_overwrite: Option<PendingOverwrite>,
@@ -256,6 +258,8 @@ impl ExportPanel {
             options: ExportOptions::default(),
             output: PathBuf::new(),
             output_edit: TextEdit::new(""),
+            assets_dir_edit: TextEdit::new("assets"),
+            split_media_by_kind: false,
             format_picker: SelectState::default(),
             state: ExportState::new(),
             pending_overwrite: None,
@@ -737,9 +741,25 @@ impl ExportPanel {
             embed_resources: self.options.effective_embed(),
             output: self.output.clone(),
             layout: if self.options.effective_portable() {
-                OutputLayout::PortableDirectory {
-                    file_name: portable_file_name(&target.stem(), self.options.format),
-                    resource_root: target.workspace_root.clone(),
+                if self.options.format == ExportFormat::Markdown {
+                    let assets_dir = self.assets_dir_edit.text.trim();
+                    OutputLayout::PortableMarkdownBundle {
+                        file_name: portable_file_name(&target.stem(), self.options.format),
+                        resource_root: target.workspace_root.clone(),
+                        assets_dir: if assets_dir.is_empty() {
+                            "assets".to_owned()
+                        } else {
+                            assets_dir.to_owned()
+                        },
+                        split_by_kind: self.split_media_by_kind,
+                        media_base_url: None,
+                        public_url_profile: None,
+                    }
+                } else {
+                    OutputLayout::PortableDirectory {
+                        file_name: portable_file_name(&target.stem(), self.options.format),
+                        resource_root: target.workspace_root.clone(),
+                    }
                 }
             } else {
                 OutputLayout::SingleFile
@@ -1452,6 +1472,60 @@ fn option_sections<S: 'static>(
                 theme.muted,
                 theme,
             ));
+            if panel.options.format == ExportFormat::Markdown {
+                let assets_lens = lens.clone();
+                let split_lens = lens.clone();
+                let split_label = i18n::tr("media_vault.export_split_by_kind");
+                let next_split = !panel.split_media_by_kind;
+                portable_col = portable_col
+                    .child(
+                        col()
+                            .w_full()
+                            .gap(4.0)
+                            .pt(4.0)
+                            .child(
+                                text(i18n::tr("media_vault.export_assets_dir"))
+                                    .font(TextStyle::new(11.5, 500.0).lh(15.0))
+                                    .color(theme.ink),
+                            )
+                            .child(
+                                text_input(&panel.assets_dir_edit, theme.ui)
+                                    .key("export-assets-dir-input")
+                                    .role("textbox")
+                                    .label(i18n::tr("media_vault.export_assets_dir"))
+                                    .single_line()
+                                    .color(theme.ink)
+                                    .caret(theme.accent, theme.selection)
+                                    .w_full()
+                                    .px(9.0)
+                                    .py(5.0)
+                                    .fill(theme.paper)
+                                    .outline(1.0, 0.0, theme.rule)
+                                    .radius(6.0)
+                                    .focus_ring(1.5, 1.0, focus_color(theme))
+                                    .on_edit(move |state: &mut S| {
+                                        &mut assets_lens(state).assets_dir_edit
+                                    }),
+                            )
+                            .child(detail_wrap(
+                                i18n::tr("media_vault.export_assets_dir_hint"),
+                                theme.muted,
+                                theme,
+                            )),
+                    )
+                    .child(switch_row(
+                        split_label.clone(),
+                        Switch::new(panel.split_media_by_kind)
+                            .label(split_label)
+                            .hide_label()
+                            .on_toggle(move |state: &mut S| {
+                                split_lens(state).split_media_by_kind = next_split;
+                            })
+                            .build(kit)
+                            .key("export-split-media-by-kind"),
+                        false,
+                    ));
+            }
         }
         sections.push(portable_col);
     }
