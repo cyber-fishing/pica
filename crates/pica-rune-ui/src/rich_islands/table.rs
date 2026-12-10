@@ -260,7 +260,9 @@ fn projected_cell_rich(
                         | RunStyle::EMPHASIS
                         | RunStyle::CODE
                         | RunStyle::LINK
-                        | RunStyle::STRIKETHROUGH,
+                        | RunStyle::STRIKETHROUGH
+                        | RunStyle::HIGHLIGHT
+                        | RunStyle::FOOTNOTE_REF,
                 )
             {
                 spans.push(CellRunSpan {
@@ -596,6 +598,7 @@ type TableToggleMenuCb<S> = Rc<dyn Fn(&mut S, Range<BufferOffset>, (usize, usize
 type TableCloseMenuCb<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 type TableHoverOpCb<S> = Rc<dyn Fn(&mut S, Option<TableOp>, &mut Tx)>;
 type TableApplyOpCb<S> = Rc<dyn Fn(&mut S, Range<BufferOffset>, TableOp, &mut Tx)>;
+type TableOpenDefinitionCb<S> = Rc<dyn Fn(&mut S, crate::definitions::DefinitionPopover, &mut Tx)>;
 
 /// Event callbacks wired by the host view into [`table_island_view`].
 pub(crate) struct TableCallbacks<S: 'static> {
@@ -609,6 +612,8 @@ pub(crate) struct TableCallbacks<S: 'static> {
     pub on_hover_op: TableHoverOpCb<S>,
     /// Fired when an enabled [`TableOp`] is committed from the menu.
     pub on_apply_op: TableApplyOpCb<S>,
+    /// Optional handler opening an anchored footnote/term popover from a table cell.
+    pub on_open_definition: Option<TableOpenDefinitionCb<S>>,
 }
 
 /// Live projected text, inline spans, caret, IME preedit, and highlights for the
@@ -669,6 +674,7 @@ pub(crate) fn table_island_view_configured<S: 'static>(
         None,
         None,
         None,
+        None,
     )
 }
 
@@ -685,6 +691,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     show_ops_menu: bool,
     active_edit: Option<&ActiveCellDisplay>,
     math_ctx: Option<TableMathContext<'_>>,
+    glossary: Option<&pica_markdown::GlossaryIndex>,
     stylesheet: Option<&DocumentStyleSheet>,
 ) -> El {
     let fallback_sheet;
@@ -746,6 +753,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         theme,
         sheet,
         math_ctx,
+        glossary,
         &callbacks,
     );
     grid = grid.child(header_row);
@@ -774,6 +782,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
             theme,
             sheet,
             math_ctx,
+            glossary,
             &callbacks,
         ));
     }
@@ -956,6 +965,7 @@ fn build_row<S: 'static>(
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
     math_ctx: Option<TableMathContext<'_>>,
+    glossary: Option<&pica_markdown::GlossaryIndex>,
     callbacks: &TableCallbacks<S>,
 ) -> El {
     let delete_row_hit = matches!(preview_op, Some(TableOp::DeleteRow { row }) if *row == row_idx);
@@ -1016,6 +1026,7 @@ fn build_row<S: 'static>(
             theme,
             sheet,
             math_ctx,
+            glossary,
             callbacks,
         ));
     }
@@ -1040,6 +1051,7 @@ fn build_cell<S: 'static>(
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
     math_ctx: Option<TableMathContext<'_>>,
+    glossary: Option<&pica_markdown::GlossaryIndex>,
     callbacks: &TableCallbacks<S>,
 ) -> El {
     let label = if value.is_empty() {
@@ -1138,50 +1150,97 @@ fn build_cell<S: 'static>(
         }
         cell = cell.child(t);
     } else if !value.is_empty() {
-        // Resolve ready inline math widgets for this cell at the cell's exact font size & ink.
-        let ready_math: Vec<(Range<usize>, f32, f32, f32, El)> = if let Some(mc) = math_ctx
+        // Resolve ready inline math widgets AND clickable footnote chips (`[^id]`)
+        // for this cell in ascending byte order.
+        let mut ready_widgets: Vec<(Range<usize>, f32, f32, f32, El)> = Vec::new();
+        if let Some(mc) = math_ctx
             && !cell_math.is_empty()
         {
-            cell_math
-                .iter()
-                .filter_map(|m| {
-                    let (w, h, baseline, el) = inline_math_box_sized(
-                        mc.store,
-                        &m.source,
-                        font.size,
-                        sheet.table.color,
-                        mc.scale,
-                    )?;
-                    Some((m.range.clone(), w, h, baseline, el))
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+            for (idx, m) in cell_math.iter().enumerate() {
+                if let Some((w, h, baseline, el)) = inline_math_box_sized(
+                    mc.store,
+                    &m.source,
+                    font.size,
+                    sheet.table.color,
+                    mc.scale,
+                ) {
+                    let math_key =
+                        format!("{}-r{row_idx}-c{col_idx}-math-{idx}", model.element_key());
+                    ready_widgets.push((
+                        m.range.clone(),
+                        w + 4.0,
+                        h,
+                        baseline,
+                        row().key(math_key).px(2.0).items_center().child(el),
+                    ));
+                }
+            }
+        }
+        if let Some(open_def) = &callbacks.on_open_definition {
+            let mut fn_idx = 0_usize;
+            for cs in cell_spans {
+                if !cs.style.contains(RunStyle::FOOTNOTE_REF) || cs.range.end > value.len() {
+                    continue;
+                }
+                if ready_widgets
+                    .iter()
+                    .any(|(r, ..)| r.start < cs.range.end && r.end > cs.range.start)
+                {
+                    continue;
+                }
+                let raw = &value[cs.range.clone()];
+                let id = raw
+                    .trim()
+                    .strip_prefix("[^")
+                    .and_then(|s| s.strip_suffix(']'))
+                    .unwrap_or(raw.trim())
+                    .to_owned();
+                if id.is_empty() {
+                    continue;
+                }
+                let def = glossary.and_then(|g| g.footnote(&id));
+                let number = def.and_then(|d| d.number);
+                let body = def.map(|d| d.body_markdown.clone()).unwrap_or_default();
+                let def_offset = def.map(|d| d.range.start);
+                let anchor_key = format!(
+                    "footnote-ref-{}-r{row_idx}-c{col_idx}-{fn_idx}",
+                    model.element_key()
+                );
+                fn_idx += 1;
+                let cb = Rc::clone(open_def);
+                let (w, h, baseline, pill) = crate::definitions::footnote_chip_widget(
+                    anchor_key,
+                    id,
+                    number,
+                    body,
+                    def_offset,
+                    font.size,
+                    theme,
+                    move |s, pop, tx| cb(s, pop, tx),
+                );
+                ready_widgets.push((cs.range.clone(), w, h, baseline, pill));
+            }
+        }
+        ready_widgets.sort_by_key(|(r, ..)| r.start);
 
         let (display_text, inline_boxes, remapped_spans): (
             String,
             Vec<(usize, InlineBox, El)>,
             Vec<CellRunSpan>,
-        ) = if ready_math.is_empty() {
+        ) = if ready_widgets.is_empty() {
             (value.to_owned(), Vec::new(), cell_spans.to_vec())
         } else {
             let mut out = String::with_capacity(value.len());
-            let mut boxes = Vec::with_capacity(ready_math.len());
-            let mut removed: Vec<(usize, usize)> = Vec::with_capacity(ready_math.len());
+            let mut boxes = Vec::with_capacity(ready_widgets.len());
+            let mut removed: Vec<(usize, usize)> = Vec::with_capacity(ready_widgets.len());
             let mut cursor = 0_usize;
-            for (idx, (range, w, h, baseline, math_el)) in ready_math.into_iter().enumerate() {
+            for (range, w, h, baseline, widget_el) in ready_widgets {
                 if range.start < cursor || range.end > value.len() {
                     continue;
                 }
                 out.push_str(&value[cursor..range.start]);
                 let at = out.len();
-                let math_key = format!("{}-r{row_idx}-c{col_idx}-math-{idx}", model.element_key());
-                boxes.push((
-                    at,
-                    InlineBox::new(w + 4.0, h).baseline(baseline),
-                    row().key(math_key).px(2.0).items_center().child(math_el),
-                ));
+                boxes.push((at, InlineBox::new(w, h).baseline(baseline), widget_el));
                 removed.push((range.start, range.end - range.start));
                 cursor = range.end;
             }
@@ -1266,6 +1325,18 @@ fn build_cell<S: 'static>(
                 let sk_color = sk.color.unwrap_or(theme.muted);
                 sp = sp.color(sk_color);
                 strikes.push((cs.range.start, cs.range.end, Some(sk_color)));
+            }
+            if cs.style.contains(RunStyle::HIGHLIGHT) {
+                let hl = sheet.highlight;
+                if let Some(c) = hl.color {
+                    sp = sp.color(c);
+                }
+                if let Some(w) = hl.weight {
+                    sp = sp.weight(w);
+                }
+                if let Some(bg) = hl.background {
+                    sp = sp.bg(bg, hl.safe_radius(font.line_px()));
+                }
             }
             spans.push(sp);
         }
@@ -1617,6 +1688,7 @@ mod tests {
                 on_apply_op: Rc::new(|app, _range, op, _| {
                     app.applied.push(op);
                 }),
+                on_open_definition: None,
             };
             let table = table_island_view(
                 &s.model,
@@ -1704,6 +1776,7 @@ mod tests {
                 on_close_menu: Rc::new(|_, _| {}),
                 on_hover_op: Rc::new(|_, _, _| {}),
                 on_apply_op: Rc::new(|_, _, _, _| {}),
+                on_open_definition: None,
             };
             table_island_view_with_edit(
                 &s.model,
@@ -1717,6 +1790,7 @@ mod tests {
                     store: &s.math,
                     scale: 2.0,
                 }),
+                None,
                 None,
             )
         }

@@ -332,6 +332,12 @@ pub(crate) struct WindowSubsystems {
     pub(crate) agent_decorations: AgentDecorationStore,
     /// Active anchored QuickFix popover in the editor, if any.
     pub(crate) quickfix_popover: Option<QuickFixPopover>,
+    /// Active anchored footnote / glossary term popover in the editor, if any.
+    pub(crate) definition_popover: Option<crate::definitions::DefinitionPopover>,
+    /// Document glossary blocks (`(DocumentId, block_index)`) currently expanded in Live/Reading view.
+    pub(crate) expanded_glossary_blocks: BTreeSet<(DocumentId, usize)>,
+    /// Cached workspace-level glossary entries parsed from `.pica-glossary.md`.
+    pub(crate) workspace_glossary: Vec<pica_markdown::GlossaryEntry>,
     /// Floating interactive 2D table menu state.
     pub(crate) table_menu: TableMenuState,
     /// Per-diagram Mermaid zoom/pan state map.
@@ -491,6 +497,9 @@ impl WindowSubsystems {
             media_import: MediaImportHost::new(),
             agent_decorations: AgentDecorationStore::default(),
             quickfix_popover: None,
+            definition_popover: None,
+            expanded_glossary_blocks: BTreeSet::new(),
+            workspace_glossary: crate::definitions::load_workspace_glossary(&root),
             table_menu: TableMenuState::new(),
             mermaid_zoom: MermaidZoomMap::new(),
             open_menu: None,
@@ -765,6 +774,15 @@ pub(crate) fn poll_all(
     }
     if !fs_update.changes.is_none() {
         changed = true;
+        let glossary_changed = match &fs_update.changes {
+            pica_workspace::FileChanges::None => false,
+            pica_workspace::FileChanges::Rescan => true,
+            pica_workspace::FileChanges::Paths(paths) => paths
+                .iter()
+                .any(|p| p.as_str() == crate::definitions::WORKSPACE_GLOSSARY_FILE),
+        };
+        let refreshed_glossary = glossary_changed
+            .then(|| crate::definitions::load_workspace_glossary(state.workspace.root()));
         for window in state.windows.values_mut() {
             window
                 .sub
@@ -775,6 +793,9 @@ pub(crate) fn poll_all(
                 .folder_browser
                 .on_file_changes(&state.workspace, &fs_update.changes);
             window.sub.git_panel.refresh();
+            if let Some(ref glossary) = refreshed_glossary {
+                window.sub.workspace_glossary = glossary.clone();
+            }
         }
         reconcile_open_documents(state, window_key, tx);
     }

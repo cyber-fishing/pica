@@ -2032,6 +2032,7 @@ struct BlockRenderCtx<'a> {
     find_matches: &'a [(Range<BufferOffset>, bool)],
     agent_ranges: &'a [Range<BufferOffset>],
     inline_hunks: &'a [crate::agent_inline_review::InlineHunkSnapshot],
+    glossary: &'a pica_markdown::GlossaryIndex,
     active_diags: &'a [crate::problems::ProblemRow],
     doc_path: Option<&'a pica_workspace::WorkspacePath>,
     doc_rel: &'a str,
@@ -2055,6 +2056,8 @@ struct SharedDocMeta {
     find_matches: Vec<(Range<BufferOffset>, bool)>,
     agent_ranges: Vec<Range<BufferOffset>>,
     inline_hunks: Vec<crate::agent_inline_review::InlineHunkSnapshot>,
+    glossary: pica_markdown::GlossaryIndex,
+    glossary_sig: usize,
     doc_path: Option<pica_workspace::WorkspacePath>,
     doc_rel: String,
     note_media_enabled: bool,
@@ -2109,6 +2112,18 @@ impl SharedDocMeta {
         };
         let inline_hunks = host.app.inline_review.snapshots_for_doc(id, document);
         let inline_review_gen = host.app.inline_review.generation();
+        let glossary = if is_live {
+            pica_markdown::GlossaryIndex::extract(
+                document.syntax(),
+                document.text(),
+                &state.window.sub.workspace_glossary,
+            )
+        } else {
+            pica_markdown::GlossaryIndex::default()
+        };
+        let glossary_sig = glossary.entries.len() * 1009
+            + glossary.footnotes.len() * 31
+            + state.window.sub.expanded_glossary_blocks.len();
         let mut agent_ranges: Vec<Range<BufferOffset>> = state
             .window
             .sub
@@ -2154,6 +2169,8 @@ impl SharedDocMeta {
             find_matches,
             agent_ranges,
             inline_hunks,
+            glossary,
+            glossary_sig,
             doc_path,
             doc_rel,
             note_media_enabled: is_live && plugins.enabled(plugin_ids::NOTE_MEDIA),
@@ -2233,6 +2250,7 @@ impl<'a> BlockRenderCtx<'a> {
             find_matches: &shared.find_matches,
             agent_ranges: &shared.agent_ranges,
             inline_hunks: &shared.inline_hunks,
+            glossary: &shared.glossary,
             active_diags,
             doc_path: shared.doc_path.as_ref(),
             doc_rel: &shared.doc_rel,
@@ -2288,11 +2306,26 @@ fn build_frontmatter_card(
     )
 }
 
+fn toggle_definition_popover(
+    slot: &mut Option<crate::definitions::DefinitionPopover>,
+    popover: crate::definitions::DefinitionPopover,
+) {
+    if slot
+        .as_ref()
+        .is_some_and(|existing| existing.anchor_key == popover.anchor_key)
+    {
+        *slot = None;
+    } else {
+        *slot = Some(popover);
+    }
+}
+
 fn make_table_callbacks(window_key: &str) -> TableCallbacks<WorkbenchState> {
     let wkey_t1 = window_key.to_owned();
     let wkey_t2 = window_key.to_owned();
     let wkey_t3 = window_key.to_owned();
     let wkey_t4 = window_key.to_owned();
+    let wkey_def = window_key.to_owned();
     TableCallbacks::<WorkbenchState> {
         on_cell_click: Rc::new(move |s, table_range, r, c, tx| {
             let k = WorkbenchState::event_key(tx).to_owned();
@@ -2362,6 +2395,11 @@ fn make_table_callbacks(window_key: &str) -> TableCallbacks<WorkbenchState> {
                 }
             });
         }),
+        on_open_definition: Some(Rc::new(move |s, pop, _| {
+            if let Some(w) = s.windows.get_mut(&wkey_def) {
+                toggle_definition_popover(&mut w.sub.definition_popover, pop);
+            }
+        })),
     }
 }
 
@@ -2687,7 +2725,13 @@ fn virtualized_document(
                         render_semantic_block(&ctx, &block, prev_buf_end, &mut dummy_caret, None)
                     };
 
-                    if caret_in_block || revealed_in_block || table_menu_in_block || may_have_media
+                    let is_glossary_block =
+                        shared_for_build.glossary.glossary_block_at(index).is_some();
+                    if caret_in_block
+                        || revealed_in_block
+                        || table_menu_in_block
+                        || may_have_media
+                        || is_glossary_block
                     {
                         return build_row();
                     }
@@ -2759,14 +2803,14 @@ fn virtualized_document(
                         shared_for_build.theme_epoch,
                         has_math.then_some(shared_for_build.math_epoch),
                         has_code.then_some(shared_for_build.highlight_epoch),
+                        shared_for_build.glossary_sig,
                         diag_count,
                         has_find_overlap.then_some(shared_for_build.find_sig),
                         has_agent_overlap.then_some((
                             shared_for_build.agent_sig,
                             shared_for_build.inline_review_gen,
                         )),
-                        scale.to_bits(),
-                        width_bucket,
+                        (scale.to_bits(), width_bucket),
                     );
                     memo(&memo_id, memo_ver, build_row)
                 },
@@ -2923,6 +2967,47 @@ fn render_semantic_block(
             && (ctx.caret_buffer < leaf_upper || (is_final_leaf && ctx.caret_buffer == leaf_upper));
         let leaf_revealed = !ctx.policy.is_read_only()
             && (caret_here || range_touches_reveal(&leaf.range, ctx.reveal));
+
+        // Collapsible document-bottom Glossary Card for pure `*[Term]: Definition` blocks.
+        if is_live
+            && !leaf_revealed
+            && leaf_count == 1
+            && let Some(gl_block) = ctx.glossary.glossary_block_at(block.index)
+        {
+            let doc_id = ctx.id;
+            let wkey_tog = ctx.window_key.to_owned();
+            let wkey_edit = ctx.window_key.to_owned();
+            let expanded = ctx
+                .state
+                .window
+                .sub
+                .expanded_glossary_blocks
+                .contains(&(doc_id, gl_block.block_index));
+            let card = crate::definitions::glossary_block_card::<WorkbenchState>(
+                gl_block,
+                expanded,
+                ctx.policy.is_read_only(),
+                theme,
+                move |s, blk_idx, _| {
+                    if let Some(w) = s.windows.get_mut(&wkey_tog) {
+                        let pair = (doc_id, blk_idx);
+                        if !w.sub.expanded_glossary_blocks.remove(&pair) {
+                            w.sub.expanded_glossary_blocks.insert(pair);
+                        }
+                    }
+                },
+                move |s, offset, tx| {
+                    use crate::state::WindowHost as _;
+                    let _ = s.route(&wkey_edit, |w| {
+                        w.select_buffer_range(offset..offset, false);
+                    });
+                    tx.focus(EDITOR_KEY, false);
+                },
+            );
+            block_element = block_element.child(card);
+            prev_buf_end = leaf_upper;
+            continue;
+        }
 
         // Hide raw Frontmatter text when Live card is active and cursor is outside.
         if ctx.frontmatter_card_shown
@@ -3108,6 +3193,7 @@ fn render_semantic_block(
                     ctx.table_ops_enabled,
                     active_cell_edit.as_ref(),
                     table_math,
+                    Some(ctx.glossary),
                     Some(&ctx.sheet),
                 );
                 block_element = block_element.child(wrap_containers(
@@ -3155,9 +3241,9 @@ fn render_semantic_block(
             None
         };
 
-        // Native inline math widgets (`$...$`) replacing raw TeX inline via `InlineBox`,
-        // aligned strictly to the math baseline and clickable to place the caret inside.
-        let inline_math_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)> =
+        // Native inline math widgets (`$...$`) + interactive footnote chips (`[^id]`)
+        // replacing their source spans via `InlineBox` in unrevealed rendered leaves.
+        let mut inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)> =
             if ctx.math_enabled && !leaf_revealed {
                 let raw_runs: Vec<pica_editor::Run> = leaf
                     .runs
@@ -3195,12 +3281,75 @@ fn render_semantic_block(
                                 tx.focus(EDITOR_KEY, false);
                             },
                         );
-                        Some((sp.range, w, h, baseline, clickable))
+                        let math_key = format!(
+                            "inline-math-{}-{}",
+                            sp.range.start.get(),
+                            sp.range.end.get()
+                        );
+                        Some((
+                            sp.range,
+                            w + 4.0,
+                            h,
+                            baseline,
+                            row().key(math_key).px(2.0).items_center().child(clickable),
+                        ))
                     })
                     .collect()
             } else {
                 Vec::new()
             };
+        if is_live && !leaf_revealed {
+            let mut fn_groups: Vec<(Range<BufferOffset>, String)> = Vec::new();
+            for r in &leaf.runs {
+                if r.style.contains(RunStyle::FOOTNOTE_REF) {
+                    if let Some((last_r, last_txt)) = fn_groups.last_mut()
+                        && last_r.end == r.range.start
+                    {
+                        last_r.end = r.range.end;
+                        last_txt.push_str(&r.text);
+                    } else {
+                        fn_groups.push((r.range.clone(), r.text.clone()));
+                    }
+                }
+            }
+            let host_font_sz = leaf_font(leaf, is_live, block_is_quote, theme, &ctx.sheet).size;
+            for (fn_idx, (fn_range, fn_raw)) in fn_groups.into_iter().enumerate() {
+                let id = fn_raw
+                    .trim()
+                    .strip_prefix("[^")
+                    .and_then(|s| s.strip_suffix(']'))
+                    .unwrap_or(fn_raw.trim())
+                    .to_owned();
+                if id.is_empty() {
+                    continue;
+                }
+                let def = ctx.glossary.footnote(&id);
+                let number = def.and_then(|d| d.number);
+                let body = def.map(|d| d.body_markdown.clone()).unwrap_or_default();
+                let def_offset = def.map(|d| d.range.start);
+                let anchor_key = format!(
+                    "{}footnote-ref-b{}-l{}-{fn_idx}",
+                    ctx.key_prefix, block.index, leaf.index
+                );
+                let wkey_fn = ctx.window_key.to_owned();
+                let (w, h, baseline, pill) =
+                    crate::definitions::footnote_chip_widget::<WorkbenchState>(
+                        anchor_key,
+                        id,
+                        number,
+                        body,
+                        def_offset,
+                        host_font_sz,
+                        theme,
+                        move |s, pop, _| {
+                            if let Some(w) = s.windows.get_mut(&wkey_fn) {
+                                toggle_definition_popover(&mut w.sub.definition_popover, pop);
+                            }
+                        },
+                    );
+                inline_replacements.push((fn_range, w, h, baseline, pill));
+            }
+        }
 
         // Collect ALL overlapping diagnostics on this leaf (exact buffer spans + metadata).
         let leaf_diags: Vec<(
@@ -3225,6 +3374,12 @@ fn render_semantic_block(
             })
             .collect();
 
+        let glossary_for_leaf = (is_live
+            && !leaf_revealed
+            && matches!(leaf.kind, LeafKind::Paragraph)
+            && !ctx.glossary.entries.is_empty())
+        .then_some((ctx.glossary, block.index, ctx.key_prefix, ctx.window_key));
+
         let display = leaf_display(
             leaf,
             caret_here.then_some(ctx.caret_buffer),
@@ -3234,7 +3389,8 @@ fn render_semantic_block(
             ctx.agent_ranges,
             &leaf_diags,
             code_highlights.as_deref(),
-            inline_math_replacements,
+            inline_replacements,
+            glossary_for_leaf,
             ctx.preedit,
             theme,
             &ctx.sheet,
@@ -4476,7 +4632,8 @@ fn leaf_display(
         &'static str,
     )],
     code_highlights: Option<&[(Range<BufferOffset>, Color)]>,
-    inline_math: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
+    inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
+    glossary_ctx: Option<(&pica_markdown::GlossaryIndex, usize, &str, &str)>,
     preedit: Option<&str>,
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
@@ -4490,34 +4647,25 @@ fn leaf_display(
     let mut fallback_caret_before: Option<usize> = None;
     let mut highlights: Vec<(Range<usize>, Color)> = Vec::new();
     let mut inline_widgets: Vec<(usize, f32, f32, f32, El)> = Vec::new();
-    let mut pending_math: Vec<_> = inline_math
+    let mut pending_inline: Vec<_> = inline_replacements
         .into_iter()
         .map(|(r, w, h, baseline, el)| (r, Some((w, h, baseline, el))))
         .collect();
+    let mut glossary_hit_counter = 0_usize;
+    let host_font_sz = sheet.block_for_leaf(&leaf.kind).font.size;
     for run in &leaf.runs {
-        if let Some((math_range, slot)) = pending_math.iter_mut().find(|(math_range, _)| {
-            math_range.start <= run.range.start && run.range.end <= math_range.end
+        if let Some((rep_range, slot)) = pending_inline.iter_mut().find(|(rep_range, _)| {
+            rep_range.start <= run.range.start && run.range.end <= rep_range.end
         }) {
             if caret_at.is_none()
                 && let Some(cb) = caret_buffer
-                && cb >= math_range.start
-                && cb <= math_range.end
+                && cb >= rep_range.start
+                && cb <= rep_range.end
             {
                 caret_at = Some(content.len());
             }
-            let math_key = format!(
-                "inline-math-{}-{}",
-                math_range.start.get(),
-                math_range.end.get()
-            );
             if let Some((w, h, baseline, el)) = slot.take() {
-                inline_widgets.push((
-                    content.len(),
-                    w + 4.0,
-                    h,
-                    baseline,
-                    row().key(math_key).px(2.0).items_center().child(el),
-                ));
+                inline_widgets.push((content.len(), w, h, baseline, el));
             }
             continue;
         }
@@ -4530,6 +4678,43 @@ fn leaf_display(
             {
                 let sk_color = sheet.strikethrough.color.unwrap_or(theme.muted);
                 strikes.push((start, end, Some(sk_color)));
+            }
+            if let Some((gl, blk_idx, key_pfx, wkey)) = glossary_ctx {
+                let skip_style = RunStyle::CODE
+                    | RunStyle::MATH
+                    | RunStyle::LINK
+                    | RunStyle::IMAGE
+                    | RunStyle::HTML
+                    | RunStyle::SYNTAX
+                    | RunStyle::FOOTNOTE_REF;
+                if !run.style.intersects(skip_style) {
+                    for m in gl.find_term_matches(&run.text) {
+                        let s_off = start + m.start;
+                        let e_off = start + m.end;
+                        spans.push(Span::new(s_off, e_off).underline(theme.accent.alpha(0.58)));
+                        let entry = &gl.entries[m.entry_index];
+                        let anchor = format!(
+                            "{key_pfx}glossary-term-b{blk_idx}-l{}-{glossary_hit_counter}",
+                            leaf.index
+                        );
+                        glossary_hit_counter += 1;
+                        let wkey_cb = wkey.to_owned();
+                        let (tw, th, trigger) = crate::definitions::glossary_trigger_widget::<
+                            WorkbenchState,
+                        >(
+                            anchor,
+                            entry,
+                            host_font_sz,
+                            theme,
+                            move |s, pop, _| {
+                                if let Some(w) = s.windows.get_mut(&wkey_cb) {
+                                    toggle_definition_popover(&mut w.sub.definition_popover, pop);
+                                }
+                            },
+                        );
+                        inline_widgets.push((e_off, tw, th, th * 0.85, trigger));
+                    }
+                }
             }
             if let Some(code_spans) = code_highlights {
                 for (buf_range, color) in code_spans {

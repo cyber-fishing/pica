@@ -11,6 +11,7 @@ pub mod bench_support;
 mod clipboard;
 mod commands;
 mod comparison;
+mod definitions;
 #[allow(dead_code)]
 // Complete dock/pane API surface exercised by unit tests and future multi-pane drag wiring.
 mod dock;

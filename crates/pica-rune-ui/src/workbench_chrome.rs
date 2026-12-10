@@ -1817,6 +1817,40 @@ pub(crate) fn mount_overlays(
         ));
     }
 
+    // 10a. Footnote & Glossary Term Popover (`El::anchored_fit` frosted card)
+    if let Some(popover) = &window.sub.definition_popover {
+        let k_jump = window_key.to_owned();
+        let k_close = window_key.to_owned();
+        let math_opt = plugins
+            .enabled(plugin_ids::MATH_PREVIEW)
+            .then_some((&state.app.islands.math, window.display_scale.max(1.0)));
+        overlays.push(
+            crate::definitions::definition_popover_view::<WorkbenchState>(
+                popover,
+                math_opt,
+                theme,
+                move |s, offset, tx| {
+                    {
+                        use crate::state::WindowHost as _;
+                        let _ = s.route(&k_jump, |w| {
+                            w.select_buffer_range(offset..offset, false);
+                        });
+                    }
+                    if let Some(w) = s.windows.get_mut(&k_jump) {
+                        w.sub.definition_popover = None;
+                    }
+                    tx.focus(crate::view::EDITOR_KEY, false);
+                    tx.scroll_into_view(crate::view::EDITOR_CARET);
+                },
+                move |s, _| {
+                    if let Some(w) = s.windows.get_mut(&k_close) {
+                        w.sub.definition_popover = None;
+                    }
+                },
+            ),
+        );
+    }
+
     // 10b. Discard Recovery Draft Confirmation Dialog
     if let Some(draft) = window.sub.discard_recovery_confirm.clone() {
         let kit = theme.kit();

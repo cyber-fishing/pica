@@ -185,6 +185,15 @@ pub(crate) fn div(attr: Value, blocks: Vec<Value>) -> Value {
     node("Div", json!([attr, blocks]))
 }
 
+/// `DefinitionList`: each item is `(term_inlines, Vec<definition_blocks>)`.
+pub(crate) fn definition_list(items: Vec<(Vec<Value>, Vec<Vec<Value>>)>) -> Value {
+    let encoded: Vec<Value> = items
+        .into_iter()
+        .map(|(term, defs)| json!([term, defs]))
+        .collect();
+    node("DefinitionList", Value::Array(encoded))
+}
+
 fn cell(align: ColumnAlignment, blocks: Vec<Value>) -> Value {
     json!([null_attr(), bare(alignment_tag(align)), 1, 1, blocks])
 }

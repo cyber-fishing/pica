@@ -13,6 +13,7 @@ mod debug;
 mod diagnostics;
 mod dialect;
 pub mod frontmatter;
+pub mod glossary;
 mod green;
 mod html;
 mod html_safety;
@@ -36,6 +37,10 @@ pub use diagnostics::{
     preferred_lint_edits,
 };
 pub use dialect::DialectFlags;
+pub use glossary::{
+    FootnoteDef, GlossaryBlock, GlossaryEntry, GlossaryIndex, GlossarySource, TermMatch,
+    parse_glossary_line, parse_workspace_glossary,
+};
 pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};
 pub use html::{HtmlOptions, RawHtml, UrlPolicy, render_html};
 pub use html_safety::{

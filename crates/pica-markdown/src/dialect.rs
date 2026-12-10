@@ -30,6 +30,8 @@ pub struct DialectFlags {
     pub superscript_subscript: bool,
     /// Highlight (`==x==`).
     pub highlight: bool,
+    /// PHP Markdown Extra / MkDocs term glossary definitions (`*[Term]: Definition`).
+    pub glossary: bool,
     /// Recognition of the semantic inline HTML allowlist.
     pub safe_inline_html: bool,
     /// CJK-friendly emphasis flanking (the amendments of
@@ -55,6 +57,7 @@ impl DialectFlags {
             callouts: false,
             superscript_subscript: false,
             highlight: false,
+            glossary: false,
             safe_inline_html: false,
             cjk_friendly_emphasis: false,
         }
@@ -83,6 +86,7 @@ impl DialectFlags {
             callouts: true,
             superscript_subscript: true,
             highlight: true,
+            glossary: true,
             safe_inline_html: true,
             cjk_friendly_emphasis: true,
             ..Self::gfm()

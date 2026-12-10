@@ -2652,3 +2652,143 @@ fn three_modes_locked_reading_and_highlight_syntax_pass_audit() {
             .contains("==重点高亮词==")
     );
 }
+
+#[test]
+fn footnote_and_glossary_hover_popovers_including_table_footnotes_pass_audit() {
+    let md = "\
+# 脚注与术语悬停展开验证
+
+Pica 使用 CST 驱动无损排版[^1]，并用 RaTeX 实时渲染数学公式，代码 `CST` 不应被误标注。
+
+| 特性 | 说明 |
+| --- | --- |
+| ==表格高亮== | 表格内的脚注同样支持弹出预览[^t1] |
+
+[^1]: 主文脚注支持 **粗体** 与行内公式 $E = mc^2$。
+
+[^t1]: 表格脚注正文：彻底解决传统编辑器表格内脚注无法预览的痛点。
+
+*[CST]: Concrete Syntax Tree（无损具体语法树，100% 保留原始字节）
+";
+    let ws_glossary = "*[RaTeX]: 纯 Rust 原生 LaTeX 数学排版引擎。\n";
+    let (_tmp, state) = make_audit_workspace(
+        &[(".pica-glossary.md", ws_glossary), ("terms.md", md)],
+        "terms.md",
+        |_| {},
+    );
+    let mut rt = boot_strict(state, (1280.0, 860.0), true);
+    settle_math_and_layout(&mut rt);
+    audit_runtime(&rt).assert_clean("footnote-glossary-initial-dark");
+
+    // 1. Document-bottom `*[CST]:` block collapses into `glossary-card-*` and expands cleanly.
+    let toggle_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("glossary-toggle-"))
+        })
+        .and_then(|e| e.key)
+        .expect("collapsed glossary card toggle button must be mounted");
+    rt.click(&toggle_key);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("无损具体语法树"))),
+        "expanding glossary card must display parsed term definition"
+    );
+    audit_runtime(&rt).assert_clean("glossary-card-expanded");
+
+    // 2. Clicking prose footnote chip (`[^1]`) opens frosted definition popover.
+    let prose_fn_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("footnote-ref-b"))
+        })
+        .and_then(|e| e.key)
+        .expect("prose footnote pill must be mounted");
+    rt.click(&prose_fn_key);
+    settle_math_and_layout(&mut rt);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("definition-popover")),
+        "clicking prose footnote pill must open definition-popover"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("definition-popover-jump")),
+        "definition-popover must expose Jump to definition button"
+    );
+    audit_runtime(&rt).assert_clean("prose-footnote-popover-open");
+
+    // 3. Clicking footnote chip INSIDE 2D GFM TABLE CELL (`[^t1]`) opens table footnote popover!
+    let table_fn_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("footnote-ref-rich-table-"))
+        })
+        .and_then(|e| e.key)
+        .expect("2D table cell footnote pill must be mounted");
+    rt.click(&table_fn_key);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("表格脚注正文"))),
+        "clicking footnote pill inside 2D table cell must show table footnote definition"
+    );
+    audit_runtime(&rt).assert_clean("table-footnote-popover-open");
+
+    // 4. Clicking glossary term micro-trigger (`CST` / `RaTeX`) opens term definition popover!
+    let term_triggers: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("glossary-term-"))
+        })
+        .filter_map(|e| e.key)
+        .collect();
+    assert_eq!(
+        term_triggers.len(),
+        2,
+        "prose CST (doc) and RaTeX (workspace) must mount 2 glossary triggers (skipping `CST` code span), got: {term_triggers:?}"
+    );
+    rt.click(&term_triggers[1]);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("纯 Rust 原生 LaTeX"))),
+        "clicking workspace glossary term trigger must display .pica-glossary.md definition"
+    );
+    audit_runtime(&rt).assert_clean("workspace-glossary-popover-open");
+
+    // 5. Close button dismisses definition popover cleanly.
+    rt.click("definition-popover-close");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("definition-popover")),
+        "definition-popover must close cleanly"
+    );
+}

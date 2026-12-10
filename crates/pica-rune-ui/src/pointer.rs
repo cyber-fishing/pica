@@ -287,6 +287,12 @@ enum LeafHit {
 fn is_opaque_above_leaf(key: &str) -> bool {
     key.starts_with("inline-math-")
         || key.starts_with("heading-level-")
+        || key.starts_with("footnote-ref-")
+        || key.starts_with("glossary-term-")
+        || key.starts_with("glossary-card-")
+        || key.starts_with("glossary-toggle-")
+        || key.starts_with("glossary-edit-")
+        || key.starts_with("definition-popover")
         || key.starts_with("code-copy-btn-")
         || key.starts_with("math-live-preview-")
         || key.starts_with("agent-hunk-")
@@ -402,7 +408,7 @@ fn resolve_ready_inline_math<S: WindowHost>(
         })
         .collect();
     let math_size = sheet.inline_math_size(&leaf.kind);
-    inline_math_spans(document.text(), &raw_runs)
+    let mut replaced: Vec<Range<BufferOffset>> = inline_math_spans(document.text(), &raw_runs)
         .into_iter()
         .filter_map(|sp| {
             let body_src = document.text().slice(sp.body).to_string();
@@ -410,7 +416,29 @@ fn resolve_ready_inline_math<S: WindowHost>(
                 .math_inline_ready(&body_src, math_size, theme, scale)
                 .then_some(sp.range)
         })
-        .collect()
+        .collect();
+    // Footnote references (`[^id]`) are also replaced inline by superscript pills in
+    // unrevealed rendered leaves; skip those exact buffer spans so pointer offsets match.
+    let mut fn_run: Option<Range<BufferOffset>> = None;
+    for r in &leaf.runs {
+        if r.style.contains(pica_editor::RunStyle::FOOTNOTE_REF) {
+            match &mut fn_run {
+                Some(cur) if cur.end == r.range.start => cur.end = r.range.end,
+                Some(cur) => {
+                    replaced.push(cur.clone());
+                    *cur = r.range.clone();
+                }
+                None => fn_run = Some(r.range.clone()),
+            }
+        } else if let Some(cur) = fn_run.take() {
+            replaced.push(cur);
+        }
+    }
+    if let Some(cur) = fn_run {
+        replaced.push(cur);
+    }
+    replaced.sort_by_key(|r| r.start.get());
+    replaced
 }
 
 fn find_matching_leaf<'a>(

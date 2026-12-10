@@ -39,9 +39,38 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
     fn elements(&mut self, children: &[RedElement]) {
         for piece in inline_pieces(self.source, children) {
             match piece {
-                InlinePiece::Text(text) => self.out.text(&text),
+                InlinePiece::Text(text) => self.render_prose_text(&text),
                 InlinePiece::Node(node) => self.inline_node(node),
             }
+        }
+    }
+
+    fn render_prose_text(&mut self, text: &str) {
+        if self.in_link || self.glossary.entries.is_empty() {
+            self.out.text(text);
+            return;
+        }
+        let matches = self.glossary.find_term_matches(text);
+        if matches.is_empty() {
+            self.out.text(text);
+            return;
+        }
+        let mut cursor = 0;
+        for m in matches {
+            if m.start > cursor {
+                self.out.text(&text[cursor..m.start]);
+            }
+            let entry = &self.glossary.entries[m.entry_index];
+            let title_attr = escaped(&entry.definition);
+            self.out.tag(&format!(
+                "<abbr class=\"pica-term\" title=\"{title_attr}\">"
+            ));
+            self.out.text(&text[m.start..m.end]);
+            self.out.tag("</abbr>");
+            cursor = m.end;
+        }
+        if cursor < text.len() {
+            self.out.text(&text[cursor..]);
         }
     }
 
@@ -89,7 +118,12 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
                 self.out.text(&normalize_newlines(&body));
                 self.out.tag("</span>");
             }
-            SyntaxKind::Link => self.link(node),
+            SyntaxKind::Link => {
+                let prev = self.in_link;
+                self.in_link = true;
+                self.link(node);
+                self.in_link = prev;
+            }
             SyntaxKind::Image => self.image(node),
             SyntaxKind::Autolink => self.autolink(node),
             SyntaxKind::InlineHtml => {

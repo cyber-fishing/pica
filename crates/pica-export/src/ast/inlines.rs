@@ -17,13 +17,21 @@ use pica_markdown::cst::{
 };
 
 /// Collects inlines, merging adjacent text into one `Str` per word.
-#[derive(Default)]
-struct Acc {
+struct Acc<'a> {
     out: Vec<Value>,
     text: String,
+    glossary: Option<&'a pica_markdown::GlossaryIndex>,
 }
 
-impl Acc {
+impl<'a> Acc<'a> {
+    fn new(glossary: Option<&'a pica_markdown::GlossaryIndex>) -> Self {
+        Self {
+            out: Vec::new(),
+            text: String::new(),
+            glossary,
+        }
+    }
+
     fn text(&mut self, text: &str) {
         self.text.push_str(text);
     }
@@ -31,6 +39,37 @@ impl Acc {
     fn flush(&mut self) {
         if !self.text.is_empty() {
             let text = std::mem::take(&mut self.text);
+            if let Some(gl) = self.glossary
+                && !gl.entries.is_empty()
+            {
+                let matches = gl.find_term_matches(&text);
+                if !matches.is_empty() {
+                    let mut cursor = 0;
+                    for m in matches {
+                        if m.start > cursor {
+                            self.out.extend(words(&text[cursor..m.start]));
+                        }
+                        let entry = &gl.entries[m.entry_index];
+                        self.out.push(node::span(
+                            node::attr(
+                                "",
+                                &["pica-term"],
+                                &[
+                                    ("title", &entry.definition),
+                                    ("data-term", &entry.term),
+                                    ("data-definition", &entry.definition),
+                                ],
+                            ),
+                            words(&text[m.start..m.end]),
+                        ));
+                        cursor = m.end;
+                    }
+                    if cursor < text.len() {
+                        self.out.extend(words(&text[cursor..]));
+                    }
+                    return;
+                }
+            }
             self.out.extend(words(&text));
         }
     }
@@ -97,7 +136,7 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
     }
 
     fn elements(&mut self, children: &[RedElement]) -> Vec<Value> {
-        let mut acc = Acc::default();
+        let mut acc = Acc::new(None);
         if self.depth >= MAX_DEPTH {
             for child in children {
                 match child {
@@ -109,6 +148,10 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
             }
             return acc.finish();
         }
+        // Snapshot the immutable glossary ref only when active so `&mut self` can still recurse.
+        let glossary_clone = (!self.suppress_glossary && !self.glossary.entries.is_empty())
+            .then(|| self.glossary.clone());
+        let mut acc = Acc::new(glossary_clone.as_ref());
         self.depth += 1;
         for child in children {
             match child {
@@ -141,7 +184,7 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
         }
     }
 
-    fn inline_node(&mut self, inline: &RedNode, acc: &mut Acc) {
+    fn inline_node(&mut self, inline: &RedNode, acc: &mut Acc<'_>) {
         match inline.kind() {
             SyntaxKind::Emphasis => acc.push(node::emph(self.children_of(inline))),
             SyntaxKind::Strong => acc.push(node::strong(self.children_of(inline))),
@@ -164,7 +207,10 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
             }
             SyntaxKind::Link => {
                 let target = link_target(self.source, self.tree, inline).unwrap_or_default();
+                let prev = self.suppress_glossary;
+                self.suppress_glossary = true;
                 let text = self.link_text(inline);
+                self.suppress_glossary = prev;
                 acc.push(node::link(
                     node::null_attr(),
                     text,
@@ -174,7 +220,10 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
             }
             SyntaxKind::Image => {
                 let target = link_target(self.source, self.tree, inline).unwrap_or_default();
+                let prev = self.suppress_glossary;
+                self.suppress_glossary = true;
                 let alt = self.link_text(inline);
+                self.suppress_glossary = prev;
                 if is_allowed(&target.destination, self.images) {
                     acc.push(node::image(
                         node::null_attr(),
@@ -249,7 +298,7 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
     /// text. A reference inside a footnote body, or one that would push the
     /// emitted note content past the budget, becomes a plain superscript
     /// marker.
-    fn footnote_ref(&mut self, inline: &RedNode, acc: &mut Acc) {
+    fn footnote_ref(&mut self, inline: &RedNode, acc: &mut Acc<'_>) {
         let label = footnote_id(self.source, inline).unwrap_or_default();
         let key = normalize_label(&label);
         let Some(definition) = self.footnotes.get(&key).cloned() else {

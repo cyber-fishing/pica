@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use pica_buffer::TextSource;
 
 use self::escape::Output;
+use crate::glossary::GlossaryIndex;
 use crate::red::RedNode;
 use crate::tree::SyntaxTree;
 
@@ -62,6 +63,11 @@ pub fn render_html(
     source: &(impl TextSource + ?Sized),
     options: HtmlOptions,
 ) -> String {
+    let glossary = if tree.dialect().glossary {
+        GlossaryIndex::extract(tree, source, &[])
+    } else {
+        GlossaryIndex::default()
+    };
     let mut renderer = Renderer {
         tree,
         source,
@@ -69,7 +75,9 @@ pub fn render_html(
         out: Output::default(),
         footnotes: Vec::new(),
         footnote_refs: HashMap::new(),
+        glossary,
         in_cell: false,
+        in_link: false,
     };
     renderer.render_blocks(&tree.root(), false);
     renderer.render_footnote_section();
@@ -86,6 +94,10 @@ struct Renderer<'a, S: TextSource + ?Sized> {
     footnotes: Vec<RedNode>,
     /// How many references to each footnote number were rendered so far.
     footnote_refs: HashMap<u32, u32>,
+    /// Extracted `*[Term]: Definition` glossary (empty when dialect disables glossary).
+    glossary: GlossaryIndex,
     /// `true` while rendering the content of a table cell.
     in_cell: bool,
+    /// `true` while inside a link or heading where `<abbr>` wrapping is suppressed.
+    in_link: bool,
 }

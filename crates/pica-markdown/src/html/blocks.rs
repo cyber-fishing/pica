@@ -63,6 +63,9 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
     }
 
     fn paragraph(&mut self, node: &RedNode, tight: bool) {
+        if self.glossary.is_glossary_block_range(&node.range()) {
+            return;
+        }
         if tight {
             self.block_inlines(node);
             return;
@@ -89,7 +92,10 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
         let level = Self::heading_level(node);
         self.out.cr();
         self.out.tag(&format!("<h{level}>"));
+        let prev = self.in_link;
+        self.in_link = true;
         self.block_inlines(node);
+        self.in_link = prev;
         self.out.tag(&format!("</h{level}>"));
         self.out.cr();
     }

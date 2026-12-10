@@ -38,6 +38,9 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
     fn block(&mut self, block: &RedNode, tight: bool, out: &mut Vec<Value>) {
         match block.kind() {
             SyntaxKind::Paragraph => {
+                if self.glossary.is_glossary_block_range(&block.range()) {
+                    return;
+                }
                 let inlines = self.block_inlines(block);
                 if !inlines.is_empty() {
                     out.push(if tight {
@@ -47,7 +50,13 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
                     });
                 }
             }
-            SyntaxKind::Heading => out.push(self.heading(block)),
+            SyntaxKind::Heading => {
+                let prev = self.suppress_glossary;
+                self.suppress_glossary = true;
+                let h = self.heading(block);
+                self.suppress_glossary = prev;
+                out.push(h);
+            }
             SyntaxKind::ThematicBreak => out.push(node::horizontal_rule()),
             SyntaxKind::FencedCodeBlock => out.push(self.fenced_code(block)),
             SyntaxKind::IndentedCodeBlock => {

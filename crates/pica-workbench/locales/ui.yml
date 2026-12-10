@@ -4571,3 +4571,35 @@ feishu_sync:
   err_too_large:
     en: "A media file is larger than the allowed limit."
     zh-CN: "有媒体文件超过允许的大小。"
+
+definitions:
+  footnote_badge:
+    en: "Footnote %{id}"
+    zh-CN: "脚注 %{id}"
+  source_document:
+    en: "Term · This document"
+    zh-CN: "术语 · 当前文档"
+  source_workspace:
+    en: "Term · Workspace glossary"
+    zh-CN: "术语 · 工作区词典"
+  glossary_summary:
+    en: "Glossary · %{count} terms"
+    zh-CN: "术语表 · %{count} 项定义"
+  expand:
+    en: "Expand"
+    zh-CN: "展开"
+  collapse:
+    en: "Collapse"
+    zh-CN: "收起"
+  edit_source:
+    en: "Edit"
+    zh-CN: "编辑源码"
+  jump_to_definition:
+    en: "Jump to definition →"
+    zh-CN: "跳转到定义 →"
+  close:
+    en: "Close"
+    zh-CN: "关闭"
+  missing_body:
+    en: "No definition body found."
+    zh-CN: "未找到定义正文。"

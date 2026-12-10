@@ -13,6 +13,7 @@ mod text;
 use std::collections::HashMap;
 
 use pica_buffer::TextSource;
+use pica_markdown::glossary::GlossaryIndex;
 use pica_markdown::{RedNode, SyntaxKind, SyntaxTree, normalize_label, outline};
 use serde_json::{Map, Value};
 
@@ -170,7 +171,10 @@ pub fn to_pandoc(
     options: &AstOptions,
 ) -> PandocDocument {
     let mut converter = Converter::new(tree, source, options);
-    let blocks = converter.blocks(&tree.root(), false);
+    let mut blocks = converter.blocks(&tree.root(), false);
+    if let Some(appendix) = converter.glossary_appendix() {
+        blocks.push(appendix);
+    }
     PandocDocument {
         value: node::document(converter.meta, blocks),
     }
@@ -201,6 +205,10 @@ struct Converter<'a, S: TextSource + ?Sized> {
     max_note_bytes: usize,
     /// A footnote definition is being converted.
     in_note: bool,
+    /// Suppresses glossary wrapping inside links, images, and headings.
+    suppress_glossary: bool,
+    /// Extracted `*[Term]: Definition` entries for graceful export degradation.
+    glossary: GlossaryIndex,
     depth: usize,
     in_cell: bool,
     meta: Map<String, Value>,
@@ -212,6 +220,11 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             .into_iter()
             .map(|item| (item.range.start.get(), item.slug))
             .collect();
+        let glossary = if tree.dialect().glossary {
+            GlossaryIndex::extract(tree, source, &[])
+        } else {
+            GlossaryIndex::default()
+        };
         let mut converter = Self {
             tree,
             source,
@@ -225,6 +238,8 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             note_bytes: 0,
             max_note_bytes: options.max_note_bytes,
             in_note: false,
+            suppress_glossary: false,
+            glossary,
             depth: 0,
             in_cell: false,
             meta: Map::new(),
@@ -233,6 +248,33 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             converter.collect_footnotes();
         }
         converter
+    }
+
+    fn glossary_appendix(&self) -> Option<Value> {
+        if self.glossary.entries.is_empty() {
+            return None;
+        }
+        let items: Vec<(Vec<Value>, Vec<Vec<Value>>)> = self
+            .glossary
+            .entries
+            .iter()
+            .map(|entry| {
+                let term = text::words(&entry.term);
+                let def = vec![vec![node::plain(text::words(&entry.definition))]];
+                (term, def)
+            })
+            .collect();
+        Some(node::div(
+            node::attr("glossary", &["pica-glossary"], &[]),
+            vec![
+                node::header(
+                    2,
+                    node::attr("glossary-heading", &["pica-glossary-heading"], &[]),
+                    vec![node::str_("Glossary")],
+                ),
+                node::definition_list(items),
+            ],
+        ))
     }
 
     /// Finds every footnote definition (they may sit inside containers); the
