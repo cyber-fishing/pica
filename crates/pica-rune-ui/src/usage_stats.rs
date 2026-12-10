@@ -23,8 +23,9 @@ use pica_settings::user_data_dir;
 use pica_workspace::{
     CollectDisposition, CollectProgress, DocumentId, MANAGED_MEDIA_DIR, MediaCollectPlan,
     MediaCollectReport, MediaGcReport, MediaVaultReport, VaultKindStats, WorkspaceConfig,
-    WorkspacePath, collect_scattered_media_with_progress, finalize_collected_originals,
-    gc_media_vault, plan_media_collection, scan_media_vault,
+    WorkspacePath, collect_scattered_media_with_progress,
+    finalize_collected_originals_with_protected, gc_media_vault, plan_media_collection,
+    scan_media_vault,
 };
 use rune::{Cursor, El, Icon, TextStyle, Waker, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Spinner};
@@ -550,6 +551,7 @@ impl WorkspaceStatsHost {
     pub(crate) fn start_finalize_originals(
         &mut self,
         source_rel_paths: Vec<String>,
+        protected_rel_paths: Vec<String>,
         disposition: CollectDisposition,
         mut report: MediaCollectReport,
     ) {
@@ -562,8 +564,13 @@ impl WorkspaceStatsHost {
         let finalize_tx = self.finalize_tx.clone();
         let waker = self.waker.clone();
         let _ = rune::task::spawn("pica-media-collect-finalize", move || {
-            let (cleaned, removed_dirs, warnings) =
-                finalize_collected_originals(&root, &source_rel_paths, disposition);
+            let (cleaned, removed_dirs, warnings) = finalize_collected_originals_with_protected(
+                &root,
+                &source_rel_paths,
+                &protected_rel_paths,
+                &[],
+                disposition,
+            );
             report.cleaned_originals = report.cleaned_originals.saturating_add(cleaned);
             report.removed_empty_dirs = report.removed_empty_dirs.saturating_add(removed_dirs);
             report.warnings.extend(warnings);
@@ -1296,9 +1303,9 @@ pub(crate) fn statistics_section_view<S: 'static>(
 
     let scattered_present = ws
         .and_then(|w| w.scattered_media.as_ref())
-        .is_some_and(|p| !p.is_empty());
+        .is_some_and(MediaCollectPlan::has_cleanup_work);
     let mut vault_card_slot = ws.and_then(|w| {
-        let scattered = w.scattered_media.as_ref().filter(|p| !p.is_empty());
+        let scattered = w.scattered_media.as_ref().filter(|p| p.has_cleanup_work());
         if w.media_vault.is_some() || scattered.is_some() {
             let fallback_vault = MediaVaultReport {
                 vault_dir: MANAGED_MEDIA_DIR.to_owned(),
@@ -1970,32 +1977,77 @@ fn media_vault_card<S: 'static>(
         );
 
     if let Some(plan) = scattered {
-        let collect_summary = i18n_text(
-            "media_vault.collect_summary",
-            &[
-                ("files".to_owned(), plan.total_files.to_string()),
-                ("notes".to_owned(), plan.affected_notes.len().to_string()),
-                ("size".to_owned(), format_bytes(plan.total_bytes)),
-            ],
-            &format!(
-                "{} files · {} notes · {}",
-                plan.total_files,
-                plan.affected_notes.len(),
-                format_bytes(plan.total_bytes)
-            ),
-        );
-        let breakdown = i18n_text(
-            "media_vault.collect_breakdown",
-            &[
-                ("images".to_owned(), plan.images.to_string()),
-                ("audio".to_owned(), plan.audio.to_string()),
-                ("video".to_owned(), plan.video.to_string()),
-            ],
-            &format!(
-                "Found scattered media ({} images · {} audio · {} video).",
-                plan.images, plan.audio, plan.video
-            ),
-        );
+        let (collect_summary, breakdown) = if plan.total_files == 0
+            && !plan.legacy_asset_dirs.is_empty()
+        {
+            let dirs_sample = plan
+                .legacy_asset_dirs
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            (
+                i18n_text(
+                    "media_vault.collect_summary_legacy_dirs",
+                    &[
+                        ("dirs".to_owned(), plan.legacy_asset_dirs.len().to_string()),
+                        (
+                            "files".to_owned(),
+                            plan.unreferenced_asset_files.to_string(),
+                        ),
+                    ],
+                    &format!(
+                        "{} legacy folders · {} leftover files",
+                        plan.legacy_asset_dirs.len(),
+                        plan.unreferenced_asset_files,
+                    ),
+                ),
+                i18n_text(
+                    "media_vault.collect_breakdown_legacy_dirs",
+                    &[
+                        ("dirs".to_owned(), dirs_sample.clone()),
+                        (
+                            "files".to_owned(),
+                            plan.unreferenced_asset_files.to_string(),
+                        ),
+                    ],
+                    &format!(
+                        "Found leftover media folders ({dirs_sample}) with {} unreferenced files that can be safely moved to Trash and removed.",
+                        plan.unreferenced_asset_files,
+                    ),
+                ),
+            )
+        } else {
+            (
+                i18n_text(
+                    "media_vault.collect_summary",
+                    &[
+                        ("files".to_owned(), plan.total_files.to_string()),
+                        ("notes".to_owned(), plan.affected_notes.len().to_string()),
+                        ("size".to_owned(), format_bytes(plan.total_bytes)),
+                    ],
+                    &format!(
+                        "{} files · {} notes · {}",
+                        plan.total_files,
+                        plan.affected_notes.len(),
+                        format_bytes(plan.total_bytes)
+                    ),
+                ),
+                i18n_text(
+                    "media_vault.collect_breakdown",
+                    &[
+                        ("images".to_owned(), plan.images.to_string()),
+                        ("audio".to_owned(), plan.audio.to_string()),
+                        ("video".to_owned(), plan.video.to_string()),
+                    ],
+                    &format!(
+                        "Found scattered media ({} images · {} audio · {} video).",
+                        plan.images, plan.audio, plan.video
+                    ),
+                ),
+            )
+        };
         let mode_label = if keep_originals {
             tr("media_vault.collect_keep_originals")
         } else {

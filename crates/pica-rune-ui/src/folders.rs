@@ -1,9 +1,9 @@
-//! Rune-native Folder Browser for exploring workspace folders in Gallery, List,
-//! and 3-column Miller Columns layouts without opening an editor per preview.
+//! Rune-native Folder Browser for exploring workspace folders in Gallery and
+//! List layouts without opening an editor per preview.
 //!
 //! Directory filtering delegates to [`pica_workspace::FileLister`] and
 //! [`pica_workspace::FolderViewRules`] (`.picaignore`, `@include .gitignore`,
-//! `@disable`, and default rule-file hiding) identically across all three views.
+//! `@disable`, and default rule-file hiding) identically across both views.
 //! Markdown excerpts reuse Pica's single CST (`pica_markdown::SyntaxTree` +
 //! `pica_editor::present_block`) over an 8 KiB bounded prefix, loaded
 //! asynchronously in batches of 4 via [`rune::task::spawn`] + [`rune::Waker`]
@@ -31,8 +31,8 @@ use pica_workspace::{
     WorkspaceSession, is_importable_media_path,
 };
 use rune::{
-    Color, Cursor, El, GrowthSpec, Key, KeyEvent, Live, ScrollSpec, Shadow, Span, Spring,
-    TextStyle, Tx, Waker, col, el, icon, oklch, rich, row, text,
+    Color, Cursor, El, GrowthSpec, Key, KeyEvent, Live, ScrollSpec, Shadow, Spring, TextStyle, Tx,
+    Waker, col, el, icon, oklch, row, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, glyphs};
 
@@ -45,14 +45,10 @@ pub(crate) const FOLDER_BROWSER_KEY: &str = "folder-browser";
 pub(crate) const FOLDER_GALLERY_SCROLL_KEY: &str = "folder-browser-gallery-scroll";
 /// Scroll viewport key for List mode.
 pub(crate) const FOLDER_LIST_SCROLL_KEY: &str = "folder-browser-list-scroll";
-/// Scroll viewport key for the middle column in Columns mode.
-pub(crate) const FOLDER_COLUMNS_SCROLL_KEY: &str = "folder-browser-columns-scroll";
 /// Virtual grid container key in Gallery mode.
 pub(crate) const FOLDER_GRID_KEY: &str = "folder-browser-grid";
 /// Virtual rows container key in List mode.
 pub(crate) const FOLDER_LIST_KEY: &str = "folder-browser-list";
-/// Three-column Miller container key in Columns mode.
-pub(crate) const FOLDER_COLUMNS_KEY: &str = "folder-browser-columns";
 /// Toolbar control keys.
 pub(crate) const FOLDER_MODE_SWITCH_KEY: &str = "folder-mode-switch";
 pub(crate) const FOLDER_SORT_KEY: &str = "folder-sort-toggle";
@@ -70,7 +66,6 @@ const PREVIEW_LINE_CHARS: usize = 160;
 const GALLERY_CARD_WIDTH: f32 = 248.0;
 const GALLERY_CARD_HEIGHT: f32 = 152.0;
 const LIST_ROW_HEIGHT: f32 = 32.0;
-const COLUMNS_ROW_HEIGHT: f32 = 28.0;
 const DEFAULT_GALLERY_COLUMNS: usize = 3;
 
 /// Stable Rune element key for a folder entry path (never contains `/`).
@@ -95,7 +90,6 @@ pub(crate) const fn active_scroll_key(mode: FolderViewMode) -> &'static str {
     match mode {
         FolderViewMode::Gallery => FOLDER_GALLERY_SCROLL_KEY,
         FolderViewMode::List => FOLDER_LIST_SCROLL_KEY,
-        FolderViewMode::Columns => FOLDER_COLUMNS_SCROLL_KEY,
     }
 }
 
@@ -105,20 +99,18 @@ pub(crate) enum FolderViewMode {
     #[default]
     Gallery,
     List,
-    Columns,
 }
 
 impl FolderViewMode {
-    /// All view modes in toolbar order (`1` / `2` / `3`).
-    pub(crate) const ALL: [Self; 3] = [Self::Gallery, Self::List, Self::Columns];
+    /// All view modes in toolbar order (`1` / `2`).
+    pub(crate) const ALL: [Self; 2] = [Self::Gallery, Self::List];
 
-    /// Zero-based index matching [`Self::ALL`] and [`SegmentedControl`].
+    /// Zero-based index matching [`Self::ALL`].
     #[must_use]
     pub(crate) const fn index(self) -> usize {
         match self {
             Self::Gallery => 0,
             Self::List => 1,
-            Self::Columns => 2,
         }
     }
 
@@ -129,7 +121,6 @@ impl FolderViewMode {
         match index {
             0 => Some(Self::Gallery),
             1 => Some(Self::List),
-            2 => Some(Self::Columns),
             _ => None,
         }
     }
@@ -140,7 +131,6 @@ impl FolderViewMode {
         match self {
             Self::Gallery => "folders.gallery",
             Self::List => "folders.list",
-            Self::Columns => "folders.columns",
         }
     }
 }
@@ -270,6 +260,7 @@ pub(crate) enum ExcerptBlockKind {
 
 /// Inline formatting range inside an [`ExcerptBlock`]'s UTF-8 text.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) struct ExcerptSpan {
     pub range: Range<usize>,
     pub style: RunStyle,
@@ -282,6 +273,7 @@ pub(crate) struct ExcerptBlock {
     pub quoted: bool,
     pub marker: Option<ListMarker>,
     pub text: String,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub spans: Vec<ExcerptSpan>,
 }
 
@@ -584,7 +576,7 @@ struct PreviewBatchResult {
 }
 
 /// Complete state of one Folder Browser page: remembered per-folder places,
-/// `.picaignore` rules, selection, Miller siblings, and bounded async previews.
+/// `.picaignore` rules, selection, and bounded async previews.
 pub(crate) struct FolderBrowserState {
     pub folder: String,
     pub mode: FolderViewMode,
@@ -592,7 +584,6 @@ pub(crate) struct FolderBrowserState {
     pub show_gitignored: bool,
     pub entries: Vec<FolderEntry>,
     pub selected: Option<usize>,
-    pub column_siblings: Vec<FolderEntry>,
     pub places: HashMap<String, FolderPlace>,
     pub previews: HashMap<String, MarkdownExcerpt>,
     pub rule_diagnostics: Option<String>,
@@ -640,7 +631,6 @@ impl FolderBrowserState {
             show_gitignored: false,
             entries: Vec::new(),
             selected: None,
-            column_siblings: Vec::new(),
             places: HashMap::new(),
             previews: HashMap::new(),
             rule_diagnostics: None,
@@ -778,8 +768,8 @@ impl FolderBrowserState {
         }
     }
 
-    /// Refreshes rules, entries, and Miller siblings from disk (call on
-    /// `FileChanges`, `.picaignore` edits, or `show_gitignored` changes).
+    /// Refreshes rules and entries from disk (call on `FileChanges`,
+    /// `.picaignore` edits, or `show_gitignored` changes).
     pub(crate) fn refresh(&mut self, workspace: &WorkspaceSession) {
         self.bind_workspace(workspace);
         let preferred = self.selected_path().map(str::to_owned);
@@ -827,7 +817,6 @@ impl FolderBrowserState {
                 Err(error) => {
                     self.error = Some(error.to_string());
                     self.entries.clear();
-                    self.column_siblings.clear();
                     self.selected = None;
                     self.workspace_paths.clear();
                     self.current_dir_path = None;
@@ -869,21 +858,6 @@ impl FolderBrowserState {
             }
         }
 
-        self.column_siblings = if let Some(dir) = &self.current_dir_path {
-            let parent = dir.parent();
-            let mut siblings: Vec<FolderEntry> = lister
-                .folder_for_browser(parent.as_ref(), &rules)
-                .unwrap_or_default()
-                .iter()
-                .filter(|e| e.kind == EntryKind::Directory)
-                .map(|e| folder_entry_from_tree(&root, e))
-                .collect();
-            sort_entries(&mut siblings, FolderSort::Name);
-            siblings
-        } else {
-            Vec::new()
-        };
-
         self.rules = Some(rules);
         self.selected = preferred_selected
             .and_then(|path| self.entries.iter().position(|e| e.path == path))
@@ -897,7 +871,7 @@ impl FolderBrowserState {
         }
     }
 
-    /// Switches layout mode (Gallery / List / Columns) and schedules previews.
+    /// Switches layout mode (Gallery / List) and schedules previews.
     pub(crate) fn set_mode(&mut self, mode: FolderViewMode) -> bool {
         if self.mode == mode {
             return false;
@@ -928,8 +902,8 @@ impl FolderBrowserState {
         true
     }
 
-    /// Keeps current folder, entries, selection, siblings, remembered places, and
-    /// cached previews intact across renames/moves from `old` to `new`.
+    /// Keeps current folder, entries, selection, remembered places, and cached
+    /// previews intact across renames/moves from `old` to `new`.
     pub(crate) fn rebase_path(&mut self, old: &str, new: &str) {
         let mut changed = false;
         if let Some(rebased) = rebase_relative_path(&self.folder, old, new) {
@@ -939,9 +913,6 @@ impl FolderBrowserState {
         }
         for entry in &mut self.entries {
             changed |= rebase_entry(entry, old, new);
-        }
-        for sibling in &mut self.column_siblings {
-            changed |= rebase_entry(sibling, old, new);
         }
         for (mut key, mut place) in std::mem::take(&mut self.places) {
             if let Some(rebased) = rebase_relative_path(&key, old, new) {
@@ -1032,21 +1003,13 @@ impl FolderBrowserState {
     }
 
     fn schedule_initial_previews(&mut self) {
-        match self.mode {
-            FolderViewMode::Gallery => {
-                let range = if self.visible_range.is_empty() {
-                    0..self.entries.len().min(PREVIEW_BATCH_SIZE * 3)
-                } else {
-                    self.visible_range.clone()
-                };
-                self.request_previews_for_range(range);
-            }
-            FolderViewMode::Columns => {
-                if let Some(idx) = self.selected {
-                    self.request_previews_for_range(idx..idx.saturating_add(1));
-                }
-            }
-            FolderViewMode::List => {}
+        if self.mode == FolderViewMode::Gallery {
+            let range = if self.visible_range.is_empty() {
+                0..self.entries.len().min(PREVIEW_BATCH_SIZE * 3)
+            } else {
+                self.visible_range.clone()
+            };
+            self.request_previews_for_range(range);
         }
     }
 
@@ -1149,7 +1112,7 @@ impl FolderBrowserState {
         changed
     }
 
-    /// Handles keyboard navigation (`1`/`2`/`3`, arrows, `Home`/`End`, `Enter`,
+    /// Handles keyboard navigation (`1`/`2`, arrows, `Home`/`End`, `Enter`,
     /// `Backspace`).
     #[cfg(test)]
     pub(crate) fn handle_key(&mut self, event: &KeyEvent) -> Option<FolderAction> {
@@ -1174,14 +1137,8 @@ impl FolderBrowserState {
                 self.set_mode(FolderViewMode::List);
                 (true, None)
             }
-            Key::Text(s) if s == "3" => {
-                self.set_mode(FolderViewMode::Columns);
-                (true, None)
-            }
             Key::Enter => (true, self.activate_selected()),
             Key::Backspace => (true, self.go_parent_action()),
-            Key::Left if self.mode == FolderViewMode::Columns => (true, self.go_parent_action()),
-            Key::Right if self.mode == FolderViewMode::Columns => (true, self.activate_selected()),
             Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End => {
                 if self.entries.is_empty() {
                     return (true, None);
@@ -1202,9 +1159,6 @@ impl FolderBrowserState {
                     _ => last,
                 };
                 self.selected = Some(next);
-                if self.mode == FolderViewMode::Columns && self.visible {
-                    self.request_previews_for_range(next..next + 1);
-                }
                 (true, None)
             }
             _ => (false, None),
@@ -1227,14 +1181,11 @@ impl FolderBrowserState {
     }
 
     /// Selects `path` and returns the [`FolderAction`] triggered by a single or
-    /// double click under the active layout mode and [`FileOpenGesture`].
+    /// double click under the active [`FileOpenGesture`].
     pub(crate) fn click_entry(&mut self, path: &str, double_click: bool) -> Option<FolderAction> {
         let index = self.entries.iter().position(|e| e.path == path)?;
         self.selected = Some(index);
         let kind = self.entries[index].kind;
-        if self.mode == FolderViewMode::Columns && self.visible {
-            self.request_previews_for_range(index..index + 1);
-        }
         if double_click {
             return Some(match kind {
                 FolderEntryKind::Directory => FolderAction::OpenFolder(path.to_owned()),
@@ -1244,8 +1195,7 @@ impl FolderBrowserState {
                 },
             });
         }
-        if self.mode == FolderViewMode::Columns || self.open_gesture == FileOpenGesture::DoubleClick
-        {
+        if self.open_gesture == FileOpenGesture::DoubleClick {
             return None;
         }
         if kind == FolderEntryKind::Directory {
@@ -1259,7 +1209,7 @@ impl FolderBrowserState {
 }
 
 /// Builds the complete Rune-native Folder Browser view (header + Gallery / List
-/// / Columns layout).
+/// layout).
 pub(crate) fn view<S: 'static>(
     state: &S,
     theme: WorkbenchTheme,
@@ -1273,7 +1223,7 @@ pub(crate) fn view<S: 'static>(
 
     let content = if let Some(err) = &browser.error {
         error_view(err, &browser.folder, theme, &kit, on_action.clone())
-    } else if browser.entries.is_empty() && browser.mode != FolderViewMode::Columns {
+    } else if browser.entries.is_empty() {
         empty_folder_view(&browser.folder, theme, &kit, on_action.clone())
     } else {
         match browser.mode {
@@ -1282,9 +1232,6 @@ pub(crate) fn view<S: 'static>(
             }
             FolderViewMode::List => {
                 list_view(browser, theme, kit, read, write.clone(), on_action.clone())
-            }
-            FolderViewMode::Columns => {
-                columns_view(browser, theme, kit, read, write.clone(), on_action.clone())
             }
         }
     };
@@ -1796,7 +1743,7 @@ fn gallery_card<S: 'static>(
     if let Some(ex) = excerpt
         && !ex.blocks.is_empty()
     {
-        body = body.child(excerpt_view(ex, Some(&entry.name), theme, true));
+        body = body.child(excerpt_view(ex, Some(&entry.name), theme));
     } else if !is_dir && !entry.modified_label.is_empty() {
         body = body.child(
             col().grow(1.0).justify_end().child(
@@ -1989,298 +1936,6 @@ fn list_view<S: 'static>(
         .child(rows)
 }
 
-fn columns_view<S: 'static>(
-    browser: &FolderBrowserState,
-    theme: WorkbenchTheme,
-    kit: Kit,
-    read: impl Fn(&S) -> &FolderBrowserState + Clone + 'static,
-    write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
-    on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
-) -> El {
-    let mut miller = row()
-        .key(FOLDER_COLUMNS_KEY)
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .min_w(0.0);
-
-    // Column 1: Parent / sibling folders (shown when inside a subfolder).
-    if !browser.column_siblings.is_empty() {
-        let parent_path = parent_folder(&browser.folder);
-        let parent_label = if parent_path.is_empty() {
-            if browser.workspace_name.is_empty() {
-                tr("files.workspace_root")
-            } else {
-                browser.workspace_name.clone()
-            }
-        } else {
-            parent_path
-                .rsplit('/')
-                .next()
-                .unwrap_or(&parent_path)
-                .to_owned()
-        };
-        let parent_action = on_action.clone();
-        let mut sib_col = col()
-            .key("folder-columns-siblings")
-            .w(200.0)
-            .h_full()
-            .min_h(0.0)
-            .pr(8.0)
-            .gap(2.0)
-            .border_sides([0.0, 1.0, 0.0, 0.0], theme.rule)
-            .scroll(ScrollSpec {
-                stick_bottom: false,
-            })
-            .child(
-                row()
-                    .key("folder-columns-parent-header")
-                    .role("button")
-                    .w_full()
-                    .px(8.0)
-                    .py(6.0)
-                    .radius(6.0)
-                    .items_center()
-                    .gap(6.0)
-                    .cursor(Cursor::Pointer)
-                    .hover_fill(theme.hover)
-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-                        parent_action(s, FolderAction::OpenFolder(parent_path.clone()), tx);
-                    })
-                    .child(text("‹").font(theme.detail).color(theme.muted))
-                    .child(
-                        text(parent_label)
-                            .font(TextStyle::new(12.0, 600.0).lh(16.0))
-                            .color(theme.muted)
-                            .truncate(),
-                    ),
-            );
-
-        for (idx, sibling) in browser.column_siblings.iter().enumerate() {
-            let active = sibling.path == browser.folder;
-            let (sib_path, sib_action) = (sibling.path.clone(), on_action.clone());
-            sib_col = sib_col.child(
-                row()
-                    .key(format!("folder-sibling-{idx}"))
-                    .role("button")
-                    .label(sibling.name.clone())
-                    .w_full()
-                    .h(32.0)
-                    .px(8.0)
-                    .gap(6.0)
-                    .radius(6.0)
-                    .items_center()
-                    .justify_between()
-                    .cursor(Cursor::Pointer)
-                    .fill(if active {
-                        theme.active_tab
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover_fill(theme.hover)
-                    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-                        sib_action(s, FolderAction::OpenFolder(sib_path.clone()), tx);
-                    })
-                    .child(
-                        text(&sibling.name)
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .font(theme.ui)
-                            .color(if active { theme.ink } else { theme.muted })
-                            .truncate(),
-                    )
-                    .child(text("›").font(theme.detail).color(theme.muted)),
-            );
-        }
-        miller = miller.child(sib_col);
-    }
-
-    // Column 2: Current folder entries.
-    let middle = if browser.entries.is_empty() {
-        col()
-            .grow(1.0)
-            .min_w(180.0)
-            .h_full()
-            .child(empty_folder_view(
-                &browser.folder,
-                theme,
-                &kit,
-                on_action.clone(),
-            ))
-    } else {
-        let col_action = on_action.clone();
-        col()
-            .grow(1.0)
-            .min_w(180.0)
-            .h_full()
-            .min_h(0.0)
-            .px(8.0)
-            .child(virtual_entry_list(
-                browser,
-                FOLDER_COLUMNS_SCROLL_KEY,
-                "folder-columns-list",
-                COLUMNS_ROW_HEIGHT,
-                read,
-                move |fb, entry| {
-                    let selected = fb.selected_path() == Some(entry.path.as_str());
-                    let mut r = row()
-                        .role("option")
-                        .label(entry.name.clone())
-                        .w_full()
-                        .h(COLUMNS_ROW_HEIGHT)
-                        .px(8.0)
-                        .gap(8.0)
-                        .radius(6.0)
-                        .items_center()
-                        .cursor(Cursor::Pointer)
-                        .fill(if selected {
-                            theme.active_tab
-                        } else {
-                            Color::TRANSPARENT
-                        })
-                        .hover_fill(theme.hover)
-                        .child(entry_icon_el(entry.kind, 14.0, theme))
-                        .child(
-                            text(&entry.name)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .font(theme.tree_row_font(selected))
-                                .color(theme.ink)
-                                .truncate(),
-                        );
-                    if entry.kind == FolderEntryKind::Directory {
-                        r = r.child(text("›").font(theme.detail).color(theme.muted));
-                    }
-                    wire_entry_clicks(r, entry.path.clone(), write.clone(), col_action.clone())
-                },
-            ))
-    };
-
-    // Column 3: Live right-hand Markdown excerpt / folder summary preview pane.
-    miller
-        .child(middle)
-        .child(columns_preview_pane(browser, theme, &kit, on_action))
-}
-
-fn columns_preview_pane<S: 'static>(
-    browser: &FolderBrowserState,
-    theme: WorkbenchTheme,
-    kit: &Kit,
-    on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
-) -> El {
-    let mut pane = col()
-        .key("folder-columns-preview")
-        .w_frac(0.38)
-        .min_w(220.0)
-        .h_full()
-        .min_h(0.0)
-        .px(16.0)
-        .py(12.0)
-        .gap(10.0)
-        .fill(theme.paper)
-        .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule)
-        .scroll(ScrollSpec {
-            stick_bottom: false,
-        });
-
-    let Some(entry) = browser.selected_entry() else {
-        return pane.child(
-            text(count_label(browser.entries.len()))
-                .font(theme.detail)
-                .color(theme.muted),
-        );
-    };
-
-    let excerpt = browser.previews.get(&entry.path);
-    let is_dir = entry.kind == FolderEntryKind::Directory;
-    let open_path = entry.path.clone();
-    let open_btn = Button::new(tr(if is_dir {
-        "folders.enter"
-    } else {
-        "folders.open_file"
-    }))
-    .variant(ButtonVariant::Submit)
-    .control_size(ControlSize::Small)
-    .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-        let action = if is_dir {
-            FolderAction::OpenFolder(open_path.clone())
-        } else {
-            FolderAction::OpenFile {
-                path: open_path.clone(),
-                preview: false,
-            }
-        };
-        on_action(s, action, tx);
-    })
-    .build(kit)
-    .key("folder-preview-open");
-
-    let mut meta = row()
-        .w_full()
-        .items_center()
-        .flex_wrap()
-        .gap(8.0)
-        .child(entry_icon_el(entry.kind, 15.0, theme))
-        .child(
-            text(entry.kind.label())
-                .font(theme.detail)
-                .color(theme.muted),
-        );
-    if is_dir {
-        if let Some(n) = entry
-            .child_count
-            .or_else(|| excerpt.and_then(|ex| ex.child_count))
-        {
-            meta = meta.child(text(count_label(n)).font(theme.detail).color(theme.muted));
-        }
-    } else if let Some(size) = entry.size_bytes {
-        meta = meta.child(
-            text(format_size_bytes(size))
-                .font(theme.detail)
-                .color(theme.muted),
-        );
-    }
-    if !entry.modified_label.is_empty() {
-        meta = meta.child(
-            text(&entry.modified_label)
-                .font(theme.detail)
-                .color(theme.muted),
-        );
-    }
-
-    pane = pane
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(&entry.name)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .font(TextStyle::new(16.0, 620.0).lh(22.0))
-                        .color(theme.ink)
-                        .truncate(),
-                )
-                .child(open_btn),
-        )
-        .child(meta)
-        .child(
-            text(&entry.path)
-                .font(theme.detail)
-                .color(theme.muted)
-                .truncate(),
-        );
-
-    if let Some(ex) = excerpt
-        && !ex.blocks.is_empty()
-    {
-        pane = pane.child(excerpt_view(ex, None, theme, false));
-    }
-    pane
-}
-
 fn strip_numeric_prefix(name: &str) -> &str {
     let trimmed = name.trim();
     let stripped = trimmed
@@ -2293,14 +1948,9 @@ fn strip_numeric_prefix(name: &str) -> &str {
     }
 }
 
-fn excerpt_view(
-    excerpt: &MarkdownExcerpt,
-    card_title: Option<&str>,
-    theme: WorkbenchTheme,
-    compact: bool,
-) -> El {
-    // In compact Gallery cards, drop a leading heading that repeats the folder's
-    // own title (e.g. `01-计算机系统导论` -> `# 计算机系统导论`) and cap at 3 calm lines.
+fn excerpt_view(excerpt: &MarkdownExcerpt, card_title: Option<&str>, theme: WorkbenchTheme) -> El {
+    // Drop a leading heading that repeats the folder's own title (e.g.
+    // `01-计算机系统导论` -> `# 计算机系统导论`) and cap at 3 calm lines.
     let norm_title = card_title
         .map(|t| strip_numeric_prefix(t.strip_suffix(".md").unwrap_or(t)).to_ascii_lowercase());
     let filtered: Vec<&ExcerptBlock> = excerpt
@@ -2308,8 +1958,7 @@ fn excerpt_view(
         .iter()
         .enumerate()
         .filter(|(idx, block)| {
-            if compact
-                && *idx == 0
+            if *idx == 0
                 && excerpt.blocks.len() > 1
                 && let Some(title) = norm_title.as_deref()
             {
@@ -2320,101 +1969,40 @@ fn excerpt_view(
             }
             true
         })
-        .take(if compact { 3 } else { PREVIEW_MAX_BLOCKS })
+        .take(3)
         .map(|(_, b)| b)
         .collect();
 
     let wrap_prose = filtered.len() <= 2;
-    let mut stack = col()
-        .w_full()
-        .min_w(0.0)
-        .min_h(0.0)
-        .pt(if compact { 2.0 } else { 6.0 })
-        .gap(if compact { 4.0 } else { 6.0 });
-    if !compact {
-        stack = stack.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55));
-    }
+    let mut stack = col().w_full().min_w(0.0).min_h(0.0).pt(2.0).gap(4.0);
     for block in filtered {
-        stack = stack.child(excerpt_block_view(block, wrap_prose, compact, theme));
+        stack = stack.child(excerpt_block_view(block, wrap_prose, theme));
     }
     stack
 }
 
-fn excerpt_block_view(
-    block: &ExcerptBlock,
-    wrap_prose: bool,
-    compact: bool,
-    theme: WorkbenchTheme,
-) -> El {
+fn excerpt_block_view(block: &ExcerptBlock, wrap_prose: bool, theme: WorkbenchTheme) -> El {
     let is_heading = matches!(block.kind, ExcerptBlockKind::Heading { .. });
     let is_code = matches!(block.kind, ExcerptBlockKind::Code);
-    let base_font = if compact {
-        if is_code {
-            TextStyle::new(11.0, 400.0).lh(16.0).mono()
-        } else if is_heading {
-            TextStyle::new(11.5, 520.0).lh(17.0)
-        } else {
-            TextStyle::new(11.5, 400.0).lh(17.5)
-        }
+    let base_font = if is_code {
+        TextStyle::new(11.0, 400.0).lh(16.0).mono()
     } else if is_heading {
-        TextStyle::new(14.0, 620.0).lh(20.0)
-    } else if is_code {
-        TextStyle::new(12.5, 400.0).lh(18.0).mono()
+        TextStyle::new(11.5, 520.0).lh(17.0)
     } else {
-        TextStyle::new(13.0, 400.0).lh(19.0)
-    };
-    let spans: Vec<Span> = if compact {
-        // Keep compact card thumbnails serene and uniform — avoid loud blue link splashes.
-        Vec::new()
-    } else {
-        block
-            .spans
-            .iter()
-            .filter(|s| s.range.start < s.range.end && s.range.end <= block.text.len())
-            .map(|s| {
-                let mut out = Span::new(s.range.start, s.range.end);
-                if s.style.contains(RunStyle::STRONG) {
-                    out = out.bold();
-                }
-                if s.style.contains(RunStyle::EMPHASIS) {
-                    out = out.italic();
-                }
-                if s.style.contains(RunStyle::CODE) {
-                    out = out.mono().color(theme.syntax.code).bg(theme.sunken, 2.0);
-                }
-                if s.style.contains(RunStyle::LINK) {
-                    out = out.color(theme.syntax.link);
-                }
-                if s.style.contains(RunStyle::STRIKETHROUGH) {
-                    out = out.color(theme.muted.alpha(0.65));
-                }
-                out
-            })
-            .collect()
+        TextStyle::new(11.5, 400.0).lh(17.5)
     };
 
-    let mut content = if spans.is_empty() {
-        text(&block.text)
-    } else {
-        rich(&block.text, spans)
-    }
-    .grow(1.0)
-    .min_w(0.0)
-    .font(base_font)
-    .color(if compact {
-        if is_heading {
+    // Keep Gallery card thumbnails serene and uniform — avoid loud link splashes.
+    let mut content = text(&block.text)
+        .grow(1.0)
+        .min_w(0.0)
+        .font(base_font)
+        .color(if is_heading {
             theme.ink.alpha(0.84)
         } else {
             theme.muted.alpha(0.92)
-        }
-    } else if is_heading {
-        theme.ink
-    } else {
-        theme.muted
-    });
-    content = if !compact {
-        content.wrap().max_lines(3)
-    } else if wrap_prose && !is_heading && block.marker.is_none() {
+        });
+    content = if wrap_prose && !is_heading && block.marker.is_none() {
         content.wrap().max_lines(2)
     } else {
         content.truncate()
@@ -2427,14 +2015,9 @@ fn excerpt_block_view(
     });
     let mut line = row().w_full().min_w(0.0).gap(5.0).items_start();
     if block.quoted {
-        line = line.pl(7.0).border_sides(
-            [0.0, 0.0, 0.0, 1.5],
-            if compact {
-                theme.rule.alpha(0.85)
-            } else {
-                theme.accent.alpha(0.45)
-            },
-        );
+        line = line
+            .pl(7.0)
+            .border_sides([0.0, 0.0, 0.0, 1.5], theme.rule.alpha(0.85));
     }
     if let Some(marker) = marker_label {
         line = line.child(text(marker).font(base_font).color(theme.muted.alpha(0.75)));
@@ -2528,22 +2111,25 @@ mod tests {
     }
 
     #[test]
-    fn gallery_list_columns_switching_and_keyboard_shortcuts() {
+    fn gallery_and_list_switching_and_keyboard_shortcuts() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("note.md"), "# Note").unwrap();
         let session = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).unwrap();
         let mut browser = FolderBrowserState::new(&session);
 
         assert_eq!(browser.mode, FolderViewMode::Gallery);
+        assert_eq!(
+            FolderViewMode::ALL,
+            [FolderViewMode::Gallery, FolderViewMode::List]
+        );
         assert_eq!(FolderViewMode::from_index(0), Some(FolderViewMode::Gallery));
         assert_eq!(FolderViewMode::from_index(1), Some(FolderViewMode::List));
-        assert_eq!(FolderViewMode::from_index(2), Some(FolderViewMode::Columns));
-        assert_eq!(FolderViewMode::from_index(3), None);
+        assert_eq!(FolderViewMode::from_index(2), None);
 
         assert_eq!(browser.handle_key(&key(Key::Text("2".into()))), None);
         assert_eq!(browser.mode, FolderViewMode::List);
-        assert_eq!(browser.handle_key(&key(Key::Text("3".into()))), None);
-        assert_eq!(browser.mode, FolderViewMode::Columns);
+        assert!(!browser.dispatch_key(&key(Key::Text("3".into()))).0);
+        assert_eq!(browser.mode, FolderViewMode::List);
         assert_eq!(browser.handle_key(&key(Key::Text("1".into()))), None);
         assert_eq!(browser.mode, FolderViewMode::Gallery);
 
@@ -2635,13 +2221,15 @@ mod tests {
             ["论文.pdf"]
         );
 
-        browser.set_mode(FolderViewMode::Columns);
-        let sibs: Vec<&str> = browser
-            .column_siblings
-            .iter()
-            .map(|e| e.name.as_str())
-            .collect();
-        assert_eq!(sibs, ["笔记", "资料"]);
+        browser.set_mode(FolderViewMode::List);
+        assert_eq!(
+            browser
+                .entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            ["论文.pdf"]
+        );
 
         browser.set_show_gitignored(&session, true);
         assert_eq!(
@@ -2800,7 +2388,7 @@ mod tests {
         browser.set_sort(FolderSort::Recent);
         browser.scroll_live.snap(142.5);
         browser.open_folder(&session, "notes");
-        browser.set_mode(FolderViewMode::Columns);
+        browser.set_mode(FolderViewMode::Gallery);
         assert_eq!(browser.folder, "notes");
         assert_eq!(browser.selected_path(), Some("notes/n.md"));
 
@@ -2808,16 +2396,10 @@ mod tests {
         browser.rebase_path("notes", "renamed");
         assert_eq!(browser.folder, "renamed");
         assert_eq!(browser.selected_path(), Some("renamed/n.md"));
-        assert_eq!(browser.mode, FolderViewMode::Columns);
+        assert_eq!(browser.mode, FolderViewMode::Gallery);
         assert_eq!(
             browser.places.get("").and_then(|p| p.selected.as_deref()),
             Some("renamed")
-        );
-        assert!(
-            browser
-                .column_siblings
-                .iter()
-                .any(|s| s.path == "notes-other")
         );
 
         browser.refresh(&session);
@@ -2834,7 +2416,7 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_navigation_and_columns_miller_arrows() {
+    fn keyboard_navigation_and_parent_backspace() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir(dir.path().join("sub")).unwrap();
         for idx in 0..5 {
@@ -2865,17 +2447,13 @@ mod tests {
         browser.open_folder(&session, "sub");
         fs::write(dir.path().join("sub/inside.md"), "# Inside").unwrap();
         browser.refresh(&session);
-        browser.set_mode(FolderViewMode::Columns);
+        browser.set_mode(FolderViewMode::List);
         assert_eq!(
-            browser.handle_key(&key(Key::Right)),
+            browser.handle_key(&key(Key::Enter)),
             Some(FolderAction::OpenFile {
                 path: "sub/inside.md".to_owned(),
                 preview: false
             })
-        );
-        assert_eq!(
-            browser.handle_key(&key(Key::Left)),
-            Some(FolderAction::OpenFolder(String::new()))
         );
         assert_eq!(
             browser.handle_key(&key(Key::Backspace)),
@@ -2950,7 +2528,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_rune_runtime_renders_all_three_modes_and_virtualizes_gallery() {
+    fn headless_rune_runtime_renders_gallery_and_list_and_virtualizes_gallery() {
         struct Harness {
             browser: FolderBrowserState,
             actions: Vec<FolderAction>,
@@ -2991,6 +2569,10 @@ mod tests {
         rt.frame(0.0);
         rt.frame(1.0 / 60.0);
 
+        assert!(rt.find("folder-mode-0").is_some());
+        assert!(rt.find("folder-mode-1").is_some());
+        assert!(rt.find("folder-mode-2").is_none());
+
         let mounted_cards = rt
             .elements()
             .into_iter()
@@ -3024,7 +2606,10 @@ mod tests {
 
         rt.key(key(Key::Text("3".into())));
         rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.browser.mode, FolderViewMode::Columns);
-        assert!(rt.find("folder-columns-preview").is_some());
+        assert_eq!(rt.state.browser.mode, FolderViewMode::List);
+
+        rt.key(key(Key::Text("1".into())));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.browser.mode, FolderViewMode::Gallery);
     }
 }

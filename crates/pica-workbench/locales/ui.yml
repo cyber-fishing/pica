@@ -1667,8 +1667,8 @@ settings:
     en: "Backup & Sync"
     zh-CN: "备份与同步"
   plugin_backup_sync_description:
-    en: "Content-addressed automatic workspace backup and 3-way sync (Local / S3 / WebDAV), configured in Settings."
-    zh-CN: "内容寻址去重自动备份与多端三向同步（本地目录 / S3 / WebDAV），启用后可在设置页配置自动备份。"
+    en: "Built-in deduplicated local backup to Documents/Pica Backups (manual or scheduled, plus optional S3 / WebDAV)."
+    zh-CN: "内置内容寻址去重本地备份（默认备份至 Documents/Pica Backups，支持手动与定时快照，亦可选 S3 / WebDAV）。"
   plugin_backup_sync_use:
     en: "Settings → Backup & Sync"
     zh-CN: "设置 → 备份与同步"
@@ -4841,8 +4841,8 @@ sync:
     en: "Backup & Sync"
     zh-CN: "备份与同步"
   subtitle:
-    en: "Content-addressed deduplicated snapshots for notes & media."
-    zh-CN: "内容寻址去重备份，大图片零冗余存储，支持可选端到端加密。"
+    en: "Fast, unencrypted content-addressed snapshots for notes & media. Defaults to Documents/Pica Backups."
+    zh-CN: "高速免加密内容寻址去重备份，大图片零冗余存储，默认备份到本地 Documents/Pica Backups。"
   backend_label:
     en: "Storage Target"
     zh-CN: "存储目标"
@@ -4891,6 +4891,9 @@ sync:
   browse_folder:
     en: "Choose…"
     zh-CN: "选择…"
+  reset_default_local:
+    en: "Use Default Folder"
+    zh-CN: "使用默认目录"
   e2ee_toggle:
     en: "End-to-End Encryption (ChaCha20-Poly1305)"
     zh-CN: "端到端加密（ChaCha20-Poly1305）"
@@ -4898,8 +4901,8 @@ sync:
     en: "Encryption Passphrase"
     zh-CN: "加密口令"
   keychain_hint:
-    en: "Credentials and passphrase stay in your OS Keychain — never written to the workspace."
-    zh-CN: "密钥与加密口令仅保存在系统钥匙串中，不会写入工作区文件。"
+    en: "Remote access keys stay in your OS Keychain — never written to the workspace."
+    zh-CN: "远端访问密钥仅保存在系统钥匙串中，不会写入工作区文件。"
   save_config:
     en: "Save Target"
     zh-CN: "保存配置"
@@ -5049,6 +5052,9 @@ media_vault:
   scattered_banner_text:
     en: "%{files} scattered media files (%{size}) referenced in %{notes} notes can be consolidated into .pica-assets/"
     zh-CN: "检测到 %{files} 个散落媒体文件（%{size}，涉及 %{notes} 篇笔记），可一键收纳到统一资源库 .pica-assets/"
+  scattered_banner_legacy_dirs:
+    en: "%{dirs} leftover media folders (%{sample}) can be cleaned up now that media is consolidated."
+    zh-CN: "检测到 %{dirs} 个可清理的旧媒体目录（%{sample}），可一键移入回收站并清除空目录。"
   scattered_banner_collect:
     en: "Consolidate Now"
     zh-CN: "一键收纳"
@@ -5064,9 +5070,15 @@ media_vault:
   collect_summary:
     en: "%{files} files · %{notes} notes · %{size}"
     zh-CN: "%{files} 个文件 · %{notes} 篇笔记 · %{size}"
+  collect_summary_legacy_dirs:
+    en: "%{dirs} legacy folders · %{files} leftover files"
+    zh-CN: "%{dirs} 个旧目录 · %{files} 个残留文件"
   collect_breakdown:
     en: "Found scattered media outside .pica-assets/ (%{images} images · %{audio} audio · %{video} video). Consolidating imports them by kind, deduplicates by SHA-256, and rewrites Markdown links cleanly (open notes support Undo)."
     zh-CN: "检测到位于 .pica-assets/ 之外的媒体文件（图片 %{images} · 音频 %{audio} · 视频 %{video}）。收纳后将按类型存入资源库、按内容哈希去重，并无损重写笔记链接（已打开笔记支持撤销）。"
+  collect_breakdown_legacy_dirs:
+    en: "Found leftover media-only folders (%{dirs}) containing %{files} unreferenced files. Cleaning moves any leftovers to Trash and removes the old folders."
+    zh-CN: "检测到已收纳完成但残留的旧媒体目录（%{dirs}，内含 %{files} 个未引用文件）。点击整理将安全移入回收站并清除旧目录。"
   collect_trash_originals:
     en: "Move originals to Trash"
     zh-CN: "原文件移入回收站"
@@ -5082,6 +5094,9 @@ media_vault:
   collect_toast_done:
     en: "Consolidated %{files} media files (%{dedup} deduplicated) and rewrote %{links} links across %{notes} notes."
     zh-CN: "已收纳 %{files} 个媒体文件（去重 %{dedup} 个），重写 %{notes} 篇笔记中的 %{links} 处链接。"
+  collect_toast_dirs_only:
+    en: "Cleaned %{dirs} legacy media folders (%{files} leftover files moved to Trash)."
+    zh-CN: "已清理 %{dirs} 个旧媒体目录（%{files} 个未引用残留文件已移入回收站）。"
   collect_toast_none:
     en: "No scattered media found outside .pica-assets/."
     zh-CN: "没有发现位于 .pica-assets/ 之外的散落媒体文件。"
@@ -5101,20 +5116,23 @@ media_vault:
     en: "Cleaning original files (%{done}/%{total})…"
     zh-CN: "正在整理原文件（%{done}/%{total}）…"
   auto_backup_title:
-    en: "Automatic background backup"
-    zh-CN: "自动后台备份"
+    en: "Scheduled automatic backup"
+    zh-CN: "定时自动备份"
   auto_backup_hint:
-    en: "Quietly snapshots modified notes and media in the background at the chosen interval."
-    zh-CN: "按设定间隔在后台静默增量备份改动过的笔记与媒体，无需手动操作。"
+    en: "Manual backup is ready anytime. Turn this on to quietly snapshot changes in the background on a schedule."
+    zh-CN: "默认手动点击「立即备份」；开启后将按设定间隔在后台静默增量备份。"
   auto_backup_interval:
     en: "Backup interval"
-    zh-CN: "自动备份间隔"
+    zh-CN: "定时备份间隔"
   auto_backup_every_mins:
     en: "%{mins} min"
     zh-CN: "%{mins} 分钟"
   auto_backup_every_hour:
     en: "1 hour"
     zh-CN: "1 小时"
+  auto_backup_every_hours:
+    en: "%{hours} hours"
+    zh-CN: "%{hours} 小时"
   auto_backup_status_on:
     en: "Auto-backup active (every %{mins} min)"
     zh-CN: "自动备份已开启（每 %{mins} 分钟检查改动）"

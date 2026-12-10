@@ -3213,7 +3213,7 @@ fn audit_backup_and_sync_in_settings_dark_and_light() {
     let mut rt = boot_strict(state, (1280.0, 820.0), true);
     rt.frame(1.0 / 60.0);
 
-    // Open Settings -> Backup & Sync (dynamically plugged in by the official `backup_sync` plugin).
+    // Open Settings -> Backup & Sync (enabled by default; immediately ready with default local Documents backup).
     rt.click(crate::workbench_chrome::ACTIVITY_SETTINGS_KEY);
     rt.frame(1.0 / 60.0);
     rt.click("settings-nav-backup");
@@ -3222,7 +3222,7 @@ fn audit_backup_and_sync_in_settings_dark_and_light() {
         if rt
             .elements()
             .iter()
-            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-config-form"))
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-dashboard"))
         {
             break;
         }
@@ -3232,24 +3232,63 @@ fn audit_backup_and_sync_in_settings_dark_and_light() {
         rt.elements()
             .iter()
             .any(|e| !e.exiting && e.key.as_deref() == Some("sync-auto-backup-switch")),
-        "Backup & Sync Settings section must expose automatic background backup switch"
+        "Backup & Sync Settings section must expose scheduled backup switch"
     );
     assert!(
         rt.elements()
             .iter()
-            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-config-form")),
-        "unconfigured workspace must show Backup & Sync setup form inside Settings"
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-dashboard")),
+        "default workspace must immediately show ready-to-use local Backup dashboard"
     );
-    audit_runtime(&rt).assert_clean("sync-settings-setup-dark");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-backup-now-btn")),
+        "Backup dashboard must immediately offer Backup Now button"
+    );
+    audit_runtime(&rt).assert_clean("sync-settings-dashboard-dark");
 
-    // Switch through WebDAV & LocalDir tabs and audit Light mode too.
+    // Toggle scheduled auto-backup ON and verify the 1-hour interval selector appears cleanly.
+    rt.click("sync-auto-backup-switch");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-auto-interval-60")),
+        "enabling scheduled backup must reveal hourly interval pill"
+    );
+    audit_runtime(&rt).assert_clean("sync-settings-scheduled-dark");
+
+    // Open Configure form: Local Folder first & default, zero E2EE encryption toggle.
+    rt.click("sync-edit-config-btn");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-config-form")),
+        "clicking configure must show storage target form"
+    );
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-e2ee-switch")),
+        "backup config form must stay fast & unencrypted (no E2EE toggle)"
+    );
+    audit_runtime(&rt).assert_clean("sync-settings-local-dark");
+
+    // Switch through S3 & WebDAV tabs and audit Light mode too.
+    rt.click("sync-tab-s3");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("sync-settings-s3-dark");
+
     rt.click("sync-tab-webdav");
     rt.frame(1.0 / 60.0);
     audit_runtime(&rt).assert_clean("sync-settings-webdav-dark");
 
     rt.click("sync-tab-local");
     rt.frame(1.0 / 60.0);
-    audit_runtime(&rt).assert_clean("sync-settings-local-dark");
+    rt.click("sync-cancel-edit-btn");
+    rt.frame(1.0 / 60.0);
 
     rt.update(|s, _| {
         s.windows
@@ -3259,7 +3298,7 @@ fn audit_backup_and_sync_in_settings_dark_and_light() {
             .set_theme(pica_settings::ThemeSetting::Light);
     });
     rt.frame(1.0 / 60.0);
-    audit_runtime(&rt).assert_clean("sync-settings-local-light");
+    audit_runtime(&rt).assert_clean("sync-settings-dashboard-light");
 }
 
 #[test]

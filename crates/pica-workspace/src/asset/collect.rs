@@ -144,13 +144,29 @@ pub struct MediaCollectPlan {
     pub affected_notes: Vec<String>,
     /// Detailed per-file consolidation preview.
     pub items: Vec<ScatteredMediaItem>,
+    /// Legacy media-only directories (e.g. `assets/`, `images/`, `*.assets/`)
+    /// that contain only media files and/or OS junk and can be removed cleanly.
+    #[serde(default)]
+    pub legacy_asset_dirs: Vec<String>,
+    /// Unreferenced leftover media files inside `legacy_asset_dirs` that will
+    /// be moved to Trash / removed alongside those legacy directories.
+    #[serde(default)]
+    pub unreferenced_asset_files: usize,
 }
 
 impl MediaCollectPlan {
-    /// True when no scattered media exists outside the managed vault.
+    /// True when no referenced scattered media exists outside the managed vault.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.total_files == 0
+    }
+
+    /// True when either referenced scattered media or leftover pure-media legacy
+    /// asset directories (e.g. `assets/` with `.DS_Store` or unreferenced images)
+    /// can be consolidated or cleaned up.
+    #[must_use]
+    pub fn has_cleanup_work(&self) -> bool {
+        self.total_files > 0 || !self.legacy_asset_dirs.is_empty()
     }
 }
 
@@ -317,7 +333,7 @@ where
         ..MediaCollectReport::default()
     };
 
-    if analyzed.plan.is_empty() {
+    if !analyzed.plan.has_cleanup_work() {
         return Ok(report);
     }
 
@@ -329,6 +345,39 @@ where
         report.images = analyzed.plan.images;
         report.audio = analyzed.plan.audio;
         report.video = analyzed.plan.video;
+        report.removed_empty_dirs = analyzed.plan.legacy_asset_dirs.len();
+        return Ok(report);
+    }
+
+    // Fast path: all Markdown links already point into `.pica-assets/`, only leftover
+    // empty / unreferenced-only legacy asset directories (e.g. `assets/` with `.DS_Store`) remain.
+    if analyzed.sources.is_empty() {
+        if disposition != CollectDisposition::KeepOriginals
+            && !analyzed.plan.legacy_asset_dirs.is_empty()
+        {
+            let total_leftover = analyzed
+                .plan
+                .unreferenced_asset_files
+                .max(analyzed.plan.legacy_asset_dirs.len());
+            on_progress(CollectProgress::Cleaning {
+                done_files: 0,
+                total_files: total_leftover,
+            });
+            let (cleaned, removed_dirs, warnings) = finalize_collected_originals_with_protected(
+                &analyzed.root,
+                &[],
+                &[],
+                &analyzed.plan.legacy_asset_dirs,
+                disposition,
+            );
+            report.cleaned_originals = cleaned;
+            report.removed_empty_dirs = removed_dirs;
+            report.warnings.extend(warnings);
+            on_progress(CollectProgress::Cleaning {
+                done_files: total_leftover,
+                total_files: total_leftover,
+            });
+        }
         return Ok(report);
     }
 
@@ -636,23 +685,33 @@ where
     //    so the host trashes/removes them only after open-buffer transactions succeed!
     if disposition != CollectDisposition::KeepOriginals {
         let mut ready_now: Vec<String> = Vec::new();
+        let mut protected: Vec<String> = Vec::new();
         for (source_rel, _) in imported_sources {
             if failed_sources.contains(&source_rel) {
+                protected.push(source_rel);
                 continue;
             }
             if open_referenced_sources.contains(&source_rel) {
+                protected.push(source_rel.clone());
                 report.pending_open_originals.push(source_rel);
             } else {
                 ready_now.push(source_rel);
             }
         }
-        let ready_total = ready_now.len();
+        let ready_total = ready_now
+            .len()
+            .saturating_add(analyzed.plan.unreferenced_asset_files);
         on_progress(CollectProgress::Cleaning {
             done_files: 0,
             total_files: ready_total,
         });
-        let (cleaned, removed_dirs, warnings) =
-            finalize_collected_originals(&analyzed.root, &ready_now, disposition);
+        let (cleaned, removed_dirs, warnings) = finalize_collected_originals_with_protected(
+            &analyzed.root,
+            &ready_now,
+            &protected,
+            &analyzed.plan.legacy_asset_dirs,
+            disposition,
+        );
         report.cleaned_originals = cleaned;
         report.removed_empty_dirs = removed_dirs;
         report.warnings.extend(warnings);
@@ -703,7 +762,8 @@ fn stream_copy_atomic(src: &Path, dest: &Path) -> Result<(), WorkspaceError> {
 
 /// Applies `disposition` (`TrashOriginals` or `RemoveOriginals`) to already-imported
 /// scattered originals and removes newly emptied subdirectories bottom-up strictly
-/// inside `workspace_root`.
+/// inside `workspace_root` (stripping OS junk like `.DS_Store` and cleaning pure-media
+/// legacy asset directories such as `assets/`).
 ///
 /// Called automatically for closed notes inside [`collect_scattered_media`], and
 /// called by the desktop host for `pending_open_originals` only after the open-note
@@ -716,7 +776,29 @@ pub fn finalize_collected_originals(
     source_rel_paths: &[String],
     disposition: CollectDisposition,
 ) -> (usize, usize, Vec<String>) {
-    if disposition == CollectDisposition::KeepOriginals || source_rel_paths.is_empty() {
+    finalize_collected_originals_with_protected(
+        workspace_root,
+        source_rel_paths,
+        &[],
+        &[],
+        disposition,
+    )
+}
+
+/// Like [`finalize_collected_originals`], additionally protecting any files in
+/// `protected_rel_paths` (e.g. conflicted or still-open notes) and inspecting
+/// `extra_legacy_dirs` (e.g. `assets/` folders containing only leftover media or `.DS_Store`).
+#[must_use]
+pub fn finalize_collected_originals_with_protected(
+    workspace_root: &Path,
+    source_rel_paths: &[String],
+    protected_rel_paths: &[String],
+    extra_legacy_dirs: &[String],
+    disposition: CollectDisposition,
+) -> (usize, usize, Vec<String>) {
+    if disposition == CollectDisposition::KeepOriginals
+        || (source_rel_paths.is_empty() && extra_legacy_dirs.is_empty())
+    {
         return (0, 0, Vec::new());
     }
     let Ok(root) = std::fs::canonicalize(workspace_root) else {
@@ -727,11 +809,23 @@ pub fn finalize_collected_originals(
         );
     };
 
+    let mut protected_real: BTreeSet<PathBuf> = BTreeSet::new();
+    for rel in protected_rel_paths {
+        if let Ok(wp) = sandbox::resolve(&root, rel)
+            && let Ok(real) = sandbox::check_real(&root, &wp, Path::new(wp.as_str()))
+        {
+            protected_real.insert(real);
+        }
+    }
+
     let mut cleaned = 0usize;
     let mut removed_empty_dirs = 0usize;
     let mut warnings = Vec::new();
     let mut candidate_dirs: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut legacy_candidates: BTreeSet<PathBuf> = BTreeSet::new();
 
+    // 1. Batch-dispose all collected original files (single OS Trash call on macOS!).
+    let mut to_dispose: Vec<(String, PathBuf)> = Vec::new();
     for source_rel in source_rel_paths {
         let Ok(wp) = sandbox::resolve(&root, source_rel) else {
             continue;
@@ -739,53 +833,108 @@ pub fn finalize_collected_originals(
         let Ok(real_path) = sandbox::check_real(&root, &wp, Path::new(wp.as_str())) else {
             continue;
         };
-        if !real_path.is_file() {
+        if !real_path.is_file() || protected_real.contains(&real_path) {
             continue;
         }
-        let removal_result: Result<(), String> = match disposition {
-            CollectDisposition::TrashOriginals => {
-                trash::delete(&real_path).map_err(|e| e.to_string())
-            }
-            CollectDisposition::RemoveOriginals => {
-                std::fs::remove_file(&real_path).map_err(|e| e.to_string())
-            }
-            CollectDisposition::KeepOriginals => Ok(()),
-        };
-        match removal_result {
-            Ok(()) => {
-                cleaned += 1;
-                if let Some(parent) = real_path.parent() {
-                    candidate_dirs.insert(parent.to_path_buf());
+        to_dispose.push((source_rel.clone(), real_path));
+    }
+
+    let (batch_cleaned, disposed_paths, batch_warnings) =
+        dispose_files_batch(&to_dispose, disposition);
+    cleaned += batch_cleaned;
+    warnings.extend(batch_warnings);
+    for real_path in disposed_paths {
+        if let Some(parent) = real_path.parent() {
+            candidate_dirs.insert(parent.to_path_buf());
+            // Track any enclosing legacy asset dir (e.g. `assets/` when removing `assets/img/a.png`).
+            let mut ancestor = parent;
+            while ancestor != root && ancestor.starts_with(&root) {
+                if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
+                    if is_protected_dir_name(name) {
+                        break;
+                    }
+                    if is_legacy_asset_dir_name(name) {
+                        legacy_candidates.insert(ancestor.to_path_buf());
+                    }
                 }
-            }
-            Err(err) => {
-                warnings.push(format!("keep original {source_rel}: {err}"));
+                match ancestor.parent() {
+                    Some(p) => ancestor = p,
+                    None => break,
+                }
             }
         }
     }
 
-    // Remove newly emptied directories bottom-up (strictly inside workspace root, never root/.git/.pica-*).
+    for dir_rel in extra_legacy_dirs {
+        if let Ok(wp) = sandbox::resolve(&root, dir_rel)
+            && let Ok(real_dir) = sandbox::check_real(&root, &wp, Path::new(wp.as_str()))
+            && real_dir.is_dir()
+            && real_dir != root
+            && real_dir.starts_with(&root)
+        {
+            legacy_candidates.insert(real_dir);
+        }
+    }
+
+    // 2. For pure-media legacy asset directories (e.g. `assets/`, `images/`, `*.assets/`),
+    //    safely dispose any leftover unreferenced media files (images/SVG/audio/video)
+    //    so the emptied legacy folder disappears cleanly instead of lingering behind.
+    let mut leftover_to_dispose: Vec<(String, PathBuf)> = Vec::new();
+    let mut seen_leftover: BTreeSet<PathBuf> = BTreeSet::new();
+    for legacy_dir in &legacy_candidates {
+        if let Some((media_files, subdirs)) = inspect_legacy_asset_dir(legacy_dir, &protected_real)
+        {
+            for file in media_files {
+                if seen_leftover.insert(file.clone()) {
+                    let label = file
+                        .strip_prefix(&root)
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|_| file.display().to_string());
+                    leftover_to_dispose.push((label, file));
+                }
+            }
+            for sub in subdirs {
+                candidate_dirs.insert(sub);
+            }
+            candidate_dirs.insert(legacy_dir.clone());
+        }
+    }
+
+    if !leftover_to_dispose.is_empty() {
+        let (extra_cleaned, _, extra_warnings) =
+            dispose_files_batch(&leftover_to_dispose, disposition);
+        cleaned += extra_cleaned;
+        warnings.extend(extra_warnings);
+    }
+
+    // 3. Remove newly emptied directories bottom-up (strictly inside workspace root,
+    //    never root/.git/.pica-*), automatically stripping OS junk files (`.DS_Store`,
+    //    `Thumbs.db`, `desktop.ini`, `._*`) that otherwise block `remove_dir` on macOS.
     let mut dirs: Vec<PathBuf> = candidate_dirs.into_iter().collect();
     dirs.sort_by_key(|p| std::cmp::Reverse(p.components().count()));
+    let mut already_removed: BTreeSet<PathBuf> = BTreeSet::new();
     for dir in dirs {
         let mut cur = dir;
         while cur != root && cur.starts_with(&root) {
+            if already_removed.contains(&cur) {
+                match cur.parent() {
+                    Some(parent) => {
+                        cur = parent.to_path_buf();
+                        continue;
+                    }
+                    None => break,
+                }
+            }
             let name = cur.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            if name.is_empty()
-                || name.eq_ignore_ascii_case(".git")
-                || name.to_ascii_lowercase().starts_with(".pica-")
-            {
+            if name.is_empty() || is_protected_dir_name(name) {
                 break;
             }
-            let is_empty = std::fs::read_dir(&cur)
-                .ok()
-                .and_then(|mut rd| rd.next().transpose().ok())
-                .is_none_or(|first| first.is_none());
-            if !is_empty {
+            if !strip_os_junk_if_otherwise_empty(&cur) {
                 break;
             }
             if std::fs::remove_dir(&cur).is_ok() {
                 removed_empty_dirs += 1;
+                already_removed.insert(cur.clone());
                 match cur.parent() {
                     Some(parent) => cur = parent.to_path_buf(),
                     None => break,
@@ -797,6 +946,237 @@ pub fn finalize_collected_originals(
     }
 
     (cleaned, removed_empty_dirs, warnings)
+}
+
+fn dispose_files_batch(
+    files: &[(String, PathBuf)],
+    disposition: CollectDisposition,
+) -> (usize, Vec<PathBuf>, Vec<String>) {
+    if files.is_empty() || disposition == CollectDisposition::KeepOriginals {
+        return (0, Vec::new(), Vec::new());
+    }
+    let mut cleaned = 0usize;
+    let mut removed = Vec::with_capacity(files.len());
+    let mut warnings = Vec::new();
+
+    if disposition == CollectDisposition::TrashOriginals {
+        let raw_paths: Vec<&Path> = files.iter().map(|(_, p)| p.as_path()).collect();
+        if trash::delete_all(&raw_paths).is_ok() {
+            for (_, p) in files {
+                cleaned += 1;
+                removed.push(p.clone());
+            }
+            return (cleaned, removed, warnings);
+        }
+        // Fallback per-file if batch Trash call encountered a partial failure.
+        for (label, path) in files {
+            if !path.exists() {
+                cleaned += 1;
+                removed.push(path.clone());
+                continue;
+            }
+            match trash::delete(path) {
+                Ok(()) => {
+                    cleaned += 1;
+                    removed.push(path.clone());
+                }
+                Err(err) => warnings.push(format!("keep original {label}: {err}")),
+            }
+        }
+        return (cleaned, removed, warnings);
+    }
+
+    for (label, path) in files {
+        match std::fs::remove_file(path) {
+            Ok(()) => {
+                cleaned += 1;
+                removed.push(path.clone());
+            }
+            Err(err) => warnings.push(format!("keep original {label}: {err}")),
+        }
+    }
+    (cleaned, removed, warnings)
+}
+
+fn is_os_junk_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".DS_Store")
+        || name.eq_ignore_ascii_case("Thumbs.db")
+        || name.eq_ignore_ascii_case("desktop.ini")
+        || name.starts_with("._")
+}
+
+fn is_protected_dir_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(".git")
+        || name.to_ascii_lowercase().starts_with(".pica-")
+        || name.eq_ignore_ascii_case("node_modules")
+        || name.eq_ignore_ascii_case("target")
+}
+
+fn is_legacy_asset_dir_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "assets" | "asset" | "images" | "image" | "img" | "media" | "attachments" | "attachment"
+    ) || lower.ends_with(".assets")
+}
+
+fn is_media_file_for_cleanup(path: &Path) -> bool {
+    if crate::is_importable_media_path(path) {
+        return true;
+    }
+    if let Some(ext) = path.extension().and_then(|e| e.to_str())
+        && ext.eq_ignore_ascii_case("svg")
+    {
+        return true;
+    }
+    probe_importable_media(path).is_some()
+}
+
+/// Returns `Some((media_files, nested_subdirs))` ONLY when `dir` (recursively)
+/// contains zero symlinks, zero protected files, and zero non-media/non-junk files.
+fn inspect_legacy_asset_dir(
+    dir: &Path,
+    protected_real: &BTreeSet<PathBuf>,
+) -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
+    let mut media_files = Vec::new();
+    let mut subdirs = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        let rd = std::fs::read_dir(&cur).ok()?;
+        for entry in rd {
+            let entry = entry.ok()?;
+            let ft = entry.file_type().ok()?;
+            if ft.is_symlink() {
+                return None;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            if ft.is_dir() {
+                if is_protected_dir_name(&name_s) {
+                    return None;
+                }
+                subdirs.push(path.clone());
+                stack.push(path);
+            } else if ft.is_file() {
+                if is_os_junk_name(&name_s) {
+                    continue;
+                }
+                if protected_real.contains(&path) {
+                    return None;
+                }
+                if is_media_file_for_cleanup(&path) {
+                    media_files.push(path);
+                } else {
+                    // Contains a non-media document (e.g. `.md`, `.pdf`, code, config) -> never touch!
+                    return None;
+                }
+            } else {
+                return None;
+            }
+        }
+    }
+    Some((media_files, subdirs))
+}
+
+/// Removes OS junk files (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `._*`) inside `dir`
+/// ONLY when no other files or subdirectories exist in `dir`. Returns `true` when `dir`
+/// is now completely empty and safe to pass to `std::fs::remove_dir`.
+fn strip_os_junk_if_otherwise_empty(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    let mut junk = Vec::new();
+    for entry in rd {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Ok(ft) = entry.file_type() else {
+            return false;
+        };
+        let name = entry.file_name();
+        let name_s = name.to_string_lossy();
+        if ft.is_file() && is_os_junk_name(&name_s) {
+            junk.push(entry.path());
+        } else {
+            return false;
+        }
+    }
+    for path in junk {
+        if std::fs::remove_file(&path).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// Walks the workspace looking for legacy media-only directories (such as `assets/`,
+/// `images/`, `media/`, `*.assets/`) whose contents are strictly media files
+/// (referenced or unreferenced) and/or OS junk, returning `(sorted_dir_rel_paths, unreferenced_media_count)`.
+fn discover_legacy_asset_dirs(
+    root: &Path,
+    vault_prefix: &str,
+    referenced_sources: &BTreeMap<String, (PathBuf, AssetKind, u64, &'static str)>,
+) -> (Vec<String>, usize) {
+    let referenced_real: BTreeSet<PathBuf> = referenced_sources
+        .values()
+        .map(|(real, _, _, _)| real.clone())
+        .collect();
+    let empty_protected: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut legacy_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut unreferenced_files = 0usize;
+    let mut stack = vec![root.to_path_buf()];
+
+    while let Some(cur) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_dir() {
+                continue;
+            }
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_s = name.to_string_lossy();
+            if is_protected_dir_name(&name_s) || name_s.starts_with('.') {
+                continue;
+            }
+            let Ok(rel) = path.strip_prefix(root) else {
+                continue;
+            };
+            let rel_str = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            if rel_str == vault_prefix
+                || rel_str
+                    .strip_prefix(vault_prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+                || crate::is_managed_media_rel(&rel_str)
+            {
+                continue;
+            }
+            if is_legacy_asset_dir_name(&name_s) {
+                if let Some((media_files, _)) = inspect_legacy_asset_dir(&path, &empty_protected) {
+                    let unref_in_dir = media_files
+                        .iter()
+                        .filter(|p| !referenced_real.contains(*p))
+                        .count();
+                    unreferenced_files += unref_in_dir;
+                    legacy_dirs.insert(rel_str);
+                }
+                // Do not descend into a legacy asset dir again to avoid double-counting nested subdirs.
+                continue;
+            }
+            stack.push(path);
+        }
+    }
+
+    (legacy_dirs.into_iter().collect(), unreferenced_files)
 }
 
 fn analyze_scattered_media(
@@ -935,9 +1315,13 @@ fn analyze_scattered_media(
         }
     }
 
+    let (legacy_asset_dirs, unreferenced_asset_files) =
+        discover_legacy_asset_dirs(&root, &vault_prefix, &sources);
     let mut plan = MediaCollectPlan {
         vault_dir: vault_prefix.clone(),
         affected_notes: affected_notes.into_iter().collect(),
+        legacy_asset_dirs,
+        unreferenced_asset_files,
         ..MediaCollectPlan::default()
     };
     for (source_path, (_, kind, bytes, _)) in &sources {
@@ -976,10 +1360,6 @@ fn probe_importable_media(real: &Path) -> Option<(AssetKind, u64, &'static str)>
     }
     let mut file = File::open(real).ok()?;
     let probe: MediaProbe = probe_reader(&mut file).ok()??;
-    // Only consolidate formats that AssetStore can validate and import (skip SVG, etc.).
-    if probe.container == pica_media::Container::Svg {
-        return None;
-    }
     let kind = AssetKind::from(probe.kind);
     if meta.len() > kind.max_bytes() {
         return None;

@@ -97,7 +97,7 @@ pub(crate) enum ActiveSurface {
     /// Active Markdown or plain-text editor document (default).
     #[default]
     Document,
-    /// Gallery / List / Columns Folder Browser (`folders`).
+    /// Gallery / List Folder Browser (`folders`).
     FolderBrowser,
     /// Virtualized read-only PDF viewer (`pdf_viewer`).
     Pdf(WorkspacePath),
@@ -293,7 +293,7 @@ pub(crate) struct WindowSubsystems {
     pub(crate) quick_open: QuickOpen,
     /// Full hierarchical Files tree with lazy expand, DnD, context menu, CRUD, and site marks.
     pub(crate) files_panel: FilesPanel,
-    /// Gallery / List / Columns Folder Browser.
+    /// Gallery / List Folder Browser.
     pub(crate) folder_browser: FolderBrowserState,
     /// Open read-only virtualized PDF tabs keyed by workspace path.
     pub(crate) pdf_tabs: BTreeMap<WorkspacePath, PdfTabState>,
@@ -1184,16 +1184,21 @@ pub(crate) fn poll_all(
                             .into_iter()
                             .filter(|src| !conflicted_sources.contains(src))
                             .collect();
+                    let protected_originals: Vec<String> = conflicted_sources.into_iter().collect();
                     if !ready_originals.is_empty()
                         && report.disposition != pica_workspace::CollectDisposition::KeepOriginals
                     {
                         let disp = report.disposition;
                         window.sub.workspace_stats.start_finalize_originals(
                             ready_originals,
+                            protected_originals,
                             disp,
                             report,
                         );
                     } else {
+                        if report.disposition == pica_workspace::CollectDisposition::KeepOriginals {
+                            window.sub.scattered_media_banner_dismissed = true;
+                        }
                         window.sub.files_panel.refresh(&state.workspace);
                         window.sub.folder_browser.refresh(&state.workspace);
                         window.sub.workspace_stats.refresh();
@@ -7881,7 +7886,10 @@ pub(crate) fn start_media_collection(
 }
 
 fn media_collect_completion_toast(report: &pica_workspace::MediaCollectReport) -> ToastItem {
-    if report.collected_files == 0 {
+    if report.collected_files == 0
+        && report.removed_empty_dirs == 0
+        && report.cleaned_originals == 0
+    {
         return ToastItem {
             severity: ToastSeverity::Info,
             title: crate::i18n::tr("media_vault.collect_toast_none"),
@@ -7890,22 +7898,36 @@ fn media_collect_completion_toast(report: &pica_workspace::MediaCollectReport) -
             duration_secs: None,
         };
     }
-    let msg = crate::i18n::text(
-        "media_vault.collect_toast_done",
-        &[
-            ("files".to_owned(), report.collected_files.to_string()),
-            ("dedup".to_owned(), report.deduplicated_files.to_string()),
-            ("notes".to_owned(), report.rewritten_notes.to_string()),
-            ("links".to_owned(), report.rewritten_links.to_string()),
-        ],
-        &format!(
-            "Consolidated {} media files ({} deduplicated) and rewrote {} links across {} notes.",
-            report.collected_files,
-            report.deduplicated_files,
-            report.rewritten_links,
-            report.rewritten_notes,
-        ),
-    );
+    let msg = if report.collected_files == 0 {
+        crate::i18n::text(
+            "media_vault.collect_toast_dirs_only",
+            &[
+                ("dirs".to_owned(), report.removed_empty_dirs.to_string()),
+                ("files".to_owned(), report.cleaned_originals.to_string()),
+            ],
+            &format!(
+                "Cleaned {} legacy media folders ({} leftover files moved to Trash).",
+                report.removed_empty_dirs, report.cleaned_originals,
+            ),
+        )
+    } else {
+        crate::i18n::text(
+            "media_vault.collect_toast_done",
+            &[
+                ("files".to_owned(), report.collected_files.to_string()),
+                ("dedup".to_owned(), report.deduplicated_files.to_string()),
+                ("notes".to_owned(), report.rewritten_notes.to_string()),
+                ("links".to_owned(), report.rewritten_links.to_string()),
+            ],
+            &format!(
+                "Consolidated {} media files ({} deduplicated) and rewrote {} links across {} notes.",
+                report.collected_files,
+                report.deduplicated_files,
+                report.rewritten_links,
+                report.rewritten_notes,
+            ),
+        )
+    };
     let description = if report.warnings.is_empty() {
         None
     } else {

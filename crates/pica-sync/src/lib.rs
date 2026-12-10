@@ -27,7 +27,7 @@ pub use model::{
     BackendConfig, BackupReport, CONFIG_FILE_NAME, ConflictPolicy,
     DEFAULT_AUTO_BACKUP_INTERVAL_MINS, DEFAULT_KEEP_SNAPSHOTS, EntryKind, GcReport, RepoHeader,
     RestoreReport, SnapshotEntry, SnapshotManifest, SyncConflict, SyncPlan, SyncProgress,
-    SyncRepoConfig, SyncReport,
+    SyncRepoConfig, SyncReport, default_local_backup_dir,
 };
 
 #[cfg(test)]
@@ -427,5 +427,31 @@ mod tests {
         if method != "HEAD" {
             let _ = stream.write_all(&resp_body);
         }
+    }
+
+    #[test]
+    fn default_local_backup_config_is_unencrypted_manual_hourly_and_never_nests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("my-wiki");
+        let docs_override = tmp.path().join("Pica Backups");
+        std::fs::create_dir_all(&ws).unwrap();
+
+        let cfg = SyncRepoConfig::default_local_for_workspace_in(&ws, &docs_override);
+        assert!(!cfg.encrypted, "default local backup must not encrypt");
+        assert!(
+            !cfg.auto_backup_on_save,
+            "default local backup starts in manual mode"
+        );
+        assert_eq!(cfg.auto_backup_interval_mins, 60);
+        assert_eq!(
+            cfg.backend,
+            BackendConfig::LocalDir {
+                path: docs_override.join("my-wiki"),
+            }
+        );
+
+        // Even if the workspace itself is the Documents backup base, never nest inside workspace.
+        let nested_safe = default_local_backup_dir(&ws);
+        assert!(!nested_safe.starts_with(&ws));
     }
 }

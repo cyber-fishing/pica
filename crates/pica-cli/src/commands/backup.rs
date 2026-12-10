@@ -34,9 +34,9 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
         } => {
             let backend_cfg = match backend.trim().to_ascii_lowercase().as_str() {
                 "local" => {
-                    let target = path.clone().ok_or_else(|| {
-                        CliError::Usage("--path <DIR> is required for --backend local".into())
-                    })?;
+                    let target = path
+                        .clone()
+                        .unwrap_or_else(|| pica_sync::default_local_backup_dir(workspace));
                     BackendConfig::LocalDir { path: target }
                 }
                 "s3" => {

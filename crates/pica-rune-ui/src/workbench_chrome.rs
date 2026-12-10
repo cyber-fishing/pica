@@ -2361,7 +2361,7 @@ pub(crate) fn scattered_media_banner_view(
         .workspace_stats
         .latest()
         .and_then(|s| s.scattered_media.as_ref())
-        .filter(|p| !p.is_empty())
+        .filter(|p| p.has_cleanup_work())
     else {
         return el().key("scattered-media-banner-empty");
     };
@@ -2369,23 +2369,44 @@ pub(crate) fn scattered_media_banner_view(
     let kit = theme.kit();
     let running = window_view.window.sub.workspace_stats.is_collect_running();
     let progress = window_view.window.sub.workspace_stats.collect_progress();
-    let summary = crate::i18n::text(
-        "media_vault.scattered_banner_text",
-        &[
-            ("files".to_owned(), plan.total_files.to_string()),
-            (
-                "size".to_owned(),
-                crate::usage_stats::format_bytes(plan.total_bytes),
+    let summary = if plan.total_files == 0 && !plan.legacy_asset_dirs.is_empty() {
+        let sample = plan
+            .legacy_asset_dirs
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        crate::i18n::text(
+            "media_vault.scattered_banner_legacy_dirs",
+            &[
+                ("dirs".to_owned(), plan.legacy_asset_dirs.len().to_string()),
+                ("sample".to_owned(), sample.clone()),
+            ],
+            &format!(
+                "{} leftover media folders ({sample}) can be cleaned up now that media is consolidated.",
+                plan.legacy_asset_dirs.len(),
             ),
-            ("notes".to_owned(), plan.affected_notes.len().to_string()),
-        ],
-        &format!(
-            "{} scattered media files ({}) referenced in {} notes can be consolidated into .pica-assets/",
-            plan.total_files,
-            crate::usage_stats::format_bytes(plan.total_bytes),
-            plan.affected_notes.len(),
-        ),
-    );
+        )
+    } else {
+        crate::i18n::text(
+            "media_vault.scattered_banner_text",
+            &[
+                ("files".to_owned(), plan.total_files.to_string()),
+                (
+                    "size".to_owned(),
+                    crate::usage_stats::format_bytes(plan.total_bytes),
+                ),
+                ("notes".to_owned(), plan.affected_notes.len().to_string()),
+            ],
+            &format!(
+                "{} scattered media files ({}) referenced in {} notes can be consolidated into .pica-assets/",
+                plan.total_files,
+                crate::usage_stats::format_bytes(plan.total_bytes),
+                plan.affected_notes.len(),
+            ),
+        )
+    };
     let collect_label = if running {
         tr("media_vault.collect_running")
     } else {

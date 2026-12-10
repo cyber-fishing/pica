@@ -11,8 +11,8 @@ use crate::error::{SyncError, SyncResult};
 pub const CONFIG_FILE_NAME: &str = ".pica-sync.toml";
 /// Default number of historical snapshots retained by garbage collection.
 pub const DEFAULT_KEEP_SNAPSHOTS: usize = 30;
-/// Default interval in minutes between automatic background backups.
-pub const DEFAULT_AUTO_BACKUP_INTERVAL_MINS: u32 = 15;
+/// Default interval in minutes between scheduled background backups (1 hour).
+pub const DEFAULT_AUTO_BACKUP_INTERVAL_MINS: u32 = 60;
 
 /// Storage backend configuration stored in `.pica-sync.toml` (never holds secrets).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -120,10 +120,10 @@ pub struct SyncRepoConfig {
     /// Whether client-side ChaCha20-Poly1305 end-to-end encryption is enabled.
     #[serde(default)]
     pub encrypted: bool,
-    /// Whether saving documents in Pica automatically schedules quiet incremental backups.
+    /// Whether scheduled background backups run automatically at [`Self::auto_backup_interval_mins`].
     #[serde(default)]
     pub auto_backup_on_save: bool,
-    /// Minimum interval in minutes between automatic background backups (default: 15).
+    /// Minimum interval in minutes between scheduled background backups (default: 60).
     #[serde(default = "default_auto_backup_interval_mins")]
     pub auto_backup_interval_mins: u32,
     /// Number of historical snapshots retained during garbage collection.
@@ -155,11 +155,37 @@ impl SyncRepoConfig {
             repo_id,
             backend,
             encrypted,
-            auto_backup_on_save: true,
+            auto_backup_on_save: false,
             auto_backup_interval_mins: DEFAULT_AUTO_BACKUP_INTERVAL_MINS,
             keep_snapshots: DEFAULT_KEEP_SNAPSHOTS,
             exclude: Vec::new(),
         }
+    }
+
+    /// Builds the default zero-setup local backup configuration for `workspace_root`:
+    /// fast unencrypted content-addressed snapshots stored under the platform
+    /// Documents folder (`~/Documents/Pica Backups/<workspace>`), manual by default
+    /// with 1-hour interval ready when scheduled backup is enabled.
+    #[must_use]
+    pub fn default_local_for_workspace(workspace_root: &Path) -> Self {
+        let target = default_local_backup_dir(workspace_root);
+        Self::default_local_at(workspace_root, target)
+    }
+
+    /// Builds the default unencrypted local backup configuration anchored under
+    /// an explicit `backup_root` directory (useful for isolated headless tests).
+    #[must_use]
+    pub fn default_local_for_workspace_in(workspace_root: &Path, backup_root: &Path) -> Self {
+        let slug = workspace_backup_slug(workspace_root);
+        Self::default_local_at(workspace_root, backup_root.join(slug))
+    }
+
+    fn default_local_at(workspace_root: &Path, target: PathBuf) -> Self {
+        let canonical =
+            std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+        let seed = format!("local:{}:{}", canonical.display(), target.display());
+        let repo_id = format!("pica-{}", &crate::crypto::sha256_hex(seed.as_bytes())[..12]);
+        Self::new(repo_id, BackendConfig::LocalDir { path: target }, false)
     }
 
     /// Loads `<workspace>/.pica-sync.toml`, returning `Ok(None)` when unconfigured.
@@ -185,6 +211,107 @@ impl SyncRepoConfig {
         std::fs::write(&tmp, rendered).map_err(|e| SyncError::io(&tmp, e))?;
         std::fs::rename(&tmp, &path).map_err(|e| SyncError::io(&path, e))?;
         Ok(())
+    }
+}
+
+/// Resolves the default local backup folder for `workspace_root`:
+/// - Respects `PICA_BACKUP_DIR` when set.
+/// - Otherwise uses `<Documents>/Pica Backups/<workspace-name>` (e.g.
+///   `~/Documents/Pica Backups/notes` on macOS/Linux, `%USERPROFILE%\Documents\Pica Backups\notes`
+///   on Windows).
+/// - Guarantees the backup directory never nests inside `workspace_root`.
+#[must_use]
+pub fn default_local_backup_dir(workspace_root: &Path) -> PathBuf {
+    let slug = workspace_backup_slug(workspace_root);
+    let base = if let Some(override_dir) = std::env::var_os("PICA_BACKUP_DIR")
+        && !override_dir.is_empty()
+    {
+        PathBuf::from(override_dir)
+    } else {
+        user_documents_dir().join("Pica Backups")
+    };
+    let candidate = base.join(&slug);
+    let canon_ws =
+        std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    if candidate.starts_with(&canon_ws) || candidate.starts_with(workspace_root) {
+        return fallback_outside_workspace(&canon_ws, &slug);
+    }
+    candidate
+}
+
+fn user_documents_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    if let Some(profile) = std::env::var_os("USERPROFILE")
+        && !profile.is_empty()
+    {
+        return PathBuf::from(profile).join("Documents");
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home).join("Documents");
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DOCUMENTS_DIR")
+            && !xdg.is_empty()
+        {
+            return PathBuf::from(xdg);
+        }
+        if let Some(home) = std::env::var_os("HOME")
+            && !home.is_empty()
+        {
+            return PathBuf::from(home).join("Documents");
+        }
+    }
+    std::env::temp_dir().join("pica-documents")
+}
+
+fn fallback_outside_workspace(canon_ws: &Path, slug: &str) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME")
+        && !home.is_empty()
+    {
+        let app_sup = PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("pica")
+            .join("backups")
+            .join(slug);
+        if !app_sup.starts_with(canon_ws) {
+            return app_sup;
+        }
+    }
+    if let Some(parent) = canon_ws.parent() {
+        let sibling = parent.join("Pica Backups").join(slug);
+        if !sibling.starts_with(canon_ws) {
+            return sibling;
+        }
+    }
+    std::env::temp_dir().join("Pica Backups").join(slug)
+}
+
+fn workspace_backup_slug(workspace_root: &Path) -> String {
+    let raw = workspace_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("workspace");
+    let sanitized: String = raw
+        .chars()
+        .map(|c| {
+            if c == '/' || c == '\\' || c == ':' || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = sanitized.trim().trim_matches('.');
+    if trimmed.is_empty() {
+        "workspace".to_owned()
+    } else {
+        trimmed.to_owned()
     }
 }
 

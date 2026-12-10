@@ -892,3 +892,90 @@ fn collect_scattered_media_keep_originals_leaves_source_files_intact() {
     let md = std::fs::read_to_string(root.path().join("note.md")).expect("read");
     assert!(md.starts_with("![p](.pica-assets/images/pica-"));
 }
+
+#[test]
+fn collect_scattered_media_cleans_legacy_assets_dir_with_svg_ds_store_and_unreferenced_leftovers() {
+    let (root, session, _doc) = workspace();
+    let img = png(4, 4, [20, 80, 180, 255]);
+    let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"></svg>";
+
+    // Legacy `assets/` with referenced PNG + SVG, unreferenced leftover PNG, and macOS junk!
+    std::fs::create_dir_all(root.path().join("assets/sub")).expect("mkdir assets");
+    std::fs::write(root.path().join("assets/pic.png"), &img).expect("write png");
+    std::fs::write(root.path().join("assets/diagram.svg"), svg).expect("write svg");
+    std::fs::write(root.path().join("assets/unused-old.png"), &img).expect("write unused");
+    std::fs::write(root.path().join("assets/.DS_Store"), b"finder").expect("write ds_store");
+    std::fs::write(root.path().join("assets/sub/._meta"), b"appledouble").expect("write junk");
+
+    // Mixed non-asset directory containing a Markdown note + unreferenced PNG -> MUST stay untouched!
+    std::fs::create_dir_all(root.path().join("mixed")).expect("mkdir mixed");
+    std::fs::write(root.path().join("mixed/doc.md"), "# Keep me\n").expect("write doc");
+    std::fs::write(root.path().join("mixed/unused.png"), &img).expect("write mixed png");
+
+    std::fs::write(
+        root.path().join("note.md"),
+        "![图](assets/pic.png)\n\n![矢量](assets/diagram.svg)\n",
+    )
+    .expect("write note");
+
+    let plan = plan_media_collection(root.path(), session.config(), crate::MANAGED_MEDIA_DIR, &[])
+        .expect("plan");
+    assert_eq!(plan.total_files, 2, "PNG + SVG both detected");
+    assert_eq!(plan.images, 2);
+    assert_eq!(plan.legacy_asset_dirs, vec!["assets"]);
+    assert_eq!(plan.unreferenced_asset_files, 1);
+
+    let report = collect_scattered_media(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        CollectDisposition::RemoveOriginals,
+        false,
+    )
+    .expect("collect");
+    assert_eq!(report.collected_files, 2);
+    assert_eq!(report.rewritten_links, 2);
+    assert!(
+        !root.path().join("assets").exists(),
+        "assets/ with SVG, unreferenced media, and .DS_Store must completely disappear"
+    );
+    assert!(root.path().join("mixed/doc.md").is_file());
+    assert!(root.path().join("mixed/unused.png").is_file());
+
+    let updated = std::fs::read_to_string(root.path().join("note.md")).expect("read note");
+    assert!(updated.contains(".pica-assets/images/pica-") && updated.contains(".svg"));
+    assert!(!updated.contains("(assets/"));
+
+    // Lingering empty / unreferenced-only `images/` folder after prior consolidation is also cleaned!
+    std::fs::create_dir_all(root.path().join("images")).expect("mkdir images");
+    std::fs::write(root.path().join("images/.DS_Store"), b"finder").expect("write ds_store");
+    std::fs::write(root.path().join("images/leftover.png"), &img).expect("write leftover");
+
+    let leftover_plan =
+        plan_media_collection(root.path(), session.config(), crate::MANAGED_MEDIA_DIR, &[])
+            .expect("leftover plan");
+    assert!(leftover_plan.is_empty());
+    assert!(leftover_plan.has_cleanup_work());
+    assert_eq!(leftover_plan.total_files, 0);
+    assert_eq!(leftover_plan.legacy_asset_dirs, vec!["images"]);
+
+    let clean_report = collect_scattered_media(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        CollectDisposition::RemoveOriginals,
+        false,
+    )
+    .expect("clean leftover");
+    assert_eq!(clean_report.cleaned_originals, 1);
+    assert!(clean_report.removed_empty_dirs >= 1);
+    assert!(!root.path().join("images").exists());
+
+    let final_plan =
+        plan_media_collection(root.path(), session.config(), crate::MANAGED_MEDIA_DIR, &[])
+            .expect("final plan");
+    assert!(final_plan.is_empty());
+    assert!(!final_plan.has_cleanup_work());
+}

@@ -1,13 +1,15 @@
-//! Embedded Content-Addressed Backup & Multi-Device Sync sidebar panel (`pica-sync`).
+//! Embedded Content-Addressed Backup & Multi-Device Sync settings module (`pica-sync`).
 //!
-//! Replaces the old user-facing Git panel with a calm, image-friendly snapshot
-//! and 3-way sync interface supporting S3 / R2 / OSS / MinIO, WebDAV, and local
-//! or external folders with optional client-side ChaCha20-Poly1305 encryption.
+//! Defaults to fast, unencrypted, content-addressed local directory backups under
+//! the platform Documents folder (`~/Documents/Pica Backups/<workspace>`), ready
+//! for immediate one-click manual snapshots or optional hourly background backups,
+//! with S3 / R2 / OSS / MinIO and WebDAV available as alternate targets.
 //!
 //! All storage I/O and SHA-256 hashing run off the UI thread via
 //! [`rune::task::spawn`] and wake the window cleanly through [`rune::Waker`].
-//! Credentials live strictly in [`SyncCredentialStore`] (OS Keychain in
-//! production, in-memory in isolated tests) and never touch `.pica-sync.toml`.
+//! Remote credentials (S3 / WebDAV) live strictly in [`SyncCredentialStore`]
+//! (OS Keychain in production, in-memory in isolated tests) and never touch
+//! `.pica-sync.toml`.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -15,10 +17,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
 use pica_sync::{
-    BackendConfig, BackupReport, ConflictPolicy, DEFAULT_AUTO_BACKUP_INTERVAL_MINS, GcReport,
-    KeyringSyncCredentials, MemorySyncCredentials, RepoSecrets, RestoreReport, SecretSlot,
-    SnapshotManifest, SyncCredentialStore, SyncEngine, SyncRepoConfig, SyncReport, open_backend,
-    sha256_hex,
+    BackendConfig, BackupReport, CONFIG_FILE_NAME, ConflictPolicy,
+    DEFAULT_AUTO_BACKUP_INTERVAL_MINS, GcReport, KeyringSyncCredentials, MemorySyncCredentials,
+    RepoSecrets, RestoreReport, SecretSlot, SnapshotManifest, SyncCredentialStore, SyncEngine,
+    SyncRepoConfig, SyncReport, open_backend, sha256_hex,
 };
 #[cfg(test)]
 use rune::ScrollSpec;
@@ -58,13 +60,13 @@ static ICON_SLIDERS: Icon = Icon {
 /// Selected backend tab in the setup / edit form.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum BackendChoice {
-    /// Any S3-compatible object storage (Cloudflare R2, Aliyun OSS, MinIO, AWS S3).
+    /// Local directory, external SSD, or mounted network volume (default).
     #[default]
+    LocalDir,
+    /// Any S3-compatible object storage (Cloudflare R2, Aliyun OSS, MinIO, AWS S3).
     S3,
     /// WebDAV server (Jianguoyun, NAS, Nextcloud).
     WebDav,
-    /// Local directory, external SSD, or mounted network volume.
-    LocalDir,
 }
 
 /// Active background operation in [`SyncPanelState`].
@@ -111,9 +113,10 @@ enum SyncWorkerResult {
     GarbageCollected(Result<(GcReport, Vec<SnapshotManifest>), String>),
 }
 
-/// Per-window state for the native Rune Backup & Sync sidebar panel.
+/// Per-window state for the native Rune Backup & Sync settings card.
 pub(crate) struct SyncPanelState {
     workspace_root: PathBuf,
+    isolated: bool,
     credentials: Arc<dyn SyncCredentialStore>,
     waker: Option<Waker>,
     visible: bool,
@@ -126,7 +129,7 @@ pub(crate) struct SyncPanelState {
     editing_config: bool,
     confirm_restore_id: Option<String>,
 
-    // Setup / configuration form inputs.
+    // Target configuration form inputs.
     backend_choice: BackendChoice,
     s3_endpoint: TextEdit,
     s3_bucket: TextEdit,
@@ -139,8 +142,6 @@ pub(crate) struct SyncPanelState {
     webdav_user: TextEdit,
     webdav_password: TextEdit,
     local_path: TextEdit,
-    e2ee_enabled: bool,
-    e2ee_passphrase: TextEdit,
     auto_backup_enabled: bool,
     auto_backup_interval_mins: u32,
     last_auto_backup_at: Option<Instant>,
@@ -155,7 +156,10 @@ pub(crate) struct SyncPanelState {
 impl SyncPanelState {
     /// Creates a new Backup & Sync panel for `workspace_root`.
     ///
-    /// When `isolated` is true (headless tests), credentials stay strictly in memory.
+    /// Defaults to fast unencrypted local backups under the platform Documents
+    /// directory (`~/Documents/Pica Backups/<workspace>`). When `isolated` is
+    /// true (headless tests), credentials stay strictly in memory and the
+    /// default backup path stays beside the temporary workspace.
     #[must_use]
     pub(crate) fn new(workspace_root: &Path, isolated: bool) -> Self {
         let credentials: Arc<dyn SyncCredentialStore> = if isolated {
@@ -163,29 +167,36 @@ impl SyncPanelState {
         } else {
             Arc::new(KeyringSyncCredentials)
         };
-        Self::with_credentials(workspace_root, credentials)
+        Self::with_credentials(workspace_root, isolated, credentials)
     }
 
     /// Creates a panel backed by an explicit [`SyncCredentialStore`].
     #[must_use]
     pub(crate) fn with_credentials(
         workspace_root: &Path,
+        isolated: bool,
         credentials: Arc<dyn SyncCredentialStore>,
     ) -> Self {
+        let default_cfg = default_local_config_for(workspace_root, isolated);
+        let default_local_str = match &default_cfg.backend {
+            BackendConfig::LocalDir { path } => path.to_string_lossy().into_owned(),
+            _ => String::new(),
+        };
         Self {
             workspace_root: workspace_root.to_path_buf(),
+            isolated,
             credentials,
             waker: None,
             visible: false,
             loaded_once: false,
-            config: None,
+            config: Some(default_cfg),
             snapshots: Vec::new(),
             last_backup: None,
             last_sync: None,
             last_gc: None,
             editing_config: false,
             confirm_restore_id: None,
-            backend_choice: BackendChoice::S3,
+            backend_choice: BackendChoice::LocalDir,
             s3_endpoint: TextEdit::new(""),
             s3_bucket: TextEdit::new(""),
             s3_region: TextEdit::new("auto"),
@@ -196,10 +207,8 @@ impl SyncPanelState {
             webdav_url: TextEdit::new(""),
             webdav_user: TextEdit::new(""),
             webdav_password: TextEdit::new(""),
-            local_path: TextEdit::new(""),
-            e2ee_enabled: false,
-            e2ee_passphrase: TextEdit::new(""),
-            auto_backup_enabled: true,
+            local_path: TextEdit::new(default_local_str),
+            auto_backup_enabled: false,
             auto_backup_interval_mins: DEFAULT_AUTO_BACKUP_INTERVAL_MINS,
             last_auto_backup_at: None,
             busy: None,
@@ -207,6 +216,11 @@ impl SyncPanelState {
             notice: None,
             pending_actions: Vec::new(),
         }
+    }
+
+    /// Computes the default local Documents backup configuration for this workspace.
+    fn default_local_config(&self) -> SyncRepoConfig {
+        default_local_config_for(&self.workspace_root, self.isolated)
     }
 
     /// Installs the Rune [`Waker`] used by worker threads to wake the UI loop.
@@ -312,7 +326,9 @@ impl SyncPanelState {
         self.rx = None;
     }
 
-    /// Re-reads `.pica-sync.toml` and fetches remote snapshots off the main thread.
+    /// Re-reads `.pica-sync.toml` (or falls back to the default local Documents
+    /// backup directory) and loads snapshots off the main thread without creating
+    /// folders on disk until the user triggers a backup.
     pub(crate) fn refresh(&mut self) {
         if self.busy.is_some() {
             return;
@@ -320,31 +336,30 @@ impl SyncPanelState {
         self.loaded_once = true;
         self.busy = Some(SyncOpKind::Refresh);
         let root = self.workspace_root.clone();
+        let default_cfg = self.default_local_config();
         let creds = Arc::clone(&self.credentials);
         let waker = self.waker.clone();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         if spawn("pica-sync-refresh".to_owned(), move || {
             let result = match SyncRepoConfig::load_from_workspace(&root) {
-                Ok(None) => SyncWorkerResult::Loaded {
-                    config: None,
-                    snapshots: Vec::new(),
-                    error: None,
-                },
-                Ok(Some(cfg)) => match load_snapshots_blocking(&root, &cfg, creds.as_ref()) {
-                    Ok(snaps) => SyncWorkerResult::Loaded {
-                        config: Some(cfg),
-                        snapshots: snaps,
-                        error: None,
-                    },
-                    Err(err) => SyncWorkerResult::Loaded {
-                        config: Some(cfg),
-                        snapshots: Vec::new(),
-                        error: Some(err),
-                    },
-                },
+                Ok(loaded) => {
+                    let cfg = loaded.unwrap_or(default_cfg);
+                    match load_snapshots_blocking(&root, &cfg, creds.as_ref()) {
+                        Ok(snaps) => SyncWorkerResult::Loaded {
+                            config: Some(cfg),
+                            snapshots: snaps,
+                            error: None,
+                        },
+                        Err(err) => SyncWorkerResult::Loaded {
+                            config: Some(cfg),
+                            snapshots: Vec::new(),
+                            error: Some(err),
+                        },
+                    }
+                }
                 Err(err) => SyncWorkerResult::Loaded {
-                    config: None,
+                    config: Some(default_cfg),
                     snapshots: Vec::new(),
                     error: Some(err.to_string()),
                 },
@@ -544,7 +559,6 @@ impl SyncPanelState {
     }
 
     fn populate_form_from_config(&mut self, cfg: &SyncRepoConfig) {
-        self.e2ee_enabled = cfg.encrypted;
         self.auto_backup_enabled = cfg.auto_backup_on_save;
         self.auto_backup_interval_mins = cfg.auto_backup_interval_mins.max(5);
         match &cfg.backend {
@@ -579,6 +593,7 @@ impl SyncPanelState {
     }
 
     /// Builds a validated [`SyncRepoConfig`] + [`RepoSecrets`] from the current form inputs.
+    /// Encryption is intentionally kept off for maximum snapshot speed and zero passphrase friction.
     fn build_form_config(&self) -> Result<(SyncRepoConfig, RepoSecrets), String> {
         let existing_id = self.config.as_ref().map(|c| c.repo_id.clone());
         let repo_id = existing_id.unwrap_or_else(|| {
@@ -607,13 +622,6 @@ impl SyncPanelState {
             secrets.webdav_password = self
                 .credentials
                 .get(&repo_id, SecretSlot::WebDavPassword)
-                .ok()
-                .flatten();
-        }
-        if self.e2ee_enabled && self.e2ee_passphrase.text.is_empty() {
-            secrets.e2ee_passphrase = self
-                .credentials
-                .get(&repo_id, SecretSlot::E2eePassphrase)
                 .ok()
                 .flatten();
         }
@@ -666,25 +674,19 @@ impl SyncPanelState {
             }
             BackendChoice::LocalDir => {
                 let raw = self.local_path.text.trim();
-                if raw.is_empty() {
-                    return Err(tr("sync.err_missing_fields"));
-                }
-                BackendConfig::LocalDir {
-                    path: PathBuf::from(raw),
-                }
+                let target = if raw.is_empty() {
+                    match self.default_local_config().backend {
+                        BackendConfig::LocalDir { path } => path,
+                        _ => return Err(tr("sync.err_missing_fields")),
+                    }
+                } else {
+                    PathBuf::from(raw)
+                };
+                BackendConfig::LocalDir { path: target }
             }
         };
 
-        if self.e2ee_enabled {
-            let pass_input = self.e2ee_passphrase.text.as_str();
-            if !pass_input.is_empty() {
-                secrets.e2ee_passphrase = Some(SecretString::from(pass_input.to_owned()));
-            } else if secrets.e2ee_passphrase.is_none() {
-                return Err(tr("sync.err_missing_passphrase"));
-            }
-        }
-
-        let mut cfg = SyncRepoConfig::new(repo_id, backend, self.e2ee_enabled);
+        let mut cfg = SyncRepoConfig::new(repo_id, backend, false);
         cfg.auto_backup_on_save = self.auto_backup_enabled;
         cfg.auto_backup_interval_mins = self.auto_backup_interval_mins.max(5);
         Ok((cfg, secrets))
@@ -703,20 +705,12 @@ impl SyncPanelState {
                 .set(&cfg.repo_id, SecretSlot::WebDavPassword, p)
                 .map_err(|e| e.to_string())?;
         }
-        if cfg.encrypted
-            && let Some(pass) = &secrets.e2ee_passphrase
-        {
-            self.credentials
-                .set(&cfg.repo_id, SecretSlot::E2eePassphrase, pass)
-                .map_err(|e| e.to_string())?;
-        }
         cfg.save_to_workspace(&self.workspace_root)
             .map_err(|e| e.to_string())?;
         self.config = Some(cfg);
         self.editing_config = false;
         self.s3_secret_key = TextEdit::new("");
         self.webdav_password = TextEdit::new("");
-        self.e2ee_passphrase = TextEdit::new("");
         let msg = tr("sync.msg_config_saved");
         self.notice = Some((false, msg.clone()));
         self.pending_actions.push(SyncHostAction::Toast {
@@ -825,6 +819,9 @@ impl SyncPanelState {
             let result = match op {
                 PendingSyncOp::Backup => {
                     let res = (|| -> Result<(BackupReport, Vec<SnapshotManifest>), String> {
+                        if !root.join(CONFIG_FILE_NAME).exists() {
+                            let _ = cfg.save_to_workspace(&root);
+                        }
                         let secrets = load_required_secrets(&cfg, creds.as_ref())?;
                         let backend =
                             open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
@@ -947,11 +944,30 @@ fn load_required_secrets(
     Ok(secrets)
 }
 
+fn default_local_config_for(workspace_root: &Path, isolated: bool) -> SyncRepoConfig {
+    if isolated {
+        let test_backup_root = workspace_root
+            .parent()
+            .unwrap_or(workspace_root)
+            .join(".pica-test-backups");
+        SyncRepoConfig::default_local_for_workspace_in(workspace_root, &test_backup_root)
+    } else {
+        SyncRepoConfig::default_local_for_workspace(workspace_root)
+    }
+}
+
 fn load_snapshots_blocking(
     root: &Path,
     cfg: &SyncRepoConfig,
     creds: &dyn SyncCredentialStore,
 ) -> Result<Vec<SnapshotManifest>, String> {
+    // Avoid creating the default local backup folder or `repo.json` until the user
+    // actually runs their first backup.
+    if let BackendConfig::LocalDir { path } = &cfg.backend
+        && !path.join("repo.json").exists()
+    {
+        return Ok(Vec::new());
+    }
     let secrets = load_required_secrets(cfg, creds)?;
     let backend = open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
     let engine =
@@ -1147,10 +1163,16 @@ pub(crate) fn settings_card_view<S: 'static>(
                     .color(theme.muted),
             );
         let mut pills = row().px(2.0).py(2.0).gap(2.0).radius(6.0).fill(theme.paper);
-        for mins in [5_u32, 15, 30, 60] {
+        for mins in [15_u32, 30, 60, 120] {
             let active = auto_mins == mins;
             let label = if mins == 60 {
                 tr("media_vault.auto_backup_every_hour")
+            } else if mins % 60 == 0 {
+                tr_text(
+                    "media_vault.auto_backup_every_hours",
+                    &[("hours".to_owned(), (mins / 60).to_string())],
+                    &format!("{} hours", mins / 60),
+                )
             } else {
                 tr_text(
                     "media_vault.auto_backup_every_mins",
@@ -1424,18 +1446,18 @@ fn config_form_view<S: 'static>(
             .wrap(),
     );
 
-    // Pure-tonal 3-way storage target switcher (zero borders).
+    // Pure-tonal 3-way storage target switcher (Local Folder first & default, zero borders).
     let tabs = [
+        (
+            BackendChoice::LocalDir,
+            "sync-tab-local",
+            tr("sync.backend_local"),
+        ),
         (BackendChoice::S3, "sync-tab-s3", tr("sync.backend_s3")),
         (
             BackendChoice::WebDav,
             "sync-tab-webdav",
             tr("sync.backend_webdav"),
-        ),
-        (
-            BackendChoice::LocalDir,
-            "sync-tab-local",
-            tr("sync.backend_local"),
         ),
     ];
     let mut selector = row()
@@ -1614,6 +1636,7 @@ fn config_form_view<S: 'static>(
         }
         BackendChoice::LocalDir => {
             let l_browse = lens.clone();
+            let l_reset = lens.clone();
             form = form
                 .child(field_box(
                     "sync-local-path",
@@ -1628,71 +1651,57 @@ fn config_form_view<S: 'static>(
                     },
                 ))
                 .child(
-                    Button::new(tr("sync.browse_folder"))
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(ControlSize::Small)
-                        .on_press_tx(move |_s: &mut S, tx: &mut Tx| {
-                            let l_cb = l_browse.clone();
-                            let options = FileDialogOptions {
-                                title: tr("sync.local_path"),
-                                ..FileDialogOptions::default()
-                            };
-                            tx.open_folder(options, move |state: &mut S, result, _| {
-                                if let Ok(Some(dir)) = result {
-                                    l_cb(state).local_path =
-                                        TextEdit::new(dir.to_string_lossy().into_owned());
-                                }
-                            });
-                        })
-                        .build(kit)
-                        .key("sync-local-browse-btn"),
+                    row()
+                        .gap(6.0)
+                        .items_center()
+                        .child(
+                            Button::new(tr("sync.browse_folder"))
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(ControlSize::Small)
+                                .on_press_tx(move |_s: &mut S, tx: &mut Tx| {
+                                    let l_cb = l_browse.clone();
+                                    let options = FileDialogOptions {
+                                        title: tr("sync.local_path"),
+                                        ..FileDialogOptions::default()
+                                    };
+                                    tx.open_folder(options, move |state: &mut S, result, _| {
+                                        if let Ok(Some(dir)) = result {
+                                            l_cb(state).local_path =
+                                                TextEdit::new(dir.to_string_lossy().into_owned());
+                                        }
+                                    });
+                                })
+                                .build(kit)
+                                .key("sync-local-browse-btn"),
+                        )
+                        .child(
+                            Button::new(tr("sync.reset_default_local"))
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(ControlSize::Small)
+                                .on_press(move |s: &mut S| {
+                                    let p = l_reset(s);
+                                    if let BackendConfig::LocalDir { path } =
+                                        p.default_local_config().backend
+                                    {
+                                        p.local_path =
+                                            TextEdit::new(path.to_string_lossy().into_owned());
+                                    }
+                                })
+                                .build(kit)
+                                .key("sync-local-default-btn"),
+                        ),
                 );
         }
     }
 
-    // Optional end-to-end encryption switch + passphrase input.
-    let mut e2ee_box = col()
-        .w_full()
-        .px(9.0)
-        .py(9.0)
-        .gap(8.0)
-        .radius(7.0)
-        .fill(theme.paper)
-        .child({
-            let l = lens.clone();
-            crate::theme::pica_switch(
-                panel.e2ee_enabled,
-                tr("sync.e2ee_toggle"),
-                true,
-                false,
-                theme,
-                move |s: &mut S| {
-                    let p = l(s);
-                    p.e2ee_enabled = !p.e2ee_enabled;
-                },
-            )
-            .key("sync-e2ee-switch")
-        });
-    if panel.e2ee_enabled {
-        e2ee_box = e2ee_box.child(field_box(
-            "sync-e2ee-passphrase",
-            tr("sync.e2ee_passphrase"),
-            &panel.e2ee_passphrase,
-            true,
-            theme,
-            kit,
-            {
-                let l = lens.clone();
-                move |s: &mut S| &mut l(s).e2ee_passphrase
-            },
-        ));
+    if panel.backend_choice != BackendChoice::LocalDir {
+        form = form.child(
+            text(tr("sync.keychain_hint"))
+                .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                .color(theme.muted)
+                .wrap(),
+        );
     }
-    form = form.child(e2ee_box).child(
-        text(tr("sync.keychain_hint"))
-            .font(TextStyle::new(11.0, 420.0).lh(15.5))
-            .color(theme.muted)
-            .wrap(),
-    );
 
     let l_save = lens.clone();
     let l_test = lens.clone();
@@ -2030,24 +2039,27 @@ mod tests {
     }
 
     #[test]
-    fn sync_panel_config_backup_restore_gc_roundtrip_via_local_dir() {
+    fn sync_panel_defaults_to_unencrypted_local_backup_and_roundtrips_immediately() {
         let tmp = tempfile::tempdir().unwrap();
         let ws = tmp.path().join("notes");
-        let backup_dir = tmp.path().join("backup-target");
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::write(ws.join("hello.md"), "# Hello Sync\n\nOriginal copy.\n").unwrap();
 
+        // Out of the box: ready to back up locally with zero setup, unencrypted,
+        // manual by default, and 1-hour interval when scheduled backup is enabled.
         let mut panel = SyncPanelState::new(&ws, true);
-        panel.backend_choice = BackendChoice::LocalDir;
-        panel.local_path = TextEdit::new(backup_dir.to_string_lossy().into_owned());
-        panel.e2ee_enabled = true;
-        panel.e2ee_passphrase = TextEdit::new("my-secret-pass");
+        assert_eq!(panel.backend_choice, BackendChoice::LocalDir);
+        assert!(!panel.editing_config);
+        let default_cfg = panel.config().expect("default local config");
+        assert!(!default_cfg.encrypted);
+        assert!(!default_cfg.auto_backup_on_save);
+        assert_eq!(default_cfg.auto_backup_interval_mins, 60);
+        assert!(matches!(
+            default_cfg.backend,
+            BackendConfig::LocalDir { .. }
+        ));
 
-        panel.save_form().unwrap();
-        assert!(panel.config().is_some());
-        wait_until_idle(&mut panel);
-
-        // Request backup -> SaveAllThen -> proceed -> 1 snapshot created.
+        // Request backup immediately without filling out any setup form!
         panel.request_backup();
         let (_, actions) = panel.poll();
         assert!(matches!(

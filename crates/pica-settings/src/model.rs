@@ -544,10 +544,11 @@ impl PluginSettings {
         Self(BTreeMap::new())
     }
 
-    /// Plugins without an explicit preference default to disabled.
+    /// Built-in local backup (`backup_sync`) is enabled by default; other
+    /// optional plugins without an explicit preference default to disabled.
     #[must_use]
     pub fn enabled(&self, id: &str) -> bool {
-        self.0.get(id).copied().unwrap_or_default()
+        self.0.get(id).copied().unwrap_or(id == "backup_sync")
     }
 
     /// Records a preference without changing any other plugin's choice.
@@ -1404,5 +1405,17 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn backup_sync_plugin_is_enabled_by_default_and_can_be_disabled() {
+        let mut settings = Settings::default();
+        assert!(settings.plugins.enabled("backup_sync"));
+        assert!(!settings.plugins.enabled("feishu"));
+
+        settings.plugins.set_enabled("backup_sync", false);
+        let encoded = settings.to_toml().expect("serialize");
+        let decoded = Settings::from_toml(&encoded).expect("reload");
+        assert!(!decoded.plugins.enabled("backup_sync"));
     }
 }
