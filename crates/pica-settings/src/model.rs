@@ -3,11 +3,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AccentPalette, AiPromptsSettings, CustomSyntaxSettings, SettingsError, SyntaxStylesSettings,
+    AccentPalette, AiPromptsSettings, CustomSyntaxSettings, GlossarySettings, SettingsError,
+    SyntaxStylesSettings,
 };
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 17;
+pub const SETTINGS_VERSION: u32 = 18;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -97,6 +98,9 @@ pub struct Settings {
     /// Configurable AI Markdown publish templates and prompt specifications (`[ai_prompts]`).
     #[serde(default, skip_serializing_if = "AiPromptsSettings::is_default")]
     pub ai_prompts: AiPromptsSettings,
+    /// Standalone local & global glossary vault preferences (`[glossary]`).
+    #[serde(default, skip_serializing_if = "GlossarySettings::is_default")]
+    pub glossary: GlossarySettings,
     /// Which official desktop plugins are enabled.
     pub plugins: PluginSettings,
 }
@@ -118,6 +122,7 @@ impl Default for Settings {
             mcp: McpSettings::default(),
             feishu: FeishuSettings::default(),
             ai_prompts: AiPromptsSettings::default(),
+            glossary: GlossarySettings::default(),
             plugins: PluginSettings::default(),
         }
     }
@@ -141,7 +146,8 @@ impl Settings {
         self.agent.validate()?;
         self.mcp.validate()?;
         self.feishu.validate()?;
-        self.ai_prompts.validate()
+        self.ai_prompts.validate()?;
+        self.glossary.validate()
     }
 
     /// Parses, migrates and validates a TOML document without writing anything.

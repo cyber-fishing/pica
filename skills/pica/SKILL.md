@@ -138,6 +138,39 @@ Use this standard **3-step AI publishing workflow** whenever generating reports,
      pica artifact diff 2026-12-11 --workspace . --json # Unified diff between latest and previous version
      ```
 
+### 3c. Standalone Local Glossary Vault & Agent Briefs (`pica glossary`)
+Before annotating technical terms in daily briefs or research notes, query the user's local glossary vault (`.pica-glossary/` + legacy `.pica-glossary.md` + optional global vault in `settings.toml`):
+- Skip re-explaining terms already marked `mastered: true`.
+- Reference existing vault terms inline with `[[term:Term]]` or `[[term:Term|Display]]`; for brand-new ad-hoc terms, add `*[Term]: Concise definition` at the bottom of the brief (so the user can one-click save them in Pica).
+- Run `pica glossary check` before publishing to ensure zero unresolved `[[term:...]]` shell references remain.
+
+```bash
+# List or filter terms (by tag, mastered/unmastered, or recently added)
+pica glossary list --workspace . --unmastered --json
+pica glossary list --workspace . --tag llm --limit 50 --json
+
+# Search across canonical terms, aliases, tags, summaries, and study notes
+pica glossary search "KV Cache" --workspace . --json
+
+# Look up one canonical term or alias (returns `mastered` flag and full record)
+pica glossary lookup "键值缓存" --workspace . --json
+
+# Add or update a term note in `.pica-glossary/<slug>.md` (supports --dry-run)
+pica glossary add \
+  --term "KV Cache" \
+  --summary "在自回归推理中缓存历史注意力键值对以加速解码。" \
+  --aliases "键值缓存,Key-Value Cache" \
+  --tags "llm,inference" \
+  --source "daily/2026-12-11.md" \
+  --workspace . --json
+
+# Verify all `[[term:...]]` references in a brief resolve to document or vault definitions
+pica glossary check daily/2026-12-11.md --workspace . --json
+
+# Export with glossary mode (`plain` | `footnotes` | `appendix`)
+pica export daily/2026-12-11.md --to markdown -o out.md --glossary-mode footnotes --workspace .
+```
+
 ### 4. Semantic Reading, Search, Tags & Metadata (`pica doc`)
 All `pica doc` commands accept `--workspace <DIR>`, `--json`, `--live | --headless`, `--mode <read-only|inline-review|review-required|auto-apply>`, and `--client <NAME>` (shown in the desktop's inline diff badge, Task Center `Agent · <name>`, and Review Center).
 

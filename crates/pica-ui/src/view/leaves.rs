@@ -209,12 +209,60 @@ pub(super) fn leaf_display(
                     | RunStyle::HTML
                     | RunStyle::SYNTAX
                     | RunStyle::FOOTNOTE_REF;
-                if !run.style.intersects(skip_style) {
+                if run.style.contains(RunStyle::TERM_REF) && !run.style.intersects(skip_style) {
+                    let canonical_term = gl
+                        .term_ref_at(run.range.start)
+                        .map_or(run.text.as_str(), |occ| occ.term.as_str());
+                    let resolved = gl.lookup(canonical_term).map(|(_, e)| e.clone());
+                    let fallback;
+                    let entry = match resolved.as_ref() {
+                        Some(found) => found,
+                        None => {
+                            fallback = pica_markdown::GlossaryEntry::simple(
+                                canonical_term.to_owned(),
+                                String::new(),
+                                pica_markdown::GlossarySource::Document,
+                                None,
+                            );
+                            &fallback
+                        }
+                    };
+                    let underline_color = if entry.mastered {
+                        theme.muted.alpha(0.45)
+                    } else {
+                        theme.accent.alpha(0.55)
+                    };
+                    spans.push(Span::new(start, end).underline(underline_color));
+                    let anchor = format!(
+                        "{key_pfx}glossary-term-b{blk_idx}-l{}-{glossary_hit_counter}",
+                        leaf.index
+                    );
+                    glossary_hit_counter += 1;
+                    let wkey_cb = wkey.to_owned();
+                    let (tw, th, trigger) =
+                        crate::definitions::glossary_trigger_widget::<WorkbenchState>(
+                            anchor,
+                            entry,
+                            host_font_sz,
+                            theme,
+                            move |s, pop, _| {
+                                if let Some(w) = s.windows.get_mut(&wkey_cb) {
+                                    toggle_definition_popover(&mut w.sub.definition_popover, pop);
+                                }
+                            },
+                        );
+                    inline_widgets.push((end, tw, th, th * 0.85, trigger));
+                } else if !run.style.intersects(skip_style) {
                     for m in gl.find_term_matches(&run.text) {
                         let s_off = start + m.start;
                         let e_off = start + m.end;
-                        spans.push(Span::new(s_off, e_off).underline(theme.accent.alpha(0.58)));
                         let entry = &gl.entries[m.entry_index];
+                        let underline_color = if entry.mastered {
+                            theme.muted.alpha(0.42)
+                        } else {
+                            theme.accent.alpha(0.52)
+                        };
+                        spans.push(Span::new(s_off, e_off).underline(underline_color));
                         let anchor = format!(
                             "{key_pfx}glossary-term-b{blk_idx}-l{}-{glossary_hit_counter}",
                             leaf.index

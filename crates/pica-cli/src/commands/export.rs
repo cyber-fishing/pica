@@ -8,12 +8,15 @@ use std::time::Duration;
 use pica_buffer::{BufferMetadata, Revision, Rope};
 use pica_export::{
     AstOptions, BundledEnvironment, ExportEnvironment, ExportFormat, ExportRequest, ExportTheme,
-    ImagePolicy, MarkdownBundleRequest, PandocDocument, export_markdown_bundle, prepare_export,
-    require_ready, to_pandoc,
+    GlossaryExportMode, ImagePolicy, MarkdownBundleRequest, PandocDocument, export_markdown_bundle,
+    export_markdown_with_glossary, prepare_export_with_glossary, require_ready,
+    to_pandoc_with_glossary,
 };
-use pica_markdown::{DialectFlags, SyntaxTree};
+use pica_markdown::{DialectFlags, GlossaryEntry, SyntaxTree};
+use pica_workspace::GlossaryVault;
 
 use super::Outcome;
+use super::glossary::configured_global_glossary_dir;
 use crate::cli::{ExportArgs, TargetFormat};
 use crate::error::CliError;
 use crate::output::write_line;
@@ -44,6 +47,13 @@ fn pandoc_format(target: TargetFormat) -> Option<ExportFormat> {
 pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
     super::plugins::ensure_plugin_allowed("document_export")?;
     let (tree, text) = load(&args.input)?;
+    let document_dir = match args.input.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let glossary_mode: GlossaryExportMode = args.glossary_mode.map(Into::into).unwrap_or_default();
+    let workspace_glossary = load_export_glossary(args.workspace.as_deref(), document_dir);
+
     let Some(format) = pandoc_format(args.to) else {
         let options = AstOptions {
             images: if args.allow_remote_images {
@@ -51,9 +61,10 @@ pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
             } else {
                 ImagePolicy::LocalOnly
             },
+            glossary_mode,
             ..AstOptions::default()
         };
-        let document = to_pandoc(&tree, &text, &options);
+        let document = to_pandoc_with_glossary(&tree, &text, &options, &workspace_glossary);
         return write_json_ast(&document, args.output.as_deref(), out);
     };
     if args.allow_remote_images {
@@ -67,10 +78,6 @@ pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
         return Err(CliError::Usage(
             "--output <OUTPUT> is required for every format except json".to_owned(),
         ));
-    };
-    let document_dir = match args.input.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
     };
     if args.portable && format == ExportFormat::Markdown {
         let resource_root = args.workspace.as_deref().unwrap_or(document_dir);
@@ -105,12 +112,28 @@ pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
         )?;
         return Ok(Outcome::Success);
     }
+    if format == ExportFormat::Markdown && args.glossary_mode.is_some() {
+        let rope = Rope::from(text.as_str());
+        let rendered =
+            export_markdown_with_glossary(&tree, &rope, &workspace_glossary, glossary_mode);
+        write_atomic(output, rendered.as_bytes())
+            .map_err(|source| CliError::io(format!("cannot write {}", output.display()), source))?;
+        return Ok(Outcome::Success);
+    }
     let environment = BundledEnvironment::installed();
     let status = environment.status();
     let runtime = require_ready(&status)?;
     // The same preparation as the desktop panel and MCP: diagrams rendered,
     // local images contained and copied into a private directory.
-    let prepared = prepare_export(&tree, &text, document_dir, format, ExportTheme::Light)?;
+    let prepared = prepare_export_with_glossary(
+        &tree,
+        &text,
+        document_dir,
+        format,
+        ExportTheme::Light,
+        &workspace_glossary,
+        glossary_mode,
+    )?;
     let mut resource_paths = vec![document_dir.to_path_buf()];
     resource_paths.extend_from_slice(prepared.resource_paths());
     environment.run(
@@ -142,6 +165,20 @@ fn load(input: &Path) -> Result<(SyntaxTree, String), CliError> {
     })?;
     let tree = SyntaxTree::parse(&text, DialectFlags::pica());
     Ok((tree, text.to_string()))
+}
+
+fn load_export_glossary(workspace: Option<&Path>, document_dir: &Path) -> Vec<GlossaryEntry> {
+    let global_dir = configured_global_glossary_dir();
+    let root = workspace.unwrap_or(document_dir);
+    if workspace.is_some()
+        || root.join(pica_workspace::GLOSSARY_VAULT_DIR).is_dir()
+        || root.join(pica_workspace::LEGACY_GLOSSARY_FILE).is_file()
+        || global_dir.as_deref().is_some_and(Path::is_dir)
+    {
+        GlossaryVault::load(root, global_dir.as_deref()).to_entries()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Writes the JSON AST to `output` through a temporary file in the same

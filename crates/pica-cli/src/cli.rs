@@ -30,6 +30,8 @@ pub enum Command {
     Style(StyleArgs),
     /// List configured AI publishing templates and export prompt + Pica syntax cheat-sheets.
     Prompt(PromptArgs),
+    /// Manage the local glossary vault (`.pica-glossary/`), search terms, and validate references.
+    Glossary(GlossaryArgs),
     /// Validate, publish, version, open, and diff pure-Markdown artifacts.
     Artifact(ArtifactArgs),
     /// List, enable, or disable official plugins, Layer 0 packs, and Layer 1 sandbox plugins.
@@ -1000,6 +1002,30 @@ pub struct ExportArgs {
     /// (defaults to the input document's parent directory).
     #[arg(long, value_name = "DIR")]
     pub workspace: Option<PathBuf>,
+    /// How glossary terms (`[[term:...]]`, `*[Term]:`, and vault entries) are exported.
+    #[arg(long, value_enum, value_name = "MODE")]
+    pub glossary_mode: Option<GlossaryModeArg>,
+}
+
+/// CLI selector for [`pica_export::GlossaryExportMode`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum GlossaryModeArg {
+    /// Strip glossary syntax cleanly, leaving natural prose.
+    Plain,
+    /// Convert referenced terms into standard end-of-document footnotes.
+    Footnotes,
+    /// Keep clean prose and append a Glossary / 本篇名词解释 section.
+    Appendix,
+}
+
+impl From<GlossaryModeArg> for pica_export::GlossaryExportMode {
+    fn from(value: GlossaryModeArg) -> Self {
+        match value {
+            GlossaryModeArg::Plain => Self::Plain,
+            GlossaryModeArg::Footnotes => Self::Footnotes,
+            GlossaryModeArg::Appendix => Self::Appendix,
+        }
+    }
 }
 
 /// The colours of an exported site.
@@ -1391,6 +1417,135 @@ pub enum ArtifactAction {
         #[arg(value_name = "ARTIFACT_ID")]
         id: String,
     },
+}
+
+/// Arguments of `pica glossary`.
+#[derive(Debug, Args)]
+pub struct GlossaryArgs {
+    /// What to do with the glossary vault.
+    #[command(subcommand)]
+    pub action: GlossaryAction,
+}
+
+/// Subcommands under `pica glossary`.
+#[derive(Debug, Subcommand)]
+pub enum GlossaryAction {
+    /// List glossary terms from `.pica-glossary/`, `.pica-glossary.md`, and optional global vault.
+    List(GlossaryListArgs),
+    /// Search glossary terms across canonical names, aliases, tags, summaries, and personal notes.
+    Search(GlossarySearchArgs),
+    /// Look up one glossary term by canonical name or alias (returns `mastered` status & full note).
+    Lookup(GlossaryLookupArgs),
+    /// Create or update a term note inside `<workspace>/.pica-glossary/<slug>.md`.
+    Add(GlossaryAddArgs),
+    /// Check all `[[term:...]]` references in a Markdown file against document & vault definitions.
+    Check(GlossaryCheckArgs),
+}
+
+/// Arguments of `pica glossary list`.
+#[derive(Debug, Args)]
+pub struct GlossaryListArgs {
+    /// Workspace directory containing `.pica-glossary/` (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Filter to terms carrying this tag.
+    #[arg(long, value_name = "TAG")]
+    pub tag: Option<String>,
+    /// Show only terms marked as mastered.
+    #[arg(long)]
+    pub mastered: bool,
+    /// Show only terms not yet mastered.
+    #[arg(long)]
+    pub unmastered: bool,
+    /// Sort by most recently added/updated first.
+    #[arg(long)]
+    pub recent: bool,
+    /// Maximum number of entries to return.
+    #[arg(long, value_name = "N", value_parser = positive)]
+    pub limit: Option<usize>,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments of `pica glossary search`.
+#[derive(Debug, Args)]
+pub struct GlossarySearchArgs {
+    /// Search keyword (matches canonical term, aliases, tags, summary, and notes).
+    #[arg(value_name = "QUERY")]
+    pub query: String,
+    /// Workspace directory containing `.pica-glossary/` (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Maximum number of results to return.
+    #[arg(long, value_name = "N", value_parser = positive)]
+    pub limit: Option<usize>,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments of `pica glossary lookup`.
+#[derive(Debug, Args)]
+pub struct GlossaryLookupArgs {
+    /// Canonical term name or alias to look up.
+    #[arg(value_name = "TERM")]
+    pub term: String,
+    /// Workspace directory containing `.pica-glossary/` (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments of `pica glossary add`.
+#[derive(Debug, Args)]
+pub struct GlossaryAddArgs {
+    /// Canonical term name.
+    #[arg(long, value_name = "TERM")]
+    pub term: String,
+    /// Concise one-sentence definition.
+    #[arg(long, value_name = "SUMMARY")]
+    pub summary: String,
+    /// Workspace directory containing `.pica-glossary/` (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Comma-separated (or repeatable) aliases/abbreviations (e.g. `--aliases "KV Cache,键值缓存"`).
+    #[arg(long, value_name = "A,B")]
+    pub aliases: Vec<String>,
+    /// Comma-separated (or repeatable) category tags (e.g. `--tags "llm,inference"`).
+    #[arg(long, value_name = "T1,T2")]
+    pub tags: Vec<String>,
+    /// Workspace-relative source note path(s) where this term appeared (repeatable).
+    #[arg(long, value_name = "PATH")]
+    pub source: Vec<String>,
+    /// Detailed Markdown study notes / examples for the file body.
+    #[arg(long, value_name = "TEXT")]
+    pub body: Option<String>,
+    /// Mark this term as already mastered.
+    #[arg(long)]
+    pub mastered: bool,
+    /// Preview the generated Markdown file and target path without writing to disk.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// Arguments of `pica glossary check`.
+#[derive(Debug, Args)]
+pub struct GlossaryCheckArgs {
+    /// Markdown file to validate.
+    #[arg(value_name = "FILE")]
+    pub file: PathBuf,
+    /// Workspace directory containing `.pica-glossary/` (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Emit machine-readable JSON.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Parses a whole number of at least 1.

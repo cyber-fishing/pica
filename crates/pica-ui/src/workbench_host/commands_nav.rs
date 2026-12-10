@@ -743,6 +743,22 @@ pub(crate) fn dispatch_command_effect(
                 window.sub.sync_visibility(&mut state.workspace);
             }
         }
+        CommandEffect::OpenGlossaryBrowser => {
+            if state.has_workspace {
+                let root = state.workspace.root().to_path_buf();
+                if let Some(window) = state.windows.get_mut(window_key)
+                    && window.sub.session_mode.is_workspace()
+                {
+                    let global_dir = window
+                        .settings_panel
+                        .applied_settings()
+                        .glossary
+                        .global_dir_path();
+                    window.sub.reload_glossary_now(&root, global_dir.as_deref());
+                    window.sub.glossary_browser.open_modal();
+                }
+            }
+        }
         CommandEffect::OpenReview => {
             if state.has_workspace
                 && let Some(window) = state.windows.get_mut(window_key)

@@ -5,6 +5,7 @@
 
 mod custom_syntax;
 mod frame;
+mod glossary;
 mod keybindings;
 mod mcp_credentials;
 mod model;
@@ -29,6 +30,7 @@ pub use custom_syntax::{
     InlineExportStrategySetting,
 };
 pub use frame::{Rect, WindowFrame, WindowMode};
+pub use glossary::{GLOSSARY_GLOBAL_DIR_MAX_BYTES, GlossarySettings};
 pub use keybindings::{KeybindingsIssue, KeybindingsStore, user_keybindings_path};
 pub use mcp_credentials::{AgentRole, CredentialError, McpCredentials, RegisteredAgent};
 pub use model::{

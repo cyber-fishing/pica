@@ -9,11 +9,14 @@ use std::path::{Path, PathBuf};
 use mermaid_rs_renderer::Theme as MermaidTheme;
 use pica_buffer::TextSource;
 use pica_markdown::{
-    CustomSyntaxRuleSet, ExportDegradeTarget, SyntaxTree, degrade_markdown_for_export,
+    CustomSyntaxRuleSet, ExportDegradeTarget, GlossaryEntry, SyntaxTree,
+    degrade_markdown_for_export,
 };
 use tempfile::TempDir;
 
-use crate::ast::{AstOptions, MermaidPolicy, PandocDocument, to_pandoc};
+use crate::ast::{
+    AstOptions, GlossaryExportMode, MermaidPolicy, PandocDocument, to_pandoc_with_glossary,
+};
 use crate::budget::Budget;
 use crate::error::ExportError;
 use crate::materialize::{Embedding, Materializer, rewrite_images};
@@ -132,14 +135,14 @@ pub fn prepare_export(
     format: ExportFormat,
     theme: ExportTheme,
 ) -> Result<PreparedExport, ExportError> {
-    prepare_export_within(
+    prepare_export_with_glossary(
         tree,
         source,
         document_dir,
         format,
         theme,
-        &CustomSyntaxRuleSet::default(),
-        &Budget::unbounded(),
+        &[],
+        GlossaryExportMode::default(),
     )
 }
 
@@ -165,6 +168,34 @@ pub fn prepare_export_with_custom_syntax(
         format,
         theme,
         custom_syntax,
+        &Budget::unbounded(),
+    )
+}
+
+/// Like [`prepare_export`], supplying optional workspace/global glossary vault
+/// entries and an explicit [`GlossaryExportMode`].
+///
+/// # Errors
+///
+/// Returns a structured Mermaid rendering error, or an I/O error for temporary
+/// assets and readable local images.
+pub fn prepare_export_with_glossary(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    document_dir: &Path,
+    format: ExportFormat,
+    theme: ExportTheme,
+    workspace_glossary: &[GlossaryEntry],
+    glossary_mode: GlossaryExportMode,
+) -> Result<PreparedExport, ExportError> {
+    prepare_export_within_glossary(
+        tree,
+        source,
+        document_dir,
+        format,
+        theme,
+        workspace_glossary,
+        glossary_mode,
         &Budget::unbounded(),
     )
 }
@@ -211,6 +242,29 @@ fn prepare_export_within_resolved(
     theme: ExportTheme,
     budget: &Budget,
 ) -> Result<PreparedExport, ExportError> {
+    prepare_export_within_glossary(
+        tree,
+        source,
+        document_dir,
+        format,
+        theme,
+        &[],
+        GlossaryExportMode::default(),
+        budget,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_export_within_glossary(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    document_dir: &Path,
+    format: ExportFormat,
+    theme: ExportTheme,
+    workspace_glossary: &[GlossaryEntry],
+    glossary_mode: GlossaryExportMode,
+    budget: &Budget,
+) -> Result<PreparedExport, ExportError> {
     budget.check()?;
     let temporary = tempfile::tempdir()
         .map_err(|error| ExportError::io("creating the export asset directory", error))?;
@@ -238,9 +292,10 @@ fn prepare_export_within_resolved(
     };
     let options = AstOptions {
         mermaid: mermaid_policy,
+        glossary_mode,
         ..AstOptions::default()
     };
-    let mut document = to_pandoc(tree, source, &options);
+    let mut document = to_pandoc_with_glossary(tree, source, &options, workspace_glossary);
     render_mermaids(
         tree,
         source,

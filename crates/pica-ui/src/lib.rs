@@ -30,6 +30,7 @@ mod folders;
 #[cfg(test)]
 mod full_parity_tests;
 mod github_panel;
+mod glossary_panel;
 mod i18n;
 mod input;
 #[cfg(test)]

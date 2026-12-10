@@ -10,10 +10,10 @@ mod meta;
 pub(crate) mod node;
 mod text;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pica_buffer::TextSource;
-use pica_markdown::glossary::GlossaryIndex;
+use pica_markdown::glossary::{GlossaryEntry, GlossaryIndex, GlossarySource};
 use pica_markdown::{
     CustomSyntaxRuleSet, ExportDegradeTarget, RedNode, SyntaxKind, SyntaxTree,
     degrade_markdown_for_export, normalize_label, outline,
@@ -72,6 +72,42 @@ pub enum MermaidPolicy {
     Png,
 }
 
+/// How glossary references (`[[term:...]]`, `*[Term]:`, and vault terms) are
+/// rendered in exported documents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GlossaryExportMode {
+    /// Strip `[[term:...]]` and `*[Term]:` syntax cleanly, leaving clean natural prose.
+    Plain,
+    /// Convert referenced terms into standard end-of-document footnotes (`[^g1]` / Pandoc `Note`).
+    Footnotes,
+    /// Keep clean prose and append a `Glossary` / `本篇名词解释` section for referenced terms.
+    #[default]
+    Appendix,
+}
+
+impl GlossaryExportMode {
+    /// Parses `plain`, `footnotes`, or `appendix` case-insensitively.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "plain" => Some(Self::Plain),
+            "footnotes" | "footnote" => Some(Self::Footnotes),
+            "appendix" => Some(Self::Appendix),
+            _ => None,
+        }
+    }
+
+    /// Canonical lowercase CLI/config name of this mode.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Plain => "plain",
+            Self::Footnotes => "footnotes",
+            Self::Appendix => "appendix",
+        }
+    }
+}
+
 /// Options for [`to_pandoc`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AstOptions {
@@ -81,6 +117,8 @@ pub struct AstOptions {
     pub images: ImagePolicy,
     /// Whether Mermaid code is preserved or references prepared assets.
     pub mermaid: MermaidPolicy,
+    /// How glossary terms are emitted during export.
+    pub glossary_mode: GlossaryExportMode,
     /// The most bytes of footnote content (as compact JSON) emitted in one
     /// document. References beyond it are emitted as plain superscript
     /// markers.
@@ -93,6 +131,7 @@ impl Default for AstOptions {
             raw_html: RawHtmlPolicy::default(),
             images: ImagePolicy::default(),
             mermaid: MermaidPolicy::default(),
+            glossary_mode: GlossaryExportMode::default(),
             max_note_bytes: DEFAULT_MAX_NOTE_BYTES,
         }
     }
@@ -173,7 +212,19 @@ pub fn to_pandoc(
     source: &(impl TextSource + ?Sized),
     options: &AstOptions,
 ) -> PandocDocument {
-    let mut converter = Converter::new(tree, source, options);
+    to_pandoc_with_glossary(tree, source, options, &[])
+}
+
+/// Like [`to_pandoc`], merging optional workspace/global vault glossary entries
+/// (document-local `*[Term]:` definitions still take precedence on collision).
+#[must_use]
+pub fn to_pandoc_with_glossary(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    options: &AstOptions,
+    workspace_glossary: &[GlossaryEntry],
+) -> PandocDocument {
+    let mut converter = Converter::new(tree, source, options, workspace_glossary);
     let mut blocks = converter.blocks(&tree.root(), false);
     if let Some(appendix) = converter.glossary_appendix() {
         blocks.push(appendix);
@@ -230,21 +281,32 @@ struct Converter<'a, S: TextSource + ?Sized> {
     in_note: bool,
     /// Suppresses glossary wrapping inside links, images, and headings.
     suppress_glossary: bool,
-    /// Extracted `*[Term]: Definition` entries for graceful export degradation.
+    /// How glossary references are rendered in this export.
+    glossary_mode: GlossaryExportMode,
+    /// Extracted `*[Term]: Definition` + vault entries for graceful export degradation.
     glossary: GlossaryIndex,
+    /// Indices into `glossary.entries` referenced in document order (deduplicated).
+    referenced_glossary: Vec<usize>,
+    /// Fast membership check for `referenced_glossary`.
+    seen_glossary: HashSet<usize>,
     depth: usize,
     in_cell: bool,
     meta: Map<String, Value>,
 }
 
 impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
-    fn new(tree: &'a SyntaxTree, source: &'a S, options: &AstOptions) -> Self {
+    fn new(
+        tree: &'a SyntaxTree,
+        source: &'a S,
+        options: &AstOptions,
+        workspace_glossary: &[GlossaryEntry],
+    ) -> Self {
         let slugs = outline(tree, source)
             .into_iter()
             .map(|item| (item.range.start.get(), item.slug))
             .collect();
         let glossary = if tree.dialect().glossary {
-            GlossaryIndex::extract(tree, source, &[])
+            GlossaryIndex::extract(tree, source, workspace_glossary)
         } else {
             GlossaryIndex::default()
         };
@@ -262,7 +324,10 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             max_note_bytes: options.max_note_bytes,
             in_note: false,
             suppress_glossary: false,
+            glossary_mode: options.glossary_mode,
             glossary,
+            referenced_glossary: Vec::new(),
+            seen_glossary: HashSet::new(),
             depth: 0,
             in_cell: false,
             meta: Map::new(),
@@ -273,14 +338,43 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
         converter
     }
 
+    /// Marks `entry_index` as referenced and returns `true` on its first occurrence.
+    pub(super) fn record_glossary_ref(&mut self, entry_index: usize) -> bool {
+        if self.seen_glossary.insert(entry_index) {
+            self.referenced_glossary.push(entry_index);
+            true
+        } else {
+            false
+        }
+    }
+
     fn glossary_appendix(&self) -> Option<Value> {
-        if self.glossary.entries.is_empty() {
+        if self.glossary_mode != GlossaryExportMode::Appendix || self.glossary.entries.is_empty() {
             return None;
         }
-        let items: Vec<(Vec<Value>, Vec<Vec<Value>>)> = self
-            .glossary
-            .entries
-            .iter()
+        let mut indices: Vec<usize> = self.referenced_glossary.clone();
+        // If a document has explicit `*[Term]:` entries that didn't happen to match prose,
+        // keep them in the appendix while never dumping unreferenced workspace/global vault entries.
+        for (idx, entry) in self.glossary.entries.iter().enumerate() {
+            if entry.source == GlossarySource::Document && !self.seen_glossary.contains(&idx) {
+                indices.push(idx);
+            }
+        }
+        if indices.is_empty() {
+            return None;
+        }
+        let has_cjk = indices.iter().any(|&idx| {
+            let e = &self.glossary.entries[idx];
+            contains_cjk(&e.term) || contains_cjk(&e.definition)
+        });
+        let heading_label = if has_cjk {
+            "本篇名词解释"
+        } else {
+            "Glossary"
+        };
+        let items: Vec<(Vec<Value>, Vec<Vec<Value>>)> = indices
+            .into_iter()
+            .filter_map(|idx| self.glossary.entries.get(idx))
             .map(|entry| {
                 let term = text::words(&entry.term);
                 let def = vec![vec![node::plain(text::words(&entry.definition))]];
@@ -293,7 +387,7 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
                 node::header(
                     2,
                     node::attr("glossary-heading", &["pica-glossary-heading"], &[]),
-                    vec![node::str_("Glossary")],
+                    vec![node::str_(heading_label)],
                 ),
                 node::definition_list(items),
             ],
@@ -333,4 +427,13 @@ impl<'a, S: TextSource + ?Sized> Converter<'a, S> {
             }
         }
     }
+}
+
+pub(crate) fn contains_cjk(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x3040..=0x30FF | 0xAC00..=0xD7AF
+        )
+    })
 }

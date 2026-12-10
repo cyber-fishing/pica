@@ -35,7 +35,7 @@
 | 围栏代码语法高亮与无损文档格式化 | 已实装 | 支持后台高亮与一键复制（当前内置 4 种 Tree-sitter 语言，扩展至 50+ 语言跟踪于 [#421](https://github.com/shihuaidexianyu/pica/issues/421)）；`Shift+Alt+F` 与 `pica format` 基于同一 CST 无损格式化，单事务可撤销 |
 | 统一排版引擎与侧边栏样式工坊 | 已实装 | `DocumentStyleSheet` 统一计算行高安全余量与块盒模型（由 `layout_audit` 永久守护零重叠）；内置 5 套非绿色预设，支持按 17 种内置语法自定义 `#RRGGBB` 色彩/间距/字号/字体族、TOML 导入导出、`pica style` 实时热重载，以及侧边栏对照完整样本文档实时微调 |
 | 大文档虚拟化无极滚动与超长单块安全阀 | 已实装 | >64 块自动切换 `El::virtual_rows` 虚拟滚动、平滑动量与零重建顶部阅读进度发丝条；4 万字增量打字 `< 4 ms`；>64 KiB 单块启用 8 KiB 有界视窗安全阀 |
-| 脚注与基础名词解释悬停卡片 | 已实装 | 支持 `[^id]` 与 `*[术语]: 释义`（含可选工作区 `.pica-glossary.md`）点击弹出卡片与导出转换；升级为独立词库小仓库与 Agent 日报联动见 [#424](https://github.com/shihuaidexianyu/pica/issues/424) |
+| 脚注与独立词库小仓库（`.pica-glossary/`） | 已实装 | 支持 `[^id]`、`*[术语]: 释义` 与行内 `[[term:术语\|显示文本]]` 显式引用，支持工作区 `.pica-glossary/`（兼容 `.pica-glossary.md`）+ 可选全局词库、Aho-Corasick 2,000+ 词条毫秒级匹配、卡片内一键收录/标为已掌握/打开完整笔记、词库浏览检索面板、`pica glossary` CLI 及 Markdown/HTML/PDF 三种导出模式（`plain` / `footnotes` / `appendix`） |
 | 本地历史时间线与三视图差异对比 | 已实装 | 打开/保存自动去重留存本地快照（隔离存放于 `user_data_dir()/history/<ws-hash>/`），支持行内词/CJK 级差异、左右分栏居中定位对比与历史全文，逐段或整篇还原均支持 `Mod+Z` 撤销 |
 | 用户自定义语法规则、冲突检查器与自定义排版块 | 规划中 | 详见 [#423](https://github.com/shihuaidexianyu/pica/issues/423) |
 

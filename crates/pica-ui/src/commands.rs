@@ -92,6 +92,8 @@ pub enum CommandId {
     OpenFolders,
     /// Open the Workspace Problems page.
     OpenProblems,
+    /// Open the standalone Glossary Vault browser & search overlay.
+    OpenGlossaryBrowser,
     /// Open the Agent Review Center page.
     OpenReview,
     /// Focus the Backup & Sync sidebar (`pica-sync`).
@@ -152,7 +154,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command in palette order.
-    pub const ALL: [Self; 51] = [
+    pub const ALL: [Self; 52] = [
         Self::Save,
         Self::NewWindow,
         Self::SourceProjection,
@@ -176,6 +178,7 @@ impl CommandId {
         Self::ToggleNotifications,
         Self::OpenFolders,
         Self::OpenProblems,
+        Self::OpenGlossaryBrowser,
         Self::OpenReview,
         Self::OpenSync,
         Self::OpenPublish,
@@ -232,6 +235,7 @@ impl CommandId {
             Self::ToggleNotifications => "workbench.notifications",
             Self::OpenFolders => "workbench.folders",
             Self::OpenProblems => "workbench.problems",
+            Self::OpenGlossaryBrowser => "workbench.glossary",
             Self::OpenReview => "workbench.review",
             Self::OpenSync => "workbench.sync",
             Self::OpenPublish => "workbench.publish",
@@ -333,6 +337,7 @@ impl CommandSpec {
             CommandId::ToggleNotifications => Some("menu.view_notifications"),
             CommandId::OpenFolders => Some("activity.folders"),
             CommandId::OpenProblems => Some("problems.title"),
+            CommandId::OpenGlossaryBrowser => Some("glossary_browser.title"),
             CommandId::OpenReview => Some("review.title"),
             CommandId::OpenSync => Some("activity.sync"),
             CommandId::OpenPublish => Some("activity.publish"),
@@ -379,7 +384,7 @@ macro_rules! registry {
 }
 
 /// The closed command registry, in display order.
-pub static COMMANDS: [CommandSpec; 51] = registry![
+pub static COMMANDS: [CommandSpec; 52] = registry![
     Save: "Save", "保存 save persist", "⌘S", "Ctrl+S";
     NewWindow: "New window", "新建窗口 window", "", "";
     SourceProjection: "Source projection", "源码 原文 source raw", "", "";
@@ -403,6 +408,7 @@ pub static COMMANDS: [CommandSpec; 51] = registry![
     ToggleNotifications: "Notifications", "通知中心 notifications", "⇧⌘N", "Ctrl+Shift+N";
     OpenFolders: "Browse folders", "目录画廊 browse gallery", "", "";
     OpenProblems: "Problems", "问题 诊断 lints problems", "", "";
+    OpenGlossaryBrowser: "Glossary vault", "词库 术语 名词解释 glossary terms vocabulary", "", "";
     OpenReview: "Agent review", "代理审查 review proposals", "", "";
     OpenSync: "Backup & Sync", "备份 同步 快照 backup sync snapshot", "", "";
     OpenPublish: "Publish panel", "发布面板 publish targets", "", "";
@@ -466,6 +472,8 @@ pub enum CommandEffect {
     OpenFolders,
     /// Open the Workspace Problems page.
     OpenProblems,
+    /// Open the Glossary Vault browser modal.
+    OpenGlossaryBrowser,
     /// Open the Agent Review Center page.
     OpenReview,
     /// Focus the Backup & Sync sidebar (`pica-sync`).
@@ -524,6 +532,7 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
                 | CommandId::ToggleSidebar
                 | CommandId::OpenFolders
                 | CommandId::OpenProblems
+                | CommandId::OpenGlossaryBrowser
                 | CommandId::OpenReview
                 | CommandId::OpenSync
                 | CommandId::OpenPublish
@@ -589,6 +598,7 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
             | CommandId::ToggleNotifications
             | CommandId::OpenFolders
             | CommandId::OpenProblems
+            | CommandId::OpenGlossaryBrowser
             | CommandId::OpenReview
             | CommandId::OpenSync
             | CommandId::OpenPublish
@@ -701,6 +711,7 @@ pub fn execute<S: WindowHost>(
                 CommandId::ToggleNotifications => return Some(CommandEffect::ToggleNotifications),
                 CommandId::OpenFolders => return Some(CommandEffect::OpenFolders),
                 CommandId::OpenProblems => return Some(CommandEffect::OpenProblems),
+                CommandId::OpenGlossaryBrowser => return Some(CommandEffect::OpenGlossaryBrowser),
                 CommandId::OpenReview => return Some(CommandEffect::OpenReview),
                 CommandId::OpenSync => return Some(CommandEffect::OpenSync),
                 CommandId::OpenPublish => return Some(CommandEffect::OpenPublish),

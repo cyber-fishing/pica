@@ -5188,8 +5188,11 @@ definitions:
     en: "Term · This document"
     zh-CN: "术语 · 当前文档"
   source_workspace:
-    en: "Term · Workspace glossary"
-    zh-CN: "术语 · 工作区词典"
+    en: "Term · Local vault"
+    zh-CN: "术语 · 本地词库"
+  source_global:
+    en: "Term · Global vault"
+    zh-CN: "术语 · 全局词库"
   glossary_summary:
     en: "Glossary · %{count} terms"
     zh-CN: "术语表 · %{count} 项定义"
@@ -5205,12 +5208,74 @@ definitions:
   jump_to_definition:
     en: "Jump to definition →"
     zh-CN: "跳转到定义 →"
+  open_term_note:
+    en: "Open full term note"
+    zh-CN: "打开完整词条笔记"
+  mark_mastered:
+    en: "Mark mastered"
+    zh-CN: "标为已掌握"
+  unmark_mastered:
+    en: "Mastered ✓"
+    zh-CN: "已掌握 ✓"
+  mastered_badge:
+    en: "Mastered"
+    zh-CN: "已掌握"
+  save_to_vault:
+    en: "Save to my vault"
+    zh-CN: "一键收录到我的词库"
+  saved_to_vault_toast:
+    en: "Saved “%{term}” to .pica-glossary/"
+    zh-CN: "已将“%{term}”收录至本地词库"
+  notes_preview_label:
+    en: "Personal notes"
+    zh-CN: "个人笔记"
+  open_vault_browser:
+    en: "Vault"
+    zh-CN: "词库"
   close:
     en: "Close"
     zh-CN: "关闭"
   missing_body:
     en: "No definition body found."
     zh-CN: "未找到定义正文。"
+
+glossary_browser:
+  title:
+    en: "Glossary Vault"
+    zh-CN: "词库浏览"
+  count_summary:
+    en: "%{shown} / %{total} terms"
+    zh-CN: "显示 %{shown} / %{total} 条词条"
+  search_placeholder:
+    en: "Search term, alias, tag, or summary…"
+    zh-CN: "搜索词条名、别名、标签或释义…"
+  filter_all:
+    en: "All"
+    zh-CN: "全部"
+  filter_unmastered:
+    en: "Unmastered"
+    zh-CN: "未掌握"
+  filter_mastered:
+    en: "Mastered"
+    zh-CN: "已掌握"
+  sort_recent:
+    en: "Recent"
+    zh-CN: "最近收录"
+  all_tags:
+    en: "All tags"
+    zh-CN: "全部标签"
+  empty:
+    en: "No glossary terms match the current filter."
+    zh-CN: "当前筛选条件下没有匹配的词条。"
+  open_note:
+    en: "Open note"
+    zh-CN: "打开笔记"
+  scope_global:
+    en: "Global"
+    zh-CN: "全局"
+  scope_local:
+    en: "Local"
+    zh-CN: "工作区"
 
 stats:
   nav_label:

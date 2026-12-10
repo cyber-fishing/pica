@@ -48,8 +48,10 @@ struct ActiveSyntaxFeatures {
 
 impl ActiveSyntaxFeatures {
     fn from_settings(settings: &Settings, workspace: Option<&Path>) -> Self {
-        let workspace_glossary_present =
-            workspace.is_some_and(|dir| dir.join(".pica-glossary.md").is_file());
+        let workspace_glossary_present = workspace.is_some_and(|dir| {
+            dir.join(pica_workspace::GLOSSARY_VAULT_DIR).is_dir()
+                || dir.join(pica_workspace::LEGACY_GLOSSARY_FILE).is_file()
+        });
         Self {
             math_preview: settings.plugins.enabled("math_preview"),
             mermaid: settings.plugins.enabled("mermaid"),
@@ -118,9 +120,9 @@ fn build_syntax_cheatsheet(tpl: &PromptTemplate, features: &ActiveSyntaxFeatures
         "- **Inline Enhancements**: Highlight `==key takeaway==`, strikethrough `~~old~~`, superscript `x^2^`, subscript `H~2~O`, GFM tables, and task lists (`- [ ]` / `- [x]`)."
     );
     let glossary_note = if features.workspace_glossary_present {
-        "workspace `.pica-glossary.md` detected; document-local entries override workspace entries"
+        "workspace `.pica-glossary/` or `.pica-glossary.md` detected; reference known terms via `[[term:Term]]` / `[[term:Term|Display]]` and check mastered status with `pica glossary lookup`"
     } else {
-        "place definitions at the end of the document"
+        "reference terms inline with `[[term:Term]]` and place ad-hoc `*[Term]: Concise definition` definitions at the end of the document"
     };
     let _ = writeln!(
         out,

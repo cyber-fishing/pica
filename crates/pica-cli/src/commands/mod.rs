@@ -11,6 +11,7 @@ pub mod daemon;
 pub mod export;
 pub mod export_site;
 pub mod format;
+pub mod glossary;
 pub mod media;
 pub mod plugins;
 pub mod prompt;
