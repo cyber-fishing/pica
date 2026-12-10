@@ -510,6 +510,18 @@ impl WindowDock {
         self.active().and_then(DockPane::active_tab)
     }
 
+    /// Returns the pane slot already hosting `tab`, preferring `active_pane` if present
+    /// and otherwise scanning remaining panes in deterministic layout order.
+    #[must_use]
+    pub(crate) fn pane_containing(&self, tab: &PaneTab) -> Option<PaneSlotId> {
+        if self.active().is_some_and(|pane| pane.contains(tab)) {
+            return Some(self.active_pane);
+        }
+        self.pane_order().into_iter().find(|&slot| {
+            slot != self.active_pane && self.panes.get(&slot).is_some_and(|pane| pane.contains(tab))
+        })
+    }
+
     /// Splits `target` on `edge` (default Right) if under [`MAX_PANES`], focusing
     /// and returning the new [`PaneSlotId`].
     pub(crate) fn split_pane(&mut self, target: PaneSlotId, edge: DockEdge) -> Option<PaneSlotId> {

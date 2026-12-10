@@ -1271,14 +1271,14 @@ pub(super) fn sync_tracked_task(
     scope: TaskScope,
     actor: pica_workbench::tasks::TaskActor,
     active: bool,
-    title: String,
+    title: impl FnOnce() -> String,
     progress: crate::status_chrome::TaskProgress,
 ) {
     if active {
         if let Some((_, existing)) = tracked.iter().find(|(k, _)| *k == kind).copied() {
             let _ = tasks.report(existing, progress);
         } else {
-            let tok = tasks.begin_with_actor(kind, scope, actor, title);
+            let tok = tasks.begin_with_actor(kind, scope, actor, title());
             let live = tasks
                 .enter(tok, TaskPhase::Running, progress, Some(Box::new(|| {})))
                 .unwrap_or(tok);

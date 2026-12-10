@@ -121,6 +121,7 @@ pub(crate) fn in_memory_session() -> SharedSettings {
 pub(crate) struct SettingsSession {
     store: SettingsStore,
     preview: Option<Preview>,
+    revision: u64,
     async_layout_io: bool,
     layout_writer: Option<std::sync::mpsc::Sender<(std::path::PathBuf, Settings)>>,
 }
@@ -151,9 +152,16 @@ impl SettingsSession {
         Self {
             store,
             preview: None,
+            revision: 1,
             async_layout_io: false,
             layout_writer: None,
         }
+    }
+
+    /// Monotonic counter incremented whenever the effective applied settings change.
+    #[must_use]
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// The committed, already persisted settings.
@@ -195,13 +203,16 @@ impl SettingsSession {
     ) -> Result<(), SettingsError> {
         next.validate()?;
         if next == *self.store.settings() {
-            self.preview = None;
+            if self.preview.take().is_some() {
+                self.revision = self.revision.wrapping_add(1);
+            }
             return Ok(());
         }
         self.preview = Some(Preview {
             owner: owner.into(),
             settings: next,
         });
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
@@ -213,6 +224,7 @@ impl SettingsSession {
             return false;
         }
         self.preview = None;
+        self.revision = self.revision.wrapping_add(1);
         true
     }
 
@@ -226,6 +238,7 @@ impl SettingsSession {
     pub(crate) fn save(&mut self, next: Settings) -> Result<SettingsChange, SettingsError> {
         let change = self.store.save(next)?;
         self.preview = None;
+        self.revision = self.revision.wrapping_add(1);
         Ok(change)
     }
 
@@ -244,6 +257,9 @@ impl SettingsSession {
         let changed = next != *self.store.settings() || self.preview.is_some();
         self.store.set_runtime(next)?;
         self.preview = None;
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
         Ok(changed)
     }
 
@@ -253,6 +269,7 @@ impl SettingsSession {
         next.validate()?;
         self.store.set_runtime(next)?;
         self.preview = None;
+        self.revision = self.revision.wrapping_add(1);
         Ok(())
     }
 
@@ -309,6 +326,7 @@ impl SettingsSession {
             preview.settings.layout.sidebar_width = clamped;
             preview.settings.layout.sidebar_collapsed = sidebar_collapsed;
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 
     /// Persists page margin and reading column width into `Settings.typography` off the
@@ -361,6 +379,7 @@ impl SettingsSession {
             preview.settings.typography.page_margin = clamped_margin;
             preview.settings.typography.max_line_width = clamped_width;
         }
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 
@@ -487,9 +506,22 @@ impl NumberField {
 /// document source text uses the configured size, line height and letter
 /// spacing. This is a direct derivation from the Rune tokens in
 /// [`WorkbenchTheme`], not a GPUI theme translation.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn workbench_theme(settings: &Settings, system_dark: bool) -> WorkbenchTheme {
-    let dark = resolved_dark(settings.appearance.theme, system_dark);
+    workbench_theme_with_override(settings, None, system_dark)
+}
+
+#[must_use]
+pub(crate) fn workbench_theme_with_override(
+    settings: &Settings,
+    theme_override: Option<ThemeSetting>,
+    system_dark: bool,
+) -> WorkbenchTheme {
+    let dark = resolved_dark(
+        theme_override.unwrap_or(settings.appearance.theme),
+        system_dark,
+    );
     let mut theme = WorkbenchTheme::with_accent(dark, settings.appearance.accent);
     let typography = &settings.typography;
     let scale = typography.font_size / FONT_SIZE_DEFAULT;
@@ -1228,6 +1260,18 @@ impl SettingsPanel {
     /// preview.
     pub(crate) fn applied_settings(&self) -> Settings {
         self.session.borrow().applied().clone()
+    }
+
+    /// Borrows the currently applied settings without cloning.
+    pub(crate) fn with_applied<R>(&self, f: impl FnOnce(&Settings) -> R) -> R {
+        let session = self.session.borrow();
+        f(session.applied())
+    }
+
+    /// Monotonic revision of the currently applied settings for O(1) cache keys.
+    #[must_use]
+    pub(crate) fn applied_revision(&self) -> u64 {
+        self.session.borrow().revision()
     }
 
     /// A short explanation of the applied preview, if any.

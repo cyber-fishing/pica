@@ -45,6 +45,92 @@ pub(crate) fn build_menu_snapshot(
     }
 }
 
+fn hash_action_target(
+    target: &pica_workbench::actions::ActionTarget,
+    hasher: &mut impl std::hash::Hasher,
+) {
+    use std::hash::Hash as _;
+    std::mem::discriminant(target).hash(hasher);
+    match target {
+        pica_workbench::actions::ActionTarget::OpenMarkdown { document, revision }
+        | pica_workbench::actions::ActionTarget::SourceText { document, revision } => {
+            document.hash(hasher);
+            revision.get().hash(hasher);
+        }
+        pica_workbench::actions::ActionTarget::WorkspaceMarkdown(path)
+        | pica_workbench::actions::ActionTarget::Resource(path) => {
+            path.as_str().hash(hasher);
+        }
+        pica_workbench::actions::ActionTarget::Pdf
+        | pica_workbench::actions::ActionTarget::Settings
+        | pica_workbench::actions::ActionTarget::NoDocument => {}
+    }
+}
+
+fn hash_plugin_flags(plugins: &pica_settings::PluginSettings, hasher: &mut impl std::hash::Hasher) {
+    use std::hash::Hash as _;
+    for desc in pica_workbench::plugins::OFFICIAL_PLUGINS {
+        plugins.enabled(desc.id).hash(hasher);
+    }
+}
+
+/// Computes the zero-allocation native-menu fingerprint directly from borrowed state so
+/// `sync_native_menu` avoids cloning `Settings`/`recents` or `format!("{:?}")` on idle ticks.
+fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let kb_gen = state.app.keybindings.borrow().generation();
+    let locale_epoch = state.app.locale.epoch();
+    let target = crate::workbench_chrome::active_action_target(state, window_key);
+    let is_ws = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.sub.session_mode.is_workspace());
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    window_key.hash(&mut hasher);
+    state.has_workspace.hash(&mut hasher);
+    is_ws.hash(&mut hasher);
+    locale_epoch.hash(&mut hasher);
+    kb_gen.hash(&mut hasher);
+    if let Some(window) = state.windows.get(window_key) {
+        window
+            .settings_panel
+            .with_applied(|s| hash_plugin_flags(&s.plugins, &mut hasher));
+    } else {
+        hash_plugin_flags(&pica_settings::PluginSettings::default(), &mut hasher);
+    }
+    hash_action_target(&target, &mut hasher);
+    if let Some(window) = state.windows.get(window_key) {
+        let recents = window.sub.session_persistence.app_state.recents();
+        recents.len().hash(&mut hasher);
+        for recent in recents.iter().take(10) {
+            recent.path.hash(&mut hasher);
+        }
+        let active_doc = window.pane.tabs().active();
+        let (can_undo, can_redo) = active_doc
+            .and_then(|id| state.workspace.document(id))
+            .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
+        can_undo.hash(&mut hasher);
+        can_redo.hash(&mut hasher);
+        window.sub.dock.history.has_previous().hash(&mut hasher);
+        window.sub.dock.history.has_next().hash(&mut hasher);
+        (!window.sub.dock.closed.is_empty()).hash(&mut hasher);
+        window.sub.dock.can_split().hash(&mut hasher);
+        (window.sub.dock.pane_count() > 1).hash(&mut hasher);
+        (is_ws && !window.sub.sidebar_collapsed).hash(&mut hasher);
+    } else {
+        0_usize.hash(&mut hasher);
+        false.hash(&mut hasher);
+        false.hash(&mut hasher);
+        false.hash(&mut hasher);
+        false.hash(&mut hasher);
+        false.hash(&mut hasher);
+        true.hash(&mut hasher);
+        false.hash(&mut hasher);
+        true.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// Computes the menu fingerprint used to deduplicate [`rune::AppHandle::set_menu`] calls.
 pub(crate) fn menu_snapshot_signature(
     state: &WorkbenchState,
@@ -65,8 +151,8 @@ pub(crate) fn menu_snapshot_signature(
     is_ws.hash(&mut hasher);
     locale_epoch.hash(&mut hasher);
     kb_gen.hash(&mut hasher);
-    format!("{:?}", snapshot.plugins).hash(&mut hasher);
-    format!("{:?}", snapshot.target).hash(&mut hasher);
+    hash_plugin_flags(&snapshot.plugins, &mut hasher);
+    hash_action_target(&snapshot.target, &mut hasher);
     snapshot.recents.len().hash(&mut hasher);
     for recent in snapshot.recents.iter().take(10) {
         recent.path.hash(&mut hasher);
@@ -88,12 +174,11 @@ pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
     let Some(handle) = state.app.app_handle.borrow().clone() else {
         return;
     };
-    let snapshot = build_menu_snapshot(state, window_key);
-    let sig = menu_snapshot_signature(state, window_key, &snapshot);
-
+    let sig = live_menu_signature(state, window_key);
     if state.app.last_menu_signature == Some(sig) {
         return;
     }
+    let snapshot = build_menu_snapshot(state, window_key);
     state.app.last_menu_signature = Some(sig);
     let kb = state.app.keybindings.borrow();
     let items = crate::menus::native_menu_items::<WorkbenchState>(&snapshot, &kb, |s, cmd, tx| {
@@ -113,7 +198,7 @@ pub(crate) fn open_workspace_path(
     preview: bool,
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
-    open_workspace_path_inner(state, window_key, relative, preview, false, tx)
+    open_workspace_path_inner(state, window_key, relative, preview, false, true, tx)
 }
 
 /// Interactive variant of [`open_workspace_path`] that loads uncached Markdown files
@@ -127,7 +212,7 @@ pub(crate) fn open_workspace_path_interactive(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let prefer_async = !state.isolated && !rune::is_headless();
-    open_workspace_path_inner(state, window_key, relative, preview, prefer_async, tx)
+    open_workspace_path_inner(state, window_key, relative, preview, prefer_async, true, tx)
 }
 
 pub(super) fn open_workspace_path_inner(
@@ -136,6 +221,7 @@ pub(super) fn open_workspace_path_inner(
     relative: &str,
     preview: bool,
     prefer_async_markdown: bool,
+    reuse_existing_pane: bool,
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let resolved = state.workspace.resolve(relative)?;
@@ -170,6 +256,7 @@ pub(super) fn open_workspace_path_inner(
                     &resolved,
                     preview,
                     already_in_window,
+                    reuse_existing_pane,
                     tx,
                 )?;
                 return Ok(());
@@ -229,6 +316,7 @@ pub(super) fn open_workspace_path_inner(
                     &resolved,
                     preview,
                     already_in_window,
+                    reuse_existing_pane,
                     tx,
                 )?;
                 return Ok(());
@@ -239,6 +327,12 @@ pub(super) fn open_workspace_path_inner(
     if resolved.is_pdf() && applied.plugins.enabled(plugin_ids::PDF_READER) {
         let root = state.workspace.root().to_path_buf();
         if let Some(window) = state.windows.get_mut(window_key) {
+            let tab = PaneTab::Pdf(resolved.clone());
+            if reuse_existing_pane
+                && let Some(existing_slot) = window.sub.dock.pane_containing(&tab)
+            {
+                window.sub.dock.active_pane = existing_slot;
+            }
             let waker = window.sub.waker.clone();
             window
                 .sub
@@ -248,7 +342,7 @@ pub(super) fn open_workspace_path_inner(
             window.settings_panel.set_open(false);
             window.sub.active_surface = ActiveSurface::Pdf(resolved.clone());
             if let Some(pane) = window.sub.dock.active_mut() {
-                pane.open_tab(PaneTab::Pdf(resolved.clone()), preview, None);
+                pane.open_tab(tab, preview, None);
             }
             if !window.sub.navigating_history {
                 window.sub.dock.history.visit(crate::dock::NavPlace::Pdf {
@@ -271,6 +365,12 @@ pub(super) fn open_workspace_path_inner(
     let ws_cfg = *state.workspace.config();
     let media_enabled = applied.plugins.enabled(plugin_ids::MEDIA_PREVIEW);
     if let Some(window) = state.windows.get_mut(window_key) {
+        let res_tab = PaneTab::Resource(resolved.clone());
+        if reuse_existing_pane
+            && let Some(existing_slot) = window.sub.dock.pane_containing(&res_tab)
+        {
+            window.sub.dock.active_pane = existing_slot;
+        }
         let waker = window.sub.waker.clone();
         let tab = window
             .sub
@@ -290,7 +390,7 @@ pub(super) fn open_workspace_path_inner(
         window.settings_panel.set_open(false);
         window.sub.active_surface = ActiveSurface::Resource(resolved.clone());
         if let Some(pane) = window.sub.dock.active_mut() {
-            pane.open_tab(PaneTab::Resource(resolved.clone()), preview, None);
+            pane.open_tab(res_tab, preview, None);
         }
         if !window.sub.navigating_history {
             window
@@ -1146,7 +1246,9 @@ pub(crate) fn dispatch_files_action(
                     .dock
                     .split_pane(active, rune_kit::DockEdge::Right);
             }
-            let _ = open_workspace_path_interactive(state, window_key, &path, false, tx);
+            let prefer_async = !state.isolated && !rune::is_headless();
+            let _ =
+                open_workspace_path_inner(state, window_key, &path, false, prefer_async, false, tx);
         }
         FilesAction::OpenNewWindow(path) => {
             crate::window::open_workspace_window_with_path(state, Some(&path), tx);

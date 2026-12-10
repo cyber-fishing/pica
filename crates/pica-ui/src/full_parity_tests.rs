@@ -2508,3 +2508,135 @@ fn compact_launcher_keyboard_navigation_and_window_size_lifecycle() {
     assert!(rt.state.has_workspace);
     assert_eq!(rt.state.workspace.root(), ws_second.canonicalize().unwrap());
 }
+
+#[test]
+fn sidebar_click_on_already_open_file_switches_to_existing_tab_and_pane() {
+    let dir = TempDir::new().unwrap();
+    fs::write(dir.path().join("alpha.md"), "# Alpha\n\nBody A.\n").unwrap();
+    fs::write(dir.path().join("beta.md"), "# Beta\n\nBody B.\n").unwrap();
+
+    let state = WorkbenchState::open_for_tests(dir.path()).unwrap();
+    let mut rt = boot(state, (1280.0, 800.0));
+    // Open alpha.md then beta.md as permanent tabs; beta.md is active.
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_files_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::files_panel::FilesAction::OpenFile("alpha.md".to_owned()),
+            tx,
+        );
+        crate::workbench_host::dispatch_files_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::files_panel::FilesAction::OpenFile("beta.md".to_owned()),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+
+    let alpha_id = rt
+        .state
+        .workspace
+        .open_documents()
+        .find_map(|(id, p)| (p.as_str() == "alpha.md").then_some(id))
+        .expect("alpha open");
+    let beta_id = rt
+        .state
+        .workspace
+        .open_documents()
+        .find_map(|(id, p)| (p.as_str() == "beta.md").then_some(id))
+        .expect("beta open");
+    assert_eq!(rt.state.active_document(), Some(beta_id));
+
+    // 1. Clicking already-open alpha.md in left sidebar (Preview gesture or OpenFile)
+    //    must switch BOTH `dock.active_tab()` AND `state.active_document()` back to alpha.md.
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_files_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::files_panel::FilesAction::PreviewFile("alpha.md".to_owned()),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.active_document(),
+        Some(alpha_id),
+        "single-clicking an already-open file in sidebar must activate its document"
+    );
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_tab(),
+        Some(&crate::dock::PaneTab::Document(alpha_id))
+    );
+
+    // 2. Clicking beta.md when Settings page is open jumps directly back to beta.md's tab.
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_menu_command(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::menus::MenuCommand::Action(pica_workbench::actions::OPEN_SETTINGS_ID),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
+        crate::workbench_host::ActiveSurface::Settings
+    );
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_files_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::files_panel::FilesAction::OpenFile("beta.md".to_owned()),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.active_document(), Some(beta_id));
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.active_surface,
+        crate::workbench_host::ActiveSurface::Document
+    );
+
+    // 3. In split-pane mode, clicking a file already open in Pane 1 focuses Pane 1 instead
+    //    of creating a duplicate tab in Pane 2, while explicit OpenSplit still splits.
+    let pane1 = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_files_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::files_panel::FilesAction::OpenSplit("beta.md".to_owned()),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    let pane2 = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+    assert_ne!(
+        pane1, pane2,
+        "OpenSplit must create and focus a second split pane"
+    );
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&pane2]
+            .contains(&crate::dock::PaneTab::Document(beta_id))
+    );
+    // alpha.md is ONLY in pane1; clicking alpha.md in sidebar jumps to pane1 without duplicating.
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_files_action(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::files_panel::FilesAction::OpenFile("alpha.md".to_owned()),
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane, pane1,
+        "clicking a file already open in another pane should jump to that pane"
+    );
+    assert_eq!(rt.state.active_document(), Some(alpha_id));
+    assert!(
+        !rt.state.windows[MAIN_WINDOW_KEY].sub.dock.panes[&pane2]
+            .contains(&crate::dock::PaneTab::Document(alpha_id)),
+        "must not duplicate alpha.md into pane2 when already open in pane1"
+    );
+}

@@ -1426,6 +1426,7 @@ struct MediaInner {
     revisions: BTreeMap<String, Revision>,
     generation: u64,
     clock: u64,
+    last_player_tick: f64,
 }
 
 struct MediaShared {
@@ -1479,6 +1480,7 @@ impl MediaIslandStore {
                     revisions: BTreeMap::new(),
                     generation: 0,
                     clock: 0,
+                    last_player_tick: 0.0,
                 }),
                 image_cache: ImageCache::new(proxy_waker.clone()),
                 waker: waker_slot,
@@ -1696,16 +1698,27 @@ impl MediaIslandStore {
     /// Advances fetched image bytes into Rune's bounded decoder, promotes completed
     /// decodes to [`MediaSlot::ImageReady`], and enforces [`MAX_DECODED_BYTES`] LRU eviction.
     /// Returns `true` when any visible state changed.
+    ///
     /// Polls media slots, optionally deferring non-playing image decode commits while scrolling.
-    pub(crate) fn poll_deferred(&self, scale: f32, allow_commit: bool) -> bool {
+    /// Active playback ticks are rate-limited against `now` (~30 Hz) so bursty wakes never
+    /// cause redundant commits, and this method NEVER calls `proxy_waker` synchronously
+    /// (doing so from inside `poll()` creates a 0 ms self-wake busy loop that starves macOS
+    /// AppKit event dispatch when a window is covered/occluded).
+    pub(crate) fn poll_deferred(&self, scale: f32, now: f64, allow_commit: bool) -> bool {
         if !allow_commit && !self.has_active_player() {
             return false;
         }
-        self.poll(scale)
+        self.poll_at(scale, Some(now))
     }
 
     pub(crate) fn poll(&self, scale: f32) -> bool {
+        self.poll_at(scale, None)
+    }
+
+    fn poll_at(&self, scale: f32, now: Option<f64>) -> bool {
+        const PLAYER_TICK_INTERVAL_SECS: f64 = 1.0 / 30.0 - 0.001;
         let mut changed = false;
+        let mut any_playing = false;
         let mut promotions: Vec<(MediaKey, EntryState)> = Vec::new();
         let mut ready_images: Vec<(u64, MediaKey, usize)> = Vec::new();
         let mut total_decoded = 0_usize;
@@ -1757,11 +1770,28 @@ impl MediaIslandStore {
                     }
                     EntryState::PlayerReady { player } => {
                         if player.is_playing() {
-                            changed = true;
+                            any_playing = true;
                         }
                     }
                     EntryState::Pending | EntryState::Failed { .. } => {}
                 }
+            }
+            if any_playing {
+                match now {
+                    Some(t) => {
+                        if inner.last_player_tick == 0.0
+                            || (t - inner.last_player_tick) >= PLAYER_TICK_INTERVAL_SECS
+                        {
+                            inner.last_player_tick = t;
+                            changed = true;
+                        }
+                    }
+                    None => {
+                        changed = true;
+                    }
+                }
+            } else {
+                inner.last_player_tick = 0.0;
             }
             for (key, state) in promotions {
                 if let Some(entry) = inner.slots.get_mut(&key) {
@@ -1792,9 +1822,6 @@ impl MediaIslandStore {
                     }
                 }
             }
-        }
-        if changed {
-            (self.shared.proxy_waker)();
         }
         changed
     }
@@ -3155,5 +3182,52 @@ mod tests {
             .as_deref(),
             Some("<p align=\"center\"><img src=\"assets/a.png\" alt=\"图\" width=\"75%\" /></p>")
         );
+    }
+
+    #[test]
+    fn poll_never_invokes_waker_synchronously_during_playback_and_rate_limits_ticks() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let wav = wav_bytes(8000, 16000);
+        let (_temp, _session, media) = workspace(&[("assets/clip.wav", &wav)]);
+        let (doc, pane) = doc_at_end("![clip](assets/clip.wav)\n");
+        let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+        let store = MediaIslandStore::new_silent_for_test();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_cb = Arc::clone(&wakes);
+        store.install_waker(Arc::new(move || {
+            wakes_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        assert!(store.sync_media(
+            "main",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds,
+            IMAGE_BOX_POINTS,
+        ));
+        settle(&store);
+        let player = store
+            .player("note.md", "assets/clip.wav")
+            .expect("embedded audio player");
+        player.play();
+
+        // Reset wake counter once the background fetch has landed; subsequent main-thread
+        // polls MUST NEVER call `proxy_waker` synchronously (which would cause a 0ms busy-spin
+        // hang on macOS covered/occluded frames).
+        wakes.store(0, Ordering::SeqCst);
+        assert!(store.poll_deferred(2.0, 10.000, true));
+        // Within the same 33ms tick window, a bursty poll does not mark another commit.
+        assert!(!store.poll_deferred(2.0, 10.005, true));
+        assert!(!store.poll_deferred(2.0, 10.020, true));
+        // Once >= 33ms elapse, the next 30Hz playback tick marks changed.
+        assert!(store.poll_deferred(2.0, 10.035, true));
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            0,
+            "MediaIslandStore::poll must never invoke the installed waker synchronously"
+        );
+        player.stop();
     }
 }

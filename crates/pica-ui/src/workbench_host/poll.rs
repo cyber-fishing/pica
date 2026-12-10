@@ -64,7 +64,10 @@ pub(crate) fn poll_all(
         w.display_scale = scale;
         changed = true;
     }
-    let islands_changed = state.app.islands.poll_deferred(scale, allow_island_commit);
+    let islands_changed = state
+        .app
+        .islands
+        .poll_deferred(scale, now, allow_island_commit);
     if islands_changed
         && scroll_settling
         && let Some(w) = state.windows.get_mut(window_key)
@@ -82,7 +85,9 @@ pub(crate) fn poll_all(
         tx.wake_at(next_wake);
     }
     if state.app.islands.media.has_active_player() {
-        tx.wake_at(now + 1.0 / 30.0);
+        let any_focused = state.windows.values().any(|w| w.window_focused);
+        let cadence = if any_focused { 1.0 / 30.0 } else { 1.0 / 15.0 };
+        tx.wake_at(now + cadence);
     }
     changed |= state.app.github.poll(now, Some(tx));
     let gh_notices = state.app.github.take_notices();
@@ -223,46 +228,14 @@ pub(crate) fn poll_all(
     let theme_key = {
         use std::hash::{Hash as _, Hasher as _};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let sys_dark = state
-            .windows
-            .get(window_key)
-            .is_some_and(|w| w.last_system_dark.get());
+        let (sys_dark, settings_rev) = state.windows.get(window_key).map_or((false, 0), |w| {
+            (
+                w.last_system_dark.get(),
+                w.settings_panel.applied_revision(),
+            )
+        });
         crate::settings::resolved_dark(applied_settings.appearance.theme, sys_dark).hash(&mut h);
-        applied_settings.appearance.accent.hash(&mut h);
-        applied_settings.typography.font_size.to_bits().hash(&mut h);
-        applied_settings
-            .typography
-            .line_height
-            .to_bits()
-            .hash(&mut h);
-        applied_settings
-            .typography
-            .paragraph_spacing
-            .to_bits()
-            .hash(&mut h);
-        applied_settings
-            .typography
-            .leaf_spacing
-            .to_bits()
-            .hash(&mut h);
-        applied_settings
-            .typography
-            .letter_spacing
-            .to_bits()
-            .hash(&mut h);
-        applied_settings
-            .typography
-            .page_margin
-            .to_bits()
-            .hash(&mut h);
-        applied_settings
-            .typography
-            .max_line_width
-            .to_bits()
-            .hash(&mut h);
-        applied_settings.typography.font_family.hash(&mut h);
-        applied_settings.typography.mono_font_family.hash(&mut h);
-        format!("{:?}", applied_settings.styles).hash(&mut h);
+        settings_rev.hash(&mut h);
         h.finish()
     };
     if let Some(window) = state.windows.get_mut(window_key)
@@ -887,16 +860,17 @@ pub(crate) fn poll_all(
                     }
                 }
                 if math_enabled && pane.projection().is_rendered() {
-                    let sys_dark = window.last_system_dark.get();
-                    let math_theme = crate::settings_host::theme_for_settings(&applied, sys_dark);
-                    let math_sheet =
-                        crate::settings_host::stylesheet_for_settings(&applied, sys_dark);
                     let warmup_key = (id, window.sub.theme_epoch, scale.to_bits());
                     if window.sub.last_math_warmup != Some(warmup_key) {
                         window.sub.last_math_warmup = Some(warmup_key);
                         window.sub.last_math_prefetch = None;
                         let block_count = doc.syntax().top_level_count();
                         if block_count > 0 {
+                            let sys_dark = window.last_system_dark.get();
+                            let math_theme =
+                                crate::settings_host::theme_for_settings(&applied, sys_dark);
+                            let math_sheet =
+                                crate::settings_host::stylesheet_for_settings(&applied, sys_dark);
                             state.app.islands.math.schedule_cst_prefetch(
                                 doc.text().clone(),
                                 doc.syntax().clone(),
@@ -1156,7 +1130,7 @@ pub(crate) fn poll_all(
             TaskScope::Plugin(plugin_ids::DOCUMENT_EXPORT),
             pica_workbench::tasks::TaskActor::Exporter,
             window.sub.export_panel.is_running(),
-            crate::i18n::tr("menu.export"),
+            || crate::i18n::tr("menu.export"),
             TaskProgress::Indeterminate,
         );
         sync_tracked_task(
@@ -1166,7 +1140,7 @@ pub(crate) fn poll_all(
             TaskScope::Plugin(plugin_ids::SITE_PUBLISHING),
             pica_workbench::tasks::TaskActor::Exporter,
             window.sub.site_export.is_active(),
-            crate::i18n::tr("site_export.exporting"),
+            || crate::i18n::tr("site_export.exporting"),
             TaskProgress::Indeterminate,
         );
         sync_tracked_task(
@@ -1176,24 +1150,27 @@ pub(crate) fn poll_all(
             TaskScope::Plugin(plugin_ids::SITE_PUBLISHING),
             pica_workbench::tasks::TaskActor::Publisher,
             window.sub.publish_wizard.is_busy(),
-            crate::i18n::tr("site_publish.title"),
+            || crate::i18n::tr("site_publish.title"),
             TaskProgress::Indeterminate,
         );
+        let feishu_only = window.sub.feishu.is_busy() && !window.sub.sync_panel.is_running();
         sync_tracked_task(
             &mut window.sub.tasks,
             &mut window.sub.tracked_tasks,
             TaskKind::Sync,
             TaskScope::Workspace,
-            if window.sub.feishu.is_busy() && !window.sub.sync_panel.is_running() {
+            if feishu_only {
                 pica_workbench::tasks::TaskActor::Feishu
             } else {
                 pica_workbench::tasks::TaskActor::Backup
             },
             window.sub.sync_panel.is_running() || window.sub.feishu.is_busy(),
-            if window.sub.feishu.is_busy() && !window.sub.sync_panel.is_running() {
-                crate::i18n::tr("feishu.title")
-            } else {
-                crate::i18n::tr("sync.panel")
+            || {
+                if feishu_only {
+                    crate::i18n::tr("feishu.title")
+                } else {
+                    crate::i18n::tr("sync.panel")
+                }
             },
             TaskProgress::Indeterminate,
         );
@@ -1204,7 +1181,7 @@ pub(crate) fn poll_all(
             TaskScope::Plugin(plugin_ids::MARKDOWN_CHECKS),
             pica_workbench::tasks::TaskActor::Core,
             window.sub.problems.is_scanning(),
-            crate::i18n::tr("status.workspace_problems"),
+            || crate::i18n::tr("status.workspace_problems"),
             TaskProgress::Indeterminate,
         );
         sync_tracked_task(
@@ -1214,54 +1191,39 @@ pub(crate) fn poll_all(
             TaskScope::Workspace,
             pica_workbench::tasks::TaskActor::Core,
             window.search_host.is_searching(),
-            crate::i18n::tr("search.in_workspace"),
+            || crate::i18n::tr("search.in_workspace"),
             TaskProgress::Indeterminate,
         );
         let collect_progress = window.sub.workspace_stats.collect_progress().cloned();
         let media_active = window.sub.media_import.is_busy() || collect_progress.is_some();
-        let (media_title, media_progress) = match collect_progress {
+        let is_collect = collect_progress.is_some();
+        let media_progress = match collect_progress {
             Some(pica_workspace::CollectProgress::Scanning {
                 done_notes,
                 total_notes,
-            }) => (
-                crate::i18n::tr("tasks.media_collect_title"),
-                TaskProgress::Count {
-                    label: "tasks.discover",
-                    done: done_notes,
-                    total: total_notes,
-                },
-            ),
+            }) => TaskProgress::Count {
+                label: "tasks.discover",
+                done: done_notes,
+                total: total_notes,
+            },
             Some(pica_workspace::CollectProgress::Importing {
                 done_files,
                 total_files,
                 ..
-            }) => (
-                crate::i18n::tr("tasks.media_collect_title"),
-                TaskProgress::Count {
-                    label: "tasks.import_files",
-                    done: done_files,
-                    total: total_files,
-                },
-            ),
+            }) => TaskProgress::Count {
+                label: "tasks.import_files",
+                done: done_files,
+                total: total_files,
+            },
             Some(pica_workspace::CollectProgress::Rewriting {
                 done_notes,
                 total_notes,
-            }) => (
-                crate::i18n::tr("tasks.media_collect_title"),
-                TaskProgress::Count {
-                    label: "tasks.rename_references",
-                    done: done_notes,
-                    total: total_notes,
-                },
-            ),
-            Some(_) => (
-                crate::i18n::tr("tasks.media_collect_title"),
-                TaskProgress::Indeterminate,
-            ),
-            None => (
-                crate::i18n::tr("menu.insert_image"),
-                TaskProgress::Indeterminate,
-            ),
+            }) => TaskProgress::Count {
+                label: "tasks.rename_references",
+                done: done_notes,
+                total: total_notes,
+            },
+            Some(_) | None => TaskProgress::Indeterminate,
         };
         sync_tracked_task(
             &mut window.sub.tasks,
@@ -1270,7 +1232,13 @@ pub(crate) fn poll_all(
             TaskScope::Workspace,
             pica_workbench::tasks::TaskActor::Media,
             media_active,
-            media_title,
+            || {
+                if is_collect {
+                    crate::i18n::tr("tasks.media_collect_title")
+                } else {
+                    crate::i18n::tr("menu.insert_image")
+                }
+            },
             media_progress,
         );
 
@@ -1594,6 +1562,7 @@ pub(crate) fn poll_all(
                         &outcome.path,
                         outcome.preview,
                         false,
+                        true,
                         tx,
                     )
                     .is_ok()

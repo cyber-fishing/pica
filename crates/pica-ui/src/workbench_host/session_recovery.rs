@@ -338,6 +338,7 @@ pub(crate) fn close_pane_tab(
 //     Unsaved Changes Modal, Open Recent / Save As, Window Title & StagedOpen
 // ============================================================================
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finish_attaching_markdown_doc(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -345,6 +346,7 @@ pub(super) fn finish_attaching_markdown_doc(
     resolved: &WorkspacePath,
     preview: bool,
     already_in_window: bool,
+    reuse_existing_pane: bool,
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let abs = state.workspace.absolute(resolved);
@@ -353,9 +355,7 @@ pub(super) fn finish_attaching_markdown_doc(
         .get(window_key)
         .map(|w| {
             w.settings_panel
-                .applied_settings()
-                .editor
-                .default_markdown_view
+                .with_applied(|s| s.editor.default_markdown_view)
         })
         .unwrap_or_default()
     {
@@ -363,24 +363,37 @@ pub(super) fn finish_attaching_markdown_doc(
         MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
         MarkdownViewMode::Reading => pica_editor::ProjectionPolicy::Reading,
     };
-    let active_slot = state
-        .windows
-        .get(window_key)
-        .map(|w| w.sub.dock.active_pane)
-        .unwrap_or(crate::dock::PaneSlotId(1));
+    let target_slot = if let Some(window) = state.windows.get_mut(window_key) {
+        let tab = PaneTab::Document(id);
+        if reuse_existing_pane && let Some(existing_slot) = window.sub.dock.pane_containing(&tab) {
+            window.sub.dock.active_pane = existing_slot;
+            existing_slot
+        } else {
+            window.sub.dock.active_pane
+        }
+    } else {
+        crate::dock::PaneSlotId(1)
+    };
     let _ = attach_document_in_slot(
         state,
         window_key,
-        active_slot,
+        target_slot,
         id,
         (!already_in_window).then_some(default_policy),
     )?;
     if let Some(window) = state.windows.get_mut(window_key) {
         window.settings_panel.set_open(false);
         window.sub.active_surface = ActiveSurface::Document;
-        if let Some(pane) = window.sub.dock.active_mut() {
+        if let Some(pane) = window.sub.dock.panes.get_mut(&target_slot) {
             pane.open_tab(PaneTab::Document(id), preview, None);
         }
+    }
+    // Activate `id` inside `window.pane` as well (when already attached in `target_slot`,
+    // `attach_document_in_slot` returns early, so we must explicitly switch `window.pane`
+    // and cancel any stale IME / table-menu state for the previously active tab).
+    let _ = state.route(window_key, |w| w.activate(id));
+    if let Some(window) = state.windows.get_mut(window_key) {
+        sync_active_surface_from_dock(window);
         if !window.sub.navigating_history {
             window
                 .sub

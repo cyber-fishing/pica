@@ -38,7 +38,7 @@ use rune::{Cx, El, KeyEvent, el};
 use crate::state::{WindowHost, WindowView, WorkbenchRead};
 use crate::theme::WorkbenchTheme;
 
-fn env_theme_override() -> Option<ThemeSetting> {
+fn read_env_theme_override() -> Option<ThemeSetting> {
     match std::env::var("PICA_THEME")
         .ok()?
         .trim()
@@ -48,6 +48,18 @@ fn env_theme_override() -> Option<ThemeSetting> {
         "dark" => Some(ThemeSetting::Dark),
         "light" => Some(ThemeSetting::Light),
         _ => None,
+    }
+}
+
+fn env_theme_override() -> Option<ThemeSetting> {
+    #[cfg(test)]
+    {
+        read_env_theme_override()
+    }
+    #[cfg(not(test))]
+    {
+        static CACHED: std::sync::OnceLock<Option<ThemeSetting>> = std::sync::OnceLock::new();
+        *CACHED.get_or_init(read_env_theme_override)
     }
 }
 
@@ -64,17 +76,15 @@ pub(crate) fn theme_for_settings(
     settings: &pica_settings::Settings,
     system_dark: bool,
 ) -> WorkbenchTheme {
-    let mut resolved = settings.clone();
-    if let Some(forced) = env_theme_override() {
-        resolved.appearance.theme = forced;
-    }
-    crate::settings::workbench_theme(&resolved, system_dark)
+    crate::settings::workbench_theme_with_override(settings, env_theme_override(), system_dark)
 }
 
 #[must_use]
 pub(crate) fn applied_theme(state: &impl WorkbenchRead, system_dark: bool) -> WorkbenchTheme {
-    let settings = state.window().settings_panel.applied_settings();
-    theme_for_settings(&settings, system_dark)
+    state
+        .window()
+        .settings_panel
+        .with_applied(|settings| theme_for_settings(settings, system_dark))
 }
 
 /// Resolves the layout-safe [`crate::layout_engine::DocumentStyleSheet`] for `settings`.
@@ -94,15 +104,20 @@ pub(crate) fn applied_stylesheet(
     state: &impl WorkbenchRead,
     system_dark: bool,
 ) -> crate::layout_engine::DocumentStyleSheet {
-    let settings = state.window().settings_panel.applied_settings();
-    stylesheet_for_settings(&settings, system_dark)
+    state
+        .window()
+        .settings_panel
+        .with_applied(|settings| stylesheet_for_settings(settings, system_dark))
 }
 
 /// The applied document typography for the editor layout (block and leaf
 /// spacing between paragraphs).
 #[must_use]
 pub(crate) fn applied_typography(state: &impl WorkbenchRead) -> TypographySettings {
-    state.window().settings_panel.applied_settings().typography
+    state
+        .window()
+        .settings_panel
+        .with_applied(|settings| settings.typography.clone())
 }
 
 /// The applied theme preference, for surfaces with their own palettes that
@@ -113,9 +128,7 @@ pub(crate) fn applied_theme_preference(state: &impl WorkbenchRead) -> ThemeSetti
         state
             .window()
             .settings_panel
-            .applied_settings()
-            .appearance
-            .theme
+            .with_applied(|settings| settings.appearance.theme)
     })
 }
 

@@ -107,15 +107,18 @@ impl RichIslandHub {
     /// math formulas, syntax highlights, and media decodes all advance together.
     /// Returns `true` if any store changed visible state.
     pub(crate) fn poll(&self, scale: f32) -> bool {
-        self.poll_deferred(scale, true)
+        let math_changed = self.math.poll_deferred(true);
+        let highlight_changed = self.highlight.poll_deferred(true);
+        let media_changed = self.media.poll(scale);
+        math_changed | highlight_changed | media_changed
     }
 
     /// Like [`Self::poll`], holding visual promotions when `allow_commit` is `false`
     /// (during an active scroll) while still keeping background RaTeX/SVG workers fed.
-    pub(crate) fn poll_deferred(&self, scale: f32, allow_commit: bool) -> bool {
+    pub(crate) fn poll_deferred(&self, scale: f32, now: f64, allow_commit: bool) -> bool {
         let math_changed = self.math.poll_deferred(allow_commit);
         let highlight_changed = self.highlight.poll_deferred(allow_commit);
-        let media_changed = self.media.poll_deferred(scale, allow_commit);
+        let media_changed = self.media.poll_deferred(scale, now, allow_commit);
         math_changed | highlight_changed | media_changed
     }
 
