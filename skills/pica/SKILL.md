@@ -38,13 +38,38 @@ pica ui context --workspace . --json
 pica ui reveal notes/design.md --section architecture --workspace . --json
 pica ui reveal notes/design.md --offset 420 --workspace . --json
 
-# Switch Live Preview / Raw Source projection, focus, save, or close tabs
+# Switch Live Preview / Raw Source projection, focus, save, close tabs, or inspect layout health
 pica ui projection live --workspace . --json
 pica ui projection raw --workspace . --json
 pica ui save --workspace . --json
 pica ui save --all --workspace . --json
 pica ui focus notes/design.md --workspace . --json
 pica ui close notes/design.md --workspace . --json
+pica ui audit --json
+```
+
+### 2b. Inspect & Customize Styles, Fonts, and Presets (`pica style`)
+Edits persist atomically to `settings.toml` (`PICA_CONFIG_DIR` honored) and immediately reload the running Pica desktop over local Unix IPC (`ui_reload_settings`).
+
+```bash
+# Inspect active theme, accent, font families, and [styles.*] overrides (or export TOML)
+pica style get --json
+pica style get --toml
+
+# List and apply curated non-green style presets
+pica style presets --json
+pica style preset technical --json    # default | technical | academic | warm-reading | focus-contrast
+
+# Customize accent, fonts, or individual syntax block/inline properties (accepts #RRGGBB or semantic tokens)
+pica style set accent coral --json
+pica style set strong.color "#E5A93C" --json
+pica style set h1.border_left 3 --json
+pica style set typography.font_family "Georgia, PingFang SC, serif" --json
+pica style set typography.mono_font_family "JetBrains Mono, ui-monospace" --json
+
+# Reset a single syntax target or all custom styles back to defaults
+pica style reset h1 --json
+pica style reset --json
 ```
 
 ### 3. Semantic Document Operations (`pica doc`)

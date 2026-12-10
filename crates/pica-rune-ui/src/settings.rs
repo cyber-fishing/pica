@@ -229,6 +229,39 @@ impl SettingsSession {
         Ok(change)
     }
 
+    /// Reloads committed settings from disk when this session is file-backed,
+    /// discarding any active unsaved preview so CLI edits take effect live.
+    pub(crate) fn reload_from_disk(&mut self) -> Result<bool, SettingsError> {
+        let Some(path) = self.store.path().map(std::path::Path::to_path_buf) else {
+            return Ok(false);
+        };
+        let raw = std::fs::read_to_string(&path).map_err(|source| SettingsError::Io {
+            action: "read",
+            path: path.clone(),
+            source,
+        })?;
+        let next = Settings::from_toml(&raw)?;
+        let changed = next != *self.store.settings() || self.preview.is_some();
+        self.store.set_runtime(next)?;
+        self.preview = None;
+        Ok(changed)
+    }
+
+    /// Applies a validated external settings snapshot directly (used by live IPC
+    /// reload when running an in-memory settings session).
+    pub(crate) fn apply_external_settings(&mut self, next: Settings) -> Result<(), SettingsError> {
+        next.validate()?;
+        self.store.set_runtime(next)?;
+        self.preview = None;
+        Ok(())
+    }
+
+    /// Whether this session is backed by a durable on-disk `settings.toml` path.
+    #[must_use]
+    pub(crate) fn has_disk_path(&self) -> bool {
+        self.store.path().is_some()
+    }
+
     /// Persists sidebar geometry into `Settings.layout` without discarding any
     /// unrelated unsaved preview draft. Writes off the main thread in interactive
     /// sessions so sidebar drag/collapse handlers never stall the UI thread.
@@ -1403,6 +1436,15 @@ impl SettingsPanel {
         let committed = self.committed();
         self.session.borrow_mut().cancel_preview(&self.owner);
         self.draft = committed;
+        self.refresh_fields();
+        self.error = None;
+        self.status = None;
+    }
+
+    /// Synchronizes this panel's draft and chrome fields with externally reloaded
+    /// committed settings without altering session state.
+    pub(crate) fn sync_from_session(&mut self) {
+        self.draft = self.committed();
         self.refresh_fields();
         self.error = None;
         self.status = None;

@@ -259,6 +259,19 @@ fn read_text_payload(
     )))
 }
 
+/// Best-effort live desktop notification after `pica style` persists `settings.toml`.
+pub(crate) fn notify_settings_reloaded(ipc_dir: Option<&Path>, settings_toml: &str) -> bool {
+    send_live_command(
+        ipc_dir,
+        None,
+        "ui_reload_settings",
+        json!({ "settings_toml": settings_toml }),
+        Some("pica-cli"),
+        None,
+    )
+    .is_ok()
+}
+
 /// Runs `pica status`.
 pub fn run_status(args: &StatusArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
     match send_live_command(
@@ -404,6 +417,7 @@ pub fn run_ui(args: &UiArgs, output: &mut dyn Write) -> Result<Outcome, CliError
             ("ui_projection", json!({ "mode": mode.as_str() }), Some(ws))
         }
         UiAction::Context => ("editor_get_context", json!({}), Some(ws)),
+        UiAction::Audit => ("ui_audit", json!({}), None),
         UiAction::Reveal {
             path,
             section,
@@ -694,7 +708,10 @@ pub fn run_call(args: &CallArgs, output: &mut dyn Write) -> Result<Outcome, CliE
     };
     let is_live_only = args.command.starts_with("ui_") || args.command.starts_with("editor_");
     let data = if is_live_only {
-        let hint = if matches!(args.command.as_str(), "ui_status" | "ui_open" | "ui_focus") {
+        let hint = if matches!(
+            args.command.as_str(),
+            "ui_status" | "ui_open" | "ui_focus" | "ui_audit" | "ui_reload_settings"
+        ) {
             None
         } else {
             Some(canonical_dir(&args.conn.workspace))

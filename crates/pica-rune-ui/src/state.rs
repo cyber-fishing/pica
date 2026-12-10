@@ -607,6 +607,11 @@ impl WorkbenchState {
         )
     }
 
+    /// Shared application settings session across all open windows.
+    pub(crate) fn settings_session(&self) -> &crate::settings::SharedSettings {
+        &self.settings
+    }
+
     /// Opens a workspace over an isolated in-memory settings session, so tests
     /// and benchmarks never touch the platform user configuration.
     pub(crate) fn open_for_tests(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {

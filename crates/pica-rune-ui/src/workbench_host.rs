@@ -6422,8 +6422,11 @@ pub(crate) fn handle_cli_command(
     mode: Option<&str>,
     tx: &mut Tx,
 ) -> Result<serde_json::Value, (String, String)> {
-    // Verify workspace alignment unless inspecting status or opening/focusing.
-    if !matches!(command, "ui_status" | "ui_open" | "ui_focus") {
+    // Verify workspace alignment unless inspecting status/audit, reloading settings, or opening/focusing.
+    if !matches!(
+        command,
+        "ui_status" | "ui_open" | "ui_focus" | "ui_audit" | "ui_reload_settings"
+    ) {
         if !state.has_workspace {
             return Err((
                 "no_workspace".to_owned(),
@@ -6509,6 +6512,8 @@ pub(crate) fn handle_cli_command(
             };
             let mut commands = vec![
                 "ui_status",
+                "ui_audit",
+                "ui_reload_settings",
                 "ui_open",
                 "ui_focus",
                 "ui_save",
@@ -6749,6 +6754,248 @@ pub(crate) fn handle_cli_command(
                 pica_editor::ProjectionPolicy::RawSource => "raw",
             };
             Ok(serde_json::json!({ "projection": label }))
+        }
+        "ui_reload_settings" => {
+            {
+                let mut session = state.settings_session().borrow_mut();
+                if session.has_disk_path() {
+                    session
+                        .reload_from_disk()
+                        .map_err(|err| ("settings_reload_failed".to_owned(), err.to_string()))?;
+                } else if let Some(raw_toml) = args
+                    .get("settings_toml")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    let parsed = pica_settings::Settings::from_toml(raw_toml)
+                        .map_err(|err| ("invalid_settings".to_owned(), err.to_string()))?;
+                    session
+                        .apply_external_settings(parsed)
+                        .map_err(|err| ("settings_reload_failed".to_owned(), err.to_string()))?;
+                }
+            }
+            let applied = state.settings_session().borrow().applied().clone();
+            let sans = applied.typography.font_family.as_deref().unwrap_or("Inter");
+            let mono = applied
+                .typography
+                .mono_font_family
+                .as_deref()
+                .unwrap_or("ui-monospace");
+            let desired_fonts = (sans.to_owned(), mono.to_owned());
+            if (state.app.last_font_families.is_some() || sans != "Inter" || mono != "ui-monospace")
+                && state.app.last_font_families.as_ref() != Some(&desired_fonts)
+            {
+                tx.set_font_families(sans, mono);
+                state.app.last_font_families = Some(desired_fonts);
+            }
+            for window in state.windows.values_mut() {
+                window.settings_panel.sync_from_session();
+                window.snapshot_cache.borrow_mut().clear();
+                window.sub.last_theme_key = None;
+                window.sub.theme_epoch = window.sub.theme_epoch.saturating_add(1);
+                state.app.islands.sync_theme_epoch(window.sub.theme_epoch);
+            }
+            let theme_name = match applied.appearance.theme {
+                pica_settings::ThemeSetting::System => "system",
+                pica_settings::ThemeSetting::Light => "light",
+                pica_settings::ThemeSetting::Dark => "dark",
+            };
+            Ok(serde_json::json!({
+                "reloaded": true,
+                "theme": theme_name,
+                "accent": applied.appearance.accent.slug(),
+                "font_size": applied.typography.font_size,
+                "line_height": applied.typography.line_height,
+                "font_family": applied.typography.font_family,
+                "mono_font_family": applied.typography.mono_font_family,
+                "styles_customized": !applied.styles.is_empty(),
+            }))
+        }
+        "ui_audit" => {
+            let applied = state.settings_session().borrow().applied().clone();
+            let window = state.windows.get(window_key);
+            let sys_dark = window.is_some_and(|w| w.last_system_dark.get());
+            let dark = crate::settings::resolved_dark(applied.appearance.theme, sys_dark);
+            let theme = crate::settings_host::theme_for_settings(&applied, sys_dark);
+            let sheet = crate::layout_engine::DocumentStyleSheet::resolve(
+                theme,
+                &applied.typography,
+                &applied.styles,
+            );
+            let mut violations = Vec::new();
+            for (name, block) in [
+                ("paragraph", sheet.paragraph),
+                ("h1", sheet.h1),
+                ("h2", sheet.h2),
+                ("h3", sheet.h3),
+                ("h4", sheet.h4),
+                ("quote", sheet.quote),
+                ("code_block", sheet.code_block),
+                ("table", sheet.table),
+                ("math_block", sheet.math_block),
+            ] {
+                if !block.font.size.is_finite() || block.font.size <= 0.0 {
+                    violations.push(format!(
+                        "{name}: non-positive font size {}",
+                        block.font.size
+                    ));
+                }
+                if !block.font.line_px().is_finite() || block.font.line_px() < block.font.size + 2.0
+                {
+                    violations.push(format!(
+                        "{name}: line_px {} too tight for font size {}",
+                        block.font.line_px(),
+                        block.font.size
+                    ));
+                }
+                if block.margin_top < 0.0
+                    || block.margin_bottom < 0.0
+                    || block.padding_x < 0.0
+                    || block.padding_y < 0.0
+                    || block.border_left < 0.0
+                    || block.border_bottom < 0.0
+                    || block.radius < 0.0
+                {
+                    violations.push(format!("{name}: negative box geometry metric"));
+                }
+            }
+            if sheet.h1.font.size < sheet.h2.font.size
+                || sheet.h2.font.size < sheet.h3.font.size
+                || sheet.h3.font.size < sheet.h4.font.size
+            {
+                violations.push(format!(
+                    "heading hierarchy non-monotonic: h1={} h2={} h3={} h4={}",
+                    sheet.h1.font.size, sheet.h2.font.size, sheet.h3.font.size, sheet.h4.font.size
+                ));
+            }
+            let body_lh = sheet.paragraph.font.line_px();
+            for (name, inline) in [
+                ("strong", sheet.strong),
+                ("emphasis", sheet.emphasis),
+                ("inline_code", sheet.inline_code),
+                ("link", sheet.link),
+                ("strikethrough", sheet.strikethrough),
+            ] {
+                if !inline.font_scale.is_finite() || inline.font_scale <= 0.0 {
+                    violations.push(format!("{name}: invalid font_scale {}", inline.font_scale));
+                }
+                let r = inline.safe_radius(body_lh);
+                if !r.is_finite() || r < 0.0 || r > body_lh * 0.45 + 0.01 {
+                    violations.push(format!("{name}: unsafe inline radius {r}"));
+                }
+            }
+
+            let mut active_surface = "document".to_owned();
+            let mut active_doc_path = None;
+            let mut projection = None;
+            let mut doc_blocks = 0_usize;
+            let mut doc_bytes = 0_usize;
+            let mut doc_dirty = false;
+            let mut open_tabs = 0_usize;
+            let mut pane_slots = 0_usize;
+            let mut viewport_width = 0.0_f32;
+            let mut viewport_height = 0.0_f32;
+            let mut sidebar_width = 0.0_f32;
+            let mut sidebar_collapsed = false;
+            let mut theme_epoch = 0_u64;
+            let mut problems_count = 0_usize;
+            if let Some(w) = window {
+                active_surface = match &w.sub.active_surface {
+                    ActiveSurface::Document => "document".to_owned(),
+                    ActiveSurface::FolderBrowser => "folders".to_owned(),
+                    ActiveSurface::Pdf(p) => format!("pdf:{p}"),
+                    ActiveSurface::Resource(p) => format!("resource:{p}"),
+                    ActiveSurface::Problems => "problems".to_owned(),
+                    ActiveSurface::Review => "review".to_owned(),
+                    ActiveSurface::Settings => "settings".to_owned(),
+                };
+                open_tabs = w.pane.tabs().tabs().len();
+                pane_slots = w.sub.dock.pane_count();
+                viewport_width = w.sub.viewport_width;
+                viewport_height = w.editor_scroll_rect.map_or(0.0, |r| r[3]);
+                sidebar_width = w.sub.sidebar_width;
+                sidebar_collapsed = w.sub.sidebar_collapsed;
+                theme_epoch = w.sub.theme_epoch;
+                problems_count = w.sub.problems.counts().total;
+                if let Some(doc_id) = w.pane.tabs().active() {
+                    active_doc_path = state
+                        .workspace
+                        .document_path(doc_id)
+                        .map(|p| p.as_str().to_owned());
+                    if let Some(doc) = state.workspace.document(doc_id) {
+                        doc_blocks = doc.syntax().top_level_count();
+                        doc_bytes = doc.text().len();
+                        doc_dirty = doc.is_dirty();
+                        if let Some(pid) = w.active_pane_id(doc_id)
+                            && let Some(pane) = doc.pane(pid)
+                        {
+                            projection = Some(match pane.projection() {
+                                pica_editor::ProjectionPolicy::LiveWysiwyg => "live",
+                                pica_editor::ProjectionPolicy::RawSource => "raw",
+                            });
+                        }
+                    }
+                }
+            }
+            let theme_name = match applied.appearance.theme {
+                pica_settings::ThemeSetting::System => "system",
+                pica_settings::ThemeSetting::Light => "light",
+                pica_settings::ThemeSetting::Dark => "dark",
+            };
+            Ok(serde_json::json!({
+                "live": true,
+                "has_workspace": state.has_workspace,
+                "workspace": state.has_workspace.then(|| state.workspace.root().display().to_string()),
+                "active_surface": active_surface,
+                "active_document": active_doc_path,
+                "projection": projection,
+                "viewport": {
+                    "width": viewport_width,
+                    "height": viewport_height,
+                    "sidebar_width": sidebar_width,
+                    "sidebar_collapsed": sidebar_collapsed,
+                },
+                "appearance": {
+                    "theme": theme_name,
+                    "dark": dark,
+                    "accent": applied.appearance.accent.slug(),
+                },
+                "typography": {
+                    "font_size": applied.typography.font_size,
+                    "line_height": applied.typography.line_height,
+                    "paragraph_spacing": applied.typography.paragraph_spacing,
+                    "leaf_spacing": applied.typography.leaf_spacing,
+                    "letter_spacing": applied.typography.letter_spacing,
+                    "font_family": applied.typography.font_family,
+                    "mono_font_family": applied.typography.mono_font_family,
+                },
+                "stylesheet": {
+                    "body_size": sheet.paragraph.font.size,
+                    "body_line_px": sheet.paragraph.font.line_px(),
+                    "h1_size": sheet.h1.font.size,
+                    "h1_line_px": sheet.h1.font.line_px(),
+                    "h2_size": sheet.h2.font.size,
+                    "h2_line_px": sheet.h2.font.line_px(),
+                    "h3_size": sheet.h3.font.size,
+                    "h3_line_px": sheet.h3.font.line_px(),
+                    "styles_customized": !applied.styles.is_empty(),
+                    "invariants_ok": violations.is_empty(),
+                    "invariant_violations": violations,
+                },
+                "document": {
+                    "blocks": doc_blocks,
+                    "bytes": doc_bytes,
+                    "dirty": doc_dirty,
+                    "open_tabs": open_tabs,
+                    "pane_slots": pane_slots,
+                },
+                "islands": {
+                    "math_epoch": state.app.islands.math.ready_epoch(),
+                    "highlight_epoch": state.app.islands.highlight.ready_epoch(),
+                    "theme_epoch": theme_epoch,
+                    "problems_count": problems_count,
+                    "pending_proposals": state.workspace.mcp().proposals().count(),
+                },
+            }))
         }
         "ui_proposal_list" => {
             let manifests = state.workspace.mcp_mut().review_manifests();

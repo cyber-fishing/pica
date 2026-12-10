@@ -20,8 +20,10 @@ pub enum Command {
     Status(StatusArgs),
     /// Open a folder or file in the running Pica desktop window.
     Open(OpenArgs),
-    /// Control the running Pica desktop UI (tabs, focus, save, projection, caret).
+    /// Control the running Pica desktop UI (tabs, focus, save, projection, caret, layout audit).
     Ui(UiArgs),
+    /// Inspect or customize Pica's accent palette, font families, and syntax block styles.
+    Style(StyleArgs),
     /// Read and edit Markdown documents via Pica's lossless CST (live-first, headless fallback).
     Doc(DocArgs),
     /// Inspect and decide pending Agent Review Center proposals in the running desktop.
@@ -223,6 +225,8 @@ pub enum UiAction {
     },
     /// Inspect the active editor's path, revision, cursor, selection, and heading slug.
     Context,
+    /// Inspect live viewport, stylesheet geometry invariants, and rich-island telemetry.
+    Audit,
     /// Open a document in the live desktop and scroll the caret to a heading or byte offset.
     Reveal {
         /// Workspace-relative Markdown path.
@@ -234,6 +238,57 @@ pub enum UiAction {
         /// UTF-8 byte offset inside the document.
         #[arg(long)]
         offset: Option<usize>,
+    },
+}
+
+/// Arguments of `pica style`.
+#[derive(Debug, Args)]
+pub struct StyleArgs {
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Override the user config directory containing `settings.toml` (defaults to `PICA_CONFIG_DIR` or platform config dir).
+    #[arg(long, global = true, value_name = "DIR", hide = true)]
+    pub config_dir: Option<PathBuf>,
+    /// Override the Unix IPC socket directory for live desktop notification.
+    #[arg(long, global = true, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+    /// Style action to run.
+    #[command(subcommand)]
+    pub action: StyleAction,
+}
+
+/// Declarative style & typography subcommands (`pica style ...`).
+#[derive(Debug, Subcommand)]
+pub enum StyleAction {
+    /// Inspect the active accent palette, font families, and `[styles.*]` overrides.
+    Get {
+        /// Emit a portable `[styles]` TOML snippet instead of summary text/JSON.
+        #[arg(long)]
+        toml: bool,
+    },
+    /// List all curated built-in non-green style presets.
+    Presets,
+    /// Apply one curated style preset (`default`, `technical`, `academic`, `warm-reading`, `focus-contrast`).
+    Preset {
+        /// Preset name.
+        #[arg(value_name = "NAME")]
+        name: String,
+    },
+    /// Set a single style or typography field (`accent`, `theme`, `typography.<field>`, or `<target>.<property>`).
+    Set {
+        /// Dotted field path (e.g. `accent`, `strong.color`, `h1.border_left`, `typography.font_family`).
+        #[arg(value_name = "KEY")]
+        key: String,
+        /// Value to assign (pass `default` or `none` to reset an optional override).
+        #[arg(value_name = "VALUE")]
+        value: String,
+    },
+    /// Reset one syntax target (e.g. `strong`, `h1`) or all styles & custom fonts back to defaults.
+    Reset {
+        /// Optional syntax target to reset (omit to reset all styles and accent).
+        #[arg(value_name = "TARGET")]
+        target: Option<String>,
     },
 }
 

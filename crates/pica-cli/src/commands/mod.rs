@@ -9,6 +9,7 @@ pub mod export_site;
 pub mod format;
 pub mod publish_site;
 pub mod search;
+pub mod style;
 
 /// How a command that ran to completion ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

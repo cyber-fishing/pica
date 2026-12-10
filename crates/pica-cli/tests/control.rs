@@ -354,3 +354,208 @@ fn live_ipc_socket_round_trip_serves_status_and_in_memory_document_reads() {
 
     server_thread.join().unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn multiprocess_pica_cli_binary_roundtrips_status_style_reload_and_ui_audit_over_unix_ipc() {
+    use std::process::Command;
+
+    let dir = workspace(&[("spec.md", b"# Spec\n\n**Bold** text.\n")]);
+    let ipc_dir = tempfile::tempdir().unwrap();
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let endpoint = Endpoint::new(ipc_dir.path().to_path_buf());
+    let listener = SingleInstance::acquire(endpoint).unwrap().unwrap();
+    let ws_path = dir.path().to_path_buf();
+    let cfg_path = cfg_dir.path().join("settings.toml");
+
+    // Background daemon/desktop host serving real Unix-socket requests from real `pica` child processes.
+    let server_thread = thread::spawn(move || {
+        let session = WorkspaceSession::open(&ws_path, WorkspaceConfig::default()).unwrap();
+        let mut mcp = McpServer::new(
+            session,
+            ServerConfig {
+                mode: WriteMode::AutoApply,
+                ..ServerConfig::default()
+            },
+        );
+        mcp.enable_live();
+        let mut live_settings = pica_settings::Settings::default();
+        let mut reload_count = 0_usize;
+
+        // Serve 7 sequential live IPC commands:
+        // 1) ui_status, 2) doc_read, 3) ui_reload_settings (preset technical),
+        // 4) ui_reload_settings (set strong.color), 5) ui_reload_settings (set font_family),
+        // 6) ui_audit, 7) ui_reload_settings (reset)
+        for _ in 0..7 {
+            let mut conn = loop {
+                if let Some(pending) = listener.try_accept_pending().unwrap() {
+                    break pending.handshake().unwrap();
+                }
+                thread::sleep(std::time::Duration::from_millis(2));
+            };
+            assert_eq!(conn.kind(), ClientKind::Cli);
+            let req = conn.receive().unwrap().unwrap();
+            let resp = match req {
+                Request::Command {
+                    command,
+                    args,
+                    client,
+                    ..
+                } => match command.as_str() {
+                    "ui_status" => Response::CommandResult {
+                        data: json!({
+                            "live": true,
+                            "workspace": ws_path.display().to_string(),
+                            "active_document": "spec.md",
+                            "active_document_dirty": false,
+                            "projection": "live",
+                            "write_mode": "auto-apply",
+                            "pending_proposals": 0,
+                        }),
+                    },
+                    "ui_reload_settings" => {
+                        // Reload from canonical on-disk settings.toml written by the `pica` subprocess!
+                        let raw = fs::read_to_string(&cfg_path).unwrap();
+                        live_settings = pica_settings::Settings::from_toml(&raw).unwrap();
+                        reload_count += 1;
+                        Response::CommandResult {
+                            data: json!({
+                                "reloaded": true,
+                                "accent": live_settings.appearance.accent.slug(),
+                                "reload_count": reload_count,
+                            }),
+                        }
+                    }
+                    "ui_audit" => Response::CommandResult {
+                        data: json!({
+                            "live": true,
+                            "has_workspace": true,
+                            "workspace": ws_path.display().to_string(),
+                            "active_document": "spec.md",
+                            "appearance": {
+                                "accent": live_settings.appearance.accent.slug(),
+                            },
+                            "typography": {
+                                "font_family": live_settings.typography.font_family,
+                            },
+                            "stylesheet": {
+                                "styles_customized": !live_settings.styles.is_empty(),
+                                "invariants_ok": true,
+                                "invariant_violations": [],
+                            },
+                        }),
+                    },
+                    _ => match mcp.execute_command(
+                        client.as_deref().unwrap_or("pica-cli"),
+                        &command,
+                        args,
+                        None,
+                    ) {
+                        Ok(data) => Response::CommandResult { data },
+                        Err(failure) => Response::Error {
+                            code: failure.code.as_str().to_owned(),
+                            message: failure.message,
+                        },
+                    },
+                },
+                other => panic!("unexpected request: {other:?}"),
+            };
+            conn.respond(&resp).unwrap();
+        }
+        (live_settings, reload_count)
+    });
+
+    let pica_bin = env!("CARGO_BIN_EXE_pica");
+    let run_proc = |args: &[&str]| -> String {
+        let out = Command::new(pica_bin)
+            .args(args)
+            .env("PICA_IPC_DIR", ipc_dir.path())
+            .env("PICA_CONFIG_DIR", cfg_dir.path())
+            .output()
+            .expect("spawn pica binary");
+        assert!(
+            out.status.success(),
+            "pica {:?} failed ({:?}): stderr={}",
+            args,
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+
+    // 1. Real subprocess `pica status --json`
+    let status: Value = serde_json::from_str(&run_proc(&["status", "--json"])).unwrap();
+    assert_eq!(status["live"], Value::Bool(true));
+    assert_eq!(status["active_document"], "spec.md");
+
+    // 2. Real subprocess `pica doc read spec.md --live --json`
+    let doc_read: Value = serde_json::from_str(&run_proc(&[
+        "doc",
+        "--workspace",
+        s(dir.path()),
+        "--live",
+        "--json",
+        "read",
+        "spec.md",
+    ]))
+    .unwrap();
+    assert!(doc_read["text"].as_str().unwrap().contains("**Bold**"));
+
+    // 3. Real subprocess `pica style presets --json` (offline metadata, no IPC needed)
+    let presets: Value = serde_json::from_str(&run_proc(&["style", "presets", "--json"])).unwrap();
+    assert_eq!(presets["presets"].as_array().unwrap().len(), 5);
+
+    // 4. Real subprocess `pica style preset technical --json` -> persists TOML + live reloads daemon!
+    let preset_out: Value =
+        serde_json::from_str(&run_proc(&["style", "preset", "technical", "--json"])).unwrap();
+    assert_eq!(preset_out["preset"], "technical");
+    assert_eq!(preset_out["live_reloaded"], Value::Bool(true));
+    assert_eq!(preset_out["styles"]["strong"]["color"], "amber");
+
+    // 5. Real subprocess `pica style set strong.color #E5A93C --json`
+    let hex_out: Value = serde_json::from_str(&run_proc(&[
+        "style",
+        "set",
+        "strong.color",
+        "#E5A93C",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(hex_out["styles"]["strong"]["color"], "#E5A93C");
+    assert_eq!(hex_out["live_reloaded"], Value::Bool(true));
+
+    // 6. Real subprocess `pica style set typography.font_family "Georgia, serif" --json`
+    let font_out: Value = serde_json::from_str(&run_proc(&[
+        "style",
+        "set",
+        "typography.font_family",
+        "Georgia, serif",
+        "--json",
+    ]))
+    .unwrap();
+    assert_eq!(font_out["typography"]["font_family"], "Georgia, serif");
+    assert_eq!(font_out["live_reloaded"], Value::Bool(true));
+
+    // 7. Real subprocess `pica style get --toml`
+    let toml_out = run_proc(&["style", "get", "--toml"]);
+    assert!(toml_out.contains("#E5A93C"), "{toml_out}");
+
+    // 8. Real subprocess `pica ui audit --json` verifies daemon reloaded the exact live settings!
+    let audit: Value = serde_json::from_str(&run_proc(&["ui", "audit", "--json"])).unwrap();
+    assert_eq!(audit["live"], Value::Bool(true));
+    assert_eq!(audit["appearance"]["accent"], "indigo");
+    assert_eq!(audit["typography"]["font_family"], "Georgia, serif");
+    assert_eq!(audit["stylesheet"]["styles_customized"], Value::Bool(true));
+    assert_eq!(audit["stylesheet"]["invariants_ok"], Value::Bool(true));
+
+    // 9. Real subprocess `pica style reset --json`
+    let reset_out: Value = serde_json::from_str(&run_proc(&["style", "reset", "--json"])).unwrap();
+    assert_eq!(reset_out["accent"], "indigo");
+    assert_eq!(reset_out["typography"]["font_family"], Value::Null);
+    assert_eq!(reset_out["live_reloaded"], Value::Bool(true));
+
+    let (final_settings, reload_count) = server_thread.join().unwrap();
+    assert_eq!(reload_count, 4);
+    assert!(final_settings.styles.is_empty());
+    assert_eq!(final_settings.typography.font_family, None);
+}

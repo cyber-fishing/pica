@@ -1911,6 +1911,38 @@ fn m4_live_control_plane_ipc_edits_open_buffer_highlights_and_handles_proposals(
     );
     let (_, pane) = rt.state.document_and_pane(spec_id).unwrap();
     assert_eq!(pane.selections().primary().head.get(), 4);
+
+    // 6. `ui_reload_settings` applies an external TOML style update live AND `ui_audit` reports
+    //    updated appearance, customized stylesheet, and intact geometric invariants!
+    let mut preset_settings = pica_settings::Settings::default();
+    pica_settings::StylePresetId::WarmReading.apply_to(&mut preset_settings);
+    preset_settings.styles.strong.color = Some("#E5A93C".to_owned());
+    let encoded_toml = preset_settings.to_toml().unwrap();
+    let reload = run_cli(
+        &mut rt,
+        "ui_reload_settings",
+        serde_json::json!({ "settings_toml": encoded_toml }),
+        None,
+    );
+    assert_eq!(reload["reloaded"], serde_json::Value::Bool(true));
+    assert_eq!(reload["accent"], "amber");
+    assert_eq!(reload["styles_customized"], serde_json::Value::Bool(true));
+
+    let audit = run_cli(&mut rt, "ui_audit", serde_json::json!({}), None);
+    assert_eq!(audit["live"], serde_json::Value::Bool(true));
+    assert_eq!(audit["active_document"], "spec.md");
+    assert_eq!(audit["appearance"]["accent"], "amber");
+    assert_eq!(
+        audit["stylesheet"]["styles_customized"],
+        serde_json::Value::Bool(true)
+    );
+    assert_eq!(
+        audit["stylesheet"]["invariants_ok"],
+        serde_json::Value::Bool(true)
+    );
+    assert!(audit["document"]["blocks"].as_u64().unwrap_or(0) > 0);
+    rt.frame(1.0 / 60.0);
+    crate::layout_audit::audit_runtime(&rt).assert_clean("after-cli-ui-reload-settings");
 }
 
 #[test]

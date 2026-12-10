@@ -14,7 +14,7 @@ pub use cli::{
     CallArgs, CheckArgs, Cli, Command, ControlConnArgs, DocAction, DocArgs, ExportArgs,
     ExportSiteArgs, FormatArgs, ModeArg, OpenArgs, OutputFormat, ProjectionArg, ProposalAction,
     ProposalArgs, PublishSiteArgs, SearchArgs, SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs,
-    TargetFormat, UiAction, UiArgs,
+    StyleAction, StyleArgs, TargetFormat, UiAction, UiArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -35,6 +35,7 @@ pub fn run(
         Command::Status(args) => commands::control::run_status(args, output),
         Command::Open(args) => commands::control::run_open(args, output),
         Command::Ui(args) => commands::control::run_ui(args, output),
+        Command::Style(args) => commands::style::run(args, output),
         Command::Doc(args) => commands::control::run_doc(args, input, output),
         Command::Proposal(args) => commands::control::run_proposal(args, output),
         Command::Call(args) => commands::control::run_call(args, output),
