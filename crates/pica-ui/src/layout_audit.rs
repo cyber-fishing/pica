@@ -970,7 +970,7 @@ fn audit_math_boxes(
         let is_display_math = el
             .label
             .as_deref()
-            .is_some_and(|l| l.starts_with("Math formula:") || l.starts_with("Typesetting math"));
+            .is_some_and(|l| l.starts_with("Math formula") || l.starts_with("Typesetting math"));
         let in_doc_or_outline = el.path.contains("document-scroll")
             || el.path.contains("outline-inspector")
             || el.path.contains("document-outline-list");
@@ -4240,4 +4240,283 @@ fn audit_launcher_quick_note_move_modal_drill_down_breadcrumb_and_quick_open_pre
     rt_qn.settle_all();
     rt_qn.frame(1.0 / 60.0);
     audit_runtime(&rt_qn).assert_clean("quick-note-move-to-workspace-modal");
+}
+
+#[test]
+fn audit_instant_math_popover_bellman_fit_page_margins_image_resize_and_style_studio_sidebar() {
+    let md = "\
+# 强化学习与贝尔曼期望方程
+
+负责学习与决策的主体称为**智能体**（Agent），外部一切事物合称为**环境**（Environment）。
+
+利用回报的递推关系 $G_t = R_{t+1} + \\gamma G_{t+1}$ ，把 $v_\\pi(s)$ 展开一步，就能得到当前状态价值与所有可能后继状态价值之间的自治方程—— $v_\\pi$ 的**贝尔曼期望方程**（Bellman Expectation Equation）：
+
+$$
+\\begin{aligned}
+v_\\pi(s) &\\doteq \\mathbb{E}_\\pi[G_t \\mid S_t = s] \\\\
+&= \\mathbb{E}_\\pi[R_{t+1} + \\gamma G_{t+1} \\mid S_t = s] \\\\
+&= \\sum_a \\pi(a \\mid s) \\sum_{s', r} p(s', r \\mid s, a) \\Big[ r + \\gamma \\mathbb{E}_\\pi[G_{t+1} \\mid S_{t+1} = s'] \\Big] \\\\
+&= \\sum_a \\pi(a \\mid s) \\sum_{s', r} p(s', r \\mid s, a) [r + \\gamma v_\\pi(s')], \\quad \\forall s
+\\end{aligned}
+$$
+
+![架构示意图](diagram.svg)
+";
+
+    let svg_diagram = r##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" viewBox="0 0 320 180">
+  <rect width="320" height="180" rx="12" fill="#23324d"/>
+  <rect x="24" y="34" width="116" height="112" rx="8" fill="#3a598a"/>
+  <rect x="180" y="34" width="116" height="112" rx="8" fill="#4f74ad"/>
+  <line x1="140" y1="74" x2="180" y2="74" stroke="#9ec5ff" stroke-width="3"/>
+  <line x1="180" y1="108" x2="140" y2="108" stroke="#f0b66d" stroke-width="3"/>
+</svg>"##;
+    let (_tmp, state) = make_audit_workspace(
+        &[("rl.md", md), ("diagram.svg", svg_diagram)],
+        "rl.md",
+        |_| {},
+    );
+
+    let mut rt = boot_strict(state, (1360.0, 1080.0), true);
+    settle_math_and_layout(&mut rt);
+    // Let `MediaIslandStore` rasterize `diagram.svg` cleanly via the window poll loop.
+    for _ in 0..24 {
+        std::thread::sleep(std::time::Duration::from_millis(8));
+        rt.frame(1.0 / 60.0);
+    }
+    audit_runtime(&rt).assert_clean("rl-bellman-initial-dark");
+
+    // 1. Caret is initially at offset 0 (outside any `$math$`):
+    //    - ZERO `math-live-preview-*` popover may appear!
+    //    - All 3 inline formulas (`G_t = ...`, `v_\pi(s)`, `v_\pi`) and the Bellman `$$...$$`
+    //      equation must be rendered in-place as `role == "img"`.
+    assert!(
+        !rt.elements().iter().any(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("math-live-preview-"))
+        }),
+        "math live preview popover must NEVER trigger when caret is outside a formula"
+    );
+    let bellman_card = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.role == "img"
+                && e.label
+                    .as_deref()
+                    .is_some_and(|l| l.starts_with("Math formula") && l.contains("aligned"))
+        })
+        .expect("Bellman display equation card must be mounted");
+    let bellman_px = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some("math-raster-px")
+                && e.path.starts_with(&bellman_card.path)
+        })
+        .expect("Bellman display equation pixels must be mounted");
+    let eq_num = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("math-eq-num-"))
+        })
+        .expect("equation number (1) must be mounted");
+    assert!(
+        bellman_px.rect[0] >= bellman_card.rect[0]
+            && bellman_px.rect[0] + bellman_px.rect[2] <= eq_num.rect[0] + 2.0,
+        "Bellman equation pixels {:?} must fit cleanly inside card {:?} to the left of equation tag {:?} without clipping",
+        bellman_px.rect,
+        bellman_card.rect,
+        eq_num.rect
+    );
+
+    // 2. Move caret strictly inside `$v_\pi(s)$` (the SECOND inline formula in the paragraph):
+    //    - Neighboring `$G_t = R_{t+1} + \gamma G_{t+1}$` MUST remain rendered in-place (`role == "img"`).
+    //    - Instant (<1ms) single-token micro-popover `math-live-preview-*-s1` MUST appear immediately
+    //      in a single frame without waiting on async workers!
+    let target_offset = md.find("v_\\pi(s)").expect("second inline math offset") + 2;
+    rt.update(|s, _tx| {
+        use crate::state::WindowHost as _;
+        let _ = s.route(MAIN_WINDOW_KEY, |w| {
+            if let Some(id) = w.active_document()
+                && let Some(pane_id) = w.window.active_pane_id(id)
+                && let Some(doc_mut) = w.workspace.document_mut(id)
+                && let Some(pane) = doc_mut.pane_mut(pane_id)
+            {
+                pane.set_selections(pica_buffer::SelectionSet::single(
+                    pica_buffer::Selection::caret(pica_buffer::BufferOffset::new(target_offset)),
+                ));
+            }
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("rl-per-token-instant-math-micro-popover");
+    let els_after_caret = rt.elements();
+    assert!(
+        els_after_caret.iter().any(|e| {
+            !e.exiting
+                && e.role == "img"
+                && e.label
+                    .as_deref()
+                    .is_some_and(|l| l.contains("G_t = R_{t+1}"))
+        }),
+        "neighboring formula $G_t = ...$ in same paragraph must remain rendered in-place"
+    );
+    let micro_popovers: Vec<_> = els_after_caret
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("math-live-preview-"))
+        })
+        .collect();
+    assert_eq!(
+        micro_popovers.len(),
+        1,
+        "exactly one compact micro-popover must anchor beneath the active $v_\\pi(s)$ token"
+    );
+
+    // 3. Verify adjustable page margins & max reading width + direct margin drag handles.
+    assert!(
+        els_after_caret
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("document-margin-drag-left"))
+            && els_after_caret
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("document-margin-drag-right")),
+        "left and right page margin drag handles must mount on the document surface"
+    );
+    let col_before = els_after_caret
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("document-margin-drag-right"))
+        .unwrap()
+        .rect[0];
+    rt.update(|s, _tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel.update_typography(|t| {
+            t.page_margin = 20.0;
+            t.max_line_width = 1120.0;
+        });
+        assert!(w.settings_panel.save());
+    });
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("rl-widened-reading-column");
+    let col_after = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("document-margin-drag-right"))
+        .unwrap()
+        .rect[0];
+    assert!(
+        col_after >= col_before + 20.0,
+        "widening max_line_width and shrinking page_margin must expand the reading column ({col_before} -> {col_after})"
+    );
+
+    // 4. Verify interactive image resizing (`50%` preset click + Undo roundtrip).
+    // Move caret back to offset 0 so the image leaf is rendered in Live mode.
+    rt.update(|s, _tx| {
+        use crate::state::WindowHost as _;
+        let _ = s.route(MAIN_WINDOW_KEY, |w| {
+            if let Some(id) = w.active_document()
+                && let Some(pane_id) = w.window.active_pane_id(id)
+                && let Some(doc_mut) = w.workspace.document_mut(id)
+                && let Some(pane) = doc_mut.pane_mut(pane_id)
+            {
+                pane.set_selections(pica_buffer::SelectionSet::single(
+                    pica_buffer::Selection::caret(pica_buffer::BufferOffset::new(0)),
+                ));
+            }
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    let preset_50_key = rt
+        .elements()
+        .into_iter()
+        .find_map(|e| {
+            (!e.exiting)
+                .then_some(e.key)
+                .flatten()
+                .filter(|k| k.ends_with("-preset-50"))
+        })
+        .expect("image 50% size preset button must mount below rendered image");
+    rt.click(&preset_50_key);
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("rl-image-resized-50pct");
+    let doc_id = rt.state.active_document().unwrap();
+    let text_after_resize = rt
+        .state
+        .workspace
+        .document(doc_id)
+        .unwrap()
+        .text()
+        .to_string();
+    assert!(
+        text_after_resize.contains("![架构示意图|50%](diagram.svg)"),
+        "clicking 50% preset must rewrite Markdown image width spec cleanly, got: {text_after_resize}"
+    );
+    rt.update(|s, _tx| {
+        use crate::state::WindowHost as _;
+        let _ = s.route(MAIN_WINDOW_KEY, |w| {
+            if let Some(id) = w.active_document()
+                && let Some(pane_id) = w.window.active_pane_id(id)
+                && let Some(doc_mut) = w.workspace.document_mut(id)
+            {
+                let _ = doc_mut.undo(Some(pane_id));
+            }
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .workspace
+            .document(doc_id)
+            .unwrap()
+            .text()
+            .to_string()
+            .contains("![架构示意图](diagram.svg)"),
+        "image resize must undo cleanly in one step"
+    );
+
+    // 5. Verify Docked Workbench Style Studio Sidebar + Complete 15-Module Live Document Showcase.
+    rt.click(crate::workbench_chrome::ACTIVITY_STYLE_STUDIO_KEY);
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("workbench-style-studio-sidebar-with-note");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("style-studio-workbench-sidebar")),
+        "clicking activity-style-studio must open docked right-side Style Studio sidebar"
+    );
+    rt.click("style-studio-stage-sample");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("workbench-style-studio-full-showcase-stage");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("style-studio-full-document")),
+        "switching Style Studio stage to Sample Document must render complete 15-module showcase"
+    );
+    rt.click("style-doc-callout");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .selected_syntax_target(),
+        crate::style_customizer::SyntaxStyleTarget::Callout,
+        "clicking Callout module in full showcase document must focus Callout in sidebar inspector"
+    );
+    rt.click("style-studio-preview-btn");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("workbench-style-studio-after-preview-click");
 }

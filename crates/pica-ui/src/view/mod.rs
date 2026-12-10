@@ -53,8 +53,8 @@ use crate::state::{
 use crate::theme::{CalloutFamily, WorkbenchTheme, focus_color};
 use crate::workbench_chrome::{
     activity_bar_view, effective_surface, main_surface_view, menubar_section, mount_overlays,
-    outline_inspector_view, outline_inspector_visible, pane_tab_title, sidebar_view,
-    status_bar_section,
+    outline_inspector_view, outline_inspector_visible, pane_tab_title, right_inspector_width,
+    sidebar_view, status_bar_section, style_studio_sidebar_visible,
 };
 use crate::workbench_host::{ActiveSurface, SidebarTab, handle_editor_file_drop};
 use crate::workspace_search::{self, OpenRequest};
@@ -298,7 +298,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         sidebar_view(state, &window_view, cx, &window_key, theme, &mut overlays)
     };
     let inspector = outline_inspector_view(state, &window_view, cx, &window_key, theme);
-    let inspector_open = outline_inspector_visible(window_view.window);
+    let inspector_open = outline_inspector_visible(window_view.window)
+        || style_studio_sidebar_visible(window_view.window);
     let sidebar_open = !hide_ws_chrome
         && (!window_view.window.sub.sidebar_collapsed || window_view.window.search_open);
     let recovery_banner =
@@ -779,11 +780,7 @@ impl SharedDocMeta {
         } else {
             state.window.sub.sidebar_width
         };
-        let inspector_w = if outline_inspector_visible(state.window) {
-            state.window.outline_inspector_width
-        } else {
-            0.0
-        };
+        let inspector_w = right_inspector_width(state.window);
         let total_main_w =
             (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w).max(240.0);
         let pane_w = state.window.sub.dock.slot_width(pane_slot, total_main_w);

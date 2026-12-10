@@ -999,6 +999,12 @@ pub(crate) fn poll_all(
             }
         }
 
+        if window.settings_panel.take_style_sidebar_request() {
+            window.sub.active_surface = ActiveSurface::Document;
+            window.style_studio_sidebar_open = true;
+            window.style_studio_show_sample_doc = true;
+            changed = true;
+        }
         // Quick Open, Folder Browser, Problems, Review.
         changed |= window.sub.quick_open.poll();
         changed |= window.sub.folder_browser.poll();

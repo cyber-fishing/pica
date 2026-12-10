@@ -212,6 +212,9 @@ pub(crate) struct WindowState {
         Option<(DocumentId, std::ops::Range<pica_buffer::BufferOffset>, f32)>,
     /// Whether the right-side interactive Style Studio inspector sidebar is open.
     pub(crate) style_studio_sidebar_open: bool,
+    /// When `style_studio_sidebar_open` is active, whether the main stage displays
+    /// the built-in 15-module showcase document (`true`) or the user's open note (`false`).
+    pub(crate) style_studio_show_sample_doc: bool,
     /// Cached derived document snapshots & DisplayMaps keyed by `PaneId` so
     /// split panes showing the same document each maintain independent cache hits.
     pub(crate) snapshot_cache: RefCell<BTreeMap<PaneId, CachedSnapshot>>,
@@ -298,6 +301,7 @@ impl WindowState {
             copied_code_block: None,
             image_resize_preview: None,
             style_studio_sidebar_open: false,
+            style_studio_show_sample_doc: true,
             snapshot_cache: RefCell::new(BTreeMap::new()),
             sub: crate::workbench_host::WindowSubsystems::new_with_mode(
                 workspace, &applied, isolated, auxiliary, mode,

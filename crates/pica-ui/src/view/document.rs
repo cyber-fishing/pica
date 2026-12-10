@@ -136,16 +136,13 @@ pub(crate) fn document_view(
     } else {
         state.window.sub.sidebar_width
     };
-    let inspector_w = if outline_inspector_visible(state.window) {
-        state.window.outline_inspector_width
-    } else {
-        0.0
-    };
+    let inspector_w = right_inspector_width(state.window);
     let total_main_w =
         (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w).max(240.0);
     let main_w = state.window.sub.dock.slot_width(pane_slot, total_main_w);
     let typography = crate::settings_host::applied_typography(state);
-    let (horiz_pad, outer_max_w, _) = compute_page_column_geometry(main_w, &typography);
+    let (horiz_pad, outer_max_w, avail_content_w) =
+        compute_page_column_geometry(main_w, &typography);
 
     let drop_key = window_key.to_owned();
     let editor_cursor = if is_focused_pane && state.window.mod_hovering_link {
@@ -216,16 +213,16 @@ pub(crate) fn document_view(
             })
             .on_key(input::key::<WorkbenchState>);
     }
-    let reading_col = col()
-        .w_full()
-        .max_w(outer_max_w)
-        .px(horiz_pad)
-        .pt(32.0)
-        // Generous typewriter bottom breathing room so writing at the end
-        // of a document glides naturally instead of pinning against the bezel.
-        .pb(240.0)
-        .child(body);
     let editor = if main_w >= 580.0 {
+        let reading_col = col()
+            .w_full()
+            .min_w(0.0)
+            .max_w(avail_content_w)
+            .pt(32.0)
+            // Generous typewriter bottom breathing room so writing at the end
+            // of a document glides naturally instead of pinning against the bezel.
+            .pb(240.0)
+            .child(body);
         let build_margin_handle = |side_key: &'static str, sign: f32| -> El {
             let wkey_drag = window_key.to_owned();
             let key = format!("{key_prefix}document-margin-drag-{side_key}");
@@ -295,9 +292,12 @@ pub(crate) fn document_view(
                     }
                 })
         };
+        let outer_gutter = (horiz_pad - 6.0).max(0.0);
         editor.child(
             row()
                 .w_full()
+                .min_w(0.0)
+                .px(outer_gutter)
                 .justify_center()
                 .items_stretch()
                 .child(build_margin_handle("left", -1.0))
@@ -305,6 +305,13 @@ pub(crate) fn document_view(
                 .child(build_margin_handle("right", 1.0)),
         )
     } else {
+        let reading_col = col()
+            .w_full()
+            .max_w(outer_max_w)
+            .px(horiz_pad)
+            .pt(32.0)
+            .pb(240.0)
+            .child(body);
         editor.child(reading_col.self_center())
     };
 

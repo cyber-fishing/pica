@@ -383,3 +383,35 @@ fn strip_pandoc_alt_width_suffix(alt: &mut Vec<Value>) -> Option<String> {
     }
     Some(width_attr)
 }
+
+#[cfg(test)]
+mod tests {
+    use pica_buffer::Rope;
+    use pica_markdown::{DialectFlags, SyntaxTree};
+
+    use crate::ast::{AstOptions, to_pandoc};
+
+    #[test]
+    fn image_alt_resize_spec_exports_pandoc_width_attr_without_caption_leak() {
+        let md = "![架构图|480](arch.png)\n\n![流程图|50%](flow.png)\n";
+        let rope = Rope::from(md);
+        let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+        let json = to_pandoc(&tree, &rope, &AstOptions::default()).to_json();
+        assert!(
+            json.contains(r#"["width","480px"]"#),
+            "expected Pandoc Image attr width=480px in {json}"
+        );
+        assert!(
+            json.contains(r#"["width","50%"]"#),
+            "expected Pandoc Image attr width=50% in {json}"
+        );
+        assert!(
+            !json.contains("|480") && !json.contains("|50%"),
+            "width modifier must be stripped from exported caption inlines: {json}"
+        );
+        assert!(
+            json.contains("架构图") && json.contains("流程图"),
+            "clean caption text must remain preserved: {json}"
+        );
+    }
+}

@@ -605,6 +605,7 @@ pub(crate) struct SettingsPanel {
     empty_dirs_clean_requested: bool,
     media_collect_keep_originals: bool,
     media_collect_requested: Option<pica_workspace::CollectDisposition>,
+    style_sidebar_requested: bool,
     async_tx: Sender<SettingsAsyncMessage>,
     async_rx: Receiver<SettingsAsyncMessage>,
     waker: Option<Waker>,
@@ -690,6 +691,7 @@ impl SettingsPanel {
             empty_dirs_clean_requested: false,
             media_collect_keep_originals: false,
             media_collect_requested: None,
+            style_sidebar_requested: false,
             async_tx,
             async_rx,
             waker: None,
@@ -813,6 +815,18 @@ impl SettingsPanel {
     /// Takes the most recent committed plugin transition so the host can react.
     pub(crate) fn take_plugin_transition(&mut self) -> Option<PluginTransition> {
         self.last_plugin_transition.take()
+    }
+
+    /// Requests closing the Settings surface and docking the interactive Style Studio
+    /// sidebar alongside the live document canvas.
+    pub(crate) fn request_open_style_sidebar(&mut self) {
+        self.set_open(false);
+        self.style_sidebar_requested = true;
+    }
+
+    /// Drains a pending Style Studio sidebar open request from [`Self::request_open_style_sidebar`].
+    pub(crate) fn take_style_sidebar_request(&mut self) -> bool {
+        std::mem::take(&mut self.style_sidebar_requested)
     }
 
     /// Whether this window shows the settings page instead of its document.
@@ -1913,32 +1927,49 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         );
     }
     if show(SettingsSection::Typography) {
-        body = body.child(
-            card(
-                col()
+        let wide_typography_card = col()
+            .key("settings-card-typography")
+            .w_full()
+            .min_w(0.0)
+            .max_w(1180.0)
+            .px(20.0)
+            .py(18.0)
+            .gap(16.0)
+            .radius(10.0)
+            .fill(theme.paper)
+            .border(1.0, theme.rule)
+            .child(section(
+                crate::i18n::tr("settings.section_typography"),
+                crate::i18n::tr("settings.section_typography_description"),
+                theme,
+            ))
+            .child(
+                row()
                     .w_full()
                     .min_w(0.0)
-                    .gap(12.0)
-                    .child(section(
-                        crate::i18n::tr("settings.section_typography"),
-                        crate::i18n::tr("settings.section_typography_description"),
-                        theme,
-                    ))
-                    .child(numbers)
-                    .child(crate::style_customizer::font_families_section(
-                        panel,
-                        theme,
-                        Rc::clone(&lens),
-                    ))
-                    .child(sample)
-                    .child(crate::style_customizer::syntax_styles_section(
-                        panel,
-                        theme,
-                        Rc::clone(&lens),
-                    )),
+                    .flex_wrap()
+                    .items_start()
+                    .gap(20.0)
+                    .child(col().grow(1.0).min_w(260.0).gap(10.0).child(numbers))
+                    .child(
+                        col()
+                            .grow(1.0)
+                            .min_w(260.0)
+                            .gap(10.0)
+                            .child(crate::style_customizer::font_families_section(
+                                panel,
+                                theme,
+                                Rc::clone(&lens),
+                            ))
+                            .child(sample),
+                    ),
             )
-            .key("settings-card-typography"),
-        );
+            .child(crate::style_customizer::syntax_styles_section(
+                panel,
+                theme,
+                Rc::clone(&lens),
+            ));
+        body = body.child(wide_typography_card);
     }
     if show(SettingsSection::General) {
         body = body.child(

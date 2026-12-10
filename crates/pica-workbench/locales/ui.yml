@@ -2152,6 +2152,12 @@ settings:
   style_target_math_block:
     en: "Math block"
     zh-CN: "公式块"
+  style_target_paragraph:
+    en: "Page & Paragraph"
+    zh-CN: "页面与正文"
+  style_target_callout:
+    en: "Callout"
+    zh-CN: "提示块"
   style_default:
     en: "Default"
     zh-CN: "默认"

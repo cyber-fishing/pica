@@ -2083,7 +2083,8 @@ fn block_math_element_impl(
                 .border(1.0, mb.accent_color)
                 .radius(mb.radius)
                 .child(build_numbered_row(
-                    el().w(draw_w)
+                    el().key("math-raster-px")
+                        .w(draw_w)
                         .h(draw_h)
                         .shrink_by(0.0)
                         .pixels(&raster.pixels)
@@ -2669,6 +2670,53 @@ mod tests {
                 key.font_size(),
                 key.display
             );
+        }
+    }
+
+    #[test]
+    fn multiline_aligned_equation_preserves_uniform_glyph_scale_across_rows() {
+        for env in ["aligned", "align*", "gather*"] {
+            let body = if env == "gather*" {
+                "v_\\pi(s) = \\mathbb{E}_\\pi[G_t \\mid S_t = s] \\\\\n\
+                 v_\\pi(s) = \\mathbb{E}_\\pi[R_{t+1} + \\gamma G_{t+1} \\mid S_t = s] \\\\\n\
+                 v_\\pi(s) = \\sum_a \\pi(a \\mid s) \\sum_{s', r} p(s', r \\mid s, a) \\left[ r + \\gamma \\mathbb{E}_\\pi[G_{t+1} \\mid S_{t+1} = s'] \\right] \\\\\n\
+                 v_\\pi(s) = \\sum_a \\pi(a \\mid s) \\sum_{s', r} p(s', r \\mid s, a) [r + \\gamma v_\\pi(s')], \\quad \\forall s"
+            } else {
+                "v_\\pi(s) &\\doteq \\mathbb{E}_\\pi[G_t \\mid S_t = s] \\\\\n\
+                 &= \\mathbb{E}_\\pi[R_{t+1} + \\gamma G_{t+1} \\mid S_t = s] \\\\\n\
+                 &= \\sum_a \\pi(a \\mid s) \\sum_{s', r} p(s', r \\mid s, a) \\left[ r + \\gamma \\mathbb{E}_\\pi[G_{t+1} \\mid S_{t+1} = s'] \\right] \\\\\n\
+                 &= \\sum_a \\pi(a \\mid s) \\sum_{s', r} p(s', r \\mid s, a) [r + \\gamma v_\\pi(s')], \\quad \\forall s"
+            };
+            let tex = format!("\\begin{{{env}}}\n{body}\n\\end{{{env}}}");
+            let Ok(list) = layout_math(&tex, true, [230, 232, 238, 255]) else {
+                continue;
+            };
+            // Collect base-level '=' (char_code == 61) or 's' (char_code == 115) scales ordered by y.
+            let mut eq_by_y: Vec<(f64, f64)> = list
+                .items
+                .iter()
+                .filter_map(|it| match it {
+                    DisplayItem::GlyphPath {
+                        y,
+                        scale,
+                        char_code: 61,
+                        ..
+                    } => Some((*y, *scale)),
+                    _ => None,
+                })
+                .collect();
+            eq_by_y.sort_by(|a, b| a.0.total_cmp(&b.0));
+            assert!(
+                eq_by_y.len() >= 4,
+                "expected '=' glyphs on all 4 rows of {env}, got {eq_by_y:?}"
+            );
+            let first_scale = eq_by_y[0].1;
+            for (row_y, sc) in &eq_by_y {
+                assert!(
+                    (*sc - first_scale).abs() < 1e-4,
+                    "row glyph scale drifted in {env} at y={row_y:.3}: expected {first_scale}, got {sc} (all: {eq_by_y:?})"
+                );
+            }
         }
     }
 }

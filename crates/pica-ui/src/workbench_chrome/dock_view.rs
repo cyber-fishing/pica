@@ -14,6 +14,63 @@ pub(crate) fn main_surface_view(
     overlays: &mut Vec<El>,
 ) -> El {
     let window = window_view.window;
+    if super::style_studio_sidebar_visible(window)
+        && (window.style_studio_show_sample_doc || window.pane.tabs().active().is_none())
+    {
+        let k_lens = window_key.to_owned();
+        let lens: crate::settings::PanelLens<WorkbenchState> = Rc::new(move |s| {
+            &mut s
+                .windows
+                .get_mut(&k_lens)
+                .unwrap_or_else(|| unreachable!("window exists"))
+                .settings_panel
+        });
+        let applied = window.settings_panel.applied_settings();
+        let stage_w = (window.sub.viewport_width
+            - 42.0
+            - if window.sub.sidebar_collapsed && !window.search_open {
+                0.0
+            } else {
+                window.sub.sidebar_width
+            }
+            - super::STYLE_STUDIO_SIDEBAR_WIDTH)
+            .max(360.0);
+        let (pad_x, outer_max_w, _) =
+            crate::view::compute_page_column_geometry(stage_w, &applied.typography);
+        let showcase = crate::style_customizer::live_full_document_showcase(
+            &window.settings_panel,
+            theme,
+            Some(&state.app.islands.math),
+            window.display_scale,
+            lens,
+        );
+        let scroll_stage = col()
+            .key("style-studio-main-stage-scroll")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .fill(theme.paper)
+            .scroll(rune::ScrollSpec::default())
+            .child(
+                col()
+                    .w_full()
+                    .max_w(outer_max_w)
+                    .self_center()
+                    .px(pad_x)
+                    .py(28.0)
+                    .child(showcase),
+            );
+        let kit = theme.kit();
+        return rune_kit::scroll_bar(
+            &kit,
+            "style-studio-main-stage-scroll",
+            "style-studio-main-stage-scrollbar",
+            scroll_stage,
+        )
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0);
+    }
     if window.settings_panel.is_open() {
         let backup_card = build_backup_settings_card(window_view, window_key, theme);
         return crate::settings_host::panel_view_with_backup(
