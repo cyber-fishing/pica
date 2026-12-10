@@ -39,7 +39,7 @@ fn resolve_endpoint(ipc_dir: Option<&Path>) -> Result<Endpoint, CliError> {
     Endpoint::user().map_err(CliError::Ipc)
 }
 
-fn canonical_dir(path: &Path) -> PathBuf {
+pub(crate) fn canonical_dir(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -138,7 +138,7 @@ fn run_headless_command(
         })
 }
 
-fn dispatch_live_only(
+pub(crate) fn dispatch_live_only(
     conn: &ControlConnArgs,
     workspace_hint: Option<PathBuf>,
     command: &str,
@@ -173,7 +173,7 @@ fn dispatch_live_only(
     }
 }
 
-fn dispatch_live_or_headless(
+pub(crate) fn dispatch_live_or_headless(
     conn: &ControlConnArgs,
     command: &str,
     args: Value,
@@ -328,6 +328,34 @@ pub(crate) fn notify_settings_reloaded(ipc_dir: Option<&Path>, settings_toml: &s
         "ui_reload_settings",
         json!({ "settings_toml": settings_toml }),
         Some("pica-cli"),
+        None,
+    )
+    .is_ok()
+}
+
+/// Best-effort live desktop open with an optional subtle top micro-toast (used by `pica artifact publish --open`).
+pub(crate) fn try_open_with_toast(
+    conn: &ControlConnArgs,
+    workspace: &Path,
+    path: &Path,
+    toast: Option<&str>,
+) -> bool {
+    if conn.headless {
+        return false;
+    }
+    let mut payload = Map::new();
+    payload.insert("path".to_owned(), json!(path.display().to_string()));
+    if let Some(msg) = toast
+        && !msg.trim().is_empty()
+    {
+        payload.insert("toast".to_owned(), json!(msg.trim()));
+    }
+    send_live_command(
+        conn.ipc_dir.as_deref(),
+        Some(workspace.to_path_buf()),
+        "ui_open",
+        Value::Object(payload),
+        Some(&conn.client),
         None,
     )
     .is_ok()

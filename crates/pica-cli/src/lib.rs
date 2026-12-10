@@ -11,11 +11,11 @@ mod output;
 use std::io::{BufRead, Write};
 
 pub use cli::{
-    BackupAction, BackupArgs, CallArgs, CheckArgs, CleanArgs, Cli, Command, ConflictPolicyArg,
-    ControlConnArgs, DocAction, DocArgs, ExportArgs, ExportSiteArgs, FormatArgs, ModeArg, OpenArgs,
-    OutputFormat, ProjectionArg, ProposalAction, ProposalArgs, PublishSiteArgs, SearchArgs,
-    SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction, StyleArgs, TargetFormat,
-    UiAction, UiArgs,
+    ArtifactAction, ArtifactArgs, BackupAction, BackupArgs, CallArgs, CheckArgs, CleanArgs, Cli,
+    Command, ConflictPolicyArg, ControlConnArgs, DocAction, DocArgs, ExportArgs, ExportSiteArgs,
+    FormatArgs, ModeArg, OpenArgs, OutputFormat, ProjectionArg, PromptAction, PromptArgs,
+    ProposalAction, ProposalArgs, PublishSiteArgs, SearchArgs, SectionOpArg, SiteBuildArgs,
+    SiteTheme, StatusArgs, StyleAction, StyleArgs, TargetFormat, UiAction, UiArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -37,6 +37,8 @@ pub fn run(
         Command::Open(args) => commands::control::run_open(args, output),
         Command::Ui(args) => commands::control::run_ui(args, output),
         Command::Style(args) => commands::style::run(args, output),
+        Command::Prompt(args) => commands::prompt::run(args, output),
+        Command::Artifact(args) => commands::artifact::run(args, input, output),
         Command::Doc(args) => commands::control::run_doc(args, input, output),
         Command::Proposal(args) => commands::control::run_proposal(args, output),
         Command::Call(args) => commands::control::run_call(args, output),

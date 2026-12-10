@@ -24,6 +24,10 @@ pub enum Command {
     Ui(UiArgs),
     /// Inspect or customize Pica's accent palette, font families, and syntax block styles.
     Style(StyleArgs),
+    /// List configured AI publishing templates and export prompt + Pica syntax cheat-sheets.
+    Prompt(PromptArgs),
+    /// Validate, publish, version, open, and diff pure-Markdown artifacts.
+    Artifact(ArtifactArgs),
     /// Read and edit Markdown documents via Pica's lossless CST (live-first, headless fallback).
     Doc(DocArgs),
     /// Inspect and decide pending Agent Review Center proposals in the running desktop.
@@ -977,6 +981,93 @@ pub struct CleanArgs {
     /// Output format (`text` or `json`).
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
+}
+
+/// Arguments of `pica prompt`.
+#[derive(Debug, Args)]
+pub struct PromptArgs {
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Override the user config directory containing `settings.toml` (defaults to `PICA_CONFIG_DIR` or platform config dir).
+    #[arg(long, global = true, value_name = "DIR", hide = true)]
+    pub config_dir: Option<PathBuf>,
+    /// Prompt template action to run.
+    #[command(subcommand)]
+    pub action: PromptAction,
+}
+
+/// Subcommands under `pica prompt`.
+#[derive(Debug, Subcommand)]
+pub enum PromptAction {
+    /// List all configured AI publish templates with ID, name, description, and target path pattern.
+    List,
+    /// Output a template's full prompt plus an active Pica enhanced-syntax cheat-sheet.
+    Show {
+        /// Template slug ID (e.g. `daily-brief`, `tech-research`, `paper-reading`, `meeting-notes`).
+        #[arg(value_name = "TEMPLATE")]
+        template: String,
+        /// Optional workspace directory to inspect active workspace conventions (such as `.pica-glossary.md`).
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+    },
+}
+
+/// Arguments of `pica artifact`.
+#[derive(Debug, Args)]
+pub struct ArtifactArgs {
+    /// Shared workspace, write-policy, live/headless, and JSON output flags.
+    #[command(flatten)]
+    pub conn: ControlConnArgs,
+    /// Override the user config directory containing `settings.toml` (defaults to `PICA_CONFIG_DIR` or platform config dir).
+    #[arg(long, global = true, value_name = "DIR", hide = true)]
+    pub config_dir: Option<PathBuf>,
+    /// Artifact action to run.
+    #[command(subcommand)]
+    pub action: ArtifactAction,
+}
+
+/// Subcommands under `pica artifact`.
+#[derive(Debug, Subcommand)]
+pub enum ArtifactAction {
+    /// Validate a Markdown report against a template and publish (or version-update) it into the workspace.
+    Publish {
+        /// Optional Markdown file to publish (reads from stdin when omitted or `-`).
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Explicitly read Markdown content from standard input.
+        #[arg(long)]
+        stdin: bool,
+        /// Template slug ID configured in Pica Settings (see `pica prompt list`).
+        #[arg(long, value_name = "TEMPLATE")]
+        template: String,
+        /// Optional title override (defaults to frontmatter `title`, first H1, or artifact ID).
+        #[arg(long, value_name = "TITLE")]
+        title: Option<String>,
+        /// Stable artifact ID; publishing again with the same `--id` creates a new tracked revision.
+        #[arg(long, value_name = "ARTIFACT_ID")]
+        id: Option<String>,
+        /// Open the published Markdown note in the running Pica desktop window with a subtle top toast.
+        #[arg(long)]
+        open: bool,
+        /// Validate and preview target path / diff without writing any files or ledger entries.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List published artifacts tracked in the workspace ledger with version numbers and paths.
+    List,
+    /// Open a published artifact by ID in the running Pica desktop window.
+    Open {
+        /// Artifact ID from `pica artifact list`.
+        #[arg(value_name = "ARTIFACT_ID")]
+        id: String,
+    },
+    /// Show the unified text diff between the latest version and the previous version of an artifact.
+    Diff {
+        /// Artifact ID from `pica artifact list`.
+        #[arg(value_name = "ARTIFACT_ID")]
+        id: String,
+    },
 }
 
 /// Parses a whole number of at least 1.

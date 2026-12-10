@@ -27,10 +27,10 @@ use pica_export::{ExportRuntime, RuntimeStatus};
 use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv, LarkTransport as _};
 use pica_release::UpdateCheck;
 use pica_settings::{
-    AccentPalette, AutoSaveMode, FONT_SIZE_DEFAULT, FileOpenGesture, FileOpenLocation, Language,
-    LaunchBehavior, MarkdownViewMode, Settings, SettingsChange, SettingsError, SettingsNotice,
-    SettingsStore, StylePresetId, StyleSnippet, SyntaxStylesSettings, ThemeSetting,
-    TypographySettings, is_valid_color_spec,
+    AccentPalette, AiPromptsSettings, AutoSaveMode, FONT_SIZE_DEFAULT, FileOpenGesture,
+    FileOpenLocation, Language, LaunchBehavior, MarkdownViewMode, PromptTemplate, Settings,
+    SettingsChange, SettingsError, SettingsNotice, SettingsStore, StylePresetId, StyleSnippet,
+    SyntaxStylesSettings, ThemeSetting, TypographySettings, is_valid_color_spec,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
@@ -621,6 +621,16 @@ pub(crate) struct SettingsPanel {
     auto_save_delay: TextEdit,
     inbox_directory: TextEdit,
     feishu_cli_path: TextEdit,
+    selected_prompt_id: Option<String>,
+    prompt_id_edit: TextEdit,
+    prompt_name_edit: TextEdit,
+    prompt_desc_edit: TextEdit,
+    prompt_output_dir_edit: TextEdit,
+    prompt_filename_edit: TextEdit,
+    prompt_frontmatter_edit: TextEdit,
+    prompt_headings_edit: TextEdit,
+    prompt_body_edit: TextEdit,
+    prompt_error: Option<String>,
     keybindings: SharedKeybindings,
     recorders: BTreeMap<String, ShortcutRecorderState>,
     recorders_generation: u64,
@@ -681,6 +691,18 @@ impl SettingsPanel {
         let auto_save_delay = TextEdit::new(committed.files.auto_save_delay_ms.to_string());
         let inbox_directory = TextEdit::new(committed.general.inbox_directory.clone());
         let feishu_cli_path = TextEdit::new(committed.feishu.cli_path.clone());
+        let initial_prompt = committed.ai_prompts.templates.first().cloned();
+        let selected_prompt_id = initial_prompt.as_ref().map(|t| t.id.clone());
+        let (
+            prompt_id_edit,
+            prompt_name_edit,
+            prompt_desc_edit,
+            prompt_output_dir_edit,
+            prompt_filename_edit,
+            prompt_frontmatter_edit,
+            prompt_headings_edit,
+            prompt_body_edit,
+        ) = prompt_template_text_edits(initial_prompt.as_ref());
         let (recorders, recorders_generation) = {
             let kb = keybindings.borrow();
             (build_recorders(&kb), kb.generation())
@@ -707,6 +729,16 @@ impl SettingsPanel {
             auto_save_delay,
             inbox_directory,
             feishu_cli_path,
+            selected_prompt_id,
+            prompt_id_edit,
+            prompt_name_edit,
+            prompt_desc_edit,
+            prompt_output_dir_edit,
+            prompt_filename_edit,
+            prompt_frontmatter_edit,
+            prompt_headings_edit,
+            prompt_body_edit,
+            prompt_error: None,
             keybindings,
             recorders,
             recorders_generation,
@@ -1229,6 +1261,7 @@ impl SettingsPanel {
             || self.draft.git != committed.git
             || self.draft.mcp != committed.mcp
             || self.draft.feishu != committed.feishu
+            || self.draft.ai_prompts != committed.ai_prompts
             || self.draft.plugins != committed.plugins
     }
 
@@ -1628,6 +1661,248 @@ impl SettingsPanel {
         self.preview_draft()
     }
 
+    /// Currently selected AI publish template slug in Settings → AI Publish Templates.
+    pub(crate) fn selected_prompt_id(&self) -> Option<&str> {
+        self.selected_prompt_id.as_deref()
+    }
+
+    /// Inline validation or persistence error for AI publish template edits.
+    pub(crate) fn prompt_error(&self) -> Option<&str> {
+        self.prompt_error.as_deref()
+    }
+
+    /// Read-only handle to the selected template's slug input.
+    pub(crate) fn prompt_id_text(&self) -> &TextEdit {
+        &self.prompt_id_edit
+    }
+
+    /// Mutable handle to the selected template's slug input.
+    pub(crate) fn prompt_id_edit(&mut self) -> &mut TextEdit {
+        &mut self.prompt_id_edit
+    }
+
+    /// Read-only handle to the selected template's display name input.
+    pub(crate) fn prompt_name_text(&self) -> &TextEdit {
+        &self.prompt_name_edit
+    }
+
+    /// Mutable handle to the selected template's display name input.
+    pub(crate) fn prompt_name_edit(&mut self) -> &mut TextEdit {
+        &mut self.prompt_name_edit
+    }
+
+    /// Read-only handle to the selected template's short description input.
+    pub(crate) fn prompt_desc_text(&self) -> &TextEdit {
+        &self.prompt_desc_edit
+    }
+
+    /// Mutable handle to the selected template's short description input.
+    pub(crate) fn prompt_desc_edit(&mut self) -> &mut TextEdit {
+        &mut self.prompt_desc_edit
+    }
+
+    /// Read-only handle to the selected template's output folder pattern input.
+    pub(crate) fn prompt_output_dir_text(&self) -> &TextEdit {
+        &self.prompt_output_dir_edit
+    }
+
+    /// Mutable handle to the selected template's output folder pattern input.
+    pub(crate) fn prompt_output_dir_edit(&mut self) -> &mut TextEdit {
+        &mut self.prompt_output_dir_edit
+    }
+
+    /// Read-only handle to the selected template's filename pattern input.
+    pub(crate) fn prompt_filename_text(&self) -> &TextEdit {
+        &self.prompt_filename_edit
+    }
+
+    /// Mutable handle to the selected template's filename pattern input.
+    pub(crate) fn prompt_filename_edit(&mut self) -> &mut TextEdit {
+        &mut self.prompt_filename_edit
+    }
+
+    /// Read-only handle to the selected template's required frontmatter keys input.
+    pub(crate) fn prompt_frontmatter_text(&self) -> &TextEdit {
+        &self.prompt_frontmatter_edit
+    }
+
+    /// Mutable handle to the selected template's required frontmatter keys input.
+    pub(crate) fn prompt_frontmatter_edit(&mut self) -> &mut TextEdit {
+        &mut self.prompt_frontmatter_edit
+    }
+
+    /// Read-only handle to the selected template's required headings input.
+    pub(crate) fn prompt_headings_text(&self) -> &TextEdit {
+        &self.prompt_headings_edit
+    }
+
+    /// Mutable handle to the selected template's required headings input.
+    pub(crate) fn prompt_headings_edit(&mut self) -> &mut TextEdit {
+        &mut self.prompt_headings_edit
+    }
+
+    /// Read-only handle to the selected template's prompt body input.
+    pub(crate) fn prompt_body_text(&self) -> &TextEdit {
+        &self.prompt_body_edit
+    }
+
+    /// Mutable handle to the selected template's prompt body input.
+    pub(crate) fn prompt_body_edit(&mut self) -> &mut TextEdit {
+        &mut self.prompt_body_edit
+    }
+
+    /// Selects an existing AI publish template by slug and loads its fields into the editor.
+    pub(crate) fn select_prompt_template(&mut self, id: &str) {
+        if self.draft.ai_prompts.find(id).is_some() {
+            self.selected_prompt_id = Some(id.to_owned());
+            self.sync_prompt_template_fields();
+        }
+    }
+
+    /// Creates a new custom AI publish template and saves immediately to `settings.toml`.
+    pub(crate) fn create_prompt_template(&mut self) -> bool {
+        let mut next = self.draft.ai_prompts.clone();
+        let new_id = next.next_unique_id("custom-template");
+        let tpl = PromptTemplate {
+            id: new_id.clone(),
+            ..PromptTemplate::default()
+        };
+        next.templates.push(tpl);
+        if self.commit_ai_prompts_immediately(next) {
+            self.selected_prompt_id = Some(new_id);
+            self.sync_prompt_template_fields();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Duplicates the currently selected AI publish template and saves immediately to `settings.toml`.
+    pub(crate) fn duplicate_selected_prompt_template(&mut self) -> bool {
+        let Some(selected) = self.selected_prompt_id.clone() else {
+            return false;
+        };
+        let mut next = self.draft.ai_prompts.clone();
+        let Some(new_id) = next.duplicate(&selected) else {
+            return false;
+        };
+        if self.commit_ai_prompts_immediately(next) {
+            self.selected_prompt_id = Some(new_id);
+            self.sync_prompt_template_fields();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Deletes the currently selected AI publish template and saves immediately to `settings.toml`.
+    pub(crate) fn delete_selected_prompt_template(&mut self) -> bool {
+        let Some(selected) = self.selected_prompt_id.clone() else {
+            return false;
+        };
+        let mut next = self.draft.ai_prompts.clone();
+        if !next.remove(&selected) {
+            return false;
+        }
+        if self.commit_ai_prompts_immediately(next) {
+            self.selected_prompt_id = self
+                .draft
+                .ai_prompts
+                .templates
+                .first()
+                .map(|t| t.id.clone());
+            self.sync_prompt_template_fields();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Restores the built-in default AI publish templates and saves immediately to `settings.toml`.
+    pub(crate) fn reset_default_prompt_templates(&mut self) -> bool {
+        let next = AiPromptsSettings::default();
+        if self.commit_ai_prompts_immediately(next) {
+            self.selected_prompt_id = self
+                .draft
+                .ai_prompts
+                .templates
+                .first()
+                .map(|t| t.id.clone());
+            self.sync_prompt_template_fields();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Validates the currently edited template inputs and saves immediately to `settings.toml`.
+    pub(crate) fn apply_selected_prompt_edits(&mut self) -> bool {
+        let Some(selected) = self.selected_prompt_id.clone() else {
+            return false;
+        };
+        let edited = PromptTemplate {
+            id: self.prompt_id_edit.text.trim().to_owned(),
+            name: self.prompt_name_edit.text.trim().to_owned(),
+            description: self.prompt_desc_edit.text.trim().to_owned(),
+            output_dir_template: self.prompt_output_dir_edit.text.trim().to_owned(),
+            filename_template: self.prompt_filename_edit.text.trim().to_owned(),
+            prompt: self.prompt_body_edit.text.clone(),
+            required_frontmatter: parse_csv_list(&self.prompt_frontmatter_edit.text),
+            required_headings: parse_csv_list(&self.prompt_headings_edit.text),
+        };
+        let mut next = self.draft.ai_prompts.clone();
+        let Some(slot) = next.find_mut(&selected) else {
+            return false;
+        };
+        let new_id = edited.id.clone();
+        *slot = edited;
+        if self.commit_ai_prompts_immediately(next) {
+            self.selected_prompt_id = Some(new_id);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn commit_ai_prompts_immediately(&mut self, next_prompts: AiPromptsSettings) -> bool {
+        let mut next_settings = self.committed();
+        next_settings.ai_prompts = next_prompts;
+        match self.session.borrow_mut().save(next_settings) {
+            Ok(change) => {
+                self.draft.ai_prompts = change.current.ai_prompts;
+                self.prompt_error = None;
+                self.error = None;
+                self.status = Some(crate::i18n::tr("settings.ai_prompts_saved"));
+                true
+            }
+            Err(err) => {
+                self.prompt_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    fn sync_prompt_template_fields(&mut self) {
+        let current = self
+            .selected_prompt_id
+            .as_deref()
+            .and_then(|id| self.draft.ai_prompts.find(id))
+            .or_else(|| self.draft.ai_prompts.templates.first())
+            .cloned();
+        self.selected_prompt_id = current.as_ref().map(|t| t.id.clone());
+        let (id, name, desc, out_dir, filename, fm, headings, body) =
+            prompt_template_text_edits(current.as_ref());
+        self.prompt_id_edit = id;
+        self.prompt_name_edit = name;
+        self.prompt_desc_edit = desc;
+        self.prompt_output_dir_edit = out_dir;
+        self.prompt_filename_edit = filename;
+        self.prompt_frontmatter_edit = fm;
+        self.prompt_headings_edit = headings;
+        self.prompt_body_edit = body;
+        self.prompt_error = None;
+    }
+
     /// Toggles an official plugin in the draft and previews it.
     pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) -> bool {
         self.draft.plugins.set_enabled(id, enabled);
@@ -1752,6 +2027,7 @@ impl SettingsPanel {
         next.git = self.draft.git;
         next.mcp = self.draft.mcp.clone();
         next.feishu.cli_path = self.feishu_cli_path.text.trim().to_owned();
+        next.ai_prompts = self.draft.ai_prompts.clone();
         next.plugins = self.draft.plugins.clone();
         for field in NumberField::ALL {
             let value = field.parse(self.number_text(field))?;
@@ -1788,6 +2064,7 @@ impl SettingsPanel {
         self.auto_save_delay = TextEdit::new(self.draft.files.auto_save_delay_ms.to_string());
         self.inbox_directory = TextEdit::new(self.draft.general.inbox_directory.clone());
         self.feishu_cli_path = TextEdit::new(self.draft.feishu.cli_path.clone());
+        self.sync_prompt_template_fields();
     }
 
     fn reject(&mut self, message: String) {
@@ -1838,6 +2115,51 @@ fn target_hex_strings(
 
 fn number_text(value: f32) -> String {
     format!("{value}")
+}
+
+#[allow(clippy::type_complexity)]
+fn prompt_template_text_edits(
+    tpl: Option<&PromptTemplate>,
+) -> (
+    TextEdit,
+    TextEdit,
+    TextEdit,
+    TextEdit,
+    TextEdit,
+    TextEdit,
+    TextEdit,
+    TextEdit,
+) {
+    match tpl {
+        Some(t) => (
+            TextEdit::new(t.id.clone()),
+            TextEdit::new(t.name.clone()),
+            TextEdit::new(t.description.clone()),
+            TextEdit::new(t.output_dir_template.clone()),
+            TextEdit::new(t.filename_template.clone()),
+            TextEdit::new(t.required_frontmatter.join(", ")),
+            TextEdit::new(t.required_headings.join(", ")),
+            TextEdit::new(t.prompt.clone()),
+        ),
+        None => (
+            TextEdit::default(),
+            TextEdit::default(),
+            TextEdit::default(),
+            TextEdit::default(),
+            TextEdit::default(),
+            TextEdit::default(),
+            TextEdit::default(),
+            TextEdit::default(),
+        ),
+    }
+}
+
+fn parse_csv_list(raw: &str) -> Vec<String> {
+    raw.split([',', '，'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Lens into one window's [`SettingsPanel`], shared with [`crate::settings_sections`].
@@ -2058,6 +2380,16 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 Rc::clone(&lens),
             ))
             .key("settings-card-export"),
+        );
+    }
+    if show(SettingsSection::AiPrompts) {
+        body = body.child(
+            card(crate::settings_sections::ai_prompts_section(
+                panel,
+                theme,
+                Rc::clone(&lens),
+            ))
+            .key("settings-card-ai-prompts"),
         );
     }
     if show(SettingsSection::Keybindings) {
@@ -2710,5 +3042,99 @@ mod tests {
         assert!(!p.draft().styles.strong.is_empty());
         assert!(p.reset_all_syntax_styles());
         assert!(p.draft().styles.is_empty());
+    }
+
+    #[test]
+    fn ai_prompt_templates_crud_saves_immediately_to_settings_toml() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        let session = session_at(&path);
+        let mut p = panel("main", &session);
+
+        // Starts with the 4 built-in templates and selects the first one (`daily-brief`).
+        assert_eq!(p.draft().ai_prompts.templates.len(), 4);
+        assert_eq!(p.selected_prompt_id(), Some("daily-brief"));
+
+        // Create a custom template — persists immediately to settings.toml without clicking global Save.
+        assert!(p.create_prompt_template());
+        assert_eq!(p.selected_prompt_id(), Some("custom-template"));
+        assert_eq!(
+            SettingsStore::load(&path)
+                .settings()
+                .ai_prompts
+                .templates
+                .len(),
+            5
+        );
+
+        // Edit fields and commit immediately.
+        p.prompt_id_edit().replace_text("release-brief");
+        p.prompt_name_edit().replace_text("版本发布简报");
+        p.prompt_desc_edit().replace_text("发版核心变更与回滚方案");
+        p.prompt_output_dir_edit().replace_text("40-发版");
+        p.prompt_filename_edit().replace_text("{date}-{slug}.md");
+        p.prompt_frontmatter_edit()
+            .replace_text("title, date, tags");
+        p.prompt_headings_edit().replace_text("核心变更, 验证清单");
+        p.prompt_body_edit()
+            .replace_text("按模块列出变更与验证结论。");
+        assert!(p.apply_selected_prompt_edits());
+        assert_eq!(p.selected_prompt_id(), Some("release-brief"));
+        assert!(p.prompt_error().is_none());
+
+        let reloaded = SettingsStore::load(&path);
+        let saved_tpl = reloaded
+            .settings()
+            .ai_prompts
+            .find("release-brief")
+            .expect("saved custom template");
+        assert_eq!(saved_tpl.name, "版本发布简报");
+        assert_eq!(saved_tpl.output_dir_template, "40-发版");
+        assert_eq!(saved_tpl.required_headings, vec!["核心变更", "验证清单"]);
+
+        // Invalid slug surfaces inline error and leaves settings.toml intact.
+        p.prompt_id_edit().replace_text("INVALID SLUG");
+        assert!(!p.apply_selected_prompt_edits());
+        assert!(p.prompt_error().is_some());
+        assert!(
+            SettingsStore::load(&path)
+                .settings()
+                .ai_prompts
+                .find("release-brief")
+                .is_some()
+        );
+
+        // Duplicate and then delete the copy.
+        p.select_prompt_template("release-brief");
+        assert!(p.duplicate_selected_prompt_template());
+        assert_eq!(p.selected_prompt_id(), Some("release-brief-copy"));
+        assert_eq!(
+            SettingsStore::load(&path)
+                .settings()
+                .ai_prompts
+                .templates
+                .len(),
+            6
+        );
+        assert!(p.delete_selected_prompt_template());
+        assert_eq!(
+            SettingsStore::load(&path)
+                .settings()
+                .ai_prompts
+                .templates
+                .len(),
+            5
+        );
+
+        // Reset defaults restores the 4 built-in templates immediately.
+        assert!(p.reset_default_prompt_templates());
+        assert_eq!(
+            SettingsStore::load(&path)
+                .settings()
+                .ai_prompts
+                .templates
+                .len(),
+            4
+        );
     }
 }

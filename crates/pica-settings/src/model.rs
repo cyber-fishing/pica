@@ -2,10 +2,10 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccentPalette, SettingsError, SyntaxStylesSettings};
+use crate::{AccentPalette, AiPromptsSettings, SettingsError, SyntaxStylesSettings};
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 15;
+pub const SETTINGS_VERSION: u32 = 16;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -89,6 +89,9 @@ pub struct Settings {
     pub mcp: McpSettings,
     /// Local CLI configuration for the Feishu connection.
     pub feishu: FeishuSettings,
+    /// Configurable AI Markdown publish templates and prompt specifications (`[ai_prompts]`).
+    #[serde(default, skip_serializing_if = "AiPromptsSettings::is_default")]
+    pub ai_prompts: AiPromptsSettings,
     /// Which official desktop plugins are enabled.
     pub plugins: PluginSettings,
 }
@@ -108,6 +111,7 @@ impl Default for Settings {
             agent: AgentSettings::default(),
             mcp: McpSettings::default(),
             feishu: FeishuSettings::default(),
+            ai_prompts: AiPromptsSettings::default(),
             plugins: PluginSettings::default(),
         }
     }
@@ -129,7 +133,8 @@ impl Settings {
         self.git.validate()?;
         self.agent.validate()?;
         self.mcp.validate()?;
-        self.feishu.validate()
+        self.feishu.validate()?;
+        self.ai_prompts.validate()
     }
 
     /// Parses, migrates and validates a TOML document without writing anything.

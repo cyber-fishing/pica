@@ -14,7 +14,8 @@ use pica_settings::{
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::plugins::{OFFICIAL_PLUGINS, PluginCategory, ids as plugin_ids};
 use rune::{
-    Color, El, InputMode, Orientation, ShortcutError, TextEdit, Tx, col, el, row, text, text_input,
+    Color, El, InputMode, Orientation, ScrollSpec, ShortcutError, TextEdit, TextStyle, Tx, col, el,
+    row, text, text_input,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, ShortcutRecorder};
 
@@ -42,6 +43,8 @@ pub(crate) enum SettingsSection {
     Backup,
     /// Bundled Pandoc / Typst export runtime health and publish status.
     Export,
+    /// Configurable AI Markdown publish templates and writing prompts.
+    AiPrompts,
     /// Customizable action keybindings (`rune_kit::ShortcutRecorder`).
     Keybindings,
     /// Official bundled plugins and plugin-specific settings.
@@ -55,7 +58,7 @@ pub(crate) enum SettingsSection {
 impl SettingsSection {
     /// Display order (Appearance & Typography first so above-the-fold controls
     /// remain immediately reachable when viewing all sections).
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Appearance,
         Self::Typography,
         Self::General,
@@ -63,6 +66,7 @@ impl SettingsSection {
         Self::Files,
         Self::Backup,
         Self::Export,
+        Self::AiPrompts,
         Self::Keybindings,
         Self::Plugins,
         Self::Statistics,
@@ -90,6 +94,7 @@ impl SettingsSection {
             Self::Files => "settings.section_files",
             Self::Backup => "settings.section_backup",
             Self::Export => "settings.section_export",
+            Self::AiPrompts => "settings.section_ai_prompts",
             Self::Keybindings => "keybindings.section_title",
             Self::Plugins => "settings.section_plugins",
             Self::Statistics => "stats.nav_label",
@@ -108,6 +113,7 @@ impl SettingsSection {
             Self::Files => "settings-nav-files",
             Self::Backup => "settings-nav-backup",
             Self::Export => "settings-nav-export",
+            Self::AiPrompts => "settings-nav-ai-prompts",
             Self::Keybindings => "settings-nav-keybindings",
             Self::Plugins => "settings-nav-plugins",
             Self::Statistics => "settings-nav-statistics",
@@ -135,6 +141,9 @@ impl SettingsSection {
             }
             Self::Export => {
                 "export publish pandoc typst pdf docx html runtime 导出 发布 网页 运行时 健康检查"
+            }
+            Self::AiPrompts => {
+                "ai prompt template artifact publish markdown daily brief research paper meeting 提示词 模板 发布 日报 调研 论文 纪要"
             }
             Self::Keybindings => "keybindings shortcut hotkey rebind 快捷键 绑定",
             Self::Plugins => {
@@ -1246,6 +1255,368 @@ pub(crate) fn about_section<S: 'static>(
                 .color(theme.muted)
                 .wrap_anywhere(),
         )
+}
+
+/// Builds the AI Publish Templates & Prompts section (`SettingsSection::AiPrompts`).
+pub(crate) fn ai_prompts_section<S: 'static>(
+    panel: &SettingsPanel,
+    theme: WorkbenchTheme,
+    lens: PanelLens<S>,
+) -> El {
+    let templates = &panel.draft().ai_prompts.templates;
+    let selected_id = panel.selected_prompt_id();
+
+    let new_l = Rc::clone(&lens);
+    let dup_l = Rc::clone(&lens);
+    let del_l = Rc::clone(&lens);
+    let reset_l = Rc::clone(&lens);
+
+    let mut toolbar = row()
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(8.0)
+        .child(small_button(
+            "settings-ai-prompts-new",
+            tr("settings.ai_prompts_new"),
+            theme,
+            move |host, _tx| {
+                new_l(host).create_prompt_template();
+            },
+        ));
+    if selected_id.is_some() {
+        toolbar = toolbar
+            .child(small_button(
+                "settings-ai-prompts-duplicate",
+                tr("settings.ai_prompts_duplicate"),
+                theme,
+                move |host, _tx| {
+                    dup_l(host).duplicate_selected_prompt_template();
+                },
+            ))
+            .child(small_button(
+                "settings-ai-prompts-delete",
+                tr("settings.ai_prompts_delete"),
+                theme,
+                move |host, _tx| {
+                    del_l(host).delete_selected_prompt_template();
+                },
+            ));
+    }
+    toolbar = toolbar.child(small_button(
+        "settings-ai-prompts-reset",
+        tr("settings.ai_prompts_reset_defaults"),
+        theme,
+        move |host, _tx| {
+            reset_l(host).reset_default_prompt_templates();
+        },
+    ));
+
+    let mut root = section_block(
+        tr("settings.section_ai_prompts"),
+        tr("settings.section_ai_prompts_description"),
+        theme,
+    )
+    .child(toolbar);
+
+    if templates.is_empty() {
+        root = root.child(
+            text(tr("settings.ai_prompts_empty"))
+                .key("settings-ai-prompts-empty")
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        );
+        return root;
+    }
+
+    // Template selector strip
+    let mut chips = row()
+        .key("settings-ai-prompts-list")
+        .w_full()
+        .flex_wrap()
+        .items_center()
+        .gap(6.0);
+    for tpl in templates {
+        let is_selected = selected_id.is_some_and(|id| id.eq_ignore_ascii_case(&tpl.id));
+        let select_l = Rc::clone(&lens);
+        let target_id = tpl.id.clone();
+        let chip_label = format!("{} ({})", tpl.name, tpl.id);
+        chips = chips.child(
+            row()
+                .key(format!("settings-ai-prompt-chip-{}", tpl.id))
+                .role("button")
+                .label(chip_label.clone())
+                .checked(is_selected)
+                .focusable(true)
+                .min_h(28.0)
+                .px(10.0)
+                .center()
+                .radius(6.0)
+                .fill(if is_selected {
+                    theme.active_tab
+                } else {
+                    theme.sunken
+                })
+                .border(
+                    1.0,
+                    if is_selected {
+                        theme.accent
+                    } else {
+                        theme.rule
+                    },
+                )
+                .hover(theme.hover)
+                .focus_ring(1.5, 1.0, focus_color(theme))
+                .on_press_tx(move |host, _tx| {
+                    select_l(host).select_prompt_template(&target_id);
+                })
+                .child(
+                    text(chip_label)
+                        .font(theme.detail)
+                        .color(if is_selected { theme.ink } else { theme.muted })
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    root = root.child(chips);
+
+    if selected_id.is_some() {
+        let id_edit_l = Rc::clone(&lens);
+        let id_chg_l = Rc::clone(&lens);
+        let name_edit_l = Rc::clone(&lens);
+        let name_chg_l = Rc::clone(&lens);
+        let desc_edit_l = Rc::clone(&lens);
+        let desc_chg_l = Rc::clone(&lens);
+        let dir_edit_l = Rc::clone(&lens);
+        let dir_chg_l = Rc::clone(&lens);
+        let file_edit_l = Rc::clone(&lens);
+        let file_chg_l = Rc::clone(&lens);
+        let fm_edit_l = Rc::clone(&lens);
+        let fm_chg_l = Rc::clone(&lens);
+        let hd_edit_l = Rc::clone(&lens);
+        let hd_chg_l = Rc::clone(&lens);
+        let body_edit_l = Rc::clone(&lens);
+        let body_chg_l = Rc::clone(&lens);
+
+        let field_col = |label_str: String, input_el: El| {
+            col()
+                .grow(1.0)
+                .min_w(220.0)
+                .gap(4.0)
+                .child(text(label_str).font(theme.detail).color(theme.ink))
+                .child(input_el)
+        };
+
+        let id_input = styled_input_full(
+            "settings-ai-prompt-id",
+            tr("settings.ai_prompts_field_id"),
+            panel.prompt_id_text(),
+            theme,
+            move |host| id_edit_l(host).prompt_id_edit(),
+            move |host| {
+                id_chg_l(host).apply_selected_prompt_edits();
+            },
+        );
+        let name_input = styled_input_full(
+            "settings-ai-prompt-name",
+            tr("settings.ai_prompts_field_name"),
+            panel.prompt_name_text(),
+            theme,
+            move |host| name_edit_l(host).prompt_name_edit(),
+            move |host| {
+                name_chg_l(host).apply_selected_prompt_edits();
+            },
+        );
+        let desc_input = styled_input_full(
+            "settings-ai-prompt-desc",
+            tr("settings.ai_prompts_field_description"),
+            panel.prompt_desc_text(),
+            theme,
+            move |host| desc_edit_l(host).prompt_desc_edit(),
+            move |host| {
+                desc_chg_l(host).apply_selected_prompt_edits();
+            },
+        );
+        let dir_input = styled_input_full(
+            "settings-ai-prompt-output-dir",
+            tr("settings.ai_prompts_field_output_dir"),
+            panel.prompt_output_dir_text(),
+            theme,
+            move |host| dir_edit_l(host).prompt_output_dir_edit(),
+            move |host| {
+                dir_chg_l(host).apply_selected_prompt_edits();
+            },
+        );
+        let filename_input = styled_input_full(
+            "settings-ai-prompt-filename",
+            tr("settings.ai_prompts_field_filename"),
+            panel.prompt_filename_text(),
+            theme,
+            move |host| file_edit_l(host).prompt_filename_edit(),
+            move |host| {
+                file_chg_l(host).apply_selected_prompt_edits();
+            },
+        );
+        let fm_input = styled_input_full(
+            "settings-ai-prompt-frontmatter",
+            tr("settings.ai_prompts_field_frontmatter"),
+            panel.prompt_frontmatter_text(),
+            theme,
+            move |host| fm_edit_l(host).prompt_frontmatter_edit(),
+            move |host| {
+                fm_chg_l(host).apply_selected_prompt_edits();
+            },
+        )
+        .placeholder(
+            tr("settings.ai_prompts_field_frontmatter_hint"),
+            theme.muted,
+        );
+        let headings_input = styled_input_full(
+            "settings-ai-prompt-headings",
+            tr("settings.ai_prompts_field_headings"),
+            panel.prompt_headings_text(),
+            theme,
+            move |host| hd_edit_l(host).prompt_headings_edit(),
+            move |host| {
+                hd_chg_l(host).apply_selected_prompt_edits();
+            },
+        )
+        .placeholder(tr("settings.ai_prompts_field_headings_hint"), theme.muted);
+
+        let body_input = text_input(
+            panel.prompt_body_text(),
+            TextStyle::new(12.5, 420.0).lh(18.0),
+        )
+        .key("settings-ai-prompt-body")
+        .role("textbox")
+        .label(tr("settings.ai_prompts_field_prompt"))
+        .placeholder(
+            tr("settings.ai_prompts_field_prompt_placeholder"),
+            theme.muted,
+        )
+        .color(theme.ink)
+        .caret(theme.accent, theme.selection)
+        .w_full()
+        .h(140.0)
+        .px(10.0)
+        .py(8.0)
+        .fill(theme.paper)
+        .outline(1.0, 0.0, theme.rule)
+        .radius(6.0)
+        .scroll(ScrollSpec::default())
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_edit(move |host| body_edit_l(host).prompt_body_edit())
+        .on_input_change(move |host, _tx| {
+            body_chg_l(host).apply_selected_prompt_edits();
+        });
+
+        let mut editor = col()
+            .key("settings-ai-prompt-editor")
+            .w_full()
+            .gap(10.0)
+            .pt(8.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.6))
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(10.0)
+                    .child(field_col(tr("settings.ai_prompts_field_id"), id_input))
+                    .child(field_col(tr("settings.ai_prompts_field_name"), name_input)),
+            )
+            .child(field_col(
+                tr("settings.ai_prompts_field_description"),
+                desc_input,
+            ))
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(10.0)
+                    .child(field_col(
+                        tr("settings.ai_prompts_field_output_dir"),
+                        dir_input,
+                    ))
+                    .child(field_col(
+                        tr("settings.ai_prompts_field_filename"),
+                        filename_input,
+                    )),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .flex_wrap()
+                    .gap(10.0)
+                    .child(field_col(
+                        tr("settings.ai_prompts_field_frontmatter"),
+                        fm_input,
+                    ))
+                    .child(field_col(
+                        tr("settings.ai_prompts_field_headings"),
+                        headings_input,
+                    )),
+            )
+            .child(
+                col()
+                    .w_full()
+                    .gap(4.0)
+                    .child(
+                        text(tr("settings.ai_prompts_field_prompt"))
+                            .font(theme.detail)
+                            .color(theme.ink),
+                    )
+                    .child(body_input),
+            );
+
+        if let Some(err) = panel.prompt_error() {
+            editor = editor.child(
+                text(err.to_owned())
+                    .key("settings-ai-prompt-error")
+                    .role("alert")
+                    .font(theme.detail)
+                    .color(theme.error)
+                    .wrap_anywhere(),
+            );
+        }
+
+        editor = editor.child(
+            text(tr("settings.ai_prompts_cli_hint"))
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        );
+        root = root.child(editor);
+    }
+
+    root
+}
+
+fn styled_input_full<S: 'static>(
+    key: &'static str,
+    label: String,
+    edit: &TextEdit,
+    theme: WorkbenchTheme,
+    on_edit: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
+    on_change: impl Fn(&mut S) + 'static,
+) -> El {
+    text_input(edit, theme.ui)
+        .key(key)
+        .role("textbox")
+        .label(label)
+        .single_line()
+        .input_mode(InputMode::Text)
+        .color(theme.ink)
+        .caret(theme.accent, theme.selection)
+        .w_full()
+        .px(9.0)
+        .py(5.0)
+        .fill(theme.paper)
+        .outline(1.0, 0.0, theme.rule)
+        .radius(6.0)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_edit(on_edit)
+        .on_input_change(move |host, _tx| on_change(host))
 }
 
 fn section_block(title: String, description: String, theme: WorkbenchTheme) -> El {

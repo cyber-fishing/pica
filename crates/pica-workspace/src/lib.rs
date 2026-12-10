@@ -4,6 +4,7 @@
 //! cross-file search, sandboxed paths and atomic file I/O.
 //! See `docs/mcp-server.zh-CN.md` §2. This crate must never depend on `gpui`.
 
+mod artifact;
 mod asset;
 mod atomic;
 mod changes;
@@ -42,6 +43,13 @@ pub mod uri;
 mod visibility;
 mod watch;
 
+pub use artifact::{
+    ARTIFACT_ID_MAX_BYTES, ARTIFACT_LEDGER_FILE, ARTIFACT_LEDGER_VERSION, ARTIFACTS_SUBDIR,
+    ArtifactDiff, ArtifactLedger, ArtifactRecord, ArtifactRecordInput, ArtifactRevision,
+    ArtifactStore, ArtifactValidationIssue, ArtifactValidationIssueKind, ArtifactValidationReport,
+    compute_artifact_diff, inspect_artifact_metadata, resolve_artifact_target_path,
+    validate_artifact_id, validate_artifact_markdown,
+};
 pub use asset::{
     AssetError, AssetImportMeta, AssetKind, AssetLedger, AssetOrigin, AssetProvenance, AssetStore,
     CollectDisposition, CollectProgress, DEFAULT_AUTO_GC_GRACE_SECS, ImportHooks,

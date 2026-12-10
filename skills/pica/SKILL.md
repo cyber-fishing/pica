@@ -77,6 +77,39 @@ pica style reset h1 --json
 pica style reset --json
 ```
 
+### 3b. Pure-Markdown Artifact Publishing & AI Prompts (`pica prompt`, `pica artifact`)
+Use this standard **3-step AI publishing workflow** whenever generating reports, briefs, research notes, paper reviews, or meeting notes for Pica:
+
+1. **Read the user's template prompt & active Pica syntax rules** (`pica prompt show`):
+   ```bash
+   # List all configured templates (built-in: daily-brief, tech-research, paper-reading, meeting-notes, plus user templates)
+   pica prompt list --json
+
+   # Export the template's writing prompt + automatically injected Pica syntax cheat-sheet
+   # (Callouts, RaTeX math, Mermaid, ==highlight==, *[Term]: glossary, footnotes, local media rules)
+   pica prompt show daily-brief --workspace . --json
+   ```
+2. **Generate pure Markdown** strictly following the template's writing instructions, required Frontmatter keys (e.g. `title`, `date`, `tags`), required headings, and workspace-relative image paths.
+3. **Validate and publish to Pica** (`pica artifact publish`):
+   ```bash
+   # Optional pre-flight check without writing files
+   cat report.md | pica artifact publish --template daily-brief --id 2026-12-11 --dry-run --workspace . --json
+
+   # Validate via Pica CST, publish to the template's target path, record revision history,
+   # and open immediately in the running Pica desktop window with a subtle top micro-toast
+   cat report.md | pica artifact publish --template daily-brief --id 2026-12-11 --open --workspace . --json
+
+   # Re-publishing with the same --id bumps version (v1 -> v2 -> ...) and retains prior snapshots
+   pica artifact publish report-v2.md --template daily-brief --id 2026-12-11 --open --workspace . --json
+   ```
+   - If required Frontmatter fields, required headings, or referenced local images are missing/broken, `pica artifact publish` exits with code `1`, prints a structured checklist of missing items, and **never** writes a partial file.
+   - Companion artifact commands:
+     ```bash
+     pica artifact list --workspace . --json            # List published artifacts, versions, and paths
+     pica artifact open 2026-12-11 --workspace . --json # Open artifact by ID in running Pica desktop
+     pica artifact diff 2026-12-11 --workspace . --json # Unified diff between latest and previous version
+     ```
+
 ### 4. Semantic Document Operations (`pica doc`)
 All `pica doc` commands accept `--workspace <DIR>`, `--json`, `--live | --headless`, `--mode <read-only|inline-review|review-required|auto-apply>`, and `--client <NAME>` (shown in the desktop's inline diff badge, Task Center `Agent · <name>`, and Review Center).
 

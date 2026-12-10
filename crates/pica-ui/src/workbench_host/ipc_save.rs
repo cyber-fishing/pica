@@ -494,6 +494,15 @@ pub(crate) fn handle_cli_command(
                 ));
             }
             tx.focus_window(window_key);
+            if let Some(toast_msg) = args.get("toast").and_then(serde_json::Value::as_str)
+                && !toast_msg.trim().is_empty()
+                && let Some(window) = state.windows.get_mut(window_key)
+            {
+                window
+                    .sub
+                    .toasts
+                    .push_success(toast_msg.trim().to_owned(), tx.clock(), Some(tx));
+            }
             let active_doc = state
                 .windows
                 .get(window_key)

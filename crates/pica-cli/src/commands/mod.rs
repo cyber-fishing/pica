@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+pub mod artifact;
 pub mod backup;
 pub mod check;
 pub mod clean;
@@ -10,6 +11,7 @@ pub mod export;
 pub mod export_site;
 pub mod format;
 pub mod media;
+pub mod prompt;
 pub mod publish_site;
 pub mod search;
 pub mod style;
