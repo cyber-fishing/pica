@@ -1,0 +1,959 @@
+//! Master workbench orchestration bridging all desktop UI panels, overlays,
+//! multi-pane dock, persistence, IPC/MCP, and plugin lifecycle transitions into
+//! [`crate::state::WorkbenchState`] and [`crate::state::WindowState`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use pica_github::{Client as GitHubClient, Endpoints as GitHubEndpoints};
+use pica_mcp::{PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome};
+use pica_publish::{
+    MemoryCredentials, PublishContext, PublishService, Registry as PublishRegistry,
+};
+use pica_settings::{
+    MarkdownViewMode, PaneSession, PdfZoom, RecentKind, SessionState, Settings, ViewPosition,
+    WindowFrame, user_data_dir,
+};
+use pica_workbench::plugins::ids as plugin_ids;
+use pica_workbench::quit::QuitConfirmation;
+use pica_workbench::tasks::{
+    Completion, Phase as TaskPhase, Progress as TaskProgress, Scope as TaskScope, TaskKind,
+    TaskToken,
+};
+use pica_workspace::{
+    DiskState, DocumentId, OpenStart, RecoveryDraft, WorkspacePath, WorkspaceSession,
+};
+use rune::{Tx, Waker};
+
+use crate::commands::CommandEffect;
+use crate::comparison::{ComparisonDialog, ComparisonKind, ComparisonResolution};
+use crate::dock::{ClosedTabTarget, PaneTab, ReturnOrigin, WindowDock};
+use crate::document_location::LocationAction;
+use crate::editor_decorations::{AgentDecorationStore, QuickFixPopover};
+use crate::export_panel::{ExportPanel, ExportTarget, ExportTerminalEvent, ExportToastKind};
+use crate::feishu_panel::{FeishuCommand, FeishuHostAction, FeishuHostState};
+use crate::files_panel::{FilesAction, FilesPanel};
+use crate::folders::{FolderAction, FolderBrowserState};
+use crate::github_panel::{
+    DocsPublishContext, GitHubHostAction, GitHubHostState, GitHubNoticeKind,
+};
+use crate::i18n::LocaleHost;
+use crate::ipc_mcp_host::{
+    IpcEvent, LiveWorkspace, SingleInstanceHost, map_write_mode, parse_write_mode_override,
+};
+use crate::media_import::{
+    ImportEvent, MediaImportHost, commit_imported_references, partition_dropped_files,
+};
+use crate::menus::MenuCommand;
+use crate::pdf_viewer::{PdfAction, PdfTabState, PdfZoomMode};
+use crate::persistence::{
+    AutosaveController, RecoveryController, STAGED_OPEN_THRESHOLD_BYTES, SaveFlow,
+    SessionPersistence, StagedOpenHost, build_session_state, capped_session_tabs, make_tab_session,
+    pdf_tab_position, resource_tab_position, text_tab_position,
+};
+use crate::plugins::PluginTransition;
+use crate::problems::{ProblemsAction, ProblemsCommand, ProblemsState};
+use crate::publish_panel::{
+    PublishHostAction, PublishNoticeKind, PublishSidebarState, PublishWizardState, WizardLaunch,
+};
+use crate::quick_open::{QuickOpen, QuickOpenAction};
+use crate::resource_viewer::{ResourceAction, ResourceTabState};
+use crate::review::{ReviewAction, ReviewCommand, ReviewState};
+use crate::rich_islands::RichIslandHub;
+use crate::rich_islands::mermaid::MermaidZoomMap;
+use crate::rich_islands::table::TableMenuState;
+use crate::site_export::{
+    SaveAllOutcome, SiteExportCommand, SiteExportFlow, SiteExportTerminalEvent,
+    SiteExportToastKind, prompt_output_folder,
+};
+use crate::site_visibility::SiteVisibilityDialog;
+use crate::state::{WindowHost as _, WorkbenchError, WorkbenchRead, WorkbenchState};
+use crate::status_chrome::{
+    NotificationCenterHost, ResultAction, StatusAction, TaskActionPayload, TaskCenterHost,
+    ToastHost, ToastItem, ToastSeverity,
+};
+use crate::sync_panel::{SyncHostAction, SyncPanelState};
+
+mod commands_nav;
+mod ipc_save;
+mod mode_dock;
+mod poll;
+mod session_recovery;
+mod subsystems_dispatch;
+
+pub(crate) use self::{
+    commands_nav::*, ipc_save::*, mode_dock::*, poll::*, session_recovery::*,
+    subsystems_dispatch::*,
+};
+
+/// Auto-dismiss duration for the top-of-document action micro-toast (seconds).
+pub(crate) const DOC_FLASH_SECS: f64 = 2.0;
+
+/// Kind of ephemeral top-of-document confirmation pill shown above the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocFlashKind {
+    /// Document saved cleanly (`✓ 已保存`).
+    Saved,
+    /// Document formatted with edits (`✓ 已格式化`).
+    Formatted,
+    /// Document already conformed to formatting rules (`✓ 已符合格式`).
+    AlreadyFormatted,
+    /// Format skipped because the document is locked read-only.
+    ReadOnly,
+}
+
+/// Ephemeral top-of-document floating feedback state for lightweight actions
+/// such as Save and Format.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DocActionFlash {
+    pub(crate) doc_id: DocumentId,
+    pub(crate) kind: DocFlashKind,
+    /// Logical clock expiry (`None` until promoted on the next `poll` when triggered without `Tx`).
+    pub(crate) expires_at: Option<f64>,
+}
+
+/// Active left-sidebar tab controlled by the Activity Bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) enum SidebarTab {
+    /// Hierarchical workspace file tree (`files_panel`).
+    #[default]
+    Files,
+    /// Document heading outline (`workspace_search::outline_view`).
+    Outline,
+    /// Full-text workspace search (`workspace_search::search_view`).
+    Search,
+    /// Static site publish targets (`publish_panel`).
+    Publish,
+}
+
+/// Active main-pane surface displayed inside a window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ActiveSurface {
+    /// Active Markdown or plain-text editor document (default).
+    #[default]
+    Document,
+    /// Gallery / List Folder Browser (`folders`).
+    FolderBrowser,
+    /// Virtualized read-only PDF viewer (`pdf_viewer`).
+    Pdf(WorkspacePath),
+    /// Standalone image / audio / video / binary resource viewer (`resource_viewer`).
+    Resource(WorkspacePath),
+    /// Workspace Problems & QuickFix page (`problems`).
+    Problems,
+    /// Agent Review Center page (`review`).
+    Review,
+    /// 10-section Settings page (`settings`).
+    Settings,
+}
+
+/// Operating mode of a workbench window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WindowSessionMode {
+    /// Full Workspace mode managing a folder of Markdown notes & media.
+    #[default]
+    Workspace,
+    /// Standalone Single-File editor mode: edits one external file without
+    /// scanning, polluting, or backing up its parent folder.
+    SingleFile {
+        /// Workspace-relative file name inside its parent folder.
+        file_rel: String,
+    },
+    /// Lightweight Quick Note mode backed by the configured Inbox folder
+    /// (`~/Documents/Pica/Inbox`). Untouched empty quick notes are automatically
+    /// cleaned up when leaving so zero empty scratch files accumulate.
+    QuickNote {
+        /// Workspace-relative filename inside the Inbox folder.
+        note_rel: String,
+        /// Flips to `true` once the user types content, pastes media, or saves.
+        touched: bool,
+    },
+}
+
+impl WindowSessionMode {
+    #[must_use]
+    pub(crate) const fn is_workspace(&self) -> bool {
+        matches!(self, Self::Workspace)
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn is_single_file(&self) -> bool {
+        matches!(self, Self::SingleFile { .. })
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn is_quick_note(&self) -> bool {
+        matches!(self, Self::QuickNote { .. })
+    }
+
+    #[must_use]
+    pub(crate) const fn hide_workspace_chrome(&self) -> bool {
+        !self.is_workspace()
+    }
+}
+
+/// Modal state for migrating a Quick Note or Single File (with all referenced
+/// media rewritten losslessly) into a chosen Workspace.
+#[derive(Clone, Debug)]
+pub(crate) struct MoveToWorkspaceModal {
+    /// Target workspace directory currently selected.
+    pub(crate) target_workspace: Option<PathBuf>,
+    /// Optional workspace-relative subfolder (e.g. `notes/reading`).
+    pub(crate) subfolder: rune::TextEdit,
+    /// Target Markdown filename (auto-suggested from H1 heading).
+    pub(crate) filename: rune::TextEdit,
+    /// Whether to switch the window to the target workspace after migrating.
+    pub(crate) open_target: bool,
+    /// Inline validation or I/O error message, if any.
+    pub(crate) error: Option<String>,
+}
+
+/// One cached sibling entry shown in the Document Location breadcrumb popover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocationSiblingEntry {
+    /// Workspace-relative `/`-separated path.
+    pub(crate) rel_path: String,
+    /// Display file or folder name.
+    pub(crate) name: String,
+    /// Optional extracted H1/frontmatter title for Markdown notes.
+    pub(crate) title: Option<String>,
+    /// Whether this entry is a subdirectory.
+    pub(crate) is_dir: bool,
+}
+
+/// Active frosted sibling-switcher dropdown opened from a breadcrumb segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocationSiblingPopover {
+    /// Target workspace-relative directory (`""` = workspace root).
+    pub(crate) dir: String,
+    /// Rune element key of the breadcrumb trigger that anchored this popover.
+    pub(crate) anchor_key: String,
+    /// Human-readable directory heading.
+    pub(crate) heading: String,
+    /// Cached direct children of `dir` (folders first, then notes).
+    pub(crate) entries: Vec<LocationSiblingEntry>,
+    /// Currently active workspace-relative path (highlighted with checkmark).
+    pub(crate) active_rel: String,
+    /// Keyboard-highlighted row index (`Up` / `Down` / `Enter`).
+    pub(crate) selected: usize,
+}
+
+/// Recently modified Markdown note entry displayed on the Empty Workspace Stage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EmptyStageNote {
+    /// Workspace-relative `/`-separated path.
+    pub(crate) rel_path: String,
+    /// Extracted H1 / frontmatter title (or file stem fallback).
+    pub(crate) title: String,
+}
+
+/// Deferred action paused behind the Unsaved Changes Save / Don't Save / Cancel modal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum PendingDirtyAction {
+    /// Close one document tab in the active window (legacy single-pane path).
+    CloseDocument(DocumentId),
+    /// Close one specific tab in a specific split pane slot.
+    ClosePaneTab {
+        /// Owning split pane slot.
+        slot: crate::dock::PaneSlotId,
+        /// Tab to close.
+        tab: PaneTab,
+    },
+    /// Close multiple tabs in a specific split pane slot (Close Others / Right / All).
+    CloseManyTabs {
+        /// Owning split pane slot.
+        slot: crate::dock::PaneSlotId,
+        /// Tabs to close.
+        tabs: Vec<PaneTab>,
+    },
+    /// Close an entire split pane slot.
+    ClosePane(crate::dock::PaneSlotId),
+    /// Close the current native window.
+    CloseWindow,
+    /// Switch the workspace folder (optionally opening one file right after).
+    SwitchWorkspace {
+        /// Target canonical or existing workspace directory.
+        folder: PathBuf,
+        /// Optional workspace-relative file to open after switching.
+        open_file: Option<String>,
+    },
+    /// Open a standalone external file in Single-File mode (no host-folder pollution).
+    OpenSingleFile {
+        /// Canonical file path to open.
+        file: PathBuf,
+    },
+    /// Start a blank Quick Note in the Inbox folder.
+    StartQuickNote,
+    /// Return the window to the Workspace Launcher screen.
+    ShowLauncher,
+    /// Quit the entire application.
+    QuitApp,
+}
+
+/// Active right-click context menu anchored to a tab in a specific split pane.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct TabContextMenuState {
+    /// Split pane slot containing the tab.
+    pub slot: crate::dock::PaneSlotId,
+    /// Clicked tab.
+    pub tab: PaneTab,
+    /// Window-coordinate anchor `[x, y]`.
+    pub pos: [f32; 2],
+}
+
+/// Active Unsaved Changes modal prompt waiting for Save / Don't Save / Cancel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UnsavedPrompt {
+    /// Dirty documents that still require a user decision.
+    pub documents: Vec<DocumentId>,
+    /// Deferred destructive action to resume if the user chooses Save or Don't Save.
+    pub action: PendingDirtyAction,
+}
+
+/// User choice in the Unsaved Changes modal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UnsavedPromptChoice {
+    /// Save every dirty document, then continue the deferred action.
+    Save,
+    /// Discard unsaved edits (and recovery drafts) and continue the deferred action.
+    DontSave,
+    /// Dismiss the modal and keep editing.
+    Cancel,
+}
+
+/// Application-wide subsystems shared across all native windows.
+pub(crate) struct AppSubsystems {
+    /// Active locale state synchronized with `settings.general.language`.
+    pub(crate) locale: LocaleHost,
+    /// Optional single-instance Unix IPC listener (enabled in desktop runs, `None` in tests).
+    pub(crate) single_instance: Option<SingleInstanceHost>,
+    /// Shared rich editor islands (RaTeX math, native Mermaid, Tree-sitter highlight, media).
+    pub(crate) islands: RichIslandHub,
+    /// App-wide GitHub OAuth account, device flow, repo creation, and Docs Site publish.
+    pub(crate) github: GitHubHostState,
+    /// Session-scoped in-memory publish credentials shared across Publish sidebar and wizard.
+    pub(crate) publish_credentials: Arc<MemoryCredentials>,
+    /// Process-wide shared user keybindings (`keybindings.toml`) synced across windows.
+    pub(crate) keybindings: crate::keybindings::SharedKeybindings,
+    /// Rune [`AppHandle`] for dynamic native macOS/Win32 menu bar rebuilds.
+    pub(crate) app_handle: std::rc::Rc<std::cell::RefCell<Option<rune::AppHandle<WorkbenchState>>>>,
+    /// Last native-menu state fingerprint pushed through [`rune::AppHandle::set_menu`].
+    pub(crate) last_menu_signature: Option<u64>,
+    /// macOS 2-second double-`Cmd+Q` quit confirmation state.
+    pub(crate) quit_confirmation: QuitConfirmation<String>,
+    /// Last custom `(sans, mono)` font family pair pushed via `Tx::set_font_families`.
+    pub(crate) last_font_families: Option<(String, String)>,
+    /// Plan A: live in-memory Agent changeset store for inline Keep/Undo review.
+    pub(crate) inline_review: crate::agent_inline_review::InlineReviewStore,
+    /// Local-only persistent usage duration, daily open frequency, and lifetime line/word tracker.
+    pub(crate) usage_tracker: crate::usage_stats::AppUsageTracker,
+    /// Last `pending_review_attention` rendered to the macOS Dock / taskbar icon.
+    pub(crate) last_app_icon_state: Option<bool>,
+    /// Last OS color scheme pushed via [`rune::AppHandle::set_color_scheme`].
+    pub(crate) last_color_scheme: Option<pica_settings::ThemeSetting>,
+    /// Native OS menu bar / system tray host for Quick Note & Workspace switching.
+    pub(crate) tray: crate::tray_host::TrayHost,
+}
+
+impl AppSubsystems {
+    /// Initializes application-wide subsystems.
+    pub(crate) fn new(
+        settings: &Settings,
+        isolated: bool,
+        single_instance: Option<SingleInstanceHost>,
+    ) -> Self {
+        let locale = if isolated {
+            LocaleHost::isolated(settings.general.language)
+        } else {
+            LocaleHost::new(settings.general.language)
+        };
+
+        let github = if isolated {
+            GitHubHostState::new(Arc::new(
+                crate::github_panel::LiveGitHubService::memory_only(
+                    GitHubClient::new(GitHubEndpoints::github()),
+                    None,
+                ),
+            ))
+        } else {
+            let mut gh = GitHubHostState::production();
+            gh.set_site_publishing_enabled(settings.plugins.enabled(plugin_ids::SITE_PUBLISHING));
+            gh
+        };
+        let single_instance = if isolated {
+            single_instance
+        } else {
+            single_instance.or_else(|| SingleInstanceHost::acquire_user().ok())
+        };
+        let keybindings = if isolated {
+            crate::keybindings::KeybindingsHost::shared_in_memory()
+        } else {
+            crate::keybindings::KeybindingsHost::shared_user()
+        };
+        Self {
+            locale,
+            single_instance,
+            islands: RichIslandHub::new(),
+            github,
+            publish_credentials: Arc::new(MemoryCredentials::new()),
+            keybindings,
+            app_handle: std::rc::Rc::new(std::cell::RefCell::new(None)),
+            last_menu_signature: None,
+            quit_confirmation: QuitConfirmation::default(),
+            last_font_families: None,
+            inline_review: crate::agent_inline_review::InlineReviewStore::default(),
+            usage_tracker: crate::usage_stats::AppUsageTracker::load(isolated),
+            last_app_icon_state: None,
+            last_color_scheme: None,
+            tray: crate::tray_host::TrayHost::new(),
+        }
+    }
+
+    /// Installs the Rune [`Waker`] into app-level background hosts.
+    pub(crate) fn install_waker(&mut self, waker: Waker) {
+        if let Some(ref ipc) = self.single_instance {
+            ipc.install_waker(waker.clone());
+        }
+        self.islands.install_waker(waker.clone());
+        self.github.set_waker(waker.clone());
+        self.tray.install_waker(waker);
+    }
+}
+
+/// Pre-loaded Markdown documents from a background startup session restore.
+type SiblingTitlesPayload = (String, Vec<(String, Option<String>)>);
+
+pub(crate) struct PreparedSessionRestore {
+    session: SessionState,
+    loaded_markdown: Vec<pica_workspace::LoadedDocument>,
+}
+
+/// Per-window full-parity workbench subsystems owned inside [`crate::state::WindowState`].
+pub(crate) struct WindowSubsystems {
+    /// Active Activity Bar sidebar tab.
+    pub(crate) sidebar_tab: SidebarTab,
+    /// Whether the left sidebar content area is collapsed.
+    pub(crate) sidebar_collapsed: bool,
+    /// Current sidebar width in logical pixels.
+    pub(crate) sidebar_width: f32,
+    /// Active main-pane surface.
+    pub(crate) active_surface: ActiveSurface,
+    /// Multi-pane dock layout (`rune_kit::DockLayout`), preview tabs, history, and closed stack.
+    pub(crate) dock: WindowDock,
+    /// Fuzzy Quick Open overlay (`Mod+P`).
+    pub(crate) quick_open: QuickOpen,
+    /// Full hierarchical Files tree with lazy expand, DnD, context menu, CRUD, and site marks.
+    pub(crate) files_panel: FilesPanel,
+    /// Gallery / List Folder Browser.
+    pub(crate) folder_browser: FolderBrowserState,
+    /// Open read-only virtualized PDF tabs keyed by workspace path.
+    pub(crate) pdf_tabs: BTreeMap<WorkspacePath, PdfTabState>,
+    /// Open read-only image / audio / video / binary resource tabs keyed by workspace path.
+    pub(crate) resource_tabs: BTreeMap<WorkspacePath, ResourceTabState>,
+    /// Workspace Problems & QuickFix page.
+    pub(crate) problems: ProblemsState,
+    /// Agent Review Center page.
+    pub(crate) review: ReviewState,
+    /// Content-addressed Backup & Sync sidebar panel (`pica-sync`).
+    pub(crate) sync_panel: SyncPanelState,
+    /// Static Site Publish sidebar panel.
+    pub(crate) publish_sidebar: PublishSidebarState,
+    /// 5-step Schema-Driven Publish Website wizard.
+    pub(crate) publish_wizard: PublishWizardState,
+    /// Single-document Pandoc/Typst Export dialog.
+    pub(crate) export_panel: ExportPanel,
+    /// Per-page Site Visibility manager dialog.
+    pub(crate) site_visibility: SiteVisibilityDialog,
+    /// Multi-stage Static Site Export flow.
+    pub(crate) site_export: SiteExportFlow,
+    /// Feishu / Lark online document sync host & modals.
+    pub(crate) feishu: FeishuHostState,
+    /// Unified background task registry & floating popover.
+    pub(crate) tasks: TaskCenterHost,
+    /// Floating toast notification stack (`rune_kit::ToastStack`).
+    pub(crate) toasts: ToastHost,
+    /// Persistent Notification Center (`Mod+Shift+N`).
+    pub(crate) notifications: NotificationCenterHost,
+    /// Non-blocking 3-step atomic save runner.
+    pub(crate) save_flow: SaveFlow,
+    /// Idle & focus-change autosave controller.
+    pub(crate) autosave: AutosaveController,
+    /// Debounced crash-recovery draft writer.
+    pub(crate) recovery: RecoveryController,
+    /// Workspace session restore & `AppState` recents controller.
+    pub(crate) session_persistence: SessionPersistence,
+    /// Disk conflict & crash recovery comparison dialog (`DiffView`).
+    pub(crate) comparison: ComparisonDialog,
+    /// Background media import pipeline (clipboard image, picker, OS file drop).
+    pub(crate) media_import: MediaImportHost,
+    /// Transient 5-second Agent edit highlight store.
+    pub(crate) agent_decorations: AgentDecorationStore,
+    /// Active anchored QuickFix popover in the editor, if any.
+    pub(crate) quickfix_popover: Option<QuickFixPopover>,
+    /// Active anchored footnote / glossary term popover in the editor, if any.
+    pub(crate) definition_popover: Option<crate::definitions::DefinitionPopover>,
+    /// Workspace-scoped human local history snapshots (deduplicated open/save/manual).
+    pub(crate) local_history: crate::local_history::LocalHistoryStore,
+    /// Transient modal state for the Local History Timeline & Three-View Diff overlay.
+    pub(crate) history_ui: crate::local_history::LocalHistoryUiState,
+    /// Single-entry O(1) word/char/line cache for the active document status bar readout.
+    pub(crate) doc_word_stats: crate::usage_stats::DocWordStatsCache,
+    /// Per-document last observed `(lines, words)` for live edit-delta tracking.
+    pub(crate) doc_line_word_watermarks: BTreeMap<DocumentId, (u64, u64)>,
+    /// Non-blocking background workspace corpus, media, and disk-size scanner.
+    pub(crate) workspace_stats: crate::usage_stats::WorkspaceStatsHost,
+    /// True once the user explicitly dismissed the scattered-media consolidation suggestion banner.
+    pub(crate) scattered_media_banner_dismissed: bool,
+    /// Document glossary blocks (`(DocumentId, block_index)`) currently expanded in Live/Reading view.
+    pub(crate) expanded_glossary_blocks: BTreeSet<(DocumentId, usize)>,
+    /// Cached workspace-level glossary entries parsed from `.pica-glossary.md`.
+    pub(crate) workspace_glossary: Vec<pica_markdown::GlossaryEntry>,
+    /// Floating interactive 2D table menu state.
+    pub(crate) table_menu: TableMenuState,
+    /// Per-diagram Mermaid zoom/pan state map.
+    pub(crate) mermaid_zoom: MermaidZoomMap,
+    /// Currently open top-level menu in the cross-platform in-window menubar.
+    pub(crate) open_menu: Option<String>,
+    /// Latest measured window viewport width (for compact chrome breakpoints).
+    pub(crate) viewport_width: f32,
+    /// Theme epoch counter for invalidating math/mermaid caches on dark/font changes.
+    pub(crate) theme_epoch: u64,
+    /// Remembered theme/typography/style fingerprint for theme-epoch detection.
+    pub(crate) last_theme_key: Option<u64>,
+    /// Smart return origin for the Document Location bar.
+    pub(crate) return_origin: Option<ReturnOrigin>,
+    /// Optional waker copy for tabs created lazily (PDF / Resource).
+    pub(crate) waker: Option<Waker>,
+    /// Deferred startup session loaded from disk and restored in `App::on_ready`
+    /// after Frame 1 with `tx.instant()`.
+    pub(crate) pending_startup_session: Option<pica_settings::SessionState>,
+    /// Background pre-loaded Markdown documents for startup session restore.
+    pub(crate) pending_session_restore_rx:
+        Option<std::sync::mpsc::Receiver<PreparedSessionRestore>>,
+    /// Cached Feishu link badge updated in `poll_all` (zero disk I/O in `view()`).
+    pub(crate) cached_feishu_status: Option<crate::status_chrome::FeishuSyncBadge>,
+    /// Last `(doc_id, revision, projection)` whose media embeds were synchronized off-view.
+    pub(crate) last_media_sync: Option<(
+        pica_workspace::DocumentId,
+        u64,
+        pica_editor::ProjectionPolicy,
+    )>,
+    /// Last `(doc_id, theme_epoch, scale_bits)` whose document-wide
+    /// background LaTeX CST pre-warm was scheduled.
+    pub(crate) last_math_warmup: Option<(pica_workspace::DocumentId, u64, u32)>,
+    /// Last `(doc_id, revision, start_bucket)` prefetched from `on_visible_rows`.
+    pub(crate) last_math_prefetch: Option<(pica_workspace::DocumentId, u64, usize)>,
+    /// Last observed first visible virtual row index (used to bias prefetch in scroll direction).
+    pub(crate) last_visible_row_start: usize,
+    /// Last Rune clock timestamp when a periodic mid-scroll math batch committed.
+    pub(crate) last_scroll_commit_at: f64,
+    /// Whether deferred post-first-frame startup (`on_app_ready`) has already run.
+    pub(crate) startup_ready_done: bool,
+    /// Background staged-open runner for large Markdown files (≥ 128 KiB).
+    pub(crate) staged_open: StagedOpenHost,
+    /// Active Task Center token for an in-flight staged open, if any.
+    pub(crate) staged_open_token: Option<TaskToken>,
+    /// Live cancellable Task Center tokens keyed by subsystem [`TaskKind`].
+    pub(crate) tracked_tasks: Vec<(TaskKind, TaskToken)>,
+    /// Last per-document save failure message shown in Document Location bar with Retry.
+    pub(crate) save_errors: BTreeMap<DocumentId, String>,
+    /// Ephemeral top-of-document micro-toast for Save / Format confirmation.
+    pub(crate) doc_flash: Option<DocActionFlash>,
+    /// Non-Markdown file passed on the CLI to open once the app is ready.
+    pub(crate) pending_initial_file: Option<String>,
+    /// Active Save / Don't Save / Cancel modal prompt.
+    pub(crate) unsaved_prompt: Option<UnsavedPrompt>,
+    /// Active crash-recovery draft awaiting Discard confirmation.
+    pub(crate) discard_recovery_confirm: Option<RecoveryDraft>,
+    /// Documents whose top Disk Conflict banner was explicitly hidden by the user.
+    pub(crate) hidden_conflict_docs: BTreeSet<DocumentId>,
+    /// Last watcher degradation reason surfaced to Notification Center / Toast.
+    pub(crate) watch_degraded_reported: Option<String>,
+    /// Debounced OS window-frame save deadline & rectangle.
+    pub(crate) pending_frame_save: Option<(Instant, WindowFrame)>,
+    /// Active tab right-click context menu, if any.
+    pub(crate) tab_context_menu: Option<TabContextMenuState>,
+    /// Which split pane currently has the Open Tabs overflow popover open, if any.
+    pub(crate) tab_overflow_open: Option<crate::dock::PaneSlotId>,
+    /// Currently dragged tab (`(source_slot, tab)`), if a tab drag is in progress.
+    pub(crate) dragging_tab: Option<(crate::dock::PaneSlotId, PaneTab)>,
+    /// True while replaying a `GoBack` / `GoForward` navigation so `open_workspace_path`
+    /// does not overwrite or truncate the forward history stack.
+    pub(crate) navigating_history: bool,
+    /// Current window session mode (`Workspace`, `SingleFile`, or `QuickNote`).
+    pub(crate) session_mode: WindowSessionMode,
+    /// Active Move-to-Workspace modal dialog state, if open.
+    pub(crate) move_to_workspace_modal: Option<MoveToWorkspaceModal>,
+    /// Live filter input on the Workspace Launcher screen.
+    pub(crate) launcher_filter: rune::TextEdit,
+    /// Cached up-to-5 recently modified Markdown notes shown on the Empty Workspace Stage.
+    pub(crate) empty_stage_recent_notes: Vec<EmptyStageNote>,
+    /// Background channel delivering updated Empty Workspace Stage recent notes.
+    pub(crate) empty_stage_rx: Option<std::sync::mpsc::Receiver<Vec<EmptyStageNote>>>,
+    /// Active frosted sibling-switcher popover opened from `document-location-bar`.
+    pub(crate) location_siblings: Option<LocationSiblingPopover>,
+    /// Background channel delivering extracted titles for `location_siblings`.
+    pub(crate) location_siblings_titles_rx: Option<std::sync::mpsc::Receiver<SiblingTitlesPayload>>,
+    /// Off-thread path existence cache for Welcome & Move-to-Workspace launchers (zero `stat()` in `view()`).
+    pub(crate) path_exists_cache: BTreeMap<PathBuf, bool>,
+    /// Background channel delivering refreshed path-existence probe batches.
+    pub(crate) path_probe_rx: Option<std::sync::mpsc::Receiver<BTreeMap<PathBuf, bool>>>,
+    /// Last hashed input signature of probed recent/pinned launcher paths.
+    pub(crate) last_path_probe_sig: u64,
+    /// Last hashed signature passed to `TrayHost::sync` (zero every-frame tray syncs).
+    pub(crate) last_tray_sig: u64,
+    /// Workspace root remembered for off-thread `.pica-glossary.md` reloads.
+    pub(crate) glossary_root: PathBuf,
+    /// Background channel delivering `.pica-glossary.md` entries off-thread.
+    pub(crate) glossary_rx: Option<std::sync::mpsc::Receiver<Vec<pica_markdown::GlossaryEntry>>>,
+}
+
+impl WindowSubsystems {
+    /// Initializes all per-window subsystems for `workspace` in Workspace mode.
+    #[allow(dead_code)]
+    pub(crate) fn new(
+        workspace: &WorkspaceSession,
+        settings: &Settings,
+        isolated: bool,
+        auxiliary: bool,
+    ) -> Self {
+        Self::new_with_mode(
+            workspace,
+            settings,
+            isolated,
+            auxiliary,
+            WindowSessionMode::Workspace,
+        )
+    }
+
+    /// Initializes all per-window subsystems for `workspace` with an explicit [`WindowSessionMode`].
+    pub(crate) fn new_with_mode(
+        workspace: &WorkspaceSession,
+        settings: &Settings,
+        isolated: bool,
+        auxiliary: bool,
+        session_mode: WindowSessionMode,
+    ) -> Self {
+        let root = workspace.root().to_path_buf();
+        let config = *workspace.config();
+        let site_enabled = settings.plugins.enabled(plugin_ids::SITE_PUBLISHING);
+        let is_workspace = session_mode.is_workspace();
+
+        let (recovery, session_persistence, pending_startup_session) = if isolated {
+            (
+                RecoveryController::disabled(),
+                SessionPersistence::in_memory(),
+                None,
+            )
+        } else if !is_workspace {
+            // Single-File and Quick Note modes load user recents/pins without
+            // restoring unrelated folder sessions or writing workspace session files.
+            let data_dir = user_data_dir();
+            let recovery = RecoveryController::open_deferred(data_dir.join("recovery"));
+            (recovery, SessionPersistence::load_user_welcome(), None)
+        } else {
+            let data_dir = user_data_dir();
+            let recovery = RecoveryController::open_deferred(data_dir.join("recovery"));
+            let (session_persistence, session) =
+                SessionPersistence::load_user_workspace(&root, auxiliary);
+            let pending = (!auxiliary && !session.panes.is_empty()).then_some(session);
+            (recovery, session_persistence, pending)
+        };
+
+        let show_gitignored = session_persistence.show_gitignored;
+        let mut files_panel =
+            FilesPanel::new_with_gitignore(workspace, site_enabled, show_gitignored);
+        if is_workspace {
+            files_panel.set_nav_mode(crate::files_panel::FilesNavMode::DrillDown, workspace);
+        }
+        let mut folder_browser = if isolated {
+            FolderBrowserState::new(workspace)
+        } else {
+            FolderBrowserState::new_lazy(workspace, show_gitignored)
+        };
+        folder_browser.set_open_gesture(settings.files.open_gesture);
+
+        let mut problems = ProblemsState::new();
+        problems.set_enabled(is_workspace && settings.plugins.enabled(plugin_ids::MARKDOWN_CHECKS));
+
+        let mut review = ReviewState::new();
+        review.set_enabled(is_workspace && settings.plugins.enabled(plugin_ids::AGENT_REVIEW));
+
+        let sync_panel = SyncPanelState::new(&root, isolated || !is_workspace);
+
+        let publish_registry = Arc::new(PublishRegistry::builtin());
+        let publish_sidebar = PublishSidebarState::new(root.clone(), config, publish_registry);
+
+        let feishu = if isolated {
+            FeishuHostState::with_store_root(root.join(".pica-test-feishu"))
+        } else if !is_workspace {
+            FeishuHostState::with_store_root(user_data_dir().join("feishu-standalone"))
+        } else {
+            FeishuHostState::new()
+        };
+
+        Self {
+            sidebar_tab: SidebarTab::Files,
+            sidebar_collapsed: if is_workspace {
+                settings.layout.sidebar_collapsed
+            } else {
+                true
+            },
+            sidebar_width: settings.layout.sidebar_width,
+            active_surface: ActiveSurface::Document,
+            dock: WindowDock::new(),
+            quick_open: QuickOpen::new(),
+            files_panel,
+            folder_browser,
+            pdf_tabs: BTreeMap::new(),
+            resource_tabs: BTreeMap::new(),
+            problems,
+            review,
+            sync_panel,
+            publish_sidebar,
+            publish_wizard: PublishWizardState::new(),
+            export_panel: ExportPanel::new(),
+            site_visibility: SiteVisibilityDialog::new(),
+            site_export: SiteExportFlow::new(),
+            feishu,
+            tasks: TaskCenterHost::new(),
+            toasts: ToastHost::new(),
+            notifications: NotificationCenterHost::new(),
+            save_flow: SaveFlow::new(),
+            autosave: AutosaveController::default(),
+            recovery,
+            session_persistence,
+            comparison: ComparisonDialog::new(),
+            media_import: MediaImportHost::new(),
+            agent_decorations: AgentDecorationStore::default(),
+            quickfix_popover: None,
+            definition_popover: None,
+            local_history: crate::local_history::LocalHistoryStore::new(
+                &root,
+                isolated || !is_workspace,
+            ),
+            history_ui: crate::local_history::LocalHistoryUiState::default(),
+            doc_word_stats: crate::usage_stats::DocWordStatsCache::default(),
+            doc_line_word_watermarks: BTreeMap::new(),
+            workspace_stats: crate::usage_stats::WorkspaceStatsHost::new(root.clone()),
+            scattered_media_banner_dismissed: !is_workspace,
+            expanded_glossary_blocks: BTreeSet::new(),
+            workspace_glossary: if is_workspace && (isolated || cfg!(test) || rune::is_headless()) {
+                crate::definitions::load_workspace_glossary(&root)
+            } else {
+                Vec::new()
+            },
+            table_menu: TableMenuState::new(),
+            mermaid_zoom: MermaidZoomMap::new(),
+            open_menu: None,
+            viewport_width: 1200.0,
+            theme_epoch: 1,
+            last_theme_key: None,
+            return_origin: None,
+            waker: None,
+            pending_startup_session,
+            pending_session_restore_rx: None,
+            cached_feishu_status: None,
+            last_media_sync: None,
+            last_math_warmup: None,
+            last_math_prefetch: None,
+            last_visible_row_start: 0,
+            last_scroll_commit_at: 0.0,
+            startup_ready_done: isolated,
+            staged_open: StagedOpenHost::new(),
+            staged_open_token: None,
+            tracked_tasks: Vec::new(),
+            save_errors: BTreeMap::new(),
+            doc_flash: None,
+            pending_initial_file: None,
+            unsaved_prompt: None,
+            discard_recovery_confirm: None,
+            hidden_conflict_docs: BTreeSet::new(),
+            watch_degraded_reported: None,
+            pending_frame_save: None,
+            tab_context_menu: None,
+            tab_overflow_open: None,
+            dragging_tab: None,
+            navigating_history: false,
+            session_mode,
+            move_to_workspace_modal: None,
+            launcher_filter: rune::TextEdit::default(),
+            empty_stage_recent_notes: if isolated && is_workspace {
+                scan_workspace_recent_markdown_notes(&root, 5)
+            } else {
+                Vec::new()
+            },
+            empty_stage_rx: None,
+            location_siblings: None,
+            location_siblings_titles_rx: None,
+            path_exists_cache: BTreeMap::new(),
+            path_probe_rx: None,
+            last_path_probe_sig: 0,
+            last_tray_sig: 0,
+            glossary_root: root,
+            glossary_rx: None,
+        }
+    }
+
+    /// Reads the cached existence flag for a recent/pinned workspace or file path without
+    /// touching the filesystem on the UI thread (defaults to `true` while an initial async
+    /// probe is still in flight).
+    #[must_use]
+    pub(crate) fn cached_path_exists(&self, path: &Path) -> bool {
+        self.path_exists_cache
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| {
+                if cfg!(test) || rune::is_headless() {
+                    path.exists()
+                } else {
+                    true
+                }
+            })
+    }
+
+    fn schedule_glossary_reload(&mut self, root: PathBuf) {
+        self.glossary_root = root.clone();
+        if cfg!(test) || rune::is_headless() || self.waker.is_none() {
+            self.workspace_glossary = crate::definitions::load_workspace_glossary(&root);
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.glossary_rx = Some(rx);
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-glossary-load", move || {
+            let entries = crate::definitions::load_workspace_glossary(&root);
+            let _ = tx.send(entries);
+            if let Some(w) = waker {
+                w();
+            }
+        });
+    }
+
+    /// Installs the Rune [`Waker`] into every background host owned by this window.
+    pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.waker = Some(waker.clone());
+        self.files_panel.install_waker(waker.clone());
+        if self.session_mode.is_workspace() && !(cfg!(test) || rune::is_headless()) {
+            self.schedule_glossary_reload(self.glossary_root.clone());
+        }
+        self.quick_open.install_waker(waker.clone());
+        self.folder_browser.install_waker(waker.clone());
+        self.problems.install_waker(waker.clone());
+        self.review.install_waker(waker.clone());
+        self.sync_panel.install_waker(waker.clone());
+        self.publish_sidebar.set_waker(waker.clone());
+        self.publish_wizard.set_waker(waker.clone());
+        self.export_panel.install_waker(waker.clone());
+        self.site_export.install_waker(waker.clone());
+        self.site_visibility.install_waker(waker.clone());
+        self.feishu.install_waker(waker.clone());
+        self.save_flow.install_waker(waker.clone());
+        self.recovery.start_async_scan(waker.clone());
+        self.staged_open.install_waker(waker.clone());
+        self.media_import.install_waker(waker.clone());
+        self.workspace_stats.install_waker(waker.clone());
+        for pdf in self.pdf_tabs.values_mut() {
+            pdf.install_waker(waker.clone());
+        }
+        for res in self.resource_tabs.values_mut() {
+            res.install_waker(waker.clone());
+        }
+    }
+
+    /// Synchronizes visibility gates when switching sidebar tabs or surfaces.
+    pub(crate) fn sync_visibility(&mut self, workspace: &mut LiveWorkspace) {
+        let folder_visible = self.active_surface == ActiveSurface::FolderBrowser;
+        self.folder_browser.set_visible(folder_visible);
+        let problems_visible = self.active_surface == ActiveSurface::Problems;
+        self.problems.set_visible(problems_visible, workspace);
+        let review_visible = self.active_surface == ActiveSurface::Review;
+        self.review.set_visible(review_visible, workspace.mcp_mut());
+        let pub_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Publish;
+        self.publish_sidebar.set_visible(pub_visible);
+        for (path, pdf) in &mut self.pdf_tabs {
+            pdf.set_visible(matches!(&self.active_surface, ActiveSurface::Pdf(p) if p == path));
+        }
+        for (path, res) in &mut self.resource_tabs {
+            res.set_visible(
+                matches!(&self.active_surface, ActiveSurface::Resource(p) if p == path),
+            );
+        }
+    }
+
+    /// Applies a committed [`PluginTransition`] to every per-window host.
+    pub(crate) fn apply_plugin_transition(
+        &mut self,
+        transition: &PluginTransition,
+        settings: &Settings,
+        workspace: &mut LiveWorkspace,
+    ) {
+        for &plugin_id in &transition.disabled {
+            self.tasks.retire_plugin(plugin_id);
+        }
+        if transition.is_disabled(plugin_ids::PDF_READER) {
+            self.pdf_tabs.clear();
+            let _ = self.dock.close_all_pdf_tabs();
+            if matches!(self.active_surface, ActiveSurface::Pdf(_)) {
+                self.active_surface = ActiveSurface::Document;
+            }
+        }
+        if transition.is_disabled(plugin_ids::MEDIA_PREVIEW) {
+            for res in self.resource_tabs.values_mut() {
+                res.set_media_preview_enabled(false);
+            }
+        } else if transition.is_enabled(plugin_ids::MEDIA_PREVIEW) {
+            for res in self.resource_tabs.values_mut() {
+                res.set_media_preview_enabled(true);
+            }
+        }
+        if transition.is_disabled(plugin_ids::MARKDOWN_CHECKS) {
+            self.problems.stop_checks();
+            self.quickfix_popover = None;
+            if self.active_surface == ActiveSurface::Problems {
+                self.active_surface = ActiveSurface::Document;
+            }
+        } else if transition.is_enabled(plugin_ids::MARKDOWN_CHECKS) {
+            let allow = self.session_mode.is_workspace();
+            self.problems.set_enabled(allow);
+            if allow {
+                self.problems.recompute_active_rows(workspace);
+            }
+        }
+        if transition.is_disabled(plugin_ids::AGENT_REVIEW) {
+            self.review.stop_review();
+            if self.active_surface == ActiveSurface::Review {
+                self.active_surface = ActiveSurface::Document;
+            }
+        } else if transition.is_enabled(plugin_ids::AGENT_REVIEW) {
+            self.review.set_enabled(self.session_mode.is_workspace());
+        }
+        if transition.is_disabled(plugin_ids::DOCUMENT_EXPORT) {
+            self.export_panel.retire();
+        }
+        if transition.is_disabled(plugin_ids::SITE_PUBLISHING) {
+            self.site_export.retire();
+            self.site_visibility.close();
+            self.publish_wizard.cancel_and_close();
+            if self.sidebar_tab == SidebarTab::Publish {
+                self.sidebar_tab = SidebarTab::Files;
+            }
+        } else if transition.is_enabled(plugin_ids::SITE_PUBLISHING) {
+            self.site_export.activate();
+        }
+        if transition.is_disabled(plugin_ids::FEISHU) {
+            self.feishu.disable_plugin();
+        }
+        if transition.is_disabled(plugin_ids::TABLE_OPERATIONS) {
+            self.table_menu.close();
+        }
+        self.files_panel.sync_from_session(
+            workspace,
+            settings.plugins.enabled(plugin_ids::SITE_PUBLISHING),
+        );
+        self.sync_visibility(workspace);
+    }
+}

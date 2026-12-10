@@ -1,0 +1,956 @@
+//! Inline leaf projection, math/footnote widgets, caret slot, and line-number gutters.
+
+#[allow(unused_imports)]
+use super::{blocks::*, chrome_tabs::*, document::*, launcher::*, *};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn leaf_display(
+    leaf: &LeafSnapshot,
+    caret_buffer: Option<BufferOffset>,
+    policy: ProjectionPolicy,
+    selection: &Range<BufferOffset>,
+    find_matches: &[(Range<BufferOffset>, bool)],
+    agent_ranges: &[Range<BufferOffset>],
+    leaf_diags: &[(
+        usize,
+        Range<BufferOffset>,
+        pica_markdown::DiagnosticSeverity,
+        &'static str,
+        String,
+    )],
+    code_highlights: Option<&[(Range<BufferOffset>, Color)]>,
+    inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
+    glossary_ctx: Option<(&pica_markdown::GlossaryIndex, usize, &str, &str)>,
+    preedit: Option<&str>,
+    theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
+) -> LeafDisplay {
+    let is_live = policy.is_rendered();
+    let mut content = String::new();
+    let mut spans = Vec::new();
+    let mut strikes: Vec<(usize, usize, Option<Color>)> = Vec::new();
+    let mut caret_at = None;
+    let mut fallback_caret_after: Option<usize> = None;
+    let mut fallback_caret_before: Option<usize> = None;
+    let mut highlights: Vec<(Range<usize>, Color)> = Vec::new();
+    let mut inline_widgets: Vec<(usize, f32, f32, f32, El)> = Vec::new();
+    let mut pending_inline: Vec<_> = inline_replacements
+        .into_iter()
+        .map(|(r, w, h, baseline, el)| (r, Some((w, h, baseline, el))))
+        .collect();
+    let mut glossary_hit_counter = 0_usize;
+    let host_font_sz = sheet.block_for_leaf(&leaf.kind).font.size;
+    for run in &leaf.runs {
+        if let Some((rep_range, slot)) = pending_inline.iter_mut().find(|(rep_range, _)| {
+            rep_range.start <= run.range.start && run.range.end <= rep_range.end
+        }) {
+            if caret_at.is_none()
+                && let Some(cb) = caret_buffer
+                && cb >= rep_range.start
+                && cb <= rep_range.end
+            {
+                caret_at = Some(content.len());
+            }
+            if let Some((w, h, baseline, mut el)) = slot.take() {
+                let overlaps = |r: &Range<BufferOffset>| -> bool {
+                    r.start < rep_range.end && r.end > rep_range.start
+                };
+                let tint = find_matches
+                    .iter()
+                    .find(|(mr, _)| overlaps(mr))
+                    .map(|(_, active)| {
+                        if *active {
+                            theme.find_active
+                        } else {
+                            theme.find_match
+                        }
+                    })
+                    .or_else(|| {
+                        (preedit.is_none() && overlaps(selection)).then_some(theme.selection)
+                    })
+                    .or_else(|| {
+                        agent_ranges
+                            .iter()
+                            .any(overlaps)
+                            .then_some(theme.agent_highlight)
+                    })
+                    .or_else(|| {
+                        leaf_diags
+                            .iter()
+                            .find(|(_, dr, _, _, _)| overlaps(dr))
+                            .map(|(_, _, sev, _, _)| severity_color(*sev, theme).alpha(0.14))
+                    });
+                if let Some(bg_tint) = tint {
+                    el = el.fill(bg_tint).radius(3.0);
+                }
+                inline_widgets.push((content.len(), w, h, baseline, el));
+            }
+            continue;
+        }
+        let start = content.len();
+        content.push_str(&run.text);
+        let end = content.len();
+        if end > start {
+            spans.push(run_span(run, start..end, &leaf.kind, theme, sheet, is_live));
+            if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX)
+            {
+                let sk_color = sheet.strikethrough.color.unwrap_or(theme.muted);
+                strikes.push((start, end, Some(sk_color)));
+            }
+            if let Some((gl, blk_idx, key_pfx, wkey)) = glossary_ctx {
+                let skip_style = RunStyle::CODE
+                    | RunStyle::MATH
+                    | RunStyle::LINK
+                    | RunStyle::IMAGE
+                    | RunStyle::HTML
+                    | RunStyle::SYNTAX
+                    | RunStyle::FOOTNOTE_REF;
+                if !run.style.intersects(skip_style) {
+                    for m in gl.find_term_matches(&run.text) {
+                        let s_off = start + m.start;
+                        let e_off = start + m.end;
+                        spans.push(Span::new(s_off, e_off).underline(theme.accent.alpha(0.58)));
+                        let entry = &gl.entries[m.entry_index];
+                        let anchor = format!(
+                            "{key_pfx}glossary-term-b{blk_idx}-l{}-{glossary_hit_counter}",
+                            leaf.index
+                        );
+                        glossary_hit_counter += 1;
+                        let wkey_cb = wkey.to_owned();
+                        let (tw, th, trigger) = crate::definitions::glossary_trigger_widget::<
+                            WorkbenchState,
+                        >(
+                            anchor,
+                            entry,
+                            host_font_sz,
+                            theme,
+                            move |s, pop, _| {
+                                if let Some(w) = s.windows.get_mut(&wkey_cb) {
+                                    toggle_definition_popover(&mut w.sub.definition_popover, pop);
+                                }
+                            },
+                        );
+                        inline_widgets.push((e_off, tw, th, th * 0.85, trigger));
+                    }
+                }
+            }
+            if let Some(code_spans) = code_highlights {
+                for (buf_range, color) in code_spans {
+                    let ov_start = buf_range.start.max(run.range.start);
+                    let ov_end = buf_range.end.min(run.range.end);
+                    if ov_start < ov_end {
+                        let s_off = start + (ov_start.get() - run.range.start.get());
+                        let e_off = start + (ov_end.get() - run.range.start.get());
+                        if e_off <= end {
+                            spans.push(Span::new(s_off, e_off).color(*color).mono());
+                        }
+                    }
+                }
+            }
+        }
+        if caret_at.is_none()
+            && let Some(cb) = caret_buffer
+        {
+            if cb >= run.range.start && cb <= run.range.end {
+                let delta = (cb.get() - run.range.start.get()).min(end - start);
+                let mut at = start + delta;
+                while at > start && !content.is_char_boundary(at) {
+                    at -= 1;
+                }
+                caret_at = Some(at);
+            } else if cb > run.range.end {
+                fallback_caret_after = Some(end);
+            } else if fallback_caret_before.is_none() {
+                fallback_caret_before = Some(start);
+            }
+        }
+        let map_buf_range = |range: &Range<BufferOffset>| -> Option<Range<usize>> {
+            if range.start >= range.end {
+                return None;
+            }
+            let ov_start = range.start.max(run.range.start);
+            let ov_end = range.end.min(run.range.end);
+            if ov_start < ov_end {
+                let s = start + (ov_start.get() - run.range.start.get());
+                let e = start + (ov_end.get() - run.range.start.get());
+                if e <= end { Some(s..e) } else { None }
+            } else {
+                None
+            }
+        };
+        if preedit.is_none()
+            && let Some(sel) = map_buf_range(selection)
+        {
+            highlights.push((sel, theme.selection));
+        }
+        for (match_range, is_active) in find_matches {
+            if let Some(m) = map_buf_range(match_range) {
+                highlights.push((
+                    m,
+                    if *is_active {
+                        theme.find_active
+                    } else {
+                        theme.find_match
+                    },
+                ));
+            }
+        }
+        for agent_range in agent_ranges {
+            if let Some(a) = map_buf_range(agent_range) {
+                highlights.push((a, theme.agent_highlight));
+            }
+        }
+        for (_, diag_range, severity, _, _) in leaf_diags {
+            if let Some(d) = map_buf_range(diag_range) {
+                let sev_color = severity_color(*severity, theme);
+                spans.push(Span::new(d.start, d.end).underline(sev_color));
+                highlights.push((d, sev_color.alpha(0.10)));
+            }
+        }
+    }
+    if policy.is_read_only() {
+        caret_at = None;
+    } else if caret_buffer.is_some() && caret_at.is_none() {
+        caret_at = fallback_caret_after
+            .or(fallback_caret_before)
+            .or(Some(content.len()));
+    }
+    let preedit_start = caret_at.and_then(|at| {
+        preedit.map(|text| {
+            content.insert_str(at, text);
+            at
+        })
+    });
+    if let Some(start) = preedit_start {
+        let len = preedit.map_or(0, str::len);
+        shift_spans_and_strikes(&mut spans, &mut strikes, start, len);
+        let end = start + len;
+        spans.push(
+            Span::new(start, end)
+                .color(theme.preedit)
+                .underline(theme.preedit),
+        );
+    }
+    LeafDisplay {
+        text: content,
+        spans,
+        strikes,
+        caret_at,
+        highlights,
+        inline_widgets,
+    }
+}
+
+/// Scans all CST `SyntaxKind::MathBlock` nodes in document order to compute
+/// automatic equation numbers `(1)`, `(2)`, `(3)`..., honoring explicit
+/// `\tag{...}` / `\tag*{...}` commands when present.
+pub(super) fn collect_math_block_numbers(
+    rope: &pica_buffer::Rope,
+    syntax: &pica_markdown::SyntaxTree,
+) -> std::collections::BTreeMap<usize, String> {
+    let mut map = std::collections::BTreeMap::new();
+    let mut next_num: usize = 1;
+    let mut stack = vec![syntax.root()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == pica_markdown::SyntaxKind::MathBlock {
+            let raw = rope.slice(node.range());
+            let label = if let Some(explicit) = extract_latex_tag(raw.as_ref()) {
+                explicit
+            } else {
+                let num = format!("({next_num})");
+                next_num += 1;
+                num
+            };
+            map.insert(node.range().start.get(), label);
+            continue;
+        }
+        let children: Vec<_> = node.children().collect();
+        for child in children.into_iter().rev() {
+            if let pica_markdown::RedElement::Node(child_node) = child {
+                stack.push(child_node);
+            }
+        }
+    }
+    map
+}
+
+pub(super) fn extract_latex_tag(raw: &str) -> Option<String> {
+    let (starred, idx) = if let Some(i) = raw.find("\\tag*{") {
+        (true, i + "\\tag*{".len())
+    } else {
+        (false, raw.find("\\tag{")? + "\\tag{".len())
+    };
+    let rest = raw.get(idx..)?;
+    let close = rest.find('}')?;
+    let inner = rest[..close].trim();
+    if inner.is_empty() {
+        return None;
+    }
+    if starred {
+        Some(inner.to_owned())
+    } else {
+        Some(format!("({inner})"))
+    }
+}
+
+/// Formats right-aligned tabular line numbers for a code block or Source leaf.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_line_numbers_column(
+    key: String,
+    lines: &[String],
+    font: TextStyle,
+    color: Color,
+    border_color: Color,
+    bg_color: Color,
+    min_width: f32,
+    pad_y: f32,
+) -> El {
+    let max_chars = lines
+        .iter()
+        .map(|s| s.chars().count())
+        .max()
+        .unwrap_or(1)
+        .max(2);
+    let gutter_w = ((max_chars as f32) * (font.size * 0.62) + 18.0).max(min_width);
+    let joined = lines
+        .iter()
+        .map(|s| format!("{s:>max_chars$}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut col_el = col()
+        .key(key)
+        .w(gutter_w)
+        .shrink_by(0.0)
+        .pr(10.0)
+        .pl(6.0)
+        .py(pad_y)
+        .items_end()
+        .border_sides([0.0, 1.0, 0.0, 0.0], border_color);
+    if bg_color.a > 0.0 {
+        col_el = col_el.fill(bg_color);
+    }
+    col_el.child(text(joined).font(font).color(color).a11y_hidden())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(super) fn leaf_element(
+    key_prefix: &str,
+    block_index: usize,
+    leaf: &LeafSnapshot,
+    display: LeafDisplay,
+    theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
+    is_live: bool,
+    leaf_revealed: bool,
+    in_quote: bool,
+    caret: CaretDisplay,
+    leaf_diags: &[(
+        usize,
+        Range<BufferOffset>,
+        pica_markdown::DiagnosticSeverity,
+        &'static str,
+        String,
+    )],
+    window_key: Option<&str>,
+    code_copy: Option<(DocumentId, String, bool)>,
+    source_start_line: Option<usize>,
+) -> El {
+    let LeafDisplay {
+        text: content,
+        spans,
+        strikes,
+        caret_at,
+        highlights,
+        inline_widgets,
+    } = display;
+    let content_line_count = content.bytes().filter(|&b| b == b'\n').count() + 1;
+    let revealed_fence_lines: Vec<String> =
+        if is_live && leaf_revealed && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
+            let raw_lines: Vec<&str> = content.split('\n').collect();
+            let last_idx = raw_lines.len().saturating_sub(1);
+            let starts_fence = raw_lines.first().is_some_and(|l| {
+                l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~")
+            });
+            let ends_fence = last_idx > 0
+                && raw_lines.last().is_some_and(|l| {
+                    l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~")
+                });
+            let mut line_num = 1_usize;
+            raw_lines
+                .iter()
+                .enumerate()
+                .map(|(i, _)| {
+                    if (i == 0 && starts_fence) || (i == last_idx && ends_fence) {
+                        "·".to_owned()
+                    } else {
+                        let s = line_num.to_string();
+                        line_num += 1;
+                        s
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let block_box = if is_live && in_quote && matches!(leaf.kind, LeafKind::Paragraph) {
+        sheet.quote
+    } else {
+        sheet.block_for_leaf(&leaf.kind)
+    };
+    let font = leaf_font(leaf, is_live, in_quote, theme, sheet);
+    let text_color = if is_live { block_box.color } else { theme.ink };
+    let label = format!("Markdown {:?}: {}", leaf.kind, content);
+    let leaf_k = format!(
+        "{key_prefix}{}",
+        crate::document::indexed_leaf_key(block_index, leaf.index)
+    );
+    let is_live_code_block = is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. });
+    let is_nonwrapping_source = source_start_line.is_some()
+        && content_line_count > 1
+        && matches!(
+            leaf.kind,
+            LeafKind::CodeBlock { .. }
+                | LeafKind::MathBlock
+                | LeafKind::Frontmatter
+                | LeafKind::Table
+                | LeafKind::HtmlBlock
+        );
+    let mut element = text(content)
+        .key(leaf_k.clone())
+        .label(label)
+        .font(font)
+        .color(text_color)
+        .w_full()
+        .spans(spans)
+        .strikes(strikes);
+    // Preserve 1:1 visual alignment with line-number gutters for Live code blocks
+    // and structured multi-line Source blocks (code, math, frontmatter, tables, HTML)
+    // by scrolling horizontally, while prose paragraphs soft-wrap naturally.
+    if !is_live_code_block && !is_nonwrapping_source {
+        element = element.wrap_anywhere();
+    }
+    for (at, w, h, baseline, widget) in inline_widgets {
+        element = element.inline(at, InlineBox::new(w, h).baseline(baseline), widget);
+    }
+    if let Some(at) = caret_at
+        && let CaretDisplay::Visible {
+            blink_on,
+            live_fill,
+            onscreen,
+        } = caret
+    {
+        let (slot, bar) = caret_slot(theme, font, blink_on, &live_fill, onscreen);
+        element = element.inline(at, slot, bar);
+    }
+    for (range, color) in highlights {
+        element = element.text_highlight(TextHighlight::new(range, color));
+    }
+
+    let mut out = if is_live && let LeafKind::CodeBlock { language } = &leaf.kind {
+        let cb = sheet.code_block;
+        let mut card = col()
+            .w_full()
+            .radius(cb.radius)
+            .clip_rounded(cb.radius)
+            .fill(cb.background.unwrap_or(theme.sunken))
+            .border(1.0, cb.accent_color);
+        let lang_label = language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("code");
+        let mut header = row()
+            .w_full()
+            .px(cb.padding_x)
+            .py(5.0)
+            .items_center()
+            .justify_between()
+            .fill(theme.ink.alpha(0.02))
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
+            .child(
+                text(lang_label.to_owned())
+                    .font(TextStyle::new(11.0, 520.0).lh(14.0).mono())
+                    .color(theme.muted),
+            );
+        if let Some((doc_id, copy_body, is_copied)) = code_copy {
+            let copy_label = if is_copied {
+                crate::i18n::tr("editor.copied_code")
+            } else {
+                crate::i18n::tr("editor.copy_code")
+            };
+            let copy_btn = row()
+                .key(format!("{key_prefix}code-copy-btn-b{block_index}"))
+                .role("button")
+                .label(copy_label.clone())
+                .focusable(true)
+                .h(20.0)
+                .px(7.0)
+                .items_center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .fill(if is_copied {
+                    theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    tx.copy(copy_body.clone());
+                    let until = tx.clock() + 1.6;
+                    let wkey = WorkbenchState::event_key(tx).to_owned();
+                    if let Some(w) = s.windows.get_mut(&wkey) {
+                        w.copied_code_block = Some((doc_id, block_index, until));
+                    }
+                    tx.wake_at(until);
+                })
+                .child(
+                    text(copy_label)
+                        .font(TextStyle::new(10.5, if is_copied { 580.0 } else { 460.0 }).lh(14.0))
+                        .color(if is_copied { theme.accent } else { theme.muted })
+                        .a11y_hidden(),
+                );
+            header = header.child(copy_btn);
+        }
+        card = card.child(header);
+        let code_line_labels: Vec<String> = if leaf_revealed && !revealed_fence_lines.is_empty() {
+            revealed_fence_lines
+        } else {
+            (1..=content_line_count).map(|n| n.to_string()).collect()
+        };
+        let gutter = build_line_numbers_column(
+            format!("{key_prefix}code-line-gutter-b{block_index}-{}", leaf.index),
+            &code_line_labels,
+            font,
+            theme.muted.alpha(0.60),
+            theme.rule.alpha(0.38),
+            theme.ink.alpha(0.015),
+            34.0,
+            cb.padding_y,
+        );
+        let code_body = el()
+            .key(format!("code-scroll-x-{leaf_k}"))
+            .grow(1.0)
+            .min_w(0.0)
+            .px(cb.padding_x)
+            .py(cb.padding_y)
+            .scroll_x()
+            .child(element);
+        let body = row().w_full().min_w(0.0).child(gutter).child(code_body);
+        card.child(body)
+    } else if is_live && let LeafKind::Heading { level } = leaf.kind {
+        let hb = sheet.heading(level);
+        let clamped_level = level.clamp(1, 6);
+        let level_label = format!("H{clamped_level}");
+        let badge_h = 16.0_f32;
+        let top_pad = ((hb.font.line_px() - badge_h) * 0.5).max(0.0);
+        let (badge_fill, badge_border, badge_ink) =
+            theme.heading_badge_colors(clamped_level, leaf_revealed);
+        let mut badge_pill = row()
+            .key(format!("heading-level-{block_index}-{}", leaf.index))
+            .role("note")
+            .label(format!("Heading level {clamped_level}"))
+            .w(24.0)
+            .h(badge_h)
+            .center()
+            .radius(4.0)
+            .fill(badge_fill)
+            .border(1.0, badge_border)
+            .child(
+                text(level_label)
+                    .font(TextStyle::new(9.5, 620.0).lh(12.0).mono())
+                    .color(badge_ink)
+                    .a11y_hidden(),
+            );
+        if let Some(wkey) = window_key {
+            let wkey_cb = wkey.to_owned();
+            let focus_off = leaf.content_range.start;
+            badge_pill = badge_pill
+                .cursor(Cursor::Pointer)
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    use crate::state::WindowHost as _;
+                    let _ = s.route(&wkey_cb, |w| {
+                        w.select_buffer_range(focus_off..focus_off, false);
+                    });
+                    tx.focus(EDITOR_KEY, false);
+                });
+        }
+        let heading_row = row()
+            .w_full()
+            .min_w(0.0)
+            .items_start()
+            .gap(8.0)
+            .child(col().pt(top_pad).shrink_by(0.0).child(badge_pill))
+            .child(col().grow(1.0).min_w(0.0).child(element));
+        let mut box_el = col()
+            .key(format!("heading-frame-{block_index}-{}", leaf.index))
+            .w_full()
+            .min_w(0.0);
+        if hb.padding_x > 0.0 {
+            box_el = box_el.px(hb.padding_x);
+        }
+        if hb.padding_y > 0.0 {
+            box_el = box_el.py(hb.padding_y);
+        } else if hb.border_bottom > 0.0 {
+            box_el = box_el.pb(8.0);
+        }
+        if let Some(bg) = hb.background {
+            box_el = box_el.fill(bg).radius(hb.radius);
+        }
+        if hb.border_left > 0.0 || hb.border_bottom > 0.0 {
+            box_el = box_el.border_sides(
+                [0.0, 0.0, hb.border_bottom, hb.border_left],
+                hb.accent_color,
+            );
+        }
+        box_el.child(heading_row)
+    } else if is_live
+        && !in_quote
+        && matches!(leaf.kind, LeafKind::Paragraph)
+        && (block_box.background.is_some()
+            || block_box.border_left > 0.0
+            || block_box.padding_x > 0.0
+            || block_box.padding_y > 0.0)
+    {
+        let mut p = col()
+            .w_full()
+            .px(block_box.padding_x)
+            .py(block_box.padding_y)
+            .radius(block_box.radius);
+        if let Some(bg) = block_box.background {
+            p = p.fill(bg);
+        }
+        if block_box.border_left > 0.0 {
+            p = p.border_sides(
+                [0.0, 0.0, 0.0, block_box.border_left],
+                block_box.accent_color,
+            );
+        }
+        p.child(element)
+    } else if let Some(start_line) = source_start_line {
+        let line_labels: Vec<String> = (start_line..start_line + content_line_count)
+            .map(|n| n.to_string())
+            .collect();
+        let gutter_color = if caret_at.is_some() {
+            theme.ink.alpha(0.82)
+        } else {
+            theme.muted.alpha(0.62)
+        };
+        let gutter = build_line_numbers_column(
+            format!(
+                "{key_prefix}source-line-gutter-b{block_index}-{}",
+                leaf.index
+            ),
+            &line_labels,
+            font,
+            gutter_color,
+            theme.rule.alpha(0.42),
+            Color::TRANSPARENT,
+            40.0,
+            0.0,
+        );
+        let source_body = if is_nonwrapping_source {
+            el().key(format!("source-scroll-x-{leaf_k}"))
+                .grow(1.0)
+                .min_w(0.0)
+                .scroll_x()
+                .child(element)
+        } else {
+            col().grow(1.0).min_w(0.0).child(element)
+        };
+        row()
+            .w_full()
+            .min_w(0.0)
+            .gap(12.0)
+            .child(gutter)
+            .child(source_body)
+    } else {
+        element
+    };
+    if !leaf_diags.is_empty()
+        && let Some(wkey) = window_key
+    {
+        let mut diag_row = row()
+            .w_full()
+            .min_w(0.0)
+            .justify_start()
+            .flex_wrap()
+            .gap(6.0)
+            .items_center()
+            .pt(3.0);
+        for &(diag_idx, ref _diag_range, severity, code, ref msg) in leaf_diags {
+            let anchor = format!("diag-squiggle-{leaf_k}-{diag_idx}");
+            let anchor_cb = anchor.clone();
+            let wkey_cb = wkey.to_owned();
+            let sev_color = severity_color(severity, theme);
+            diag_row = diag_row.child(
+                row()
+                    .key(anchor)
+                    .role("button")
+                    .label(format!("{code}: {msg}"))
+                    .max_w(440.0)
+                    .min_w(0.0)
+                    .gap(6.0)
+                    .px(7.0)
+                    .py(2.0)
+                    .radius(4.0)
+                    .items_center()
+                    .fill(sev_color.alpha(if theme.dark { 0.13 } else { 0.08 }))
+                    .cursor(Cursor::Pointer)
+                    .hover_fill(sev_color.alpha(if theme.dark { 0.22 } else { 0.15 }))
+                    .on_press_tx(move |s: &mut WorkbenchState, _| {
+                        if let Some(w) = s.windows.get_mut(&wkey_cb) {
+                            w.sub.quickfix_popover = Some(QuickFixPopover {
+                                anchor_key: anchor_cb.clone(),
+                                diagnostic_index: diag_idx,
+                            });
+                        }
+                    })
+                    .child(diagnostic_squiggle(14.0, severity, theme).shrink_by(0.0))
+                    .child(
+                        text(msg.clone())
+                            .font(TextStyle::new(11.0, 480.0).lh(14.0))
+                            .color(sev_color)
+                            .truncate()
+                            .min_w(0.0)
+                            .shrink(),
+                    ),
+            );
+        }
+        out = col()
+            .w_full()
+            .min_w(0.0)
+            .gap(2.0)
+            .child(out)
+            .child(diag_row);
+    }
+    out
+}
+
+/// Builds a zero-advance keyed inline slot and an unclipped pinned 2 pt caret bar.
+///
+/// The inline box reserves `0.0` horizontal width and `font.size` height centered
+/// on the glyph metrics (`InlineAlign::TextCenter`), so mounting or moving the
+/// caret never shifts glyphs horizontally or expands line height. Blinking drives
+/// `live_fill` (`theme.accent` ↔ `Color::TRANSPARENT`) directly without rebuilding
+/// `view()`, and `on_visible_any` pauses offscreen blink wakeups.
+pub(crate) fn caret_slot(
+    theme: WorkbenchTheme,
+    font: TextStyle,
+    blink_on: bool,
+    live_fill: &rune::Live<Color>,
+    onscreen: std::rc::Rc<std::cell::Cell<bool>>,
+) -> (InlineBox, El) {
+    let slot_h = font.size.max(1.0);
+    let caret_h = (font.size * 1.2).min(font.line_px()).max(slot_h);
+    let top_offset = -((caret_h - slot_h) * 0.5);
+    let fill = if blink_on {
+        theme.accent
+    } else {
+        Color::TRANSPARENT
+    };
+    let slot = InlineBox::new(0.0, slot_h).align(InlineAlign::TextCenter);
+    let bar = el()
+        .key(EDITOR_CARET)
+        .motion(rune::Spring::NONE)
+        .size(2.0, caret_h)
+        .pin(Some(0.0), Some(top_offset), None, None)
+        .radius(1.0)
+        .fill(fill)
+        .live_fill(live_fill)
+        .on_visible_any(move |visible, tx| {
+            onscreen.set(visible);
+            tx.live_only();
+        })
+        .ime_cursor()
+        .a11y_hidden();
+    let wrapper = el()
+        .key("editor-caret-slot")
+        .motion(rune::Spring::NONE)
+        .size(0.0, slot_h)
+        .child(bar)
+        .a11y_hidden();
+    (slot, wrapper)
+}
+
+pub(super) fn leaf_font(
+    leaf: &LeafSnapshot,
+    is_live: bool,
+    in_quote: bool,
+    theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
+) -> TextStyle {
+    if !is_live {
+        return theme.source;
+    }
+    match leaf.kind {
+        LeafKind::Heading { level } => sheet.heading(level).font,
+        LeafKind::CodeBlock { .. } | LeafKind::Frontmatter | LeafKind::HtmlBlock => {
+            sheet.code_block.font
+        }
+        LeafKind::Paragraph if in_quote => sheet.quote.font,
+        _ => sheet.paragraph.font,
+    }
+}
+
+pub(super) fn run_span(
+    run: &TextRun,
+    range: Range<usize>,
+    kind: &LeafKind,
+    theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
+    is_live: bool,
+) -> Span {
+    let mut span = Span::new(range.start, range.end);
+    let host_box = sheet.block_for_leaf(kind);
+    let host_size = if is_live {
+        host_box.font.size
+    } else {
+        theme.source.size
+    };
+    let host_lh = if is_live {
+        host_box.font.line_px()
+    } else {
+        theme.source.line_px()
+    };
+
+    if run.style.contains(RunStyle::STRONG) && !run.style.contains(RunStyle::SYNTAX) {
+        let st = sheet.strong;
+        span = span.weight(st.weight.unwrap_or(680.0));
+        if is_live {
+            if let Some(color) = st.color {
+                span = span.color(color);
+            }
+            if (st.font_scale - 1.0).abs() > 0.005 {
+                span = span.size(st.resolved_size(host_size));
+            }
+            if st.italic {
+                span = span.italic();
+            }
+            if st.underline {
+                span = span.underline(st.color.unwrap_or(theme.ink));
+            }
+            if let Some(bg) = st.background {
+                span = span.bg(bg, st.safe_radius(host_lh));
+            }
+        }
+    } else if matches!(kind, LeafKind::Heading { .. }) {
+        span = span.bold();
+    }
+
+    if run.style.contains(RunStyle::EMPHASIS) && !run.style.contains(RunStyle::SYNTAX) {
+        let em = sheet.emphasis;
+        if em.italic {
+            span = span.italic();
+        }
+        if is_live {
+            if let Some(weight) = em.weight {
+                span = span.weight(weight);
+            }
+            if let Some(color) = em.color {
+                span = span.color(color);
+            }
+            if (em.font_scale - 1.0).abs() > 0.005 {
+                span = span.size(em.resolved_size(host_size));
+            }
+            if let Some(bg) = em.background {
+                span = span.bg(bg, em.safe_radius(host_lh));
+            }
+        }
+    } else if run.style.contains(RunStyle::EMPHASIS) {
+        span = span.italic();
+    }
+
+    if run.style.contains(RunStyle::CODE)
+        || run.style.contains(RunStyle::MATH)
+        || run.style.contains(RunStyle::HTML)
+    {
+        span = span.mono();
+        if is_live
+            && !matches!(kind, LeafKind::CodeBlock { .. })
+            && run.style.contains(RunStyle::CODE)
+            && !run.style.contains(RunStyle::SYNTAX)
+        {
+            let ic = sheet.inline_code;
+            span = span.size(ic.resolved_size(host_size));
+            if let Some(weight) = ic.weight {
+                span = span.weight(weight);
+            }
+            if let Some(color) = ic.color {
+                span = span.color(color);
+            }
+            if let Some(bg) = ic.background {
+                span = span.bg(bg, ic.safe_radius(host_lh));
+            }
+        }
+    }
+    if run.style.contains(RunStyle::FOOTNOTE_REF) && !run.style.contains(RunStyle::SYNTAX) {
+        span = span
+            .size((host_size * 0.80).max(10.0))
+            .weight(600.0)
+            .color(theme.accent);
+        if is_live {
+            span = span.bg(theme.accent.alpha(0.12), 2.0);
+        }
+    } else if (run.style.contains(RunStyle::SUPERSCRIPT) || run.style.contains(RunStyle::SUBSCRIPT))
+        && !run.style.contains(RunStyle::SYNTAX)
+    {
+        span = span.size((host_size * 0.82).max(10.0));
+    }
+    if run.style.contains(RunStyle::LINK) {
+        let lk = sheet.link;
+        let lk_color = lk.color.unwrap_or(theme.accent);
+        span = span.color(lk_color);
+        if lk.underline {
+            span = span.underline(lk_color);
+        }
+        if let Some(bg) = lk.background {
+            span = span.bg(bg, lk.safe_radius(host_lh));
+        }
+    } else if !run.style.contains(RunStyle::FOOTNOTE_REF) {
+        let color = match run.class {
+            TokenClass::Text | TokenClass::Heading | TokenClass::Table | TokenClass::Code => None,
+            TokenClass::Marker | TokenClass::Delimiter | TokenClass::LinkTarget => {
+                Some(theme.muted)
+            }
+            TokenClass::Math | TokenClass::Link => Some(theme.accent),
+            TokenClass::Frontmatter | TokenClass::Html => Some(theme.preedit),
+        };
+        if let Some(color) = color {
+            span = span.color(color);
+        }
+    }
+    if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX) {
+        let sk = sheet.strikethrough;
+        span = span.color(sk.color.unwrap_or(theme.muted));
+    }
+    if run.style.contains(RunStyle::HIGHLIGHT) && !run.style.contains(RunStyle::SYNTAX) {
+        let hl = sheet.highlight;
+        if is_live {
+            if let Some(color) = hl.color {
+                span = span.color(color);
+            }
+            if let Some(weight) = hl.weight {
+                span = span.weight(weight);
+            }
+            if (hl.font_scale - 1.0).abs() > 0.005 {
+                span = span.size(hl.resolved_size(host_size));
+            }
+            if hl.italic {
+                span = span.italic();
+            }
+            if hl.underline {
+                span = span.underline(hl.color.unwrap_or(theme.ink));
+            }
+            if let Some(bg) = hl.background {
+                span = span.bg(bg, hl.safe_radius(host_lh));
+            }
+        } else if let Some(bg) = hl.background {
+            span = span.bg(bg.alpha(0.55), 2.0);
+        }
+    }
+    if run.style.contains(RunStyle::SYNTAX) {
+        span = span.color(theme.muted);
+    }
+    span
+}

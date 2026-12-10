@@ -99,6 +99,8 @@ pub(crate) struct HistoryHunk {
     pub after: String,
 }
 
+type CachedHistoryHunks = (u64, u64, usize, Vec<HistoryHunk>);
+
 /// Transient modal state for the Local History Timeline drawer.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LocalHistoryUiState {
@@ -107,7 +109,7 @@ pub(crate) struct LocalHistoryUiState {
     pub diff_mode: HistoryDiffMode,
     /// Memoized `(snapshot_id, live_text_hash, live_len, hunks)` so `view()` never
     /// recomputes `O(N*M)` paragraph diffs on cursor blinks or hover frames.
-    cached_hunks: std::cell::RefCell<Option<(u64, u64, usize, Vec<HistoryHunk>)>>,
+    cached_hunks: std::cell::RefCell<Option<CachedHistoryHunks>>,
 }
 
 impl PartialEq for LocalHistoryUiState {

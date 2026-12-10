@@ -41,6 +41,18 @@ impl LiveWorkspace {
         Ok(Self::from_session(session, write_mode, allow_agent_review))
     }
 
+    /// Opens an unwatched placeholder workspace (for the Welcome launcher screen) without
+    /// allocating an OS recursive file watcher on a temporary directory.
+    pub(crate) fn open_unwatched(
+        root: &Path,
+        config: WorkspaceConfig,
+        write_mode: WriteMode,
+        allow_agent_review: bool,
+    ) -> Result<Self, WorkspaceError> {
+        let session = WorkspaceSession::open_unwatched(root, config)?;
+        Ok(Self::from_session(session, write_mode, allow_agent_review))
+    }
+
     /// Wraps an already-opened [`WorkspaceSession`] in a live control-plane server.
     #[must_use]
     pub(crate) fn from_session(

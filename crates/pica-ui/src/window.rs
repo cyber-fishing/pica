@@ -194,16 +194,14 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
     if !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.logo {
         if matches!(event.key, Key::Escape)
             && let Some(w) = state.windows.get_mut(&key)
-        {
-            if w.sub.tab_context_menu.take().is_some()
+            && (w.sub.tab_context_menu.take().is_some()
                 || w.sub.tab_overflow_open.take().is_some()
                 || w.sub.location_siblings.take().is_some()
                 || w.sub.quickfix_popover.take().is_some()
                 || w.sub.definition_popover.take().is_some()
-                || w.sub.move_to_workspace_modal.take().is_some()
-            {
-                return true;
-            }
+                || w.sub.move_to_workspace_modal.take().is_some())
+        {
+            return true;
         }
         if state
             .windows

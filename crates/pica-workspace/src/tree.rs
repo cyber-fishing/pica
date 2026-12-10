@@ -134,14 +134,10 @@ pub(crate) fn all_user_markdown_files(root: &Path) -> Vec<WorkspacePath> {
                 return false;
             };
             let lower = name.to_ascii_lowercase();
-            if name == ".git"
+            !(name == ".git"
                 || lower.starts_with(".pica-")
                 || lower == "node_modules"
-                || lower == "target"
-            {
-                return false;
-            }
-            true
+                || lower == "target")
         });
     let mut files: Vec<WorkspacePath> = builder
         .build()

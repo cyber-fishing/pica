@@ -1,0 +1,1925 @@
+//! Semantic block rendering, rich islands, editorial inline diffs, and container wrappers.
+
+#[allow(unused_imports)]
+use super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
+
+#[allow(clippy::too_many_lines)]
+pub(super) fn render_semantic_block(
+    ctx: &BlockRenderCtx<'_>,
+    block: &BlockSnapshot,
+    initial_prev_buf_end: BufferOffset,
+    caret_rendered: &mut bool,
+    mut overlays: Option<&mut Vec<El>>,
+) -> El {
+    let theme = ctx.theme;
+    let is_live = ctx.is_live;
+
+    // Detect block-level Callout or Quote container so multi-leaf callouts and
+    // blockquotes render as ONE cohesive card/rail rather than split per-leaf boxes.
+    let block_callout: Option<(String, Range<BufferOffset>)> = if is_live
+        && !block.leaves.is_empty()
+    {
+        let first = block.leaves[0].containers.iter().find_map(|c| match c {
+            Container::Callout { kind, range } => Some((kind.clone(), range.clone())),
+            _ => None,
+        });
+        first.filter(|(kind, range)| {
+                block.leaves.iter().all(|l| {
+                    l.containers.iter().any(|c| {
+                        matches!(c, Container::Callout { kind: k, range: r } if k == kind && r == range)
+                    })
+                })
+            })
+    } else {
+        None
+    };
+    let block_callout_kind = block_callout.as_ref().map(|(kind, _)| kind.clone());
+    let block_is_quote = is_live
+        && block_callout_kind.is_none()
+        && !block.leaves.is_empty()
+        && block
+            .leaves
+            .iter()
+            .all(|l| l.containers.iter().any(|c| matches!(c, Container::Quote)));
+    let skip_block_container = block_callout_kind.is_some() || block_is_quote;
+
+    let mut block_element = col()
+        .key(format!(
+            "{}{}",
+            ctx.key_prefix,
+            block_key(ctx.id, block.index)
+        ))
+        .w_full()
+        .gap(if is_live {
+            ctx.typography.leaf_spacing.max(0.0)
+        } else {
+            0.0
+        });
+    let mut collapsed_blank_only = is_live && !block.leaves.is_empty();
+    let all_blank_leaves = is_live
+        && !block.leaves.is_empty()
+        && block
+            .leaves
+            .iter()
+            .all(|l| matches!(l.kind, LeafKind::Blank));
+    if let Some(total_bytes) = block.oversized_bytes {
+        let kb = total_bytes.div_ceil(1024);
+        let notice = crate::i18n::text(
+            "editor.oversized_block_notice",
+            &[("kb".to_owned(), kb.to_string())],
+            &format!("Fast raw mode for oversized single block ({kb} KiB) — lossless Rope intact"),
+        );
+        block_element = block_element.child(
+            row()
+                .key(format!(
+                    "{}oversized-notice-{}",
+                    ctx.key_prefix, block.index
+                ))
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(5.0)
+                .radius(6.0)
+                .fill(theme.warning.alpha(if theme.dark { 0.12 } else { 0.09 }))
+                .border(
+                    1.0,
+                    theme.warning.alpha(if theme.dark { 0.28 } else { 0.24 }),
+                )
+                .child(
+                    text(notice)
+                        .w_full()
+                        .min_w(0.0)
+                        .font(TextStyle::new(11.5, 500.0).lh(16.0))
+                        .color(theme.warning)
+                        .wrap_anywhere(),
+                ),
+        );
+    }
+    let mut prev_buf_end = initial_prev_buf_end;
+    let leaf_count = block.leaves.len();
+
+    // Partition inline Agent review hunks anchored to THIS block:
+    // - Each hunk anchors to exactly ONE non-blank top-level block (eliminating
+    //   duplicate cards across multi-block section edits & BlankLines!).
+    // - Inside multi-leaf containers (e.g. a 7-item bullet list where only item #7
+    //   changed), attach single-leaf hunks directly to that changed leaf so the
+    //   diff comparison sits right next to the edited line instead of 6 items above.
+    let active_hunk_id = ctx.host.app.inline_review.active_hunk_id();
+    let inline_diff_mode = ctx.host.app.inline_review.view_mode();
+    let mut leaf_hunks_map: Vec<Vec<&crate::agent_inline_review::InlineHunkSnapshot>> =
+        vec![Vec::new(); leaf_count];
+    let mut block_level_hunks: Vec<&crate::agent_inline_review::InlineHunkSnapshot> = Vec::new();
+    if !ctx.inline_hunks.is_empty() {
+        for h in ctx.inline_hunks {
+            if hunk_anchor_block(ctx.document, h) != block.index {
+                continue;
+            }
+            if leaf_count > 1
+                && let Some(leaf_pos) = block.leaves.iter().position(|leaf| {
+                    matches!(
+                        leaf.kind,
+                        LeafKind::Paragraph | LeafKind::Heading { .. } | LeafKind::HtmlBlock
+                    ) && if h.range.is_empty() {
+                        h.range.start >= leaf.range.start && h.range.start <= leaf.range.end
+                    } else {
+                        h.range.start >= leaf.range.start && h.range.end <= leaf.range.end
+                    }
+                })
+            {
+                leaf_hunks_map[leaf_pos].push(h);
+                continue;
+            }
+            block_level_hunks.push(h);
+        }
+    }
+
+    for (leaf_idx, leaf) in block.leaves.iter().enumerate() {
+        let leaf_upper = if leaf_idx + 1 == leaf_count {
+            leaf.range.end.max(block.range.end)
+        } else {
+            leaf.range.end
+        };
+        let is_final_leaf = leaf_upper == ctx.document.text().end();
+        let caret_here = !*caret_rendered
+            && ctx.caret_buffer >= prev_buf_end
+            && (ctx.caret_buffer < leaf_upper || (is_final_leaf && ctx.caret_buffer == leaf_upper));
+        let leaf_revealed = !ctx.policy.is_read_only()
+            && (caret_here || range_touches_reveal(&leaf.range, ctx.reveal));
+
+        // Collapsible document-bottom Glossary Card for pure `*[Term]: Definition` blocks.
+        if is_live
+            && !leaf_revealed
+            && leaf_count == 1
+            && let Some(gl_block) = ctx.glossary.glossary_block_at(block.index)
+        {
+            let doc_id = ctx.id;
+            let wkey_tog = ctx.window_key.to_owned();
+            let wkey_edit = ctx.window_key.to_owned();
+            let expanded = ctx
+                .state
+                .window
+                .sub
+                .expanded_glossary_blocks
+                .contains(&(doc_id, gl_block.block_index));
+            let card = crate::definitions::glossary_block_card::<WorkbenchState>(
+                gl_block,
+                expanded,
+                ctx.policy.is_read_only(),
+                theme,
+                move |s, blk_idx, _| {
+                    if let Some(w) = s.windows.get_mut(&wkey_tog) {
+                        let pair = (doc_id, blk_idx);
+                        if !w.sub.expanded_glossary_blocks.remove(&pair) {
+                            w.sub.expanded_glossary_blocks.insert(pair);
+                        }
+                    }
+                },
+                move |s, offset, tx| {
+                    use crate::state::WindowHost as _;
+                    let _ = s.route(&wkey_edit, |w| {
+                        w.select_buffer_range(offset..offset, false);
+                    });
+                    tx.focus(EDITOR_KEY, false);
+                },
+            );
+            block_element = block_element.child(card);
+            prev_buf_end = leaf_upper;
+            continue;
+        }
+
+        // Hide raw Frontmatter text when Live card is active and cursor is outside.
+        if ctx.frontmatter_card_shown
+            && matches!(leaf.kind, LeafKind::Frontmatter)
+            && !leaf_revealed
+        {
+            prev_buf_end = leaf_upper;
+            continue;
+        }
+
+        // Collapse unrevealed single BlankLines separators in Live/Reading mode so
+        // `paragraph.margin_bottom` sets a crisp, book-like rhythm instead of adding
+        // a 26px+ empty paragraph chasm between every pair of paragraphs.
+        // Only reveal when the caret is genuinely inside the blank line (`caret_here`)
+        // or a non-empty selection spans across it — never when the caret merely sits
+        // at `leaf.range.end` (column 0 of the following paragraph!).
+        let blank_revealed = !ctx.policy.is_read_only()
+            && (caret_here
+                || ctx.reveal.iter().any(|sel| {
+                    !sel.is_empty() && sel.start < leaf.range.end && sel.end > leaf.range.start
+                }));
+        if is_live && !blank_revealed && matches!(leaf.kind, LeafKind::Blank) {
+            let raw_blank = ctx.document.text().slice(leaf.range.clone());
+            let newline_count = raw_blank.as_bytes().iter().filter(|&&b| b == b'\n').count();
+            let extra_blank_lines = newline_count.saturating_sub(1);
+            let spacer_h = (extra_blank_lines as f32) * 14.0;
+            block_element = block_element.child(
+                el().key(format!(
+                    "{}blank-sep-b{}-{}",
+                    ctx.key_prefix, block.index, leaf.index
+                ))
+                .w_full()
+                .h(spacer_h),
+            );
+            prev_buf_end = leaf_upper;
+            continue;
+        }
+        collapsed_blank_only = false;
+
+        // Live Thematic Break hairline.
+        if is_live && matches!(leaf.kind, LeafKind::ThematicBreak) && !leaf_revealed {
+            let hr = ctx.sheet.thematic_break;
+            block_element = block_element.child(
+                el().key(format!(
+                    "{}{}",
+                    ctx.key_prefix,
+                    crate::document::indexed_leaf_key(block.index, leaf.index)
+                ))
+                .w_full()
+                .py(hr.padding_y.max(4.0))
+                .child(
+                    el().w_full()
+                        .h(hr.border_bottom.max(1.0))
+                        .fill(hr.accent_color),
+                ),
+            );
+            prev_buf_end = leaf_upper;
+            continue;
+        }
+
+        // Live Block Math (`$$ ... $$`) via RaTeX direct rasterizer + stylesheet box metrics.
+        if ctx.math_enabled && matches!(leaf.kind, LeafKind::MathBlock) && !leaf_revealed {
+            let raw = ctx
+                .document
+                .text()
+                .slice(leaf.content_range.clone())
+                .to_string();
+            let body = raw
+                .trim()
+                .strip_prefix("$$")
+                .and_then(|s| s.strip_suffix("$$"))
+                .unwrap_or(raw.as_str())
+                .trim();
+            let blk_idx = block.index;
+            let rel_off = leaf
+                .content_range
+                .start
+                .get()
+                .saturating_sub(block.range.start.get());
+            let eq_label = ctx
+                .math_block_numbers
+                .get(&leaf.content_range.start.get())
+                .or_else(|| ctx.math_block_numbers.get(&leaf.range.start.get()))
+                .or_else(|| ctx.math_block_numbers.get(&block.range.start.get()))
+                .map(String::as_str);
+            let eq_key = eq_label.map(|_| {
+                format!(
+                    "{}math-eq-num-b{}-{}",
+                    ctx.key_prefix, block.index, leaf.index
+                )
+            });
+            let math_el = block_math_element_styled_numbered(
+                &ctx.host.app.islands.math,
+                body,
+                theme,
+                &ctx.sheet,
+                ctx.scale,
+                eq_label,
+                eq_key,
+            )
+            .key(format!(
+                "{}{}",
+                ctx.key_prefix,
+                crate::document::indexed_leaf_key(block.index, leaf.index)
+            ))
+            .cursor(Cursor::Pointer)
+            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                let k = WorkbenchState::event_key(tx).to_owned();
+                s.route(&k, |w| {
+                    if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
+                        w.select_buffer_range(at..at, false);
+                    }
+                });
+                tx.focus(EDITOR_KEY, false);
+            });
+            block_element = block_element.child(wrap_containers(
+                block.index,
+                block.range.start,
+                leaf,
+                math_el,
+                theme,
+                is_live,
+                skip_block_container,
+            ));
+            prev_buf_end = leaf_upper;
+            continue;
+        }
+
+        // Live Mermaid Diagram (`rune-mermaid` GPU vectors + ZoomPan + click-to-edit).
+        if ctx.mermaid_enabled
+            && !leaf_revealed
+            && let LeafKind::CodeBlock {
+                language: Some(lang),
+            } = &leaf.kind
+            && is_mermaid_language(lang)
+        {
+            let (code, _) =
+                extract_fenced_code_body_with_start(ctx.document.text(), &leaf.content_range);
+            let dkey = format!("mermaid-{:?}-{}", ctx.id, leaf.content_range.start.get());
+            let zkey = dkey.clone();
+            let wkey_z = ctx.window_key.to_owned();
+            let current_zoom = ctx.state.window.sub.mermaid_zoom.get(&dkey);
+            let click_at = leaf.content_range.start;
+            let diagram = ctx
+                .host
+                .app
+                .islands
+                .mermaid
+                .render_zoomable_card_editable::<WorkbenchState>(
+                    &dkey,
+                    &code,
+                    theme,
+                    ctx.avail_width,
+                    current_zoom,
+                    move |s| {
+                        s.windows
+                            .get_mut(&wkey_z)
+                            .unwrap_or_else(|| unreachable!("window exists"))
+                            .sub
+                            .mermaid_zoom
+                            .get_mut(&zkey)
+                    },
+                    move |s, tx| {
+                        let k = WorkbenchState::event_key(tx).to_owned();
+                        s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
+                        tx.focus(EDITOR_KEY, false);
+                    },
+                );
+            block_element = block_element.child(wrap_containers(
+                block.index,
+                block.range.start,
+                leaf,
+                diagram,
+                theme,
+                is_live,
+                skip_block_container,
+            ));
+            prev_buf_end = leaf_upper;
+            continue;
+        }
+
+        // Live Interactive 2D GFM Table (`TableModel` + anchored `TableMenuState`).
+        // Stays a crisp 2D grid even while actively editing inside a single cell!
+        if is_live
+            && matches!(leaf.kind, LeafKind::Table)
+            && let Some(table_view) = TableView::at(ctx.document.syntax(), leaf.content_range.start)
+        {
+            let active_cell_edit = if leaf_revealed {
+                build_active_table_cell(ctx, leaf, &table_view)
+            } else {
+                None
+            };
+            if !leaf_revealed || active_cell_edit.is_some() {
+                if active_cell_edit.is_some() {
+                    *caret_rendered = true;
+                }
+                let proj_runs: Vec<pica_editor::Run> = leaf
+                    .runs
+                    .iter()
+                    .map(|r| pica_editor::Run {
+                        range: r.range.clone(),
+                        style: r.style,
+                        class: r.class,
+                        link: r.link.clone(),
+                    })
+                    .collect();
+                let model = TableModel::from_table(
+                    ctx.document.text(),
+                    &table_view,
+                    &proj_runs,
+                    ctx.document.revision(),
+                );
+                let callbacks = make_table_callbacks(ctx.window_key);
+                let table_math =
+                    ctx.math_enabled
+                        .then_some(crate::rich_islands::TableMathContext {
+                            store: &ctx.host.app.islands.math,
+                            scale: ctx.scale,
+                        });
+                let table_el = table_island_view_with_edit(
+                    &model,
+                    &ctx.state.window.sub.table_menu,
+                    theme,
+                    callbacks,
+                    overlays.as_deref_mut(),
+                    ctx.table_ops_enabled,
+                    active_cell_edit.as_ref(),
+                    table_math,
+                    Some(ctx.glossary),
+                    Some(&ctx.sheet),
+                );
+                block_element = block_element.child(wrap_containers(
+                    block.index,
+                    block.range.start,
+                    leaf,
+                    table_el,
+                    theme,
+                    is_live,
+                    skip_block_container,
+                ));
+                prev_buf_end = leaf_upper;
+                continue;
+            }
+        }
+
+        // Tree-sitter fenced-code highlight spans (when enabled & ready), anchored at
+        // the exact buffer offset right after the opening fence line.
+        let code_highlights: Option<Vec<(Range<BufferOffset>, Color)>> = if ctx.highlight_enabled
+            && let LeafKind::CodeBlock {
+                language: Some(lang),
+            } = &leaf.kind
+        {
+            let (code, body_start) =
+                extract_fenced_code_body_with_start(ctx.document.text(), &leaf.content_range);
+            CodeSource::from_plain(&code, body_start).and_then(|src| {
+                let (_, slot) =
+                    ctx.host
+                        .app
+                        .islands
+                        .highlight
+                        .lookup(&src, lang, ctx.document.revision())?;
+                match slot {
+                    HighlightSlot::Ready(scopes) => Some(
+                        scopes
+                            .iter()
+                            .flat_map(|sp| src.map_scope(&sp.range, sp.scope))
+                            .map(|b| (b.range, theme.syntax.code_scope_color(b.scope, theme.ink)))
+                            .collect(),
+                    ),
+                    _ => None,
+                }
+            })
+        } else {
+            None
+        };
+
+        // Native inline math widgets (`$...$`) + interactive footnote chips (`[^id]`)
+        // replacing their source spans via `InlineBox` on a per-span basis (matching
+        // inline bold/code so editing a neighboring word never collapses formulas!).
+        let mut inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)> =
+            if ctx.math_enabled && is_live {
+                let raw_runs: Vec<pica_editor::Run> = leaf
+                    .runs
+                    .iter()
+                    .map(|r| pica_editor::Run {
+                        range: r.range.clone(),
+                        style: r.style,
+                        class: r.class,
+                        link: r.link.clone(),
+                    })
+                    .collect();
+                let leaf_math_size = ctx.sheet.inline_math_size(&leaf.kind);
+                let leaf_math_color = ctx.sheet.block_for_leaf(&leaf.kind).color;
+                inline_math_spans(ctx.document.text(), &raw_runs)
+                    .into_iter()
+                    .filter_map(|sp| {
+                        if !ctx.policy.is_read_only() && range_touches_reveal(&sp.range, ctx.reveal)
+                        {
+                            return None;
+                        }
+                        let body_src = ctx.document.text().slice(sp.body.clone()).to_string();
+                        let (w, h, baseline, el) = inline_math_box_sized(
+                            &ctx.host.app.islands.math,
+                            &body_src,
+                            leaf_math_size,
+                            leaf_math_color,
+                            ctx.scale,
+                        )?;
+                        let blk_idx = block.index;
+                        let rel_off = sp.body.start.get().saturating_sub(block.range.start.get());
+                        let clickable = el.cursor(Cursor::Pointer).on_press_tx(
+                            move |s: &mut WorkbenchState, tx| {
+                                let k = WorkbenchState::event_key(tx).to_owned();
+                                s.route(&k, |w| {
+                                    if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
+                                        w.select_buffer_range(at..at, false);
+                                    }
+                                });
+                                tx.focus(EDITOR_KEY, false);
+                            },
+                        );
+                        let math_key = format!(
+                            "inline-math-{}-{}",
+                            sp.range.start.get(),
+                            sp.range.end.get()
+                        );
+                        Some((
+                            sp.range,
+                            w + 4.0,
+                            h,
+                            baseline,
+                            row().key(math_key).px(2.0).items_center().child(clickable),
+                        ))
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        if is_live {
+            let mut fn_groups: Vec<(Range<BufferOffset>, String)> = Vec::new();
+            for r in &leaf.runs {
+                if r.style.contains(RunStyle::FOOTNOTE_REF) {
+                    if let Some((last_r, last_txt)) = fn_groups.last_mut()
+                        && last_r.end == r.range.start
+                    {
+                        last_r.end = r.range.end;
+                        last_txt.push_str(&r.text);
+                    } else {
+                        fn_groups.push((r.range.clone(), r.text.clone()));
+                    }
+                }
+            }
+            let host_font_sz = leaf_font(leaf, is_live, block_is_quote, theme, &ctx.sheet).size;
+            for (fn_idx, (fn_range, fn_raw)) in fn_groups.into_iter().enumerate() {
+                if !ctx.policy.is_read_only() && range_touches_reveal(&fn_range, ctx.reveal) {
+                    continue;
+                }
+                let id = fn_raw
+                    .trim()
+                    .strip_prefix("[^")
+                    .and_then(|s| s.strip_suffix(']'))
+                    .unwrap_or(fn_raw.trim())
+                    .to_owned();
+                if id.is_empty() {
+                    continue;
+                }
+                let def = ctx.glossary.footnote(&id);
+                let number = def.and_then(|d| d.number);
+                let body = def.map(|d| d.body_markdown.clone()).unwrap_or_default();
+                let def_offset = def.map(|d| d.range.start);
+                let anchor_key = format!(
+                    "{}footnote-ref-b{}-l{}-{fn_idx}",
+                    ctx.key_prefix, block.index, leaf.index
+                );
+                let wkey_fn = ctx.window_key.to_owned();
+                let (w, h, baseline, pill) =
+                    crate::definitions::footnote_chip_widget::<WorkbenchState>(
+                        anchor_key,
+                        id,
+                        number,
+                        body,
+                        def_offset,
+                        host_font_sz,
+                        theme,
+                        move |s, pop, _| {
+                            if let Some(w) = s.windows.get_mut(&wkey_fn) {
+                                toggle_definition_popover(&mut w.sub.definition_popover, pop);
+                            }
+                        },
+                    );
+                inline_replacements.push((fn_range, w, h, baseline, pill));
+            }
+        }
+
+        // Collect ALL overlapping diagnostics on this leaf (exact buffer spans + localized summary).
+        let leaf_diags: Vec<(
+            usize,
+            Range<BufferOffset>,
+            pica_markdown::DiagnosticSeverity,
+            &'static str,
+            String,
+        )> = ctx
+            .active_diags
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| {
+                r.diagnostic.span.start < leaf.range.end && r.diagnostic.span.end > leaf.range.start
+            })
+            .map(|(idx, r)| {
+                (
+                    idx,
+                    r.diagnostic.span.clone(),
+                    r.diagnostic.severity,
+                    r.diagnostic.code.as_str(),
+                    crate::i18n::diagnostic_message(&r.diagnostic),
+                )
+            })
+            .collect();
+
+        let glossary_for_leaf = (is_live
+            && !leaf_revealed
+            && matches!(leaf.kind, LeafKind::Paragraph)
+            && !ctx.glossary.entries.is_empty())
+        .then_some((ctx.glossary, block.index, ctx.key_prefix, ctx.window_key));
+
+        let display = leaf_display(
+            leaf,
+            caret_here.then_some(ctx.caret_buffer),
+            ctx.policy,
+            &ctx.selection_buffer,
+            ctx.find_matches,
+            ctx.agent_ranges,
+            &leaf_diags,
+            code_highlights.as_deref(),
+            inline_replacements,
+            glossary_for_leaf,
+            ctx.preedit,
+            theme,
+            &ctx.sheet,
+        );
+        *caret_rendered |= display.caret_at.is_some();
+
+        let empty_callout_title = leaf_idx == 0
+            && block_callout_kind.is_some()
+            && !leaf_revealed
+            && display.text.trim().is_empty();
+
+        // Check local media embeds on this single leaf via CST (supports standalone
+        // `![](img.png)` empty alt, `![alt](img.png)`, reference images, `<img src="...">`,
+        // AND prose paragraphs with inline images like `如下所示：\n![](img.png)`).
+        let (leaf_embeds, is_standalone_media) = if ctx.note_media_enabled {
+            leaf_media_embeds(ctx.document, leaf)
+        } else {
+            (Vec::new(), false)
+        };
+
+        let mut rendered_leaf = if !leaf_revealed
+            && is_standalone_media
+            && let Some(embed) = leaf_embeds.first()
+        {
+            // Standalone media embed: render the crisp media card directly without
+            // duplicating alt text above it; clicking non-interactive area reveals source.
+            let slot = ctx
+                .host
+                .app
+                .islands
+                .media
+                .snapshot(ctx.doc_rel, &embed.destination);
+            let media_cbs = make_media_callbacks(ctx);
+            let card = media_island_view(
+                ctx.doc_rel,
+                embed,
+                slot.as_ref(),
+                theme,
+                ctx.avail_width,
+                &media_cbs,
+            );
+            let click_at = leaf.range.start;
+            let is_player = matches!(
+                slot,
+                Some(crate::rich_islands::MediaSlot::PlayerReady { .. })
+            );
+            if is_player {
+                card
+            } else {
+                col()
+                    .key(format!(
+                        "{}{}",
+                        ctx.key_prefix,
+                        crate::document::indexed_leaf_key(block.index, leaf.index)
+                    ))
+                    .w_full()
+                    .cursor(Cursor::Pointer)
+                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                        let k = WorkbenchState::event_key(tx).to_owned();
+                        s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
+                        tx.focus(EDITOR_KEY, false);
+                    })
+                    .child(card)
+            }
+        } else {
+            let code_copy_info = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
+                let (code_body, _) =
+                    extract_fenced_code_body_with_start(ctx.document.text(), &leaf.content_range);
+                let copied = ctx
+                    .state
+                    .window
+                    .copied_code_block
+                    .is_some_and(|(doc_id, blk, _)| doc_id == ctx.id && blk == block.index);
+                Some((ctx.id, code_body, copied))
+            } else {
+                None
+            };
+            let source_start_line = (!is_live)
+                .then(|| ctx.document.text().offset_to_point(leaf.range.start).row as usize + 1);
+            let mut base = leaf_element(
+                ctx.key_prefix,
+                block.index,
+                leaf,
+                display,
+                theme,
+                &ctx.sheet,
+                is_live,
+                leaf_revealed,
+                block_is_quote,
+                ctx.caret.clone(),
+                &leaf_diags,
+                Some(ctx.window_key),
+                code_copy_info,
+                source_start_line,
+            );
+            // Floating anchored formula preview card beneath a revealed math block or
+            // math-bearing leaf so users see real-time RaTeX rendering with ZERO vertical jump!
+            if ctx.math_enabled
+                && is_live
+                && leaf_revealed
+                && let Some(ref mut ov) = overlays
+                && let Some(preview) = build_live_math_edit_preview(ctx, block.index, leaf)
+            {
+                let anchor_k = format!(
+                    "{}{}",
+                    ctx.key_prefix,
+                    crate::document::indexed_leaf_key(block.index, leaf.index)
+                );
+                ov.push(
+                    crate::theme::frosted_surface(preview, theme, 8.0)
+                        .anchored_fit(anchor_k, rune::Side::Bottom, rune::Align::Start, 6.0)
+                        .anchored_margin(8.0),
+                );
+            }
+            if !leaf_embeds.is_empty() {
+                let media_cbs = make_media_callbacks(ctx);
+                let mut stack = col().w_full().gap(8.0).child(base);
+                for embed in &leaf_embeds {
+                    let slot = ctx
+                        .host
+                        .app
+                        .islands
+                        .media
+                        .snapshot(ctx.doc_rel, &embed.destination);
+                    stack = stack.child(media_island_view(
+                        ctx.doc_rel,
+                        embed,
+                        slot.as_ref(),
+                        theme,
+                        ctx.avail_width,
+                        &media_cbs,
+                    ));
+                }
+                base = stack;
+            }
+            base
+        };
+
+        // Style the first leaf of a Live callout block as a crisp bold accent title,
+        // synthesizing a default title ("Note", "Tip", "Warning", ...) when none was written.
+        if leaf_idx == 0
+            && let Some(kind) = &block_callout_kind
+        {
+            let family = CalloutFamily::from_kind(kind);
+            let (accent, _) = theme.callout_colors(family);
+            let badge = match family {
+                CalloutFamily::Info => "ⓘ",
+                CalloutFamily::Success => "✦",
+                CalloutFamily::Warning => "⚠",
+                CalloutFamily::Danger => "×",
+            };
+            let title_content = if empty_callout_title {
+                let blk_idx = block.index;
+                let rel_off = leaf
+                    .content_range
+                    .start
+                    .get()
+                    .saturating_sub(block.range.start.get());
+                text(callout_default_title(kind))
+                    .key(format!(
+                        "{}{}",
+                        ctx.key_prefix,
+                        crate::document::indexed_leaf_key(block.index, leaf.index)
+                    ))
+                    .font(TextStyle::new(theme.body.size, 650.0).lh(theme.body.line_height))
+                    .color(accent)
+                    .cursor(Cursor::Pointer)
+                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                        let k = WorkbenchState::event_key(tx).to_owned();
+                        s.route(&k, |w| {
+                            if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
+                                w.select_buffer_range(at..at, false);
+                            }
+                        });
+                        tx.focus(EDITOR_KEY, false);
+                    })
+            } else {
+                rendered_leaf
+            };
+            rendered_leaf = row()
+                .w_full()
+                .gap(8.0)
+                .items_center()
+                .child(
+                    text(badge)
+                        .font(TextStyle::new(14.0, 650.0).lh(20.0))
+                        .color(accent),
+                )
+                .child(el().grow(1.0).min_w(0.0).child(title_content));
+        }
+
+        let mut leaf_node = wrap_containers(
+            block.index,
+            block.range.start,
+            leaf,
+            rendered_leaf,
+            theme,
+            is_live,
+            skip_block_container,
+        );
+        if !leaf_hunks_map[leaf_idx].is_empty() {
+            let lh = &leaf_hunks_map[leaf_idx];
+            let is_active = active_hunk_id.is_some_and(|aid| lh.iter().any(|h| h.id == aid));
+            leaf_node =
+                wrap_block_with_inline_review(leaf_node, lh, is_active, inline_diff_mode, theme);
+        }
+        block_element = block_element.child(leaf_node);
+        prev_buf_end = leaf_upper;
+    }
+
+    let mut outer_box = block
+        .leaves
+        .first()
+        .map_or(ctx.sheet.paragraph, |l| ctx.sheet.block_for_leaf(&l.kind));
+    if let Some(kind) = block_callout_kind {
+        let family = CalloutFamily::from_kind(&kind);
+        let (accent, default_fill) = theme.callout_colors(family);
+        let cb = ctx.sheet.callout;
+        outer_box = cb;
+        let fill = cb.background.unwrap_or(default_fill);
+        block_element = col()
+            .w_full()
+            .min_w(0.0)
+            .px(cb.padding_x)
+            .py(cb.padding_y)
+            .radius(cb.radius)
+            .fill(fill)
+            .border_sides([0.0, 0.0, 0.0, cb.border_left.max(3.0)], accent.alpha(0.82))
+            .child(block_element);
+    } else if block_is_quote {
+        let qb = ctx.sheet.quote;
+        outer_box = qb;
+        let mut q = col()
+            .w_full()
+            .min_w(0.0)
+            .pl(qb.padding_x)
+            .pr(qb.padding_x.min(16.0))
+            .py(qb.padding_y)
+            .radius(qb.radius);
+        if let Some(bg) = qb.background {
+            q = q.fill(bg);
+        } else {
+            q = q.fill(theme.sunken.alpha(if theme.dark { 0.30 } else { 0.38 }));
+        }
+        if qb.border_left > 0.0 {
+            q = q.border_sides([0.0, 0.0, 0.0, qb.border_left], qb.accent_color);
+        }
+        block_element = q.child(block_element);
+    }
+    if !block_level_hunks.is_empty() {
+        let is_active =
+            active_hunk_id.is_some_and(|aid| block_level_hunks.iter().any(|h| h.id == aid));
+        block_element = wrap_block_with_inline_review(
+            block_element,
+            &block_level_hunks,
+            is_active,
+            inline_diff_mode,
+            theme,
+        );
+    }
+    let mt = if is_live && !collapsed_blank_only && !all_blank_leaves {
+        outer_box.effective_margin_top(block.index == 0)
+    } else {
+        0.0
+    };
+    let mb = if is_live && !collapsed_blank_only && !all_blank_leaves {
+        outer_box.margin_bottom
+    } else {
+        0.0
+    };
+    if mt > 0.0 || mb > 0.0 {
+        block_element = col().w_full().pt(mt).pb(mb).child(block_element);
+    }
+    block_element
+}
+
+/// Resolves the single canonical top-level block index that owns an inline
+/// Agent review card, skipping leading `BlankLines` so multi-block edits never
+/// duplicate cards across headings, blank separators, and following paragraphs.
+pub(super) fn hunk_anchor_block(
+    doc: &pica_editor::DocumentSession,
+    hunk: &crate::agent_inline_review::InlineHunkSnapshot,
+) -> usize {
+    let syntax = doc.syntax();
+    let count = syntax.top_level_count();
+    if count == 0 {
+        return 0;
+    }
+    let mut idx = syntax
+        .top_level_index_at(hunk.range.start)
+        .unwrap_or_else(|| count.saturating_sub(1));
+    while idx + 1 < count
+        && syntax.top_level_kind(idx) == Some(pica_markdown::SyntaxKind::BlankLines)
+        && syntax
+            .top_level_range(idx)
+            .is_some_and(|r| r.end < hunk.range.end)
+    {
+        idx += 1;
+    }
+    idx
+}
+
+pub(super) fn clamp_diff_preview(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut truncated = false;
+    for (line_idx, line) in raw.trim().lines().enumerate() {
+        if line_idx >= 4 || out.chars().count() >= max_chars {
+            truncated = true;
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        for ch in line.chars() {
+            if out.chars().count() >= max_chars {
+                truncated = true;
+                break;
+            }
+            out.push(ch);
+        }
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
+pub(super) fn build_editorial_unified_diff(
+    first_id: u64,
+    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    theme: WorkbenchTheme,
+) -> Option<El> {
+    use crate::agent_inline_review::{DiffOp, diff_editorial_tokens};
+
+    let mut before_all = String::new();
+    let mut after_all = String::new();
+    for h in hunks {
+        if !before_all.is_empty() && !h.before_text.is_empty() {
+            before_all.push(' ');
+        }
+        before_all.push_str(h.before_text.trim());
+        if !after_all.is_empty() && !h.after_text.is_empty() {
+            after_all.push(' ');
+        }
+        after_all.push_str(h.after_text.trim());
+    }
+    let before_clamped = clamp_diff_preview(&before_all, 260);
+    let after_clamped = clamp_diff_preview(&after_all, 260);
+    let ops = diff_editorial_tokens(&before_clamped, &after_clamped);
+    if ops.is_empty() {
+        return None;
+    }
+
+    let mut text_buf = String::new();
+    let mut spans = Vec::new();
+    let mut strikes = Vec::new();
+    let del_bg = theme.error.alpha(if theme.dark { 0.14 } else { 0.10 });
+    let ins_bg = theme.saved.alpha(if theme.dark { 0.16 } else { 0.12 });
+    for op in ops {
+        match op {
+            DiffOp::Equal(s) => {
+                let start = text_buf.len();
+                text_buf.push_str(&s);
+                let end = text_buf.len();
+                spans.push(Span::new(start, end).color(theme.muted));
+            }
+            DiffOp::Delete(s) => {
+                let start = text_buf.len();
+                text_buf.push_str(&s);
+                let end = text_buf.len();
+                spans.push(
+                    Span::new(start, end)
+                        .color(theme.error.alpha(0.88))
+                        .bg(del_bg, 3.0),
+                );
+                strikes.push((start, end, Some(theme.error.alpha(0.65))));
+            }
+            DiffOp::Insert(s) => {
+                let start = text_buf.len();
+                text_buf.push_str(&s);
+                let end = text_buf.len();
+                spans.push(
+                    Span::new(start, end)
+                        .color(theme.ink)
+                        .weight(520.0)
+                        .bg(ins_bg, 3.0),
+                );
+            }
+        }
+    }
+
+    Some(
+        col()
+            .key(format!("agent-hunk-diff-{first_id}"))
+            .w_full()
+            .min_w(0.0)
+            .px(10.0)
+            .py(8.0)
+            .radius(6.0)
+            .fill(theme.canvas.alpha(if theme.dark { 0.72 } else { 0.88 }))
+            .border(1.0, theme.rule.alpha(0.45))
+            .clip_rounded(6.0)
+            .child(
+                text(text_buf)
+                    .font(TextStyle::new(13.0, 420.0).lh(22.0))
+                    .color(theme.muted)
+                    .spans(spans)
+                    .strikes(strikes)
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            ),
+    )
+}
+
+pub(super) fn build_editorial_split_diff(
+    first_id: u64,
+    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    theme: WorkbenchTheme,
+) -> Option<El> {
+    use crate::agent_inline_review::{DiffOp, diff_editorial_tokens};
+
+    let mut before_all = String::new();
+    let mut after_all = String::new();
+    for h in hunks {
+        if !before_all.is_empty() && !h.before_text.is_empty() {
+            before_all.push(' ');
+        }
+        before_all.push_str(h.before_text.trim());
+        if !after_all.is_empty() && !h.after_text.is_empty() {
+            after_all.push(' ');
+        }
+        after_all.push_str(h.after_text.trim());
+    }
+    let before_clamped = clamp_diff_preview(&before_all, 240);
+    let after_clamped = clamp_diff_preview(&after_all, 240);
+    let ops = diff_editorial_tokens(&before_clamped, &after_clamped);
+    if ops.is_empty() {
+        return None;
+    }
+
+    let mut left_text = String::new();
+    let mut left_spans = Vec::new();
+    let mut left_strikes = Vec::new();
+    let mut right_text = String::new();
+    let mut right_spans = Vec::new();
+    let del_bg = theme.error.alpha(if theme.dark { 0.14 } else { 0.10 });
+    let ins_bg = theme.saved.alpha(if theme.dark { 0.16 } else { 0.12 });
+
+    for op in ops {
+        match op {
+            DiffOp::Equal(s) => {
+                let ls = left_text.len();
+                left_text.push_str(&s);
+                left_spans.push(Span::new(ls, left_text.len()).color(theme.muted));
+
+                let rs = right_text.len();
+                right_text.push_str(&s);
+                right_spans.push(Span::new(rs, right_text.len()).color(theme.muted));
+            }
+            DiffOp::Delete(s) => {
+                let ls = left_text.len();
+                left_text.push_str(&s);
+                let le = left_text.len();
+                left_spans.push(
+                    Span::new(ls, le)
+                        .color(theme.error.alpha(0.90))
+                        .bg(del_bg, 3.0),
+                );
+                left_strikes.push((ls, le, Some(theme.error.alpha(0.65))));
+            }
+            DiffOp::Insert(s) => {
+                let rs = right_text.len();
+                right_text.push_str(&s);
+                let re = right_text.len();
+                right_spans.push(
+                    Span::new(rs, re)
+                        .color(theme.ink)
+                        .weight(520.0)
+                        .bg(ins_bg, 3.0),
+                );
+            }
+        }
+    }
+    if left_text.is_empty() {
+        left_text.push('—');
+    }
+    if right_text.is_empty() {
+        right_text.push('—');
+    }
+
+    let before_col = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(4.0)
+        .px(10.0)
+        .py(8.0)
+        .child(
+            text(crate::i18n::tr("review.inline_before_label"))
+                .font(TextStyle::new(10.5, 520.0).lh(14.0))
+                .color(theme.muted.alpha(0.75))
+                .truncate()
+                .min_w(0.0),
+        )
+        .child(
+            text(left_text)
+                .font(TextStyle::new(12.5, 420.0).lh(21.0))
+                .color(theme.muted)
+                .spans(left_spans)
+                .strikes(left_strikes)
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
+        );
+
+    let after_col = col()
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(4.0)
+        .px(10.0)
+        .py(8.0)
+        .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule.alpha(0.45))
+        .child(
+            text(crate::i18n::tr("review.inline_after_label"))
+                .font(TextStyle::new(10.5, 520.0).lh(14.0))
+                .color(theme.muted.alpha(0.75))
+                .truncate()
+                .min_w(0.0),
+        )
+        .child(
+            text(right_text)
+                .font(TextStyle::new(12.5, 420.0).lh(21.0))
+                .color(theme.ink)
+                .spans(right_spans)
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
+        );
+
+    Some(
+        row()
+            .key(format!("agent-hunk-split-{first_id}"))
+            .w_full()
+            .min_w(0.0)
+            .radius(6.0)
+            .fill(theme.canvas.alpha(if theme.dark { 0.78 } else { 0.92 }))
+            .border(1.0, theme.rule.alpha(0.48))
+            .clip_rounded(6.0)
+            .items_start()
+            .child(before_col)
+            .child(after_col),
+    )
+}
+
+pub(super) fn wrap_block_with_inline_review(
+    block_el: El,
+    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    is_active: bool,
+    mode: crate::agent_inline_review::InlineDiffViewMode,
+    theme: WorkbenchTheme,
+) -> El {
+    let first_id = hunks[0].id;
+    let ids_keep: Vec<u64> = hunks.iter().map(|h| h.id).collect();
+    let ids_revert = ids_keep.clone();
+    let badge_text = if hunks.len() == 1 {
+        hunks[0].client.clone()
+    } else {
+        crate::i18n::text(
+            "review.inline_edits_badge",
+            &[
+                ("client".to_owned(), hunks[0].client.clone()),
+                ("count".to_owned(), hunks.len().to_string()),
+            ],
+            &format!("{} · {} edits", hunks[0].client, hunks.len()),
+        )
+    };
+    let undo_label = crate::i18n::tr("review.inline_undo");
+    let keep_label = crate::i18n::tr("review.inline_keep");
+
+    let header = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .child(
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(el().size(5.0, 5.0).radius(2.5).fill(if is_active {
+                    theme.accent
+                } else {
+                    theme.muted.alpha(0.45)
+                }))
+                .child(
+                    text(badge_text)
+                        .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                        .color(theme.muted),
+                ),
+        )
+        .child(
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(
+                    row()
+                        .key(format!("agent-hunk-revert-{first_id}"))
+                        .role("button")
+                        .label(undo_label.clone())
+                        .focusable(true)
+                        .h(20.0)
+                        .px(8.0)
+                        .center()
+                        .radius(4.0)
+                        .cursor(Cursor::Pointer)
+                        .fill(Color::TRANSPARENT)
+                        .hover(theme.error.alpha(if theme.dark { 0.16 } else { 0.10 }))
+                        .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                            let _ =
+                                crate::workbench_host::inline_review_revert_hunks(s, &ids_revert);
+                        })
+                        .child(
+                            text(undo_label)
+                                .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                                .color(theme.muted)
+                                .a11y_hidden(),
+                        ),
+                )
+                .child(
+                    row()
+                        .key(format!("agent-hunk-keep-{first_id}"))
+                        .role("button")
+                        .label(keep_label.clone())
+                        .focusable(true)
+                        .h(20.0)
+                        .px(8.0)
+                        .center()
+                        .radius(4.0)
+                        .cursor(Cursor::Pointer)
+                        .fill(theme.hover)
+                        .hover(theme.active_tab)
+                        .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                            crate::workbench_host::inline_review_keep_hunks(s, &ids_keep);
+                        })
+                        .child(
+                            text(keep_label)
+                                .font(TextStyle::new(11.0, 520.0).lh(14.0))
+                                .color(theme.ink)
+                                .a11y_hidden(),
+                        ),
+                ),
+        );
+
+    if matches!(mode, crate::agent_inline_review::InlineDiffViewMode::Clean) {
+        return col()
+            .key(format!("agent-hunk-card-{first_id}"))
+            .w_full()
+            .gap(6.0)
+            .py(4.0)
+            .child(
+                row()
+                    .w_full()
+                    .pb(4.0)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.35))
+                    .child(header),
+            )
+            .child(block_el);
+    }
+
+    let mut card = col()
+        .key(format!("agent-hunk-card-{first_id}"))
+        .w_full()
+        .gap(8.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(8.0)
+        .fill(theme.sunken.alpha(if theme.dark { 0.58 } else { 0.65 }))
+        .border(
+            1.0,
+            if is_active {
+                theme.ink.alpha(if theme.dark { 0.22 } else { 0.16 })
+            } else {
+                theme.rule.alpha(0.55)
+            },
+        )
+        .child(header);
+
+    match mode {
+        crate::agent_inline_review::InlineDiffViewMode::Inline => {
+            if let Some(diff_el) = build_editorial_unified_diff(first_id, hunks, theme) {
+                card = card.child(diff_el);
+            }
+        }
+        crate::agent_inline_review::InlineDiffViewMode::Split => {
+            if let Some(split_el) = build_editorial_split_diff(first_id, hunks, theme) {
+                card = card.child(split_el);
+            }
+        }
+        crate::agent_inline_review::InlineDiffViewMode::Clean => {}
+    }
+
+    card.child(block_el)
+}
+
+pub(super) fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<WorkbenchState> {
+    let doc_rev = ctx.document.revision();
+    let retry_path = ctx.doc_path.cloned();
+    MediaCallbacks::<WorkbenchState> {
+        on_toggle_play: Rc::new(|s, doc, dest, _| {
+            if let Some(player) = s.app.islands.media.player(&doc, &dest) {
+                player.toggle_play();
+            }
+        }),
+        on_seek: Rc::new(|s, doc, dest, frac, done, _| {
+            if let Some(player) = s.app.islands.media.player(&doc, &dest) {
+                player.seek_fraction(frac, !done);
+            }
+        }),
+        on_toggle_mute: Rc::new(|s, doc, dest, _| {
+            if let Some(player) = s.app.islands.media.player(&doc, &dest) {
+                player.toggle_mute();
+            }
+        }),
+        on_volume: Rc::new(|s, doc, dest, vol, _| {
+            if let Some(player) = s.app.islands.media.player(&doc, &dest) {
+                player.set_volume(vol);
+            }
+        }),
+        on_retry: Rc::new(move |s, doc, dest, _| {
+            if let Some(path) = &retry_path {
+                s.app.islands.media.retry(
+                    &doc,
+                    &dest,
+                    doc_rev,
+                    &s.workspace.media_files(path),
+                    IMAGE_BOX_POINTS,
+                );
+            }
+        }),
+        on_key: Rc::new(|s, doc, dest, ev, tx| {
+            let Some(player) = s.app.islands.media.player(&doc, &dest) else {
+                return false;
+            };
+            match handle_media_key(&player, ev) {
+                crate::rich_islands::media::MediaKeyOutcome::Handled => true,
+                crate::rich_islands::media::MediaKeyOutcome::Dismissed => {
+                    let k = WorkbenchState::event_key(tx).to_owned();
+                    if let Some(w) = s.windows.get_mut(&k) {
+                        w.media_player_focus_index = None;
+                    }
+                    tx.focus(EDITOR_KEY, false);
+                    true
+                }
+                crate::rich_islands::media::MediaKeyOutcome::Ignored => false,
+            }
+        }),
+    }
+}
+
+/// Builds an [`ActiveCellDisplay`] when the pane's sole selection/caret resides
+/// inside one cell of `table_view`, letting the 2D table stay rendered in-place
+/// while editing text directly inside `DocumentSession`.
+pub(super) fn build_active_table_cell(
+    ctx: &BlockRenderCtx<'_>,
+    leaf: &LeafSnapshot,
+    table_view: &TableView,
+) -> Option<ActiveCellDisplay> {
+    if ctx.pane.selections().selections().len() != 1 {
+        return None;
+    }
+    let primary = ctx.pane.selections().primary();
+    let sel_start = primary.start();
+    let sel_end = primary.end();
+    let cell = table_view.cell_at(sel_start)?;
+    if table_view.cell_at(sel_end) != Some(cell) {
+        return None;
+    }
+    let cell_range = table_view.cell_range(cell.0, cell.1)?;
+
+    let mut content = String::new();
+    let mut spans = Vec::new();
+    let mut strikes = Vec::new();
+    let mut highlights = Vec::new();
+    let mut caret_at = None;
+    let mut fallback_after: Option<usize> = None;
+    let mut fallback_before: Option<usize> = None;
+
+    for run in &leaf.runs {
+        let ov_start = run.range.start.max(cell_range.start);
+        let ov_end = run.range.end.min(cell_range.end);
+        if ov_start >= ov_end {
+            continue;
+        }
+        let local_off_start = ov_start.get().saturating_sub(run.range.start.get());
+        let local_off_end = ov_end.get().saturating_sub(run.range.start.get());
+        let slice = run.text.get(local_off_start..local_off_end)?;
+        let start = content.len();
+        content.push_str(slice);
+        let end = content.len();
+        if end > start {
+            spans.push(run_span(
+                run,
+                start..end,
+                &leaf.kind,
+                ctx.theme,
+                &ctx.sheet,
+                ctx.is_live,
+            ));
+            if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX)
+            {
+                strikes.push((start, end, Some(ctx.theme.muted)));
+            }
+        }
+        if caret_at.is_none() {
+            if ctx.caret_buffer >= ov_start && ctx.caret_buffer <= ov_end {
+                let delta = (ctx.caret_buffer.get() - ov_start.get()).min(end - start);
+                let mut at = start + delta;
+                while at > start && !content.is_char_boundary(at) {
+                    at -= 1;
+                }
+                caret_at = Some(at);
+            } else if ctx.caret_buffer > ov_end {
+                fallback_after = Some(end);
+            } else if fallback_before.is_none() {
+                fallback_before = Some(start);
+            }
+        }
+        let map_buf_range = |range: &Range<BufferOffset>| -> Option<Range<usize>> {
+            if range.start >= range.end {
+                return None;
+            }
+            let s_buf = range.start.max(ov_start);
+            let e_buf = range.end.min(ov_end);
+            if s_buf < e_buf {
+                let s = start + (s_buf.get() - ov_start.get());
+                let e = start + (e_buf.get() - ov_start.get());
+                if e <= end { Some(s..e) } else { None }
+            } else {
+                None
+            }
+        };
+        if ctx.preedit.is_none()
+            && let Some(sel) = map_buf_range(&ctx.selection_buffer)
+        {
+            highlights.push((sel, ctx.theme.selection));
+        }
+        for (match_range, is_active) in ctx.find_matches {
+            if let Some(m) = map_buf_range(match_range) {
+                highlights.push((
+                    m,
+                    if *is_active {
+                        ctx.theme.find_active
+                    } else {
+                        ctx.theme.find_match
+                    },
+                ));
+            }
+        }
+    }
+
+    if caret_at.is_none()
+        && ctx.caret_buffer >= cell_range.start
+        && ctx.caret_buffer <= cell_range.end
+    {
+        caret_at = fallback_after.or(fallback_before).or(Some(content.len()));
+    }
+    if let Some(at) = caret_at
+        && let Some(text_pre) = ctx.preedit
+        && !text_pre.is_empty()
+    {
+        content.insert_str(at, text_pre);
+        shift_spans_and_strikes(&mut spans, &mut strikes, at, text_pre.len());
+        spans.push(
+            Span::new(at, at + text_pre.len())
+                .color(ctx.theme.preedit)
+                .underline(ctx.theme.preedit),
+        );
+    }
+
+    Some(ActiveCellDisplay {
+        cell,
+        text: content,
+        spans,
+        strikes,
+        caret_at,
+        highlights,
+        caret: ctx.caret.clone(),
+        leaf_key: format!(
+            "leaf-{}-{}-{}",
+            cell_range.start.get(),
+            cell_range.end.get(),
+            leaf.index
+        ),
+    })
+}
+
+pub(super) fn callout_default_title(kind: &str) -> String {
+    match kind.to_ascii_lowercase().as_str() {
+        "note" => crate::i18n::tr("callout.note"),
+        "tip" => crate::i18n::tr("callout.tip"),
+        "important" => crate::i18n::tr("callout.important"),
+        "warning" => crate::i18n::tr("callout.warning"),
+        "caution" => crate::i18n::tr("callout.caution"),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+                None => crate::i18n::tr("callout.note"),
+            }
+        }
+    }
+}
+
+pub(super) fn range_touches_reveal(
+    range: &Range<BufferOffset>,
+    reveal: &[Range<BufferOffset>],
+) -> bool {
+    reveal.iter().any(|sel| {
+        if sel.is_empty() {
+            sel.start >= range.start && sel.start <= range.end
+        } else {
+            sel.start < range.end && sel.end > range.start
+        }
+    })
+}
+
+pub(super) fn extract_fenced_code_body_with_start(
+    rope: &pica_buffer::Rope,
+    range: &Range<BufferOffset>,
+) -> (String, BufferOffset) {
+    let raw = rope.slice(range.clone()).to_string();
+    let mut start_off = 0_usize;
+    let mut end_off = raw.len();
+
+    let first_line_end = raw.find('\n').map_or(raw.len(), |idx| idx + 1);
+    let first_line = raw[..first_line_end].trim_end_matches(['\r', '\n']);
+    if first_line.trim_start().starts_with("```") || first_line.trim_start().starts_with("~~~") {
+        start_off = first_line_end;
+    }
+
+    let rest = &raw[start_off..end_off];
+    let trimmed_end = rest.trim_end_matches(['\r', '\n']);
+    let last_line_start = trimmed_end.rfind('\n').map_or(0, |idx| idx + 1);
+    let last_line = &trimmed_end[last_line_start..];
+    if !trimmed_end.is_empty()
+        && (last_line.trim_start().starts_with("```") || last_line.trim_start().starts_with("~~~"))
+    {
+        end_off = start_off + last_line_start;
+    }
+
+    let body = raw[start_off..end_off]
+        .trim_end_matches(['\r', '\n'])
+        .to_owned();
+    let body_start = BufferOffset::new(range.start.get().saturating_add(start_off));
+    (body, body_start)
+}
+
+/// Builds a calm, non-overlapping live RaTeX formula preview strip directly
+/// beneath a revealed math block (`$$ ... $$`) or math-bearing inline leaf while
+/// the caret is editing LaTeX source in Live mode.
+pub(super) fn build_live_math_edit_preview(
+    ctx: &BlockRenderCtx<'_>,
+    block_index: usize,
+    leaf: &LeafSnapshot,
+) -> Option<El> {
+    let theme = ctx.theme;
+    let key = format!("{}math-live-preview-b{block_index}", ctx.key_prefix);
+    let caption = text(crate::i18n::tr("editor.math_live_preview"))
+        .font(TextStyle::new(10.5, 520.0).lh(14.0))
+        .color(theme.muted);
+
+    if matches!(leaf.kind, LeafKind::MathBlock) {
+        let raw = ctx
+            .document
+            .text()
+            .slice(leaf.content_range.clone())
+            .to_string();
+        let body = raw
+            .trim()
+            .strip_prefix("$$")
+            .and_then(|s| s.strip_suffix("$$"))
+            .unwrap_or(raw.as_str())
+            .trim();
+        if body.is_empty() {
+            return None;
+        }
+        let eq_label = ctx
+            .math_block_numbers
+            .get(&leaf.content_range.start.get())
+            .or_else(|| ctx.math_block_numbers.get(&leaf.range.start.get()))
+            .map(String::as_str);
+        let rendered = block_math_element_styled_numbered(
+            &ctx.host.app.islands.math,
+            body,
+            theme,
+            &ctx.sheet,
+            ctx.scale,
+            eq_label,
+            None,
+        );
+        return Some(
+            col()
+                .key(key)
+                .w(ctx.avail_width.min(540.0))
+                .max_w(ctx.avail_width)
+                .px(10.0)
+                .py(8.0)
+                .gap(4.0)
+                .child(caption)
+                .child(rendered),
+        );
+    }
+
+    let raw_runs: Vec<pica_editor::Run> = leaf
+        .runs
+        .iter()
+        .map(|r| pica_editor::Run {
+            range: r.range.clone(),
+            style: r.style,
+            class: r.class,
+            link: r.link.clone(),
+        })
+        .collect();
+    let spans = inline_math_spans(ctx.document.text(), &raw_runs);
+    if spans.is_empty() {
+        return None;
+    }
+    let math_size = ctx.sheet.inline_math_size(&leaf.kind);
+    let math_color = ctx.sheet.block_for_leaf(&leaf.kind).color;
+    let mut strip = row().w_full().flex_wrap().gap(10.0).items_center();
+    let mut count = 0usize;
+    for sp in spans {
+        let body = ctx.document.text().slice(sp.body).to_string();
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        count += 1;
+        if let Some((_, _, _, img_el)) = inline_math_box_sized(
+            &ctx.host.app.islands.math,
+            trimmed,
+            math_size,
+            math_color,
+            ctx.scale,
+        ) {
+            strip = strip.child(
+                row()
+                    .px(6.0)
+                    .py(3.0)
+                    .radius(4.0)
+                    .fill(theme.paper)
+                    .items_center()
+                    .child(img_el),
+            );
+        } else {
+            strip = strip.child(
+                text(trimmed.to_owned())
+                    .font(TextStyle::new(12.0, 440.0).lh(16.0).mono())
+                    .color(theme.muted),
+            );
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(
+        col()
+            .key(key)
+            .w(ctx.avail_width.min(480.0))
+            .max_w(ctx.avail_width)
+            .px(10.0)
+            .py(7.0)
+            .gap(5.0)
+            .child(caption)
+            .child(strip),
+    )
+}
+
+/// Resolves a block-relative UTF-8 offset into the active document's live
+/// [`BufferOffset`] at click time so memoized blocks never capture stale offsets.
+pub(super) fn resolve_block_offset(
+    window: &crate::state::WindowViewMut<'_>,
+    block_index: usize,
+    rel_offset: usize,
+) -> Option<BufferOffset> {
+    let id = window.active_document()?;
+    let doc = window.workspace.document(id)?;
+    let start = doc.syntax().top_level_range(block_index)?.start.get();
+    let end = doc.text().end().get();
+    Some(BufferOffset::new(start.saturating_add(rel_offset).min(end)))
+}
+
+/// Wraps a rendered leaf in Live-mode Callout cards, Blockquote left rails,
+/// Bullet/Ordered/Task list gutters, nested list continuation indents, and
+/// Footnote definition labels derived strictly from `pica-editor::Container`.
+pub(super) fn wrap_containers(
+    block_index: usize,
+    block_start: BufferOffset,
+    leaf: &LeafSnapshot,
+    inner: El,
+    theme: WorkbenchTheme,
+    is_live: bool,
+    skip_block_container: bool,
+) -> El {
+    if !is_live || leaf.containers.is_empty() {
+        return inner;
+    }
+    let mut out = inner;
+    for (idx, container) in leaf.containers.iter().enumerate().rev() {
+        match container {
+            Container::ListItem {
+                marker: ListMarker::Task { checked, at },
+                first: true,
+            } => {
+                let rel_off = at.get().saturating_sub(block_start.get());
+                let was_checked = *checked;
+                let checkbox = row()
+                    .key(format!("task-checkbox-b{block_index}-{rel_off}"))
+                    .role("checkbox")
+                    .checked(was_checked)
+                    .label(if was_checked {
+                        "Completed task"
+                    } else {
+                        "Incomplete task"
+                    })
+                    .size(16.0, 16.0)
+                    .center()
+                    .radius(4.0)
+                    .fill(if was_checked {
+                        theme.accent
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .border(
+                        1.5,
+                        if was_checked {
+                            theme.accent
+                        } else {
+                            theme.muted
+                        },
+                    )
+                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                        let k = WorkbenchState::event_key(tx).to_owned();
+                        s.route(&k, |w| {
+                            if let Some(box_at) = resolve_block_offset(w, block_index, rel_off) {
+                                w.toggle_task_at(box_at);
+                            }
+                        });
+                    })
+                    .child(
+                        text(if was_checked { "✓" } else { "" })
+                            .font(TextStyle::new(11.0, 700.0).lh(12.0))
+                            .color(theme.paper),
+                    );
+                out = row()
+                    .w_full()
+                    .gap(8.0)
+                    .items_start()
+                    .child(el().pt(3.0).child(checkbox))
+                    .child(el().grow(1.0).min_w(0.0).child(out));
+            }
+            Container::ListItem {
+                marker: ListMarker::Bullet,
+                first: true,
+            } => {
+                let depth = leaf.containers[..idx]
+                    .iter()
+                    .filter(|c| matches!(c, Container::ListItem { .. }))
+                    .count();
+                let glyph = match depth {
+                    0 => "•",
+                    1 => "◦",
+                    _ => "▪",
+                };
+                out = row()
+                    .w_full()
+                    .gap(4.0)
+                    .items_start()
+                    .child(
+                        row().w(20.0).justify_center().pt(1.0).child(
+                            text(glyph)
+                                .font(theme.body)
+                                .color(theme.muted)
+                                .a11y_hidden(),
+                        ),
+                    )
+                    .child(el().grow(1.0).min_w(0.0).child(out));
+            }
+            Container::ListItem {
+                marker: ListMarker::Ordered { number },
+                first: true,
+            } => {
+                out = row()
+                    .w_full()
+                    .gap(6.0)
+                    .items_start()
+                    .child(
+                        row().min_w(22.0).justify_end().child(
+                            text(format!("{number}."))
+                                .font(theme.body)
+                                .color(theme.muted)
+                                .a11y_hidden(),
+                        ),
+                    )
+                    .child(el().grow(1.0).min_w(0.0).child(out));
+            }
+            Container::ListItem { first: false, .. } => {
+                out = col().w_full().min_w(0.0).pl(24.0).child(out);
+            }
+            Container::Footnote { first: true, .. } => {
+                // `pica-editor` keeps `[^id]:` editable inside the leaf text;
+                // frame the footnote definition with a quiet left hairline instead
+                // of rendering a duplicate `[^id]` label beside `[^id]:`.
+                out = col()
+                    .w_full()
+                    .min_w(0.0)
+                    .pl(12.0)
+                    .py(1.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.75))
+                    .child(out);
+            }
+            Container::Footnote { first: false, .. } => {
+                out = col()
+                    .w_full()
+                    .min_w(0.0)
+                    .pl(12.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.45))
+                    .child(out);
+            }
+            Container::Quote if !skip_block_container => {
+                out = col()
+                    .w_full()
+                    .min_w(0.0)
+                    .pl(16.0)
+                    .border_sides([0.0, 0.0, 0.0, 3.0], theme.rule)
+                    .child(out);
+            }
+            Container::Callout { kind, .. } if !skip_block_container => {
+                let family = CalloutFamily::from_kind(kind);
+                let (accent, fill) = theme.callout_colors(family);
+                out = col()
+                    .w_full()
+                    .min_w(0.0)
+                    .px(14.0)
+                    .py(8.0)
+                    .radius(8.0)
+                    .fill(fill)
+                    .border_sides([0.0, 0.0, 0.0, 3.0], accent)
+                    .child(out);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(super) fn shift_spans_and_strikes(
+    spans: &mut Vec<Span>,
+    strikes: &mut Vec<(usize, usize, Option<Color>)>,
+    at: usize,
+    len: usize,
+) {
+    if len == 0 {
+        return;
+    }
+    if let Ok(at_u32) = u32::try_from(at)
+        && let Ok(len_u32) = u32::try_from(len)
+    {
+        let mut shifted = Vec::with_capacity(spans.len() + 2);
+        for mut span in spans.drain(..) {
+            if span.end <= at_u32 {
+                shifted.push(span);
+            } else if span.start >= at_u32 {
+                span.start = span.start.saturating_add(len_u32);
+                span.end = span.end.saturating_add(len_u32);
+                shifted.push(span);
+            } else {
+                let mut tail = span.clone();
+                span.end = at_u32;
+                tail.start = at_u32.saturating_add(len_u32);
+                tail.end = tail.end.saturating_add(len_u32);
+                shifted.push(span);
+                shifted.push(tail);
+            }
+        }
+        *spans = shifted;
+    }
+    let mut shifted_strikes = Vec::with_capacity(strikes.len() + 1);
+    for (s, e, color) in strikes.drain(..) {
+        if e <= at {
+            shifted_strikes.push((s, e, color));
+        } else if s >= at {
+            shifted_strikes.push((s + len, e + len, color));
+        } else {
+            shifted_strikes.push((s, at, color));
+            shifted_strikes.push((at + len, e + len, color));
+        }
+    }
+    *strikes = shifted_strikes;
+}

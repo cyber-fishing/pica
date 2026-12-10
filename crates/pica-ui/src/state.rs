@@ -771,7 +771,7 @@ impl WorkbenchState {
         ));
         let _ = std::fs::create_dir_all(&placeholder);
         let applied = settings.borrow().applied().clone();
-        let workspace = crate::ipc_mcp_host::LiveWorkspace::open(
+        let workspace = crate::ipc_mcp_host::LiveWorkspace::open_unwatched(
             &placeholder,
             WorkspaceConfig::default(),
             crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
@@ -1098,7 +1098,7 @@ impl WorkbenchState {
         ));
         let _ = std::fs::create_dir_all(&placeholder);
         let applied = self.settings.borrow().applied().clone();
-        let next_workspace = crate::ipc_mcp_host::LiveWorkspace::open(
+        let next_workspace = crate::ipc_mcp_host::LiveWorkspace::open_unwatched(
             &placeholder,
             WorkspaceConfig::default(),
             crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
@@ -1802,13 +1802,13 @@ impl WindowViewMut<'_> {
         match decision {
             Some(commands::SmartInput::Edit(tx)) => self.edit(|_, _| Some(tx)),
             Some(commands::SmartInput::MoveCaret(at)) => {
-                if let Some(doc) = self.workspace.document_mut(id) {
-                    if let Some(pane) = doc.pane_mut(pane_id) {
-                        pane.set_selections(SelectionSet::caret(at));
-                        doc.break_undo_step();
-                        self.sync_table_menu(id);
-                        return true;
-                    }
+                if let Some(doc) = self.workspace.document_mut(id)
+                    && let Some(pane) = doc.pane_mut(pane_id)
+                {
+                    pane.set_selections(SelectionSet::caret(at));
+                    doc.break_undo_step();
+                    self.sync_table_menu(id);
+                    return true;
                 }
                 false
             }

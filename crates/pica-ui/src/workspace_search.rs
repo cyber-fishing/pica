@@ -1025,6 +1025,7 @@ impl SearchPalette {
     }
 
     /// Resolves the palette for the current system appearance.
+    #[cfg(test)]
     #[must_use]
     pub fn new(dark: bool) -> Self {
         Self::from_theme(crate::theme::WorkbenchTheme::new(dark))
@@ -1048,6 +1049,7 @@ type ScheduleAny<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 /// the document; it returns the document id on success. `report` receives the
 /// `Display` of a failed open. `dark` resolves the settings theme choice
 /// against the system appearance ([`crate::settings::resolved_dark`]).
+#[cfg(test)]
 pub fn search_view<S, E>(
     search: &WorkspaceSearch,
     dark: bool,
@@ -1338,34 +1340,8 @@ where
     outline_view_inner(outline, dark, math_ctx, refresh, open, report, None)
 }
 
-/// Like [`outline_view_with_math`], but resolves each clicked heading's latest
-/// [`OpenRequest`] dynamically from live host state via `resolve_entry(host, index, tx)`,
-/// allowing the caller to memoize the outline panel across body-text byte shifts.
-pub fn outline_view_with_math_dynamic<S, E>(
-    outline: &Outline,
-    dark: bool,
-    math_ctx: Option<OutlineMathContext<'_>>,
-    refresh: impl Fn(&mut S, &mut Tx) + 'static,
-    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
-    report: impl Fn(&mut S, String, &mut Tx) + 'static,
-    resolve_entry: impl Fn(&S, usize, &Tx) -> Option<OpenRequest> + 'static,
-) -> El
-where
-    S: 'static,
-    E: fmt::Display + 'static,
-{
-    outline_view_with_palette_dynamic(
-        outline,
-        SearchPalette::new(dark),
-        math_ctx,
-        refresh,
-        open,
-        report,
-        resolve_entry,
-    )
-}
-
-/// Like [`outline_view_with_math_dynamic`], styled with an explicit [`SearchPalette`].
+/// Like [`outline_view_with_math`], styled with an explicit [`SearchPalette`] and dynamic
+/// live-host heading resolution so the caller can memoize the outline panel across body-text shifts.
 pub fn outline_view_with_palette_dynamic<S, E>(
     outline: &Outline,
     palette: SearchPalette,
@@ -1392,6 +1368,7 @@ where
 
 type OutlineResolveAny<S> = Rc<dyn Fn(&S, usize, &Tx) -> Option<OpenRequest>>;
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn outline_view_inner<S, E>(
     outline: &Outline,

@@ -21,6 +21,7 @@ use rune::El;
 
 /// Extension helpers that keep text and flex containers strictly inside their
 /// enclosing UI box.
+#[allow(dead_code)]
 pub(crate) trait BoundedElExt {
     /// Wraps text within a vertical box (`col()`, card, dialog, popover, banner),
     /// breaking normal words at spaces/CJK and breaking unbreakable tokens (paths,

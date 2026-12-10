@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pica_buffer::{Revision, Timestamp};
+#[cfg(test)]
+use pica_lark::AccountId;
 use pica_lark::docx::{
     ConflictBlock, CreateParent, DocSource, DocxConflict, DocxPlan, DocxPull, DocxPush, FirstLink,
     ImportProgress, ImportRequest, ImportedDoc, Keep, LinkRequest, LocalMediaResolver, MediaLimits,
@@ -27,9 +29,8 @@ use pica_lark::docx::{
     prepare_link, prepare_push,
 };
 use pica_lark::{
-    AccountId, BaseSnapshot, CancelToken, ContentHash, FeishuMarkdownCli, LarkEnv, LarkError,
-    LarkTransport, LocalSnapshot, PullKind, RemoteKind, StoreError, SyncGate, SyncRecord,
-    SyncStore,
+    BaseSnapshot, CancelToken, ContentHash, FeishuMarkdownCli, LarkEnv, LarkError, LocalSnapshot,
+    PullKind, RemoteKind, StoreError, SyncGate, SyncRecord, SyncStore,
 };
 use pica_settings::{FeishuSettings, SettingsError, SettingsSectionModel as _};
 use pica_workbench::actions::{
@@ -412,232 +413,6 @@ fn is_zh_locale() -> bool {
 // ---------------------------------------------------------------------------
 // 3. Background FeishuConnectionProbe (Settings → Plugins → Feishu)
 // ---------------------------------------------------------------------------
-
-/// Verified CLI version and account identity from [`FeishuConnectionProbe`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FeishuConnectionInfo {
-    /// Verified `lark-cli` semantic version.
-    pub version: String,
-    /// Verified non-secret Feishu account identifier.
-    pub account: AccountId,
-}
-
-/// Structured, secret-free failure classification for connection probes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ProbeFailure {
-    /// `lark-cli` executable was not found.
-    CliMissing,
-    /// Installed `lark-cli` is below [`pica_lark::MINIMUM_CLI_VERSION`].
-    CliTooOld,
-    /// User has not signed in via `lark-cli auth login`.
-    AuthRequired,
-    /// Account verification did not succeed.
-    AccountUnverified,
-    /// Feishu denied authorization or required scope.
-    PermissionDenied,
-    /// CLI timed out.
-    Timeout,
-    /// Any other unexpected CLI/protocol failure.
-    Failed,
-}
-
-impl ProbeFailure {
-    /// Classifies a [`LarkError`] without retaining stderr or tokens.
-    #[must_use]
-    pub(crate) fn from_error(error: &LarkError) -> Self {
-        match error {
-            LarkError::CliNotFound => Self::CliMissing,
-            LarkError::CliTooOld { .. } => Self::CliTooOld,
-            LarkError::AuthenticationRequired => Self::AuthRequired,
-            LarkError::AccountUnavailable => Self::AccountUnverified,
-            LarkError::PermissionDenied => Self::PermissionDenied,
-            LarkError::Timeout(_) => Self::Timeout,
-            _ => Self::Failed,
-        }
-    }
-
-    /// Corresponding `settings.feishu_*` localization key.
-    #[must_use]
-    pub(crate) const fn i18n_key(self) -> &'static str {
-        match self {
-            Self::CliMissing => "settings.feishu_missing",
-            Self::CliTooOld => "settings.feishu_old",
-            Self::AuthRequired => "settings.feishu_sign_in",
-            Self::AccountUnverified => "settings.feishu_unverified",
-            Self::PermissionDenied => "settings.feishu_permission",
-            Self::Timeout => "settings.feishu_timeout",
-            Self::Failed => "settings.feishu_failed",
-        }
-    }
-
-    /// Localized user guidance text.
-    #[must_use]
-    pub(crate) fn message(self) -> String {
-        i18n::tr(self.i18n_key())
-    }
-}
-
-/// Lifecycle state of [`FeishuConnectionProbe`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ProbeState {
-    /// No check has been run yet (or the check was reset / cancelled).
-    #[default]
-    Idle,
-    /// Background `check_version` + `current_account` probe is running.
-    Checking,
-    /// CLI version and user account were verified.
-    Verified(FeishuConnectionInfo),
-    /// Verification failed with safe actionable guidance.
-    Failed(ProbeFailure),
-}
-
-type ProbeResult = (u64, Result<FeishuConnectionInfo, Option<ProbeFailure>>);
-
-/// Background connection probe (`check_version` + `current_account`) using
-/// `settings.feishu.cli_path`, reusable in Settings → Plugins → Feishu.
-pub(crate) struct FeishuConnectionProbe {
-    state: ProbeState,
-    pending: Option<CancelToken>,
-    generation: u64,
-    sender: Sender<ProbeResult>,
-    receiver: Receiver<ProbeResult>,
-    waker: Option<Waker>,
-}
-
-impl Default for FeishuConnectionProbe {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Drop for FeishuConnectionProbe {
-    fn drop(&mut self) {
-        self.reset();
-    }
-}
-
-impl FeishuConnectionProbe {
-    /// Creates an idle probe with no background check running.
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        let (sender, receiver) = mpsc::channel();
-        Self {
-            state: ProbeState::Idle,
-            pending: None,
-            generation: 0,
-            sender,
-            receiver,
-            waker: None,
-        }
-    }
-
-    /// Installs the Rune `Waker` so completed checks wake the UI immediately.
-    pub(crate) fn install_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
-    }
-
-    /// Current probe state.
-    #[must_use]
-    pub(crate) fn state(&self) -> &ProbeState {
-        &self.state
-    }
-
-    /// Whether a background check is currently in flight.
-    #[must_use]
-    pub(crate) fn is_checking(&self) -> bool {
-        self.pending.is_some()
-    }
-
-    /// Cancels any active check and returns to [`ProbeState::Idle`].
-    pub(crate) fn reset(&mut self) {
-        if let Some(cancel) = self.pending.take() {
-            cancel.cancel();
-        }
-        self.generation = self.generation.wrapping_add(1);
-        self.state = ProbeState::Idle;
-    }
-
-    /// Starts a manual background probe for `cli_path` (empty means `PATH`).
-    pub(crate) fn start(&mut self, cli_path: &str) -> Result<(), SettingsError> {
-        validate_cli_path(cli_path)?;
-        self.reset();
-        let generation = self.generation;
-        let cancel = CancelToken::new();
-        self.pending = Some(cancel.clone());
-        self.state = ProbeState::Checking;
-
-        let path = cli_path.to_owned();
-        let sender = self.sender.clone();
-        let waker = self.waker.clone();
-        if rune::task::spawn("pica-feishu-probe", move || {
-            let outcome = run_probe(&path, &cancel);
-            if sender.send((generation, outcome)).is_ok()
-                && let Some(wake) = &waker
-            {
-                wake();
-            }
-        })
-        .is_err()
-        {
-            self.pending = None;
-            self.state = ProbeState::Failed(ProbeFailure::Failed);
-        }
-        Ok(())
-    }
-
-    /// Drains finished probe results on the UI thread. Returns `true` if changed.
-    pub(crate) fn drain(&mut self) -> bool {
-        let mut changed = false;
-        while let Ok((generation, outcome)) = self.receiver.try_recv() {
-            if generation != self.generation {
-                continue;
-            }
-            self.pending = None;
-            changed = true;
-            self.state = match outcome {
-                Ok(info) => ProbeState::Verified(info),
-                Err(Some(failure)) => ProbeState::Failed(failure),
-                Err(None) => ProbeState::Idle,
-            };
-        }
-        changed
-    }
-
-    /// Localized status copy matching GPUI Settings → Plugins → Feishu.
-    #[must_use]
-    pub(crate) fn status_text(&self) -> String {
-        match &self.state {
-            ProbeState::Idle => i18n::tr("settings.feishu_manual_check"),
-            ProbeState::Checking => i18n::tr("settings.feishu_checking"),
-            ProbeState::Verified(info) => i18n::text(
-                "settings.feishu_verified",
-                &[
-                    ("version".to_owned(), info.version.clone()),
-                    ("account".to_owned(), info.account.as_str().to_owned()),
-                ],
-                "Feishu CLI account verified",
-            ),
-            ProbeState::Failed(failure) => failure.message(),
-        }
-    }
-}
-
-fn run_probe(
-    cli_path: &str,
-    cancel: &CancelToken,
-) -> Result<FeishuConnectionInfo, Option<ProbeFailure>> {
-    let mut cli = lark_cli(cli_path);
-    let map_err = |err: LarkError| {
-        if matches!(err, LarkError::Cancelled) {
-            None
-        } else {
-            Some(ProbeFailure::from_error(&err))
-        }
-    };
-    let version = cli.check_version(cancel).map_err(map_err)?;
-    let account = LarkTransport::current_account(&mut cli, cancel).map_err(map_err)?;
-    Ok(FeishuConnectionInfo { version, account })
-}
 
 // ---------------------------------------------------------------------------
 // 4. Modal Definitions & Interactive Block-by-Block Conflict Resolver
@@ -2573,58 +2348,6 @@ pub(crate) fn status_badge<S: 'static>(
     )
 }
 
-/// Reusable connection-check controls for Settings → Plugins → Feishu.
-#[must_use]
-pub(crate) fn probe_controls_view<S: 'static>(
-    probe: &FeishuConnectionProbe,
-    cli_path_valid: bool,
-    theme: WorkbenchTheme,
-    on_check: impl Fn(&mut S) + 'static,
-    on_cancel: impl Fn(&mut S) + 'static,
-) -> El {
-    let kit = theme.kit();
-    let checking = probe.is_checking();
-    let action = if checking {
-        Button::new(i18n::tr("settings.feishu_cancel"))
-            .variant(ButtonVariant::Outline)
-            .on_press(on_cancel)
-            .build(&kit)
-            .key("settings-feishu-cancel")
-    } else {
-        Button::new(i18n::tr("settings.feishu_check"))
-            .variant(ButtonVariant::Outline)
-            .disabled(!cli_path_valid)
-            .on_press(on_check)
-            .build(&kit)
-            .key("settings-feishu-check")
-    };
-    let status_color = match probe.state() {
-        ProbeState::Verified(_) => theme.saved,
-        ProbeState::Failed(_) => theme.error,
-        ProbeState::Idle | ProbeState::Checking => theme.muted,
-    };
-    let mut status_row = row()
-        .key("settings-feishu-status")
-        .role("status")
-        .gap(6.0)
-        .items_center();
-    if checking {
-        status_row = status_row.child(Spinner::new().size(14.0).color(theme.accent).build(&kit));
-    }
-    status_row = status_row.child(
-        text(probe.status_text())
-            .font(theme.detail)
-            .color(status_color)
-            .wrap_anywhere(),
-    );
-    col()
-        .key("settings-feishu-probe")
-        .w_full()
-        .gap(8.0)
-        .child(row().gap(8.0).items_center().child(action))
-        .child(status_row)
-}
-
 /// Mounts the active [`FeishuModal`] into `layer` (for `rune_kit::root`).
 pub(crate) fn modal_view<S: 'static>(
     state: &S,
@@ -4126,36 +3849,5 @@ mod tests {
                 ..
             })
         ));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn connection_probe_verifies_fake_cli_and_supports_cancel_reset() {
-        let fake = pica_lark::testing::FakeLark::new().unwrap();
-        let cli_path = fake.program().to_string_lossy().into_owned();
-        let mut probe = FeishuConnectionProbe::new();
-        assert_eq!(probe.state(), &ProbeState::Idle);
-        assert!(probe.start("relative/path").is_err());
-        assert_eq!(probe.state(), &ProbeState::Idle);
-
-        probe.start(&cli_path).unwrap();
-        assert!(probe.is_checking());
-        for _ in 0..500 {
-            if probe.drain() && !probe.is_checking() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        match probe.state() {
-            ProbeState::Verified(info) => {
-                assert_eq!(info.version, "1.0.100");
-                assert_eq!(info.account.as_str(), "feishu:cli_fake:ou_fake");
-            }
-            other => panic!("expected Verified probe, got {other:?}"),
-        }
-        assert!(probe.status_text().contains("1.0.100"));
-
-        probe.reset();
-        assert_eq!(probe.state(), &ProbeState::Idle);
     }
 }

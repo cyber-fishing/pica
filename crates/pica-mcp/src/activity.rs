@@ -48,6 +48,7 @@ pub struct AgentChange {
 }
 
 impl AgentChange {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn committed(
         document: DocumentId,
         path: WorkspacePath,

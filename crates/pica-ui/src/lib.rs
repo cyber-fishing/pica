@@ -13,8 +13,7 @@ mod clipboard;
 mod commands;
 mod comparison;
 mod definitions;
-#[allow(dead_code)]
-// Complete dock/pane API surface exercised by unit tests and future multi-pane drag wiring.
+#[allow(dead_code)] // Complete dock/pane API surface exercised by unit tests.
 mod dock;
 mod document;
 mod document_location;
@@ -24,7 +23,6 @@ mod editor_motion;
 mod export_panel;
 #[allow(dead_code)] // Complete Feishu sync API surface exercised by unit tests.
 mod feishu_panel;
-#[allow(dead_code)] // Complete Files panel API surface exercised by unit tests.
 mod files_panel;
 mod find;
 mod folders;
@@ -73,7 +71,6 @@ mod state;
 mod status_chrome;
 mod style_customizer;
 mod sync_panel;
-#[allow(dead_code)] // Shared box-text containment helpers used across UI modules.
 mod text_bounds;
 mod theme;
 mod tray_host;
