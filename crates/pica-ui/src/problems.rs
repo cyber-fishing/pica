@@ -13,7 +13,9 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
 
-use pica_buffer::{BufferOffset, Revision, Timestamp, Transaction};
+#[cfg(test)]
+use pica_buffer::Timestamp;
+use pica_buffer::{BufferOffset, Revision, Transaction};
 use pica_editor::{DocumentSession, SessionError};
 use pica_markdown::{
     CodeAction, Diagnostic, DiagnosticCode, DiagnosticSeverity, LintConfig, LintFixError,

@@ -1119,6 +1119,9 @@ shell:
   single_file_badge:
     en: "Single File"
     zh-CN: "单文件"
+  single_file_paste_media_hint:
+    en: "Single-file mode keeps its folder clean — move the note to a Workspace first to store pasted screenshots."
+    zh-CN: "单文件模式不会在当前目录创建媒体库，请先将笔记移入 Workspace 后再粘贴截图。"
   open_folder_as_workspace:
     en: "Open Folder as Workspace"
     zh-CN: "以 Workspace 打开所在目录"
@@ -2929,6 +2932,15 @@ command_palette:
   reason_plugin_disabled:
     en: "Enable the corresponding plugin in Settings."
     zh-CN: "请先在设置中启用对应插件。"
+  reason_no_workspace:
+    en: "Open a workspace folder first."
+    zh-CN: "请先打开一个 Workspace 文件夹。"
+  reason_workspace_only:
+    en: "Available only in Workspace mode."
+    zh-CN: "此操作仅在完整 Workspace 模式下可用。"
+  reason_markdown_only:
+    en: "Available only on Markdown documents."
+    zh-CN: "此操作仅适用于 Markdown 文档。"
 
 pdf_find:
   searching:

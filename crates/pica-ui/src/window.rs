@@ -37,6 +37,7 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     let initial_snapshot = crate::workbench_host::build_menu_snapshot(&state, MAIN_WINDOW_KEY);
     state.app.last_menu_signature = Some(crate::workbench_host::menu_snapshot_signature(
         &state,
+        MAIN_WINDOW_KEY,
         &initial_snapshot,
     ));
     let initial_size = if !state.isolated {
@@ -605,6 +606,15 @@ pub(crate) fn open_workspace_window_with_path(
     tx: &mut Tx,
 ) {
     let source = WorkbenchState::event_key(tx).to_owned();
+    let is_ws = state.has_workspace
+        && state
+            .windows
+            .get(&source)
+            .is_some_and(|w| w.sub.session_mode.is_workspace());
+    if !is_ws {
+        crate::workbench_host::start_quick_note(state, &source, tx);
+        return;
+    }
     let key = state.allocate_window_key(&source);
     if let Err(error) = state.add_window(&key) {
         state.route(&source, |window| window.report(error));
@@ -620,9 +630,9 @@ pub(crate) fn sidebar_toggle_button(open: bool, theme: WorkbenchTheme) -> El {
     let kit = theme.kit();
     let label = crate::i18n::tr("status.toggle_sidebar");
     let shortcut = if cfg!(target_os = "macos") {
-        "⌘B"
+        "⌘⇧B"
     } else {
-        "Ctrl+B"
+        "Ctrl+Shift+B"
     };
     IconButton::new(&rune_kit::shell::SIDEBAR)
         .variant(IconButtonVariant::GhostMuted)

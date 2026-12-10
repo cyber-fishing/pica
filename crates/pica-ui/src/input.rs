@@ -104,9 +104,20 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
         }
         if let Some(png_bytes) = state.paste_clipboard(content)
             && let Some(doc_id) = state.active_document()
-            && let Some(pane_id) = state.window.pane.pane(doc_id)
+            && let Some(pane_id) = state.window.active_pane_id(doc_id)
             && let Some(doc_path) = state.workspace.document_path(doc_id).cloned()
         {
+            if matches!(
+                state.window.sub.session_mode,
+                crate::workbench_host::WindowSessionMode::SingleFile { .. }
+            ) {
+                state.window.sub.toasts.push_info(
+                    crate::i18n::tr("shell.single_file_paste_media_hint"),
+                    tx.clock(),
+                    Some(tx),
+                );
+                return;
+            }
             let applied = state.window.settings_panel.applied_settings();
             if applied
                 .plugins

@@ -370,6 +370,7 @@ impl Drop for WorkbenchState {
 pub(crate) struct WindowView<'a> {
     pub(crate) workspace: &'a WorkspaceSession,
     pub(crate) window: &'a WindowState,
+    pub(crate) has_workspace: bool,
 }
 
 impl WindowView<'_> {
@@ -412,6 +413,7 @@ pub(crate) fn monotonic_now_timestamp() -> Timestamp {
 pub(crate) struct WindowViewMut<'a> {
     pub(crate) workspace: &'a mut WorkspaceSession,
     pub(crate) window: &'a mut WindowState,
+    pub(crate) has_workspace: bool,
     next_timestamp: &'a mut u64,
     inline_review: Option<&'a mut crate::agent_inline_review::InlineReviewStore>,
 }
@@ -459,6 +461,7 @@ impl WindowHost for WorkbenchState {
         Some(WindowView {
             workspace: &self.workspace,
             window,
+            has_workspace: self.has_workspace,
         })
     }
 
@@ -515,6 +518,7 @@ impl WindowHost for WorkbenchState {
         Some(operation(&mut WindowViewMut {
             workspace: &mut self.workspace,
             window,
+            has_workspace: self.has_workspace,
             next_timestamp: &mut self.next_timestamp,
             inline_review: Some(&mut self.app.inline_review),
         }))
@@ -525,6 +529,13 @@ impl WindowHost for WorkbenchState {
 pub(crate) trait WorkbenchRead {
     fn workspace(&self) -> &WorkspaceSession;
     fn window(&self) -> &WindowState;
+
+    fn has_workspace(&self) -> bool {
+        true
+    }
+    fn is_workspace_mode(&self) -> bool {
+        self.has_workspace() && self.window().sub.session_mode.is_workspace()
+    }
 
     fn tabs(&self) -> &TabStrip<DocumentId> {
         self.window().pane.tabs()
@@ -600,6 +611,9 @@ impl WorkbenchRead for WindowView<'_> {
     fn window(&self) -> &WindowState {
         self.window
     }
+    fn has_workspace(&self) -> bool {
+        self.has_workspace
+    }
 }
 
 impl WorkbenchRead for WorkbenchState {
@@ -610,6 +624,9 @@ impl WorkbenchRead for WorkbenchState {
         self.windows
             .get(MAIN_WINDOW_KEY)
             .unwrap_or_else(|| unreachable!("main window exists"))
+    }
+    fn has_workspace(&self) -> bool {
+        self.has_workspace
     }
 }
 
@@ -1097,6 +1114,21 @@ impl WorkbenchState {
         if self.windows.contains_key(key) {
             return Ok(());
         }
+        if !self.has_workspace {
+            return Err(WorkbenchError::Host(
+                "open a workspace folder before opening an auxiliary window".to_owned(),
+            ));
+        }
+        let main_mode = self
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .map(|w| w.sub.session_mode.clone())
+            .unwrap_or(crate::workbench_host::WindowSessionMode::Workspace);
+        if !main_mode.is_workspace() {
+            return Err(WorkbenchError::Host(
+                "auxiliary shared windows are only available in Workspace mode".to_owned(),
+            ));
+        }
         let settings = self.settings.clone();
         self.windows.insert(
             key.to_owned(),
@@ -1208,7 +1240,7 @@ impl WorkbenchState {
     fn main(&mut self) -> WindowViewMut<'_> {
         let Self {
             workspace,
-            has_workspace: _,
+            has_workspace,
             welcome_placeholder: _,
             workspace_pool: _,
             windows,
@@ -1223,6 +1255,7 @@ impl WorkbenchState {
             window: windows
                 .get_mut(MAIN_WINDOW_KEY)
                 .unwrap_or_else(|| unreachable!("main window exists")),
+            has_workspace: *has_workspace,
             next_timestamp,
             inline_review: Some(&mut app.inline_review),
         }
@@ -1247,6 +1280,7 @@ impl WorkbenchState {
         WindowView {
             workspace: &self.workspace,
             window: WorkbenchRead::window(self),
+            has_workspace: self.has_workspace,
         }
     }
 
@@ -1364,6 +1398,9 @@ impl WorkbenchRead for WindowViewMut<'_> {
     }
     fn window(&self) -> &WindowState {
         self.window
+    }
+    fn has_workspace(&self) -> bool {
+        self.has_workspace
     }
 }
 

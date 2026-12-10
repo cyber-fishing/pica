@@ -36,6 +36,12 @@ pub const NOTHING_TO_REDO_REASON: &str = "Nothing to redo.";
 
 /// Why plugin-owned commands are unavailable when their plugin is off.
 pub const PLUGIN_DISABLED_REASON: &str = "Enable the corresponding plugin in Settings.";
+/// Why workspace-level commands are unavailable on the Welcome Launcher.
+pub const NO_WORKSPACE_REASON: &str = "Open a workspace folder first.";
+/// Why directory-wide commands are unavailable in Single-File or Quick-Note mode.
+pub const WORKSPACE_ONLY_REASON: &str = "Available only in Workspace mode.";
+/// Why Markdown-specific commands are unavailable on plain-text/code tabs.
+pub const MARKDOWN_ONLY_REASON: &str = "Available only on Markdown documents.";
 
 /// A stable command identity; IDs never change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -481,6 +487,41 @@ pub enum CommandEffect {
 /// Resolves a command against the active window's real session & plugin state:
 /// `Ok(())` when it may run, otherwise the reason it is inert.
 pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<(), &'static str> {
+    if !state.has_workspace() {
+        return match command {
+            CommandId::Settings
+            | CommandId::OpenFolder
+            | CommandId::NewNote
+            | CommandId::Quit
+            | CommandId::GitHubSignIn => Ok(()),
+            _ => Err(NO_WORKSPACE_REASON),
+        };
+    }
+
+    if !state.is_workspace_mode()
+        && matches!(
+            command,
+            CommandId::NewWindow
+                | CommandId::WorkspaceSearch
+                | CommandId::QuickOpen
+                | CommandId::ToggleSidebar
+                | CommandId::OpenFolders
+                | CommandId::OpenProblems
+                | CommandId::OpenReview
+                | CommandId::OpenSync
+                | CommandId::OpenPublish
+                | CommandId::CollectMedia
+                | CommandId::CleanEmptyFolders
+                | CommandId::ExportSite
+                | CommandId::ManageSiteVisibility
+                | CommandId::PublishSite
+                | CommandId::PublishGitHubDocs
+                | CommandId::GitHubCreateRepo
+        )
+    {
+        return Err(WORKSPACE_ONLY_REASON);
+    }
+
     let plugins = state.window().settings_panel.applied_settings().plugins;
     let required_plugin = match command {
         CommandId::FormatDocument => Some(plugin_ids::FORMATTER),
@@ -510,8 +551,11 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
         return Err(PLUGIN_DISABLED_REASON);
     }
 
-    let document = state
-        .active_document()
+    let active_id = state.active_document();
+    let is_markdown = active_id
+        .and_then(|id| state.document_path(id))
+        .is_none_or(pica_workspace::WorkspacePath::is_markdown);
+    let document = active_id
         .and_then(|id| state.document_and_pane(id))
         .map(|(document, _)| document);
     let Some(document) = document else {
@@ -540,9 +584,29 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
             | CommandId::GitHubSignIn
             | CommandId::GitHubCreateRepo
             | CommandId::FeishuImport => Ok(()),
+            CommandId::CloseTab if state.window().sub.dock.active_tab().is_some() => Ok(()),
             _ => Err(NO_DOCUMENT_REASON),
         };
     };
+    if !is_markdown
+        && matches!(
+            command,
+            CommandId::SourceProjection
+                | CommandId::LiveProjection
+                | CommandId::ReadingProjection
+                | CommandId::FormatDocument
+                | CommandId::ToggleDraft
+                | CommandId::ToggleBold
+                | CommandId::ToggleItalic
+                | CommandId::ToggleCode
+                | CommandId::ToggleStrikethrough
+                | CommandId::ToggleHighlight
+                | CommandId::InsertMedia
+                | CommandId::ExportDocument
+        )
+    {
+        return Err(MARKDOWN_ONLY_REASON);
+    }
     match command {
         CommandId::Undo if !document.can_undo() => Err(NOTHING_TO_UNDO_REASON),
         CommandId::Redo if !document.can_redo() => Err(NOTHING_TO_REDO_REASON),
@@ -930,6 +994,9 @@ fn localized_reason(reason: &'static str) -> String {
         NOTHING_TO_UNDO_REASON => crate::i18n::tr("command_palette.reason_nothing_undo"),
         NOTHING_TO_REDO_REASON => crate::i18n::tr("command_palette.reason_nothing_redo"),
         PLUGIN_DISABLED_REASON => crate::i18n::tr("command_palette.reason_plugin_disabled"),
+        NO_WORKSPACE_REASON => crate::i18n::tr("command_palette.reason_no_workspace"),
+        WORKSPACE_ONLY_REASON => crate::i18n::tr("command_palette.reason_workspace_only"),
+        MARKDOWN_ONLY_REASON => crate::i18n::tr("command_palette.reason_markdown_only"),
         other => other.to_owned(),
     }
 }

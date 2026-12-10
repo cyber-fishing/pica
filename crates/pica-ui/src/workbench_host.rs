@@ -41,8 +41,7 @@ use crate::github_panel::{
 };
 use crate::i18n::LocaleHost;
 use crate::ipc_mcp_host::{
-    IpcEvent, LiveWorkspace, SingleInstanceHost, WorkspacePool, map_write_mode,
-    parse_write_mode_override,
+    IpcEvent, LiveWorkspace, SingleInstanceHost, map_write_mode, parse_write_mode_override,
 };
 use crate::media_import::{
     ImportEvent, MediaImportHost, commit_imported_references, partition_dropped_files,
@@ -313,8 +312,6 @@ pub(crate) enum UnsavedPromptChoice {
 pub(crate) struct AppSubsystems {
     /// Active locale state synchronized with `settings.general.language`.
     pub(crate) locale: LocaleHost,
-    /// Disjoint multi-window workspace pool (`Open Folder` in new independent windows).
-    pub(crate) workspace_pool: WorkspacePool,
     /// Optional single-instance Unix IPC listener (enabled in desktop runs, `None` in tests).
     pub(crate) single_instance: Option<SingleInstanceHost>,
     /// Shared rich editor islands (RaTeX math, native Mermaid, Tree-sitter highlight, media).
@@ -382,7 +379,6 @@ impl AppSubsystems {
         };
         Self {
             locale,
-            workspace_pool: WorkspacePool::default(),
             single_instance,
             islands: RichIslandHub::new(),
             github,
@@ -659,8 +655,10 @@ impl WindowSubsystems {
         let publish_registry = Arc::new(PublishRegistry::builtin());
         let publish_sidebar = PublishSidebarState::new(root.clone(), config, publish_registry);
 
-        let feishu = if isolated || !is_workspace {
+        let feishu = if isolated {
             FeishuHostState::with_store_root(root.join(".pica-test-feishu"))
+        } else if !is_workspace {
+            FeishuHostState::with_store_root(user_data_dir().join("feishu-standalone"))
         } else {
             FeishuHostState::new()
         };
@@ -840,8 +838,11 @@ impl WindowSubsystems {
                 self.active_surface = ActiveSurface::Document;
             }
         } else if transition.is_enabled(plugin_ids::MARKDOWN_CHECKS) {
-            self.problems.set_enabled(true);
-            self.problems.recompute_active_rows(workspace);
+            let allow = self.session_mode.is_workspace();
+            self.problems.set_enabled(allow);
+            if allow {
+                self.problems.recompute_active_rows(workspace);
+            }
         }
         if transition.is_disabled(plugin_ids::AGENT_REVIEW) {
             self.review.stop_review();
@@ -849,7 +850,7 @@ impl WindowSubsystems {
                 self.active_surface = ActiveSurface::Document;
             }
         } else if transition.is_enabled(plugin_ids::AGENT_REVIEW) {
-            self.review.set_enabled(true);
+            self.review.set_enabled(self.session_mode.is_workspace());
         }
         if transition.is_disabled(plugin_ids::DOCUMENT_EXPORT) {
             self.export_panel.retire();
@@ -1307,12 +1308,16 @@ pub(crate) fn poll_all(
                 window.settings_panel.active_section(),
                 None | Some(crate::settings_sections::SettingsSection::Statistics)
             );
-        if window.settings_panel.take_stats_refresh_requested() {
+        if window.settings_panel.take_stats_refresh_requested()
+            && window.sub.session_mode.is_workspace()
+        {
             state.app.usage_tracker.tick_activity(now_inst, true);
             window.sub.workspace_stats.refresh();
             changed = true;
         }
-        if window.settings_panel.take_media_vault_gc_requested() {
+        if window.settings_panel.take_media_vault_gc_requested()
+            && window.sub.session_mode.is_workspace()
+        {
             let open_docs: Vec<(WorkspacePath, String)> = state
                 .workspace
                 .open_documents()
@@ -1329,11 +1334,15 @@ pub(crate) fn poll_all(
             );
             changed = true;
         }
-        if window.settings_panel.take_clean_empty_dirs_requested() {
+        if window.settings_panel.take_clean_empty_dirs_requested()
+            && window.sub.session_mode.is_workspace()
+        {
             window.sub.workspace_stats.start_clean_empty_dirs();
             changed = true;
         }
-        if let Some(disposition) = window.settings_panel.take_media_collect_requested() {
+        if let Some(disposition) = window.settings_panel.take_media_collect_requested()
+            && window.sub.session_mode.is_workspace()
+        {
             let open_docs: Vec<(WorkspacePath, String)> = state
                 .workspace
                 .open_documents()
@@ -2447,20 +2456,28 @@ pub(crate) fn build_menu_snapshot(
         has_closed_tab: !window.sub.dock.closed.is_empty(),
         can_split: window.sub.dock.can_split(),
         can_close_pane: window.sub.dock.pane_count() > 1,
-        sidebar_visible: !window.sub.sidebar_collapsed,
+        sidebar_visible: window.sub.session_mode.is_workspace() && !window.sub.sidebar_collapsed,
     }
 }
 
 /// Computes the menu fingerprint used to deduplicate [`rune::AppHandle::set_menu`] calls.
 pub(crate) fn menu_snapshot_signature(
     state: &WorkbenchState,
+    window_key: &str,
     snapshot: &crate::menus::MenuSnapshot,
 ) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let kb_gen = state.app.keybindings.borrow().generation();
     let locale_epoch = state.app.locale.epoch();
+    let is_ws = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.sub.session_mode.is_workspace());
 
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    window_key.hash(&mut hasher);
+    state.has_workspace.hash(&mut hasher);
+    is_ws.hash(&mut hasher);
     locale_epoch.hash(&mut hasher);
     kb_gen.hash(&mut hasher);
     format!("{:?}", snapshot.plugins).hash(&mut hasher);
@@ -2487,7 +2504,7 @@ pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
         return;
     };
     let snapshot = build_menu_snapshot(state, window_key);
-    let sig = menu_snapshot_signature(state, &snapshot);
+    let sig = menu_snapshot_signature(state, window_key, &snapshot);
 
     if state.app.last_menu_signature == Some(sig) {
         return;
@@ -2790,6 +2807,14 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::Quit => crate::window::request_workspace_quit(state, tx),
         CommandEffect::WorkspaceSearch => {
+            if !state.has_workspace
+                || state
+                    .windows
+                    .get(window_key)
+                    .is_none_or(|w| !w.sub.session_mode.is_workspace())
+            {
+                return;
+            }
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.search_open = true;
                 window.sub.sidebar_collapsed = false;
@@ -2806,6 +2831,14 @@ pub(crate) fn dispatch_command_effect(
             }
         }
         CommandEffect::QuickOpen => {
+            if !state.has_workspace
+                || state
+                    .windows
+                    .get(window_key)
+                    .is_none_or(|w| !w.sub.session_mode.is_workspace())
+            {
+                return;
+            }
             if let Some(window) = state.windows.get_mut(window_key) {
                 let recents = window.sub.session_persistence.app_state.recents().to_vec();
                 let starred = window
@@ -2969,7 +3002,12 @@ pub(crate) fn dispatch_command_effect(
             }
         }
         CommandEffect::ToggleSidebar => {
-            if let Some(window) = state.windows.get_mut(window_key) {
+            if !state.has_workspace {
+                return;
+            }
+            if let Some(window) = state.windows.get_mut(window_key)
+                && window.sub.session_mode.is_workspace()
+            {
                 window.sub.sidebar_collapsed = !window.sub.sidebar_collapsed;
                 window
                     .settings_panel
@@ -2982,9 +3020,21 @@ pub(crate) fn dispatch_command_effect(
                 window.sub.notifications.toggle();
             }
         }
-        CommandEffect::OpenFolders => open_folder_browser(state, window_key, None),
+        CommandEffect::OpenFolders => {
+            if state.has_workspace
+                && state
+                    .windows
+                    .get(window_key)
+                    .is_some_and(|w| w.sub.session_mode.is_workspace())
+            {
+                open_folder_browser(state, window_key, None);
+            }
+        }
         CommandEffect::OpenProblems => {
-            if let Some(window) = state.windows.get_mut(window_key) {
+            if state.has_workspace
+                && let Some(window) = state.windows.get_mut(window_key)
+                && window.sub.session_mode.is_workspace()
+            {
                 window.settings_panel.set_open(false);
                 window.sub.active_surface = ActiveSurface::Problems;
                 window.sub.dock.open_singleton(PaneTab::Problems);
@@ -2992,31 +3042,77 @@ pub(crate) fn dispatch_command_effect(
             }
         }
         CommandEffect::OpenReview => {
-            if let Some(window) = state.windows.get_mut(window_key) {
+            if state.has_workspace
+                && let Some(window) = state.windows.get_mut(window_key)
+                && window.sub.session_mode.is_workspace()
+            {
                 window.settings_panel.set_open(false);
                 window.sub.active_surface = ActiveSurface::Review;
                 window.sub.dock.open_singleton(PaneTab::Review);
                 window.sub.sync_visibility(&mut state.workspace);
             }
         }
-        CommandEffect::OpenSync => open_backup_section(state, window_key, tx),
+        CommandEffect::OpenSync => {
+            if state.has_workspace
+                && state
+                    .windows
+                    .get(window_key)
+                    .is_some_and(|w| w.sub.session_mode.is_workspace())
+            {
+                open_backup_section(state, window_key, tx);
+            }
+        }
         CommandEffect::OpenPublish => {
-            select_sidebar_tab(state, window_key, SidebarTab::Publish, tx)
+            if state.has_workspace
+                && state
+                    .windows
+                    .get(window_key)
+                    .is_some_and(|w| w.sub.session_mode.is_workspace())
+            {
+                select_sidebar_tab(state, window_key, SidebarTab::Publish, tx);
+            }
         }
         CommandEffect::InsertMedia => {
             open_insert_media_dialog(state, window_key, tx);
         }
         CommandEffect::CollectMedia => {
-            open_statistics_section(state, window_key, tx);
+            if state.has_workspace
+                && state
+                    .windows
+                    .get(window_key)
+                    .is_some_and(|w| w.sub.session_mode.is_workspace())
+            {
+                open_statistics_section(state, window_key, tx);
+            }
         }
         CommandEffect::CleanEmptyFolders => {
-            if let Some(window) = state.windows.get_mut(window_key) {
+            if state.has_workspace
+                && let Some(window) = state.windows.get_mut(window_key)
+                && window.sub.session_mode.is_workspace()
+            {
                 window.sub.workspace_stats.start_clean_empty_dirs();
             }
         }
         CommandEffect::ExportDocument => open_export_for_active(state, window_key),
-        CommandEffect::ExportSite => start_site_export(state, window_key, tx),
+        CommandEffect::ExportSite => {
+            if state.has_workspace
+                && state
+                    .windows
+                    .get(window_key)
+                    .is_some_and(|w| w.sub.session_mode.is_workspace())
+            {
+                start_site_export(state, window_key, tx);
+            }
+        }
         CommandEffect::ManageSiteVisibility => {
+            if !state.has_workspace
+                || state
+                    .windows
+                    .get(window_key)
+                    .is_none_or(|w| !w.sub.session_mode.is_workspace())
+            {
+                return;
+            }
             let root = state.workspace.root().to_path_buf();
             let config = *state.workspace.config();
             if let Some(window) = state.windows.get_mut(window_key)
@@ -3025,12 +3121,38 @@ pub(crate) fn dispatch_command_effect(
                 window.sub.toasts.push_error(err, tx.clock(), Some(tx));
             }
         }
-        CommandEffect::PublishSite => open_publish_wizard(state, window_key, None),
-        CommandEffect::PublishGitHubDocs => start_github_docs_publish(state, window_key),
+        CommandEffect::PublishSite => {
+            if state.has_workspace
+                && state
+                    .windows
+                    .get(window_key)
+                    .is_some_and(|w| w.sub.session_mode.is_workspace())
+            {
+                open_publish_wizard(state, window_key, None);
+            }
+        }
+        CommandEffect::PublishGitHubDocs => {
+            if state.has_workspace
+                && state
+                    .windows
+                    .get(window_key)
+                    .is_some_and(|w| w.sub.session_mode.is_workspace())
+            {
+                start_github_docs_publish(state, window_key);
+            }
+        }
         CommandEffect::GitHubSignIn => {
             state.app.github.start_sign_in(None);
         }
         CommandEffect::GitHubCreateRepo => {
+            if !state.has_workspace
+                || state
+                    .windows
+                    .get(window_key)
+                    .is_none_or(|w| !w.sub.session_mode.is_workspace())
+            {
+                return;
+            }
             let root = state.workspace.root().to_path_buf();
             let folder = crate::github_panel::folder_name(&root);
             state.app.github.open_create_repo(root, folder);
@@ -4578,10 +4700,10 @@ fn handle_editor_media_import(
     origin: pica_workspace::AssetOrigin,
     tx: &mut Tx,
 ) {
-    let Some((doc_id, pane_id, doc_path, note_media)) =
+    let Some((doc_id, pane_id, doc_path, note_media, is_single_file)) =
         state.windows.get(window_key).and_then(|w| {
             let doc_id = w.pane.tabs().active()?;
-            let pane_id = w.pane.pane(doc_id)?;
+            let pane_id = w.active_pane_id(doc_id)?;
             let doc_path = state.workspace.document_path(doc_id)?.clone();
             let applied = w.settings_panel.applied_settings();
             Some((
@@ -4589,11 +4711,37 @@ fn handle_editor_media_import(
                 pane_id,
                 doc_path,
                 applied.plugins.enabled(plugin_ids::NOTE_MEDIA),
+                matches!(w.sub.session_mode, WindowSessionMode::SingleFile { .. }),
             ))
         })
     else {
         return;
     };
+    if is_single_file {
+        // Zero host-folder pollution: link dropped/picked files by relative path directly
+        // without creating `.pica-assets/` in the user's standalone parent directory!
+        let doc_abs = state.workspace.absolute(&doc_path);
+        let base_dir = doc_abs.parent().unwrap_or_else(|| state.workspace.root());
+        let mut snippets = Vec::new();
+        for p in paths {
+            let rel_str = relative_path_between_dirs(base_dir, p);
+            let encoded = rel_str.replace(' ', "%20");
+            let label = p.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
+            if pica_workspace::is_importable_media_path(p) {
+                snippets.push(format!("![{label}]({encoded})"));
+            } else {
+                let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or(label);
+                snippets.push(format!("[{fname}]({encoded})"));
+            }
+        }
+        if !snippets.is_empty() {
+            let text_to_insert = snippets.join("\n");
+            state.route(window_key, |w| {
+                let _ = w.insert_text(&text_to_insert);
+            });
+        }
+        return;
+    }
     let partitioned = partition_dropped_files(&state.workspace, &doc_path, paths, note_media);
     if !partitioned.workspace_links.is_empty() {
         let links = partitioned.workspace_links.join("\n");
@@ -4622,6 +4770,68 @@ fn handle_editor_media_import(
             .sub
             .toasts
             .push_error(err.to_string(), tx.clock(), Some(tx));
+    }
+}
+
+/// Computes a normalized forward-slash relative path from `base_dir` to `target_file`.
+fn relative_path_between_dirs(base_dir: &Path, target_file: &Path) -> String {
+    let canon_base = std::fs::canonicalize(base_dir).unwrap_or_else(|_| base_dir.to_path_buf());
+    let canon_target =
+        std::fs::canonicalize(target_file).unwrap_or_else(|_| target_file.to_path_buf());
+    let base_comps: Vec<_> = canon_base.components().collect();
+    let target_comps: Vec<_> = canon_target.components().collect();
+    let common = base_comps
+        .iter()
+        .zip(target_comps.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    if common == 0 {
+        return canon_target.to_string_lossy().replace('\\', "/");
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for _ in common..base_comps.len() {
+        parts.push("..".to_owned());
+    }
+    for comp in &target_comps[common..] {
+        parts.push(comp.as_os_str().to_string_lossy().into_owned());
+    }
+    if parts.is_empty() {
+        target_file
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("file")
+            .to_owned()
+    } else {
+        parts.join("/")
+    }
+}
+
+/// When the user closes the last open tab (`Mod+W`) in `SingleFile` or `QuickNote` mode,
+/// returns the main window cleanly to the Welcome Launcher (or closes auxiliary windows)
+/// rather than stranding the user on an empty workspace stage over the parent folder.
+fn return_to_launcher_if_standalone_empty(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) {
+    let should_return = state.windows.get(window_key).is_some_and(|w| {
+        !w.sub.session_mode.is_workspace()
+            && w.pane.tabs().is_empty()
+            && w.sub
+                .dock
+                .panes
+                .values()
+                .all(|p| p.ordered_tabs().is_empty())
+    });
+    if !should_return {
+        return;
+    }
+    if window_key == crate::state::MAIN_WINDOW_KEY {
+        if state.return_to_launcher().is_ok() {
+            sync_window_title(state, window_key, tx);
+        }
+    } else {
+        tx.close_window();
     }
 }
 
@@ -6179,20 +6389,44 @@ fn execute_pending_dirty_action(
 ) {
     match action {
         PendingDirtyAction::CloseDocument(id) => {
+            let is_standalone = state
+                .windows
+                .get(window_key)
+                .is_some_and(|w| !w.sub.session_mode.is_workspace());
+            if is_standalone {
+                cleanup_untouched_quick_note(state, window_key);
+            }
             let slot = state
                 .windows
                 .get(window_key)
                 .map(|w| w.sub.dock.active_pane)
                 .unwrap_or(crate::dock::PaneSlotId(1));
             close_document_in_slot(state, window_key, slot, id, force);
+            return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
         PendingDirtyAction::ClosePaneTab { slot, tab } => {
+            let is_standalone = state
+                .windows
+                .get(window_key)
+                .is_some_and(|w| !w.sub.session_mode.is_workspace());
+            if is_standalone {
+                cleanup_untouched_quick_note(state, window_key);
+            }
             close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
+            return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
         PendingDirtyAction::CloseManyTabs { slot, tabs } => {
+            let is_standalone = state
+                .windows
+                .get(window_key)
+                .is_some_and(|w| !w.sub.session_mode.is_workspace());
+            if is_standalone {
+                cleanup_untouched_quick_note(state, window_key);
+            }
             for tab in tabs {
                 close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
             }
+            return_to_launcher_if_standalone_empty(state, window_key, tx);
         }
         PendingDirtyAction::ClosePane(slot) => {
             close_split_pane_unchecked(state, window_key, slot, force);
@@ -6223,12 +6457,6 @@ fn execute_pending_dirty_action(
         PendingDirtyAction::SwitchWorkspace { folder, open_file } => {
             cleanup_untouched_quick_note(state, window_key);
             flush_session_async(state, window_key);
-            let mcp_settings = state
-                .windows
-                .get(window_key)
-                .map(|w| w.settings_panel.applied_settings().mcp)
-                .unwrap_or_default();
-            let _ = state.app.workspace_pool.attach(&folder, &mcp_settings);
             let switch_res = if force {
                 state.force_switch_workspace(&folder)
             } else {
@@ -6978,7 +7206,33 @@ fn write_copy_file(
     }
 
     let canonical_dest = std::fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
-    if state.has_workspace
+    let is_standalone = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| !w.sub.session_mode.is_workspace());
+    if is_standalone {
+        cleanup_untouched_quick_note(state, window_key);
+        if let (Some(dest_parent), Some(dest_name)) = (
+            canonical_dest.parent().map(Path::to_path_buf),
+            canonical_dest
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned),
+        ) && state
+            .force_switch_workspace_with_mode(
+                &dest_parent,
+                WindowSessionMode::SingleFile {
+                    file_rel: dest_name.clone(),
+                },
+                false,
+                Some(canonical_dest.clone()),
+            )
+            .is_ok()
+        {
+            let _ = open_workspace_path(state, window_key, &dest_name, false, tx);
+            sync_window_title(state, window_key, tx);
+        }
+    } else if state.has_workspace
         && let Ok(rel) = canonical_dest.strip_prefix(state.workspace.root())
         && let Some(rel_str) = rel.to_str()
     {

@@ -366,18 +366,20 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
             }
         })
         .tabs(tabs)
-        .trailing(
-            row()
+        .trailing({
+            let mut tr_row = row()
                 .shrink_by(0.0)
                 .gap(4.0)
                 .items_center()
-                .child(crate::window::command_palette_button(theme))
-                .child(crate::window::new_window_button(theme))
-                .child(crate::window::outline_inspector_button(
-                    inspector_open,
-                    theme,
-                )),
-        )
+                .child(crate::window::command_palette_button(theme));
+            if window_view.window.sub.session_mode.is_workspace() {
+                tr_row = tr_row.child(crate::window::new_window_button(theme));
+            }
+            tr_row.child(crate::window::outline_inspector_button(
+                inspector_open,
+                theme,
+            ))
+        })
         .build(&kit);
 
     let key_layout = window_key.clone();
@@ -399,6 +401,9 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 } else {
                     w.caret_blink_visible = true;
                 }
+            }
+            if focused {
+                crate::workbench_host::sync_native_menu(s, &key_focus);
             }
             tx.live_only();
         })
@@ -500,6 +505,8 @@ fn welcome_window_view(
 
     let mut chrome_insets = cx.chrome_insets();
     chrome_insets.leading = chrome_insets.leading.max(cx.titlebar_inset());
+    let k_settings_btn = window_key.to_owned();
+    let settings_open_on_welcome = window_view.window.settings_panel.is_open();
     let titlebar = rune_kit::WindowTitlebar::from_insets(chrome_insets)
         .key("workspace-titlebar")
         .height(if chrome_insets.height > 0.0 {
@@ -515,7 +522,76 @@ fn welcome_window_view(
         })
         .gap(10.0)
         .fill(theme.titlebar_bg())
+        .trailing(
+            row()
+                .shrink_by(0.0)
+                .gap(4.0)
+                .items_center()
+                .child(crate::window::command_palette_button(theme))
+                .child(
+                    rune_kit::IconButton::new(&crate::workbench_chrome::ICON_SETTINGS)
+                        .variant(rune_kit::IconButtonVariant::GhostMuted)
+                        .control_size(rune_kit::ControlSize::Regular)
+                        .pressed(settings_open_on_welcome)
+                        .label(crate::i18n::tr("settings.title"))
+                        .help(crate::i18n::tr("settings.title"))
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            let is_open = s
+                                .windows
+                                .get(&k_settings_btn)
+                                .is_some_and(|w| w.settings_panel.is_open());
+                            if is_open {
+                                if let Some(w) = s.windows.get_mut(&k_settings_btn) {
+                                    w.settings_panel.set_open(false);
+                                    w.sub.active_surface = ActiveSurface::Document;
+                                }
+                            } else {
+                                crate::workbench_host::dispatch_command_effect(
+                                    s,
+                                    &k_settings_btn,
+                                    crate::commands::CommandEffect::Settings,
+                                    tx,
+                                );
+                            }
+                        })
+                        .build(&kit)
+                        .key("welcome-settings-btn"),
+                ),
+        )
         .build(&kit);
+
+    if settings_open_on_welcome {
+        let key_layout = window_key.to_owned();
+        let settings_body =
+            crate::settings_host::panel_view_with_backup(window_view, cx, window_key, None);
+        let root_el = col()
+            .key("workbench")
+            .label("Pica settings")
+            .w_full()
+            .h_full()
+            .fill(theme.canvas)
+            .on_key(input::key::<WorkbenchState>)
+            .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
+                if let Some(w) = s.windows.get_mut(&key_layout) {
+                    crate::workbench_host::schedule_window_frame_save(w, rect[2], rect[3]);
+                    if (w.sub.viewport_width - rect[2]).abs() <= 0.5 {
+                        tx.live_only();
+                    } else {
+                        w.sub.viewport_width = rect[2];
+                    }
+                }
+            })
+            .child(
+                col()
+                    .key("workspace-chrome")
+                    .w_full()
+                    .child(titlebar)
+                    .child(el().w_full().h(1.0).fill(theme.rule)),
+            )
+            .child(menubar)
+            .child(col().w_full().grow(1.0).min_h(0.0).child(settings_body));
+        return rune_kit::root(root_el, overlays.clone());
+    }
 
     let k_quick_note = window_key.to_owned();
     let k_folder = window_key.to_owned();
@@ -1042,12 +1118,19 @@ fn welcome_window_view(
     }
 
     let key_layout = window_key.to_owned();
+    let key_drop = window_key.to_owned();
     let root_el = col()
         .key("workbench")
         .label("Pica welcome")
         .w_full()
         .h_full()
         .fill(theme.canvas)
+        .on_key(input::key::<WorkbenchState>)
+        .on_drop_files(move |s: &mut WorkbenchState, paths, tx| {
+            if let Some(first) = paths.first() {
+                crate::workbench_host::open_recent_path(s, &key_drop, first, tx);
+            }
+        })
         .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
             if let Some(w) = s.windows.get_mut(&key_layout) {
                 crate::workbench_host::schedule_window_frame_save(w, rect[2], rect[3]);

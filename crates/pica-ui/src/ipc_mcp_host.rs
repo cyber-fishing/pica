@@ -2,6 +2,7 @@
 //! live control-plane engine), multi-window disjoint workspace pool, and Unix
 //! single-instance + CLI control-plane IPC host (`pica-ipc`).
 
+#[cfg(test)]
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
@@ -12,7 +13,9 @@ use std::thread::{self, JoinHandle};
 
 use pica_ipc::{ClientKind, Endpoint, IpcClient, Request, Response, SingleInstance};
 use pica_mcp::{McpServer, ServerConfig, WriteMode};
-use pica_settings::{McpSettings, McpWriteMode};
+#[cfg(test)]
+use pica_settings::McpSettings;
+use pica_settings::McpWriteMode;
 use pica_workspace::{WorkspaceConfig, WorkspaceError, WorkspaceSession};
 
 /// Single canonical workspace host uniting [`WorkspaceSession`] (editor Rope,
@@ -84,9 +87,11 @@ impl DerefMut for LiveWorkspace {
 }
 
 /// Canonical identity for one open workspace root.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct WorkspaceRootKey(PathBuf);
 
+#[cfg(test)]
 impl WorkspaceRootKey {
     /// Canonicalizes `path` into a stable root key.
     pub(crate) fn canonical(path: &Path) -> Result<Self, String> {
@@ -103,6 +108,7 @@ impl WorkspaceRootKey {
 }
 
 /// Reason opening a workspace root in an independent window was refused.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RootOpenError {
     /// Requested root is an ancestor or descendant of an already-open workspace.
@@ -116,6 +122,7 @@ pub(crate) enum RootOpenError {
     Workspace(String),
 }
 
+#[cfg(test)]
 impl std::fmt::Display for RootOpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -135,6 +142,7 @@ impl std::fmt::Display for RootOpenError {
 
 /// Checks whether two canonical directories overlap (ancestor/descendant,
 /// excluding exact identity which shares one `WorkspaceSession`).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn roots_overlap(a: &Path, b: &Path) -> bool {
     if a == b {
@@ -144,6 +152,7 @@ pub(crate) fn roots_overlap(a: &Path, b: &Path) -> bool {
 }
 
 /// One shared workspace instance in [`WorkspacePool`].
+#[cfg(test)]
 pub(crate) struct SharedWorkspaceHost {
     /// Canonical workspace root.
     #[allow(dead_code)]
@@ -155,6 +164,7 @@ pub(crate) struct SharedWorkspaceHost {
     pub refcount: usize,
 }
 
+#[cfg(test)]
 impl SharedWorkspaceHost {
     /// Opens a workspace root with live control-plane capabilities enabled.
     pub(crate) fn open(root: &Path, mcp_settings: &McpSettings) -> Result<Self, WorkspaceError> {
@@ -200,11 +210,13 @@ pub(crate) fn parse_write_mode_override(raw: &str) -> Option<WriteMode> {
 }
 
 /// Process-wide pool of disjoint workspace roots shared across windows.
+#[cfg(test)]
 #[derive(Default)]
 pub(crate) struct WorkspacePool {
     hosts: BTreeMap<WorkspaceRootKey, SharedWorkspaceHost>,
 }
 
+#[cfg(test)]
 impl WorkspacePool {
     /// Opens or attaches to `path`, enforcing non-overlapping disjoint roots.
     pub(crate) fn attach(
