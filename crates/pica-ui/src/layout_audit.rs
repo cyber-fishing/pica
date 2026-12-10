@@ -3628,9 +3628,7 @@ fn audit_backup_and_sync_in_settings_dark_and_light() {
 
 #[test]
 fn audit_scattered_media_banner_settings_card_and_undoable_consolidation() {
-    let sample_png =
-        crate::app_icon::render_icon_png(pica_settings::AccentPalette::Indigo, false, false, 64)
-            .unwrap();
+    let sample_png = crate::app_icon::render_icon_png(false, false, 64).unwrap();
     let (_tmp, state) = make_audit_workspace(
         &[
             ("README.md", "# 首页\n\n![头图](images/hero.png)\n"),

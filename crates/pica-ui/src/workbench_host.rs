@@ -230,8 +230,8 @@ pub(crate) struct AppSubsystems {
     pub(crate) inline_review: crate::agent_inline_review::InlineReviewStore,
     /// Local-only persistent usage duration, daily open frequency, and lifetime line/word tracker.
     pub(crate) usage_tracker: crate::usage_stats::AppUsageTracker,
-    /// Last `(accent_palette, pending_review_attention)` rendered to the macOS Dock / taskbar icon.
-    pub(crate) last_app_icon_state: Option<(pica_settings::AccentPalette, bool)>,
+    /// Last `pending_review_attention` rendered to the macOS Dock / taskbar icon.
+    pub(crate) last_app_icon_state: Option<bool>,
     /// Last OS color scheme pushed via [`rune::AppHandle::set_color_scheme`].
     pub(crate) last_color_scheme: Option<pica_settings::ThemeSetting>,
 }
@@ -1005,10 +1005,9 @@ pub(crate) fn poll_all(
         if !state.isolated {
             let pending_attention =
                 state.app.inline_review.total_count() > 0 || window.sub.review.pending_count() > 0;
-            let icon_state = (applied.appearance.accent, pending_attention);
-            if state.app.last_app_icon_state != Some(icon_state) {
-                state.app.last_app_icon_state = Some(icon_state);
-                crate::app_icon::apply_runtime_app_icon_async(icon_state.0, icon_state.1);
+            if state.app.last_app_icon_state != Some(pending_attention) {
+                state.app.last_app_icon_state = Some(pending_attention);
+                crate::app_icon::apply_runtime_app_icon_async(pending_attention);
             }
             if state.app.last_color_scheme != Some(applied.appearance.theme) {
                 state.app.last_color_scheme = Some(applied.appearance.theme);

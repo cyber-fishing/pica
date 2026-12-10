@@ -1,54 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <defs>
-    <linearGradient id="pica-bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#293669"/>
-      <stop offset="52%" stop-color="#1C2447"/>
-      <stop offset="100%" stop-color="#131830"/>
-    </linearGradient>
-    <linearGradient id="pica-folio" x1="0" y1="0" x2="0.12" y2="1">
-      <stop offset="0%" stop-color="#232D57"/>
-      <stop offset="100%" stop-color="#192040"/>
-    </linearGradient>
-    <linearGradient id="pica-ribbon" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FF785A"/>
-      <stop offset="100%" stop-color="#DF4E33"/>
-    </linearGradient>
-    <linearGradient id="pica-badge" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#FF6B57"/>
-      <stop offset="100%" stop-color="#DC382C"/>
-    </linearGradient>
-  </defs>
-
-  <!-- Soft macOS HIG grounded drop shadow -->
-  <rect x="104" y="122" width="816" height="816" rx="188" fill="#000000" opacity="0.18"/>
-  <rect x="96" y="106" width="832" height="832" rx="192" fill="#000000" opacity="0.10"/>
-
-  <!-- Main macOS squircle body -->
-  <rect x="96" y="92" width="832" height="832" rx="192" fill="url(#pica-bg)" stroke="#3E5094" stroke-width="8"/>
-
-  <!-- Subtle top inner glass specular rim -->
-  <rect x="108" y="104" width="808" height="808" rx="182" fill="none" stroke="#9EB2FF" stroke-width="5" opacity="0.28"/>
-
-  <!-- Layered editorial folio sheet -->
-  <rect x="218" y="206" width="588" height="632" rx="68" fill="#000000" opacity="0.14"/>
-  <rect x="218" y="190" width="588" height="632" rx="68" fill="url(#pica-folio)" stroke="#384885" stroke-width="6"/>
-
-  <!-- Quiet typesetting guide rules at the foot of the folio -->
-  <line x1="306" y1="690" x2="646" y2="690" stroke="#2F3D73" stroke-width="18" stroke-linecap="round"/>
-  <line x1="306" y1="744" x2="538" y2="744" stroke="#2F3D73" stroke-width="18" stroke-linecap="round"/>
-
-  <!-- Signature notched editorial bookmark ribbon -->
-  <path d="M 656 190 L 742 190 L 742 350 L 699 316 L 656 350 Z" fill="url(#pica-ribbon)"/>
-
-  <!-- Sculptural slanted Markdown '#' emblem -->
-  <g stroke="#EFF3FF" stroke-width="58" stroke-linecap="round" stroke-linejoin="round" fill="none">
-    <line x1="432" y1="322" x2="378" y2="596"/>
-    <line x1="572" y1="322" x2="518" y2="596"/>
-    <line x1="322" y1="414" x2="626" y2="414"/>
-    <line x1="298" y1="510" x2="602" y2="510"/>
-  </g>
-
-  <!-- Warm typographic cursor dot on the bottom-right typesetting line -->
-  <circle cx="696" cy="744" r="24" fill="#FFB85C"/>
-
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="28" fill="#141416"/>
+  <path d="M28 42 L46 64 L28 86" fill="none" stroke="#FF4D2E" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="71" y1="40" x2="63" y2="88" stroke="#FAFAFA" stroke-width="8.5" stroke-linecap="round"/>
+  <line x1="91" y1="40" x2="83" y2="88" stroke="#FAFAFA" stroke-width="8.5" stroke-linecap="round"/>
+  <line x1="57" y1="55" x2="99" y2="55" stroke="#FAFAFA" stroke-width="8.5" stroke-linecap="round"/>
+  <line x1="53" y1="73" x2="95" y2="73" stroke="#FAFAFA" stroke-width="8.5" stroke-linecap="round"/>
 </svg>
