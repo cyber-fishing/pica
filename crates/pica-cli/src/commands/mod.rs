@@ -7,6 +7,7 @@ pub mod backup;
 pub mod check;
 pub mod clean;
 pub mod control;
+pub mod daemon;
 pub mod export;
 pub mod export_site;
 pub mod format;
@@ -15,6 +16,7 @@ pub mod prompt;
 pub mod publish_site;
 pub mod search;
 pub mod style;
+pub mod watch;
 
 /// How a command that ran to completion ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -12,10 +12,11 @@ use std::io::{BufRead, Write};
 
 pub use cli::{
     ArtifactAction, ArtifactArgs, BackupAction, BackupArgs, CallArgs, CheckArgs, CleanArgs, Cli,
-    Command, ConflictPolicyArg, ControlConnArgs, DocAction, DocArgs, ExportArgs, ExportSiteArgs,
-    FormatArgs, ModeArg, OpenArgs, OutputFormat, ProjectionArg, PromptAction, PromptArgs,
-    ProposalAction, ProposalArgs, PublishSiteArgs, SearchArgs, SectionOpArg, SiteBuildArgs,
-    SiteTheme, StatusArgs, StyleAction, StyleArgs, TargetFormat, UiAction, UiArgs,
+    Command, ConflictPolicyArg, ControlConnArgs, DaemonAction, DaemonArgs, DocAction, DocArgs,
+    ExportArgs, ExportSiteArgs, FormatArgs, MetadataAction, MetadataArgs, ModeArg, OpenArgs,
+    OutputFormat, ProjectionArg, PromptAction, PromptArgs, ProposalAction, ProposalArgs,
+    PublishSiteArgs, SearchArgs, SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction,
+    StyleArgs, TargetFormat, UiAction, UiArgs, WatchArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -34,6 +35,8 @@ pub fn run(
 ) -> Result<Outcome, CliError> {
     match &cli.command {
         Command::Status(args) => commands::control::run_status(args, output),
+        Command::Daemon(args) => commands::daemon::run(args, output),
+        Command::Watch(args) => commands::watch::run(args, output),
         Command::Open(args) => commands::control::run_open(args, output),
         Command::Ui(args) => commands::control::run_ui(args, output),
         Command::Style(args) => commands::style::run(args, output),

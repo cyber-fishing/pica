@@ -119,6 +119,30 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
     let job = site_job(&args.build, args.output.clone())?;
     if args.dry_run {
         let plan = job.plan()?;
+        if args.json {
+            let pages: Vec<serde_json::Value> = plan
+                .pages
+                .iter()
+                .map(|page| {
+                    serde_json::json!({
+                        "source": page.source,
+                        "output": page.output,
+                    })
+                })
+                .collect();
+            let payload = serde_json::json!({
+                "dry_run": true,
+                "output": args.output.display().to_string(),
+                "pages": pages,
+                "generated": plan.generated,
+                "hidden": plan.hidden,
+                "unclear": plan.unclear,
+                "unmatched": plan.unmatched,
+            });
+            serde_json::to_writer_pretty(&mut *out, &payload)?;
+            writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+            return Ok(Outcome::Success);
+        }
         for page in &plan.pages {
             write_line(
                 out,
@@ -150,6 +174,21 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
         return Ok(Outcome::Success);
     }
     let report = build(&job)?;
+    if args.json {
+        let payload = serde_json::json!({
+            "dry_run": false,
+            "output": args.output.display().to_string(),
+            "pages": report.pages,
+            "assets": report.assets,
+            "bytes": report.bytes,
+            "warnings": report.issues.len(),
+            "hidden": report.hidden,
+            "unmatched": report.unmatched,
+        });
+        serde_json::to_writer_pretty(&mut *out, &payload)?;
+        writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+        return Ok(Outcome::Success);
+    }
     print_issues(out, &report.issues)?;
     print_unmatched(out, &report.unmatched)?;
     write_line(

@@ -65,8 +65,10 @@ pub fn run(
     }
     let job = site_job(&build_args, site_dir)?;
     let report = build(&job)?;
-    print_issues(out, &report.issues)?;
-    print_unmatched(out, &report.unmatched)?;
+    if !args.json {
+        print_issues(out, &report.issues)?;
+        print_unmatched(out, &report.unmatched)?;
+    }
 
     let plan = publisher.plan(
         &PublishRequest {
@@ -80,9 +82,45 @@ pub fn run(
         &cancel,
         None,
     )?;
-    print_plan(out, &plan)?;
+    if args.dry_run {
+        if args.json {
+            let payload = serde_json::json!({
+                "dry_run": true,
+                "pushed": false,
+                "remote": plan.remote,
+                "branch": plan.branch,
+                "subdir": plan.subdir,
+                "replaces_history": plan.replaces_history,
+                "added": plan.added,
+                "modified": plan.modified,
+                "removed": plan.removed,
+                "empty": plan.is_empty(),
+            });
+            serde_json::to_writer_pretty(&mut *out, &payload)?;
+            writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+        } else {
+            print_plan(out, &plan)?;
+            write_line(out, "dry-run: nothing was pushed")?;
+        }
+        return Ok(Outcome::Success);
+    }
+    if !args.json {
+        print_plan(out, &plan)?;
+    }
     if plan.is_empty() {
-        write_line(out, "nothing to publish: the remote already has this site")?;
+        if args.json {
+            let payload = serde_json::json!({
+                "dry_run": false,
+                "pushed": false,
+                "nothing_to_publish": true,
+                "remote": plan.remote,
+                "branch": plan.branch,
+            });
+            serde_json::to_writer_pretty(&mut *out, &payload)?;
+            writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+        } else {
+            write_line(out, "nothing to publish: the remote already has this site")?;
+        }
         return Ok(Outcome::Success);
     }
     if !args.yes && !confirmed(input, out)? {
@@ -92,21 +130,49 @@ pub fn run(
     }
     match publisher.push(&plan, &cancel, None)? {
         PublishOutcome::NothingToPublish => {
-            write_line(out, "nothing to publish: the remote already has this site")?;
+            if args.json {
+                let payload = serde_json::json!({
+                    "dry_run": false,
+                    "pushed": false,
+                    "nothing_to_publish": true,
+                    "remote": plan.remote,
+                    "branch": plan.branch,
+                });
+                serde_json::to_writer_pretty(&mut *out, &payload)?;
+                writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+            } else {
+                write_line(out, "nothing to publish: the remote already has this site")?;
+            }
         }
         PublishOutcome::Published(done) => {
             let (added, changed, removed) = done.counts;
-            write_line(
-                out,
-                &format!(
-                    "published {} to {} of {} (+{added} ~{changed} -{removed})",
-                    done.commit.chars().take(12).collect::<String>(),
-                    done.branch,
-                    done.remote
-                ),
-            )?;
-            if let Some(url) = &build_args.base_url {
-                write_line(out, &format!("site address: {url}"))?;
+            if args.json {
+                let payload = serde_json::json!({
+                    "dry_run": false,
+                    "pushed": true,
+                    "commit": done.commit,
+                    "branch": done.branch,
+                    "remote": done.remote,
+                    "added": added,
+                    "changed": changed,
+                    "removed": removed,
+                    "site_url": build_args.base_url,
+                });
+                serde_json::to_writer_pretty(&mut *out, &payload)?;
+                writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+            } else {
+                write_line(
+                    out,
+                    &format!(
+                        "published {} to {} of {} (+{added} ~{changed} -{removed})",
+                        done.commit.chars().take(12).collect::<String>(),
+                        done.branch,
+                        done.remote
+                    ),
+                )?;
+                if let Some(url) = &build_args.base_url {
+                    write_line(out, &format!("site address: {url}"))?;
+                }
             }
         }
     }

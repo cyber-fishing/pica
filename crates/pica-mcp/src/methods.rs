@@ -286,6 +286,7 @@ impl McpServer {
             max_payload_bytes: self.config.max_payload_bytes,
             editor_context: &self.editor_context,
             pending_reveal: &mut self.pending_reveal,
+            dry_run: false,
         });
         self.record_agent_changes(changes);
         result
@@ -461,6 +462,7 @@ impl McpServer {
             max_payload_bytes: self.config.max_payload_bytes,
             editor_context: &self.editor_context,
             pending_reveal: &mut self.pending_reveal,
+            dry_run: false,
         };
         let arguments = params.arguments.unwrap_or_else(|| json!({}));
         let result = tools::call_result(tools::run(&**tool, &mut context, arguments));
@@ -527,6 +529,7 @@ impl McpServer {
             max_payload_bytes: self.config.max_payload_bytes,
             editor_context: &self.editor_context,
             pending_reveal: &mut self.pending_reveal,
+            dry_run: false,
         };
         let res = tools::run(&**tool, &mut context, arguments);
         self.record_agent_changes(agent_changes);

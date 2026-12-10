@@ -16,10 +16,11 @@ use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use serde_json::{Map, Value, json};
 
 use crate::cli::{
-    CallArgs, ControlConnArgs, DocAction, DocArgs, ModeArg, OpenArgs, ProposalAction, ProposalArgs,
-    StatusArgs, UiAction, UiArgs,
+    CallArgs, ControlConnArgs, DocAction, DocArgs, MetadataAction, ModeArg, OpenArgs,
+    ProposalAction, ProposalArgs, StatusArgs, UiAction, UiArgs,
 };
 use crate::commands::Outcome;
+use crate::commands::daemon::send_daemon_command;
 use crate::error::CliError;
 
 enum LiveDispatchError {
@@ -173,6 +174,29 @@ pub(crate) fn dispatch_live_only(
     }
 }
 
+fn dispatch_daemon_or_headless(
+    conn: &ControlConnArgs,
+    ws: &Path,
+    command: &str,
+    args: Value,
+) -> Result<(Value, bool), CliError> {
+    match send_daemon_command(
+        conn.ipc_dir.as_deref(),
+        Some(ws.to_path_buf()),
+        command,
+        args.clone(),
+        Some(&conn.client),
+        conn.mode,
+    ) {
+        Ok(data) => Ok((data, false)),
+        Err(IpcError::Remote { code, message }) => Err(CliError::CommandFailed { code, message }),
+        Err(_) => {
+            let data = run_headless_command(conn, command, args)?;
+            Ok((data, false))
+        }
+    }
+}
+
 pub(crate) fn dispatch_live_or_headless(
     conn: &ControlConnArgs,
     command: &str,
@@ -216,18 +240,16 @@ pub(crate) fn dispatch_live_or_headless(
                 if conn.live || !is_desktop_genuinely_absent(conn.ipc_dir.as_deref(), &err) {
                     return Err(CliError::Ipc(err));
                 }
-                let data = run_headless_command(conn, command, args)?;
-                return Ok((data, false));
+                return dispatch_daemon_or_headless(conn, &ws, command, args);
             }
             _ => {
-                let data = run_headless_command(conn, command, args)?;
-                return Ok((data, false));
+                return dispatch_daemon_or_headless(conn, &ws, command, args);
             }
         }
     }
     match send_live_command(
         conn.ipc_dir.as_deref(),
-        Some(ws),
+        Some(ws.clone()),
         command,
         args.clone(),
         Some(&conn.client),
@@ -238,14 +260,12 @@ pub(crate) fn dispatch_live_or_headless(
             if conn.live || !is_desktop_genuinely_absent(conn.ipc_dir.as_deref(), &err) {
                 Err(CliError::Ipc(err))
             } else {
-                let data = run_headless_command(conn, command, args)?;
-                Ok((data, false))
+                dispatch_daemon_or_headless(conn, &ws, command, args)
             }
         }
         Err(LiveDispatchError::Remote { code, message }) => {
             if !conn.live && matches!(code.as_str(), "workspace_mismatch" | "no_workspace") {
-                let data = run_headless_command(conn, command, args)?;
-                Ok((data, false))
+                dispatch_daemon_or_headless(conn, &ws, command, args)
             } else {
                 Err(CliError::CommandFailed { code, message })
             }
@@ -419,15 +439,37 @@ pub fn run_status(args: &StatusArgs, output: &mut dyn Write) -> Result<Outcome, 
         }
         Err(LiveDispatchError::Offline(_)) => {
             let ws = canonical_dir(&args.workspace);
-            let offline = json!({
+            let daemon = send_daemon_command(
+                args.ipc_dir.as_deref(),
+                None,
+                "daemon_status",
+                json!({}),
+                Some("pica-cli"),
+                None,
+            )
+            .ok();
+            let daemon_running = daemon.is_some();
+            let mut offline = json!({
                 "live": false,
+                "daemon_running": daemon_running,
                 "workspace": ws.display().to_string(),
             });
+            if let Some(d) = daemon
+                && let Some(obj) = offline.as_object_mut()
+            {
+                obj.insert("daemon".to_owned(), d);
+            }
             if args.json {
                 write_json(output, &offline)?;
             } else {
                 writeln!(output, "status: offline (desktop not running)")
                     .map_err(|e| CliError::io("writing output", e))?;
+                writeln!(
+                    output,
+                    "daemon: {}",
+                    if daemon_running { "running" } else { "stopped" }
+                )
+                .map_err(|e| CliError::io("writing output", e))?;
                 writeln!(output, "workspace: {}", ws.display())
                     .map_err(|e| CliError::io("writing output", e))?;
             }
@@ -563,6 +605,52 @@ pub fn run_doc(
             }
             ("workspace_list", Value::Object(obj))
         }
+        DocAction::Tags { limit, prefix } => {
+            let mut obj = Map::new();
+            if let Some(lim) = limit {
+                obj.insert("limit".to_owned(), json!(lim));
+            }
+            if let Some(pref) = prefix {
+                obj.insert("prefix".to_owned(), Value::String(pref.clone()));
+            }
+            ("workspace_tags", Value::Object(obj))
+        }
+        DocAction::Context {
+            path,
+            section,
+            line,
+            window,
+            embed_images,
+        } => {
+            let mut obj = Map::new();
+            if let Some(p) = path {
+                obj.insert("path".to_owned(), Value::String(p.clone()));
+            }
+            if let Some(slug) = section {
+                obj.insert("section_slug".to_owned(), Value::String(slug.clone()));
+            }
+            if let Some(l) = line {
+                obj.insert("line".to_owned(), json!(l));
+            }
+            if let Some(w) = window {
+                obj.insert("window".to_owned(), json!(w));
+            }
+            if *embed_images {
+                obj.insert("embed_images".to_owned(), Value::Bool(true));
+            }
+            ("doc_context", Value::Object(obj))
+        }
+        DocAction::Metadata(meta) => match &meta.action {
+            MetadataAction::Suggest { path, max_tags } => {
+                let mut obj = Map::new();
+                obj.insert("path".to_owned(), Value::String(path.clone()));
+                if let Some(max) = max_tags {
+                    obj.insert("max_tags".to_owned(), json!(max));
+                }
+                ("doc_metadata_suggest", Value::Object(obj))
+            }
+            MetadataAction::Get { path } => ("doc_frontmatter", json!({ "path": path })),
+        },
         DocAction::Read {
             path,
             section,
@@ -626,6 +714,7 @@ pub fn run_doc(
             stdin,
             overwrite,
             revision,
+            dry_run,
         } => {
             let body = read_text_payload(
                 content.as_deref(),
@@ -643,7 +732,126 @@ pub fn run_doc(
             if let Some(rev) = revision {
                 obj.insert("expected_revision".to_owned(), json!(rev));
             }
+            if *dry_run {
+                obj.insert("dry_run".to_owned(), Value::Bool(true));
+            }
             ("doc_create", Value::Object(obj))
+        }
+        DocAction::Edit {
+            path,
+            revision,
+            edits_json,
+            dry_run,
+        } => {
+            let edits: Value = serde_json::from_str(edits_json).map_err(|err| {
+                CliError::Usage(format!("--edits-json must be a JSON array: {err}"))
+            })?;
+            let mut obj = Map::new();
+            obj.insert("path".to_owned(), Value::String(path.clone()));
+            obj.insert("expected_revision".to_owned(), json!(revision));
+            obj.insert("edits".to_owned(), edits);
+            if *dry_run {
+                obj.insert("dry_run".to_owned(), Value::Bool(true));
+            }
+            ("doc_apply_edits", Value::Object(obj))
+        }
+        DocAction::Insert {
+            path,
+            revision,
+            offset,
+            line,
+            text,
+            text_file,
+            stdin,
+            dry_run,
+        } => {
+            let range = if let Some(off) = offset {
+                json!({ "start": off, "end": off })
+            } else if let Some(l) = line {
+                if *l == 0 {
+                    return Err(CliError::Usage("--line is 1-based".to_owned()));
+                }
+                json!({
+                    "start": { "line": l, "column": 0 },
+                    "end": { "line": l, "column": 0 },
+                })
+            } else {
+                return Err(CliError::Usage(
+                    "provide --offset <BYTE> or --line <N> for `pica doc insert`".to_owned(),
+                ));
+            };
+            let body = read_text_payload(
+                text.as_deref(),
+                text_file.as_deref(),
+                *stdin,
+                input,
+                "--text",
+            )?;
+            let mut obj = Map::new();
+            obj.insert("path".to_owned(), Value::String(path.clone()));
+            obj.insert("expected_revision".to_owned(), json!(revision));
+            obj.insert(
+                "edits".to_owned(),
+                json!([{ "range": range, "replacement": body }]),
+            );
+            if *dry_run {
+                obj.insert("dry_run".to_owned(), Value::Bool(true));
+            }
+            ("doc_apply_edits", Value::Object(obj))
+        }
+        DocAction::Replace {
+            path,
+            revision,
+            start,
+            end,
+            start_line,
+            end_line,
+            text,
+            text_file,
+            stdin,
+            dry_run,
+        } => {
+            let range = build_edit_range(*start, *end, *start_line, *end_line, "replace")?;
+            let body = read_text_payload(
+                text.as_deref(),
+                text_file.as_deref(),
+                *stdin,
+                input,
+                "--text",
+            )?;
+            let mut obj = Map::new();
+            obj.insert("path".to_owned(), Value::String(path.clone()));
+            obj.insert("expected_revision".to_owned(), json!(revision));
+            obj.insert(
+                "edits".to_owned(),
+                json!([{ "range": range, "replacement": body }]),
+            );
+            if *dry_run {
+                obj.insert("dry_run".to_owned(), Value::Bool(true));
+            }
+            ("doc_apply_edits", Value::Object(obj))
+        }
+        DocAction::Delete {
+            path,
+            revision,
+            start,
+            end,
+            start_line,
+            end_line,
+            dry_run,
+        } => {
+            let range = build_edit_range(*start, *end, *start_line, *end_line, "delete")?;
+            let mut obj = Map::new();
+            obj.insert("path".to_owned(), Value::String(path.clone()));
+            obj.insert("expected_revision".to_owned(), json!(revision));
+            obj.insert(
+                "edits".to_owned(),
+                json!([{ "range": range, "replacement": "" }]),
+            );
+            if *dry_run {
+                obj.insert("dry_run".to_owned(), Value::Bool(true));
+            }
+            ("doc_apply_edits", Value::Object(obj))
         }
         DocAction::EditSection {
             path,
@@ -653,6 +861,7 @@ pub fn run_doc(
             markdown,
             markdown_file,
             stdin,
+            dry_run,
         } => {
             let body = read_text_payload(
                 markdown.as_deref(),
@@ -661,60 +870,95 @@ pub fn run_doc(
                 input,
                 "--markdown",
             )?;
-            (
-                "doc_edit_section",
-                json!({
-                    "path": path,
-                    "expected_revision": revision,
-                    "section_slug": section,
-                    "mode": op.as_str(),
-                    "markdown": body,
-                }),
-            )
+            let mut obj = Map::new();
+            obj.insert("path".to_owned(), Value::String(path.clone()));
+            obj.insert("expected_revision".to_owned(), json!(revision));
+            obj.insert("section_slug".to_owned(), Value::String(section.clone()));
+            obj.insert("mode".to_owned(), Value::String(op.as_str().to_owned()));
+            obj.insert("markdown".to_owned(), Value::String(body));
+            if *dry_run {
+                obj.insert("dry_run".to_owned(), Value::Bool(true));
+            }
+            ("doc_edit_section", Value::Object(obj))
         }
         DocAction::SetFrontmatter {
             path,
             revision,
+            title,
+            summary,
+            slug,
+            tags,
             patch_json,
             remove_keys,
+            dry_run,
         } => {
-            let patch: Map<String, Value> = match patch_json {
+            let mut patch: Map<String, Value> = match patch_json {
                 Some(raw) => serde_json::from_str(raw).map_err(|err| {
                     CliError::Usage(format!("--patch-json must be a JSON object: {err}"))
                 })?,
                 None => Map::new(),
             };
-            (
-                "doc_update_frontmatter",
-                json!({
-                    "path": path,
-                    "expected_revision": revision,
-                    "patch": patch,
-                    "remove_keys": remove_keys,
-                }),
-            )
+            if let Some(t) = title {
+                patch.insert("title".to_owned(), Value::String(t.clone()));
+            }
+            if let Some(s) = summary {
+                patch.insert("summary".to_owned(), Value::String(s.clone()));
+            }
+            if let Some(sl) = slug {
+                patch.insert("slug".to_owned(), Value::String(sl.clone()));
+            }
+            if !tags.is_empty() {
+                let normalized: Vec<Value> = tags
+                    .iter()
+                    .map(|raw| raw.trim().trim_start_matches('#').trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Value::String(s.to_owned()))
+                    .collect();
+                patch.insert("tags".to_owned(), Value::Array(normalized));
+            }
+            let mut obj = Map::new();
+            obj.insert("path".to_owned(), Value::String(path.clone()));
+            obj.insert("expected_revision".to_owned(), json!(revision));
+            obj.insert("patch".to_owned(), Value::Object(patch));
+            obj.insert("remove_keys".to_owned(), json!(remove_keys));
+            if *dry_run {
+                obj.insert("dry_run".to_owned(), Value::Bool(true));
+            }
+            ("doc_update_frontmatter", Value::Object(obj))
         }
-        DocAction::Fix { path, revision } => (
-            "doc_apply_lint_fixes",
-            json!({
-                "path": path,
-                "expected_revision": revision,
-            }),
-        ),
+        DocAction::Fix {
+            path,
+            revision,
+            dry_run,
+        } => {
+            let mut obj = Map::new();
+            obj.insert("path".to_owned(), Value::String(path.clone()));
+            obj.insert("expected_revision".to_owned(), json!(revision));
+            if *dry_run {
+                obj.insert("dry_run".to_owned(), Value::Bool(true));
+            }
+            ("doc_apply_lint_fixes", Value::Object(obj))
+        }
         DocAction::Rename {
             from,
             to,
             no_update_links,
             allow_incomplete,
-        } => (
-            "doc_rename",
-            json!({
-                "from_path": from,
-                "to_path": to,
-                "update_links": !no_update_links,
-                "allow_incomplete": allow_incomplete,
-            }),
-        ),
+            dry_run,
+        } => {
+            let mut obj = Map::new();
+            obj.insert("from_path".to_owned(), Value::String(from.clone()));
+            obj.insert("to_path".to_owned(), Value::String(to.clone()));
+            obj.insert("update_links".to_owned(), Value::Bool(!no_update_links));
+            obj.insert(
+                "allow_incomplete".to_owned(),
+                Value::Bool(*allow_incomplete),
+            );
+            if *dry_run {
+                obj.insert("dry_run".to_owned(), Value::Bool(true));
+            }
+            ("doc_rename", Value::Object(obj))
+        }
     };
 
     let (data, _live) = dispatch_live_or_headless(&args.conn, command, payload)?;
@@ -748,6 +992,27 @@ pub fn run_doc(
                     };
                     writeln!(output, "{path}{suffix}")
                         .map_err(|e| CliError::io("writing output", e))?;
+                }
+            } else {
+                write_json(output, &data)?;
+            }
+        }
+        DocAction::Tags { .. } => {
+            if let Some(tags) = data.get("tags").and_then(Value::as_array) {
+                if tags.is_empty() {
+                    writeln!(output, "no tags found")
+                        .map_err(|e| CliError::io("writing output", e))?;
+                } else {
+                    for entry in tags {
+                        let tag = entry.get("tag").and_then(Value::as_str).unwrap_or("");
+                        let count = entry.get("count").and_then(Value::as_u64).unwrap_or(0);
+                        let docs = entry
+                            .get("document_count")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        writeln!(output, "#{tag}  ({count} uses across {docs} docs)")
+                            .map_err(|e| CliError::io("writing output", e))?;
+                    }
                 }
             } else {
                 write_json(output, &data)?;
@@ -843,11 +1108,16 @@ pub fn run_proposal(args: &ProposalArgs, output: &mut dyn Write) -> Result<Outco
 
 /// Runs `pica call <COMMAND>`.
 pub fn run_call(args: &CallArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
-    let payload: Value = match &args.args_json {
+    let mut payload: Value = match &args.args_json {
         Some(raw) => serde_json::from_str(raw)
             .map_err(|err| CliError::Usage(format!("--args-json is not valid JSON: {err}")))?,
         None => json!({}),
     };
+    if args.dry_run
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("dry_run".to_owned(), Value::Bool(true));
+    }
     let is_live_only = args.command.starts_with("ui_") || args.command.starts_with("editor_");
     let data = if is_live_only {
         let hint = if matches!(
@@ -864,4 +1134,30 @@ pub fn run_call(args: &CallArgs, output: &mut dyn Write) -> Result<Outcome, CliE
     };
     write_json(output, &data)?;
     Ok(Outcome::Success)
+}
+
+fn build_edit_range(
+    start: Option<usize>,
+    end: Option<usize>,
+    start_line: Option<u64>,
+    end_line: Option<u64>,
+    verb: &str,
+) -> Result<Value, CliError> {
+    if let (Some(s), Some(e)) = (start, end) {
+        return Ok(json!({ "start": s, "end": e }));
+    }
+    if let (Some(sl), Some(el)) = (start_line, end_line) {
+        if sl == 0 || el == 0 {
+            return Err(CliError::Usage(
+                "--start-line and --end-line are 1-based".to_owned(),
+            ));
+        }
+        return Ok(json!({
+            "start": { "line": sl, "column": 0 },
+            "end": { "line": el, "column": 0 },
+        }));
+    }
+    Err(CliError::Usage(format!(
+        "provide --start/--end or --start-line/--end-line for `pica doc {verb}`"
+    )))
 }

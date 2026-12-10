@@ -333,10 +333,7 @@ impl Drop for SingleInstanceHost {
             return;
         };
         worker.shutdown.store(true, Ordering::Release);
-        #[cfg(unix)]
-        {
-            let _ = std::os::unix::net::UnixStream::connect(worker.endpoint.socket_path());
-        }
+        worker.endpoint.wake();
         if let Some(handle) = worker.acceptor.take() {
             let _ = handle.join();
         }

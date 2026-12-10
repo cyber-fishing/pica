@@ -18,6 +18,10 @@ pub struct Cli {
 pub enum Command {
     /// Inspect the live Pica desktop control plane (or report offline status).
     Status(StatusArgs),
+    /// Manage the persistent background Pica workspace daemon.
+    Daemon(DaemonArgs),
+    /// Stream live workspace, document, save, and review events as NDJSON.
+    Watch(WatchArgs),
     /// Open a folder or file in the running Pica desktop window.
     Open(OpenArgs),
     /// Control the running Pica desktop UI (tabs, focus, save, projection, caret, layout audit).
@@ -174,7 +178,70 @@ pub struct StatusArgs {
     /// Emit machine-readable JSON output.
     #[arg(long)]
     pub json: bool,
-    /// Override the Unix IPC socket directory.
+    /// Override the IPC socket directory.
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+}
+
+/// Arguments of `pica daemon`.
+#[derive(Debug, Args)]
+pub struct DaemonArgs {
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Override the IPC directory (defaults to the current user's runtime directory).
+    #[arg(long, global = true, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+    /// Daemon lifecycle action.
+    #[command(subcommand)]
+    pub action: DaemonAction,
+}
+
+/// Background daemon lifecycle subcommands (`pica daemon ...`).
+#[derive(Debug, Subcommand)]
+pub enum DaemonAction {
+    /// Start the background daemon (detached) and optionally pre-warm a workspace.
+    Start {
+        /// Optional workspace directory to pre-warm immediately.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+    },
+    /// Report whether the background daemon is running and list warmed workspaces.
+    Status {
+        /// Optional workspace directory context.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+    },
+    /// Stop the running background daemon cleanly.
+    Stop,
+    /// Run the daemon in the foreground (internal entry point spawned by `start`).
+    #[command(hide = true)]
+    Serve {
+        /// Optional workspace directory to pre-warm on startup.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+    },
+}
+
+/// Arguments of `pica watch`.
+#[derive(Debug, Args)]
+pub struct WatchArgs {
+    /// Workspace directory to watch (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Stream newline-delimited JSON (NDJSON) events.
+    #[arg(long)]
+    pub json: bool,
+    /// Exit cleanly after emitting the first event.
+    #[arg(long)]
+    pub once: bool,
+    /// Optional maximum duration to watch in seconds before exiting cleanly.
+    #[arg(long, value_name = "SECONDS")]
+    pub timeout: Option<u64>,
+    /// Poll interval in milliseconds (default: 100).
+    #[arg(long, value_name = "MS", default_value_t = 100)]
+    pub interval_ms: u64,
+    /// Override the IPC directory.
     #[arg(long, value_name = "DIR", hide = true)]
     pub ipc_dir: Option<PathBuf>,
 }
@@ -281,6 +348,9 @@ pub struct StyleArgs {
     /// Emit machine-readable JSON output.
     #[arg(long, global = true)]
     pub json: bool,
+    /// Preview resulting style changes without persisting `settings.toml` or notifying desktop.
+    #[arg(long, global = true)]
+    pub dry_run: bool,
     /// Override the user config directory containing `settings.toml` (defaults to `PICA_CONFIG_DIR` or platform config dir).
     #[arg(long, global = true, value_name = "DIR", hide = true)]
     pub config_dir: Option<PathBuf>,
@@ -389,6 +459,34 @@ pub struct DocArgs {
     pub action: DocAction,
 }
 
+/// Arguments of `pica doc metadata`.
+#[derive(Debug, Args)]
+pub struct MetadataArgs {
+    /// Metadata action to run.
+    #[command(subcommand)]
+    pub action: MetadataAction,
+}
+
+/// Metadata inspection and suggestion subcommands (`pica doc metadata ...`).
+#[derive(Debug, Subcommand)]
+pub enum MetadataAction {
+    /// Inspect frontmatter and suggest canonical title, summary, slug, and workspace tags via CST.
+    Suggest {
+        /// Workspace-relative Markdown path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Maximum number of tags to suggest (default: 6).
+        #[arg(long)]
+        max_tags: Option<usize>,
+    },
+    /// Read leading YAML/TOML frontmatter as structured JSON.
+    Get {
+        /// Workspace-relative Markdown path.
+        #[arg(value_name = "PATH")]
+        path: String,
+    },
+}
+
 /// Semantic document subcommands (`pica doc ...`).
 #[derive(Debug, Subcommand)]
 pub enum DocAction {
@@ -398,6 +496,35 @@ pub enum DocAction {
         #[arg(value_name = "DIR")]
         dir: Option<String>,
     },
+    /// List workspace frontmatter and inline `#tag`s with usage frequencies via CST.
+    Tags {
+        /// Optional maximum number of tags to return.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Optional case-insensitive tag prefix filter (e.g. `area/`).
+        #[arg(long)]
+        prefix: Option<String>,
+    },
+    /// Output the active section, surrounding context, and referenced local images in exact CST reading order.
+    Context {
+        /// Workspace-relative path (optional when live desktop has an active document).
+        #[arg(value_name = "PATH")]
+        path: Option<String>,
+        /// Target heading slug from `pica doc outline`.
+        #[arg(long, conflicts_with = "line")]
+        section: Option<String>,
+        /// Target 1-based line number to resolve enclosing section.
+        #[arg(long)]
+        line: Option<u64>,
+        /// Number of surrounding top-level blocks before and after the active section (default: 2).
+        #[arg(long)]
+        window: Option<usize>,
+        /// Base64-encode local in-workspace images inside multimodal segments.
+        #[arg(long)]
+        embed_images: bool,
+    },
+    /// Inspect or suggest frontmatter metadata reusing workspace tags.
+    Metadata(MetadataArgs),
     /// Read a Markdown document with its opaque revision token.
     Read {
         /// Workspace-relative path.
@@ -487,6 +614,108 @@ pub enum DocAction {
         /// Expected revision when overwriting an existing file.
         #[arg(long)]
         revision: Option<u64>,
+        /// Preview the planned change without writing to disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Apply one or more structured range edits atomically.
+    Edit {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Revision token returned by `pica doc read` (required in live mode).
+        #[arg(long)]
+        revision: Option<u64>,
+        /// JSON array of `{ "range": ..., "replacement": ... }` edits.
+        #[arg(long, value_name = "JSON")]
+        edits_json: String,
+        /// Preview the exact diff without mutating disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Insert Markdown text at a UTF-8 byte offset or 1-based line number.
+    Insert {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Revision token returned by `pica doc read` (required in live mode).
+        #[arg(long)]
+        revision: Option<u64>,
+        /// UTF-8 byte offset at which to insert.
+        #[arg(long, conflicts_with = "line")]
+        offset: Option<usize>,
+        /// 1-based line number (column 0) at which to insert.
+        #[arg(long)]
+        line: Option<u64>,
+        /// Inline Markdown payload.
+        #[arg(long, conflicts_with_all = ["text_file", "stdin"])]
+        text: Option<String>,
+        /// Read payload from a file.
+        #[arg(long, value_name = "FILE", conflicts_with = "stdin")]
+        text_file: Option<PathBuf>,
+        /// Read payload from standard input.
+        #[arg(long)]
+        stdin: bool,
+        /// Preview the exact diff without mutating disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Replace a UTF-8 byte range or 1-based line range atomically.
+    Replace {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Revision token returned by `pica doc read` (required in live mode).
+        #[arg(long)]
+        revision: Option<u64>,
+        /// Half-open UTF-8 start byte offset (requires `--end`).
+        #[arg(long, requires = "end", conflicts_with_all = ["start_line", "end_line"])]
+        start: Option<usize>,
+        /// Half-open UTF-8 end byte offset (requires `--start`).
+        #[arg(long, requires = "start", conflicts_with_all = ["start_line", "end_line"])]
+        end: Option<usize>,
+        /// 1-based start line (requires `--end-line`).
+        #[arg(long, requires = "end_line")]
+        start_line: Option<u64>,
+        /// 1-based end line (exclusive end line or inclusive line start; requires `--start-line`).
+        #[arg(long, requires = "start_line")]
+        end_line: Option<u64>,
+        /// Inline replacement text.
+        #[arg(long, conflicts_with_all = ["text_file", "stdin"])]
+        text: Option<String>,
+        /// Read replacement text from a file.
+        #[arg(long, value_name = "FILE", conflicts_with = "stdin")]
+        text_file: Option<PathBuf>,
+        /// Read replacement text from standard input.
+        #[arg(long)]
+        stdin: bool,
+        /// Preview the exact diff without mutating disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Delete a UTF-8 byte range or 1-based line range atomically.
+    Delete {
+        /// Workspace-relative path.
+        #[arg(value_name = "PATH")]
+        path: String,
+        /// Revision token returned by `pica doc read` (required in live mode).
+        #[arg(long)]
+        revision: Option<u64>,
+        /// Half-open UTF-8 start byte offset (requires `--end`).
+        #[arg(long, requires = "end", conflicts_with_all = ["start_line", "end_line"])]
+        start: Option<usize>,
+        /// Half-open UTF-8 end byte offset (requires `--start`).
+        #[arg(long, requires = "start", conflicts_with_all = ["start_line", "end_line"])]
+        end: Option<usize>,
+        /// 1-based start line (requires `--end-line`).
+        #[arg(long, requires = "end_line")]
+        start_line: Option<u64>,
+        /// 1-based end line (requires `--start-line`).
+        #[arg(long, requires = "start_line")]
+        end_line: Option<u64>,
+        /// Preview the exact diff without mutating disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Edit a heading section atomically (`replace`, `append`, `prepend`, `insert-after`).
     EditSection {
@@ -511,6 +740,9 @@ pub enum DocAction {
         /// Read Markdown payload from standard input.
         #[arg(long)]
         stdin: bool,
+        /// Preview the exact diff without mutating disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Patch or remove YAML/TOML frontmatter fields atomically.
     SetFrontmatter {
@@ -520,12 +752,27 @@ pub enum DocAction {
         /// Revision token returned by `pica doc read` or `pica doc frontmatter` (required in live mode).
         #[arg(long)]
         revision: Option<u64>,
+        /// Set frontmatter `title`.
+        #[arg(long)]
+        title: Option<String>,
+        /// Set frontmatter `summary`.
+        #[arg(long)]
+        summary: Option<String>,
+        /// Set frontmatter `slug`.
+        #[arg(long)]
+        slug: Option<String>,
+        /// Set frontmatter `tags` (repeatable or comma-separated).
+        #[arg(long = "tags", value_delimiter = ',')]
+        tags: Vec<String>,
         /// JSON object of key/value pairs to set or update.
         #[arg(long, value_name = "JSON")]
         patch_json: Option<String>,
         /// Frontmatter keys to remove (repeatable).
         #[arg(long = "remove", value_name = "KEY")]
         remove_keys: Vec<String>,
+        /// Preview the exact diff without mutating disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Apply all safe VML lint fixes to a document atomically.
     Fix {
@@ -535,8 +782,12 @@ pub enum DocAction {
         /// Revision token returned by `pica doc read` or `pica doc diagnostics` (required in live mode).
         #[arg(long)]
         revision: Option<u64>,
+        /// Preview the exact diff without mutating disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Rename or move a Markdown document and rewrite workspace references via CST.
+    #[command(visible_alias = "move")]
     Rename {
         /// Current workspace-relative path.
         #[arg(value_name = "FROM")]
@@ -550,6 +801,9 @@ pub enum DocAction {
         /// Proceed even if some workspace Markdown files cannot be read.
         #[arg(long)]
         allow_incomplete: bool,
+        /// Preview the rename and link updates without mutating disk or live buffers.
+        #[arg(long)]
+        dry_run: bool,
     },
 }
 
@@ -604,6 +858,9 @@ pub struct CallArgs {
     /// JSON object of arguments (defaults to `{}`).
     #[arg(long, value_name = "JSON")]
     pub args_json: Option<String>,
+    /// Preview write operations without mutating disk or live buffers.
+    #[arg(long)]
+    pub dry_run: bool,
     /// Shared connection and output flags.
     #[command(flatten)]
     pub conn: ControlConnArgs,
@@ -637,7 +894,13 @@ pub struct FormatArgs {
     /// Save changed files in place. Each write is atomic.
     #[arg(long)]
     pub write: bool,
-    /// Markdown paths inside the workspace. Without --check or --write,
+    /// Preview formatting diffs without modifying disk.
+    #[arg(long, conflicts_with = "write")]
+    pub dry_run: bool,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
+    /// Markdown paths inside the workspace. Without --check, --dry-run, or --write,
     /// provide one path to print its formatted bytes to stdout.
     #[arg(value_name = "PATH", required = true)]
     pub paths: Vec<PathBuf>,
@@ -756,6 +1019,9 @@ pub struct ExportSiteArgs {
     /// List the files that would be written and stop.
     #[arg(long)]
     pub dry_run: bool,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments of `pica publish-site`.
@@ -782,6 +1048,12 @@ pub struct PublishSiteArgs {
     /// Push without asking after showing the remote, branch and file counts.
     #[arg(short, long)]
     pub yes: bool,
+    /// Build and show the publish plan without pushing to the remote.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Emit machine-readable JSON output.
+    #[arg(long)]
+    pub json: bool,
     /// Where the private publish clones live (default: Pica's data folder).
     #[arg(long, value_name = "DIR")]
     pub cache_dir: Option<PathBuf>,
@@ -926,6 +1198,9 @@ pub struct MediaArgs {
     /// Output format (`text` or `json`).
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
+    /// Shorthand for `--format json`.
+    #[arg(long, global = true)]
+    pub json: bool,
     /// Media vault action to run.
     #[command(subcommand)]
     pub action: MediaAction,
@@ -954,6 +1229,9 @@ pub enum MediaAction {
         /// Publish profile key inside `ledger.json` (default: `default`).
         #[arg(long, default_value = "default")]
         profile: String,
+        /// Preview the URL mapping without modifying `ledger.json`.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Consolidate scattered images, audio, and video referenced by Markdown notes into `.pica-assets/` and rewrite links cleanly via CST.
     Collect {
@@ -981,6 +1259,9 @@ pub struct CleanArgs {
     /// Output format (`text` or `json`).
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
+    /// Shorthand for `--format json`.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Arguments of `pica prompt`.

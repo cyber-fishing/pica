@@ -29,6 +29,10 @@ pub struct Handshake {
     /// Optional canonical workspace identity for CLI commands; desktop open
     /// requests leave this empty and carry their path in each request.
     pub workspace: Option<PathBuf>,
+    /// Optional per-instance random auth token (required on loopback TCP
+    /// transports such as Windows, omitted on filesystem-ACL Unix sockets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_token: Option<String>,
 }
 
 impl Handshake {
@@ -39,6 +43,7 @@ impl Handshake {
             version: LEGACY_VERSION,
             kind,
             workspace: None,
+            auth_token: None,
         }
     }
 
@@ -46,6 +51,13 @@ impl Handshake {
     #[must_use]
     pub fn with_workspace(mut self, workspace: PathBuf) -> Self {
         self.workspace = Some(workspace);
+        self
+    }
+
+    /// Attaches a per-instance loopback authentication token.
+    #[must_use]
+    pub fn with_auth_token(mut self, token: String) -> Self {
+        self.auth_token = Some(token);
         self
     }
 }
