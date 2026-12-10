@@ -7,6 +7,7 @@ mod frame;
 mod keybindings;
 mod mcp_credentials;
 mod model;
+mod prompts;
 mod session;
 mod site_publish;
 mod state;
@@ -29,6 +30,11 @@ pub use model::{
     PARAGRAPH_SPACING_MIN, PluginSettings, PushCommand, SETTINGS_VERSION, SIDEBAR_WIDTH_DEFAULT,
     SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel, ThemeSetting,
     TypographySettings,
+};
+pub use prompts::{
+    AiPromptsSettings, PROMPT_TEMPLATE_BODY_MAX_BYTES, PROMPT_TEMPLATE_DESC_MAX_BYTES,
+    PROMPT_TEMPLATE_ID_MAX_BYTES, PROMPT_TEMPLATE_NAME_MAX_BYTES, PROMPT_TEMPLATE_PATH_MAX_BYTES,
+    PROMPT_TEMPLATE_RULE_ITEM_MAX_BYTES, PromptTemplate, default_prompt_templates,
 };
 pub use session::{
     PaneSession, PdfPosition, PdfZoom, ResourcePosition, SessionState, TabSession, TextPosition,

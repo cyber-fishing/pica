@@ -1624,6 +1624,66 @@ settings:
   section_export_description:
     en: "Status of the bundled PDF and document export tools (Pandoc and Typst)."
     zh-CN: "查看随包 PDF 和文档导出工具（Pandoc、Typst）的状态。"
+  section_ai_prompts:
+    en: "AI Publish Templates"
+    zh-CN: "AI 发布模板与提示词"
+  section_ai_prompts_description:
+    en: "Configure reusable Markdown templates, writing prompts, target paths, and validation rules for external AI agents (`pica prompt show` & `pica artifact publish`). Changes save immediately."
+    zh-CN: "配置供外部 AI Agent 调用的 Markdown 发布模板、写作提示词、目标归档路径与格式校验规则（配合 `pica prompt show` 与 `pica artifact publish`）。修改立即保存生效。"
+  ai_prompts_new:
+    en: "New Template"
+    zh-CN: "新建模板"
+  ai_prompts_duplicate:
+    en: "Duplicate"
+    zh-CN: "复制"
+  ai_prompts_delete:
+    en: "Delete"
+    zh-CN: "删除"
+  ai_prompts_reset_defaults:
+    en: "Reset Defaults"
+    zh-CN: "恢复默认模板"
+  ai_prompts_empty:
+    en: "No templates yet. Create a template or restore the built-in presets."
+    zh-CN: "暂无模板。点击「新建模板」或「恢复默认模板」开始配置。"
+  ai_prompts_field_id:
+    en: "Template ID (slug)"
+    zh-CN: "模板标识 (ID)"
+  ai_prompts_field_name:
+    en: "Display name"
+    zh-CN: "模板名称"
+  ai_prompts_field_description:
+    en: "Short description"
+    zh-CN: "简介说明"
+  ai_prompts_field_output_dir:
+    en: "Output folder"
+    zh-CN: "默认发布目录"
+  ai_prompts_field_filename:
+    en: "Filename pattern"
+    zh-CN: "文件命名规则"
+  ai_prompts_field_frontmatter:
+    en: "Required frontmatter keys"
+    zh-CN: "必填 Frontmatter 字段"
+  ai_prompts_field_frontmatter_hint:
+    en: "Comma-separated keys, e.g. title, date, tags"
+    zh-CN: "逗号分隔，如 title, date, tags"
+  ai_prompts_field_headings:
+    en: "Required headings"
+    zh-CN: "必填章节标题"
+  ai_prompts_field_headings_hint:
+    en: "Comma-separated heading titles"
+    zh-CN: "逗号分隔，如 今日概览, 核心进展, 待办与行动项"
+  ai_prompts_field_prompt:
+    en: "Writing prompt"
+    zh-CN: "自定义提示词 (Prompt)"
+  ai_prompts_field_prompt_placeholder:
+    en: "Describe writing style, structure, tables, callouts, glossary terms, or action items…"
+    zh-CN: "用大白话写清写作风格、章节要求、表格/流程图/公式/名词解释/行动项等规范…"
+  ai_prompts_cli_hint:
+    en: "CLI: `pica prompt show <id>` exports this prompt + Pica syntax cheat-sheet; `pica artifact publish --template <id> --open` validates and publishes."
+    zh-CN: "CLI 用法：`pica prompt show <id>` 导出提示词与 Pica 语法速查；`pica artifact publish --template <id> --open` 校验并发布。"
+  ai_prompts_saved:
+    en: "AI publish templates saved."
+    zh-CN: "AI 发布模板已保存。"
   default_markdown_view:
     en: "Default Markdown view"
     zh-CN: "Markdown 默认视图"
