@@ -706,6 +706,22 @@ pub(crate) fn dispatch_command_effect(
                 window.sub.notifications.toggle();
             }
         }
+        CommandEffect::PrintDocument => {
+            crate::native_export::print_active_surface(state, window_key, tx);
+        }
+        CommandEffect::TogglePerfMonitor => {
+            let enabled = state.app.perf_monitor.toggle();
+            let msg = if enabled {
+                crate::i18n::tr("editor.perf_monitor_enabled")
+            } else {
+                crate::i18n::tr("editor.perf_monitor_disabled")
+            };
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.status = Some(msg.clone());
+                window.status_is_error = false;
+                window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
+            }
+        }
         CommandEffect::OpenFolders => {
             if state.has_workspace
                 && state
@@ -912,6 +928,9 @@ pub(crate) fn dispatch_menu_command(
         }
         MenuCommand::SaveAs => {
             open_save_as_dialog(state, window_key, None, tx);
+        }
+        MenuCommand::PrintDocument => {
+            crate::native_export::print_active_surface(state, window_key, tx);
         }
         MenuCommand::RenameEntry => {
             if let Some(window) = state.windows.get_mut(window_key) {

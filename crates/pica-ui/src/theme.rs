@@ -657,6 +657,33 @@ impl WorkbenchTheme {
     pub(crate) fn diff_look(self) -> DiffLook {
         DiffLook::from_kit(&self.kit())
     }
+
+    /// Deterministic visual cache signature for `rune::region_with` chrome scoping.
+    #[must_use]
+    pub(crate) fn cache_signature(self) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.dark.hash(&mut h);
+        for c in [
+            self.canvas,
+            self.paper,
+            self.raised,
+            self.sunken,
+            self.ink,
+            self.muted,
+            self.rule,
+            self.accent,
+        ] {
+            c.r.to_bits().hash(&mut h);
+            c.g.to_bits().hash(&mut h);
+            c.b.to_bits().hash(&mut h);
+            c.a.to_bits().hash(&mut h);
+        }
+        self.ui.size.to_bits().hash(&mut h);
+        self.detail.size.to_bits().hash(&mut h);
+        self.body.size.to_bits().hash(&mut h);
+        h.finish()
+    }
 }
 
 /// Applies Rune's frosted glass backdrop blur, translucent elevation surface,
@@ -666,6 +693,7 @@ impl WorkbenchTheme {
 pub(crate) fn frosted_surface(element: El, theme: WorkbenchTheme, radius: f32) -> El {
     let tint = theme.raised.alpha(if theme.dark { 0.95 } else { 0.97 });
     element
+        .system_material(rune::SystemMaterial::Popover)
         .backdrop_blur(20.0)
         .fill(tint)
         .radius(radius)

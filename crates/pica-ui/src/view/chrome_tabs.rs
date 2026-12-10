@@ -354,6 +354,7 @@ pub(crate) fn outline_section(
     };
     let memo_id = format!("outline-section-memo-{window_key}");
     let memo_ver = (
+        host.app.locale.epoch(),
         path_hash,
         phase_tag,
         outline.entries().len(),
@@ -368,7 +369,7 @@ pub(crate) fn outline_section(
         .grow(1.0)
         .min_h(0.0)
         .w_full()
-        .child(memo(&memo_id, memo_ver, || {
+        .child(rune::region_with(&memo_id, memo_ver, || {
             let math_ctx = active_doc.filter(|_| math_enabled).map(|doc| {
                 workspace_search::OutlineMathContext {
                     rope: doc.text(),

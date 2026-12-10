@@ -141,149 +141,201 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let active_surface = effective_surface(window_view.window);
     let is_split = window_view.window.sub.dock.pane_count() > 1;
     let active_slot = window_view.window.sub.dock.active_pane;
-    let tabs = if is_split {
-        // In multi-pane split mode each pane header owns its own tab strip; avoid
-        // duplicating tabs inside the window titlebar.
-        let ws_name = state
-            .workspace
-            .root()
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Workspace");
-        row()
-            .key("document-tabs")
-            .grow(1.0)
-            .min_w(0.0)
-            .min_h(34.0)
-            .items_center()
-            .child(
-                text(ws_name)
-                    .font(theme.detail)
-                    .color(theme.muted)
-                    .truncate(),
-            )
-    } else {
-        let mut strip = row()
-            .key("document-tabs")
-            .role("tablist")
-            .label("Open documents")
-            .grow(1.0)
-            .min_w(0.0)
-            .h(34.0)
-            .gap(4.0)
-            .items_center()
-            .scroll_x();
-        let active_dock_pane = window_view.window.sub.dock.active();
-        let open_doc_tabs = window_view.tabs().tabs();
-        let has_any_tabs = !open_doc_tabs.is_empty()
-            || active_dock_pane.is_some_and(|p| !p.ordered_tabs().is_empty());
-        let mut rendered_docs = std::collections::BTreeSet::new();
-        let mut tab_order_idx = 0usize;
-        // Render mixed Document + non-document (PDF, Resource, Folders, Problems, Review,
-        // Settings) tabs directly in the active dock pane's true reordered sequence first.
-        if let Some(dock_pane) = active_dock_pane {
-            for (_handle, tab) in dock_pane.ordered_tabs() {
-                if let crate::dock::PaneTab::Document(id) = tab {
-                    if open_doc_tabs.contains(id) && rendered_docs.insert(*id) {
-                        let is_active =
-                            active == Some(*id) && active_surface == ActiveSurface::Document;
-                        strip = strip.child(tab_view(
+    let tabs_sig = {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        window_key.hash(&mut h);
+        state.app.locale.epoch().hash(&mut h);
+        theme.cache_signature().hash(&mut h);
+        is_split.hash(&mut h);
+        active_slot.hash(&mut h);
+        active.hash(&mut h);
+        std::mem::discriminant(&active_surface).hash(&mut h);
+        match &active_surface {
+            ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) => p.as_str().hash(&mut h),
+            _ => {}
+        }
+        if is_split {
+            state.workspace.root().hash(&mut h);
+        } else {
+            let active_dock_pane = window_view.window.sub.dock.active();
+            let open_doc_tabs = window_view.tabs().tabs();
+            open_doc_tabs.len().hash(&mut h);
+            for &id in open_doc_tabs {
+                id.hash(&mut h);
+                window_view
+                    .document_is_dirty(id)
+                    .unwrap_or(false)
+                    .hash(&mut h);
+                window_view
+                    .document_path(id)
+                    .map(|p| p.as_str())
+                    .hash(&mut h);
+            }
+            if let Some(dock_pane) = active_dock_pane {
+                dock_pane.ordered_tabs().len().hash(&mut h);
+                for (handle, tab) in dock_pane.ordered_tabs() {
+                    handle.hash(&mut h);
+                    tab.hash(&mut h);
+                    dock_pane.is_preview(tab).hash(&mut h);
+                }
+            }
+            window_view.window.sub.tab_overflow_open.hash(&mut h);
+        }
+        h.finish()
+    };
+    let tabs = rune::region_with(
+        format!("workbench-tabs-region-{window_key}"),
+        tabs_sig,
+        || {
+            let inner_tabs = if is_split {
+                // In multi-pane split mode each pane header owns its own tab strip; avoid
+                // duplicating tabs inside the window titlebar.
+                let ws_name = state
+                    .workspace
+                    .root()
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("Workspace");
+                row()
+                    .key("document-tabs")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .min_h(34.0)
+                    .items_center()
+                    .child(
+                        text(ws_name)
+                            .font(theme.detail)
+                            .color(theme.muted)
+                            .truncate(),
+                    )
+            } else {
+                let mut strip = row()
+                    .key("document-tabs")
+                    .role("tablist")
+                    .label("Open documents")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h(34.0)
+                    .gap(4.0)
+                    .items_center()
+                    .scroll_x();
+                let active_dock_pane = window_view.window.sub.dock.active();
+                let open_doc_tabs = window_view.tabs().tabs();
+                let has_any_tabs = !open_doc_tabs.is_empty()
+                    || active_dock_pane.is_some_and(|p| !p.ordered_tabs().is_empty());
+                let mut rendered_docs = std::collections::BTreeSet::new();
+                let mut tab_order_idx = 0usize;
+                // Render mixed Document + non-document (PDF, Resource, Folders, Problems, Review,
+                // Settings) tabs directly in the active dock pane's true reordered sequence first.
+                if let Some(dock_pane) = active_dock_pane {
+                    for (_handle, tab) in dock_pane.ordered_tabs() {
+                        if let crate::dock::PaneTab::Document(id) = tab {
+                            if open_doc_tabs.contains(id) && rendered_docs.insert(*id) {
+                                let is_active = active == Some(*id)
+                                    && active_surface == ActiveSurface::Document;
+                                strip = strip.child(tab_view(
+                                    &window_view,
+                                    &window_key,
+                                    active_slot,
+                                    *id,
+                                    is_active,
+                                    dock_pane.is_preview(tab),
+                                    tab_order_idx,
+                                    theme,
+                                ));
+                                tab_order_idx += 1;
+                            }
+                            continue;
+                        }
+                        let is_active = match (tab, &active_surface) {
+                            (crate::dock::PaneTab::Pdf(a), ActiveSurface::Pdf(b))
+                            | (crate::dock::PaneTab::Resource(a), ActiveSurface::Resource(b)) => {
+                                a == b
+                            }
+                            (crate::dock::PaneTab::Folders, ActiveSurface::FolderBrowser)
+                            | (crate::dock::PaneTab::Problems, ActiveSurface::Problems)
+                            | (crate::dock::PaneTab::Review, ActiveSurface::Review)
+                            | (crate::dock::PaneTab::Settings, ActiveSurface::Settings) => true,
+                            _ => false,
+                        };
+                        strip = strip.child(surface_tab_view(
                             &window_view,
                             &window_key,
                             active_slot,
-                            *id,
+                            tab,
                             is_active,
                             dock_pane.is_preview(tab),
-                            tab_order_idx,
                             theme,
                         ));
                         tab_order_idx += 1;
                     }
-                    continue;
                 }
-                let is_active = match (tab, &active_surface) {
-                    (crate::dock::PaneTab::Pdf(a), ActiveSurface::Pdf(b))
-                    | (crate::dock::PaneTab::Resource(a), ActiveSurface::Resource(b)) => a == b,
-                    (crate::dock::PaneTab::Folders, ActiveSurface::FolderBrowser)
-                    | (crate::dock::PaneTab::Problems, ActiveSurface::Problems)
-                    | (crate::dock::PaneTab::Review, ActiveSurface::Review)
-                    | (crate::dock::PaneTab::Settings, ActiveSurface::Settings) => true,
-                    _ => false,
-                };
-                strip = strip.child(surface_tab_view(
-                    &window_view,
-                    &window_key,
-                    active_slot,
-                    tab,
-                    is_active,
-                    dock_pane.is_preview(tab),
-                    theme,
-                ));
-                tab_order_idx += 1;
-            }
-        }
-        // Append any document tabs not yet registered in `dock_pane` (e.g. direct unit-test
-        // `WindowPane` mutations).
-        for &id in open_doc_tabs {
-            if !rendered_docs.insert(id) {
-                continue;
-            }
-            let is_active = active == Some(id) && active_surface == ActiveSurface::Document;
-            let is_preview =
-                active_dock_pane.is_some_and(|p| p.is_preview(&crate::dock::PaneTab::Document(id)));
-            strip = strip.child(tab_view(
-                &window_view,
-                &window_key,
-                active_slot,
-                id,
-                is_active,
-                is_preview,
-                tab_order_idx,
-                theme,
-            ));
-            tab_order_idx += 1;
-        }
-        if has_any_tabs {
-            let k_ov = window_key.clone();
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .items_center()
-                .gap(4.0)
-                .child(strip)
-                .child(
+                // Append any document tabs not yet registered in `dock_pane` (e.g. direct unit-test
+                // `WindowPane` mutations).
+                for &id in open_doc_tabs {
+                    if !rendered_docs.insert(id) {
+                        continue;
+                    }
+                    let is_active = active == Some(id) && active_surface == ActiveSurface::Document;
+                    let is_preview = active_dock_pane
+                        .is_some_and(|p| p.is_preview(&crate::dock::PaneTab::Document(id)));
+                    strip = strip.child(tab_view(
+                        &window_view,
+                        &window_key,
+                        active_slot,
+                        id,
+                        is_active,
+                        is_preview,
+                        tab_order_idx,
+                        theme,
+                    ));
+                    tab_order_idx += 1;
+                }
+                if has_any_tabs {
+                    let k_ov = window_key.clone();
                     row()
-                        .key("tab-overflow-btn")
-                        .role("button")
-                        .label(crate::i18n::tr("shell.tab_overflow"))
-                        .focusable(true)
-                        .size(24.0, 24.0)
-                        .shrink_by(0.0)
-                        .center()
-                        .radius(4.0)
-                        .hover(theme.hover)
-                        .on_press(move |s: &mut WorkbenchState| {
-                            if let Some(w) = s.windows.get_mut(&k_ov) {
-                                w.sub.tab_context_menu = None;
-                                w.sub.tab_overflow_open =
-                                    if w.sub.tab_overflow_open == Some(active_slot) {
-                                        None
-                                    } else {
-                                        Some(active_slot)
-                                    };
-                            }
-                        })
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .items_center()
+                        .gap(4.0)
+                        .child(strip)
                         .child(
-                            text("▾")
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        ),
-                )
-        } else {
-            strip
-        }
-    };
+                            row()
+                                .key("tab-overflow-btn")
+                                .role("button")
+                                .label(crate::i18n::tr("shell.tab_overflow"))
+                                .focusable(true)
+                                .size(24.0, 24.0)
+                                .shrink_by(0.0)
+                                .center()
+                                .radius(4.0)
+                                .hover(theme.hover)
+                                .on_press(move |s: &mut WorkbenchState| {
+                                    if let Some(w) = s.windows.get_mut(&k_ov) {
+                                        w.sub.tab_context_menu = None;
+                                        w.sub.tab_overflow_open =
+                                            if w.sub.tab_overflow_open == Some(active_slot) {
+                                                None
+                                            } else {
+                                                Some(active_slot)
+                                            };
+                                    }
+                                })
+                                .child(
+                                    text("▾")
+                                        .font(theme.detail)
+                                        .color(theme.muted)
+                                        .a11y_hidden(),
+                                ),
+                        )
+                } else {
+                    strip
+                }
+            };
+            row().grow(1.0).min_w(0.0).items_center().child(inner_tabs)
+        },
+    );
 
     let hide_ws_chrome = window_view.window.sub.session_mode.hide_workspace_chrome();
     let menubar = menubar_section(state, &window_key, theme, &mut overlays);

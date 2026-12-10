@@ -34,6 +34,8 @@ pub(crate) enum MenuCommand {
     Save,
     /// Save As dialog.
     SaveAs,
+    /// Print the active Markdown or PDF document via Rune's native print dialog.
+    PrintDocument,
     /// Rename the active entry (`F2`).
     RenameEntry,
     /// Close the active tab.
@@ -244,6 +246,12 @@ pub(crate) fn menubar_view<S: 'static>(
             Some(format!("{primary}Shift+S")),
             snapshot.target.document().is_some(),
             MenuCommand::SaveAs,
+        ))
+        .item(item(
+            tr("menu.print"),
+            None,
+            snapshot.target.document().is_some() || matches!(snapshot.target, ActionTarget::Pdf),
+            MenuCommand::PrintDocument,
         ))
         .item(item(
             tr("menu.rename_entry"),
@@ -687,6 +695,14 @@ pub(crate) fn native_menu_items<S: 'static>(
         parse_fixed(&format!("{primary_prefix}+Shift+S")),
         has_doc,
         MenuCommand::SaveAs,
+    ));
+    items.push(make(
+        "native-file-print",
+        tr("menu.print"),
+        "File",
+        None,
+        has_doc || matches!(snapshot.target, ActionTarget::Pdf),
+        MenuCommand::PrintDocument,
     ));
     items.push(make(
         "native-file-rename",

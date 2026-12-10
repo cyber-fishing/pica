@@ -62,6 +62,12 @@ impl FilesPanel {
         self.waker = Some(waker);
     }
 
+    /// Returns `true` while an off-thread Markdown note-title probe is still in flight.
+    #[cfg(test)]
+    pub(crate) fn has_pending_note_titles(&self) -> bool {
+        self.note_titles_rx.is_some()
+    }
+
     /// Drains any completed off-thread Markdown note-title batch, returning `true` when changed.
     pub(crate) fn poll_note_titles(&mut self) -> bool {
         let Some(rx) = &self.note_titles_rx else {

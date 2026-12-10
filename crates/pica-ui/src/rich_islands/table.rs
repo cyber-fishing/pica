@@ -848,7 +848,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         grid = grid.child(insert_row_bar(&table_key, 0, theme));
     }
 
-    let header_row = build_row(
+    let mut header_row = build_row(
         model,
         0,
         true,
@@ -868,6 +868,16 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         glossary,
         &callbacks,
     );
+    if model.body.len() >= 6 {
+        header_row = header_row.sticky_top(0.0).stuck_shadow(rune::Shadow {
+            x: 0.0,
+            y: 1.0,
+            blur: 4.0,
+            spread: 0.0,
+            color: Color::BLACK.alpha(if theme.dark { 0.28 } else { 0.08 }),
+            inset: false,
+        });
+    }
     grid = grid.child(header_row);
 
     for (idx, cells) in model.body.iter().enumerate() {

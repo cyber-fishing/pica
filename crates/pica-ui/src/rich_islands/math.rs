@@ -1501,6 +1501,41 @@ impl MathStore {
         *lock(&self.shared.waker) = Some(waker);
     }
 
+    /// Releases excess queue and scratch-table capacity during Rune window rest
+    /// without dropping rendered formula entries.
+    pub(crate) fn trim_idle_capacity(&self) {
+        let mut inner = lock(&self.shared.inner);
+        let cap_for = |len: usize, floor: usize| (len.saturating_mul(2)).max(floor);
+        let vc = cap_for(inner.visible_queue.len(), 16);
+        if inner.visible_queue.capacity() > vc {
+            inner.visible_queue.shrink_to(vc);
+        }
+        let pc = cap_for(inner.prefetch_queue.len(), 16);
+        if inner.prefetch_queue.capacity() > pc {
+            inner.prefetch_queue.shrink_to(pc);
+        }
+        let wc = cap_for(inner.warmup_queue.len(), 16);
+        if inner.warmup_queue.capacity() > wc {
+            inner.warmup_queue.shrink_to(wc);
+        }
+        let qc = cap_for(inner.queued.len(), 16);
+        if inner.queued.capacity() > qc {
+            inner.queued.shrink_to(qc);
+        }
+        let fc = cap_for(inner.in_flight.len(), 16);
+        if inner.in_flight.capacity() > fc {
+            inner.in_flight.shrink_to(fc);
+        }
+        let vpc = cap_for(inner.visible_pending.len(), 16);
+        if inner.visible_pending.capacity() > vpc {
+            inner.visible_pending.shrink_to(vpc);
+        }
+        let lc = cap_for(inner.landed_visible.len(), 16);
+        if inner.landed_visible.capacity() > lc {
+            inner.landed_visible.shrink_to(lc);
+        }
+    }
+
     /// Synchronizes the theme/typography epoch, abandoning stale waiting and in-flight work.
     pub(crate) fn sync_epoch(&self, epoch: u64) {
         let mut inner = lock(&self.shared.inner);

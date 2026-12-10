@@ -188,6 +188,15 @@ impl MermaidStore {
         lock(&self.inner).entries.clear();
     }
 
+    /// Releases excess cache map capacity during Rune window rest without evicting live entries.
+    pub(crate) fn trim_idle_capacity(&self) {
+        let mut inner = lock(&self.inner);
+        let floor = (inner.entries.len().saturating_mul(2)).max(16);
+        if inner.entries.capacity() > floor {
+            inner.entries.shrink_to(floor);
+        }
+    }
+
     /// Returns the number of cached diagram outcomes.
     #[must_use]
     pub(crate) fn cached_len(&self) -> usize {
@@ -288,6 +297,7 @@ impl MermaidStore {
             zoom,
             zoom_lens,
             None::<fn(&mut S, &mut Tx)>,
+            None::<fn(&mut S, &mut Tx)>,
         )
     }
 
@@ -312,6 +322,34 @@ impl MermaidStore {
             zoom,
             zoom_lens,
             Some(on_edit),
+            None::<fn(&mut S, &mut Tx)>,
+        )
+    }
+
+    /// Renders a Mermaid diagram with click-to-edit and an isolated subtree PNG export button
+    /// (`Tx::capture_subtree` targeting `format!("{diagram_key}-capture")`).
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_zoomable_card_with_export<S: 'static>(
+        &self,
+        diagram_key: &str,
+        source: &str,
+        theme: WorkbenchTheme,
+        max_width: f32,
+        zoom: Option<&ZoomPan>,
+        zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
+        on_edit: impl Fn(&mut S, &mut Tx) + Clone + 'static,
+        on_export_png: impl Fn(&mut S, &mut Tx) + Clone + 'static,
+    ) -> El {
+        self.render_zoomable_card_inner(
+            diagram_key,
+            source,
+            theme,
+            max_width,
+            zoom,
+            zoom_lens,
+            Some(on_edit),
+            Some(on_export_png),
         )
     }
 
@@ -325,6 +363,7 @@ impl MermaidStore {
         zoom: Option<&ZoomPan>,
         zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
         on_edit: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
+        on_export_png: Option<impl Fn(&mut S, &mut Tx) + Clone + 'static>,
     ) -> El {
         let trimmed = source.trim();
         let epoch = lock(&self.inner).epoch;
@@ -367,19 +406,70 @@ impl MermaidStore {
                         wide,
                     },
                 );
+                let capture_key = format!("{diagram_key}-capture");
                 let manual_zoom = zoom.is_some_and(|state| !state.fitted());
                 if !wide && !manual_zoom {
+                    let capture_body = col()
+                        .key(capture_key)
+                        .w_full()
+                        .padding(12.0)
+                        .items_center()
+                        .child(drawing.el);
+                    if let Some(export_cb) = on_export_png {
+                        let kit = theme.kit();
+                        let mut header = row()
+                            .key(format!("{diagram_key}-header"))
+                            .w_full()
+                            .px(10.0)
+                            .py(4.0)
+                            .gap(4.0)
+                            .items_center()
+                            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.5))
+                            .child(
+                                Badge::new("Mermaid")
+                                    .variant(BadgeVariant::Subtle)
+                                    .mono()
+                                    .build(&kit),
+                            )
+                            .child(spacer())
+                            .child(
+                                Button::new(tr("editor.export_png"))
+                                    .variant(ButtonVariant::GhostMuted)
+                                    .control_size(ControlSize::Small)
+                                    .on_press_tx(move |s: &mut S, tx: &mut Tx| export_cb(s, tx))
+                                    .build(&kit)
+                                    .key(format!("{diagram_key}-export-png")),
+                            );
+                        if let Some(edit_cb) = on_edit.clone() {
+                            header = header.child(
+                                Button::new(tr("status.source"))
+                                    .variant(ButtonVariant::GhostMuted)
+                                    .control_size(ControlSize::Small)
+                                    .on_press_tx(move |s: &mut S, tx: &mut Tx| edit_cb(s, tx))
+                                    .build(&kit),
+                            );
+                        }
+                        let body = attach_edit_press(capture_body, on_edit);
+                        return col()
+                            .key(diagram_key.to_owned())
+                            .role("img")
+                            .label(diagram_a11y_label(trimmed))
+                            .w_full()
+                            .fill(drawing.surface)
+                            .border(1.0, drawing.surface_border)
+                            .radius(8.0)
+                            .child(header)
+                            .child(body);
+                    }
                     let card = col()
                         .key(diagram_key.to_owned())
                         .role("img")
                         .label(diagram_a11y_label(trimmed))
                         .w_full()
-                        .padding(12.0)
-                        .items_center()
                         .fill(drawing.surface)
                         .border(1.0, drawing.surface_border)
                         .radius(8.0)
-                        .child(drawing.el);
+                        .child(capture_body);
                     return attach_edit_press(card, on_edit);
                 }
 
@@ -395,7 +485,14 @@ impl MermaidStore {
                     .padding(12.0)
                     .build(active_zoom, [viewport_w, viewport_h]);
 
-                let toolbar = zoom_toolbar(diagram_key, active_zoom, theme, zoom_lens, on_edit);
+                let toolbar = zoom_toolbar(
+                    diagram_key,
+                    active_zoom,
+                    theme,
+                    zoom_lens,
+                    on_edit,
+                    on_export_png,
+                );
                 col()
                     .key(diagram_key.to_owned())
                     .role("region")
@@ -405,7 +502,7 @@ impl MermaidStore {
                     .border(1.0, drawing.surface_border)
                     .radius(8.0)
                     .child(toolbar)
-                    .child(el().w_full().h(viewport_h).child(canvas))
+                    .child(el().key(capture_key).w_full().h(viewport_h).child(canvas))
             }
             Ok(Err(err)) => {
                 let message: Arc<str> = Arc::from(err.to_string());
@@ -471,6 +568,7 @@ fn zoom_toolbar<S: 'static>(
     theme: WorkbenchTheme,
     zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
     on_edit: Option<impl Fn(&mut S, &mut Tx) + 'static>,
+    on_export_png: Option<impl Fn(&mut S, &mut Tx) + 'static>,
 ) -> El {
     let kit = theme.kit();
     let pct = (zoom.scale() * 100.0).round() as u32;
@@ -528,6 +626,16 @@ fn zoom_toolbar<S: 'static>(
         .child(zoom_out)
         .child(zoom_fit)
         .child(zoom_in);
+    if let Some(export_cb) = on_export_png {
+        bar = bar.child(
+            Button::new(tr("editor.export_png"))
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut S, tx: &mut Tx| export_cb(s, tx))
+                .build(&kit)
+                .key(format!("{diagram_key}-export-png")),
+        );
+    }
     if let Some(cb) = on_edit {
         bar = bar.child(
             Button::new(tr("status.source"))

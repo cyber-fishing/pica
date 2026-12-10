@@ -356,6 +356,12 @@ pub(crate) struct AppSubsystems {
     pub(crate) last_color_scheme: Option<pica_settings::ThemeSetting>,
     /// Native OS menu bar / system tray host for Quick Note & Workspace switching.
     pub(crate) tray: crate::tray_host::TrayHost,
+    /// Opt-in live Rune frame & cache performance monitor (`PICA_PERF_MONITOR` / command).
+    pub(crate) perf_monitor: crate::perf_monitor::PerfMonitorHandle,
+    /// Flag set by Rune's `App::on_ready` hook after the first frame is submitted.
+    pub(crate) first_frame_ready: Arc<std::sync::atomic::AtomicBool>,
+    /// Keep-alive token for Rune's thread-rest cache reclamation hook.
+    pub(crate) _rest_hook_token: Option<Arc<RichIslandHub>>,
 }
 
 impl AppSubsystems {
@@ -409,6 +415,9 @@ impl AppSubsystems {
             last_app_icon_state: None,
             last_color_scheme: None,
             tray: crate::tray_host::TrayHost::new(),
+            perf_monitor: crate::perf_monitor::PerfMonitorHandle::from_env(isolated),
+            first_frame_ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            _rest_hook_token: None,
         }
     }
 

@@ -31,7 +31,7 @@ pub(crate) const MAX_CODE_LINE_BYTES: usize = 4 * 1024;
 const CACHE_CAPACITY: usize = 128;
 
 /// Cancellation bit: a newer document revision or store clear invalidated the job.
-const CANCELLED: usize = 1;
+pub(super) const CANCELLED: usize = 1;
 
 /// Why no Tree-sitter scopes are available for a fenced code body.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -544,6 +544,20 @@ impl HighlightStore {
         self.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
+    /// Releases excess map and landed-queue capacity during Rune window rest
+    /// without dropping cached highlight spans.
+    pub(crate) fn trim_idle_capacity(&self) {
+        let mut inner = lock(&self.inner);
+        let entry_cap = (inner.entries.len().saturating_mul(2)).max(32);
+        if inner.entries.capacity() > entry_cap {
+            inner.entries.shrink_to(entry_cap);
+        }
+        let landed_cap = (inner.landed.len().saturating_mul(2)).max(16);
+        if inner.landed.capacity() > landed_cap {
+            inner.landed.shrink_to(landed_cap);
+        }
+    }
+
     /// Returns the cached failure reason for `key`, if any.
     #[must_use]
     pub(crate) fn failure(&self, key: &CodeKey) -> Option<Arc<str>> {
@@ -690,7 +704,7 @@ mod backend {
             "javascript" | "js" | "jsx" | "mjs" | "cjs" | "node" => Some("javascript"),
             "python" | "py" | "python3" => Some("python"),
             "json" | "jsonc" => Some("json"),
-            _ => None,
+            other => super::super::lex_highlight::canonical_lex_language(other),
         }
     }
 
@@ -807,10 +821,9 @@ mod backend {
             return Err(HighlightError::Cancelled);
         }
         let configs = configurations().map_err(HighlightError::Backend)?;
-        let config = configs
-            .iter()
-            .find(|cfg| cfg.id == canonical)
-            .ok_or(HighlightError::Unsupported)?;
+        let Some(config) = configs.iter().find(|cfg| cfg.id == canonical) else {
+            return super::super::lex_highlight::highlight_lex(canonical, source_text, cancel);
+        };
         let bytes = source_text.as_bytes();
         HIGHLIGHTER.with(|cell| {
             let mut highlighter = cell.borrow_mut();
@@ -986,6 +999,242 @@ mod tests {
                 }
             }
             assert_eq!(canonical_language("unknown-lang"), None);
+        }
+
+        #[test]
+        fn pure_rust_lexical_highlighter_covers_fifty_plus_languages_with_valid_utf8_spans() {
+            let samples = [
+                (
+                    "ts",
+                    "interface User { id: number; name: string; } // 中文\nconst u: User = { id: 1, name: \"😀\" };",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "go",
+                    "package main\nfunc add(a int, b int) int { return a + b }",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "cpp",
+                    "#include <vector>\n// 注释\nint main() { return 0; }",
+                    CodeScope::Attribute,
+                ),
+                (
+                    "sql",
+                    "-- query\nSELECT id, name FROM users WHERE active = TRUE;",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "bash",
+                    "#!/usr/bin/env bash\nexport PATH=\"$HOME/bin\"\necho \"hi\"",
+                    CodeScope::Variable,
+                ),
+                (
+                    "yaml",
+                    "name: pica # comment\nversion: 2\nenabled: true",
+                    CodeScope::Property,
+                ),
+                (
+                    "toml",
+                    "[package]\nname = \"pica\"\nversion = 1",
+                    CodeScope::Tag,
+                ),
+                (
+                    "html",
+                    "<!-- hi --><div class=\"card\">你好</div>",
+                    CodeScope::Tag,
+                ),
+                (
+                    "css",
+                    "@media screen { .btn { color: #ff00aa; width: 12px; } }",
+                    CodeScope::Property,
+                ),
+                (
+                    "diff",
+                    "--- a/file.rs\n+++ b/file.rs\n@@ -1,2 +1,2 @@\n-old\n+new",
+                    CodeScope::Attribute,
+                ),
+                (
+                    "dockerfile",
+                    "FROM rust:1.92\nWORKDIR /app\nRUN cargo build",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "makefile",
+                    "# build\nall:\n\t$(CC) main.c",
+                    CodeScope::Function,
+                ),
+                ("latex", "% eq\n\\frac{1}{2} + $x$", CodeScope::Keyword),
+                (
+                    "wgsl",
+                    "@vertex fn vs_main() -> vec4f { return vec4f(0.0); }",
+                    CodeScope::Attribute,
+                ),
+                (
+                    "kotlin",
+                    "data class Note(val title: String)",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "swift",
+                    "struct Doc { let id: Int = 1 }",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "zig",
+                    "pub fn main() void { const x: u32 = 42; }",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "haskell",
+                    "-- fib\nfib :: Int -> Int\nfib n = n",
+                    CodeScope::Comment,
+                ),
+                (
+                    "lua",
+                    "-- greet\nlocal function hi() return \"ok\" end",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "ruby",
+                    "def greet(name)\n  \"hi #{name}\"\nend",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "php",
+                    "<?php $x = 1; function run() { return true; }",
+                    CodeScope::Variable,
+                ),
+                (
+                    "hcl",
+                    "resource \"aws_s3_bucket\" \"b\" { acl = \"private\" }",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "graphql",
+                    "type Query { note(id: ID!): String }",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "protobuf",
+                    "syntax = \"proto3\"; message Note { string id = 1; }",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "solidity",
+                    "contract Vault { uint256 public balance; }",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "elixir",
+                    "defmodule App do\n  def run, do: :ok\nend",
+                    CodeScope::Keyword,
+                ),
+                (
+                    "clojure",
+                    "; sum\n(defn add [a b] (+ a b))",
+                    CodeScope::Comment,
+                ),
+                (
+                    "markdown",
+                    "# Title\n> quote\nuse `code` here",
+                    CodeScope::Keyword,
+                ),
+            ];
+            for (lang, code, expected) in samples {
+                let spans = highlight_sync(lang, code).expect("lex language highlights");
+                assert!(!spans.is_empty(), "{lang} emitted no spans");
+                assert!(
+                    spans.iter().any(|s| s.scope == expected),
+                    "{lang} missing expected {expected:?}: {spans:?}"
+                );
+                for span in &spans {
+                    assert!(span.range.start < span.range.end);
+                    assert!(span.range.end <= code.len());
+                    assert!(code.is_char_boundary(span.range.start));
+                    assert!(code.is_char_boundary(span.range.end));
+                }
+            }
+            // Verify >= 55 distinct canonical languages are recognized.
+            let probes = [
+                "rust",
+                "js",
+                "py",
+                "json",
+                "ts",
+                "tsx",
+                "c",
+                "cpp",
+                "cs",
+                "objc",
+                "go",
+                "java",
+                "kt",
+                "swift",
+                "zig",
+                "odin",
+                "v",
+                "d",
+                "nim",
+                "dart",
+                "scala",
+                "groovy",
+                "rb",
+                "php",
+                "lua",
+                "pl",
+                "r",
+                "jl",
+                "ex",
+                "erl",
+                "hs",
+                "ml",
+                "fs",
+                "clj",
+                "lisp",
+                "gleam",
+                "f90",
+                "bash",
+                "fish",
+                "ps1",
+                "bat",
+                "sql",
+                "html",
+                "xml",
+                "css",
+                "scss",
+                "yaml",
+                "toml",
+                "ini",
+                "dockerfile",
+                "makefile",
+                "cmake",
+                "nix",
+                "hcl",
+                "graphql",
+                "proto",
+                "prisma",
+                "cue",
+                "starlark",
+                "md",
+                "tex",
+                "diff",
+                "wgsl",
+                "glsl",
+                "hlsl",
+                "sol",
+                "asm",
+                "wat",
+            ];
+            let unique: std::collections::HashSet<&'static str> = probes
+                .iter()
+                .filter_map(|p| canonical_language(p))
+                .collect();
+            assert!(
+                unique.len() >= 55,
+                "expected at least 55 canonical languages, got {}",
+                unique.len()
+            );
         }
 
         #[test]

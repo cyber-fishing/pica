@@ -42,8 +42,10 @@ mod local_history;
 #[allow(dead_code)] // Complete media import host API exercised by unit tests.
 mod media_import;
 mod menus;
+mod native_export;
 #[allow(dead_code)] // Complete PDF reader API surface exercised by unit tests.
 mod pdf_viewer;
+mod perf_monitor;
 #[cfg(test)]
 mod perf_tests;
 mod persistence;
@@ -104,6 +106,16 @@ enum LaunchTarget {
     },
 }
 
+/// Configures Rune's process-wide startup GPU memory policy (`MemoryUsage`)
+/// and starts asynchronous GPU/shader prewarming before the first window opens.
+///
+/// Call this first thing in `main()`. Repeated calls are idempotent, and
+/// prewarming is a no-op on platforms without adapter-agnostic prewarm.
+pub fn prepare_desktop_startup() {
+    rune::set_gpu_memory_policy(rune::GpuMemoryPolicy::MemoryUsage);
+    rune::prewarm_gpu();
+}
+
 /// Open the requested workspace (or the Welcome screen when launched with no arguments
 /// and no recent folders) and run the Pica desktop workbench.
 ///
@@ -115,6 +127,7 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
         eprintln!("{USAGE}");
         return Ok(());
     };
+    rune::set_gpu_memory_policy(rune::GpuMemoryPolicy::MemoryUsage);
     let target = resolve_launch_target(&launch)?;
 
     // When running interactively (without headless tooling args), acquire the

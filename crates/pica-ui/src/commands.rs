@@ -144,11 +144,15 @@ pub enum CommandId {
     FeishuDiff,
     /// Unlink the active note from Feishu.
     FeishuUnlink,
+    /// Print the active Markdown or PDF document via Rune's native print dialog.
+    PrintDocument,
+    /// Toggle Rune's live frame & cache performance monitor HUD.
+    TogglePerfMonitor,
 }
 
 impl CommandId {
     /// Every command in palette order.
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 51] = [
         Self::Save,
         Self::NewWindow,
         Self::SourceProjection,
@@ -198,6 +202,8 @@ impl CommandId {
         Self::FeishuSync,
         Self::FeishuDiff,
         Self::FeishuUnlink,
+        Self::PrintDocument,
+        Self::TogglePerfMonitor,
     ];
 
     /// The exact, stable command ID.
@@ -252,6 +258,8 @@ impl CommandId {
             Self::FeishuSync => pica_workbench::actions::FEISHU_SYNC_ID,
             Self::FeishuDiff => pica_workbench::actions::FEISHU_DIFF_ID,
             Self::FeishuUnlink => pica_workbench::actions::FEISHU_UNLINK_ID,
+            Self::PrintDocument => "file.print",
+            Self::TogglePerfMonitor => "developer.toggle_perf_monitor",
         }
     }
 
@@ -330,6 +338,8 @@ impl CommandSpec {
             CommandId::OpenPublish => Some("activity.publish"),
             CommandId::CollectMedia => Some("media_vault.command_collect"),
             CommandId::CleanEmptyFolders => Some("workspace_clean.command_title"),
+            CommandId::PrintDocument => Some("menu.print"),
+            CommandId::TogglePerfMonitor => Some("menu.toggle_perf_monitor"),
             _ => None,
         };
         key.map_or_else(|| self.title.to_owned(), crate::i18n::tr)
@@ -369,7 +379,7 @@ macro_rules! registry {
 }
 
 /// The closed command registry, in display order.
-pub static COMMANDS: [CommandSpec; 49] = registry![
+pub static COMMANDS: [CommandSpec; 51] = registry![
     Save: "Save", "保存 save persist", "⌘S", "Ctrl+S";
     NewWindow: "New window", "新建窗口 window", "", "";
     SourceProjection: "Source projection", "源码 原文 source raw", "", "";
@@ -419,6 +429,8 @@ pub static COMMANDS: [CommandSpec; 49] = registry![
     FeishuSync: "Feishu: Sync note", "飞书同步 feishu lark sync", "", "";
     FeishuDiff: "Feishu: View diff", "飞书对比 feishu lark diff", "", "";
     FeishuUnlink: "Feishu: Unlink note", "飞书解绑 feishu lark unlink", "", "";
+    PrintDocument: "Print document", "打印 print pdf", "", "";
+    TogglePerfMonitor: "Toggle performance monitor", "性能监视器 帧率 调试 perf monitor fps", "", "";
 ];
 
 /// Host work requested by the palette instead of performed by it.
@@ -482,6 +494,10 @@ pub enum CommandEffect {
     GitHubCreateRepo,
     /// Dispatch a Feishu command (`feishu.*`).
     Feishu(crate::feishu_panel::FeishuCommand),
+    /// Print the active Markdown or PDF document via Rune's OS print dialog.
+    PrintDocument,
+    /// Toggle the live Rune frame & cache performance monitor HUD.
+    TogglePerfMonitor,
 }
 
 /// Resolves a command against the active window's real session & plugin state:
@@ -493,7 +509,8 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
             | CommandId::OpenFolder
             | CommandId::NewNote
             | CommandId::Quit
-            | CommandId::GitHubSignIn => Ok(()),
+            | CommandId::GitHubSignIn
+            | CommandId::TogglePerfMonitor => Ok(()),
             _ => Err(NO_WORKSPACE_REASON),
         };
     }
@@ -583,7 +600,16 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
             | CommandId::PublishGitHubDocs
             | CommandId::GitHubSignIn
             | CommandId::GitHubCreateRepo
-            | CommandId::FeishuImport => Ok(()),
+            | CommandId::FeishuImport
+            | CommandId::TogglePerfMonitor => Ok(()),
+            CommandId::PrintDocument
+                if matches!(
+                    crate::workbench_chrome::effective_surface(state.window()),
+                    crate::workbench_host::ActiveSurface::Pdf(_)
+                ) =>
+            {
+                Ok(())
+            }
             CommandId::CloseTab if state.window().sub.dock.active_tab().is_some() => Ok(()),
             _ => Err(NO_DOCUMENT_REASON),
         };
@@ -702,6 +728,8 @@ pub fn execute<S: WindowHost>(
                 CommandId::FeishuUnlink => {
                     return Some(CommandEffect::Feishu(FeishuCommand::Unlink));
                 }
+                CommandId::PrintDocument => return Some(CommandEffect::PrintDocument),
+                CommandId::TogglePerfMonitor => return Some(CommandEffect::TogglePerfMonitor),
             }
             None
         })
