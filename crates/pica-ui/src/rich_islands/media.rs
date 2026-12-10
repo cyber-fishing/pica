@@ -67,9 +67,9 @@ pub(crate) const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
 /// larger audio files fall back to streaming [`rune::Player::audio`].
 const MAX_AUDIO_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Default maximum image width in logical points (fills the full reading column
-/// cleanly without upscaling small rasters).
-pub(crate) const IMAGE_BOX_POINTS: f32 = 760.0;
+/// Default maximum decoded image preview width in logical points (supports wide
+/// reading columns without blurring or upscaling small rasters).
+pub(crate) const IMAGE_BOX_POINTS: f32 = 1600.0;
 
 /// Maximum vertical height for an inline document image in logical points so tall
 /// screenshots remain comfortably readable without swallowing multiple screens.
@@ -87,17 +87,248 @@ const PREVIEW_MAX_ALLOC: u64 = 128 * 1024 * 1024;
 
 const REMOTE_MESSAGE: &str = "remote, scheme or absolute media destinations are not fetched";
 
+/// User-configured width specification for an inline Markdown (`![alt|480](dest)`,
+/// `![alt|50%](dest)`) or HTML (`<img width="480">`) image embed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ImageSizeSpec {
+    /// Explicit logical width in points/pixels (`64..=2400`).
+    Pixels(f32),
+    /// Percentage of available reading column width (`10..=100`).
+    Percent(f32),
+}
+
+/// Parses an optional trailing `|<px>` / `|<px>px` / `|<pct>%` modifier from Markdown
+/// image alt text, returning `(clean_caption, size_spec)`.
+#[must_use]
+pub(crate) fn parse_alt_with_size_spec(raw_alt: &str) -> (&str, Option<ImageSizeSpec>) {
+    let Some((head, tail)) = raw_alt.rsplit_once('|') else {
+        return (raw_alt, None);
+    };
+    let trimmed = tail.trim();
+    if let Some(pct_str) = trimmed.strip_suffix('%') {
+        if let Ok(pct) = pct_str.trim().parse::<f32>()
+            && (10.0..=100.0).contains(&pct)
+        {
+            return (head.trim_end(), Some(ImageSizeSpec::Percent(pct)));
+        }
+        return (raw_alt, None);
+    }
+    let digits = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
+    if !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(px) = digits.parse::<f32>()
+        && (64.0..=2400.0).contains(&px)
+    {
+        return (head.trim_end(), Some(ImageSizeSpec::Pixels(px)));
+    }
+    (raw_alt, None)
+}
+
+fn parse_html_width_spec(attrs: &str) -> Option<ImageSizeSpec> {
+    if let Some(w) = html_attr_value(attrs, "width") {
+        let trimmed = w.trim();
+        if let Some(pct_str) = trimmed.strip_suffix('%')
+            && let Ok(pct) = pct_str.trim().parse::<f32>()
+            && (10.0..=100.0).contains(&pct)
+        {
+            return Some(ImageSizeSpec::Percent(pct));
+        }
+        let digits = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
+        if let Ok(px) = digits.parse::<f32>()
+            && (64.0..=2400.0).contains(&px)
+        {
+            return Some(ImageSizeSpec::Pixels(px));
+        }
+    }
+    if let Some(style) = html_attr_value(attrs, "style") {
+        for decl in style.split(';') {
+            if let Some((k, v)) = decl.split_once(':')
+                && k.trim().eq_ignore_ascii_case("width")
+            {
+                let trimmed = v.trim();
+                if let Some(pct_str) = trimmed.strip_suffix('%')
+                    && let Ok(pct) = pct_str.trim().parse::<f32>()
+                    && (10.0..=100.0).contains(&pct)
+                {
+                    return Some(ImageSizeSpec::Percent(pct));
+                }
+                let digits = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
+                if let Ok(px) = digits.parse::<f32>()
+                    && (64.0..=2400.0).contains(&px)
+                {
+                    return Some(ImageSizeSpec::Pixels(px));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Rewrites the raw Markdown (`![alt](dest)` / `![alt][ref]`) or HTML (`<img ...>`)
+/// slice of a single image node to encode `spec` (`None` restores natural auto-fit).
+#[must_use]
+pub(crate) fn rewrite_image_source_width(
+    raw_node: &str,
+    spec: Option<ImageSizeSpec>,
+) -> Option<String> {
+    let trimmed_start = raw_node.len() - raw_node.trim_start().len();
+    let lead = &raw_node[..trimmed_start];
+    let rest = &raw_node[trimmed_start..];
+
+    if let Some(after_bang) = rest.strip_prefix("![") {
+        // Find matching unescaped `]` closing LinkText.
+        let mut depth = 1_usize;
+        let mut escaped = false;
+        let mut close_idx = None;
+        for (i, ch) in after_bang.char_indices() {
+            if escaped {
+                escaped = false;
+                continue;
+            }
+            if ch == '\\' {
+                escaped = true;
+                continue;
+            }
+            if ch == '[' {
+                depth += 1;
+            } else if ch == ']' {
+                depth -= 1;
+                if depth == 0 {
+                    close_idx = Some(i);
+                    break;
+                }
+            }
+        }
+        let close = close_idx?;
+        let inner_alt = &after_bang[..close];
+        let tail = &after_bang[close..]; // starts with `]`
+        let (clean_alt, _) = parse_alt_with_size_spec(inner_alt);
+        let new_alt = match spec {
+            None => clean_alt.to_owned(),
+            Some(ImageSizeSpec::Pixels(px)) => {
+                let n = px.round() as u32;
+                if clean_alt.is_empty() {
+                    format!("|{n}")
+                } else {
+                    format!("{clean_alt}|{n}")
+                }
+            }
+            Some(ImageSizeSpec::Percent(pct)) => {
+                let n = pct.round() as u32;
+                if clean_alt.is_empty() {
+                    format!("|{n}%")
+                } else {
+                    format!("{clean_alt}|{n}%")
+                }
+            }
+        };
+        return Some(format!("{lead}![{new_alt}{tail}"));
+    }
+
+    // HTML `<img ...>` (possibly inside `<p ...>...</p>`).
+    let lower = raw_node.to_ascii_lowercase();
+    let img_pos = lower.find("<img")?;
+    let tag_rel_end = find_html_tag_end(&raw_node[img_pos..])?;
+    let tag_end = img_pos + tag_rel_end;
+    let self_closing = raw_node[img_pos..tag_end].trim_end().ends_with('/');
+    let attrs_end = if self_closing {
+        raw_node[img_pos..tag_end]
+            .rfind('/')
+            .map_or(tag_end, |p| img_pos + p)
+    } else {
+        tag_end
+    };
+    let attrs_raw = &raw_node[img_pos + 4..attrs_end];
+    let stripped = strip_html_attr(attrs_raw, "width");
+    let width_piece = match spec {
+        None => String::new(),
+        Some(ImageSizeSpec::Pixels(px)) => format!(" width=\"{}\"", px.round() as u32),
+        Some(ImageSizeSpec::Percent(pct)) => format!(" width=\"{}%\"", pct.round() as u32),
+    };
+    let close_tok = if self_closing { " />" } else { ">" };
+    Some(format!(
+        "{}<img{}{}{}{}",
+        &raw_node[..img_pos],
+        stripped.trim_end(),
+        width_piece,
+        close_tok,
+        &raw_node[tag_end + 1..]
+    ))
+}
+
+fn strip_html_attr(attrs: &str, target: &str) -> String {
+    let bytes = attrs.as_bytes();
+    let mut out = String::with_capacity(attrs.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let ws_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let key_start = i;
+        while i < bytes.len()
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'='
+            && bytes[i] != b'>'
+            && bytes[i] != b'/'
+        {
+            i += 1;
+        }
+        let key = &attrs[key_start..i];
+        if key.is_empty() {
+            if i < bytes.len() {
+                out.push(bytes[i] as char);
+                i += 1;
+            }
+            continue;
+        }
+        let mut j = i;
+        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+            j += 1;
+        }
+        if j < bytes.len() && bytes[j] == b'=' {
+            j += 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
+                let q = bytes[j];
+                j += 1;
+                while j < bytes.len() && bytes[j] != q {
+                    j += 1;
+                }
+                if j < bytes.len() {
+                    j += 1;
+                }
+            } else {
+                while j < bytes.len() && !bytes[j].is_ascii_whitespace() && bytes[j] != b'>' {
+                    j += 1;
+                }
+            }
+        }
+        if !key.eq_ignore_ascii_case(target) {
+            out.push_str(&attrs[ws_start..j]);
+        }
+        i = j;
+    }
+    out
+}
+
 /// One standalone `![alt](destination)` media embed discovered from CST runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MediaEmbed {
     /// Document revision that produced this embed.
     pub revision: Revision,
     /// Raw destination reported by the CST.
     pub destination: String,
-    /// Visible alt text without syntax delimiters.
+    /// Visible alt text without syntax delimiters or `|width` suffix.
     pub alt: String,
-    /// Source byte range of the paragraph leaf.
+    /// Optional explicit display size parsed from `![alt|width]` or `<img width="...">`.
+    pub size_spec: Option<ImageSizeSpec>,
+    /// Source byte range of the containing paragraph/HTML leaf.
     pub range: Range<BufferOffset>,
+    /// Exact source byte range of this specific image syntax node (`![...](...)` or `<img ...>`).
+    pub node_range: Range<BufferOffset>,
 }
 
 /// Fast zero-allocation prefilter: a Markdown block can contain an image or
@@ -164,20 +395,25 @@ pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) 
                 &leaf.content_range,
             );
             if !found.is_empty() {
-                for (destination, alt) in found {
+                for item in found {
                     embeds.push(MediaEmbed {
                         revision,
-                        destination,
-                        alt,
+                        destination: item.destination,
+                        alt: item.alt,
+                        size_spec: item.size_spec,
                         range: leaf.range.clone(),
+                        node_range: item.node_range,
                     });
                 }
-            } else if let Some((destination, alt)) = standalone_media(document.text(), leaf) {
+            } else if let Some((destination, raw_alt)) = standalone_media(document.text(), leaf) {
+                let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
                 embeds.push(MediaEmbed {
                     revision,
                     destination,
-                    alt,
+                    alt: clean_alt.to_owned(),
+                    size_spec,
                     range: leaf.range.clone(),
+                    node_range: leaf.content_range.clone(),
                 });
             }
         }
@@ -203,14 +439,23 @@ pub(crate) fn leaf_media_embeds(
         &leaf.content_range,
     )
     .into_iter()
-    .map(|(destination, alt)| MediaEmbed {
+    .map(|item| MediaEmbed {
         revision,
-        destination,
-        alt,
+        destination: item.destination,
+        alt: item.alt,
+        size_spec: item.size_spec,
         range: leaf.range.clone(),
+        node_range: item.node_range,
     })
     .collect();
     (embeds, false)
+}
+
+struct ExtractedCstEmbed {
+    destination: String,
+    alt: String,
+    size_spec: Option<ImageSizeSpec>,
+    node_range: Range<BufferOffset>,
 }
 
 /// Extracts every `SyntaxKind::Image` and `<img src="...">` inside `content_range`,
@@ -220,14 +465,14 @@ fn media_embeds_in_cst(
     syntax: &SyntaxTree,
     kind: &LeafKind,
     content_range: &Range<BufferOffset>,
-) -> Vec<(String, String)> {
+) -> Vec<ExtractedCstEmbed> {
     if !slice_may_contain_media(rope, content_range) {
         return Vec::new();
     }
     match kind {
         LeafKind::HtmlBlock => {
             let raw = rope.slice(content_range.clone()).into_owned();
-            extract_all_html_imgs(&raw)
+            extract_all_html_imgs(&raw, content_range.start)
         }
         LeafKind::Paragraph => {
             let Some(para) = find_cst_node_at(syntax, content_range, SyntaxKind::Paragraph) else {
@@ -249,7 +494,7 @@ fn media_embeds_in_cst(
                         if let Some(target) = pica_markdown::cst::link_target(rope, syntax, &node)
                             && !target.destination.is_empty()
                         {
-                            let alt = node
+                            let raw_alt = node
                                 .child_nodes()
                                 .find(|n| n.kind() == SyntaxKind::LinkText)
                                 .map(|lt| {
@@ -260,12 +505,19 @@ fn media_embeds_in_cst(
                                         .to_owned()
                                 })
                                 .unwrap_or_default();
-                            out.push((target.destination, alt));
+                            let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
+                            out.push(ExtractedCstEmbed {
+                                destination: target.destination,
+                                alt: clean_alt.to_owned(),
+                                size_spec,
+                                node_range: node.range(),
+                            });
                         }
                     }
                     SyntaxKind::InlineHtml => {
-                        let raw = rope.slice(node.range()).into_owned();
-                        out.extend(extract_all_html_imgs(&raw));
+                        let r = node.range();
+                        let raw = rope.slice(r.clone()).into_owned();
+                        out.extend(extract_all_html_imgs(&raw, r.start));
                     }
                     _ => {
                         let children: Vec<RedNode> = node.child_nodes().collect();
@@ -280,7 +532,7 @@ fn media_embeds_in_cst(
 }
 
 /// Scans an HTML fragment for every `<img ... src="...">` tag in source order.
-fn extract_all_html_imgs(raw: &str) -> Vec<(String, String)> {
+fn extract_all_html_imgs(raw: &str, base_offset: BufferOffset) -> Vec<ExtractedCstEmbed> {
     let mut out = Vec::new();
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -296,8 +548,17 @@ fn extract_all_html_imgs(raw: &str) -> Vec<(String, String)> {
             if let Some(src) = html_attr_value(attrs, "src")
                 && !src.is_empty()
             {
-                let alt = html_attr_value(attrs, "alt").unwrap_or_default();
-                out.push((src, alt));
+                let raw_alt = html_attr_value(attrs, "alt").unwrap_or_default();
+                let (clean_alt, alt_spec) = parse_alt_with_size_spec(&raw_alt);
+                let size_spec = parse_html_width_spec(attrs).or(alt_spec);
+                let start = BufferOffset::new(base_offset.get().saturating_add(i));
+                let end = BufferOffset::new(base_offset.get().saturating_add(i + rel_end + 1));
+                out.push(ExtractedCstEmbed {
+                    destination: src,
+                    alt: clean_alt.to_owned(),
+                    size_spec,
+                    node_range: start..end,
+                });
             }
             i += rel_end + 1;
             continue;
@@ -316,7 +577,7 @@ pub(crate) fn standalone_media_from_leaf(
     leaf: &crate::document::LeafSnapshot,
 ) -> Option<MediaEmbed> {
     let revision = document.revision();
-    if let Some((destination, alt)) = standalone_media_in_cst(
+    if let Some(item) = standalone_media_in_cst(
         document.text(),
         document.syntax(),
         &leaf.kind,
@@ -324,16 +585,18 @@ pub(crate) fn standalone_media_from_leaf(
     ) {
         return Some(MediaEmbed {
             revision,
-            destination,
-            alt,
+            destination: item.destination,
+            alt: item.alt,
+            size_spec: item.size_spec,
             range: leaf.range.clone(),
+            node_range: item.node_range,
         });
     }
     if !matches!(leaf.kind, LeafKind::Paragraph) {
         return None;
     }
     let mut destination: Option<String> = None;
-    let mut alt = String::new();
+    let mut raw_alt = String::new();
     let mut image_runs = 0_usize;
     for run in &leaf.runs {
         if run.text.trim().is_empty() {
@@ -348,15 +611,18 @@ pub(crate) fn standalone_media_from_leaf(
             Some(seen) if seen != &link.destination => return None,
             Some(_) => {}
         }
-        alt.push_str(&run.text);
+        raw_alt.push_str(&run.text);
         image_runs += 1;
     }
     let destination = destination?;
+    let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
     (image_runs > 0 && !destination.is_empty()).then(|| MediaEmbed {
         revision,
         destination,
-        alt,
+        alt: clean_alt.to_owned(),
+        size_spec,
         range: leaf.range.clone(),
+        node_range: leaf.content_range.clone(),
     })
 }
 
@@ -368,11 +634,11 @@ fn standalone_media_in_cst(
     syntax: &SyntaxTree,
     kind: &LeafKind,
     content_range: &Range<BufferOffset>,
-) -> Option<(String, String)> {
+) -> Option<ExtractedCstEmbed> {
     match kind {
         LeafKind::HtmlBlock => {
             let raw = rope.slice(content_range.clone()).into_owned();
-            parse_standalone_html_img(&raw)
+            parse_standalone_html_img(&raw, content_range.clone())
         }
         LeafKind::Paragraph => {
             let para = find_cst_node_at(syntax, content_range, SyntaxKind::Paragraph)?;
@@ -410,7 +676,7 @@ fn standalone_media_in_cst(
                 if target.destination.is_empty() {
                     return None;
                 }
-                let alt = img
+                let raw_alt = img
                     .child_nodes()
                     .find(|n| n.kind() == SyntaxKind::LinkText)
                     .map(|lt| {
@@ -421,11 +687,17 @@ fn standalone_media_in_cst(
                             .to_owned()
                     })
                     .unwrap_or_default();
-                return Some((target.destination, alt));
+                let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
+                return Some(ExtractedCstEmbed {
+                    destination: target.destination,
+                    alt: clean_alt.to_owned(),
+                    size_spec,
+                    node_range: img.range(),
+                });
             }
             if has_html {
                 let raw = rope.slice(content_range.clone()).into_owned();
-                return parse_standalone_html_img(&raw);
+                return parse_standalone_html_img(&raw, content_range.clone());
             }
             None
         }
@@ -455,9 +727,12 @@ fn find_cst_node_at(
     None
 }
 
-/// Extracts `(src, alt)` when `raw` is a standalone HTML `<img>` embed
+/// Extracts `ExtractedCstEmbed` when `raw` is a standalone HTML `<img>` embed
 /// (optionally wrapped in `<p>`, `<div>`, `<figure>`, or `<center>` with no extra text).
-fn parse_standalone_html_img(raw: &str) -> Option<(String, String)> {
+fn parse_standalone_html_img(
+    raw: &str,
+    node_range: Range<BufferOffset>,
+) -> Option<ExtractedCstEmbed> {
     let mut s = raw.trim();
     if s.is_empty() || !s.starts_with('<') || !s.ends_with('>') {
         return None;
@@ -501,8 +776,15 @@ fn parse_standalone_html_img(raw: &str) -> Option<(String, String)> {
     if src.is_empty() {
         return None;
     }
-    let alt = html_attr_value(attrs, "alt").unwrap_or_default();
-    Some((src, alt))
+    let raw_alt = html_attr_value(attrs, "alt").unwrap_or_default();
+    let (clean_alt, alt_spec) = parse_alt_with_size_spec(&raw_alt);
+    let size_spec = parse_html_width_spec(attrs).or(alt_spec);
+    Some(ExtractedCstEmbed {
+        destination: src,
+        alt: clean_alt.to_owned(),
+        size_spec,
+        node_range,
+    })
 }
 
 fn find_html_tag_end(tag: &str) -> Option<usize> {
@@ -1851,6 +2133,9 @@ type MediaSimpleCb<S> = Rc<dyn Fn(&mut S, String, String, &mut Tx)>;
 type MediaSeekCb<S> = Rc<dyn Fn(&mut S, String, String, f32, bool, &mut Tx)>;
 type MediaVolumeCb<S> = Rc<dyn Fn(&mut S, String, String, f32, &mut Tx)>;
 type MediaKeyCb<S> = Rc<dyn Fn(&mut S, String, String, &KeyEvent, &mut Tx) -> bool>;
+pub(crate) type MediaResizeCb<S> =
+    Rc<dyn Fn(&mut S, Range<BufferOffset>, Option<ImageSizeSpec>, Option<f32>, &mut Tx)>;
+pub(crate) type MediaRevealSourceCb<S> = Rc<dyn Fn(&mut S, BufferOffset, &mut Tx)>;
 
 /// Host callbacks wired into [`media_island_view`].
 pub(crate) struct MediaCallbacks<S: 'static> {
@@ -1866,6 +2151,11 @@ pub(crate) struct MediaCallbacks<S: 'static> {
     pub on_retry: MediaSimpleCb<S>,
     /// Routes keyboard events (`Space`, `M`, arrows, `Esc`) from a focused player.
     pub on_key: MediaKeyCb<S>,
+    /// Interactive image resize callback `(node_range, committed_spec, live_drag_px)`
+    /// (`None` in read-only Reading mode).
+    pub on_resize_image: Option<MediaResizeCb<S>>,
+    /// Reveals raw Markdown/HTML source at `BufferOffset` when clicking `✎` on an image.
+    pub on_reveal_source: Option<MediaRevealSourceCb<S>>,
 }
 
 /// Renders one media embed (image preview, embedded audio/video player, loading card,
@@ -1879,7 +2169,34 @@ pub(crate) fn media_island_view<S: 'static>(
     available_width: f32,
     callbacks: &MediaCallbacks<S>,
 ) -> El {
-    let key = media_element_key(document, &embed.destination);
+    media_island_view_interactive(
+        document,
+        embed,
+        slot,
+        theme,
+        available_width,
+        None,
+        callbacks,
+    )
+}
+
+/// Renders one media embed with optional live drag-resize preview width (`live_drag_width`).
+#[allow(clippy::too_many_lines)]
+#[must_use]
+pub(crate) fn media_island_view_interactive<S: 'static>(
+    document: &str,
+    embed: &MediaEmbed,
+    slot: Option<&MediaSlot>,
+    theme: WorkbenchTheme,
+    available_width: f32,
+    live_drag_width: Option<f32>,
+    callbacks: &MediaCallbacks<S>,
+) -> El {
+    let key = format!(
+        "{}-n{}",
+        media_element_key(document, &embed.destination),
+        embed.node_range.start.get()
+    );
     let display_name = if embed.alt.is_empty() {
         embed.destination.clone()
     } else {
@@ -1889,28 +2206,199 @@ pub(crate) fn media_island_view<S: 'static>(
     match slot {
         Some(MediaSlot::ImageReady { pixels, size, .. }) => {
             let max_w = available_width.clamp(160.0, IMAGE_BOX_POINTS);
-            let (width, height) = fit_image_box(*size, max_w, IMAGE_MAX_HEIGHT_POINTS);
+            let (width, height) = if let Some(drag_w) = live_drag_width {
+                scale_image_to_width(*size, drag_w.clamp(80.0, max_w))
+            } else if let Some(spec) = embed.size_spec {
+                let target_w = match spec {
+                    ImageSizeSpec::Pixels(px) => px.clamp(64.0, max_w),
+                    ImageSizeSpec::Percent(pct) => (max_w * (pct / 100.0)).clamp(64.0, max_w),
+                };
+                scale_image_to_width(*size, target_w)
+            } else {
+                fit_image_box(*size, max_w, IMAGE_MAX_HEIGHT_POINTS)
+            };
             let show_caption =
                 !embed.alt.trim().is_empty() && embed.alt.trim() != embed.destination;
-            let framed = el()
+            let mut framed = el()
                 .key(format!("{key}-image"))
                 .role("img")
                 .label(format!("Image: {display_name}"))
-                .help(embed.destination.clone())
+                .help(tr("settings.image_resize_hint"))
                 .w(width)
                 .h(height)
                 .radius(7.0)
                 .clip_rounded(7.0)
-                .border(1.0, theme.rule.alpha(if theme.dark { 0.55 } else { 0.72 }))
+                .border(
+                    1.0,
+                    if live_drag_width.is_some() {
+                        theme.accent.alpha(0.75)
+                    } else {
+                        theme.rule.alpha(if theme.dark { 0.55 } else { 0.72 })
+                    },
+                )
                 .pixels(pixels);
+
+            let mut size_toolbar: Option<El> = None;
+            if let Some(on_resize) = &callbacks.on_resize_image {
+                let mut bar = row()
+                    .key(format!("{key}-size-bar"))
+                    .px(5.0)
+                    .py(2.0)
+                    .gap(2.0)
+                    .items_center()
+                    .radius(6.0)
+                    .fill(theme.sunken.alpha(if theme.dark { 0.72 } else { 0.85 }))
+                    .border(1.0, theme.rule.alpha(0.50));
+                for pct in [25_u32, 50, 75, 100] {
+                    let is_cur = matches!(
+                        embed.size_spec,
+                        Some(ImageSizeSpec::Percent(p)) if (p - pct as f32).abs() < 1.0
+                    );
+                    let cb = Rc::clone(on_resize);
+                    let nr = embed.node_range.clone();
+                    let label = format!("{pct}%");
+                    bar = bar.child(
+                        row()
+                            .key(format!("{key}-preset-{pct}"))
+                            .role("button")
+                            .label(format!("Image width {label}"))
+                            .focusable(true)
+                            .h(19.0)
+                            .px(6.0)
+                            .center()
+                            .radius(4.0)
+                            .cursor(rune::Cursor::Pointer)
+                            .fill(if is_cur {
+                                theme.accent.alpha(if theme.dark { 0.28 } else { 0.16 })
+                            } else {
+                                Color::TRANSPARENT
+                            })
+                            .hover(theme.hover)
+                            .on_press_tx(move |s, tx| {
+                                cb(
+                                    s,
+                                    nr.clone(),
+                                    Some(ImageSizeSpec::Percent(pct as f32)),
+                                    None,
+                                    tx,
+                                );
+                            })
+                            .child(
+                                text(label)
+                                    .font(
+                                        TextStyle::new(10.0, if is_cur { 600.0 } else { 460.0 })
+                                            .lh(13.0)
+                                            .mono(),
+                                    )
+                                    .color(if is_cur { theme.ink } else { theme.muted })
+                                    .a11y_hidden(),
+                            ),
+                    );
+                }
+                if live_drag_width.is_some() {
+                    let pct_est = ((width / max_w.max(1.0)) * 100.0).round() as u32;
+                    bar = bar.child(
+                        row().px(5.0).items_center().child(
+                            text(format!("{width:.0}px · {pct_est}%"))
+                                .font(TextStyle::new(10.0, 560.0).lh(13.0).mono())
+                                .color(theme.accent)
+                                .a11y_hidden(),
+                        ),
+                    );
+                }
+                if let Some(on_src) = &callbacks.on_reveal_source {
+                    let cb_src = Rc::clone(on_src);
+                    let src_off = embed.node_range.start;
+                    bar = bar.child(
+                        row()
+                            .key(format!("{key}-edit-src"))
+                            .role("button")
+                            .label("Edit image Markdown source")
+                            .focusable(true)
+                            .h(19.0)
+                            .px(5.0)
+                            .center()
+                            .radius(4.0)
+                            .cursor(rune::Cursor::Pointer)
+                            .hover(theme.hover)
+                            .on_press_tx(move |s, tx| cb_src(s, src_off, tx))
+                            .child(
+                                text("✎")
+                                    .font(TextStyle::new(10.5, 500.0).lh(13.0))
+                                    .color(theme.muted)
+                                    .a11y_hidden(),
+                            ),
+                    );
+                }
+                size_toolbar = Some(bar);
+
+                // Right-edge drag-resize handle (double-click resets to natural size).
+                let cb_drag = Rc::clone(on_resize);
+                let nr_drag = embed.node_range.clone();
+                let orig_spec = embed.size_spec;
+                let start_w = width;
+                let grip_h = (height * 0.45).clamp(14.0, 28.0);
+                let handle =
+                    row()
+                        .key(format!("{key}-resize-handle"))
+                        .role("separator")
+                        .label(tr("settings.image_resize_hint"))
+                        .pin(None, Some(0.0), Some(0.0), Some(0.0))
+                        .w(12.0)
+                        .center()
+                        .cursor(rune::Cursor::ResizeEw)
+                        .hover(theme.accent.alpha(0.20))
+                        .on_drag(move |s, drag, tx| match drag.phase {
+                            rune::Phase::Down if drag.clicks >= 2 => {
+                                cb_drag(s, nr_drag.clone(), None, None, tx);
+                                tx.instant();
+                            }
+                            rune::Phase::Down => {
+                                drag.data = start_w;
+                            }
+                            rune::Phase::Move => {
+                                let next_w = (drag.data + drag.dx * 2.0).round().clamp(80.0, max_w);
+                                cb_drag(s, nr_drag.clone(), None, Some(next_w), tx);
+                                tx.instant();
+                            }
+                            rune::Phase::Up => {
+                                if drag.cancelled() {
+                                    cb_drag(s, nr_drag.clone(), orig_spec, None, tx);
+                                } else {
+                                    let final_w =
+                                        (drag.data + drag.dx * 2.0).round().clamp(80.0, max_w);
+                                    cb_drag(
+                                        s,
+                                        nr_drag.clone(),
+                                        Some(ImageSizeSpec::Pixels(final_w)),
+                                        None,
+                                        tx,
+                                    );
+                                }
+                                tx.instant();
+                            }
+                        })
+                        .child(el().size(3.5, grip_h).radius(2.0).fill(
+                            if live_drag_width.is_some() {
+                                theme.accent
+                            } else {
+                                theme.ink.alpha(if theme.dark { 0.34 } else { 0.26 })
+                            },
+                        ));
+                framed = framed.child(handle);
+            }
+
             let mut figure = col()
                 .key(key.clone())
                 .w_full()
                 .min_w(0.0)
                 .py(4.0)
-                .gap(6.0)
+                .gap(5.0)
                 .items_center()
                 .child(framed);
+            if let Some(toolbar) = size_toolbar {
+                figure = figure.child(toolbar);
+            }
             if show_caption {
                 figure = figure.child(
                     text(embed.alt.trim().to_owned())
@@ -2239,6 +2727,17 @@ fn fit_image_box(size: [u32; 2], max_width: f32, max_height: f32) -> (f32, f32) 
     (w * scale, h * scale)
 }
 
+fn scale_image_to_width(size: [u32; 2], target_width: f32) -> (f32, f32) {
+    let w = size[0] as f32;
+    let h = size[1] as f32;
+    let max_h = IMAGE_MAX_HEIGHT_POINTS * 1.6;
+    if w <= 0.0 || h <= 0.0 {
+        return (target_width, (target_width * 0.5625).min(max_h));
+    }
+    let scale = (target_width / w).min(max_h / h);
+    ((w * scale).max(24.0), (h * scale).max(24.0))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -2505,7 +3004,9 @@ mod tests {
             revision: Revision::new(1),
             destination: "voice.wav".to_owned(),
             alt: "语音笔记".to_owned(),
+            size_spec: None,
             range: BufferOffset::ZERO..BufferOffset::new(10),
+            node_range: BufferOffset::ZERO..BufferOffset::new(10),
         };
 
         struct App {
@@ -2520,6 +3021,8 @@ mod tests {
                 on_volume: Rc::new(|_, _, _, _, _| {}),
                 on_retry: Rc::new(|_, _, _, _| {}),
                 on_key: Rc::new(|_, _, _, _, _| false),
+                on_resize_image: None,
+                on_reveal_source: None,
             };
             media_island_view(
                 "note.md",
@@ -2605,5 +3108,52 @@ mod tests {
                 store.snapshot("note.md", dest)
             );
         }
+    }
+
+    #[test]
+    fn image_size_spec_parses_and_rewrites_markdown_and_html_cleanly() {
+        assert_eq!(
+            parse_alt_with_size_spec("架构图|480"),
+            ("架构图", Some(ImageSizeSpec::Pixels(480.0)))
+        );
+        assert_eq!(
+            parse_alt_with_size_spec("架构图 | 50%"),
+            ("架构图", Some(ImageSizeSpec::Percent(50.0)))
+        );
+        assert_eq!(
+            parse_alt_with_size_spec("|320px"),
+            ("", Some(ImageSizeSpec::Pixels(320.0)))
+        );
+        // Normal vertical pipe in prose caption is never misparsed as a size.
+        assert_eq!(parse_alt_with_size_spec("A | B 对比"), ("A | B 对比", None));
+
+        assert_eq!(
+            rewrite_image_source_width(
+                "![架构图](assets/arch.png)",
+                Some(ImageSizeSpec::Percent(50.0))
+            )
+            .as_deref(),
+            Some("![架构图|50%](assets/arch.png)")
+        );
+        assert_eq!(
+            rewrite_image_source_width(
+                "![架构图|50%](assets/arch.png)",
+                Some(ImageSizeSpec::Pixels(420.0))
+            )
+            .as_deref(),
+            Some("![架构图|420](assets/arch.png)")
+        );
+        assert_eq!(
+            rewrite_image_source_width("![|420](assets/arch.png)", None).as_deref(),
+            Some("![](assets/arch.png)")
+        );
+        assert_eq!(
+            rewrite_image_source_width(
+                "<p align=\"center\"><img src=\"assets/a.png\" alt=\"图\" width=\"400\" /></p>",
+                Some(ImageSizeSpec::Percent(75.0))
+            )
+            .as_deref(),
+            Some("<p align=\"center\"><img src=\"assets/a.png\" alt=\"图\" width=\"75%\" /></p>")
+        );
     }
 }

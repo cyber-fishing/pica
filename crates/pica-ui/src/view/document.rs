@@ -144,13 +144,8 @@ pub(crate) fn document_view(
     let total_main_w =
         (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w).max(240.0);
     let main_w = state.window.sub.dock.slot_width(pane_slot, total_main_w);
-    let horiz_pad = if main_w < 540.0 {
-        22.0
-    } else if main_w < 780.0 {
-        36.0
-    } else {
-        52.0
-    };
+    let typography = crate::settings_host::applied_typography(state);
+    let (horiz_pad, outer_max_w, _) = compute_page_column_geometry(main_w, &typography);
 
     let drop_key = window_key.to_owned();
     let editor_cursor = if is_focused_pane && state.window.mod_hovering_link {
@@ -221,18 +216,97 @@ pub(crate) fn document_view(
             })
             .on_key(input::key::<WorkbenchState>);
     }
-    let editor = editor.child(
-        col()
-            .w_full()
-            .max_w(820.0)
-            .self_center()
-            .px(horiz_pad)
-            .pt(32.0)
-            // Generous typewriter bottom breathing room so writing at the end
-            // of a document glides naturally instead of pinning against the bezel.
-            .pb(240.0)
-            .child(body),
-    );
+    let reading_col = col()
+        .w_full()
+        .max_w(outer_max_w)
+        .px(horiz_pad)
+        .pt(32.0)
+        // Generous typewriter bottom breathing room so writing at the end
+        // of a document glides naturally instead of pinning against the bezel.
+        .pb(240.0)
+        .child(body);
+    let editor = if main_w >= 580.0 {
+        let build_margin_handle = |side_key: &'static str, sign: f32| -> El {
+            let wkey_drag = window_key.to_owned();
+            let key = format!("{key_prefix}document-margin-drag-{side_key}");
+            el().key(key)
+                .role("separator")
+                .label(crate::i18n::tr("settings.page_margin"))
+                .w(6.0)
+                .shrink_by(0.0)
+                .cursor(Cursor::ResizeEw)
+                .hover(theme.accent.alpha(0.26))
+                .on_drag(move |s: &mut WorkbenchState, drag, tx| {
+                    let Some(w) = s.windows.get_mut(&wkey_drag) else {
+                        return;
+                    };
+                    match drag.phase {
+                        rune::Phase::Down if drag.clicks >= 2 => {
+                            w.settings_panel.set_page_column_geometry(
+                                pica_settings::PAGE_MARGIN_DEFAULT,
+                                pica_settings::MAX_LINE_WIDTH_DEFAULT,
+                                true,
+                            );
+                            tx.instant();
+                        }
+                        rune::Phase::Down => {
+                            let cur = w.settings_panel.applied_settings().typography;
+                            let (_, _, cur_avail) = compute_page_column_geometry(main_w, &cur);
+                            drag.data = cur_avail;
+                        }
+                        rune::Phase::Move => {
+                            let target_avail = (drag.data + sign * drag.dx * 2.0).clamp(
+                                pica_settings::MAX_LINE_WIDTH_MIN,
+                                (main_w - pica_settings::PAGE_MARGIN_MIN * 2.0)
+                                    .max(pica_settings::MAX_LINE_WIDTH_MIN),
+                            );
+                            let implied_margin = ((main_w - target_avail) * 0.5).clamp(
+                                pica_settings::PAGE_MARGIN_MIN,
+                                pica_settings::PAGE_MARGIN_MAX,
+                            );
+                            w.settings_panel.set_page_column_geometry(
+                                implied_margin,
+                                target_avail,
+                                false,
+                            );
+                            tx.instant();
+                        }
+                        rune::Phase::Up => {
+                            let target_avail = if drag.cancelled() {
+                                drag.data
+                            } else {
+                                (drag.data + sign * drag.dx * 2.0).clamp(
+                                    pica_settings::MAX_LINE_WIDTH_MIN,
+                                    (main_w - pica_settings::PAGE_MARGIN_MIN * 2.0)
+                                        .max(pica_settings::MAX_LINE_WIDTH_MIN),
+                                )
+                            };
+                            let implied_margin = ((main_w - target_avail) * 0.5).clamp(
+                                pica_settings::PAGE_MARGIN_MIN,
+                                pica_settings::PAGE_MARGIN_MAX,
+                            );
+                            w.settings_panel.set_page_column_geometry(
+                                implied_margin,
+                                target_avail,
+                                true,
+                            );
+                            tx.instant();
+                        }
+                    }
+                })
+        };
+        editor.child(
+            row()
+                .w_full()
+                .justify_center()
+                .items_stretch()
+                .child(build_margin_handle("left", -1.0))
+                .child(reading_col)
+                .child(build_margin_handle("right", 1.0)),
+        )
+    } else {
+        editor.child(reading_col.self_center())
+    };
 
     let scroll_layout_key = window_key.to_owned();
     let scroll_y_cell = pane_slot
@@ -1082,11 +1156,12 @@ pub(super) fn virtualized_document(
         && blk_idx < block_count
     {
         let cache = state.window.snapshot_cache.borrow();
-        let blk = cache
-            .get(&pane_id)
-            .and_then(|c| block_snapshot_projected(document, &c.viewport, blk_idx));
+        let blk_and_reveal = cache.get(&pane_id).and_then(|c| {
+            let b = block_snapshot_projected(document, &c.viewport, blk_idx)?;
+            Some((b, c.reveal.clone()))
+        });
         drop(cache);
-        if let Some(blk) = blk {
+        if let Some((blk, cur_reveal)) = blk_and_reveal {
             let ctx = BlockRenderCtx::from_shared(
                 host,
                 state,
@@ -1097,25 +1172,14 @@ pub(super) fn virtualized_document(
                 is_focused_pane,
                 key_prefix,
                 policy,
-                &[],
+                &cur_reveal,
                 theme,
                 scale,
                 &shared_meta,
             );
             for leaf in &blk.leaves {
-                let is_here = caret_buffer >= leaf.range.start && caret_buffer <= leaf.range.end;
-                if is_here && let Some(preview) = build_live_math_edit_preview(&ctx, blk_idx, leaf)
-                {
-                    let anchor_k = format!(
-                        "{key_prefix}{}",
-                        crate::document::indexed_leaf_key(blk_idx, leaf.index)
-                    );
-                    overlays.push(
-                        crate::theme::frosted_surface(preview, theme, 8.0)
-                            .anchored_fit(anchor_k, rune::Side::Bottom, rune::Align::Start, 6.0)
-                            .anchored_margin(8.0),
-                    );
-                    break;
+                if range_touches_reveal(&leaf.range, &cur_reveal) {
+                    mount_live_math_edit_previews(&ctx, blk_idx, leaf, overlays);
                 }
             }
         }

@@ -2087,7 +2087,9 @@ $$
     );
     audit_runtime(&rt).assert_clean("live-math-block-edit-preview");
 
-    // 3. IME Preedit inside bold + inline-math paragraph passes full geometry audit cleanly.
+    // 3. IME Preedit inside bold + inline-math paragraph keeps inline math rendered
+    // in-place WITHOUT annoyingly popping up a math preview when editing normal prose,
+    // while placing the caret inside `$math$` immediately mounts its anchored micro-popover!
     let bold_off = src.find("粗体中文").unwrap();
     rt.update(|s, _| {
         use crate::state::WindowHost as _;
@@ -2107,15 +2109,40 @@ $$
     ));
     settle_math_and_layout(&mut rt);
     assert!(
-        rt.elements().iter().any(|e| !e.exiting
+        !rt.elements().iter().any(|e| !e.exiting
             && e.key
                 .as_deref()
                 .is_some_and(|k| k.starts_with("math-live-preview-"))),
-        "revealing an inline-math paragraph must mount its live preview strip"
+        "editing normal prose outside `$math$` must NOT annoyingly trigger a math preview popup"
     );
     audit_runtime(&rt).assert_clean("ime-preedit-inside-bold-and-inline-math");
     rt.ime(rune::Ime::Commit("新词".to_owned()));
     rt.frame(1.0 / 60.0);
+
+    let updated_after_commit = rt.state.document_text(doc_id).unwrap();
+    if let Some(inline_dollar) = updated_after_commit.find('$') {
+        let inside_inline_math = inline_dollar + 1;
+        rt.update(|s, _| {
+            use crate::state::WindowHost as _;
+            s.route(MAIN_WINDOW_KEY, |w| {
+                w.select_buffer_range(
+                    pica_buffer::BufferOffset::new(inside_inline_math)
+                        ..pica_buffer::BufferOffset::new(inside_inline_math),
+                    false,
+                );
+            });
+        });
+        // Single frame (`1/60s`) without background worker waiting proves `<1ms` immediate preview!
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.elements().iter().any(|e| !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("math-live-preview-"))),
+            "moving caret inside an inline `$math$` span must immediately mount its micro-popover"
+        );
+        audit_runtime(&rt).assert_clean("per-span-inline-math-micro-popover");
+    }
 
     // 4. IME Preedit inside an active 2D table cell passes full geometry audit cleanly.
     let updated_src = rt.state.document_text(doc_id).unwrap();

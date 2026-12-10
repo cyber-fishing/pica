@@ -35,6 +35,7 @@ impl LocaleHost {
     pub(crate) fn new(language: Language) -> Self {
         let preferred = pica_workbench::i18n::system_locales();
         let tag = pica_workbench::i18n::install_with(language, &preferred);
+        rune::text::set_language(Some(tag));
         Self {
             language,
             preferred,
@@ -64,6 +65,7 @@ impl LocaleHost {
     #[must_use]
     pub(crate) fn with_system_languages(language: Language, preferred: Vec<String>) -> Self {
         let tag = pica_workbench::i18n::install_with(language, &preferred);
+        rune::text::set_language(Some(tag));
         Self {
             language,
             preferred,
@@ -83,6 +85,7 @@ impl LocaleHost {
         if resolved != self.active_tag {
             if !self.isolated {
                 pica_workbench::i18n::set_locale(resolved);
+                rune::text::set_language(Some(resolved));
             }
             self.active_tag = resolved;
             self.epoch = self.epoch.saturating_add(1);

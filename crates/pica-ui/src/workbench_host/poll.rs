@@ -250,6 +250,16 @@ pub(crate) fn poll_all(
             .letter_spacing
             .to_bits()
             .hash(&mut h);
+        applied_settings
+            .typography
+            .page_margin
+            .to_bits()
+            .hash(&mut h);
+        applied_settings
+            .typography
+            .max_line_width
+            .to_bits()
+            .hash(&mut h);
         applied_settings.typography.font_family.hash(&mut h);
         applied_settings.typography.mono_font_family.hash(&mut h);
         format!("{:?}", applied_settings.styles).hash(&mut h);

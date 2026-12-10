@@ -35,10 +35,12 @@ use crate::layout_engine::DocumentStyleSheet;
 use crate::rich_islands::frontmatter::{frontmatter_island_view, set_frontmatter_draft};
 use crate::rich_islands::highlight::{CodeSource, HighlightSlot};
 use crate::rich_islands::math::{
-    block_math_element_styled_numbered, inline_math_box_sized, inline_math_spans,
+    block_math_element_styled_numbered, block_math_preview_immediate, inline_math_box_sized_mode,
+    inline_math_spans,
 };
 use crate::rich_islands::media::{
-    IMAGE_BOX_POINTS, MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view,
+    IMAGE_BOX_POINTS, MediaCallbacks, handle_media_key, leaf_media_embeds,
+    media_island_view_interactive, rewrite_image_source_width,
 };
 use crate::rich_islands::mermaid::is_mermaid_language;
 use crate::rich_islands::table::{
@@ -785,13 +787,7 @@ impl SharedDocMeta {
         let total_main_w =
             (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w).max(240.0);
         let pane_w = state.window.sub.dock.slot_width(pane_slot, total_main_w);
-        let horiz_pad = if pane_w < 540.0 {
-            22.0
-        } else if pane_w < 780.0 {
-            36.0
-        } else {
-            52.0
-        };
+        let (_, _, avail_width) = compute_page_column_geometry(pane_w, &typography);
         Self {
             typography,
             sheet,
@@ -812,7 +808,7 @@ impl SharedDocMeta {
             mermaid_enabled: is_live && plugins.enabled(plugin_ids::MERMAID),
             highlight_enabled: crate::plugins::syntax_highlighting_active(plugins),
             table_ops_enabled: !is_read_only && plugins.enabled(plugin_ids::TABLE_OPERATIONS),
-            avail_width: (pane_w - horiz_pad * 2.0).clamp(160.0, 760.0),
+            avail_width,
             theme_epoch: state.window.sub.theme_epoch,
             math_epoch: host.app.islands.math.ready_epoch(),
             highlight_epoch: host.app.islands.highlight.ready_epoch(),
@@ -821,6 +817,31 @@ impl SharedDocMeta {
             inline_review_gen,
         }
     }
+}
+
+/// Computes `(horiz_pad, outer_max_w, avail_width)` for a document pane of width `pane_w`
+/// from the user's configured [`pica_settings::TypographySettings`] (`page_margin` and `max_line_width`).
+#[must_use]
+pub(crate) fn compute_page_column_geometry(
+    pane_w: f32,
+    typography: &pica_settings::TypographySettings,
+) -> (f32, f32, f32) {
+    let desired_margin = typography.page_margin.clamp(
+        pica_settings::PAGE_MARGIN_MIN,
+        pica_settings::PAGE_MARGIN_MAX,
+    );
+    let max_content_w = typography.max_line_width.clamp(
+        pica_settings::MAX_LINE_WIDTH_MIN,
+        pica_settings::MAX_LINE_WIDTH_MAX,
+    );
+    let horiz_pad = if pane_w < 460.0 {
+        desired_margin.min(18.0)
+    } else {
+        desired_margin.min(((pane_w - 240.0) * 0.5).max(18.0))
+    };
+    let outer_max_w = max_content_w + horiz_pad * 2.0;
+    let avail_width = (pane_w - horiz_pad * 2.0).min(max_content_w).max(160.0);
+    (horiz_pad, outer_max_w, avail_width)
 }
 
 impl<'a> BlockRenderCtx<'a> {

@@ -1684,6 +1684,54 @@ settings:
   letter_spacing:
     en: "Letter spacing"
     zh-CN: "字间距"
+  page_margin:
+    en: "Page side margin"
+    zh-CN: "页面左右边距"
+  max_line_width:
+    en: "Max reading width"
+    zh-CN: "正文最大宽度"
+  page_width_compact:
+    en: "Compact"
+    zh-CN: "紧凑"
+  page_width_standard:
+    en: "Standard"
+    zh-CN: "标准"
+  page_width_wide:
+    en: "Wide"
+    zh-CN: "宽屏"
+  page_width_full:
+    en: "Full width"
+    zh-CN: "铺满页面"
+  style_studio_open_sidebar:
+    en: "Open Style Sidebar"
+    zh-CN: "在侧边栏打开排版工作台"
+  style_studio_close_sidebar:
+    en: "Close Style Sidebar"
+    zh-CN: "收起排版侧边栏"
+  style_studio_apply_preview:
+    en: "Preview Live Effect"
+    zh-CN: "点击查看实时效果"
+  style_studio_save_apply:
+    en: "Apply & Save Style"
+    zh-CN: "应用并保存样式"
+  style_studio_group_page:
+    en: "Page & Margins"
+    zh-CN: "页面与边距"
+  style_studio_group_headings:
+    en: "Headings"
+    zh-CN: "标题层级"
+  style_studio_group_blocks:
+    en: "Block Modules"
+    zh-CN: "块级模块"
+  style_studio_group_inline:
+    en: "Inline Modules"
+    zh-CN: "行内语法"
+  style_studio_full_doc_title:
+    en: "Live Document Preview (Click any module on the page to inspect)"
+    zh-CN: "完整文档实时预览（点击文档中任意模块即可定位调节）"
+  image_resize_hint:
+    en: "Drag right edge or pick a width preset to resize image"
+    zh-CN: "拖动右侧边缘或点击比例按钮调整图片尺寸"
   range_px:
     en: "px, %{min}–%{max}"
     zh-CN: "像素，%{min}–%{max}"

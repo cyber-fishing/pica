@@ -34,6 +34,26 @@ pub const LEAF_SPACING_MAX: f32 = 32.0;
 pub const LETTER_SPACING_MIN: f32 = 0.0;
 /// Maximum extra advance between grapheme clusters in logical pixels.
 pub const LETTER_SPACING_MAX: f32 = 4.0;
+/// Minimum horizontal inner page margin in logical pixels.
+pub const PAGE_MARGIN_MIN: f32 = 12.0;
+/// Maximum horizontal inner page margin in logical pixels.
+pub const PAGE_MARGIN_MAX: f32 = 180.0;
+/// Default horizontal inner page margin in logical pixels.
+pub const PAGE_MARGIN_DEFAULT: f32 = 44.0;
+/// Minimum maximum reading column width in logical pixels.
+pub const MAX_LINE_WIDTH_MIN: f32 = 480.0;
+/// Maximum reading column width in logical pixels (`>= 2000` spans full pane width).
+pub const MAX_LINE_WIDTH_MAX: f32 = 2400.0;
+/// Default maximum reading column width in logical pixels.
+pub const MAX_LINE_WIDTH_DEFAULT: f32 = 880.0;
+
+const fn default_page_margin() -> f32 {
+    PAGE_MARGIN_DEFAULT
+}
+
+const fn default_max_line_width() -> f32 {
+    MAX_LINE_WIDTH_DEFAULT
+}
 
 const fn current_version() -> u32 {
     SETTINGS_VERSION
@@ -708,6 +728,12 @@ pub struct TypographySettings {
     /// Extra advance after each grapheme except the last, in logical pixels
     /// (0–4). This changes shaping, wrapping and hit-testing together.
     pub letter_spacing: f32,
+    /// Horizontal inner margin between the editor pane border and text column (12–180).
+    #[serde(default = "default_page_margin")]
+    pub page_margin: f32,
+    /// Maximum reading column width in logical pixels (480–2400).
+    #[serde(default = "default_max_line_width")]
+    pub max_line_width: f32,
     /// Optional preferred proportional body font family or CSS-style fallback list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,
@@ -724,6 +750,8 @@ impl Default for TypographySettings {
             paragraph_spacing: 6.0,
             leaf_spacing: 3.0,
             letter_spacing: 0.0,
+            page_margin: PAGE_MARGIN_DEFAULT,
+            max_line_width: MAX_LINE_WIDTH_DEFAULT,
             font_family: None,
             mono_font_family: None,
         }
@@ -791,6 +819,18 @@ impl SettingsSectionModel for TypographySettings {
                 self.letter_spacing,
                 LETTER_SPACING_MIN,
                 LETTER_SPACING_MAX,
+            ),
+            (
+                "typography.page_margin",
+                self.page_margin,
+                PAGE_MARGIN_MIN,
+                PAGE_MARGIN_MAX,
+            ),
+            (
+                "typography.max_line_width",
+                self.max_line_width,
+                MAX_LINE_WIDTH_MIN,
+                MAX_LINE_WIDTH_MAX,
             ),
         ] {
             if !value.is_finite() || value < min || value > max {

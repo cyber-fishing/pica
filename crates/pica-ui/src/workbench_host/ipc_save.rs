@@ -860,6 +860,8 @@ pub(crate) fn handle_cli_command(
                     "paragraph_spacing": applied.typography.paragraph_spacing,
                     "leaf_spacing": applied.typography.leaf_spacing,
                     "letter_spacing": applied.typography.letter_spacing,
+                    "page_margin": applied.typography.page_margin,
+                    "max_line_width": applied.typography.max_line_width,
                     "font_family": applied.typography.font_family,
                     "mono_font_family": applied.typography.mono_font_family,
                 },

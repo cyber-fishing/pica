@@ -1227,6 +1227,7 @@ fn build_cell<S: 'static>(
     }
 
     if let Some(edit) = cell_edit {
+        let cjk_styles = crate::theme::cjk_punctuation_span_styles(&edit.text, &edit.spans, None);
         let mut t = text(edit.text.clone())
             .key(edit.leaf_key.clone())
             .font(font)
@@ -1236,6 +1237,9 @@ fn build_cell<S: 'static>(
             .wrap_anywhere()
             .spans(edit.spans.clone())
             .strikes(edit.strikes.iter().copied());
+        if !cjk_styles.is_empty() {
+            t = t.span_styles(cjk_styles);
+        }
         if let Some(at) = edit.caret_at
             && let crate::view::CaretDisplay::Visible {
                 blink_on,
@@ -1447,6 +1451,7 @@ fn build_cell<S: 'static>(
             }
             spans.push(sp);
         }
+        let cjk_styles = crate::theme::cjk_punctuation_span_styles(&display_text, &spans, None);
         let mut t = text(display_text)
             .font(font)
             .color(sheet.table.color)
@@ -1458,6 +1463,9 @@ fn build_cell<S: 'static>(
         }
         if !spans.is_empty() {
             t = t.spans(spans);
+        }
+        if !cjk_styles.is_empty() {
+            t = t.span_styles(cjk_styles);
         }
         if !strikes.is_empty() {
             t = t.strikes(strikes);

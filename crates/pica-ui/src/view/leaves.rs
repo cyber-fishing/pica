@@ -20,6 +20,7 @@ pub(super) fn leaf_display(
     )],
     code_highlights: Option<&[(Range<BufferOffset>, Color)]>,
     inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
+    inline_anchors: Vec<(BufferOffset, f32, El)>,
     glossary_ctx: Option<(&pica_markdown::GlossaryIndex, usize, &str, &str)>,
     preedit: Option<&str>,
     theme: WorkbenchTheme,
@@ -37,6 +38,10 @@ pub(super) fn leaf_display(
     let mut pending_inline: Vec<_> = inline_replacements
         .into_iter()
         .map(|(r, w, h, baseline, el)| (r, Some((w, h, baseline, el))))
+        .collect();
+    let mut pending_anchors: Vec<_> = inline_anchors
+        .into_iter()
+        .map(|(off, h, el)| (off, Some((h, el))))
         .collect();
     let mut glossary_hit_counter = 0_usize;
     let host_font_sz = sheet.block_for_leaf(&leaf.kind).font.size;
@@ -90,6 +95,19 @@ pub(super) fn leaf_display(
         let start = content.len();
         content.push_str(&run.text);
         let end = content.len();
+        for (anchor_off, slot) in &mut pending_anchors {
+            if *anchor_off >= run.range.start
+                && *anchor_off <= run.range.end
+                && let Some((ah, ael)) = slot.take()
+            {
+                let delta = (anchor_off.get() - run.range.start.get()).min(end - start);
+                let mut at = start + delta;
+                while at > start && !content.is_char_boundary(at) {
+                    at -= 1;
+                }
+                inline_widgets.push((at, 0.0, ah, ah * 0.82, ael));
+            }
+        }
         if end > start {
             spans.push(run_span(run, start..end, &leaf.kind, theme, sheet, is_live));
             if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX)
@@ -224,6 +242,11 @@ pub(super) fn leaf_display(
     if let Some(start) = preedit_start {
         let len = preedit.map_or(0, str::len);
         shift_spans_and_strikes(&mut spans, &mut strikes, start, len);
+        for (w_at, ..) in &mut inline_widgets {
+            if *w_at > start {
+                *w_at += len;
+            }
+        }
         let end = start + len;
         spans.push(
             Span::new(start, end)
@@ -231,6 +254,7 @@ pub(super) fn leaf_display(
                 .underline(theme.preedit),
         );
     }
+    inline_widgets.sort_by_key(|(at, ..)| *at);
     LeafDisplay {
         text: content,
         spans,
@@ -354,6 +378,7 @@ pub(super) fn leaf_element(
     window_key: Option<&str>,
     code_copy: Option<(DocumentId, String, bool)>,
     source_start_line: Option<usize>,
+    user_sans_family: Option<&str>,
 ) -> El {
     let LeafDisplay {
         text: content,
@@ -415,6 +440,19 @@ pub(super) fn leaf_element(
                 | LeafKind::Table
                 | LeafKind::HtmlBlock
         );
+    let cjk_punct_styles = if !is_live
+        || is_live_code_block
+        || matches!(
+            leaf.kind,
+            LeafKind::CodeBlock { .. }
+                | LeafKind::MathBlock
+                | LeafKind::Frontmatter
+                | LeafKind::HtmlBlock
+        ) {
+        Vec::new()
+    } else {
+        crate::theme::cjk_punctuation_span_styles(&content, &spans, user_sans_family)
+    };
     let mut element = text(content)
         .key(leaf_k.clone())
         .label(label)
@@ -423,6 +461,9 @@ pub(super) fn leaf_element(
         .w_full()
         .spans(spans)
         .strikes(strikes);
+    if !cjk_punct_styles.is_empty() {
+        element = element.span_styles(cjk_punct_styles);
+    }
     // Preserve 1:1 visual alignment with line-number gutters for Live code blocks
     // and structured multi-line Source blocks (code, math, frontmatter, tables, HTML)
     // by scrolling horizontally, while prose paragraphs soft-wrap naturally.

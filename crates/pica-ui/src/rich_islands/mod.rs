@@ -36,10 +36,11 @@ pub(crate) use math::{
 };
 #[allow(unused_imports)]
 pub(crate) use media::{
-    EmbeddedPlayer, IMAGE_BOX_POINTS, MAX_DECODED_BYTES, MAX_ENCODED_IMAGE_BYTES, MediaCallbacks,
-    MediaEmbed, MediaIslandStore, MediaKeyAction, MediaKeyOutcome, MediaSlot, detect_media_embeds,
-    handle_media_key, leaf_media_embeds, local_destination, map_media_key, media_element_key,
-    media_island_view, standalone_media_from_leaf,
+    EmbeddedPlayer, IMAGE_BOX_POINTS, ImageSizeSpec, MAX_DECODED_BYTES, MAX_ENCODED_IMAGE_BYTES,
+    MediaCallbacks, MediaEmbed, MediaIslandStore, MediaKeyAction, MediaKeyOutcome, MediaSlot,
+    detect_media_embeds, handle_media_key, leaf_media_embeds, local_destination, map_media_key,
+    media_element_key, media_island_view, media_island_view_interactive, parse_alt_with_size_spec,
+    rewrite_image_source_width, standalone_media_from_leaf,
 };
 #[allow(unused_imports)]
 pub(crate) use mermaid::{

@@ -206,6 +206,12 @@ pub(crate) struct WindowState {
     /// Tracks the last code block copied via its one-click header button
     /// `(document_id, block_index, copied_until_clock)` for brief feedback.
     pub(crate) copied_code_block: Option<(DocumentId, usize, f64)>,
+    /// Transient live width preview while dragging an inline image's resize handle
+    /// `(document_id, node_range, live_width_pt)`.
+    pub(crate) image_resize_preview:
+        Option<(DocumentId, std::ops::Range<pica_buffer::BufferOffset>, f32)>,
+    /// Whether the right-side interactive Style Studio inspector sidebar is open.
+    pub(crate) style_studio_sidebar_open: bool,
     /// Cached derived document snapshots & DisplayMaps keyed by `PaneId` so
     /// split panes showing the same document each maintain independent cache hits.
     pub(crate) snapshot_cache: RefCell<BTreeMap<PaneId, CachedSnapshot>>,
@@ -290,6 +296,8 @@ impl WindowState {
             last_window_title: String::new(),
             last_window_size: None,
             copied_code_block: None,
+            image_resize_preview: None,
+            style_studio_sidebar_open: false,
             snapshot_cache: RefCell::new(BTreeMap::new()),
             sub: crate::workbench_host::WindowSubsystems::new_with_mode(
                 workspace, &applied, isolated, auxiliary, mode,

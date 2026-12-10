@@ -310,6 +310,58 @@ impl SettingsSession {
             preview.settings.layout.sidebar_collapsed = sidebar_collapsed;
         }
     }
+
+    /// Persists page margin and reading column width into `Settings.typography` off the
+    /// main thread during interactive sessions so margin-drag handles never block UI frames.
+    pub(crate) fn persist_page_geometry(&mut self, page_margin: f32, max_line_width: f32) {
+        let clamped_margin = page_margin.clamp(
+            pica_settings::PAGE_MARGIN_MIN,
+            pica_settings::PAGE_MARGIN_MAX,
+        );
+        let clamped_width = max_line_width.clamp(
+            pica_settings::MAX_LINE_WIDTH_MIN,
+            pica_settings::MAX_LINE_WIDTH_MAX,
+        );
+        let current = self.store.settings();
+        if (current.typography.page_margin - clamped_margin).abs() < 0.5
+            && (current.typography.max_line_width - clamped_width).abs() < 0.5
+        {
+            return;
+        }
+        let mut next = current.clone();
+        next.typography.page_margin = clamped_margin;
+        next.typography.max_line_width = clamped_width;
+        if self.async_layout_io
+            && let Some(path) = self.store.path().map(std::path::Path::to_path_buf)
+        {
+            let _ = self.store.set_runtime(next.clone());
+            if self.layout_writer.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel::<(std::path::PathBuf, Settings)>();
+                let _ = rune::task::spawn("pica-settings-layout-io", move || {
+                    while let Ok((dest, latest)) = rx.recv() {
+                        let mut final_dest = dest;
+                        let mut final_settings = latest;
+                        while let Ok((d, s)) = rx.try_recv() {
+                            final_dest = d;
+                            final_settings = s;
+                        }
+                        let mut disk = SettingsStore::load(&final_dest);
+                        let _ = disk.save(final_settings);
+                    }
+                });
+                self.layout_writer = Some(tx);
+            }
+            if let Some(tx) = &self.layout_writer {
+                let _ = tx.send((path, next));
+            }
+        } else {
+            let _ = self.store.save(next);
+        }
+        if let Some(preview) = &mut self.preview {
+            preview.settings.typography.page_margin = clamped_margin;
+            preview.settings.typography.max_line_width = clamped_width;
+        }
+    }
 }
 
 /// The persisted typography values this page edits.
@@ -325,16 +377,22 @@ pub(crate) enum NumberField {
     LeafSpacing,
     /// Extra advance between grapheme clusters.
     LetterSpacing,
+    /// Horizontal inner margin between editor border and text column.
+    PageMargin,
+    /// Maximum reading column width in logical pixels.
+    MaxLineWidth,
 }
 
 impl NumberField {
     /// Every typography field, in reading order.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 7] = [
         Self::FontSize,
         Self::LineHeight,
         Self::ParagraphSpacing,
         Self::LeafSpacing,
         Self::LetterSpacing,
+        Self::PageMargin,
+        Self::MaxLineWidth,
     ];
 
     /// Stable index into a panel's fields row.
@@ -345,6 +403,8 @@ impl NumberField {
             Self::ParagraphSpacing => 2,
             Self::LeafSpacing => 3,
             Self::LetterSpacing => 4,
+            Self::PageMargin => 5,
+            Self::MaxLineWidth => 6,
         }
     }
 
@@ -356,6 +416,8 @@ impl NumberField {
             Self::ParagraphSpacing => "settings-paragraph-spacing",
             Self::LeafSpacing => "settings-leaf-spacing",
             Self::LetterSpacing => "settings-letter-spacing",
+            Self::PageMargin => "settings-page-margin",
+            Self::MaxLineWidth => "settings-max-line-width",
         }
     }
 
@@ -367,6 +429,8 @@ impl NumberField {
             Self::ParagraphSpacing => "settings.paragraph_spacing",
             Self::LeafSpacing => "settings.leaf_spacing",
             Self::LetterSpacing => "settings.letter_spacing",
+            Self::PageMargin => "settings.page_margin",
+            Self::MaxLineWidth => "settings.max_line_width",
         })
     }
 
@@ -378,6 +442,8 @@ impl NumberField {
             Self::ParagraphSpacing => "typography.paragraph_spacing",
             Self::LeafSpacing => "typography.leaf_spacing",
             Self::LetterSpacing => "typography.letter_spacing",
+            Self::PageMargin => "typography.page_margin",
+            Self::MaxLineWidth => "typography.max_line_width",
         }
     }
 
@@ -388,6 +454,8 @@ impl NumberField {
             Self::ParagraphSpacing => typography.paragraph_spacing,
             Self::LeafSpacing => typography.leaf_spacing,
             Self::LetterSpacing => typography.letter_spacing,
+            Self::PageMargin => typography.page_margin,
+            Self::MaxLineWidth => typography.max_line_width,
         }
     }
 
@@ -398,6 +466,8 @@ impl NumberField {
             Self::ParagraphSpacing => typography.paragraph_spacing = value,
             Self::LeafSpacing => typography.leaf_spacing = value,
             Self::LetterSpacing => typography.letter_spacing = value,
+            Self::PageMargin => typography.page_margin = value,
+            Self::MaxLineWidth => typography.max_line_width = value,
         }
     }
 
@@ -513,7 +583,7 @@ pub(crate) struct SettingsPanel {
     style_toml_error: Option<String>,
     font_family: TextEdit,
     mono_font_family: TextEdit,
-    numbers: [TextEdit; 5],
+    numbers: [TextEdit; 7],
     search: TextEdit,
     active_section: Option<SettingsSection>,
     auto_save_delay: TextEdit,
@@ -1406,8 +1476,7 @@ impl SettingsPanel {
         self.style_hex_error = None;
     }
 
-    /// Mutates the draft's `[typography]` table and previews immediately (tests only).
-    #[cfg(test)]
+    /// Mutates the draft's `[typography]` table and previews immediately.
     pub(crate) fn update_typography(
         &mut self,
         mutate: impl FnOnce(&mut pica_settings::TypographySettings),
@@ -1432,6 +1501,32 @@ impl SettingsPanel {
                 .unwrap_or_default(),
         );
         self.preview_draft()
+    }
+
+    /// Updates `(page_margin, max_line_width)` on the draft + live preview, and optionally
+    /// persists asynchronously to `settings.toml` when an interactive drag releases.
+    pub(crate) fn set_page_column_geometry(
+        &mut self,
+        page_margin: f32,
+        max_line_width: f32,
+        commit: bool,
+    ) {
+        let pm = page_margin.round().clamp(
+            pica_settings::PAGE_MARGIN_MIN,
+            pica_settings::PAGE_MARGIN_MAX,
+        );
+        let mw = max_line_width.round().clamp(
+            pica_settings::MAX_LINE_WIDTH_MIN,
+            pica_settings::MAX_LINE_WIDTH_MAX,
+        );
+        self.draft.typography.page_margin = pm;
+        self.draft.typography.max_line_width = mw;
+        self.numbers[NumberField::PageMargin.index()] = TextEdit::new(number_text(pm));
+        self.numbers[NumberField::MaxLineWidth.index()] = TextEdit::new(number_text(mw));
+        let _ = self.preview_draft();
+        if commit {
+            self.session.borrow_mut().persist_page_geometry(pm, mw);
+        }
     }
 
     /// Resets only the currently selected syntax element back to theme defaults.

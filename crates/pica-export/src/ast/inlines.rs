@@ -222,11 +222,16 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
                 let target = link_target(self.source, self.tree, inline).unwrap_or_default();
                 let prev = self.suppress_glossary;
                 self.suppress_glossary = true;
-                let alt = self.link_text(inline);
+                let mut alt = self.link_text(inline);
                 self.suppress_glossary = prev;
+                let width_attr = strip_pandoc_alt_width_suffix(&mut alt);
                 if is_allowed(&target.destination, self.images) {
+                    let attr = match width_attr.as_deref() {
+                        Some(w) => node::attr("", &[], &[("width", w)]),
+                        None => node::null_attr(),
+                    };
                     acc.push(node::image(
-                        node::null_attr(),
+                        attr,
                         alt,
                         &target.destination,
                         target.title.as_deref().unwrap_or_default(),
@@ -332,4 +337,49 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
         let bytes = serde_json::to_string(&blocks).map_or(usize::MAX, |json| json.len());
         Note { blocks, bytes }
     }
+}
+
+fn parse_export_width_token(spec: &str) -> Option<String> {
+    let trimmed = spec.trim();
+    if let Some(pct_raw) = trimmed.strip_suffix('%') {
+        let pct = pct_raw.trim().parse::<f32>().ok()?;
+        if (10.0..=100.0).contains(&pct) {
+            return Some(format!("{}%", pct.round() as u32));
+        }
+        return None;
+    }
+    let digits = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let px = digits.parse::<u32>().ok()?;
+    (64..=2400).contains(&px).then(|| format!("{px}px"))
+}
+
+/// Strips a trailing `|<width>` or `|<pct>%` resize modifier from a Pandoc `Image`
+/// alt inline list (`![caption|480](...)` or `![|50%](...)`), returning the CSS/Pandoc
+/// width attribute (`"480px"` or `"50%"`) while keeping figure captions clean.
+fn strip_pandoc_alt_width_suffix(alt: &mut Vec<Value>) -> Option<String> {
+    let last_str = alt
+        .last()?
+        .as_object()
+        .filter(|m| m.get("t").and_then(Value::as_str) == Some("Str"))
+        .and_then(|m| m.get("c").and_then(Value::as_str))?
+        .to_owned();
+    let (head, tail) = last_str.rsplit_once('|')?;
+    let width_attr = parse_export_width_token(tail)?;
+    let clean_head = head.trim_end();
+    if clean_head.is_empty() {
+        alt.pop();
+        if alt
+            .last()
+            .and_then(Value::as_object)
+            .is_some_and(|m| m.get("t").and_then(Value::as_str) == Some("Space"))
+        {
+            alt.pop();
+        }
+    } else {
+        *alt.last_mut()? = node::str_(clean_head);
+    }
+    Some(width_attr)
 }

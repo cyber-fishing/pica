@@ -533,7 +533,7 @@ impl DocumentStyleSheet {
         let math_block_scale = styles
             .math_block
             .font_scale
-            .unwrap_or(1.15)
+            .unwrap_or(crate::rich_islands::math::BLOCK_MATH_SCALE)
             .clamp(0.75, 2.50);
         let math_block = resolve_block(
             &styles.math_block,

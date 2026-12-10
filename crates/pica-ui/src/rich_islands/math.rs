@@ -73,7 +73,7 @@ const CACHE_CAPACITY: usize = 2048;
 const MAX_CACHE_BYTES: usize = 48 * 1024 * 1024;
 
 /// Relative scale factor applied to display (`$$ ... $$`) math over body text.
-pub(crate) const BLOCK_MATH_SCALE: f32 = 1.15;
+pub(crate) const BLOCK_MATH_SCALE: f32 = 1.05;
 
 /// Table header cell font size (shared between `table.rs` and background CST warmup).
 pub(crate) const TABLE_HEADER_FONT_SIZE: f32 = 12.5;
@@ -332,6 +332,9 @@ pub(crate) fn inline_math_spans(
         .map(|offset| at + offset)
     {
         at = open + 1;
+        let is_display = runs
+            .get(open)
+            .is_some_and(|first| BufferOffset::range_len(&first.range) >= 2);
         let mut body: Option<Range<BufferOffset>> = None;
         let mut close = None;
         for (index, run) in runs.iter().enumerate().skip(open + 1) {
@@ -342,7 +345,7 @@ pub(crate) fn inline_math_spans(
                 close = Some(index);
                 break;
             }
-            if source.slice(run.range.clone()).contains('\n') {
+            if !is_display && source.slice(run.range.clone()).contains('\n') {
                 break;
             }
             body = Some(match body {
@@ -1539,6 +1542,58 @@ impl MathStore {
         Slot::Pending
     }
 
+    /// Synchronous `<1ms` fast-path lookup used exclusively for the single formula
+    /// actively being edited under the caret so its micro-popover updates on the very
+    /// same frame with zero worker-wakeup lag.
+    #[must_use]
+    pub(crate) fn lookup_immediate(&self, key: &MathKey) -> Slot<Arc<MathRaster>> {
+        /// Maximum LaTeX byte length eligible for synchronous active-caret rasterization.
+        const IMMEDIATE_MAX_BYTES: usize = 2048;
+
+        {
+            let mut inner = lock(&self.shared.inner);
+            if let Some(slot @ (Slot::Ready(_) | Slot::Failed(_))) = inner.cache.get(key) {
+                return slot;
+            }
+        }
+        if key.source.len() > IMMEDIATE_MAX_BYTES {
+            return self.lookup(key);
+        }
+        let outcome = rasterize_math_direct(
+            &key.source,
+            key.display,
+            key.font_size(),
+            key.color,
+            key.scale(),
+        )
+        .map(Arc::new)
+        .map_err(|err| Arc::<str>::from(err.to_string()));
+
+        let slot = {
+            let mut inner = lock(&self.shared.inner);
+            inner.visible_pending.remove(key);
+            inner.queued.remove(key);
+            let _ = inner.cache.begin(key);
+            match outcome {
+                Ok(raster) => {
+                    let cost = raster.cost;
+                    let ready = Slot::Ready(raster);
+                    inner
+                        .cache
+                        .finish_with_cost(key.clone(), ready.clone(), cost);
+                    ready
+                }
+                Err(msg) => {
+                    let failed = Slot::Failed(msg);
+                    inner.cache.finish_with_cost(key.clone(), failed.clone(), 0);
+                    failed
+                }
+            }
+        };
+        self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
+        slot
+    }
+
     /// Enqueues off-screen formulas at `priority` (`Prefetch` or `Warmup`).
     /// Completions populate the cache silently without waking the UI thread.
     pub(crate) fn prefetch_batch(&self, keys: Vec<MathKey>, priority: MathPriority) {
@@ -1828,7 +1883,7 @@ pub(crate) fn block_math_element_styled(
     sheet: &crate::layout_engine::DocumentStyleSheet,
     scale: f32,
 ) -> El {
-    block_math_element_styled_numbered(store, source, theme, sheet, scale, None, None)
+    block_math_element_styled_numbered(store, source, theme, sheet, scale, None, None, None)
 }
 
 /// Strips an explicit `\tag{...}` or `\tag*{...}` directive from display-math
@@ -1862,6 +1917,11 @@ pub(crate) fn strip_latex_tag(source: &str) -> std::borrow::Cow<'_, str> {
 
 /// Renders a display (`$$ ... $$`) math block with an optional right-aligned
 /// automatic equation number such as `(1)`, `(2)`, or explicit `\tag{...}`.
+///
+/// When `avail_width` is supplied, wide equations first collapse the left balancing
+/// spacer and then proportionally scale down (up to `0.76×`) before falling back to
+/// horizontal scrolling, preventing multi-line equations from clipping mid-symbol.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub(crate) fn block_math_element_styled_numbered(
     store: &MathStore,
@@ -1871,6 +1931,58 @@ pub(crate) fn block_math_element_styled_numbered(
     scale: f32,
     eq_label: Option<&str>,
     eq_key: Option<String>,
+    avail_width: Option<f32>,
+) -> El {
+    block_math_element_impl(
+        store,
+        source,
+        theme,
+        sheet,
+        scale,
+        eq_label,
+        eq_key,
+        avail_width,
+        false,
+    )
+}
+
+/// Immediate (`<1ms`) display-math renderer for the single active `$$ ... $$` block
+/// currently under the caret.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub(crate) fn block_math_preview_immediate(
+    store: &MathStore,
+    source: &str,
+    theme: WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
+    scale: f32,
+    eq_label: Option<&str>,
+    avail_width: Option<f32>,
+) -> El {
+    block_math_element_impl(
+        store,
+        source,
+        theme,
+        sheet,
+        scale,
+        eq_label,
+        None,
+        avail_width,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn block_math_element_impl(
+    store: &MathStore,
+    source: &str,
+    theme: WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
+    scale: f32,
+    eq_label: Option<&str>,
+    eq_key: Option<String>,
+    avail_width: Option<f32>,
+    immediate: bool,
 ) -> El {
     let render_source = if eq_label.is_some() {
         strip_latex_tag(source)
@@ -1884,7 +1996,11 @@ pub(crate) fn block_math_element_styled_numbered(
     let bg = mb
         .background
         .unwrap_or_else(|| theme.sunken.alpha(if theme.dark { 0.52 } else { 0.38 }));
-    let build_numbered_row = |center_child: El| -> El {
+    let approx_tag_w = eq_label.map_or(0.0, |tag| {
+        ((tag.chars().count() as f32) * 7.6 + 8.0).clamp(40.0, 128.0)
+    });
+    let inner_avail = avail_width.map(|aw| (aw - mb.padding_x * 2.0).max(120.0));
+    let build_numbered_row = |center_child: El, content_w: Option<f32>| -> El {
         let scroll_lane = row()
             .grow(1.0)
             .min_w(0.0)
@@ -1894,9 +2010,19 @@ pub(crate) fn block_math_element_styled_numbered(
             .child(center_child)
             .child(el().grow(1.0).min_w(0.0));
         if let Some(tag) = eq_label {
-            let approx_tag_w = ((tag.chars().count() as f32) * 7.6 + 8.0).clamp(44.0, 128.0);
+            let left_spacer_w = match (inner_avail, content_w) {
+                (Some(iw), Some(cw)) => {
+                    let free = iw - (approx_tag_w + 6.0) - cw;
+                    if free >= approx_tag_w + 6.0 {
+                        approx_tag_w
+                    } else {
+                        (free * 0.5).clamp(0.0, approx_tag_w)
+                    }
+                }
+                _ => approx_tag_w,
+            };
             let mut tag_el = row()
-                .min_w(44.0)
+                .min_w(approx_tag_w.min(40.0))
                 .max_w(128.0)
                 .shrink_by(0.0)
                 .justify_end()
@@ -1911,38 +2037,60 @@ pub(crate) fn block_math_element_styled_numbered(
             if let Some(k) = eq_key {
                 tag_el = tag_el.key(k);
             }
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .gap(6.0)
-                .child(el().w(approx_tag_w).shrink())
-                .child(scroll_lane)
-                .child(tag_el)
+            let mut r = row().w_full().min_w(0.0).items_center().gap(6.0);
+            if left_spacer_w >= 1.0 {
+                r = r.child(el().w(left_spacer_w).shrink());
+            }
+            r.child(scroll_lane).child(tag_el)
         } else {
             scroll_lane
         }
     };
-    match store.lookup(&key) {
-        Slot::Ready(raster) => row()
-            .role("img")
-            .label(match eq_label {
-                Some(tag) => format!("Math formula {tag}: {trimmed}"),
-                None => format!("Math formula: {trimmed}"),
-            })
-            .w_full()
-            .px(mb.padding_x)
-            .py(mb.padding_y)
-            .items_center()
-            .fill(bg)
-            .border(1.0, mb.accent_color)
-            .radius(mb.radius)
-            .child(build_numbered_row(
-                el().w(raster.width)
-                    .h(raster.height)
-                    .pixels(&raster.pixels)
-                    .a11y_hidden(),
-            )),
+    let slot = if immediate {
+        store.lookup_immediate(&key)
+    } else {
+        store.lookup(&key)
+    };
+    match slot {
+        Slot::Ready(raster) => {
+            let max_lane_w = inner_avail.map(|iw| {
+                let tag_cost = if eq_label.is_some() {
+                    approx_tag_w + 8.0
+                } else {
+                    0.0
+                };
+                (iw - tag_cost).max(96.0)
+            });
+            let fit_ratio = match max_lane_w {
+                Some(lane_w) if raster.width > lane_w && raster.width > 1.0 => {
+                    (lane_w / raster.width).clamp(0.76, 1.0)
+                }
+                _ => 1.0,
+            };
+            let draw_w = (raster.width * fit_ratio).max(1.0);
+            let draw_h = (raster.height * fit_ratio).max(1.0);
+            row()
+                .role("img")
+                .label(match eq_label {
+                    Some(tag) => format!("Math formula {tag}: {trimmed}"),
+                    None => format!("Math formula: {trimmed}"),
+                })
+                .w_full()
+                .px(mb.padding_x)
+                .py(mb.padding_y)
+                .items_center()
+                .fill(bg)
+                .border(1.0, mb.accent_color)
+                .radius(mb.radius)
+                .child(build_numbered_row(
+                    el().w(draw_w)
+                        .h(draw_h)
+                        .shrink_by(0.0)
+                        .pixels(&raster.pixels)
+                        .a11y_hidden(),
+                    Some(draw_w),
+                ))
+        }
         Slot::Pending => row()
             .role("img")
             .label(format!("Typesetting math formula: {trimmed}"))
@@ -1960,6 +2108,7 @@ pub(crate) fn block_math_element_styled_numbered(
                     .font(theme.source)
                     .color(theme.muted)
                     .a11y_hidden(),
+                None,
             )),
         Slot::Failed(err) => {
             let kit = theme.kit();
@@ -2028,12 +2177,32 @@ pub(crate) fn inline_math_box_sized(
     color: Color,
     scale: f32,
 ) -> Option<(f32, f32, f32, El)> {
+    inline_math_box_sized_mode(store, source, false, font_size, color, scale, false)
+}
+
+/// Renders an inline (`$...$`) or inline-display (`$$...$$`) math formula, with optional
+/// synchronous `<1ms` rasterization (`immediate == true`) for active-caret micro-popovers.
+#[must_use]
+pub(crate) fn inline_math_box_sized_mode(
+    store: &MathStore,
+    source: &str,
+    display: bool,
+    font_size: f32,
+    color: Color,
+    scale: f32,
+    immediate: bool,
+) -> Option<(f32, f32, f32, El)> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
         return None;
     }
-    let key = MathKey::new(trimmed, false, font_size, color, scale);
-    match store.lookup(&key) {
+    let key = MathKey::new(trimmed, display, font_size, color, scale);
+    let slot = if immediate {
+        store.lookup_immediate(&key)
+    } else {
+        store.lookup(&key)
+    };
+    match slot {
         Slot::Ready(raster) => {
             let w = raster.width.max(1.0);
             let h = raster.height.max(1.0);

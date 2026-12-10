@@ -43,18 +43,12 @@ pub(super) fn render_semantic_block(
             .all(|l| l.containers.iter().any(|c| matches!(c, Container::Quote)));
     let skip_block_container = block_callout_kind.is_some() || block_is_quote;
 
-    let mut block_element = col()
-        .key(format!(
-            "{}{}",
-            ctx.key_prefix,
-            block_key(ctx.id, block.index)
-        ))
-        .w_full()
-        .gap(if is_live {
-            ctx.typography.leaf_spacing.max(0.0)
-        } else {
-            0.0
-        });
+    let root_block_key = format!("{}{}", ctx.key_prefix, block_key(ctx.id, block.index));
+    let mut block_element = col().w_full().gap(if is_live {
+        ctx.typography.leaf_spacing.max(0.0)
+    } else {
+        0.0
+    });
     let mut collapsed_blank_only = is_live && !block.leaves.is_empty();
     let all_blank_leaves = is_live
         && !block.leaves.is_empty()
@@ -285,6 +279,7 @@ pub(super) fn render_semantic_block(
                 ctx.scale,
                 eq_label,
                 eq_key,
+                Some(ctx.avail_width),
             )
             .key(format!(
                 "{}{}",
@@ -465,6 +460,8 @@ pub(super) fn render_semantic_block(
         // Native inline math widgets (`$...$`) + interactive footnote chips (`[^id]`)
         // replacing their source spans via `InlineBox` on a per-span basis (matching
         // inline bold/code so editing a neighboring word never collapses formulas!).
+        let host_font_sz = leaf_font(leaf, is_live, block_is_quote, theme, &ctx.sheet).size;
+        let mut inline_anchors: Vec<(BufferOffset, f32, El)> = Vec::new();
         let mut inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)> =
             if ctx.math_enabled && is_live {
                 let raw_runs: Vec<pica_editor::Run> = leaf
@@ -481,18 +478,33 @@ pub(super) fn render_semantic_block(
                 let leaf_math_color = ctx.sheet.block_for_leaf(&leaf.kind).color;
                 inline_math_spans(ctx.document.text(), &raw_runs)
                     .into_iter()
-                    .filter_map(|sp| {
+                    .enumerate()
+                    .filter_map(|(span_idx, sp)| {
                         if !ctx.policy.is_read_only() && range_touches_reveal(&sp.range, ctx.reveal)
                         {
+                            // Stamp a zero-width inline anchor right at the revealed `$math$` span
+                            // so its micro-popover anchors directly beneath THIS token!
+                            let anchor_key = format!(
+                                "{}math-inline-anchor-b{}-l{}-s{span_idx}",
+                                ctx.key_prefix, block.index, leaf.index
+                            );
+                            let ah = host_font_sz.max(1.0);
+                            inline_anchors.push((
+                                sp.range.start,
+                                ah,
+                                el().key(anchor_key).size(0.0, ah).a11y_hidden(),
+                            ));
                             return None;
                         }
                         let body_src = ctx.document.text().slice(sp.body.clone()).to_string();
-                        let (w, h, baseline, el) = inline_math_box_sized(
+                        let (w, h, baseline, el) = inline_math_box_sized_mode(
                             &ctx.host.app.islands.math,
                             &body_src,
+                            sp.display,
                             leaf_math_size,
                             leaf_math_color,
                             ctx.scale,
+                            false,
                         )?;
                         let blk_idx = block.index;
                         let rel_off = sp.body.start.get().saturating_sub(block.range.start.get());
@@ -538,7 +550,6 @@ pub(super) fn render_semantic_block(
                     }
                 }
             }
-            let host_font_sz = leaf_font(leaf, is_live, block_is_quote, theme, &ctx.sheet).size;
             for (fn_idx, (fn_range, fn_raw)) in fn_groups.into_iter().enumerate() {
                 if !ctx.policy.is_read_only() && range_touches_reveal(&fn_range, ctx.reveal) {
                     continue;
@@ -621,6 +632,7 @@ pub(super) fn render_semantic_block(
             &leaf_diags,
             code_highlights.as_deref(),
             inline_replacements,
+            inline_anchors,
             glossary_for_leaf,
             ctx.preedit,
             theme,
@@ -647,23 +659,31 @@ pub(super) fn render_semantic_block(
             && let Some(embed) = leaf_embeds.first()
         {
             // Standalone media embed: render the crisp media card directly without
-            // duplicating alt text above it; clicking non-interactive area reveals source.
+            // duplicating alt text above it; interactive resize toolbar & `✎` edit source
+            // live directly on the image frame.
             let slot = ctx
                 .host
                 .app
                 .islands
                 .media
                 .snapshot(ctx.doc_rel, &embed.destination);
+            let live_drag_w = ctx
+                .state
+                .window
+                .image_resize_preview
+                .as_ref()
+                .filter(|(did, nr, _)| *did == ctx.id && *nr == embed.node_range)
+                .map(|(_, _, w)| *w);
             let media_cbs = make_media_callbacks(ctx);
-            let card = media_island_view(
+            let card = media_island_view_interactive(
                 ctx.doc_rel,
                 embed,
                 slot.as_ref(),
                 theme,
                 ctx.avail_width,
+                live_drag_w,
                 &media_cbs,
             );
-            let click_at = leaf.range.start;
             let is_player = matches!(
                 slot,
                 Some(crate::rich_islands::MediaSlot::PlayerReady { .. })
@@ -678,12 +698,6 @@ pub(super) fn render_semantic_block(
                         crate::document::indexed_leaf_key(block.index, leaf.index)
                     ))
                     .w_full()
-                    .cursor(Cursor::Pointer)
-                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                        let k = WorkbenchState::event_key(tx).to_owned();
-                        s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
-                        tx.focus(EDITOR_KEY, false);
-                    })
                     .child(card)
             }
         } else {
@@ -716,25 +730,17 @@ pub(super) fn render_semantic_block(
                 Some(ctx.window_key),
                 code_copy_info,
                 source_start_line,
+                ctx.typography.font_family.as_deref(),
             );
-            // Floating anchored formula preview card beneath a revealed math block or
-            // math-bearing leaf so users see real-time RaTeX rendering with ZERO vertical jump!
+            // Instant per-formula micro-popover anchored directly beneath the active
+            // `$math$` token (or `$$ ... $$` math block) under the caret — never firing
+            // when editing normal prose elsewhere in a math-bearing paragraph!
             if ctx.math_enabled
                 && is_live
                 && leaf_revealed
                 && let Some(ref mut ov) = overlays
-                && let Some(preview) = build_live_math_edit_preview(ctx, block.index, leaf)
             {
-                let anchor_k = format!(
-                    "{}{}",
-                    ctx.key_prefix,
-                    crate::document::indexed_leaf_key(block.index, leaf.index)
-                );
-                ov.push(
-                    crate::theme::frosted_surface(preview, theme, 8.0)
-                        .anchored_fit(anchor_k, rune::Side::Bottom, rune::Align::Start, 6.0)
-                        .anchored_margin(8.0),
-                );
+                mount_live_math_edit_previews(ctx, block.index, leaf, ov);
             }
             if !leaf_embeds.is_empty() {
                 let media_cbs = make_media_callbacks(ctx);
@@ -746,12 +752,20 @@ pub(super) fn render_semantic_block(
                         .islands
                         .media
                         .snapshot(ctx.doc_rel, &embed.destination);
-                    stack = stack.child(media_island_view(
+                    let live_drag_w = ctx
+                        .state
+                        .window
+                        .image_resize_preview
+                        .as_ref()
+                        .filter(|(did, nr, _)| *did == ctx.id && *nr == embed.node_range)
+                        .map(|(_, _, w)| *w);
+                    stack = stack.child(media_island_view_interactive(
                         ctx.doc_rel,
                         embed,
                         slot.as_ref(),
                         theme,
                         ctx.avail_width,
+                        live_drag_w,
                         &media_cbs,
                     ));
                 }
@@ -892,10 +906,16 @@ pub(super) fn render_semantic_block(
     } else {
         0.0
     };
-    if mt > 0.0 || mb > 0.0 {
-        block_element = col().w_full().pt(mt).pb(mb).child(block_element);
+    if mt > 0.0 || mb > 0.0 || !block_level_hunks.is_empty() {
+        col()
+            .key(root_block_key)
+            .w_full()
+            .pt(mt)
+            .pb(mb)
+            .child(block_element)
+    } else {
+        block_element.key(root_block_key)
     }
-    block_element
 }
 
 /// Resolves the single canonical top-level block index that owns an inline
@@ -1328,8 +1348,12 @@ pub(super) fn wrap_block_with_inline_review(
 }
 
 pub(super) fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<WorkbenchState> {
+    let doc_id = ctx.id;
     let doc_rev = ctx.document.revision();
     let retry_path = ctx.doc_path.cloned();
+    let editable = !ctx.policy.is_read_only();
+    let wkey_resize = ctx.window_key.to_owned();
+    let wkey_reveal = ctx.window_key.to_owned();
     MediaCallbacks::<WorkbenchState> {
         on_toggle_play: Rc::new(|s, doc, dest, _| {
             if let Some(player) = s.app.islands.media.player(&doc, &dest) {
@@ -1378,6 +1402,57 @@ pub(super) fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<W
                 }
                 crate::rich_islands::media::MediaKeyOutcome::Ignored => false,
             }
+        }),
+        on_resize_image: editable.then(|| {
+            let cb: crate::rich_islands::media::MediaResizeCb<WorkbenchState> = Rc::new(
+                move |s: &mut WorkbenchState,
+                      node_range: Range<BufferOffset>,
+                      spec: Option<crate::rich_islands::ImageSizeSpec>,
+                      live_px: Option<f32>,
+                      _tx: &mut rune::Tx| {
+                    if let Some(px) = live_px {
+                        if let Some(w) = s.windows.get_mut(&wkey_resize) {
+                            w.image_resize_preview = Some((doc_id, node_range, px));
+                        }
+                        return;
+                    }
+                    if let Some(w) = s.windows.get_mut(&wkey_resize) {
+                        w.image_resize_preview = None;
+                    }
+                    if let Some(doc) = s.workspace.document_mut(doc_id) {
+                        let end_bound = doc.text().end();
+                        if node_range.start <= node_range.end && node_range.end <= end_bound {
+                            let raw = doc.text().slice(node_range.clone()).to_string();
+                            if let Some(rewritten) = rewrite_image_source_width(&raw, spec)
+                                && rewritten != raw
+                            {
+                                let rev = doc.revision();
+                                let edit_tx = pica_buffer::Transaction::new(vec![
+                                    pica_buffer::TextEdit::replace(node_range, rewritten),
+                                ])
+                                .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
+                                let _ = doc.commit(
+                                    None,
+                                    &edit_tx,
+                                    Some(rev),
+                                    crate::state::monotonic_now_timestamp(),
+                                );
+                                doc.break_undo_step();
+                            }
+                        }
+                    }
+                },
+            );
+            cb
+        }),
+        on_reveal_source: editable.then(|| {
+            let cb: crate::rich_islands::media::MediaRevealSourceCb<WorkbenchState> = Rc::new(
+                move |s: &mut WorkbenchState, at: BufferOffset, tx: &mut rune::Tx| {
+                    s.route(&wkey_reveal, |w| w.select_buffer_range(at..at, false));
+                    tx.focus(EDITOR_KEY, false);
+                },
+            );
+            cb
         }),
     }
 }
@@ -1580,21 +1655,27 @@ pub(super) fn extract_fenced_code_body_with_start(
     (body, body_start)
 }
 
-/// Builds a calm, non-overlapping live RaTeX formula preview strip directly
-/// beneath a revealed math block (`$$ ... $$`) or math-bearing inline leaf while
-/// the caret is editing LaTeX source in Live mode.
-pub(super) fn build_live_math_edit_preview(
+/// Mounts zero-lag (`<1ms`) micro-popovers ONLY for the specific `$math$` span(s)
+/// (or `$$ ... $$` math block) actively touched by the caret/selection (`ctx.reveal`).
+///
+/// Editing normal prose in a paragraph that contains formulas never triggers a
+/// popup, and each revealed `$math$` token gets its own compact micro-popover
+/// anchored directly below its inline token position rather than one paragraph-wide bar.
+pub(super) fn mount_live_math_edit_previews(
     ctx: &BlockRenderCtx<'_>,
     block_index: usize,
     leaf: &LeafSnapshot,
-) -> Option<El> {
+    overlays: &mut Vec<El>,
+) {
+    if ctx.policy.is_read_only() {
+        return;
+    }
     let theme = ctx.theme;
-    let key = format!("{}math-live-preview-b{block_index}", ctx.key_prefix);
-    let caption = text(crate::i18n::tr("editor.math_live_preview"))
-        .font(TextStyle::new(10.5, 520.0).lh(14.0))
-        .color(theme.muted);
 
     if matches!(leaf.kind, LeafKind::MathBlock) {
+        if !range_touches_reveal(&leaf.range, ctx.reveal) {
+            return;
+        }
         let raw = ctx
             .document
             .text()
@@ -1607,33 +1688,40 @@ pub(super) fn build_live_math_edit_preview(
             .unwrap_or(raw.as_str())
             .trim();
         if body.is_empty() {
-            return None;
+            return;
         }
         let eq_label = ctx
             .math_block_numbers
             .get(&leaf.content_range.start.get())
             .or_else(|| ctx.math_block_numbers.get(&leaf.range.start.get()))
             .map(String::as_str);
-        let rendered = block_math_element_styled_numbered(
+        let rendered = block_math_preview_immediate(
             &ctx.host.app.islands.math,
             body,
             theme,
             &ctx.sheet,
             ctx.scale,
             eq_label,
-            None,
+            Some(ctx.avail_width.min(620.0)),
         );
-        return Some(
-            col()
-                .key(key)
-                .w(ctx.avail_width.min(540.0))
-                .max_w(ctx.avail_width)
-                .px(10.0)
-                .py(8.0)
-                .gap(4.0)
-                .child(caption)
-                .child(rendered),
+        let key = format!("{}math-live-preview-b{block_index}", ctx.key_prefix);
+        let anchor_k = format!(
+            "{}{}",
+            ctx.key_prefix,
+            crate::document::indexed_leaf_key(block_index, leaf.index)
         );
+        let card = col()
+            .key(key)
+            .max_w(ctx.avail_width.min(640.0))
+            .px(8.0)
+            .py(6.0)
+            .child(rendered);
+        overlays.push(
+            crate::theme::frosted_surface(card, theme, 8.0)
+                .anchored_fit(anchor_k, rune::Side::Bottom, rune::Align::Start, 6.0)
+                .anchored_margin(8.0),
+        );
+        return;
     }
 
     let raw_runs: Vec<pica_editor::Run> = leaf
@@ -1648,57 +1736,58 @@ pub(super) fn build_live_math_edit_preview(
         .collect();
     let spans = inline_math_spans(ctx.document.text(), &raw_runs);
     if spans.is_empty() {
-        return None;
+        return;
     }
     let math_size = ctx.sheet.inline_math_size(&leaf.kind);
     let math_color = ctx.sheet.block_for_leaf(&leaf.kind).color;
-    let mut strip = row().w_full().flex_wrap().gap(10.0).items_center();
-    let mut count = 0usize;
-    for sp in spans {
+
+    for (span_idx, sp) in spans.into_iter().enumerate() {
+        if !range_touches_reveal(&sp.range, ctx.reveal) {
+            continue;
+        }
         let body = ctx.document.text().slice(sp.body).to_string();
         let trimmed = body.trim();
         if trimmed.is_empty() {
             continue;
         }
-        count += 1;
-        if let Some((_, _, _, img_el)) = inline_math_box_sized(
+        let content = if let Some((_, _, _, img_el)) = inline_math_box_sized_mode(
             &ctx.host.app.islands.math,
             trimmed,
+            sp.display,
             math_size,
             math_color,
             ctx.scale,
+            true,
         ) {
-            strip = strip.child(
-                row()
-                    .px(6.0)
-                    .py(3.0)
-                    .radius(4.0)
-                    .fill(theme.paper)
-                    .items_center()
-                    .child(img_el),
-            );
+            row().items_center().child(img_el)
         } else {
-            strip = strip.child(
-                text(trimmed.to_owned())
-                    .font(TextStyle::new(12.0, 440.0).lh(16.0).mono())
+            row().gap(4.0).items_center().child(
+                text("LaTeX …")
+                    .font(TextStyle::new(11.0, 460.0).lh(14.0).mono())
                     .color(theme.muted),
-            );
-        }
-    }
-    if count == 0 {
-        return None;
-    }
-    Some(
-        col()
+            )
+        };
+        let key = format!(
+            "{}math-live-preview-b{block_index}-l{}-s{span_idx}",
+            ctx.key_prefix, leaf.index
+        );
+        let anchor_k = format!(
+            "{}math-inline-anchor-b{block_index}-l{}-s{span_idx}",
+            ctx.key_prefix, leaf.index
+        );
+        let pill = row()
             .key(key)
-            .w(ctx.avail_width.min(480.0))
-            .max_w(ctx.avail_width)
-            .px(10.0)
-            .py(7.0)
-            .gap(5.0)
-            .child(caption)
-            .child(strip),
-    )
+            .max_w(ctx.avail_width.min(460.0))
+            .px(8.0)
+            .py(5.0)
+            .items_center()
+            .child(content);
+        overlays.push(
+            crate::theme::frosted_surface(pill, theme, 6.0)
+                .anchored_fit(anchor_k, rune::Side::Bottom, rune::Align::Start, 4.0)
+                .anchored_margin(6.0),
+        );
+    }
 }
 
 /// Resolves a block-relative UTF-8 offset into the active document's live
