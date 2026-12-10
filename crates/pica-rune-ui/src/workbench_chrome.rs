@@ -2337,6 +2337,135 @@ pub(crate) fn recovery_banner_view(
     rows
 }
 
+/// Renders a calm, dismissible workspace banner when scattered images, audio,
+/// or video are referenced outside `.pica-assets/`, offering one-click
+/// consolidation into the unified media vault (hidden inside Settings to keep
+/// a single information point).
+pub(crate) fn scattered_media_banner_view(
+    window_view: &WindowView<'_>,
+    window_key: &str,
+    active_surface: &ActiveSurface,
+    theme: WorkbenchTheme,
+) -> El {
+    if *active_surface == ActiveSurface::Settings
+        || window_view.window.sub.scattered_media_banner_dismissed
+    {
+        return el().key("scattered-media-banner-empty");
+    }
+    let Some(plan) = window_view
+        .window
+        .sub
+        .workspace_stats
+        .latest()
+        .and_then(|s| s.scattered_media.as_ref())
+        .filter(|p| !p.is_empty())
+    else {
+        return el().key("scattered-media-banner-empty");
+    };
+
+    let kit = theme.kit();
+    let running = window_view.window.sub.workspace_stats.is_collect_running();
+    let summary = crate::i18n::text(
+        "media_vault.scattered_banner_text",
+        &[
+            ("files".to_owned(), plan.total_files.to_string()),
+            (
+                "size".to_owned(),
+                crate::usage_stats::format_bytes(plan.total_bytes),
+            ),
+            ("notes".to_owned(), plan.affected_notes.len().to_string()),
+        ],
+        &format!(
+            "{} scattered media files ({}) referenced in {} notes can be consolidated into .pica-assets/",
+            plan.total_files,
+            crate::usage_stats::format_bytes(plan.total_bytes),
+            plan.affected_notes.len(),
+        ),
+    );
+    let collect_label = if running {
+        tr("media_vault.collect_running")
+    } else {
+        tr("media_vault.scattered_banner_collect")
+    };
+
+    let k_collect = window_key.to_owned();
+    let k_details = window_key.to_owned();
+    let k_dismiss = window_key.to_owned();
+
+    row()
+        .key("scattered-media-banner")
+        .role("region")
+        .label(tr("media_vault.collect_title"))
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(7.0)
+        .gap(10.0)
+        .items_center()
+        .justify_between()
+        .fill(theme.sunken)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(8.0)
+                .items_center()
+                .child(icon(&glyphs::FILE_IMAGE, 14.0).color(theme.accent))
+                .child(
+                    text(summary)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(theme.detail)
+                        .color(theme.ink)
+                        .wrap(),
+                ),
+        )
+        .child(
+            row()
+                .shrink_by(0.0)
+                .gap(6.0)
+                .items_center()
+                .child(
+                    Button::new(collect_label)
+                        .variant(ButtonVariant::Submit)
+                        .control_size(rune_kit::ControlSize::Small)
+                        .disabled(running)
+                        .on_press(move |s: &mut WorkbenchState| {
+                            crate::workbench_host::start_media_collection(
+                                s,
+                                &k_collect,
+                                pica_workspace::CollectDisposition::TrashOriginals,
+                            );
+                        })
+                        .build(&kit)
+                        .key("scattered-media-collect-btn"),
+                )
+                .child(
+                    Button::new(tr("media_vault.scattered_banner_details"))
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(rune_kit::ControlSize::Small)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            crate::workbench_host::open_statistics_section(s, &k_details, tx);
+                        })
+                        .build(&kit)
+                        .key("scattered-media-details-btn"),
+                )
+                .child(
+                    Button::new(tr("media_vault.scattered_banner_dismiss"))
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(rune_kit::ControlSize::Small)
+                        .on_press(move |s: &mut WorkbenchState| {
+                            if let Some(w) = s.windows.get_mut(&k_dismiss) {
+                                w.sub.scattered_media_banner_dismissed = true;
+                            }
+                        })
+                        .build(&kit)
+                        .key("scattered-media-dismiss-btn"),
+                ),
+        )
+}
+
 fn menu_row_item(
     key: &'static str,
     label: String,

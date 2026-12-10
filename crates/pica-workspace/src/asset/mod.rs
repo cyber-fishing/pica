@@ -8,6 +8,7 @@
 //! multi-gigabyte file never sits in memory. Every kind is stored as
 //! `pica-<hash>.<ext>` in the asset directory, written atomically.
 
+mod collect;
 mod kind;
 mod stream;
 #[cfg(test)]
@@ -22,6 +23,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use pica_media::{RasterDecodeError, copy_hashed, decode_raster, mark_process_start, probe_reader};
 
+pub use self::collect::{
+    CollectDisposition, MediaCollectPlan, MediaCollectReport, RewrittenOpenNote,
+    ScatteredMediaItem, collect_scattered_media, finalize_collected_originals,
+    plan_media_collection,
+};
 pub use self::kind::{
     AssetKind, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, is_importable_media_path,
 };

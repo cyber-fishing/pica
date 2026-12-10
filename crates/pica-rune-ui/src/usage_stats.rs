@@ -21,8 +21,10 @@ use chrono::{Duration as ChronoDuration, Local};
 use pica_buffer::Revision;
 use pica_settings::user_data_dir;
 use pica_workspace::{
-    DocumentId, MANAGED_MEDIA_DIR, MediaGcReport, MediaVaultReport, VaultKindStats,
-    WorkspaceConfig, WorkspacePath, gc_media_vault, scan_media_vault,
+    CollectDisposition, DocumentId, MANAGED_MEDIA_DIR, MediaCollectPlan, MediaCollectReport,
+    MediaGcReport, MediaVaultReport, VaultKindStats, WorkspaceConfig, WorkspacePath,
+    collect_scattered_media, finalize_collected_originals, gc_media_vault, plan_media_collection,
+    scan_media_vault,
 };
 use rune::{Cursor, El, Icon, TextStyle, Waker, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Spinner};
@@ -193,6 +195,7 @@ pub(crate) struct WorkspaceStats {
     pub total_files: usize,
     pub truncated: bool,
     pub media_vault: Option<MediaVaultReport>,
+    pub scattered_media: Option<MediaCollectPlan>,
 }
 
 impl WorkspaceStats {
@@ -328,6 +331,8 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
     stats.reading_seconds = reading_seconds_for_words(stats.markdown_words);
     stats.media_vault =
         scan_media_vault(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
+    stats.scattered_media =
+        plan_media_collection(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
     stats
 }
 
@@ -337,17 +342,23 @@ pub(crate) struct MediaGcOutcome {
     pub result: Result<MediaGcReport, String>,
 }
 
-/// Non-blocking per-window background workspace stats scanner and Media Vault GC runner.
+/// Non-blocking per-window background workspace stats scanner, Media Vault GC,
+/// and scattered-media consolidation runner.
 pub(crate) struct WorkspaceStatsHost {
     root: PathBuf,
     tx: Sender<(u64, WorkspaceStats)>,
     rx: Receiver<(u64, WorkspaceStats)>,
     gc_tx: Sender<MediaGcOutcome>,
     gc_rx: Receiver<MediaGcOutcome>,
+    collect_tx: Sender<Result<MediaCollectReport, String>>,
+    collect_rx: Receiver<Result<MediaCollectReport, String>>,
+    finalize_tx: Sender<MediaCollectReport>,
+    finalize_rx: Receiver<MediaCollectReport>,
     waker: Option<Waker>,
     generation: u64,
     scanning: bool,
     gc_running: bool,
+    collect_running: bool,
     latest: Option<WorkspaceStats>,
 }
 
@@ -357,16 +368,23 @@ impl WorkspaceStatsHost {
     pub(crate) fn new(root: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel();
         let (gc_tx, gc_rx) = mpsc::channel();
+        let (collect_tx, collect_rx) = mpsc::channel();
+        let (finalize_tx, finalize_rx) = mpsc::channel();
         Self {
             root,
             tx,
             rx,
             gc_tx,
             gc_rx,
+            collect_tx,
+            collect_rx,
+            finalize_tx,
+            finalize_rx,
             waker: None,
             generation: 0,
             scanning: false,
             gc_running: false,
+            collect_running: false,
             latest: None,
         }
     }
@@ -443,6 +461,90 @@ impl WorkspaceStatsHost {
     #[must_use]
     pub(crate) const fn is_gc_running(&self) -> bool {
         self.gc_running
+    }
+
+    /// Starts an off-thread scattered-media consolidation job targeting `vault_dir`,
+    /// keeping open documents untouched on disk so the desktop host applies their
+    /// rewritten text through undoable `DocumentSession` transactions.
+    pub(crate) fn start_media_collect(
+        &mut self,
+        vault_dir: String,
+        open_documents: Vec<(WorkspacePath, String)>,
+        disposition: CollectDisposition,
+    ) {
+        if self.collect_running {
+            return;
+        }
+        self.collect_running = true;
+        let root = self.root.clone();
+        let collect_tx = self.collect_tx.clone();
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-media-collect", move || {
+            let result = collect_scattered_media(
+                &root,
+                &WorkspaceConfig::default(),
+                &vault_dir,
+                &open_documents,
+                disposition,
+                false,
+            )
+            .map_err(|err| err.to_string());
+            let _ = collect_tx.send(result);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+    }
+
+    /// Drains a completed background media consolidation run.
+    pub(crate) fn poll_media_collect(&mut self) -> Option<Result<MediaCollectReport, String>> {
+        let mut latest = None;
+        while let Ok(outcome) = self.collect_rx.try_recv() {
+            self.collect_running = false;
+            latest = Some(outcome);
+        }
+        latest
+    }
+
+    /// Finishes trashing/removing deferred originals referenced by open notes off-thread
+    /// once every referencing open editor buffer has committed cleanly.
+    pub(crate) fn start_finalize_originals(
+        &mut self,
+        source_rel_paths: Vec<String>,
+        disposition: CollectDisposition,
+        mut report: MediaCollectReport,
+    ) {
+        self.collect_running = true;
+        let root = self.root.clone();
+        let finalize_tx = self.finalize_tx.clone();
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-media-collect-finalize", move || {
+            let (cleaned, removed_dirs, warnings) =
+                finalize_collected_originals(&root, &source_rel_paths, disposition);
+            report.cleaned_originals = report.cleaned_originals.saturating_add(cleaned);
+            report.removed_empty_dirs = report.removed_empty_dirs.saturating_add(removed_dirs);
+            report.warnings.extend(warnings);
+            let _ = finalize_tx.send(report);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+    }
+
+    /// Drains a completed off-thread deferred-originals cleanup run.
+    pub(crate) fn poll_finalize_originals(&mut self) -> Option<MediaCollectReport> {
+        let mut latest = None;
+        while let Ok(report) = self.finalize_rx.try_recv() {
+            self.collect_running = false;
+            latest = Some(report);
+        }
+        latest
+    }
+
+    /// Whether a scattered-media consolidation job is currently running.
+    #[must_use]
+    pub(crate) const fn is_collect_running(&self) -> bool {
+        self.collect_running
     }
 
     /// Starts an initial scan only if no scan has completed or is in flight yet.
@@ -550,6 +652,8 @@ pub(crate) struct UsageInsightsSnapshot {
     pub workspace: Option<WorkspaceStats>,
     pub workspace_scanning: bool,
     pub media_gc_running: bool,
+    pub media_collect_running: bool,
+    pub media_collect_keep_originals: bool,
     pub active_doc_name: Option<String>,
     pub active_doc_stats: Option<DocumentTextStats>,
 }
@@ -674,11 +778,14 @@ impl AppUsageTracker {
     /// Builds a read-only [`UsageInsightsSnapshot`] combining lifetime analytics,
     /// workspace scan metrics, and the currently open document's stats.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn snapshot(
         &self,
         workspace: Option<WorkspaceStats>,
         workspace_scanning: bool,
         media_gc_running: bool,
+        media_collect_running: bool,
+        media_collect_keep_originals: bool,
         active_doc_name: Option<String>,
         active_doc_stats: Option<DocumentTextStats>,
     ) -> UsageInsightsSnapshot {
@@ -737,6 +844,8 @@ impl AppUsageTracker {
             workspace,
             workspace_scanning,
             media_gc_running,
+            media_collect_running,
+            media_collect_keep_originals,
             active_doc_name,
             active_doc_stats,
         }
@@ -961,6 +1070,8 @@ pub(crate) fn statistics_section_view<S: 'static>(
     theme: WorkbenchTheme,
     on_refresh: impl Fn(&mut S) + 'static,
     on_gc_media: impl Fn(&mut S) + 'static,
+    on_toggle_keep_originals: impl Fn(&mut S) + 'static,
+    on_collect_media: impl Fn(&mut S) + 'static,
 ) -> El {
     let kit = theme.kit();
     let ws = snap.workspace.as_ref();
@@ -1136,6 +1247,41 @@ pub(crate) fn statistics_section_view<S: 'static>(
         .child(header)
         .child(kpi_grid);
 
+    let scattered_present = ws
+        .and_then(|w| w.scattered_media.as_ref())
+        .is_some_and(|p| !p.is_empty());
+    let mut vault_card_slot = ws.and_then(|w| {
+        let scattered = w.scattered_media.as_ref().filter(|p| !p.is_empty());
+        if w.media_vault.is_some() || scattered.is_some() {
+            let fallback_vault = MediaVaultReport {
+                vault_dir: MANAGED_MEDIA_DIR.to_owned(),
+                ..MediaVaultReport::default()
+            };
+            let vault_ref = w.media_vault.as_ref().unwrap_or(&fallback_vault);
+            Some(media_vault_card(
+                vault_ref,
+                scattered,
+                snap.media_gc_running,
+                snap.media_collect_running,
+                snap.media_collect_keep_originals,
+                theme,
+                &kit,
+                on_gc_media,
+                on_toggle_keep_originals,
+                on_collect_media,
+            ))
+        } else {
+            None
+        }
+    });
+
+    // When scattered media awaits consolidation, promote the Media Vault card
+    // right below the KPI grid so clicking "Details" from the banner shows it
+    // immediately above the fold without requiring manual scrolling.
+    if scattered_present && let Some(card) = vault_card_slot.take() {
+        content = content.child(card);
+    }
+
     // Current Active Document Breakdown (if open)
     if let (Some(doc_name), Some(doc_stats)) = (&snap.active_doc_name, snap.active_doc_stats) {
         content = content.child(
@@ -1204,14 +1350,8 @@ pub(crate) fn statistics_section_view<S: 'static>(
     // Media Assets & Workspace Storage Breakdown
     if let Some(w) = ws {
         content = content.child(media_and_storage_card(w, theme));
-        if let Some(vault) = &w.media_vault {
-            content = content.child(media_vault_card(
-                vault,
-                snap.media_gc_running,
-                theme,
-                &kit,
-                on_gc_media,
-            ));
+        if let Some(card) = vault_card_slot.take() {
+            content = content.child(card);
         }
     }
 
@@ -1586,12 +1726,18 @@ fn media_and_storage_card(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
         )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn media_vault_card<S: 'static>(
     vault: &MediaVaultReport,
+    scattered: Option<&MediaCollectPlan>,
     gc_running: bool,
+    collect_running: bool,
+    keep_originals: bool,
     theme: WorkbenchTheme,
     kit: &rune_kit::Kit,
     on_gc_media: impl Fn(&mut S) + 'static,
+    on_toggle_keep_originals: impl Fn(&mut S) + 'static,
+    on_collect_media: impl Fn(&mut S) + 'static,
 ) -> El {
     let vault_tile = |key: &'static str, title: String, stats: VaultKindStats| -> El {
         let detail = i18n_text(
@@ -1684,7 +1830,7 @@ fn media_vault_card<S: 'static>(
         tr("media_vault.gc_button")
     };
 
-    col()
+    let mut card = col()
         .key("stats-media-vault-card")
         .w_full()
         .min_w(0.0)
@@ -1724,6 +1870,8 @@ fn media_vault_card<S: 'static>(
         )
         .child(
             text(tr("media_vault.subtitle"))
+                .w_full()
+                .min_w(0.0)
                 .font(TextStyle::new(11.0, 420.0).lh(15.5))
                 .color(theme.muted)
                 .wrap(),
@@ -1770,7 +1918,115 @@ fn media_vault_card<S: 'static>(
                         .build(kit)
                         .key("stats-media-vault-gc-btn"),
                 ),
-        )
+        );
+
+    if let Some(plan) = scattered {
+        let collect_summary = i18n_text(
+            "media_vault.collect_summary",
+            &[
+                ("files".to_owned(), plan.total_files.to_string()),
+                ("notes".to_owned(), plan.affected_notes.len().to_string()),
+                ("size".to_owned(), format_bytes(plan.total_bytes)),
+            ],
+            &format!(
+                "{} files · {} notes · {}",
+                plan.total_files,
+                plan.affected_notes.len(),
+                format_bytes(plan.total_bytes)
+            ),
+        );
+        let breakdown = i18n_text(
+            "media_vault.collect_breakdown",
+            &[
+                ("images".to_owned(), plan.images.to_string()),
+                ("audio".to_owned(), plan.audio.to_string()),
+                ("video".to_owned(), plan.video.to_string()),
+            ],
+            &format!(
+                "Found scattered media ({} images · {} audio · {} video).",
+                plan.images, plan.audio, plan.video
+            ),
+        );
+        let mode_label = if keep_originals {
+            tr("media_vault.collect_keep_originals")
+        } else {
+            tr("media_vault.collect_trash_originals")
+        };
+        let btn_label = if collect_running {
+            tr("media_vault.collect_running")
+        } else {
+            tr("media_vault.collect_button")
+        };
+        card = card.child(
+            col()
+                .key("stats-media-collect-card")
+                .w_full()
+                .min_w(0.0)
+                .px(12.0)
+                .py(10.0)
+                .gap(8.0)
+                .radius(6.0)
+                .fill(theme.paper)
+                .border(
+                    1.0,
+                    theme.accent.alpha(if theme.dark { 0.34 } else { 0.28 }),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .child(
+                            text(tr("media_vault.collect_title"))
+                                .font(TextStyle::new(11.5, 600.0).lh(15.0))
+                                .color(theme.ink),
+                        )
+                        .child(
+                            text(collect_summary)
+                                .font(TextStyle::new(10.5, 460.0).lh(14.0).mono())
+                                .color(theme.accent),
+                        ),
+                )
+                .child(
+                    text(breakdown)
+                        .w_full()
+                        .min_w(0.0)
+                        .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                        .color(theme.muted)
+                        .wrap(),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .items_center()
+                        .justify_between()
+                        .gap(8.0)
+                        .child(
+                            Button::new(mode_label)
+                                .variant(ButtonVariant::Outline)
+                                .control_size(ControlSize::Small)
+                                .disabled(collect_running)
+                                .on_press(on_toggle_keep_originals)
+                                .build(kit)
+                                .key("stats-media-keep-originals-toggle"),
+                        )
+                        .child(
+                            Button::new(btn_label)
+                                .variant(ButtonVariant::Submit)
+                                .control_size(ControlSize::Small)
+                                .disabled(collect_running)
+                                .on_press(on_collect_media)
+                                .build(kit)
+                                .key("stats-media-collect-btn"),
+                        ),
+                ),
+        );
+    }
+
+    card
 }
 
 /// Renders a quiet clickable word-count chip for the bottom status bar.
@@ -1902,7 +2158,7 @@ mod tests {
 
         // Reopen: total_opens increments to 2, lifetime processed lines preserved!
         let t2 = AppUsageTracker::load_at(file);
-        let snap = t2.snapshot(None, false, false, None, None);
+        let snap = t2.snapshot(None, false, false, false, false, None, None);
         assert_eq!(snap.total_opens, 2);
         assert_eq!(snap.today_opens, 2);
         assert_eq!(snap.active_days, 1);

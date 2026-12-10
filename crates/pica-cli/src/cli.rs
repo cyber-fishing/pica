@@ -949,6 +949,18 @@ pub enum MediaAction {
         #[arg(long, default_value = "default")]
         profile: String,
     },
+    /// Consolidate scattered images, audio, and video referenced by Markdown notes into `.pica-assets/` and rewrite links cleanly via CST.
+    Collect {
+        /// Leave original scattered files on disk instead of moving them to OS Trash.
+        #[arg(long, conflicts_with = "delete_originals")]
+        keep_originals: bool,
+        /// Permanently delete original scattered files instead of moving them to OS Trash.
+        #[arg(long, conflicts_with = "keep_originals")]
+        delete_originals: bool,
+        /// Preview which scattered media files and notes would be updated without modifying disk.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 /// Parses a whole number of at least 1.

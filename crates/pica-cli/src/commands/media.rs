@@ -5,7 +5,8 @@ use std::io::Write;
 use std::path::Path;
 
 use pica_workspace::{
-    AssetLedger, MANAGED_MEDIA_DIR, WorkspaceConfig, gc_media_vault, scan_media_vault,
+    AssetLedger, CollectDisposition, MANAGED_MEDIA_DIR, WorkspaceConfig, collect_scattered_media,
+    gc_media_vault, plan_media_collection, scan_media_vault,
 };
 
 use super::Outcome;
@@ -32,6 +33,20 @@ pub fn run(args: &MediaArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
             url,
             profile,
         } => run_set_url(ws, vault, asset_id, url, profile, args.format, out),
+        MediaAction::Collect {
+            keep_originals,
+            delete_originals,
+            dry_run,
+        } => {
+            let disposition = if *keep_originals {
+                CollectDisposition::KeepOriginals
+            } else if *delete_originals {
+                CollectDisposition::RemoveOriginals
+            } else {
+                CollectDisposition::TrashOriginals
+            };
+            run_collect(ws, vault, disposition, *dry_run, args.format, out)
+        }
     }
 }
 
@@ -91,6 +106,20 @@ fn run_status(
                     report.video.total_bytes
                 ),
             )?;
+            if let Ok(plan) =
+                plan_media_collection(workspace, &WorkspaceConfig::default(), vault, &[])
+                && !plan.is_empty()
+            {
+                write_line(
+                    out,
+                    &format!(
+                        "Scattered outside vault: {} files ({} bytes) across {} notes — run `pica media collect` to consolidate.",
+                        plan.total_files,
+                        plan.total_bytes,
+                        plan.affected_notes.len(),
+                    ),
+                )?;
+            }
         }
     }
     Ok(Outcome::Success)
@@ -184,6 +213,77 @@ fn run_set_url(
                 out,
                 &format!("Assigned [{profile}] {asset_id} -> {trimmed_url}"),
             )?;
+        }
+    }
+    Ok(Outcome::Success)
+}
+
+fn run_collect(
+    workspace: &Path,
+    vault: &str,
+    disposition: CollectDisposition,
+    dry_run: bool,
+    format: OutputFormat,
+    out: &mut dyn Write,
+) -> Result<Outcome, CliError> {
+    let report = collect_scattered_media(
+        workspace,
+        &WorkspaceConfig::default(),
+        vault,
+        &[],
+        disposition,
+        dry_run,
+    )?;
+    match format {
+        OutputFormat::Json => {
+            let rendered = serde_json::to_string_pretty(&report)
+                .map_err(|e| CliError::Usage(format!("serialize collect report: {e}")))?;
+            write_line(out, &rendered)?;
+        }
+        OutputFormat::Text => {
+            if report.collected_files == 0 {
+                write_line(
+                    out,
+                    "No scattered media files referenced outside the managed vault.",
+                )?;
+                return Ok(Outcome::Success);
+            }
+            let verb = if dry_run {
+                "Would consolidate"
+            } else {
+                "Consolidated"
+            };
+            write_line(
+                out,
+                &format!(
+                    "{verb} {} media files ({} bytes; {} images, {} audio, {} video; {} deduplicated) and rewrote {} links across {} notes.",
+                    report.collected_files,
+                    report.total_bytes,
+                    report.images,
+                    report.audio,
+                    report.video,
+                    report.deduplicated_files,
+                    report.rewritten_links,
+                    report.rewritten_notes,
+                ),
+            )?;
+            if !dry_run && disposition != CollectDisposition::KeepOriginals {
+                let action = match disposition {
+                    CollectDisposition::TrashOriginals => "Moved to Trash",
+                    CollectDisposition::RemoveOriginals => "Removed",
+                    CollectDisposition::KeepOriginals => "Kept",
+                };
+                write_line(
+                    out,
+                    &format!(
+                        "  {action}: {} original files (removed {} empty directories).",
+                        report.cleaned_originals, report.removed_empty_dirs
+                    ),
+                )?;
+            }
+            for warning in &report.warnings {
+                write_line(out, &format!("  warning: {warning}"))?;
+            }
         }
     }
     Ok(Outcome::Success)
@@ -314,5 +414,68 @@ mod tests {
         assert_eq!(gc_json["removed_files"], 1);
         assert!(!ws.join(orphan.path.as_str()).exists());
         assert!(ws.join(live.path.as_str()).is_file());
+    }
+
+    #[test]
+    fn cli_media_collect_consolidates_scattered_images_and_rewrites_markdown() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ws = tmp.path().join("legacy-notes");
+        std::fs::create_dir_all(ws.join("chapters/img")).unwrap();
+        std::fs::write(ws.join("chapters/img/fig.png"), tiny_png()).unwrap();
+        std::fs::write(
+            ws.join("chapters/ch1.md"),
+            "# Chapter 1\n\n![diagram](img/fig.png)\n",
+        )
+        .unwrap();
+
+        // 1. Dry-run previews without modifying files.
+        let cli = Cli::try_parse_from([
+            "pica",
+            "media",
+            "--workspace",
+            ws.to_str().unwrap(),
+            "--format",
+            "json",
+            "collect",
+            "--dry-run",
+        ])
+        .unwrap();
+        let mut buf = Vec::new();
+        if let Command::Media(args) = cli.command {
+            run(&args, &mut buf).unwrap();
+        }
+        let dry_json: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(dry_json["dry_run"], true);
+        assert_eq!(dry_json["collected_files"], 1);
+        assert_eq!(dry_json["rewritten_notes"], 1);
+        assert!(!ws.join(MANAGED_MEDIA_DIR).exists());
+
+        // 2. Real collect with `--delete-originals` (deterministic in headless sandbox) consolidates & cleans empty dir.
+        let cli = Cli::try_parse_from([
+            "pica",
+            "media",
+            "--workspace",
+            ws.to_str().unwrap(),
+            "--format",
+            "json",
+            "collect",
+            "--delete-originals",
+        ])
+        .unwrap();
+        buf.clear();
+        if let Command::Media(args) = cli.command {
+            run(&args, &mut buf).unwrap();
+        }
+        let report_json: serde_json::Value = serde_json::from_slice(&buf).unwrap();
+        assert_eq!(report_json["collected_files"], 1);
+        assert_eq!(report_json["rewritten_notes"], 1);
+        assert_eq!(report_json["cleaned_originals"], 1);
+        assert_eq!(report_json["removed_empty_dirs"], 1);
+        assert!(!ws.join("chapters/img").exists());
+        let rewritten = std::fs::read_to_string(ws.join("chapters/ch1.md")).unwrap();
+        assert!(
+            rewritten.contains("![diagram](../.pica-assets/images/pica-"),
+            "{rewritten}"
+        );
     }
 }

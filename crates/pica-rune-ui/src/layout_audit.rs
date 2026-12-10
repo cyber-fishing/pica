@@ -3253,3 +3253,188 @@ fn audit_backup_and_sync_sidebar_dark_and_light() {
     rt.frame(1.0 / 60.0);
     audit_runtime(&rt).assert_clean("sync-panel-local-light");
 }
+
+#[test]
+fn audit_scattered_media_banner_settings_card_and_undoable_consolidation() {
+    let sample_png =
+        crate::app_icon::render_icon_png(pica_settings::AccentPalette::Indigo, false, false, 64)
+            .unwrap();
+    let (_tmp, state) = make_audit_workspace(
+        &[
+            ("README.md", "# 首页\n\n![头图](images/hero.png)\n"),
+            ("notes/arch.md", "# 架构\n\n![同图](../images/hero.png)\n"),
+        ],
+        "README.md",
+        |_| {},
+    );
+    let ws_root = state.workspace.root().to_path_buf();
+    std::fs::create_dir_all(ws_root.join("images")).unwrap();
+    std::fs::write(ws_root.join("images/hero.png"), &sample_png).unwrap();
+    let mut rt = boot_strict(state, (1280.0, 820.0), true);
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .workspace_stats
+            .refresh();
+    });
+
+    // 1. Wait for background CST scan to detect scattered media and show the top banner.
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        rt.frame(1.0 / 60.0);
+        if rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("scattered-media-banner"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    for required in [
+        "scattered-media-banner",
+        "scattered-media-collect-btn",
+        "scattered-media-details-btn",
+        "scattered-media-dismiss-btn",
+    ] {
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(required)),
+            "missing banner control `{required}`"
+        );
+    }
+    audit_runtime(&rt).assert_clean("scattered-media-banner-dark");
+
+    // 2. Click "Details" -> opens Settings -> Statistics, hides duplicate banner, shows vault collect card.
+    rt.click("scattered-media-details-btn");
+    let details_deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < details_deadline {
+        rt.frame(1.0 / 60.0);
+        if rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("stats-media-collect-card"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("scattered-media-banner")),
+        "banner must hide inside Settings to preserve a single information point"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("stats-media-collect-card")),
+        "Settings -> Statistics Media Vault card must display scattered media consolidation controls"
+    );
+    audit_runtime(&rt).assert_clean("media-vault-collect-card-dark");
+
+    // Light mode layout audit on the consolidation card too.
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .set_theme(pica_settings::ThemeSetting::Light);
+    });
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("media-vault-collect-card-light");
+
+    // 3. Switch to Keep Originals (deterministic headless) & click Consolidate!
+    rt.click("stats-media-keep-originals-toggle");
+    rt.frame(1.0 / 60.0);
+    rt.click("stats-media-collect-btn");
+
+    let collect_deadline = Instant::now() + Duration::from_secs(10);
+    let mut consolidated = false;
+    while Instant::now() < collect_deadline {
+        rt.frame(1.0 / 60.0);
+        let open_rewritten = rt
+            .state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .and_then(|w| w.pane.tabs().active())
+            .and_then(|id| rt.state.workspace.document(id))
+            .is_some_and(|d| d.text().to_string().contains(".pica-assets/images/pica-"));
+        let rescan_clean = rt
+            .state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .and_then(|w| w.sub.workspace_stats.latest())
+            .and_then(|s| s.scattered_media.as_ref())
+            .is_some_and(pica_workspace::MediaCollectPlan::is_empty);
+        if open_rewritten && rescan_clean {
+            consolidated = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        consolidated,
+        "timed out waiting for off-thread media consolidation and rescan"
+    );
+
+    // Verify closed note on disk, vault ledger provenance, and open-buffer undoability!
+    let arch_md = std::fs::read_to_string(ws_root.join("notes/arch.md")).unwrap();
+    assert!(
+        arch_md.contains("![同图](../.pica-assets/images/pica-"),
+        "closed nested note must be rewritten atomically: {arch_md}"
+    );
+    let ledger = pica_workspace::AssetLedger::load(&ws_root.join(".pica-assets"));
+    assert_eq!(ledger.entries.len(), 1);
+    assert_eq!(
+        ledger
+            .entries
+            .values()
+            .next()
+            .unwrap()
+            .original_name
+            .as_deref(),
+        Some("images/hero.png")
+    );
+
+    let active_id = rt
+        .state
+        .windows
+        .get(MAIN_WINDOW_KEY)
+        .unwrap()
+        .pane
+        .tabs()
+        .active()
+        .unwrap();
+    let doc = rt.state.workspace.document(active_id).unwrap();
+    let rewritten_open = doc.text().to_string();
+    assert!(
+        rewritten_open.contains("![头图](.pica-assets/images/pica-"),
+        "open buffer must be rewritten: {rewritten_open}"
+    );
+    assert!(
+        doc.can_undo(),
+        "open buffer rewrite must remain 100% Mod+Z undoable!"
+    );
+
+    // Undo reverts open buffer back to original scattered link cleanly!
+    rt.update(|s, _| {
+        let pane_id = s.windows.get(MAIN_WINDOW_KEY).unwrap().pane.pane(active_id);
+        let doc = s.workspace.document_mut(active_id).unwrap();
+        doc.undo(pane_id).unwrap();
+    });
+    let undone_open = rt
+        .state
+        .workspace
+        .document(active_id)
+        .unwrap()
+        .text()
+        .to_string();
+    assert!(
+        undone_open.contains("![头图](images/hero.png)"),
+        "undo must restore original link in one step: {undone_open}"
+    );
+}

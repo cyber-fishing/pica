@@ -531,6 +531,8 @@ pub(crate) struct SettingsPanel {
     usage_insights: crate::usage_stats::UsageInsightsSnapshot,
     stats_refresh_requested: bool,
     media_vault_gc_requested: bool,
+    media_collect_keep_originals: bool,
+    media_collect_requested: Option<pica_workspace::CollectDisposition>,
     async_tx: Sender<SettingsAsyncMessage>,
     async_rx: Receiver<SettingsAsyncMessage>,
     waker: Option<Waker>,
@@ -613,6 +615,8 @@ impl SettingsPanel {
             usage_insights: crate::usage_stats::UsageInsightsSnapshot::default(),
             stats_refresh_requested: false,
             media_vault_gc_requested: false,
+            media_collect_keep_originals: false,
+            media_collect_requested: None,
             async_tx,
             async_rx,
             waker: None,
@@ -658,6 +662,35 @@ impl SettingsPanel {
     /// Consumes a pending Media Vault orphan GC request, if any.
     pub(crate) fn take_media_vault_gc_requested(&mut self) -> bool {
         std::mem::take(&mut self.media_vault_gc_requested)
+    }
+
+    /// Toggles whether consolidating scattered media keeps original files instead of moving them to Trash.
+    pub(crate) fn toggle_media_collect_keep_originals(&mut self) {
+        self.media_collect_keep_originals = !self.media_collect_keep_originals;
+        self.usage_insights.media_collect_keep_originals = self.media_collect_keep_originals;
+    }
+
+    /// Whether scattered-media consolidation should keep original files untouched.
+    #[must_use]
+    pub(crate) const fn media_collect_keep_originals(&self) -> bool {
+        self.media_collect_keep_originals
+    }
+
+    /// Flags that the user clicked Consolidate Scattered Media inside Settings → Statistics.
+    pub(crate) fn request_media_collect(&mut self) {
+        let disposition = if self.media_collect_keep_originals {
+            pica_workspace::CollectDisposition::KeepOriginals
+        } else {
+            pica_workspace::CollectDisposition::TrashOriginals
+        };
+        self.media_collect_requested = Some(disposition);
+    }
+
+    /// Consumes a pending scattered-media consolidation request, if any.
+    pub(crate) fn take_media_collect_requested(
+        &mut self,
+    ) -> Option<pica_workspace::CollectDisposition> {
+        self.media_collect_requested.take()
     }
 
     /// Installs the Rune waker for background health, update, and Feishu probes.
@@ -1803,11 +1836,15 @@ pub(crate) fn view<S: 'static>(
     if show(SettingsSection::Statistics) {
         let stats_lens = Rc::clone(&lens);
         let gc_lens = Rc::clone(&lens);
+        let toggle_keep_lens = Rc::clone(&lens);
+        let collect_lens = Rc::clone(&lens);
         body = body.child(crate::usage_stats::statistics_section_view(
             panel.usage_insights(),
             theme,
             move |host| stats_lens(host).request_stats_refresh(),
             move |host| gc_lens(host).request_media_vault_gc(),
+            move |host| toggle_keep_lens(host).toggle_media_collect_keep_originals(),
+            move |host| collect_lens(host).request_media_collect(),
         ));
     }
     if show(SettingsSection::About) {

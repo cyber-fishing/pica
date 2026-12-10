@@ -353,6 +353,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) doc_line_word_watermarks: BTreeMap<DocumentId, (u64, u64)>,
     /// Non-blocking background workspace corpus, media, and disk-size scanner.
     pub(crate) workspace_stats: crate::usage_stats::WorkspaceStatsHost,
+    /// True once the user explicitly dismissed the scattered-media consolidation suggestion banner.
+    pub(crate) scattered_media_banner_dismissed: bool,
     /// Document glossary blocks (`(DocumentId, block_index)`) currently expanded in Live/Reading view.
     pub(crate) expanded_glossary_blocks: BTreeSet<(DocumentId, usize)>,
     /// Cached workspace-level glossary entries parsed from `.pica-glossary.md`.
@@ -519,6 +521,7 @@ impl WindowSubsystems {
             doc_word_stats: crate::usage_stats::DocWordStatsCache::default(),
             doc_line_word_watermarks: BTreeMap::new(),
             workspace_stats: crate::usage_stats::WorkspaceStatsHost::new(root.clone()),
+            scattered_media_banner_dismissed: false,
             expanded_glossary_blocks: BTreeSet::new(),
             workspace_glossary: crate::definitions::load_workspace_glossary(&root),
             table_menu: TableMenuState::new(),
@@ -1065,6 +1068,139 @@ pub(crate) fn poll_all(
             );
             changed = true;
         }
+        if let Some(disposition) = window.settings_panel.take_media_collect_requested() {
+            let open_docs: Vec<(WorkspacePath, String)> = state
+                .workspace
+                .open_documents()
+                .filter_map(|(id, path)| {
+                    let doc = state.workspace.document(id)?;
+                    Some((path.clone(), doc.text().to_string()))
+                })
+                .collect();
+            window.sub.workspace_stats.start_media_collect(
+                pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+                open_docs,
+                disposition,
+            );
+            changed = true;
+        }
+        if let Some(collect_result) = window.sub.workspace_stats.poll_media_collect() {
+            changed = true;
+            match collect_result {
+                Ok(mut report) => {
+                    let mut conflicted_sources: std::collections::BTreeSet<String> =
+                        std::collections::BTreeSet::new();
+                    let mut conflicted_notes = 0usize;
+                    let open_updates = std::mem::take(&mut report.updated_open_notes);
+                    for note in open_updates {
+                        let doc_id = state
+                            .workspace
+                            .open_documents()
+                            .find(|(_, p)| *p == &note.path)
+                            .map(|(id, _)| id);
+                        let mut applied = false;
+                        if let Some(id) = doc_id {
+                            let pane_id = window.pane.pane(id);
+                            let was_dirty = state
+                                .workspace
+                                .document(id)
+                                .is_some_and(pica_editor::DocumentSession::is_dirty);
+                            let matches_snapshot = state
+                                .workspace
+                                .document(id)
+                                .is_some_and(|d| d.text().to_string() == note.expected_original);
+                            if matches_snapshot && let Some(doc) = state.workspace.document_mut(id)
+                            {
+                                let end = doc.text().end();
+                                let rev = doc.revision();
+                                let tx_edit = pica_buffer::Transaction::new(vec![
+                                    pica_buffer::TextEdit::replace(
+                                        pica_buffer::BufferOffset::ZERO..end,
+                                        note.updated_text,
+                                    ),
+                                ]);
+                                if doc
+                                    .commit(
+                                        pane_id,
+                                        &tx_edit,
+                                        Some(rev),
+                                        pica_buffer::Timestamp::from_millis(0),
+                                    )
+                                    .is_ok()
+                                {
+                                    applied = true;
+                                    // Preserve undo stack AND keep previously clean notes cleanly saved on disk!
+                                    if !was_dirty {
+                                        let _ = state.workspace.save_document(id);
+                                    }
+                                }
+                            }
+                        }
+                        if !applied {
+                            conflicted_notes += 1;
+                            report.rewritten_notes = report.rewritten_notes.saturating_sub(1);
+                            report.rewritten_links =
+                                report.rewritten_links.saturating_sub(note.rewritten_links);
+                            for src in note.source_paths {
+                                conflicted_sources.insert(src);
+                            }
+                        }
+                    }
+                    if conflicted_notes > 0 {
+                        let warn_msg = crate::i18n::text(
+                            "media_vault.collect_toast_conflict",
+                            &[("count".to_owned(), conflicted_notes.to_string())],
+                            &format!(
+                                "{conflicted_notes} open notes changed while consolidating; kept originals intact."
+                            ),
+                        );
+                        deferred_toasts.push(ToastItem {
+                            severity: ToastSeverity::Warning,
+                            title: warn_msg,
+                            description: None,
+                            action: None,
+                            duration_secs: None,
+                        });
+                    }
+                    let ready_originals: Vec<String> =
+                        std::mem::take(&mut report.pending_open_originals)
+                            .into_iter()
+                            .filter(|src| !conflicted_sources.contains(src))
+                            .collect();
+                    if !ready_originals.is_empty()
+                        && report.disposition != pica_workspace::CollectDisposition::KeepOriginals
+                    {
+                        let disp = report.disposition;
+                        window.sub.workspace_stats.start_finalize_originals(
+                            ready_originals,
+                            disp,
+                            report,
+                        );
+                    } else {
+                        window.sub.files_panel.refresh(&state.workspace);
+                        window.sub.folder_browser.refresh(&state.workspace);
+                        window.sub.workspace_stats.refresh();
+                        deferred_toasts.push(media_collect_completion_toast(&report));
+                    }
+                }
+                Err(err) => {
+                    deferred_toasts.push(ToastItem {
+                        severity: ToastSeverity::Error,
+                        title: err,
+                        description: None,
+                        action: None,
+                        duration_secs: None,
+                    });
+                }
+            }
+        }
+        if let Some(final_report) = window.sub.workspace_stats.poll_finalize_originals() {
+            changed = true;
+            window.sub.files_panel.refresh(&state.workspace);
+            window.sub.folder_browser.refresh(&state.workspace);
+            window.sub.workspace_stats.refresh();
+            deferred_toasts.push(media_collect_completion_toast(&final_report));
+        }
         if let Some(gc_outcome) = window.sub.workspace_stats.poll_media_gc() {
             changed = true;
             window.sub.workspace_stats.refresh();
@@ -1121,6 +1257,8 @@ pub(crate) fn poll_all(
                 window.sub.workspace_stats.latest().cloned(),
                 window.sub.workspace_stats.is_scanning(),
                 window.sub.workspace_stats.is_gc_running(),
+                window.sub.workspace_stats.is_collect_running(),
+                window.settings_panel.media_collect_keep_originals(),
                 active_doc_name,
                 active_doc_stats,
             );
@@ -2449,6 +2587,9 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::InsertMedia => {
             open_insert_media_dialog(state, window_key, tx);
+        }
+        CommandEffect::CollectMedia => {
+            open_statistics_section(state, window_key, tx);
         }
         CommandEffect::ExportDocument => open_export_for_active(state, window_key),
         CommandEffect::ExportSite => start_site_export(state, window_key, tx),
@@ -7648,6 +7789,8 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
         window.sub.workspace_stats.latest().cloned(),
         window.sub.workspace_stats.is_scanning(),
         window.sub.workspace_stats.is_gc_running(),
+        window.sub.workspace_stats.is_collect_running(),
+        window.settings_panel.media_collect_keep_originals(),
         active_doc_name,
         active_doc_stats,
     );
@@ -7661,6 +7804,74 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
         .sub
         .dock
         .open_singleton(crate::dock::PaneTab::Settings);
+}
+
+/// Starts off-thread scattered-media consolidation into `.pica-assets/{images,audio,video}/`,
+/// snapshotting open editor buffers so their rewrites apply through undoable transactions.
+pub(crate) fn start_media_collection(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    disposition: pica_workspace::CollectDisposition,
+) {
+    let open_docs: Vec<(WorkspacePath, String)> = state
+        .workspace
+        .open_documents()
+        .filter_map(|(id, path)| {
+            let doc = state.workspace.document(id)?;
+            Some((path.clone(), doc.text().to_string()))
+        })
+        .collect();
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.workspace_stats.start_media_collect(
+            pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+            open_docs,
+            disposition,
+        );
+    }
+}
+
+fn media_collect_completion_toast(report: &pica_workspace::MediaCollectReport) -> ToastItem {
+    if report.collected_files == 0 {
+        return ToastItem {
+            severity: ToastSeverity::Info,
+            title: crate::i18n::tr("media_vault.collect_toast_none"),
+            description: None,
+            action: None,
+            duration_secs: None,
+        };
+    }
+    let msg = crate::i18n::text(
+        "media_vault.collect_toast_done",
+        &[
+            ("files".to_owned(), report.collected_files.to_string()),
+            ("dedup".to_owned(), report.deduplicated_files.to_string()),
+            ("notes".to_owned(), report.rewritten_notes.to_string()),
+            ("links".to_owned(), report.rewritten_links.to_string()),
+        ],
+        &format!(
+            "Consolidated {} media files ({} deduplicated) and rewrote {} links across {} notes.",
+            report.collected_files,
+            report.deduplicated_files,
+            report.rewritten_links,
+            report.rewritten_notes,
+        ),
+    );
+    let description = if report.warnings.is_empty() {
+        None
+    } else {
+        Some(report.warnings.join(" · "))
+    };
+    ToastItem {
+        severity: if report.warnings.is_empty() {
+            ToastSeverity::Success
+        } else {
+            ToastSeverity::Warning
+        },
+        title: msg,
+        description,
+        action: None,
+        duration_secs: None,
+    }
 }
 
 /// Opens the Local History Timeline & Three-View Editorial Diff modal for the active document.

@@ -108,6 +108,8 @@ pub enum CommandId {
     ToggleHighlight,
     /// Import and insert local image/audio/video media into the active note.
     InsertMedia,
+    /// Consolidate scattered workspace media into `.pica-assets/` and rewrite Markdown links.
+    CollectMedia,
     /// Open single-document Export dialog.
     ExportDocument,
     /// Export the workspace as a static website.
@@ -138,7 +140,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command in palette order.
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 48] = [
         Self::Save,
         Self::NewWindow,
         Self::SourceProjection,
@@ -173,6 +175,7 @@ impl CommandId {
         Self::ToggleStrikethrough,
         Self::ToggleHighlight,
         Self::InsertMedia,
+        Self::CollectMedia,
         Self::ExportDocument,
         Self::ExportSite,
         Self::ManageSiteVisibility,
@@ -225,6 +228,7 @@ impl CommandId {
             Self::ToggleStrikethrough => "editor.strikethrough",
             Self::ToggleHighlight => "editor.highlight",
             Self::InsertMedia => pica_workbench::actions::INSERT_MEDIA_ID,
+            Self::CollectMedia => "media.collect",
             Self::ExportDocument => pica_workbench::actions::EXPORT_DOCUMENT_ID,
             Self::ExportSite => "site.export",
             Self::ManageSiteVisibility => pica_workbench::actions::SITE_TOGGLE_VISIBILITY_ID,
@@ -314,6 +318,7 @@ impl CommandSpec {
             CommandId::OpenReview => Some("review.title"),
             CommandId::OpenSync => Some("activity.sync"),
             CommandId::OpenPublish => Some("activity.publish"),
+            CommandId::CollectMedia => Some("media_vault.command_collect"),
             _ => None,
         };
         key.map_or_else(|| self.title.to_owned(), crate::i18n::tr)
@@ -353,7 +358,7 @@ macro_rules! registry {
 }
 
 /// The closed command registry, in display order.
-pub static COMMANDS: [CommandSpec; 47] = registry![
+pub static COMMANDS: [CommandSpec; 48] = registry![
     Save: "Save", "保存 save persist", "⌘S", "Ctrl+S";
     NewWindow: "New window", "新建窗口 window", "", "";
     SourceProjection: "Source projection", "源码 原文 source raw", "", "";
@@ -388,6 +393,7 @@ pub static COMMANDS: [CommandSpec; 47] = registry![
     ToggleStrikethrough: "Strikethrough", "删除线 strikethrough", "⇧⌘X", "Ctrl+Shift+X";
     ToggleHighlight: "Highlight", "高亮 荧光笔 highlight mark", "⇧⌘H", "Ctrl+Shift+H";
     InsertMedia: "Insert image or media", "插入图片 媒体 音频 视频 insert media image", "", "";
+    CollectMedia: "Consolidate scattered media into vault", "收纳 整理 散落 媒体 图片 资源库 collect consolidate vault media", "", "";
     ExportDocument: "Export document", "导出文档 pandoc typst pdf docx", "⇧⌘E", "Ctrl+Shift+E";
     ExportSite: "Export website", "导出网站 static site", "", "";
     ManageSiteVisibility: "Manage site visibility", "网站可见性 visibility", "", "";
@@ -444,6 +450,8 @@ pub enum CommandEffect {
     OpenPublish,
     /// Open OS file picker to import and insert media into the active Markdown note.
     InsertMedia,
+    /// Open Settings → Statistics Media Vault consolidation controls.
+    CollectMedia,
     /// Open single-document Export dialog.
     ExportDocument,
     /// Start Static Site Export flow.
@@ -515,6 +523,7 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
             | CommandId::OpenReview
             | CommandId::OpenSync
             | CommandId::OpenPublish
+            | CommandId::CollectMedia
             | CommandId::ExportSite
             | CommandId::ManageSiteVisibility
             | CommandId::PublishSite
@@ -597,6 +606,7 @@ pub fn execute<S: WindowHost>(
                 CommandId::OpenSync => return Some(CommandEffect::OpenSync),
                 CommandId::OpenPublish => return Some(CommandEffect::OpenPublish),
                 CommandId::InsertMedia => return Some(CommandEffect::InsertMedia),
+                CommandId::CollectMedia => return Some(CommandEffect::CollectMedia),
                 CommandId::ExportDocument => return Some(CommandEffect::ExportDocument),
                 CommandId::ExportSite => return Some(CommandEffect::ExportSite),
                 CommandId::ManageSiteVisibility => {

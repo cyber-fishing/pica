@@ -652,3 +652,243 @@ fn managed_vault_separates_images_audio_video_tracks_provenance_hides_from_tree_
     assert!(root.path().join(video_live.path.as_str()).is_file());
     assert_eq!(AssetLedger::load(&vault_abs).entries.len(), 3);
 }
+
+#[test]
+fn plan_and_collect_scattered_media_deduplicates_rewrites_cst_spans_and_cleans_empty_dirs() {
+    let (root, session, _doc) = workspace();
+
+    // Create scattered images (including 2 identical copies in different folders!), audio, video,
+    // plus an unreferenced image that must NOT be touched.
+    let shared_png = png(4, 3, [20, 80, 160, 255]);
+    let poster_png = png(3, 3, [200, 120, 40, 255]);
+    let unreferenced_png = png(2, 2, [90, 90, 90, 255]);
+    let clip_wav = wav(2048);
+    let clip_mp4 = mp4();
+
+    std::fs::create_dir_all(root.path().join("assets/img")).expect("mkdir assets/img");
+    std::fs::create_dir_all(root.path().join("notes/media")).expect("mkdir notes/media");
+    std::fs::create_dir_all(root.path().join("static")).expect("mkdir static");
+
+    std::fs::write(root.path().join("assets/img/arch 1.png"), &shared_png).expect("write img1");
+    // Exact byte-duplicate in a different folder -> must deduplicate into one vault file!
+    std::fs::write(root.path().join("notes/media/dup-arch.png"), &shared_png).expect("write dup");
+    std::fs::write(root.path().join("notes/media/poster.png"), &poster_png).expect("write poster");
+    std::fs::write(root.path().join("notes/media/voice.wav"), &clip_wav).expect("write wav");
+    std::fs::write(root.path().join("notes/media/demo.mp4"), &clip_mp4).expect("write mp4");
+    std::fs::write(root.path().join("static/favicon.png"), &unreferenced_png).expect("write unref");
+
+    // Closed root note with CRLF line endings, angle-bracketed space path + query/fragment + title,
+    // reference-style image, HTML video+poster, and a fenced code block that MUST remain untouched!
+    let readme_md = concat!(
+        "# 首页\r\n\r\n",
+        "![架构图](<assets/img/arch 1.png?w=600#center> \"Architecture\")\r\n\r\n",
+        "![海报][poster-ref]\r\n\r\n",
+        "<video src=\"notes/media/demo.mp4\" poster=\"notes/media/poster.png\"></video>\r\n\r\n",
+        "```markdown\r\n",
+        "![不应改写](assets/img/arch 1.png)\r\n",
+        "```\r\n\r\n",
+        "[poster-ref]: notes/media/poster.png \"Cover\"\r\n",
+    );
+    std::fs::write(root.path().join("README.md"), readme_md).expect("write readme");
+
+    // Open nested note referencing the duplicate image + audio file.
+    let open_doc_path = WorkspacePath::from_normalized("notes/doc.md".to_owned());
+    let open_doc_text = concat!(
+        "# 子文档\n\n",
+        "![复本](media/dup-arch.png)\n\n",
+        "[录音](media/voice.wav)\n",
+    )
+    .to_owned();
+    let open_docs = vec![(open_doc_path.clone(), open_doc_text.clone())];
+
+    // 1. Read-only plan preview touches ZERO files on disk.
+    let plan = plan_media_collection(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &open_docs,
+    )
+    .expect("plan");
+    assert_eq!(plan.total_files, 5);
+    assert_eq!(plan.images, 3);
+    assert_eq!(plan.audio, 1);
+    assert_eq!(plan.video, 1);
+    assert_eq!(plan.affected_notes, vec!["README.md", "notes/doc.md"]);
+    assert!(
+        !root.path().join(crate::MANAGED_MEDIA_DIR).exists(),
+        "plan_media_collection must not create vault or touch disk"
+    );
+
+    // 2. Dry-run also touches ZERO files on disk.
+    let dry = collect_scattered_media(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &open_docs,
+        CollectDisposition::RemoveOriginals,
+        true,
+    )
+    .expect("dry run");
+    assert!(dry.dry_run);
+    assert_eq!(dry.collected_files, 5);
+    assert_eq!(dry.rewritten_notes, 2);
+    assert_eq!(dry.rewritten_links, 6);
+    assert!(!root.path().join(crate::MANAGED_MEDIA_DIR).exists());
+
+    // 3. Execute consolidation with RemoveOriginals:
+    //    - Closed note README.md rewritten atomically preserving CRLF and fenced code block!
+    //    - Open note notes/doc.md returned in updated_open_notes (NOT overwritten on disk yet)
+    //      and its originals deferred in pending_open_originals!
+    let report = collect_scattered_media(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &open_docs,
+        CollectDisposition::RemoveOriginals,
+        false,
+    )
+    .expect("collect");
+
+    assert!(!report.dry_run);
+    assert_eq!(report.collected_files, 5);
+    assert_eq!(
+        report.deduplicated_files, 1,
+        "dup-arch.png matches arch 1.png SHA-256"
+    );
+    assert_eq!(report.images, 3);
+    assert_eq!(report.audio, 1);
+    assert_eq!(report.video, 1);
+    assert_eq!(report.rewritten_notes, 2);
+    assert_eq!(report.rewritten_links, 6);
+    // 3 originals referenced ONLY by closed README.md were cleaned immediately;
+    // 2 originals referenced by open notes/doc.md are deferred safely until host applies transaction!
+    assert_eq!(report.cleaned_originals, 3);
+    assert_eq!(report.pending_open_originals.len(), 2);
+    assert!(
+        !root.path().join("assets/img/arch 1.png").exists(),
+        "closed-only original removed"
+    );
+    assert!(
+        !root.path().join("assets").exists(),
+        "newly emptied assets/img and assets/ removed bottom-up"
+    );
+    assert!(
+        root.path().join("static/favicon.png").is_file(),
+        "unreferenced static file untouched"
+    );
+    assert!(
+        root.path().join("notes/media/dup-arch.png").is_file(),
+        "open-note original kept intact until host finalizes open transaction"
+    );
+
+    // Verify closed README.md preserved CRLF, query/fragment, title, and untouched fenced code block!
+    let updated_readme = std::fs::read_to_string(root.path().join("README.md")).expect("read md");
+    assert!(
+        updated_readme.contains("\r\n"),
+        "CRLF line endings preserved"
+    );
+    assert!(
+        updated_readme.contains("<.pica-assets/images/pica-")
+            && updated_readme.contains("?w=600#center> \"Architecture\""),
+        "query, fragment, angle brackets, and title preserved: {updated_readme}"
+    );
+    assert!(
+        updated_readme.contains("<video src=\".pica-assets/video/pica-")
+            && updated_readme.contains("poster=\".pica-assets/images/pica-"),
+        "HTML video src & poster rewritten: {updated_readme}"
+    );
+    assert!(
+        updated_readme.contains("[poster-ref]: .pica-assets/images/pica-")
+            && updated_readme.contains("\"Cover\""),
+        "reference-style link definition rewritten: {updated_readme}"
+    );
+    assert!(
+        updated_readme.contains("![不应改写](assets/img/arch 1.png)"),
+        "fenced code block must remain untouched: {updated_readme}"
+    );
+
+    // Verify open note payload uses relative `../.pica-assets/...` paths and matches deduplicated hash!
+    assert_eq!(report.updated_open_notes.len(), 1);
+    let open_update = &report.updated_open_notes[0];
+    assert_eq!(open_update.path, open_doc_path);
+    assert_eq!(open_update.expected_original, open_doc_text);
+    assert!(
+        open_update
+            .updated_text
+            .contains("![复本](../.pica-assets/images/pica-"),
+        "nested note relative image path: {}",
+        open_update.updated_text
+    );
+    assert!(
+        open_update
+            .updated_text
+            .contains("[录音](../.pica-assets/audio/pica-"),
+        "nested note relative audio path: {}",
+        open_update.updated_text
+    );
+
+    // Simulate desktop host applying open-note transaction and then finalizing deferred originals!
+    let (final_cleaned, final_dirs, final_warnings) = finalize_collected_originals(
+        root.path(),
+        &report.pending_open_originals,
+        CollectDisposition::RemoveOriginals,
+    );
+    assert_eq!(final_cleaned, 2);
+    assert_eq!(final_dirs, 1, "notes/media emptied and removed");
+    assert!(final_warnings.is_empty());
+    assert!(!root.path().join("notes/media").exists());
+
+    // Ledger tracks provenance for all 4 unique assets (3 images deduplicated -> 2, 1 audio, 1 video).
+    let vault_abs = root.path().join(crate::MANAGED_MEDIA_DIR);
+    let ledger = AssetLedger::load(&vault_abs);
+    assert_eq!(ledger.entries.len(), 4);
+    assert!(
+        ledger
+            .entries
+            .values()
+            .all(|e| e.origin == AssetOrigin::ExternalImport && e.original_name.is_some())
+    );
+
+    // Re-running plan after open note is updated reports ZERO scattered media!
+    let updated_open_docs = vec![(open_doc_path, open_update.updated_text.clone())];
+    let after_plan = plan_media_collection(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &updated_open_docs,
+    )
+    .expect("plan after");
+    assert!(
+        after_plan.is_empty(),
+        "no scattered media should remain: {after_plan:?}"
+    );
+}
+
+#[test]
+fn collect_scattered_media_keep_originals_leaves_source_files_intact() {
+    let (root, session, _doc) = workspace();
+    let img = png(3, 2, [50, 100, 150, 255]);
+    std::fs::create_dir_all(root.path().join("pics")).expect("mkdir");
+    std::fs::write(root.path().join("pics/photo.png"), &img).expect("write");
+    std::fs::write(root.path().join("note.md"), "![p](pics/photo.png)\n").expect("write md");
+
+    let report = collect_scattered_media(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        CollectDisposition::KeepOriginals,
+        false,
+    )
+    .expect("collect keep");
+    assert_eq!(report.collected_files, 1);
+    assert_eq!(report.rewritten_notes, 1);
+    assert_eq!(report.cleaned_originals, 0);
+    assert_eq!(report.removed_empty_dirs, 0);
+    assert!(
+        root.path().join("pics/photo.png").is_file(),
+        "KeepOriginals must leave original file untouched"
+    );
+    let md = std::fs::read_to_string(root.path().join("note.md")).expect("read");
+    assert!(md.starts_with("![p](.pica-assets/images/pica-"));
+}

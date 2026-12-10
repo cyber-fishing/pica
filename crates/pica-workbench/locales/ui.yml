@@ -5028,3 +5028,48 @@ media_vault:
   export_split_by_kind:
     en: "Separate by kind (images / audio / video)"
     zh-CN: "按类型分目录存放（images / audio / video）"
+  command_collect:
+    en: "Consolidate scattered media into vault"
+    zh-CN: "收纳散落媒体到统一资源库"
+  scattered_banner_text:
+    en: "%{files} scattered media files (%{size}) referenced in %{notes} notes can be consolidated into .pica-assets/"
+    zh-CN: "检测到 %{files} 个散落媒体文件（%{size}，涉及 %{notes} 篇笔记），可一键收纳到统一资源库 .pica-assets/"
+  scattered_banner_collect:
+    en: "Consolidate Now"
+    zh-CN: "一键收纳"
+  scattered_banner_details:
+    en: "Details"
+    zh-CN: "查看详情"
+  scattered_banner_dismiss:
+    en: "Not Now"
+    zh-CN: "暂不"
+  collect_title:
+    en: "Consolidate Scattered Media"
+    zh-CN: "散落媒体收纳"
+  collect_summary:
+    en: "%{files} files · %{notes} notes · %{size}"
+    zh-CN: "%{files} 个文件 · %{notes} 篇笔记 · %{size}"
+  collect_breakdown:
+    en: "Found scattered media outside .pica-assets/ (%{images} images · %{audio} audio · %{video} video). Consolidating imports them by kind, deduplicates by SHA-256, and rewrites Markdown links cleanly (open notes support Undo)."
+    zh-CN: "检测到位于 .pica-assets/ 之外的媒体文件（图片 %{images} · 音频 %{audio} · 视频 %{video}）。收纳后将按类型存入资源库、按内容哈希去重，并无损重写笔记链接（已打开笔记支持撤销）。"
+  collect_trash_originals:
+    en: "Move originals to Trash"
+    zh-CN: "原文件移入回收站"
+  collect_keep_originals:
+    en: "Keep original copies"
+    zh-CN: "保留原文件副本"
+  collect_button:
+    en: "Consolidate & Rewrite Links"
+    zh-CN: "一键收纳并重写链接"
+  collect_running:
+    en: "Consolidating…"
+    zh-CN: "正在收纳…"
+  collect_toast_done:
+    en: "Consolidated %{files} media files (%{dedup} deduplicated) and rewrote %{links} links across %{notes} notes."
+    zh-CN: "已收纳 %{files} 个媒体文件（去重 %{dedup} 个），重写 %{notes} 篇笔记中的 %{links} 处链接。"
+  collect_toast_none:
+    en: "No scattered media found outside .pica-assets/."
+    zh-CN: "没有发现位于 .pica-assets/ 之外的散落媒体文件。"
+  collect_toast_conflict:
+    en: "%{count} open notes changed while consolidating; their links and original files were kept intact."
+    zh-CN: "有 %{count} 篇已打开笔记在收纳期间发生修改，已自动跳过并保留原文件以防断链。"
