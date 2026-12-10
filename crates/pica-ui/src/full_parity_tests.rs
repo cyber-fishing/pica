@@ -2345,3 +2345,166 @@ fn workspace_launcher_single_file_quick_note_move_and_drill_down_navigation_work
         crate::files_panel::FilesNavMode::Tree
     );
 }
+
+#[test]
+fn compact_launcher_keyboard_navigation_and_window_size_lifecycle() {
+    let temp = TempDir::new().unwrap();
+    let qhwiki = temp.path().join("qhwiki");
+    let ws_second = temp.path().join("second-vault");
+    fs::create_dir_all(&qhwiki).unwrap();
+    fs::create_dir_all(&ws_second).unwrap();
+    fs::write(qhwiki.join("README.md"), "# qhwiki\n").unwrap();
+    let solo = temp.path().join("scratch.md");
+    fs::write(&solo, "# Scratch\n").unwrap();
+
+    // 1. Startup on compact Launcher: index 0 is Quick Note; pressing Enter enters writing mode immediately.
+    let mut state = WorkbenchState::open_welcome_for_tests().unwrap();
+    assert!(!state.has_workspace);
+    assert!(state.windows[MAIN_WINDOW_KEY].compact_launcher_window);
+    {
+        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub.session_persistence.app_state.window = Some(pica_settings::WindowFrame {
+            rect: pica_settings::Rect {
+                x: 100.0,
+                y: 80.0,
+                width: 1440.0,
+                height: 900.0,
+            },
+            mode: pica_settings::WindowMode::Windowed,
+        });
+        w.sub
+            .session_persistence
+            .record_recent(ws_second.clone(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .record_recent(qhwiki.clone(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .record_recent(solo.clone(), pica_settings::RecentKind::File);
+    }
+
+    let mut rt = boot(state, crate::window::LAUNCHER_WINDOW_SIZE);
+    rt.frame(1.0 / 60.0);
+    // Compact launcher layout must NEVER overwrite the saved full workbench window size.
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .pending_frame_save
+            .is_none(),
+        "compact launcher must not queue a window-frame overwrite"
+    );
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .session_persistence
+            .app_state
+            .window
+            .map(|f| (f.rect.width, f.rect.height)),
+        Some((1440.0, 900.0))
+    );
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.launcher_selected, 0);
+
+    // Press Enter immediately with zero clicks -> opens blank Quick Note and expands window.
+    rt.key(rune::KeyEvent::from(rune::Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.has_workspace);
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .session_mode
+            .is_quick_note(),
+        "Enter on default index 0 must start Quick Note immediately"
+    );
+    assert!(
+        !rt.state.windows[MAIN_WINDOW_KEY].compact_launcher_window,
+        "entering Quick Note from Launcher must exit compact launcher window mode"
+    );
+
+    // Return to Launcher -> shrinks back to compact launcher mode.
+    rt.update(|s, tx| {
+        crate::workbench_host::show_workspace_launcher(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.has_workspace);
+    assert!(rt.state.windows[MAIN_WINDOW_KEY].compact_launcher_window);
+
+    // 2. Arrow Down x2 + Enter: Quick Note (0) -> Open Workspace (1) -> Recent project `qhwiki` (2).
+    {
+        let w = rt.state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub
+            .session_persistence
+            .record_recent(ws_second.clone(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .record_recent(qhwiki.clone(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .record_recent(solo.clone(), pica_settings::RecentKind::File);
+    }
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+
+    // Up from 0 wraps cleanly to the last item (index 5 = recent single file `scratch.md`), then Down wraps back to 0.
+    rt.key(rune::KeyEvent::from(rune::Key::Up));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.launcher_selected, 5);
+    rt.key(rune::KeyEvent::from(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.launcher_selected, 0);
+
+    // Down twice lands directly on `qhwiki` right underneath "Open Workspace…".
+    rt.key(rune::KeyEvent::from(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.launcher_selected, 1);
+    rt.key(rune::KeyEvent::from(rune::Key::Down));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.launcher_selected, 2);
+
+    rt.key(rune::KeyEvent::from(rune::Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.has_workspace);
+    assert_eq!(rt.state.workspace.root(), qhwiki.canonicalize().unwrap());
+    assert!(!rt.state.windows[MAIN_WINDOW_KEY].compact_launcher_window);
+
+    // 3. Live filter narrows to `second-vault` at index 0; Escape clears filter; Mod+3 opens directly.
+    rt.update(|s, tx| {
+        crate::workbench_host::show_workspace_launcher(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.frame(1.0 / 60.0);
+    {
+        let w = rt.state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub
+            .session_persistence
+            .record_recent(ws_second.clone(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .record_recent(qhwiki.clone(), pica_settings::RecentKind::Folder);
+        w.sub.launcher_filter = rune::TextEdit::new("second-vault");
+    }
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    rt.key(rune::KeyEvent::from(rune::Key::Escape));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .launcher_filter
+            .text
+            .is_empty()
+    );
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.launcher_selected, 0);
+
+    // Filter again and press Enter immediately -> opens `second-vault`.
+    rt.state
+        .windows
+        .get_mut(MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .launcher_filter = rune::TextEdit::new("second-vault");
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    rt.key(rune::KeyEvent::from(rune::Key::Enter));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.has_workspace);
+    assert_eq!(rt.state.workspace.root(), ws_second.canonicalize().unwrap());
+}

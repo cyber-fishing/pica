@@ -1348,6 +1348,7 @@ pub(super) fn execute_pending_dirty_action(
                     }
                     schedule_empty_stage_recent_notes(state, window_key);
                     sync_window_title(state, window_key, tx);
+                    crate::window::sync_launcher_window_size(state, window_key, tx);
                 }
                 Err(err) => {
                     let msg = crate::i18n::text(
@@ -1383,6 +1384,7 @@ pub(super) fn execute_pending_dirty_action(
                     let _ =
                         open_workspace_path_interactive(state, window_key, &file_name, false, tx);
                     sync_window_title(state, window_key, tx);
+                    crate::window::sync_launcher_window_size(state, window_key, tx);
                 }
                 Err(err) => {
                     if let Some(w) = state.windows.get_mut(window_key) {
@@ -1428,6 +1430,7 @@ pub(super) fn execute_pending_dirty_action(
                         tx.focus(crate::view::EDITOR_KEY, false);
                     }
                     sync_window_title(state, window_key, tx);
+                    crate::window::sync_launcher_window_size(state, window_key, tx);
                 }
                 Err(err) => {
                     let _ = std::fs::remove_file(&note_abs);
@@ -1450,6 +1453,7 @@ pub(super) fn execute_pending_dirty_action(
                     .push_error(err.to_string(), tx.clock(), Some(tx));
             } else {
                 sync_window_title(state, window_key, tx);
+                crate::window::sync_launcher_window_size(state, window_key, tx);
             }
         }
         PendingDirtyAction::QuitApp => {

@@ -20,7 +20,14 @@ use crate::theme::{WorkbenchTheme, focus_color};
 use crate::workbench_host::{dispatch_action_id, dispatch_command_effect, dispatch_menu_command};
 use crate::{input, view};
 
-const WINDOW_SIZE: (f32, f32) = (1200.0, 800.0);
+/// Default full workbench window size in logical points.
+pub(crate) const WORKBENCH_DEFAULT_SIZE: (f32, f32) = (1200.0, 800.0);
+/// Minimum full workbench window size in logical points.
+pub(crate) const WORKBENCH_MIN_SIZE: (f32, f32) = (640.0, 420.0);
+/// Compact initial startup Launcher window size in logical points (Spotlight / JetBrains style).
+pub(crate) const LAUNCHER_WINDOW_SIZE: (f32, f32) = (560.0, 500.0);
+/// Minimum compact Launcher window size in logical points.
+pub(crate) const LAUNCHER_MIN_SIZE: (f32, f32) = (460.0, 360.0);
 /// Unified titlebar band height in points (centres macOS traffic lights and
 /// matches Windows/Wayland caption buttons via `App::titlebar` + `WindowTitlebar`).
 pub(crate) const TITLEBAR_HEIGHT: f32 = 40.0;
@@ -28,6 +35,66 @@ pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
 pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 pub(crate) const TITLEBAR_SIDEBAR_KEY: &str = "titlebar-toggle-sidebar";
 pub(crate) const INSPECTOR_TOGGLE_KEY: &str = "toggle-outline-inspector";
+
+/// Resolves the target full workbench window size from persisted `AppState`,
+/// falling back cleanly to [`WORKBENCH_DEFAULT_SIZE`].
+pub(crate) fn saved_workbench_window_size(state: &WorkbenchState) -> (f32, f32) {
+    if !state.isolated {
+        state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .and_then(|w| w.sub.session_persistence.app_state.window)
+            .filter(|f| {
+                f.rect.width.is_finite()
+                    && f.rect.height.is_finite()
+                    && f.rect.width >= WORKBENCH_MIN_SIZE.0
+                    && f.rect.height >= WORKBENCH_MIN_SIZE.1
+            })
+            .map_or(WORKBENCH_DEFAULT_SIZE, |f| {
+                (
+                    f.rect.width.clamp(WORKBENCH_MIN_SIZE.0, 3840.0),
+                    f.rect.height.clamp(WORKBENCH_MIN_SIZE.1, 2160.0),
+                )
+            })
+    } else {
+        WORKBENCH_DEFAULT_SIZE
+    }
+}
+
+/// Synchronizes the main OS window geometry between compact Launcher dimensions
+/// ([`LAUNCHER_WINDOW_SIZE`]) and full Workbench / Settings dimensions whenever
+/// `has_workspace` or launcher-mode Settings visibility changes.
+pub(crate) fn sync_launcher_window_size(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    if window_key != MAIN_WINDOW_KEY {
+        return;
+    }
+    let Some((was_compact, settings_open)) = state
+        .windows
+        .get(window_key)
+        .map(|w| (w.compact_launcher_window, w.settings_panel.is_open()))
+    else {
+        return;
+    };
+    let want_compact = !state.has_workspace && !settings_open;
+    if was_compact == want_compact {
+        return;
+    }
+    if let Some(w) = state.windows.get_mut(window_key) {
+        w.compact_launcher_window = want_compact;
+    }
+    if want_compact {
+        tx.set_full_screen(false);
+        tx.set_window_size_limits(Some(LAUNCHER_MIN_SIZE), None);
+        tx.resize_window(LAUNCHER_WINDOW_SIZE);
+        tx.center_window();
+        tx.focus_when_shown(crate::view::LAUNCHER_FILTER_KEY, false);
+    } else {
+        let target = saved_workbench_window_size(state);
+        tx.set_window_size_limits(Some(WORKBENCH_MIN_SIZE), None);
+        tx.resize_window(target);
+        tx.center_window();
+    }
+}
 
 /// Builds the primary application and its shared-window lifecycle hooks.
 pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
@@ -40,25 +107,16 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         MAIN_WINDOW_KEY,
         &initial_snapshot,
     ));
-    let initial_size = if !state.isolated {
-        state
-            .windows
-            .get(MAIN_WINDOW_KEY)
-            .and_then(|w| w.sub.session_persistence.app_state.window)
-            .filter(|f| {
-                f.rect.width.is_finite()
-                    && f.rect.height.is_finite()
-                    && f.rect.width >= 640.0
-                    && f.rect.height >= 420.0
-            })
-            .map_or(WINDOW_SIZE, |f| {
-                (
-                    f.rect.width.clamp(640.0, 3840.0),
-                    f.rect.height.clamp(420.0, 2160.0),
-                )
-            })
+    let starts_in_launcher = !state.has_workspace;
+    let initial_size = if starts_in_launcher {
+        LAUNCHER_WINDOW_SIZE
     } else {
-        WINDOW_SIZE
+        saved_workbench_window_size(&state)
+    };
+    let initial_min_size = if starts_in_launcher {
+        LAUNCHER_MIN_SIZE
+    } else {
+        WORKBENCH_MIN_SIZE
     };
     let mut spec = AppSpec::new(
         "Pica",
@@ -73,6 +131,10 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     let register_global_hotkey = !state.isolated && !rune::is_headless();
     let mut app = App::new(spec)
         .init(move || state)
+        .window_options(rune::WindowOptions {
+            min_size: Some(initial_min_size),
+            ..rune::WindowOptions::default()
+        })
         .centered()
         .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
         // Critically damped analytic spring preserves velocity across continuous wheel
@@ -165,7 +227,7 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
     SharedWindowSpec::new(
         key.clone(),
         format!("Pica — workspace {key}"),
-        WINDOW_SIZE,
+        WORKBENCH_DEFAULT_SIZE,
         view::view,
     )
     .centered()
@@ -269,6 +331,11 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 _ => {}
             }
         }
+    }
+
+    // 0b. Keyboard-first navigation (`↑`/`↓`/`Tab`/`Enter`/`Esc`) on the compact Launcher.
+    if !state.has_workspace && crate::view::handle_launcher_key(state, &key, event, tx) {
+        return true;
     }
 
     let primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
@@ -474,7 +541,11 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
             }
             (d @ '1'..='9', false) => {
                 let digit = d as u8 - b'0';
-                crate::workbench_host::activate_pane_digit(state, &key, digit, tx);
+                if !state.has_workspace {
+                    crate::view::activate_launcher_digit(state, &key, digit, tx);
+                } else {
+                    crate::workbench_host::activate_pane_digit(state, &key, digit, tx);
+                }
                 return true;
             }
             _ => {}
@@ -861,7 +932,7 @@ mod tests {
     }
 
     fn runtime(state: WorkbenchState) -> Runtime<WorkbenchState> {
-        let mut runtime = app(state).headless_runtime(WINDOW_SIZE, Env::new(true, 1.0));
+        let mut runtime = app(state).headless_runtime(WORKBENCH_DEFAULT_SIZE, Env::new(true, 1.0));
         runtime.frame(0.0);
         runtime
     }

@@ -998,6 +998,7 @@ pub(super) fn return_to_launcher_if_standalone_empty(
     if window_key == crate::state::MAIN_WINDOW_KEY {
         if state.return_to_launcher().is_ok() {
             sync_window_title(state, window_key, tx);
+            crate::window::sync_launcher_window_size(state, window_key, tx);
         }
     } else {
         tx.close_window();
@@ -1182,6 +1183,7 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
     let key = crate::state::MAIN_WINDOW_KEY;
     if !state.has_workspace {
         sync_window_title(state, key, tx);
+        tx.focus_when_shown(crate::view::LAUNCHER_FILTER_KEY, false);
         tx.instant();
         return;
     }

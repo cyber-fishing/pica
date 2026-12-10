@@ -340,6 +340,7 @@ pub(crate) fn confirm_move_to_workspace(state: &mut WorkbenchState, window_key: 
             } else {
                 let _ = state.return_to_launcher();
                 sync_window_title(state, window_key, tx);
+                crate::window::sync_launcher_window_size(state, window_key, tx);
             }
             if let Some(w) = state.windows.get_mut(window_key) {
                 w.sub.toasts.push_success(toast_msg, tx.clock(), Some(tx));

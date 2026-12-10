@@ -414,6 +414,7 @@ pub(crate) fn dispatch_command_effect(
                 window.sub.active_surface = ActiveSurface::Settings;
                 window.sub.dock.open_singleton(PaneTab::Settings);
             }
+            crate::window::sync_launcher_window_size(state, window_key, tx);
         }
         CommandEffect::QuickOpen => {
             if !state.has_workspace

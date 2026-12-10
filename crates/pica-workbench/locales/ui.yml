@@ -1300,14 +1300,47 @@ welcome:
     en: "New Quick Note"
     zh-CN: "新建随手记"
   quick_note_hint:
-    en: "Start writing immediately in a blank scratch note"
-    zh-CN: "立即打开空白随手记，稍后可一键连图带文移入工作区"
+    en: "Open a blank document and start writing immediately"
+    zh-CN: "立即打开空白文档，直接开始写作"
+  open_workspace_title:
+    en: "Open Workspace…"
+    zh-CN: "打开工作区…"
+  open_workspace_hint:
+    en: "Choose a local Markdown folder as a workspace"
+    zh-CN: "选择本地 Markdown 笔记文件夹"
+  recent_workspaces_title:
+    en: "Recent Workspaces"
+    zh-CN: "最近工作区"
+  single_files_title:
+    en: "Single Files"
+    zh-CN: "单文件"
+  launcher_search_placeholder:
+    en: "Search workspaces or files…"
+    zh-CN: "搜索工作区或文件…"
+  launcher_no_matches:
+    en: "No matching workspaces or files"
+    zh-CN: "没有匹配的工作区或文件"
+  launcher_footer_nav:
+    en: "↑↓ Select"
+    zh-CN: "↑↓ 选择"
+  launcher_footer_open:
+    en: "↵ Open"
+    zh-CN: "↵ 进入"
+  launcher_footer_clear:
+    en: "Esc Clear"
+    zh-CN: "Esc 清空"
+  launcher_footer_direct:
+    en: "1–9 Jump"
+    zh-CN: "1–9 直达"
+  launcher_footer_settings:
+    en: "Settings"
+    zh-CN: "设置"
   workspaces_title:
     en: "Workspaces"
     zh-CN: "工作区"
   workspaces_empty:
-    en: "No recent workspaces yet. Open a folder to manage notes as a workspace."
-    zh-CN: "暂无最近打开的工作区。打开本地文件夹以工作区模式管理笔记。"
+    en: "No recent workspaces yet. Choose Open Workspace above to add a folder."
+    zh-CN: "暂无最近工作区，选择上方「打开工作区…」添加本地目录。"
   recent_files_title:
     en: "Recent Single Files"
     zh-CN: "最近单文件"

@@ -63,7 +63,7 @@ static ICON_FILES: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M2.5 3.5H6.5L8 5H13.5V12.5H2.5V3.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
-static ICON_SEARCH: Icon = Icon {
+pub(crate) static ICON_SEARCH: Icon = Icon {
     name: "pica-act-search",
     view: 16.0,
     body: r#"<circle cx="7" cy="7" r="4.2" stroke="currentColor"/><path d="M10.2 10.2L13.5 13.5" stroke="currentColor" stroke-linecap="round"/>"#,

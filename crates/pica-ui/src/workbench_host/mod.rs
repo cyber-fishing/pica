@@ -589,6 +589,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) move_to_workspace_modal: Option<MoveToWorkspaceModal>,
     /// Live filter input on the Workspace Launcher screen.
     pub(crate) launcher_filter: rune::TextEdit,
+    /// Currently highlighted row index in the keyboard-first Workspace Launcher list.
+    pub(crate) launcher_selected: usize,
+    /// Last observed trimmed filter text on the Launcher so edits reset selection to index 0.
+    pub(crate) launcher_last_filter: String,
     /// Cached up-to-5 recently modified Markdown notes shown on the Empty Workspace Stage.
     pub(crate) empty_stage_recent_notes: Vec<EmptyStageNote>,
     /// Background channel delivering updated Empty Workspace Stage recent notes.
@@ -781,6 +785,8 @@ impl WindowSubsystems {
             session_mode,
             move_to_workspace_modal: None,
             launcher_filter: rune::TextEdit::default(),
+            launcher_selected: 0,
+            launcher_last_filter: String::new(),
             empty_stage_recent_notes: if isolated && is_workspace {
                 scan_workspace_recent_markdown_notes(&root, 5)
             } else {

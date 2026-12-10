@@ -1622,7 +1622,8 @@ pub(crate) fn poll_all(
     if session_due {
         flush_session_async(state, window_key);
     }
-    if let Some(window) = state.windows.get_mut(window_key)
+    if state.has_workspace
+        && let Some(window) = state.windows.get_mut(window_key)
         && let Some((due, frame)) = window.sub.pending_frame_save
         && due <= now_flush
     {
@@ -1630,8 +1631,9 @@ pub(crate) fn poll_all(
         window.sub.session_persistence.set_window_frame(frame);
     }
 
-    // Keep OS window title synchronized with active document / dirty state / workspace name.
+    // Keep OS window title and compact Launcher <-> full Workbench geometry synchronized.
     sync_window_title(state, window_key, tx);
+    crate::window::sync_launcher_window_size(state, window_key, tx);
 
     // Apply plugin transitions across app + all windows.
     if let Some(transition) = plugin_transition {

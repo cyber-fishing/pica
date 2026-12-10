@@ -203,6 +203,9 @@ pub(crate) struct WindowState {
     pub(crate) last_window_title: String,
     /// Last recorded window dimensions `[width, height]` for debounced `AppState` window frame saves.
     pub(crate) last_window_size: Option<[f32; 2]>,
+    /// Whether the native OS window is currently in compact Launcher dimensions
+    /// (`LAUNCHER_WINDOW_SIZE`) rather than full workbench dimensions.
+    pub(crate) compact_launcher_window: bool,
     /// Tracks the last code block copied via its one-click header button
     /// `(document_id, block_index, copied_until_clock)` for brief feedback.
     pub(crate) copied_code_block: Option<(DocumentId, usize, f64)>,
@@ -298,6 +301,7 @@ impl WindowState {
             outline_width_live: rune::Live::new(224.0),
             last_window_title: String::new(),
             last_window_size: None,
+            compact_launcher_window: false,
             copied_code_block: None,
             image_resize_preview: None,
             style_studio_sidebar_open: false,
@@ -803,6 +807,7 @@ impl WorkbenchState {
                 crate::persistence::SessionPersistence::load_user_welcome();
             window.sub.pending_startup_session = None;
         }
+        window.compact_launcher_window = true;
         Ok(Self {
             workspace,
             has_workspace: false,
@@ -1065,6 +1070,10 @@ impl WorkbenchState {
         self.app.islands.clear_all();
         let keys: Vec<String> = self.windows.keys().cloned().collect();
         for key in keys {
+            let prev_compact = self
+                .windows
+                .get(&key)
+                .is_some_and(|w| w.compact_launcher_window);
             let auxiliary = key != MAIN_WINDOW_KEY;
             let mut next_win = WindowState::new_with_mode(
                 &self.workspace,
@@ -1075,6 +1084,7 @@ impl WorkbenchState {
                 auxiliary,
                 mode.clone(),
             )?;
+            next_win.compact_launcher_window = prev_compact;
             if !self.isolated && !auxiliary {
                 if record_folder_recent {
                     next_win.sub.session_persistence.record_recent(
@@ -1124,6 +1134,10 @@ impl WorkbenchState {
         self.app.islands.clear_all();
         let keys: Vec<String> = self.windows.keys().cloned().collect();
         for key in keys {
+            let prev_compact = self
+                .windows
+                .get(&key)
+                .is_some_and(|w| w.compact_launcher_window);
             let auxiliary = key != MAIN_WINDOW_KEY;
             let mut next_win = WindowState::new_with_mode(
                 &self.workspace,
@@ -1134,6 +1148,7 @@ impl WorkbenchState {
                 auxiliary,
                 crate::workbench_host::WindowSessionMode::Workspace,
             )?;
+            next_win.compact_launcher_window = prev_compact;
             if !self.isolated {
                 next_win.sub.session_persistence =
                     crate::persistence::SessionPersistence::load_user_welcome();

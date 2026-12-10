@@ -4520,3 +4520,61 @@ $$
     rt.frame(1.0 / 60.0);
     audit_runtime(&rt).assert_clean("workbench-style-studio-after-preview-click");
 }
+
+#[test]
+fn audit_compact_keyboard_launcher_dark_light_and_narrow() {
+    let ws_a = TempDir::new().unwrap();
+    let ws_missing = ws_a.path().join("vanished-vault");
+    let solo = ws_a
+        .path()
+        .join("01-非常长标题的计算机体系结构与总线协议导论.md");
+    fs::write(&solo, "# 导论\n").unwrap();
+
+    let make_welcome = || {
+        let mut wstate = WorkbenchState::open_welcome_for_tests().unwrap();
+        let w = wstate.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub
+            .session_persistence
+            .record_recent(ws_missing.clone(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .record_recent(ws_a.path().to_path_buf(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .toggle_pinned_workspace(ws_a.path().to_path_buf());
+        w.sub
+            .session_persistence
+            .record_recent(solo.clone(), pica_settings::RecentKind::File);
+        wstate
+    };
+
+    // 1. Default compact size (560x480) in Dark mode, stepping keyboard selection down.
+    let mut rt_dark = boot_strict(make_welcome(), crate::window::LAUNCHER_WINDOW_SIZE, true);
+    audit_runtime(&rt_dark).assert_clean("compact-launcher-560x480-dark-sel0");
+    rt_dark.key(rune::KeyEvent::from(rune::Key::Down));
+    rt_dark.frame(1.0 / 60.0);
+    audit_runtime(&rt_dark).assert_clean("compact-launcher-560x480-dark-sel1");
+    rt_dark.key(rune::KeyEvent::from(rune::Key::Down));
+    rt_dark.frame(1.0 / 60.0);
+    audit_runtime(&rt_dark).assert_clean("compact-launcher-560x480-dark-sel2");
+
+    // 2. Default compact size (560x480) in Light mode.
+    let rt_light = boot_strict(make_welcome(), crate::window::LAUNCHER_WINDOW_SIZE, false);
+    audit_runtime(&rt_light).assert_clean("compact-launcher-560x480-light");
+
+    // 3. Minimum compact size (460x360) in Dark mode — zero clipping/overflow even with long CJK names.
+    let mut rt_narrow = boot_strict(make_welcome(), crate::window::LAUNCHER_MIN_SIZE, true);
+    audit_runtime(&rt_narrow).assert_clean("compact-launcher-460x360-narrow-dark");
+
+    // 4. Filtered state & no-match empty state.
+    rt_narrow
+        .state
+        .windows
+        .get_mut(MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .launcher_filter = rune::TextEdit::new("zzzz-no-such-match");
+    rt_narrow.invalidate();
+    rt_narrow.frame(1.0 / 60.0);
+    audit_runtime(&rt_narrow).assert_clean("compact-launcher-460x360-no-matches");
+}
