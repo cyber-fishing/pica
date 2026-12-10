@@ -21,7 +21,7 @@ pub struct LiveExport {
     root: PathBuf,
     title: String,
     environment: Arc<dyn ExportEnvironment>,
-    job: ExportJob,
+    job: Box<ExportJob>,
     approval: Option<AcceptArgs>,
 }
 
@@ -55,7 +55,7 @@ impl LiveExport {
             root,
             title,
             environment,
-            job,
+            job: Box::new(job),
             approval: None,
         }
     }
