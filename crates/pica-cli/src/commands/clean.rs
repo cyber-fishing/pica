@@ -14,7 +14,12 @@ use crate::error::CliError;
 pub fn run(args: &CleanArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
     let report = prune_empty_dirs(&args.workspace, args.dry_run)?;
 
-    match args.format {
+    let effective_format = if args.json {
+        OutputFormat::Json
+    } else {
+        args.format
+    };
+    match effective_format {
         OutputFormat::Json => {
             writeln!(output, "{}", serde_json::to_string_pretty(&report)?)
                 .map_err(|err| CliError::io("write clean output", err))?;

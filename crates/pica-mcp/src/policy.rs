@@ -9,7 +9,11 @@ use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::gate::{DocGate, missing_document, revision_conflict};
 use pica_workspace::{RenameReferences, WorkspacePath};
 
-use crate::proposal::{ProposalAction, ProposalOutcome, ProposalReview, RenameUpdateOutcome};
+use crate::preview::{PreviewStatus, ProposalPreviewPage};
+use crate::proposal::{
+    PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalReview,
+    RenameUpdateOutcome,
+};
 use crate::revision::RevisionToken;
 use crate::server::WriteMode;
 use crate::tools::ToolContext;
@@ -24,6 +28,27 @@ pub(crate) fn submit(
     ctx: &mut ToolContext<'_>,
     prepare: impl FnOnce(&mut DocGate<'_>) -> Result<ProposalAction, ToolFailure>,
 ) -> Result<Value, ToolError> {
+    if ctx.dry_run {
+        let action = prepare(&mut ctx.gate)?;
+        let review = ProposalReview::capture(&mut ctx.gate, &action)?;
+        let synthetic = PendingAgentProposal {
+            id: ProposalId::new(0),
+            client: ctx.client.to_owned(),
+            action,
+            owner: ctx.owner.clone(),
+            review,
+        };
+        let page = ProposalPreviewPage::build(&synthetic, PreviewStatus::Ready, None)
+            .map_err(|err| ToolFailure::new(ErrorCode::Internal, err.to_string()))?;
+        let mut preview = page.to_value(&synthetic);
+        if let Some(obj) = preview.as_object_mut() {
+            obj.remove("proposal_id");
+            obj.insert("dry_run".to_owned(), Value::Bool(true));
+            obj.insert("applied".to_owned(), Value::Bool(false));
+            obj.insert("saved".to_owned(), Value::Bool(false));
+        }
+        return Ok(preview);
+    }
     match ctx.mode {
         WriteMode::ReadOnly => Err(write_forbidden().into()),
         WriteMode::InlineReview => {

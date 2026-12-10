@@ -7,7 +7,10 @@ use std::time::Duration;
 
 #[cfg(unix)]
 use crate::deadline::DeadlineReader;
+#[cfg(windows)]
+use crate::loopback::{LoopbackClient, LoopbackConnection, LoopbackInstance, LoopbackPending};
 use crate::protocol::{ClientKind, Handshake, LEGACY_VERSION, PROTOCOL_VERSION, Request, Response};
+#[cfg(unix)]
 use crate::{read_json, write_json};
 
 /// Largest handshake frame (4 KiB).
@@ -17,14 +20,14 @@ pub const MAX_MESSAGE_BYTES: usize = 32 << 20;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// Bound on the handshake and on every frame once its first byte arrived.
 /// Unit tests shorten it so stalled-frame tests stay fast.
-const FRAME_TIMEOUT: Duration = if cfg!(test) {
+pub(crate) const FRAME_TIMEOUT: Duration = if cfg!(test) {
     Duration::from_millis(300)
 } else {
     IO_TIMEOUT
 };
 /// MCP operations such as Pandoc export can legitimately outlast the handshake
 /// timeout. CLI clients opt into this bound only after the handshake completes.
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
+pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Local IPC failures. No error includes document contents.
 #[derive(Debug, thiserror::Error)]
@@ -62,17 +65,46 @@ pub enum IpcError {
     Unsupported,
 }
 
-/// Files belonging to one current-user desktop endpoint.
+/// Files belonging to one current-user desktop or daemon endpoint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     directory: PathBuf,
+    name: String,
 }
 
 impl Endpoint {
-    /// Uses `directory`, creating and permission-checking it on acquisition.
+    /// Uses `directory` for the primary desktop endpoint (`desktop.*`),
+    /// creating and permission-checking it on acquisition.
     #[must_use]
     pub fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self::with_name(directory, "desktop")
+    }
+
+    /// Uses `directory` with a custom logical role prefix (such as `"desktop"`
+    /// or `"daemon"`).
+    #[must_use]
+    pub fn with_name(directory: PathBuf, name: impl Into<String>) -> Self {
+        let raw = name.into();
+        let sanitized = if raw.is_empty()
+            || !raw
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            "desktop".to_owned()
+        } else {
+            raw
+        };
+        Self {
+            directory,
+            name: sanitized,
+        }
+    }
+
+    /// Derives the background daemon endpoint (`daemon.*`) inside the same
+    /// private user directory.
+    #[must_use]
+    pub fn daemon(&self) -> Self {
+        Self::with_name(self.directory.clone(), "daemon")
     }
 
     /// The per-user runtime endpoint. `PICA_IPC_DIR` is an explicit override,
@@ -83,18 +115,45 @@ impl Endpoint {
     /// Returns an error when no usable runtime directory can be determined.
     #[cfg(unix)]
     pub fn user() -> Result<Self, IpcError> {
-        if let Some(directory) = std::env::var_os("PICA_IPC_DIR") {
+        if let Some(directory) = std::env::var_os("PICA_IPC_DIR")
+            && !directory.is_empty()
+        {
             return Ok(Self::new(PathBuf::from(directory)));
         }
-        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
+        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR")
+            && !runtime.is_empty()
+        {
             return Ok(Self::new(PathBuf::from(runtime).join("pica")));
         }
         let uid = rustix::process::getuid().as_raw();
         Ok(Self::new(std::env::temp_dir().join(format!("pica-{uid}"))))
     }
 
+    /// The per-user runtime endpoint on Windows (`%LOCALAPPDATA%\pica\ipc`).
+    /// `PICA_IPC_DIR` overrides the directory for isolated instances and tests.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when no usable runtime directory can be determined.
+    #[cfg(windows)]
+    pub fn user() -> Result<Self, IpcError> {
+        if let Some(directory) = std::env::var_os("PICA_IPC_DIR")
+            && !directory.is_empty()
+        {
+            return Ok(Self::new(PathBuf::from(directory)));
+        }
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA")
+            && !local_app_data.is_empty()
+        {
+            return Ok(Self::new(
+                PathBuf::from(local_app_data).join("pica").join("ipc"),
+            ));
+        }
+        Ok(Self::new(std::env::temp_dir().join("pica-ipc")))
+    }
+
     /// The per-user runtime endpoint on unsupported targets.
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     pub fn user() -> Result<Self, IpcError> {
         Err(IpcError::Unsupported)
     }
@@ -105,20 +164,46 @@ impl Endpoint {
         &self.directory
     }
 
-    /// The Unix socket path.
+    /// Logical endpoint prefix (`"desktop"` or `"daemon"`).
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The Unix socket path (`<name>.sock`).
     #[must_use]
     pub fn socket_path(&self) -> PathBuf {
-        self.directory.join("desktop.sock")
+        self.directory.join(format!("{}.sock", self.name))
     }
 
-    /// The primary-process ownership file.
+    /// The primary-process ownership lock file (`<name>.lock`).
     #[must_use]
     pub fn lock_path(&self) -> PathBuf {
-        self.directory.join("desktop.lock")
+        self.directory.join(format!("{}.lock", self.name))
     }
 
-    /// Probes whether a live primary desktop currently holds the exclusive
-    /// kernel `flock` on [`Self::lock_path`].
+    /// The local loopback discovery file (`<name>.ipc.json`) used on Windows
+    /// and by [`crate::loopback`].
+    #[must_use]
+    pub fn loopback_info_path(&self) -> PathBuf {
+        self.directory.join(format!("{}.ipc.json", self.name))
+    }
+
+    /// Best-effort wakeup of a blocking listener (`accept_blocking`) during
+    /// clean shutdown.
+    pub fn wake(&self) {
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::net::UnixStream::connect(self.socket_path());
+        }
+        #[cfg(windows)]
+        {
+            LoopbackInstance::wake(self);
+        }
+    }
+
+    /// Probes whether a live primary process currently holds the exclusive
+    /// kernel lock on [`Self::lock_path`].
     #[must_use]
     #[cfg(unix)]
     pub fn is_primary_running(&self) -> bool {
@@ -135,9 +220,17 @@ impl Endpoint {
         }
     }
 
-    /// Non-Unix stub for [`Self::is_primary_running`].
+    /// Probes whether a live primary process currently holds the exclusive
+    /// lock on Windows.
     #[must_use]
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    pub fn is_primary_running(&self) -> bool {
+        LoopbackInstance::is_primary_running(self)
+    }
+
+    /// Non-Unix/non-Windows stub for [`Self::is_primary_running`].
+    #[must_use]
+    #[cfg(not(any(unix, windows)))]
     pub fn is_primary_running(&self) -> bool {
         false
     }
@@ -152,8 +245,14 @@ pub struct SingleInstance {
     lock: File,
 }
 
+/// The acquired primary instance on Windows (authenticated loopback TCP).
+#[cfg(windows)]
+pub struct SingleInstance {
+    inner: LoopbackInstance,
+}
+
 /// Unsupported platforms cannot acquire a primary instance.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct SingleInstance;
 
 #[cfg(unix)]
@@ -272,7 +371,70 @@ impl SingleInstance {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+impl SingleInstance {
+    /// Acquires the primary role over `127.0.0.1` loopback, or returns
+    /// `Ok(None)` if a live process already holds the lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns directory, lock, RNG, socket, or discovery-file failures.
+    pub fn acquire(endpoint: Endpoint) -> Result<Option<Self>, IpcError> {
+        Ok(LoopbackInstance::acquire(endpoint)?.map(|inner| Self { inner }))
+    }
+
+    /// Polls and performs the authenticated handshake synchronously.
+    ///
+    /// # Errors
+    ///
+    /// Returns socket, timeout, framing, version, or auth failures.
+    pub fn try_accept(&self) -> Result<Option<IpcConnection>, IpcError> {
+        Ok(self
+            .inner
+            .try_accept()?
+            .map(|inner| IpcConnection { inner }))
+    }
+
+    /// Polls one loopback connection without reading peer-controlled bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns socket accept failures.
+    pub fn try_accept_pending(&self) -> Result<Option<PendingConnection>, IpcError> {
+        Ok(self
+            .inner
+            .try_accept_pending()?
+            .map(|inner| PendingConnection { inner }))
+    }
+
+    /// Switches the loopback listener between non-blocking and blocking accept mode.
+    ///
+    /// # Errors
+    ///
+    /// Returns socket configuration failures.
+    pub fn set_nonblocking(&self, nonblocking: bool) -> Result<(), IpcError> {
+        self.inner.set_nonblocking(nonblocking)
+    }
+
+    /// Blocks until a peer connects to the loopback socket.
+    ///
+    /// # Errors
+    ///
+    /// Returns socket accept failures.
+    pub fn accept_blocking(&self) -> Result<PendingConnection, IpcError> {
+        Ok(PendingConnection {
+            inner: self.inner.accept_blocking()?,
+        })
+    }
+
+    /// The endpoint owned by this primary instance.
+    #[must_use]
+    pub fn endpoint(&self) -> &Endpoint {
+        self.inner.endpoint()
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
 impl SingleInstance {
     /// Reports that no current-user transport is available on this target.
     pub fn acquire(_endpoint: Endpoint) -> Result<Option<Self>, IpcError> {
@@ -311,8 +473,28 @@ pub struct PendingConnection {
     stream: std::os::unix::net::UnixStream,
 }
 
+/// A loopback socket accepted without reading peer-controlled bytes yet.
+#[cfg(windows)]
+pub struct PendingConnection {
+    inner: LoopbackPending,
+}
+
+#[cfg(windows)]
+impl PendingConnection {
+    /// Performs the bounded, token-authenticated handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns timeout, framing, version, or auth failures.
+    pub fn handshake(self) -> Result<IpcConnection, IpcError> {
+        Ok(IpcConnection {
+            inner: self.inner.handshake()?,
+        })
+    }
+}
+
 /// An unsupported pending connection.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct PendingConnection;
 
 #[cfg(unix)]
@@ -339,8 +521,47 @@ pub struct IpcConnection {
     workspace: Option<PathBuf>,
 }
 
+/// An accepted, token-authenticated local loopback connection on Windows.
+#[cfg(windows)]
+pub struct IpcConnection {
+    inner: LoopbackConnection,
+}
+
+#[cfg(windows)]
+impl IpcConnection {
+    /// The role negotiated during the handshake.
+    #[must_use]
+    pub const fn kind(&self) -> ClientKind {
+        self.inner.kind()
+    }
+
+    /// The canonical workspace requested by a CLI client.
+    #[must_use]
+    pub fn workspace(&self) -> Option<&Path> {
+        self.inner.workspace()
+    }
+
+    /// Receives one request, or `None` after clean EOF.
+    ///
+    /// # Errors
+    ///
+    /// Returns timeout, framing, or protocol failures.
+    pub fn receive(&mut self) -> Result<Option<Request>, IpcError> {
+        self.inner.receive()
+    }
+
+    /// Sends one response.
+    ///
+    /// # Errors
+    ///
+    /// Returns timeout, framing, or protocol failures.
+    pub fn respond(&mut self, response: &Response) -> Result<(), IpcError> {
+        self.inner.respond(response)
+    }
+}
+
 /// An unsupported accepted connection.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct IpcConnection;
 
 #[cfg(unix)]
@@ -451,8 +672,101 @@ pub struct IpcClient {
     frame_timeout: Duration,
 }
 
+/// A connected secondary desktop or CLI control-plane client on Windows.
+#[cfg(windows)]
+pub struct IpcClient {
+    inner: LoopbackClient,
+}
+
+#[cfg(windows)]
+impl IpcClient {
+    /// Connects and performs the authenticated version handshake.
+    ///
+    /// # Errors
+    ///
+    /// Returns discovery, connection, timeout, auth, or version failures.
+    pub fn connect(endpoint: &Endpoint, kind: ClientKind) -> Result<Self, IpcError> {
+        Ok(Self {
+            inner: LoopbackClient::connect(endpoint, kind)?,
+        })
+    }
+
+    /// Extends the per-request I/O bound for long-running operations.
+    ///
+    /// # Errors
+    ///
+    /// Returns socket configuration failures.
+    pub fn use_long_request_timeout(&mut self) -> Result<(), IpcError> {
+        self.inner.use_long_request_timeout()
+    }
+
+    /// Sends one request and waits for its bounded response.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, timeout, protocol, or remote-host failures.
+    pub fn request(&mut self, request: &Request) -> Result<Response, IpcError> {
+        self.inner.request(request)
+    }
+
+    /// Forwards one path to the primary desktop.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error unless the primary explicitly accepted the path.
+    pub fn open(path: impl Into<PathBuf>, endpoint: &Endpoint) -> Result<(), IpcError> {
+        let mut client = Self::connect(endpoint, ClientKind::Desktop)?;
+        match client.request(&Request::Open { path: path.into() })? {
+            Response::Opened => Ok(()),
+            _ => Err(IpcError::Protocol("expected an open response".to_owned())),
+        }
+    }
+
+    /// Activates an existing primary without opening another workspace.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, timeout, protocol, or remote-host failures.
+    pub fn activate(endpoint: &Endpoint) -> Result<(), IpcError> {
+        let mut client = Self::connect(endpoint, ClientKind::Desktop)?;
+        match client.request(&Request::Activate)? {
+            Response::Opened => Ok(()),
+            _ => Err(IpcError::Protocol(
+                "expected an activation response".to_owned(),
+            )),
+        }
+    }
+
+    /// Connects a `pica` CLI control-plane client over loopback TCP.
+    ///
+    /// # Errors
+    ///
+    /// Returns discovery, connection, timeout, auth, or version failures.
+    pub fn connect_cli(endpoint: &Endpoint, workspace: Option<PathBuf>) -> Result<Self, IpcError> {
+        Ok(Self {
+            inner: LoopbackClient::connect_cli(endpoint, workspace)?,
+        })
+    }
+
+    /// Sends one structured control-plane command and returns its JSON payload.
+    ///
+    /// # Errors
+    ///
+    /// Returns connection, timeout, protocol, or remote-host failures.
+    pub fn command(
+        endpoint: &Endpoint,
+        workspace: Option<PathBuf>,
+        command: impl Into<String>,
+        args: serde_json::Value,
+        client_name: Option<String>,
+        mode: Option<String>,
+    ) -> Result<serde_json::Value, IpcError> {
+        LoopbackClient::command(endpoint, workspace, command, args, client_name, mode)
+    }
+}
+
 /// An unsupported client.
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub struct IpcClient;
 
 #[cfg(unix)]

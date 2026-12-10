@@ -100,10 +100,14 @@ fn save_and_notify(
     store: &mut SettingsStore,
     next: Settings,
     ipc_dir: Option<&Path>,
+    dry_run: bool,
 ) -> Result<(Settings, bool), CliError> {
     let encoded = next
         .to_toml()
         .map_err(|err| CliError::Usage(err.to_string()))?;
+    if dry_run {
+        return Ok((next, false));
+    }
     let change = store
         .save(next)
         .map_err(|err| CliError::Usage(err.to_string()))?;
@@ -220,15 +224,26 @@ pub fn run(args: &StyleArgs, output: &mut dyn Write) -> Result<Outcome, CliError
             let mut next = store.settings().clone();
             preset.apply_to(&mut next);
             let (saved, live_reloaded) =
-                save_and_notify(&mut store, next, args.ipc_dir.as_deref())?;
+                save_and_notify(&mut store, next, args.ipc_dir.as_deref(), args.dry_run)?;
             if args.json {
-                let payload =
+                let mut payload =
                     style_summary_json(&saved, config_path.as_deref(), Some(live_reloaded))?;
+                if args.dry_run
+                    && let Some(obj) = payload.as_object_mut()
+                {
+                    obj.insert("dry_run".to_owned(), Value::Bool(true));
+                    obj.insert("saved".to_owned(), Value::Bool(false));
+                }
                 write_json(output, &payload)?;
             } else {
+                let verb = if args.dry_run {
+                    "would apply"
+                } else {
+                    "applied"
+                };
                 writeln!(
                     output,
-                    "applied style preset '{}' (accent={}, live_reloaded={})",
+                    "{verb} style preset '{}' (accent={}, live_reloaded={})",
                     preset.slug(),
                     saved.appearance.accent.slug(),
                     live_reloaded
@@ -301,15 +316,26 @@ pub fn run(args: &StyleArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 }
             }
             let (saved, live_reloaded) =
-                save_and_notify(&mut store, next, args.ipc_dir.as_deref())?;
+                save_and_notify(&mut store, next, args.ipc_dir.as_deref(), args.dry_run)?;
             if args.json {
-                let payload =
+                let mut payload =
                     style_summary_json(&saved, config_path.as_deref(), Some(live_reloaded))?;
+                if args.dry_run
+                    && let Some(obj) = payload.as_object_mut()
+                {
+                    obj.insert("dry_run".to_owned(), Value::Bool(true));
+                    obj.insert("saved".to_owned(), Value::Bool(false));
+                }
                 write_json(output, &payload)?;
             } else {
+                let verb = if args.dry_run {
+                    "would update"
+                } else {
+                    "updated"
+                };
                 writeln!(
                     output,
-                    "updated {key} = {value} (live_reloaded={live_reloaded})"
+                    "{verb} {key} = {value} (live_reloaded={live_reloaded})"
                 )
                 .map_err(|e| CliError::io("writing output", e))?;
             }
@@ -328,15 +354,22 @@ pub fn run(args: &StyleArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 next.typography.mono_font_family = None;
             }
             let (saved, live_reloaded) =
-                save_and_notify(&mut store, next, args.ipc_dir.as_deref())?;
+                save_and_notify(&mut store, next, args.ipc_dir.as_deref(), args.dry_run)?;
             if args.json {
-                let payload =
+                let mut payload =
                     style_summary_json(&saved, config_path.as_deref(), Some(live_reloaded))?;
+                if args.dry_run
+                    && let Some(obj) = payload.as_object_mut()
+                {
+                    obj.insert("dry_run".to_owned(), Value::Bool(true));
+                    obj.insert("saved".to_owned(), Value::Bool(false));
+                }
                 write_json(output, &payload)?;
             } else {
+                let verb = if args.dry_run { "would reset" } else { "reset" };
                 writeln!(
                     output,
-                    "reset {} (live_reloaded={live_reloaded})",
+                    "{verb} {} (live_reloaded={live_reloaded})",
                     target.as_deref().unwrap_or("all styles")
                 )
                 .map_err(|e| CliError::io("writing output", e))?;

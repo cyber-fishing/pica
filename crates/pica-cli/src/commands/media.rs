@@ -22,17 +22,23 @@ use crate::output::write_line;
 pub fn run(args: &MediaArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
     let ws = args.workspace.as_path();
     let vault = args.vault.as_str();
+    let format = if args.json {
+        OutputFormat::Json
+    } else {
+        args.format
+    };
     match &args.action {
-        MediaAction::Status => run_status(ws, vault, args.format, out),
+        MediaAction::Status => run_status(ws, vault, format, out),
         MediaAction::Gc {
             min_age_secs,
             dry_run,
-        } => run_gc(ws, vault, *min_age_secs, *dry_run, args.format, out),
+        } => run_gc(ws, vault, *min_age_secs, *dry_run, format, out),
         MediaAction::SetUrl {
             asset_id,
             url,
             profile,
-        } => run_set_url(ws, vault, asset_id, url, profile, args.format, out),
+            dry_run,
+        } => run_set_url(args, asset_id, url, profile, *dry_run, format, out),
         MediaAction::Collect {
             keep_originals,
             delete_originals,
@@ -45,7 +51,7 @@ pub fn run(args: &MediaArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
             } else {
                 CollectDisposition::TrashOriginals
             };
-            run_collect(ws, vault, disposition, *dry_run, args.format, out)
+            run_collect(ws, vault, disposition, *dry_run, format, out)
         }
     }
 }
@@ -168,14 +174,16 @@ fn run_gc(
 }
 
 fn run_set_url(
-    workspace: &Path,
-    vault: &str,
+    args: &MediaArgs,
     asset_id: &str,
     url: &str,
     profile: &str,
+    dry_run: bool,
     format: OutputFormat,
     out: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
+    let workspace = args.workspace.as_path();
+    let vault = args.vault.as_str();
     let trimmed_url = url.trim();
     if !trimmed_url.starts_with("https://") && !trimmed_url.starts_with("http://") {
         return Err(CliError::Usage(
@@ -194,10 +202,14 @@ fn run_set_url(
             "asset `{asset_id}` not found in {vault_dir}/ledger.json (run `pica media status` first)"
         )));
     }
-    ledger.save(&vault_abs)?;
+    if !dry_run {
+        ledger.save(&vault_abs)?;
+    }
     match format {
         OutputFormat::Json => {
             let payload = serde_json::json!({
+                "dry_run": dry_run,
+                "saved": !dry_run,
                 "asset_id": asset_id,
                 "profile": profile,
                 "url": trimmed_url,
@@ -209,9 +221,10 @@ fn run_set_url(
             )?;
         }
         OutputFormat::Text => {
+            let verb = if dry_run { "Would assign" } else { "Assigned" };
             write_line(
                 out,
-                &format!("Assigned [{profile}] {asset_id} -> {trimmed_url}"),
+                &format!("{verb} [{profile}] {asset_id} -> {trimmed_url}"),
             )?;
         }
     }
