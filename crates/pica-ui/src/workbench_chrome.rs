@@ -17,6 +17,7 @@ use crate::document_location::{DocumentSaveState, LocationBarProps};
 use crate::export_panel::ExportPanelActions;
 use crate::files_panel::FilesViewConfig;
 use crate::i18n::tr;
+#[cfg(not(target_os = "macos"))]
 use crate::menus::{MenuSnapshot, menubar_view};
 use crate::site_export::SiteExportActions;
 use crate::site_visibility::SiteVisibilityActions;

@@ -108,7 +108,15 @@ jobs:
           if-no-files-found: error
 
   macos:
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -137,7 +145,7 @@ jobs:
           grep -F '你好，Pica。' "$RUNNER_TEMP/pica-smoke.html" >/dev/null
       - uses: actions/upload-artifact@v4
         with:
-          name: pica-macos-x86_64
+          name: pica-macos-${{ matrix.arch }}
           path: |
             dist/Pica-*.dmg
             dist/Pica-*.dmg.sha256
