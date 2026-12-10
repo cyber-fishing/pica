@@ -446,7 +446,7 @@ fn check_target(
 }
 
 /// An embed whose existing target is not an image, audio or video is the one
-/// `media_mismatch` diagnostic of that target (ADR 0004 §2.3). Files that are
+/// `media_mismatch` diagnostic of that target. Files that are
 /// hidden, unreadable or recognised stay quiet: the island shows its own state.
 fn check_embed(
     root: &Path,

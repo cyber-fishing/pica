@@ -245,7 +245,7 @@ pub struct RedNode {
 
 ### 6.4 媒体 embed 不是新语法
 
-音频/视频 embed 复用标准 `Image` 节点：`![说明](路径)` 是 embed，`[说明](路径)` 仍是普通链接。CST、方言标志和 lexer 都不变；island 种类（图片/音频/视频）由宿主对目标文件做内容探测得到，不由扩展名或 MIME 声明决定，因此不属于 `pica-markdown` 的职责（见 [ADR 0004](adr/0004-media-embeds.zh-CN.md)）。目标内容与 embed 冲突时由 `pica-workspace` 的后台资源分析给出 `VMD203`（`issue = media_mismatch`），Live 投影降级为普通链接投影。其他 Markdown 工具会把 embed 当作图片显示（通常是裂图或 alt 文本），这一静态降级在 ADR 中如实记录。
+音频/视频 embed 复用标准 `Image` 节点：`![说明](路径)` 是 embed，`[说明](路径)` 仍是普通链接。CST、方言标志和 lexer 都不变；island 种类（图片/音频/视频）由宿主对目标文件做内容探测得到，不由扩展名或 MIME 声明决定，因此不属于 `pica-markdown` 的职责（见 [媒体资源规范](media-resources.zh-CN.md) 与 [系统架构设计 §6](architecture.zh-CN.md)）。目标内容与 embed 冲突时由 `pica-workspace` 的后台资源分析给出 `VMD203`（`issue = media_mismatch`），Live 投影降级为普通链接投影。其他 Markdown 工具会把 embed 当作图片显示（通常是裂图或 alt 文本），这一静态降级属于有意保持的标准 Markdown 兼容行为。
 
 ## 7. 下游消费模型（零二次解析）
 

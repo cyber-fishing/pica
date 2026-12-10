@@ -1,4 +1,4 @@
-//! Sandboxed probing of workspace media files (ADR 0004). The content sniffing
+//! Sandboxed probing of workspace media files. The content sniffing
 //! itself lives in `pica-media`, so export can use it without this crate.
 
 use std::collections::HashMap;

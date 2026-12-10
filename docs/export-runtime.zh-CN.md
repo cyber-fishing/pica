@@ -1,6 +1,6 @@
 # 随包导出运行时：获取、固定、打包与验收
 
-> 对应 #200。运行时解析与两阶段导出管线见 ADR 0006（本文只覆盖“如何把运行时装进安装包”）。
+> 对应 #200。运行时边界与两阶段导出管线见 [系统架构设计](architecture.zh-CN.md) §6（本文覆盖“如何把运行时装进安装包”）。
 
 Pica 只使用随安装包分发的 Pandoc、Typst、字体与模板。仓库里只有一份小型清单，大型二进制从不入库，下载只发生在打包阶段，应用运行和导出阶段没有任何下载通道。
 
@@ -40,7 +40,7 @@ scripts/fetch-export-runtime.py --seal <target> <dir>   # 签名后按磁盘文�
 
 - 只接受 `github.com/jgm/pandoc`、`github.com/typst/typst`、`github.com/notofonts` 发行页 URL；下载使用 `curl`（`--proto =https`），压缩包缓存在 `target/export-runtime-cache/`，按摘要命名。
 - 压缩包 SHA-256 或大小不符、成员缺失、成员落盘摘要与清单不符、路径含 `..` 或为绝对路径：全部拒绝，且不留下半成品；先装入同级临时目录，成功后才替换目标目录，旧安装保持原样。
-- 生成的 `runtime.toml` 遵循 issue 与 ADR 0006 的 schema 1：`[pandoc]`、`[typst]` 记录版本/相对路径/SHA-256，其余文件（字体、模板、许可证）以 `[[file]]` 记录。
+- 生成的 `runtime.toml` 遵循 schema 1：`[pandoc]`、`[typst]` 记录版本/相对路径/SHA-256，其余文件（字体、模板、许可证）以 `[[file]]` 记录。
 - **签名会改变可执行文件的字节**，所以 `package-macos.sh` 在签名之后执行 `--seal`，保证 `runtime.toml` 描述的是实际随包文件而不是上游文件。SHA-256 用于损坏检测与依赖固定，不是对抗本机管理员的安全边界。
 
 ## 4. 字体决策

@@ -6,12 +6,12 @@
 
 rust_i18n::i18n!("locales", fallback = "en");
 
-/// Closed product-action metadata registry (ADR 0005).
+/// Closed product-action metadata registry.
 pub mod actions;
 /// Single-document export state, options, and path checks.
 pub mod export_model;
 mod history;
-/// Shared localization over `crates/pica-workbench/locales/ui.yml` (ADR 0002).
+/// Shared localization over `crates/pica-workbench/locales/ui.yml`.
 pub mod i18n;
 /// Keyboard chord parsing, validation, and user override resolution.
 pub mod keybindings;

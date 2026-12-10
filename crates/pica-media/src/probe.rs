@@ -1,4 +1,4 @@
-//! Content probing for embedded media (ADR 0004).
+//! Content probing for embedded media (see `docs/architecture.zh-CN.md` §6).
 //!
 //! What a `![alt](path)` embed becomes is decided by the bytes of the target,
 //! never by its extension or a declared MIME type. Probing reads only a bounded

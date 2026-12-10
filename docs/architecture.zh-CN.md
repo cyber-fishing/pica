@@ -130,7 +130,17 @@ Pica 明确区分三种会话形态，避免打开单个临时笔记就污染周
 
 ---
 
-## 6. 质量门禁与当前演进方向
+## 6. 关键安全与模块契约速查
+
+- **多语言与动作单一事实**：唯一双语包位于 `crates/pica-workbench/locales/ui.yml`（`crates/pica-ui/tests/i18n_keys.rs` 强制校验全键存在），核心 crate 只产出稳定诊断码与结构化参数；菜单、右键、快捷键与命令面板统一消费封闭的 `pica-workbench::actions` 注册表。
+- **PDF 与媒体边界**：PDF（`pica-pdf` + 纯 Rust `hayro`）是只读工作区资源，永不进入 `Rope`，使用标准 Markdown `[说明](file.pdf#page=N)` 链接；音视频嵌入（`![说明](路径)`）经 `pica-media` 魔数探测分类、冲突报 `VMD203`，在 Rune 宿主用跨平台播放器承载，全工作区 `unsafe_code = "forbid"`。
+- **导出运行时安全**：非 Markdown 导出只使用随包固定的 Pandoc / Typst / Noto Sans SC 运行时（`export-runtime/manifest.toml`），子进程以参数数组 + 清空环境 + 死代理运行，绝不联网或扫描用户 `PATH`；便携 Markdown 导出走纯 Rust CST 免 Pandoc 路径。
+- **内部 Git 与 GitHub 发布安全**：面向用户的 Git 面板已移除并由 `pica-sync` 取代；`pica-git` 仅作站点发布内部引擎，固定参数数组、禁用仓库 hook（`core.hooksPath=/dev/null`）、拒绝含执行配置的仓库、强制超时与单写者、绝不落盘凭据。`pica-github` 走 OAuth 设备码登录、令牌仅存系统钥匙串（不可用时仅内存）、严格 HTTPS 域名白名单（`github.com` / `api.github.com`）、禁 Cookie/重定向、仅通过单次子进程 `PICA_GIT_ASKPASS` 桥传递。`pica-publish` 统一 `preview（离线）→ plan（只读）→ publish` 流程并将目标状态保存在 `.pica-publish/state.json`。
+- **Rune 上游固定策略**：`rune`、`rune-kit`（禁用 `markdown` feature）、`rune-mermaid` 与 9 项 `[patch.crates-io]` 整组固定于单一 revision，升级整组同步并由 `scripts/check-boundaries.sh` 守卫。
+
+---
+
+## 7. 质量门禁与当前演进方向
 
 - 每次合入均需通过 `./scripts/check.sh`（格式化、严格 Clippy `-D warnings`、默认与 `--no-default-features` 全量测试、20-Crate 边界校验）与 `python3 scripts/pica-visual-check.py --build`（8 场景真实 GPU 渲染、像素完整性、零空闲重绘与 macOS 交通灯零重叠审计）。
 - 下一阶段演进由 GitHub Issues `#419`–`#425` 驱动：对照 `quiet-md` 的性能与内存专项（`#419`）、独立 `pica daemon` 与 Windows IPC（`#420`）、释放 Rune 深度特性（`#421`）、第三方沙箱插件协议（`#422`）、用户自定义语法与冲突检查器（`#423`）、独立词库与日报名词解释（`#424`）、以及类似 Magpie Artifact 的 Markdown 发布与自定义提示词注入（`#425`）。

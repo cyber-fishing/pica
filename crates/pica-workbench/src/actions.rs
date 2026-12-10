@@ -1,5 +1,5 @@
 //! Closed product-action metadata registry shared by menus, toolbars, context
-//! menus, keybindings, and the command palette (ADR 0005).
+//! menus, keybindings, and the command palette.
 
 use pica_buffer::Revision;
 use pica_settings::PluginSettings;

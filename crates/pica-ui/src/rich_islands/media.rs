@@ -12,7 +12,7 @@
 //! Every `![alt](destination)` embed is resolved through [`pica_workspace::MediaFiles::resolve`].
 //! Remote URLs, schemes, and absolute paths are rejected without network access. File kind
 //! (`Image`, `Audio`, `Video`) is detected by sniffing magic bytes with
-//! [`pica_media::probe_reader`] rather than trusting file extensions (ADR 0004).
+//! [`pica_media::probe_reader`] rather than trusting file extensions.
 //!
 //! # Native Rune playback
 //!

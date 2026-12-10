@@ -141,7 +141,7 @@ pica publish-site --workspace <DIR> [--remote <URL>] [--branch gh-pages] [--subd
 
 **Pages 地址。** GitHub 返回的 `html_url` 可能是用户站点绑定的自定义域名，并且可能是 `http://`：`*.github.io` 的地址升级为 `https`，自定义域名原样使用，其他协议或空值退回计算出来的 `https://<owner>.github.io/<仓库>/`。开启 Pages 时收到 409（推送 `gh-pages` 后 GitHub 已经自动开启），改为读取现有设置。
 
-**凭据。** GitHub 令牌只存在于内存（凭据库里保存的是账号会话），并且只经 askpass 桥交给这一个 git 子进程的环境变量（见 ADR 0007）。`pica` 命令行只在 git 询问时回答，找不到它时不会提供凭据，推送会要求用户改用 git 登录。
+**凭据。** GitHub 令牌只存在于内存（凭据库里保存的是账号会话），并且只经 askpass 桥交给这一个 git 子进程的环境变量（见 [系统架构设计](architecture.zh-CN.md) §6）。`pica` 命令行只在 git 询问时回答，找不到它时不会提供凭据，推送会要求用户改用 git 登录。
 
 **推送命令。** 推送同样跟随 `settings.toml` 的 `[git] push_command`（§6）。在 `send-pack` 模式下，HTTP(S) 远端通过 `git remote-https` / `git remote-http` 推送（若用户配置了 `url."git@github.com:".insteadOf`，则直接经 SSH `git send-pack` 推送并由 SSH agent 认证）。
 
@@ -182,4 +182,4 @@ pica publish-site --workspace <DIR> [--remote <URL>] [--branch gh-pages] [--subd
 
 ## 8. 发布适配层（#212 第二期）
 
-桌面“发布网站…”不再是独立对话框：它是发布适配层（ADR 0010，`crates/pica-publish`）里 `git-remote` 目标的向导，步骤为目标、设置、本地预览、读取差异并确认。构建、暂存、推送、安全属性与 §6 相同；每次结果只记入工作区 `.pica-publish/state.json`（不再写 `.pica-publish.toml`），由活动栏“发布”面板与设置页共同读取。GitHub 文档站（§7）是注册目标 `github-pages`，成功后记入同一状态。
+桌面“发布网站…”不再是独立对话框：它是发布适配层（`crates/pica-publish`，见 [系统架构设计](architecture.zh-CN.md) §6）里 `git-remote` 目标的向导，步骤为目标、设置、本地预览、读取差异并确认。构建、暂存、推送、安全属性与 §6 相同；每次结果只记入工作区 `.pica-publish/state.json`（不再写 `.pica-publish.toml`），由活动栏“发布”面板与设置页共同读取。GitHub 文档站（§7）是注册目标 `github-pages`，成功后记入同一状态。

@@ -5,8 +5,8 @@
 //! through Rune's own presented layout: [`Tx::elements_at`] finds the leaf
 //! under the point, [`Tx::text_offset_at`] maps the point to a UTF-8 byte
 //! offset in that leaf's presented text, and the same [`DisplayMap`] the
-//! renderer built maps it to a [`BufferOffset`]. That is the real-layout
-//! basis ADR 0012 §9 requires for pointer input.
+//! renderer built maps it to a [`BufferOffset`], ensuring pointer input always
+//! follows presented layout rather than estimated widths.
 //!
 //! # Semantics
 //!

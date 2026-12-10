@@ -192,7 +192,7 @@ Base 是额外私人正文副本。设置/UI 后续必须说明位置、生命�
 | `push` | 计划只在远端 revision 等于 Base 时生成；执行前再核对一次；写入锁定 `--revision-id <Base>`；写后取最新版本，必须正是回执 revision 且大于 Base（锁保证它直接接在 Base 之后，之后也没有别人写入），否则保留旧 Base 并写恢复记录 |
 | `create` / `first_link` | 新建：先 `prepare_create` 生成待确认的上传清单，再 `create_document`；首次链接：`prepare_link` 取回渲染，用户一次性选择保留本地或采用飞书 |
 
-宿主边界：`pica-workspace::MediaFiles` 是可跨线程的工作区媒体句柄（沙箱校验、原子写入、永不覆盖）。上传解析只接受工作区内、对文件树可见（不隐藏、不被 `.gitignore` 忽略，且不受用户“显示隐藏/忽略文件”设置影响）的图片、音频和视频扩展名。`pica-lark` 新增对 `pica-markdown` 的生产依赖（ADR 0009 的允许边由 `scripts/check-workspace-dependencies.py` 维护），仍不依赖 `pica-workspace`。
+宿主边界：`pica-workspace::MediaFiles` 是可跨线程的工作区媒体句柄（沙箱校验、原子写入、永不覆盖）。上传解析只接受工作区内、对文件树可见（不隐藏、不被 `.gitignore` 忽略，且不受用户“显示隐藏/忽略文件”设置影响）的图片、音频和视频扩展名。`pica-lark` 依赖 `pica-markdown`（允许边由 `scripts/check-workspace-dependencies.py` 维护），不依赖 `pica-workspace`。
 
 ### 12.2 导入后的本地形态
 

@@ -4,8 +4,8 @@
 //! and drives the bundled, version-locked `pandoc --from=json` ([`run_export`]);
 //! PDF is a second stage by the bundled Typst. Pandoc never parses Markdown,
 //! and no converter is ever looked up outside the runtime installed with Pica
-//! ([`ExportRuntime`]). See `docs/adr/0006-bundled-export-runtime.zh-CN.md` and
-//! `docs/architecture.zh-CN.md` §11.2. This crate must never depend on `gpui`.
+//! ([`ExportRuntime`]). See `docs/export-runtime.zh-CN.md` and
+//! `docs/architecture.zh-CN.md` §6. This crate must never depend on UI frameworks.
 
 mod assets;
 mod ast;

@@ -154,7 +154,7 @@ Pica 正在按以下公开 Issue 持续迭代（详见 [能力状态清单](docs
 
 ## 文档导航
 
-- [技术设计总索引](docs/README.md)：架构铁律、20-Crate 关系、文档阅读顺序与全部 ADR。
+- [技术设计总索引](docs/README.md)：架构铁律、20-Crate 关系与文档阅读顺序。
 - [系统架构设计](docs/architecture.zh-CN.md)：核心引擎、无 UI 工作台、Rune 桌面宿主、媒体库、备份与 CLI 控制面完整说明。
 - [核心契约与性能基线](docs/core-contract.zh-CN.md)：核心范围、不变量、实测数据与已知缺口。
 - [能力状态清单](docs/feature-status.zh-CN.md)：每项功能的当前状态（已实装 / 部分实装 / 规划中）。

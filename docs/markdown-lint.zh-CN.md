@@ -1,8 +1,7 @@
-# ADR：可共享配置的 Markdown linter
+# 可共享配置的 Markdown Linter
 
-- 状态：Accepted（Issue #13 首版）
 - 配置：工作区根目录 `.pica-lint.toml`
-- 决策：lint 是现有 `pica-markdown` CST 上的独立纯分析层；工作区配置由 `pica-workspace` 加载，UI、CLI 与 MCP 共享同一结果。
+- 架构定位：lint 是现有 `pica-markdown` CST 上的独立纯分析层；工作区配置由 `pica-workspace` 加载，UI、CLI 与 MCP 共享同一结果。
 
 ## 目标与边界
 

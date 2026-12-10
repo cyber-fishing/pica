@@ -1,6 +1,6 @@
 # Pica 技术设计文档
 
-本目录定义 **Pica 原生 Markdown 知识工作台的架构设计、核心契约与决策记录**，所有实现与代码评审均以本目录为准。
+本目录定义 **Pica 原生 Markdown 知识工作台的架构设计与核心规范**，所有实现与代码评审均以本目录和机械门禁脚本为准。
 
 文档中「必须 / 不得」表示强架构约束，「可以」表示允许替换的实现方式。
 
@@ -52,7 +52,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 5. **高性能直接渲染与零自旋**：`pica-ui` 直接从 `DocumentSession` 与 CST run 构建 Rune 视图（严禁用 `rune::TextEdit` 镜像文档正文），大文档自动切换 `El::virtual_rows`；富媒体解码、公式与高亮异步执行并在滚动期合并提交；严禁在 `poll()` 中同步调用 `Waker` 引发主线程自旋。
 6. **唯一信息源与按粒度分层**：瞬时单步反馈归屏幕中上方磨砂胶囊，长时间进度与告警归右下角，完整任务溯源归紧凑任务中心（带 `TaskActor` 标注与阅后自动清理）；同一状态不在多处重复堆叠。
 7. **CLI-First 与受控 Agent 写入**：外部 AI 通过单一 `pica` CLI + [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) 控制工作区（桌面在线优先直连本地 IPC，离线自动回退无头 CST）；默认 `inline-review` 行内审阅，强制 `--revision` 乐观锁与路径沙箱。
-8. **严格编译期依赖隔离**：整个 Workspace 零 GPUI、强制 `unsafe_code = "forbid"`，仅 `pica-ui` 与 `pica-desktop` 可链接 Rune，`rune-kit` 禁用 `markdown` feature，核心与 `pica-workbench` 保持零 UI 依赖。以上由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md)、[ADR 0011](adr/0011-headless-workbench.zh-CN.md)、[ADR 0012](adr/0012-rune-experimental-host.zh-CN.md) 与 `scripts/check-boundaries.sh` 自动强制守护。
+8. **严格编译期依赖隔离**：整个 Workspace 零 GPUI、强制 `unsafe_code = "forbid"`，仅 `pica-ui` 与 `pica-desktop` 可链接 Rune，`rune-kit` 禁用 `markdown` feature，核心与 `pica-workbench` 保持零 UI 依赖，全部由 `scripts/check-boundaries.sh` 自动强制守护。
 
 ## 阅读顺序
 
@@ -75,23 +75,6 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 16. [架构治理记录](architecture-governance.zh-CN.md) — 模块状态所有权、改动入口速查表与治理任务池。
 17. [协作与开发指南](../CONTRIBUTING.md) — Workspace 红线、改动检查矩阵与 PR 规范。
 
-## 架构决策记录（ADR）
-
-| ADR | 状态 | 摘要 |
-| --- | --- | --- |
-| [ADR 0001：外围 UI 组件层](adr/0001-ui-component-layer.zh-CN.md) | 历史（由 ADR 0012 接替） | 早期 GPUI 阶段的组件边界决策；“外围控件不得替代正文内核”的原则在 Rune 下继续有效 |
-| [ADR 0002：界面多语言单一语言包](adr/0002-i18n.zh-CN.md) | 已接受 | 唯一语言包位于 `crates/pica-workbench/locales/ui.yml`；核心只发结构化诊断码与参数，`crates/pica-ui/tests/i18n_keys.rs` 强制校验 |
-| [ADR 0003：PDF 作为工作区只读资源](adr/0003-pdf-notes.zh-CN.md) | 已接受 | `pica-pdf`（纯 Rust `hayro`）独立于 `Rope`，支持分屏、缩放、页码链接 `#page=N`、文本选择与搜索 |
-| [ADR 0004：音视频嵌入与本地媒体播放](adr/0004-media-embeds.zh-CN.md) | 已接受 | `![说明](路径)` 由 `pica-media` 内容探测分类，冲突报 `VMD203`；Rune 宿主用跨平台 `rune::Player` / `AudioClipPlayer` 播放，全仓库零 `unsafe` |
-| [ADR 0005：统一 ActionRegistry](adr/0005-action-registry.zh-CN.md) | 已接受 | 封闭动作注册表统一菜单、右键、快捷键与命令面板 |
-| [ADR 0006：随包导出运行时](adr/0006-bundled-export-runtime.zh-CN.md) | 已接受 | 随包固定 Pandoc / Typst / Noto Sans SC，不提供运行期下载；便携 Markdown 导出走纯 Rust CST |
-| [ADR 0007：工作区 Git 能力边界](adr/0007-workspace-git.zh-CN.md) | 部分接替 | 面向用户的 Git 面板已移除并由 `pica-sync` 取代；`pica-git` 保留为站点发布专用内部引擎，安全规则不变 |
-| [ADR 0008：GitHub 账号与凭据边界](adr/0008-github-account.zh-CN.md) | 已接受 | 设备码登录、系统钥匙串存储、严格域名白名单（`github.com` / `api.github.com`）与 `PICA_GIT_ASKPASS` 桥 |
-| [ADR 0009：Cargo Workspace 依赖边界](adr/0009-workspace-dependency-policy.zh-CN.md) | 已接受 | 20-Crate 单向依赖图、零 GPUI、零外部 Markdown 解析器与 Rune 隔离策略，由 `scripts/check-boundaries.sh` 守护 |
-| [ADR 0010：发布适配层（`pica-publish`）](adr/0010-publish-adapter-layer.zh-CN.md) | 已接受 | 离线预览 → 只读计划 → 发布 → `.pica-publish/state.json` 映射的统一发布接口 |
-| [ADR 0011：无 UI 框架的应用核心](adr/0011-headless-workbench.zh-CN.md) | 已接受 | `pica-workbench` 承载纯应用状态、16 插件门控、任务注册表与动作元数据，完全隔离 UI 框架 |
-| [ADR 0012：Rune 桌面宿主与固定上游](adr/0012-rune-experimental-host.zh-CN.md) | 已接受（唯一桌面宿主） | Rune 及 9 项上游 patch 固定单一 revision，成为正式 `pica-ui`；全仓库彻底移除 GPUI |
-
 ## 历史文档说明
 
-旧 GPUI 版本的源码与历史验收记录完整归档于分支 `archive/main-gpui`（标签 `archive-gpui-main`），`main` 分支文档仅保留当前有效的设计契约与演进记录。
+旧 GPUI 版本的源码、早期 ADR 与历史验收记录完整归档于分支 `archive/main-gpui`（标签 `archive-gpui-main`）。`main` 分支不再单独维护重复的 ADR 文件，所有架构约束与安全边界直接写在上述主文档中，并由脚本与测试机械守护。

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub use pica_media::{MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES};
 
-/// What an imported file is, decided by its content (ADR 0004), never by its
+/// What an imported file is, decided by its content, never by its
 /// extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

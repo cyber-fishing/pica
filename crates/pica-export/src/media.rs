@@ -1,4 +1,4 @@
-//! Lowering audio and video embeds (ADR 0004 §2.7).
+//! Lowering audio and video embeds (see `docs/architecture.zh-CN.md` §6).
 //!
 //! `![alt](clip.mp4)` is an `Image` node in the AST. Whether its target is an
 //! image, audio or video is decided by content probing during resource

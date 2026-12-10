@@ -8,7 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-# See ADR 0009. Allowed edges are an upper bound. Cargo manifests own the graph.
+# See docs/architecture.zh-CN.md §6. Allowed edges are an upper bound. Cargo manifests own the graph.
 PRODUCTION = {
     "pica-buffer": set(),
     "pica-cli": {

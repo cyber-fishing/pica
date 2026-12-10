@@ -24,7 +24,7 @@
 
 ## 3. Workspace 边界红线
 
-Workspace（20 个 Crate）的依赖方向由 [`scripts/check-boundaries.sh`](scripts/check-boundaries.sh) 机械校验（详见 [ADR 0009](docs/adr/0009-workspace-dependency-policy.zh-CN.md)、[ADR 0011](docs/adr/0011-headless-workbench.zh-CN.md) 与 [ADR 0012](docs/adr/0012-rune-experimental-host.zh-CN.md)）：
+Workspace（20 个 Crate）的依赖方向由 [`scripts/check-boundaries.sh`](scripts/check-boundaries.sh) 机械校验（规则详见 [系统架构设计](docs/architecture.zh-CN.md) 与 [核心契约](docs/core-contract.zh-CN.md)）：
 
 - 整个 Workspace **禁止任何 GPUI 依赖**，且**仅 `pica-ui` 与 `pica-desktop` 允许链接 Rune**。
 - `pica-workbench` 必须保持零 UI 框架依赖，负责纯应用状态、插件门控、任务注册表（含 `TaskActor`）、动作注册表与 i18n；`pica-ui` 只负责事件映射、副作用调度与界面渲染，不复制产品规则。

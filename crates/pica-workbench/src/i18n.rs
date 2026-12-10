@@ -1,5 +1,5 @@
 //! Shared interface localization over the single language pack
-//! (`crates/pica-ui/locales/ui.yml`, ADR 0002).
+//! (`crates/pica-workbench/locales/ui.yml`, see `docs/architecture.zh-CN.md` §6).
 //!
 //! `rust-i18n` stores the active locale process-globally, so setting it here
 //! keeps every UI host in sync. Core crates emit [`DiagnosticCode`] and

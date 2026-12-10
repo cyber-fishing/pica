@@ -139,7 +139,7 @@ impl MediaFiles {
     /// - accepts note-relative paths (`./fig.png`, `../assets/fig.svg`) **and**
     ///   workspace-root-relative paths (`/assets/fig.png` resolved strictly under
     ///   `self.root`, never the OS filesystem root);
-    /// - defers format classification to content probing (ADR 0004) so `.svg` and
+    /// - defers format classification to content probing so `.svg` and
     ///   other valid local assets preview cleanly without premature extension rejection;
     /// - still refuses URLs, `//` protocol-relative paths, fragments, backslashes,
     ///   NUL bytes, `..` traversal above the workspace root, symlinks escaping the

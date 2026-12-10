@@ -6,11 +6,11 @@
 //! around a workspace folder. It stores no credentials: SSH keys and
 //! credential helpers belong to the user's system. An HTTPS token may be
 //! handed to one git child through the askpass bridge ([`HttpsAuth`]), never
-//! to a file. See `docs/adr/0007-workspace-git.zh-CN.md`. [`Publisher`] also
+//! to a file. See `docs/architecture.zh-CN.md` §6. [`Publisher`] also
 //! publishes a built static site to a branch through a private clone
 //! (`docs/static-site-export.zh-CN.md`). Every push runs the command the caller
 //! configured, `git push` or `git send-pack` ([`PushCommand`]), and never the
-//! other. This crate must never depend on `gpui`.
+//! other. This crate must never depend on UI frameworks.
 
 mod auth;
 mod cancel;

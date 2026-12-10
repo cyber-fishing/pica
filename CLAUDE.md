@@ -16,7 +16,7 @@ Pica is a native, local-first Markdown knowledge workbench built in Rust on **Ru
 
 Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant docs before designing or modifying any crate:
 
-- `docs/README.md` — Architecture index, 20-crate diagram, non-negotiable invariants, reading order, and ADR status table (`0001`–`0012`).
+- `docs/README.md` — Architecture index, 20-crate diagram, non-negotiable invariants, and reading order.
 - `docs/core-contract.zh-CN.md` — Core capability boundary, user-visible invariants, current measurements (7.718 B/source-byte CST, 40k-word typing `< 4 ms`), and active gap list linked to `#419`–`#425`.
 - `docs/architecture.zh-CN.md` — Full modern Rune-native architecture: `pica-buffer`, `pica-markdown`, `pica-editor`, `pica-workspace`, `pica-workbench`, `pica-ui`, `pica-sync`, `.pica-assets`, CLI control plane, and export/publish.
 - `docs/markdown-frontend.zh-CN.md` — `pica-markdown` lossless lexer, `DialectFlags` (CommonMark 652/652 + GFM + Pica extensions incl. `highlight` & `glossary`), incremental Green/Red CST, diagnostics, and fuzzing.
@@ -27,22 +27,18 @@ Design docs live in `docs/` (Chinese-first) and are normative. Read the relevant
 - `docs/feature-status.zh-CN.md` — User-facing capability ledger (linked from Settings → About). Update whenever user-visible capability changes.
 - `CONTRIBUTING.md` — Collaboration workflow, per-crate verification matrix, and PR checklist.
 
-### Binding ADRs (`docs/adr/`)
+### Key module & security contracts
 
-| ADR | Status | Constraint |
-| --- | --- | --- |
-| 0001 | Superseded by 0012 | Historical GPUI chrome boundary; the principle "chrome widgets never replace Pica's document kernel" continues under Rune (`rune-kit` with `default-features = false`) |
-| 0002 | Accepted | Single i18n language pack at `crates/pica-workbench/locales/ui.yml`; core crates emit `DiagnosticCode` + structured args + English fallback; checked by `crates/pica-ui/tests/i18n_keys.rs` |
-| 0003 | Accepted | PDF is a read-only workspace resource (`pica-pdf`, pure Rust `hayro`); never enters `Rope` |
-| 0004 | Accepted | Media embeds (`![alt](path)`): content-sniffed via `pica-media`, `VMD203` on mismatch, rendered via Rune `ImageCache` / `Player` / `AudioClipPlayer`; workspace enforces `unsafe_code = "forbid"` |
-| 0005 | Accepted | Menus, context menus, keybindings, and command palette all consume closed `ActionRegistry` (`pica-workbench::actions`) |
-| 0006 | Accepted | Non-Markdown export uses only the bundled Pandoc/Typst runtime (zero runtime download); portable Markdown export is pure Rust CST |
-| 0007 | Partially superseded | User-facing Git panel removed (replaced by `pica-sync`); `pica-git` remains internal-only for site publish / `pica publish-site` (argv arrays, env allowlist, timeouts, single writer, no stored credentials) |
-| 0008 | Accepted | GitHub tokens live only in OS credential store (or memory); REST limited to `github.com` / `api.github.com` |
-| 0009 | Accepted | Strict one-way Cargo dependency policy enforced by `scripts/check-boundaries.sh` |
-| 0010 | Accepted | Publish adapter layer (`pica-publish`): preview (offline) → plan (read-only) → publish, `.pica-publish/state.json` |
-| 0011 | Accepted | UI-framework-free application state lives in `pica-workbench`; `pica-ui` adapts events, effects, and rendering without duplicating product rules |
-| 0012 | Accepted (sole desktop host) | Rune and its 9 upstream patches pinned to one revision; zero GPUI anywhere; only `{pica-desktop, pica-ui}` link Rune; never use `rune::TextEdit` or external Markdown parsers for document bodies |
+| Area | Contract |
+| --- | --- |
+| **Desktop UI (`pica-ui`)** | Rune and its 9 upstream patches pinned to one revision; zero GPUI anywhere; only `{pica-desktop, pica-ui}` link Rune; `rune-kit` keeps `default-features = false`; never use `rune::TextEdit` or external Markdown parsers for document bodies |
+| **Application core (`pica-workbench`)** | Zero UI framework deps; owns tabs, splits, navigation history, Task Registry + `TaskActor`, 16 official plugins, closed `ActionRegistry`, and single i18n pack `crates/pica-workbench/locales/ui.yml` (checked by `crates/pica-ui/tests/i18n_keys.rs`) |
+| **PDF (`pica-pdf`)** | Read-only workspace resource (pure Rust `hayro`); never enters `Rope` |
+| **Media (`pica-media`)** | Content-sniffed embeds (`![alt](path)`), `VMD203` on mismatch, Rune `ImageCache`/`Player`/`AudioClipPlayer`; workspace enforces `unsafe_code = "forbid"` |
+| **Export (`pica-export`)** | Non-Markdown export uses only the bundled Pandoc/Typst runtime (zero runtime download); portable Markdown export is pure Rust CST |
+| **Site publish & Git (`pica-publish`, `pica-git`)** | User-facing Git panel removed (replaced by `pica-sync`); `pica-git` is internal-only for site publishing (argv arrays, env allowlist, `core.hooksPath=/dev/null`, timeouts, single writer, no stored credentials); `pica-publish` follows `preview → plan → publish` with `.pica-publish/state.json` |
+| **GitHub (`pica-github`)** | OAuth device flow; tokens only in OS credential store (or memory); HTTPS-only allowlist (`github.com` / `api.github.com`), 30s timeout, 1 MiB cap, no cookies/redirects; single-child `PICA_GIT_ASKPASS` bridge |
+| **Dependencies** | Strict one-way 20-crate DAG enforced by `scripts/check-boundaries.sh` |
 
 ## Commands
 

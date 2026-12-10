@@ -2,7 +2,7 @@
 //! `git send-pack` for the machines whose security software stops `git push`.
 //! Which command runs is the caller's choice ([`GitConfig::with_push`]); this
 //! crate never falls back from one to the other. See
-//! `docs/adr/0007-workspace-git.zh-CN.md`.
+//! `docs/architecture.zh-CN.md` §6.
 
 use crate::auth::{self, HttpsAuth};
 use crate::cancel::CancelToken;

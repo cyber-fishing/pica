@@ -2,11 +2,11 @@
 //! signed-in session kept in the operating system's credential store, and the
 //! few REST calls Pica makes (the user, repositories and GitHub Pages).
 //!
-//! The crate never depends on GPUI and never keeps a token outside a
+//! The crate never depends on UI frameworks and never keeps a token outside a
 //! [`TokenStore`]. It contacts only `https://github.com` and
 //! `https://api.github.com`, over HTTPS with timeouts and size caps and without
 //! cookies. Calls block, so callers run them on a background executor. See
-//! `docs/adr/0008-github-account.zh-CN.md`.
+//! `docs/architecture.zh-CN.md` §6.
 
 mod auth;
 mod client;

@@ -53,7 +53,7 @@ pub struct StoredAsset {
     /// Percent-encoded destination relative to the source document.
     pub destination: String,
     /// Complete Markdown embed ready for one paste transaction: `![](…)` for
-    /// images, `![name](…)` for audio and video (ADR 0004).
+    /// images, `![name](…)` for audio and video.
     pub markdown: String,
     /// What the content is.
     pub kind: AssetKind,

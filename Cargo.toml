@@ -45,7 +45,7 @@ clap = { version = "4", features = ["derive"] }
 criterion = { version = "0.5.1", default-features = false, features = ["cargo_bench_support"] }
 html5ever = "0.40"
 # GitHub account (pica-github): the OS credential store and blocking HTTPS with
-# rustls only. Cookies, redirects and gzip are off; see docs/adr/0008.
+# rustls only. Cookies, redirects and gzip are off; see docs/architecture.zh-CN.md §6.
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 secrecy = "0.10"
 markup5ever_rcdom = "0.40"

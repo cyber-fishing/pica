@@ -1,4 +1,4 @@
-//! Audio and video embeds in exported documents (ADR 0004 §2.7).
+//! Audio and video embeds in exported documents.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

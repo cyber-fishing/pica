@@ -1,4 +1,4 @@
-//! Content probing and the `media_mismatch` diagnostic (ADR 0004).
+//! Content probing and the `media_mismatch` diagnostic.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 

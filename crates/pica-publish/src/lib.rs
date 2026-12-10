@@ -1,4 +1,4 @@
-//! The publish adapter layer (ADR 0010).
+//! The publish adapter layer (see `docs/architecture.zh-CN.md` §6).
 //!
 //! One interface, [`PublishTarget`], publishes the same workspace to any kind of
 //! destination: it declares what it can do ([`Capabilities`]), the settings it
