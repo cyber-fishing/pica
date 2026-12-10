@@ -41,6 +41,7 @@ mod keybindings;
 #[cfg(test)]
 mod layout_audit;
 mod layout_engine;
+mod local_history;
 #[allow(dead_code)] // Complete media import host API exercised by unit tests.
 mod media_import;
 mod menus;

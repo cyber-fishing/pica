@@ -2964,3 +2964,124 @@ $$
         "Source mode must mount per-leaf line-number gutters, got {source_gutters}"
     );
 }
+
+#[test]
+fn local_history_timeline_three_view_diff_and_hunk_restore_pass_audit() {
+    let v1 = "# 本地历史验收\n\n第一段原始文案，保留作为历史快照基准。\n\n第二段保持不变。\n";
+    let (_tmp, mut state) = make_audit_workspace(&[("draft.md", v1)], "draft.md", |_| {});
+
+    // Baseline snapshot captured on open.
+    assert_eq!(
+        state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .local_history
+            .snapshots("draft.md")
+            .len(),
+        1
+    );
+
+    // Edit paragraph 1 and save -> second deduplicated snapshot captured.
+    let v2 = "# 本地历史验收\n\n第一段已经修改后的最新草稿文案。\n\n第二段保持不变。\n";
+    let doc_id = state.active_document().expect("active doc");
+    let pane_id = state
+        .windows
+        .get(MAIN_WINDOW_KEY)
+        .unwrap()
+        .pane
+        .pane(doc_id);
+    assert!(
+        crate::local_history::commit_restore(
+            state.workspace.document_mut(doc_id).unwrap(),
+            pane_id,
+            0..v1.len(),
+            v2,
+        ),
+        "edit to v2 commits cleanly"
+    );
+    state.save_active().expect("save v2");
+    assert_eq!(
+        state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .local_history
+            .snapshots("draft.md")
+            .len(),
+        2
+    );
+
+    let mut rt = boot_strict(state, (1280.0, 900.0), true);
+    rt.frame(1.0 / 60.0);
+
+    // Open Local History modal from the subtle location-bar History button.
+    rt.click("history-open-btn");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("local-history-dialog")),
+        "local-history-dialog must open on click"
+    );
+    audit_runtime(&rt).assert_clean("local-history-inline");
+
+    // Verify hunk 0 is immediately presented (previous snapshot pre-selected).
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("history-restore-hunk-0")),
+        "previous snapshot diff hunk must be visible immediately"
+    );
+
+    // Switch to Split and Snapshot modes and audit every view cleanly.
+    rt.click("history-mode-split");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("local-history-split");
+
+    rt.click("history-mode-snapshot");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("local-history-snapshot");
+
+    // Switch back to Inline and surgically restore hunk 0.
+    rt.click("history-mode-inline");
+    rt.frame(1.0 / 60.0);
+    rt.click("history-restore-hunk-0");
+    rt.frame(1.0 / 60.0);
+    let restored_text = rt
+        .state
+        .workspace
+        .document(doc_id)
+        .unwrap()
+        .text()
+        .to_string();
+    assert_eq!(
+        restored_text, v1,
+        "per-hunk restore must surgically restore paragraph 1 to v1"
+    );
+
+    // Close modal and confirm Mod+Z undoes the surgical restore cleanly.
+    rt.click("history-close-btn");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("local-history-dialog")),
+        "local-history-dialog must close cleanly"
+    );
+    assert!(
+        rt.state.undo(),
+        "history restore must be 100% Mod+Z undoable"
+    );
+    assert_eq!(
+        rt.state
+            .workspace
+            .document(doc_id)
+            .unwrap()
+            .text()
+            .to_string(),
+        v2
+    );
+}

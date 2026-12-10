@@ -334,6 +334,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) quickfix_popover: Option<QuickFixPopover>,
     /// Active anchored footnote / glossary term popover in the editor, if any.
     pub(crate) definition_popover: Option<crate::definitions::DefinitionPopover>,
+    /// Workspace-scoped human local history snapshots (deduplicated open/save/manual).
+    pub(crate) local_history: crate::local_history::LocalHistoryStore,
+    /// Transient modal state for the Local History Timeline & Three-View Diff overlay.
+    pub(crate) history_ui: crate::local_history::LocalHistoryUiState,
     /// Document glossary blocks (`(DocumentId, block_index)`) currently expanded in Live/Reading view.
     pub(crate) expanded_glossary_blocks: BTreeSet<(DocumentId, usize)>,
     /// Cached workspace-level glossary entries parsed from `.pica-glossary.md`.
@@ -498,6 +502,8 @@ impl WindowSubsystems {
             agent_decorations: AgentDecorationStore::default(),
             quickfix_popover: None,
             definition_popover: None,
+            local_history: crate::local_history::LocalHistoryStore::new(&root, isolated),
+            history_ui: crate::local_history::LocalHistoryUiState::default(),
             expanded_glossary_blocks: BTreeSet::new(),
             workspace_glossary: crate::definitions::load_workspace_glossary(&root),
             table_menu: TableMenuState::new(),
@@ -1375,6 +1381,14 @@ pub(crate) fn poll_all(
                     window.sub.files_panel.sync_open_documents(&state.workspace);
                     if let Some(rel) = state.workspace.document_path(doc_id).cloned() {
                         window.sub.recovery.discard(state.workspace.root(), &rel);
+                        if let Some(doc) = state.workspace.document(doc_id) {
+                            let content = doc.text().to_string();
+                            window.sub.local_history.record(
+                                rel.as_str(),
+                                &content,
+                                crate::local_history::HistoryReason::Saved,
+                            );
+                        }
                     }
                 }
                 Ok(pica_workspace::SaveOutcome::Superseded) => {
@@ -7436,5 +7450,207 @@ pub(crate) fn inline_review_navigate(
         true
     } else {
         false
+    }
+}
+
+/// Opens the Local History Timeline & Three-View Editorial Diff modal for the active document.
+pub(crate) fn open_local_history_dialog(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    _tx: &mut Tx,
+) {
+    let Some(doc_id) = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.pane.tabs().active())
+    else {
+        return;
+    };
+    let Some(rel_path) = state
+        .workspace
+        .document_path(doc_id)
+        .map(|p| p.as_str().to_owned())
+    else {
+        return;
+    };
+    let Some(live_text) = state
+        .workspace
+        .document(doc_id)
+        .map(|d| d.text().to_string())
+    else {
+        return;
+    };
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window
+            .sub
+            .local_history
+            .ensure_baseline(&rel_path, &live_text);
+        let snaps = window.sub.local_history.snapshots(&rel_path);
+        // When the newest snapshot matches the current buffer and an older
+        // version exists, pre-select the previous snapshot so the writer
+        // immediately sees the diff instead of an empty "no changes" stage.
+        let initial_id = if snaps.len() >= 2 && snaps[0].content == live_text {
+            Some(snaps[1].id)
+        } else {
+            snaps.first().map(|s| s.id)
+        };
+        window.sub.history_ui.selected_id = initial_id;
+        window.sub.history_ui.open = true;
+    }
+}
+
+/// Handles user actions inside the Local History Timeline modal.
+pub(crate) fn handle_history_action(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    action: crate::local_history::HistoryAction,
+    tx: &mut Tx,
+) {
+    use crate::local_history::{HistoryAction, HistoryReason, commit_restore};
+
+    match action {
+        HistoryAction::Close => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub.history_ui.open = false;
+            }
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        HistoryAction::Select(id) => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub.history_ui.selected_id = Some(id);
+            }
+        }
+        HistoryAction::SetMode(mode) => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub.history_ui.diff_mode = mode;
+            }
+        }
+        HistoryAction::SaveManualSnapshot => {
+            let Some(doc_id) = state
+                .windows
+                .get(window_key)
+                .and_then(|w| w.pane.tabs().active())
+            else {
+                return;
+            };
+            let Some(rel_path) = state
+                .workspace
+                .document_path(doc_id)
+                .map(|p| p.as_str().to_owned())
+            else {
+                return;
+            };
+            let Some(content) = state
+                .workspace
+                .document(doc_id)
+                .map(|d| d.text().to_string())
+            else {
+                return;
+            };
+            if let Some(w) = state.windows.get_mut(window_key)
+                && let Some(id) =
+                    w.sub
+                        .local_history
+                        .record(&rel_path, &content, HistoryReason::Manual)
+            {
+                w.sub.history_ui.selected_id = Some(id);
+            }
+        }
+        HistoryAction::RestoreHunk { live_range, before } => {
+            let Some((doc_id, pane_id, read_only)) = state.windows.get(window_key).and_then(|w| {
+                let doc_id = w.pane.tabs().active()?;
+                let pane_id = w.pane.pane(doc_id);
+                let ro = state
+                    .workspace
+                    .document(doc_id)
+                    .and_then(|d| pane_id.and_then(|p| d.pane(p)))
+                    .is_some_and(|p| p.projection() == pica_editor::ProjectionPolicy::Reading);
+                Some((doc_id, pane_id, ro))
+            }) else {
+                return;
+            };
+            if read_only {
+                return;
+            }
+            if let (Some(rel_path), Some(current_text)) = (
+                state
+                    .workspace
+                    .document_path(doc_id)
+                    .map(|p| p.as_str().to_owned()),
+                state
+                    .workspace
+                    .document(doc_id)
+                    .map(|d| d.text().to_string()),
+            ) && let Some(w) = state.windows.get_mut(window_key)
+            {
+                let _ = w.sub.local_history.record(
+                    &rel_path,
+                    &current_text,
+                    HistoryReason::BeforeRestore,
+                );
+            }
+            let committed = state
+                .workspace
+                .document_mut(doc_id)
+                .is_some_and(|doc| commit_restore(doc, pane_id, live_range, &before));
+            if committed {
+                sync_windows_after_inline_review(state, &[doc_id]);
+            }
+        }
+        HistoryAction::RestoreFull(snap_id) => {
+            let Some((doc_id, pane_id, read_only)) = state.windows.get(window_key).and_then(|w| {
+                let doc_id = w.pane.tabs().active()?;
+                let pane_id = w.pane.pane(doc_id);
+                let ro = state
+                    .workspace
+                    .document(doc_id)
+                    .and_then(|d| pane_id.and_then(|p| d.pane(p)))
+                    .is_some_and(|p| p.projection() == pica_editor::ProjectionPolicy::Reading);
+                Some((doc_id, pane_id, ro))
+            }) else {
+                return;
+            };
+            if read_only {
+                return;
+            }
+            let Some(rel_path) = state
+                .workspace
+                .document_path(doc_id)
+                .map(|p| p.as_str().to_owned())
+            else {
+                return;
+            };
+            let Some(snap_content) = state
+                .windows
+                .get(window_key)
+                .and_then(|w| w.sub.local_history.find(&rel_path, snap_id))
+                .map(|s| s.content.clone())
+            else {
+                return;
+            };
+            if let Some(current_text) = state
+                .workspace
+                .document(doc_id)
+                .map(|d| d.text().to_string())
+                && let Some(w) = state.windows.get_mut(window_key)
+            {
+                let _ = w.sub.local_history.record(
+                    &rel_path,
+                    &current_text,
+                    HistoryReason::BeforeRestore,
+                );
+            }
+            let committed = state.workspace.document_mut(doc_id).is_some_and(|doc| {
+                let end = doc.text().end().get();
+                commit_restore(doc, pane_id, 0..end, &snap_content)
+            });
+            if committed {
+                sync_windows_after_inline_review(state, &[doc_id]);
+            }
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub.history_ui.open = false;
+            }
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
     }
 }

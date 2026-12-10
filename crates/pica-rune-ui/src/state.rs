@@ -1119,6 +1119,17 @@ impl WindowViewMut<'_> {
             .sub
             .files_panel
             .sync_open_documents(self.workspace);
+        if let (Some(rel), Some(doc)) = (
+            self.workspace.document_path(id),
+            self.workspace.document(id),
+        ) {
+            let rel_path = rel.as_str().to_owned();
+            let content = doc.text().to_string();
+            self.window
+                .sub
+                .local_history
+                .ensure_baseline(&rel_path, &content);
+        }
         self.sync_table_menu(id);
         Ok(id)
     }
@@ -1357,6 +1368,18 @@ impl WindowViewMut<'_> {
             return Err(error.into());
         }
         self.window.status = Some(format!("Saved {}", self.path_text(id)));
+        if let (Some(rel), Some(doc)) = (
+            self.workspace.document_path(id),
+            self.workspace.document(id),
+        ) {
+            let rel_path = rel.as_str().to_owned();
+            let content = doc.text().to_string();
+            self.window.sub.local_history.record(
+                &rel_path,
+                &content,
+                crate::local_history::HistoryReason::Saved,
+            );
+        }
         self.window
             .sub
             .files_panel

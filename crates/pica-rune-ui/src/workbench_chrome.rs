@@ -1249,9 +1249,44 @@ fn render_surface(
                     .map(|(_, pane, _)| pane.projection())
                     .or_else(|| window_view.projection())
                     .unwrap_or(pica_editor::ProjectionPolicy::RawSource);
-                Some(crate::view::projection_control(
-                    window_key, pane_slot, &pfx, proj, theme,
-                ))
+                let proj_ctrl =
+                    crate::view::projection_control(window_key, pane_slot, &pfx, proj, theme);
+                if is_focused {
+                    let k_hist = window_key.to_owned();
+                    let hist_label = tr("history.button");
+                    let hist_btn = row()
+                        .key("history-open-btn")
+                        .role("button")
+                        .label(hist_label.clone())
+                        .focusable(true)
+                        .h(24.0)
+                        .px(7.0)
+                        .gap(4.0)
+                        .items_center()
+                        .radius(5.0)
+                        .cursor(rune::Cursor::Pointer)
+                        .hover(theme.hover)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            crate::workbench_host::open_local_history_dialog(s, &k_hist, tx);
+                        })
+                        .child(icon(&crate::local_history::ICON_HISTORY, 13.0).color(theme.muted))
+                        .child(
+                            text(hist_label)
+                                .font(rune::TextStyle::new(11.5, 460.0).lh(14.0))
+                                .color(theme.muted)
+                                .a11y_hidden(),
+                        );
+                    Some(
+                        row()
+                            .shrink_by(0.0)
+                            .items_center()
+                            .gap(6.0)
+                            .child(hist_btn)
+                            .child(proj_ctrl),
+                    )
+                } else {
+                    Some(proj_ctrl)
+                }
             } else {
                 None
             };
@@ -1849,6 +1884,36 @@ pub(crate) fn mount_overlays(
                 },
             ),
         );
+    }
+
+    // 10a2. Local History Timeline & Three-View Editorial Diff
+    if window.sub.history_ui.open
+        && let Some(doc_id) = window.pane.tabs().active()
+        && let Some(rel_path) = state.workspace.document_path(doc_id)
+        && let Some(doc) = state.workspace.document(doc_id)
+    {
+        let doc_title = rel_path.file_name().to_owned();
+        let live_text = doc.text().to_string();
+        let snapshots = window.sub.local_history.snapshots(rel_path.as_str());
+        let read_only = window
+            .pane
+            .pane(doc_id)
+            .and_then(|pid| doc.pane(pid))
+            .is_some_and(|p| p.projection() == pica_editor::ProjectionPolicy::Reading);
+        let k_hist = window_key.to_owned();
+        overlays.push(crate::local_history::local_history_overlay_view::<
+            WorkbenchState,
+        >(
+            &doc_title,
+            &live_text,
+            snapshots,
+            &window.sub.history_ui,
+            read_only,
+            theme,
+            move |s, action, tx| {
+                crate::workbench_host::handle_history_action(s, &k_hist, action, tx);
+            },
+        ));
     }
 
     // 10b. Discard Recovery Draft Confirmation Dialog

@@ -201,6 +201,80 @@ editor:
     en: "Fast raw mode for oversized single block (%{kb} KiB) — lossless Rope intact"
     zh-CN: "超长单块快速模式（%{kb} KiB）— 原文 Rope 完整保留"
 
+history:
+  button:
+    en: "History"
+    zh-CN: "历史"
+  title:
+    en: "Local History"
+    zh-CN: "本地历史版本"
+  save_snapshot:
+    en: "Save Snapshot"
+    zh-CN: "记录快照"
+  view_inline:
+    en: "Inline"
+    zh-CN: "行内对比"
+  view_split:
+    en: "Split"
+    zh-CN: "左右分栏"
+  view_snapshot:
+    en: "Snapshot"
+    zh-CN: "历史全文"
+  reason_opened:
+    en: "Opened"
+    zh-CN: "打开基线"
+  reason_saved:
+    en: "Saved"
+    zh-CN: "保存快照"
+  reason_manual:
+    en: "Checkpoint"
+    zh-CN: "手动快照"
+  reason_before_restore:
+    en: "Before restore"
+    zh-CN: "还原前备份"
+  just_now:
+    en: "Just now"
+    zh-CN: "刚刚"
+  minutes_ago:
+    en: "%{n}m ago"
+    zh-CN: "%{n} 分钟前"
+  hours_ago:
+    en: "%{n}h ago"
+    zh-CN: "%{n} 小时前"
+  days_ago:
+    en: "%{n}d ago"
+    zh-CN: "%{n} 天前"
+  chars_count:
+    en: "%{count} chars"
+    zh-CN: "%{count} 字"
+  same_as_current:
+    en: "Current"
+    zh-CN: "与当前一致"
+  modified:
+    en: "Modified"
+    zh-CN: "已修改"
+  no_changes:
+    en: "No differences between this snapshot and your current draft."
+    zh-CN: "该历史快照与当前正文完全一致。"
+  section_index:
+    en: "Change #%{n}"
+    zh-CN: "改动 #%{n}"
+  restore_section:
+    en: "Restore section"
+    zh-CN: "恢复此段"
+  restore_version:
+    en: "Restore this version"
+    zh-CN: "恢复此版本"
+  hunks_summary:
+    en: "%{count} changed section(s) vs current draft"
+    zh-CN: "与当前正文共有 %{count} 处段落差异"
+  col_snapshot:
+    en: "Snapshot"
+    zh-CN: "历史版本"
+  col_current:
+    en: "Current"
+    zh-CN: "当前正文"
+
 frontmatter:
   title:
     en: "Metadata"
