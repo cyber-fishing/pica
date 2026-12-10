@@ -531,6 +531,7 @@ pub(crate) struct SettingsPanel {
     usage_insights: crate::usage_stats::UsageInsightsSnapshot,
     stats_refresh_requested: bool,
     media_vault_gc_requested: bool,
+    empty_dirs_clean_requested: bool,
     media_collect_keep_originals: bool,
     media_collect_requested: Option<pica_workspace::CollectDisposition>,
     async_tx: Sender<SettingsAsyncMessage>,
@@ -615,6 +616,7 @@ impl SettingsPanel {
             usage_insights: crate::usage_stats::UsageInsightsSnapshot::default(),
             stats_refresh_requested: false,
             media_vault_gc_requested: false,
+            empty_dirs_clean_requested: false,
             media_collect_keep_originals: false,
             media_collect_requested: None,
             async_tx,
@@ -662,6 +664,16 @@ impl SettingsPanel {
     /// Consumes a pending Media Vault orphan GC request, if any.
     pub(crate) fn take_media_vault_gc_requested(&mut self) -> bool {
         std::mem::take(&mut self.media_vault_gc_requested)
+    }
+
+    /// Flags that the user clicked Clean Up Empty Folders in Settings → Statistics.
+    pub(crate) fn request_clean_empty_dirs(&mut self) {
+        self.empty_dirs_clean_requested = true;
+    }
+
+    /// Consumes a pending empty-folder cleanup request, if any.
+    pub(crate) fn take_clean_empty_dirs_requested(&mut self) -> bool {
+        std::mem::take(&mut self.empty_dirs_clean_requested)
     }
 
     /// Toggles whether consolidating scattered media keeps original files instead of moving them to Trash.
@@ -1864,6 +1876,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         let gc_lens = Rc::clone(&lens);
         let toggle_keep_lens = Rc::clone(&lens);
         let collect_lens = Rc::clone(&lens);
+        let clean_empty_lens = Rc::clone(&lens);
         body = body.child(crate::usage_stats::statistics_section_view(
             panel.usage_insights(),
             theme,
@@ -1871,6 +1884,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
             move |host| gc_lens(host).request_media_vault_gc(),
             move |host| toggle_keep_lens(host).toggle_media_collect_keep_originals(),
             move |host| collect_lens(host).request_media_collect(),
+            move |host| clean_empty_lens(host).request_clean_empty_dirs(),
         ));
     }
     if show(SettingsSection::About) {

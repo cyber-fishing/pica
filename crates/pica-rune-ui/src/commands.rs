@@ -110,6 +110,8 @@ pub enum CommandId {
     InsertMedia,
     /// Consolidate scattered workspace media into `.pica-assets/` and rewrite Markdown links.
     CollectMedia,
+    /// Prune empty folders (including `.DS_Store`-only folders) inside the workspace.
+    CleanEmptyFolders,
     /// Open single-document Export dialog.
     ExportDocument,
     /// Export the workspace as a static website.
@@ -140,7 +142,7 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command in palette order.
-    pub const ALL: [Self; 48] = [
+    pub const ALL: [Self; 49] = [
         Self::Save,
         Self::NewWindow,
         Self::SourceProjection,
@@ -176,6 +178,7 @@ impl CommandId {
         Self::ToggleHighlight,
         Self::InsertMedia,
         Self::CollectMedia,
+        Self::CleanEmptyFolders,
         Self::ExportDocument,
         Self::ExportSite,
         Self::ManageSiteVisibility,
@@ -229,6 +232,7 @@ impl CommandId {
             Self::ToggleHighlight => "editor.highlight",
             Self::InsertMedia => pica_workbench::actions::INSERT_MEDIA_ID,
             Self::CollectMedia => "media.collect",
+            Self::CleanEmptyFolders => "workspace.clean_empty_folders",
             Self::ExportDocument => pica_workbench::actions::EXPORT_DOCUMENT_ID,
             Self::ExportSite => "site.export",
             Self::ManageSiteVisibility => pica_workbench::actions::SITE_TOGGLE_VISIBILITY_ID,
@@ -319,6 +323,7 @@ impl CommandSpec {
             CommandId::OpenSync => Some("activity.sync"),
             CommandId::OpenPublish => Some("activity.publish"),
             CommandId::CollectMedia => Some("media_vault.command_collect"),
+            CommandId::CleanEmptyFolders => Some("workspace_clean.command_title"),
             _ => None,
         };
         key.map_or_else(|| self.title.to_owned(), crate::i18n::tr)
@@ -358,7 +363,7 @@ macro_rules! registry {
 }
 
 /// The closed command registry, in display order.
-pub static COMMANDS: [CommandSpec; 48] = registry![
+pub static COMMANDS: [CommandSpec; 49] = registry![
     Save: "Save", "保存 save persist", "⌘S", "Ctrl+S";
     NewWindow: "New window", "新建窗口 window", "", "";
     SourceProjection: "Source projection", "源码 原文 source raw", "", "";
@@ -394,6 +399,7 @@ pub static COMMANDS: [CommandSpec; 48] = registry![
     ToggleHighlight: "Highlight", "高亮 荧光笔 highlight mark", "⇧⌘H", "Ctrl+Shift+H";
     InsertMedia: "Insert image or media", "插入图片 媒体 音频 视频 insert media image", "", "";
     CollectMedia: "Consolidate scattered media into vault", "收纳 整理 散落 媒体 图片 资源库 collect consolidate vault media", "", "";
+    CleanEmptyFolders: "Clean up empty folders", "清理 空文件夹 空目录 整理 clean empty folders directories prune", "", "";
     ExportDocument: "Export document", "导出文档 pandoc typst pdf docx", "⇧⌘E", "Ctrl+Shift+E";
     ExportSite: "Export website", "导出网站 static site", "", "";
     ManageSiteVisibility: "Manage site visibility", "网站可见性 visibility", "", "";
@@ -452,6 +458,8 @@ pub enum CommandEffect {
     InsertMedia,
     /// Open Settings → Statistics Media Vault consolidation controls.
     CollectMedia,
+    /// Prune empty folders off-thread inside the active workspace.
+    CleanEmptyFolders,
     /// Open single-document Export dialog.
     ExportDocument,
     /// Start Static Site Export flow.
@@ -524,6 +532,7 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
             | CommandId::OpenSync
             | CommandId::OpenPublish
             | CommandId::CollectMedia
+            | CommandId::CleanEmptyFolders
             | CommandId::ExportSite
             | CommandId::ManageSiteVisibility
             | CommandId::PublishSite
@@ -607,6 +616,7 @@ pub fn execute<S: WindowHost>(
                 CommandId::OpenPublish => return Some(CommandEffect::OpenPublish),
                 CommandId::InsertMedia => return Some(CommandEffect::InsertMedia),
                 CommandId::CollectMedia => return Some(CommandEffect::CollectMedia),
+                CommandId::CleanEmptyFolders => return Some(CommandEffect::CleanEmptyFolders),
                 CommandId::ExportDocument => return Some(CommandEffect::ExportDocument),
                 CommandId::ExportSite => return Some(CommandEffect::ExportSite),
                 CommandId::ManageSiteVisibility => {

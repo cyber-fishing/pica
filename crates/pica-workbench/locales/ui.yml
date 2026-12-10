@@ -5148,3 +5148,38 @@ media_vault:
   folder_size_col:
     en: "Size"
     zh-CN: "大小"
+
+workspace_clean:
+  title:
+    en: "Empty Folder Cleanup"
+    zh-CN: "空文件夹清理"
+  menu_item:
+    en: "Clean Up Empty Folders"
+    zh-CN: "清理空文件夹"
+  command_title:
+    en: "Clean up empty folders"
+    zh-CN: "清理空文件夹"
+  button:
+    en: "Clean Up Empty Folders"
+    zh-CN: "清理空文件夹"
+  cleaning:
+    en: "Cleaning…"
+    zh-CN: "正在清理…"
+  status_clean:
+    en: "Clean"
+    zh-CN: "整洁"
+  count_badge:
+    en: "%{count} empty folders"
+    zh-CN: "%{count} 个空文件夹"
+  all_clean:
+    en: "No empty folders found — your workspace tree is tidy."
+    zh-CN: "工作区没有空文件夹，目录结构很整洁。"
+  found_summary:
+    en: "Found %{count} empty folders (e.g. %{sample}), including folders containing only OS metadata (.DS_Store)."
+    zh-CN: "发现 %{count} 个空文件夹（如 %{sample}），含仅剩 .DS_Store 等系统元文件的目录。"
+  toast_done:
+    en: "Removed %{count} empty folders."
+    zh-CN: "已清理 %{count} 个空文件夹。"
+  toast_none:
+    en: "Workspace is already clean — no empty folders found."
+    zh-CN: "没有发现空文件夹，目录结构已整洁。"

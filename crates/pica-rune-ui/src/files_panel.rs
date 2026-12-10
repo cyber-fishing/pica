@@ -114,6 +114,8 @@ pub(crate) enum FilesAction {
     PlayMedia(String),
     /// Open the Folder Browser at `Some(relative_dir)` or `None` (workspace root).
     OpenFolderBrowser(Option<String>),
+    /// Prune empty directories (including `.DS_Store`-only folders) inside the workspace.
+    CleanEmptyFolders,
     /// Export the chosen Markdown file.
     ExportFile(String),
     /// Export the workspace as a static website.
@@ -2457,7 +2459,11 @@ fn build_workspace_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                 p.workspace_menu_open = false;
                 p.refresh(ws);
             }),
-        );
+        )
+        .item(hooks.action_item(
+            tr("workspace_clean.menu_item"),
+            FilesAction::CleanEmptyFolders,
+        ));
 
     if let Some(selected) = panel.selected.clone() {
         let ed_move = hooks.edit.clone();

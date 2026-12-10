@@ -11,7 +11,7 @@ mod output;
 use std::io::{BufRead, Write};
 
 pub use cli::{
-    BackupAction, BackupArgs, CallArgs, CheckArgs, Cli, Command, ConflictPolicyArg,
+    BackupAction, BackupArgs, CallArgs, CheckArgs, CleanArgs, Cli, Command, ConflictPolicyArg,
     ControlConnArgs, DocAction, DocArgs, ExportArgs, ExportSiteArgs, FormatArgs, ModeArg, OpenArgs,
     OutputFormat, ProjectionArg, ProposalAction, ProposalArgs, PublishSiteArgs, SearchArgs,
     SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction, StyleArgs, TargetFormat,
@@ -48,5 +48,6 @@ pub fn run(
         Command::Search(args) => commands::search::run(args, output),
         Command::Backup(args) => commands::backup::run(args, output),
         Command::Media(args) => commands::media::run(args, output),
+        Command::Clean(args) => commands::clean::run(args, output),
     }
 }

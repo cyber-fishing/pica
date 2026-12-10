@@ -1084,6 +1084,10 @@ pub(crate) fn poll_all(
             );
             changed = true;
         }
+        if window.settings_panel.take_clean_empty_dirs_requested() {
+            window.sub.workspace_stats.start_clean_empty_dirs();
+            changed = true;
+        }
         if let Some(disposition) = window.settings_panel.take_media_collect_requested() {
             let open_docs: Vec<(WorkspacePath, String)> = state
                 .workspace
@@ -1223,6 +1227,67 @@ pub(crate) fn poll_all(
             window.sub.workspace_stats.refresh();
             deferred_toasts.push(media_collect_completion_toast(&final_report));
         }
+        if let Some(empty_outcome) = window.sub.workspace_stats.poll_clean_empty_dirs() {
+            changed = true;
+            window.sub.files_panel.refresh(&state.workspace);
+            let cur_folder = window.sub.folder_browser.folder.clone();
+            if !cur_folder.is_empty() && !state.workspace.root().join(&cur_folder).is_dir() {
+                let mut surviving = cur_folder.as_str();
+                while !surviving.is_empty() && !state.workspace.root().join(surviving).is_dir() {
+                    surviving = surviving.rsplit_once('/').map_or("", |(parent, _)| parent);
+                }
+                window
+                    .sub
+                    .folder_browser
+                    .open_folder(&state.workspace, surviving);
+            } else {
+                window.sub.folder_browser.refresh(&state.workspace);
+            }
+            window.sub.workspace_stats.refresh();
+            match empty_outcome {
+                Ok(report) if !report.removed_dirs.is_empty() => {
+                    let msg = crate::i18n::text(
+                        "workspace_clean.toast_done",
+                        &[("count".to_owned(), report.removed_dirs.len().to_string())],
+                        &format!("Removed {} empty folders.", report.removed_dirs.len()),
+                    );
+                    let description = if report.warnings.is_empty() {
+                        None
+                    } else {
+                        Some(report.warnings.join(" · "))
+                    };
+                    deferred_toasts.push(ToastItem {
+                        severity: if report.warnings.is_empty() {
+                            ToastSeverity::Success
+                        } else {
+                            ToastSeverity::Warning
+                        },
+                        title: msg,
+                        description,
+                        action: None,
+                        duration_secs: None,
+                    });
+                }
+                Ok(_) => {
+                    deferred_toasts.push(ToastItem {
+                        severity: ToastSeverity::Info,
+                        title: crate::i18n::tr("workspace_clean.toast_none"),
+                        description: None,
+                        action: None,
+                        duration_secs: None,
+                    });
+                }
+                Err(err) => {
+                    deferred_toasts.push(ToastItem {
+                        severity: ToastSeverity::Error,
+                        title: err,
+                        description: None,
+                        action: None,
+                        duration_secs: None,
+                    });
+                }
+            }
+        }
         if let Some(gc_outcome) = window.sub.workspace_stats.poll_media_gc() {
             changed = true;
             window.sub.workspace_stats.refresh();
@@ -1280,6 +1345,7 @@ pub(crate) fn poll_all(
                 window.sub.workspace_stats.is_scanning(),
                 window.sub.workspace_stats.is_gc_running(),
                 window.sub.workspace_stats.is_collect_running(),
+                window.sub.workspace_stats.is_empty_clean_running(),
                 window.sub.workspace_stats.collect_progress().cloned(),
                 window.settings_panel.media_collect_keep_originals(),
                 active_doc_name,
@@ -2614,6 +2680,11 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::CollectMedia => {
             open_statistics_section(state, window_key, tx);
         }
+        CommandEffect::CleanEmptyFolders => {
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.workspace_stats.start_clean_empty_dirs();
+            }
+        }
         CommandEffect::ExportDocument => open_export_for_active(state, window_key),
         CommandEffect::ExportSite => start_site_export(state, window_key, tx),
         CommandEffect::ManageSiteVisibility => {
@@ -3063,6 +3134,11 @@ pub(crate) fn dispatch_files_action(
             }
         }
         FilesAction::ExportSite => start_site_export(state, window_key, tx),
+        FilesAction::CleanEmptyFolders => {
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.workspace_stats.start_clean_empty_dirs();
+            }
+        }
         FilesAction::PublishSite => open_publish_wizard(state, window_key, None),
         FilesAction::PublishGitHubDocs => start_github_docs_publish(state, window_key),
         FilesAction::ToggleSiteVisibility(_) | FilesAction::FilesMutated => {
@@ -7844,6 +7920,7 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
         window.sub.workspace_stats.is_scanning(),
         window.sub.workspace_stats.is_gc_running(),
         window.sub.workspace_stats.is_collect_running(),
+        window.sub.workspace_stats.is_empty_clean_running(),
         window.sub.workspace_stats.collect_progress().cloned(),
         window.settings_panel.media_collect_keep_originals(),
         active_doc_name,

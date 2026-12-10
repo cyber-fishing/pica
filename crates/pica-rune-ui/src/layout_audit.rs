@@ -3485,3 +3485,92 @@ fn audit_scattered_media_banner_settings_card_and_undoable_consolidation() {
         "undo must restore original link in one step: {undone_open}"
     );
 }
+
+#[test]
+fn audit_empty_folder_cleanup_card_and_off_thread_prune() {
+    let (_tmp, state) = make_audit_workspace(
+        &[("notes/keep.md", "# 保留笔记\n\n正文内容。\n")],
+        "notes/keep.md",
+        |_| {},
+    );
+    let ws_root = state.workspace.root().to_path_buf();
+    std::fs::create_dir_all(ws_root.join("archive/2024")).unwrap();
+    std::fs::write(ws_root.join("archive/.DS_Store"), b"finder").unwrap();
+    std::fs::create_dir_all(ws_root.join("notes/empty-drafts")).unwrap();
+
+    let mut rt = boot_strict(state, (1280.0, 820.0), true);
+    rt.frame(1.0 / 60.0);
+
+    // Open Settings -> Statistics and wait for background scan to surface empty folders card.
+    rt.click(crate::workbench_chrome::ACTIVITY_SETTINGS_KEY);
+    rt.frame(1.0 / 60.0);
+    rt.click("settings-nav-statistics");
+    let scan_deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < scan_deadline {
+        rt.frame(1.0 / 60.0);
+        if rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("stats-empty-dirs-card"))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("stats-empty-dirs-card")),
+        "Settings -> Statistics must render Empty Folder Cleanup card"
+    );
+    audit_runtime(&rt).assert_clean("stats-empty-dirs-dark");
+
+    // Light mode layout audit as well.
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .set_theme(pica_settings::ThemeSetting::Light);
+    });
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("stats-empty-dirs-light");
+
+    // Trigger cleanup off-thread and confirm empty directories vanish while real notes remain!
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .request_clean_empty_dirs();
+    });
+    let clean_deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < clean_deadline {
+        rt.frame(1.0 / 60.0);
+        let rescan_clean = !ws_root.join("archive").exists()
+            && !ws_root.join("notes/empty-drafts").exists()
+            && rt
+                .state
+                .windows
+                .get(MAIN_WINDOW_KEY)
+                .and_then(|w| w.sub.workspace_stats.latest())
+                .and_then(|s| s.empty_dirs.as_ref())
+                .is_some_and(pica_workspace::EmptyDirsPlan::is_empty);
+        if rescan_clean {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        !ws_root.join("archive").exists(),
+        "nested empty tree with .DS_Store must be pruned"
+    );
+    assert!(
+        !ws_root.join("notes/empty-drafts").exists(),
+        "empty subfolder under real notes dir must be pruned"
+    );
+    assert!(
+        ws_root.join("notes/keep.md").is_file(),
+        "real Markdown notes must stay untouched"
+    );
+}

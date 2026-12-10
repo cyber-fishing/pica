@@ -7,6 +7,7 @@
 mod asset;
 mod atomic;
 mod changes;
+mod cleanup;
 mod diagnostics;
 mod disk;
 mod embedded;
@@ -51,6 +52,7 @@ pub use asset::{
     plan_media_collection, scan_media_vault,
 };
 pub use changes::FileChanges;
+pub use cleanup::{EmptyDirsPlan, EmptyDirsReport, prune_empty_dirs, scan_empty_dirs};
 pub use diagnostics::{
     PreparedSafeFix, WorkspaceDiagnosticFile, WorkspaceDiagnosticReport,
     WorkspaceDiagnosticsCancel, WorkspaceDiagnosticsSnapshot, WorkspaceFixError,

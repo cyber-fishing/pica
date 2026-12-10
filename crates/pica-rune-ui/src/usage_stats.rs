@@ -21,11 +21,11 @@ use chrono::{Duration as ChronoDuration, Local};
 use pica_buffer::Revision;
 use pica_settings::user_data_dir;
 use pica_workspace::{
-    CollectDisposition, CollectProgress, DocumentId, MANAGED_MEDIA_DIR, MediaCollectPlan,
-    MediaCollectReport, MediaGcReport, MediaVaultReport, VaultKindStats, WorkspaceConfig,
-    WorkspacePath, collect_scattered_media_with_progress,
+    CollectDisposition, CollectProgress, DocumentId, EmptyDirsPlan, EmptyDirsReport,
+    MANAGED_MEDIA_DIR, MediaCollectPlan, MediaCollectReport, MediaGcReport, MediaVaultReport,
+    VaultKindStats, WorkspaceConfig, WorkspacePath, collect_scattered_media_with_progress,
     finalize_collected_originals_with_protected, gc_media_vault, plan_media_collection,
-    scan_media_vault,
+    prune_empty_dirs, scan_empty_dirs, scan_media_vault,
 };
 use rune::{Cursor, El, Icon, TextStyle, Waker, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Spinner};
@@ -197,6 +197,7 @@ pub(crate) struct WorkspaceStats {
     pub truncated: bool,
     pub media_vault: Option<MediaVaultReport>,
     pub scattered_media: Option<MediaCollectPlan>,
+    pub empty_dirs: Option<EmptyDirsPlan>,
 }
 
 impl WorkspaceStats {
@@ -334,6 +335,7 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
         scan_media_vault(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
     stats.scattered_media =
         plan_media_collection(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
+    stats.empty_dirs = scan_empty_dirs(root).ok();
     stats
 }
 
@@ -357,11 +359,14 @@ pub(crate) struct WorkspaceStatsHost {
     collect_progress_rx: Receiver<CollectProgress>,
     finalize_tx: Sender<MediaCollectReport>,
     finalize_rx: Receiver<MediaCollectReport>,
+    empty_clean_tx: Sender<Result<EmptyDirsReport, String>>,
+    empty_clean_rx: Receiver<Result<EmptyDirsReport, String>>,
     waker: Option<Waker>,
     generation: u64,
     scanning: bool,
     gc_running: bool,
     collect_running: bool,
+    empty_clean_running: bool,
     collect_progress: Option<CollectProgress>,
     latest: Option<WorkspaceStats>,
 }
@@ -375,6 +380,7 @@ impl WorkspaceStatsHost {
         let (collect_tx, collect_rx) = mpsc::channel();
         let (collect_progress_tx, collect_progress_rx) = mpsc::channel();
         let (finalize_tx, finalize_rx) = mpsc::channel();
+        let (empty_clean_tx, empty_clean_rx) = mpsc::channel();
         Self {
             root,
             tx,
@@ -387,11 +393,14 @@ impl WorkspaceStatsHost {
             collect_progress_rx,
             finalize_tx,
             finalize_rx,
+            empty_clean_tx,
+            empty_clean_rx,
             waker: None,
             generation: 0,
             scanning: false,
             gc_running: false,
             collect_running: false,
+            empty_clean_running: false,
             collect_progress: None,
             latest: None,
         }
@@ -598,6 +607,40 @@ impl WorkspaceStatsHost {
         self.collect_running
     }
 
+    /// Starts an off-thread empty-folder pruning job strictly inside the workspace root.
+    pub(crate) fn start_clean_empty_dirs(&mut self) {
+        if self.empty_clean_running {
+            return;
+        }
+        self.empty_clean_running = true;
+        let root = self.root.clone();
+        let tx = self.empty_clean_tx.clone();
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-clean-empty-dirs", move || {
+            let result = prune_empty_dirs(&root, false).map_err(|err| err.to_string());
+            let _ = tx.send(result);
+            if let Some(waker) = waker {
+                waker();
+            }
+        });
+    }
+
+    /// Drains a completed background empty-folder cleanup run.
+    pub(crate) fn poll_clean_empty_dirs(&mut self) -> Option<Result<EmptyDirsReport, String>> {
+        let mut latest = None;
+        while let Ok(outcome) = self.empty_clean_rx.try_recv() {
+            self.empty_clean_running = false;
+            latest = Some(outcome);
+        }
+        latest
+    }
+
+    /// Whether an empty-folder cleanup job is currently running.
+    #[must_use]
+    pub(crate) const fn is_empty_clean_running(&self) -> bool {
+        self.empty_clean_running
+    }
+
     /// Starts an initial scan only if no scan has completed or is in flight yet.
     pub(crate) fn ensure_scanned(&mut self) {
         if self.latest.is_none() && !self.scanning {
@@ -704,6 +747,7 @@ pub(crate) struct UsageInsightsSnapshot {
     pub workspace_scanning: bool,
     pub media_gc_running: bool,
     pub media_collect_running: bool,
+    pub empty_clean_running: bool,
     pub media_collect_progress: Option<CollectProgress>,
     pub media_collect_keep_originals: bool,
     pub active_doc_name: Option<String>,
@@ -837,6 +881,7 @@ impl AppUsageTracker {
         workspace_scanning: bool,
         media_gc_running: bool,
         media_collect_running: bool,
+        empty_clean_running: bool,
         media_collect_progress: Option<CollectProgress>,
         media_collect_keep_originals: bool,
         active_doc_name: Option<String>,
@@ -898,6 +943,7 @@ impl AppUsageTracker {
             workspace_scanning,
             media_gc_running,
             media_collect_running,
+            empty_clean_running,
             media_collect_progress,
             media_collect_keep_originals,
             active_doc_name,
@@ -1126,6 +1172,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
     on_gc_media: impl Fn(&mut S) + 'static,
     on_toggle_keep_originals: impl Fn(&mut S) + 'static,
     on_collect_media: impl Fn(&mut S) + 'static,
+    on_clean_empty_dirs: impl Fn(&mut S) + 'static,
 ) -> El {
     let kit = theme.kit();
     let ws = snap.workspace.as_ref();
@@ -1407,6 +1454,15 @@ pub(crate) fn statistics_section_view<S: 'static>(
         content = content.child(media_and_storage_card(w, theme));
         if let Some(card) = vault_card_slot.take() {
             content = content.child(card);
+        }
+        if let Some(empty_plan) = w.empty_dirs.as_ref() {
+            content = content.child(empty_dirs_card(
+                empty_plan,
+                snap.empty_clean_running,
+                theme,
+                &kit,
+                on_clean_empty_dirs,
+            ));
         }
     }
 
@@ -2132,6 +2188,109 @@ fn media_vault_card<S: 'static>(
     card
 }
 
+fn empty_dirs_card<S: 'static>(
+    plan: &EmptyDirsPlan,
+    running: bool,
+    theme: WorkbenchTheme,
+    kit: &rune_kit::Kit,
+    on_clean_empty_dirs: impl Fn(&mut S) + 'static,
+) -> El {
+    let count = plan.empty_dirs.len();
+    let count_badge = if count == 0 {
+        tr("workspace_clean.status_clean")
+    } else {
+        i18n_text(
+            "workspace_clean.count_badge",
+            &[("count".to_owned(), count.to_string())],
+            &format!("{count} empty folders"),
+        )
+    };
+    let description = if count == 0 {
+        tr("workspace_clean.all_clean")
+    } else {
+        let sample = plan
+            .top_level_empty_dirs
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ");
+        i18n_text(
+            "workspace_clean.found_summary",
+            &[
+                ("count".to_owned(), count.to_string()),
+                ("sample".to_owned(), sample.clone()),
+            ],
+            &format!(
+                "Found {count} empty folders ({sample}), including folders containing only OS metadata (.DS_Store)."
+            ),
+        )
+    };
+    let btn_label = if running {
+        tr("workspace_clean.cleaning")
+    } else {
+        tr("workspace_clean.button")
+    };
+
+    col()
+        .key("stats-empty-dirs-card")
+        .w_full()
+        .min_w(0.0)
+        .px(14.0)
+        .py(12.0)
+        .gap(10.0)
+        .radius(8.0)
+        .fill(theme.sunken)
+        .border(1.0, theme.rule.alpha(0.75))
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    text(tr("workspace_clean.title"))
+                        .font(TextStyle::new(12.0, 560.0).lh(16.0))
+                        .color(theme.ink),
+                )
+                .child(
+                    text(count_badge)
+                        .font(TextStyle::new(11.0, 460.0).lh(15.0).mono())
+                        .color(if count > 0 { theme.accent } else { theme.muted }),
+                ),
+        )
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    text(description)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                        .color(theme.muted)
+                        .wrap(),
+                )
+                .child(
+                    Button::new(btn_label)
+                        .variant(if count > 0 {
+                            ButtonVariant::Submit
+                        } else {
+                            ButtonVariant::Outline
+                        })
+                        .control_size(ControlSize::Small)
+                        .disabled(running || count == 0)
+                        .on_press(on_clean_empty_dirs)
+                        .build(kit)
+                        .key("stats-clean-empty-dirs-btn"),
+                ),
+        )
+}
+
 /// Formats a live [`CollectProgress`] phase into a localized status string.
 #[must_use]
 pub(crate) fn format_collect_progress(progress: &CollectProgress) -> String {
@@ -2366,7 +2525,7 @@ mod tests {
 
         // Reopen: total_opens increments to 2, lifetime processed lines preserved!
         let t2 = AppUsageTracker::load_at(file);
-        let snap = t2.snapshot(None, false, false, false, None, false, None, None);
+        let snap = t2.snapshot(None, false, false, false, false, None, false, None, None);
         assert_eq!(snap.total_opens, 2);
         assert_eq!(snap.today_opens, 2);
         assert_eq!(snap.active_days, 1);

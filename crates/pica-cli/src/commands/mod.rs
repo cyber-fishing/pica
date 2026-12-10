@@ -4,6 +4,7 @@ use std::process::ExitCode;
 
 pub mod backup;
 pub mod check;
+pub mod clean;
 pub mod control;
 pub mod export;
 pub mod export_site;

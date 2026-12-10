@@ -50,6 +50,8 @@ pub enum Command {
     Backup(BackupArgs),
     /// Inspect, garbage-collect, and assign publish URLs for the unified media vault (`.pica-assets`).
     Media(MediaArgs),
+    /// Remove empty folders (including nested empty chains and `.DS_Store`-only folders) inside a workspace.
+    Clean(CleanArgs),
 }
 
 /// Exit codes of `pica search`, shown by `pica search --help`.
@@ -961,6 +963,20 @@ pub enum MediaAction {
         #[arg(long)]
         dry_run: bool,
     },
+}
+
+/// Arguments of `pica clean`.
+#[derive(Debug, Args)]
+pub struct CleanArgs {
+    /// Workspace root to prune empty directories inside (default: current directory).
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Preview which empty folders would be removed without touching disk.
+    #[arg(long)]
+    pub dry_run: bool,
+    /// Output format (`text` or `json`).
+    #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
 }
 
 /// Parses a whole number of at least 1.
