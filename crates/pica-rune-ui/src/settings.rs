@@ -516,7 +516,6 @@ pub(crate) struct SettingsPanel {
     search: TextEdit,
     active_section: Option<SettingsSection>,
     auto_save_delay: TextEdit,
-    asset_directory: TextEdit,
     feishu_cli_path: TextEdit,
     keybindings: SharedKeybindings,
     recorders: BTreeMap<String, ShortcutRecorderState>,
@@ -575,7 +574,6 @@ impl SettingsPanel {
         let target = crate::style_customizer::SyntaxStyleTarget::default();
         let (hex_fg, hex_bg, hex_accent) = target_hex_strings(target, &committed.styles);
         let auto_save_delay = TextEdit::new(committed.files.auto_save_delay_ms.to_string());
-        let asset_directory = TextEdit::new(committed.files.asset_directory.clone());
         let feishu_cli_path = TextEdit::new(committed.feishu.cli_path.clone());
         let (recorders, recorders_generation) = {
             let kb = keybindings.borrow();
@@ -601,7 +599,6 @@ impl SettingsPanel {
             search: TextEdit::default(),
             active_section: None,
             auto_save_delay,
-            asset_directory,
             feishu_cli_path,
             keybindings,
             recorders,
@@ -794,16 +791,6 @@ impl SettingsPanel {
     /// Mutable auto-save delay text model.
     pub(crate) fn auto_save_delay_edit(&mut self) -> &mut TextEdit {
         &mut self.auto_save_delay
-    }
-
-    /// Asset directory text model.
-    pub(crate) fn asset_directory_text(&self) -> &TextEdit {
-        &self.asset_directory
-    }
-
-    /// Mutable asset directory text model.
-    pub(crate) fn asset_directory_edit(&mut self) -> &mut TextEdit {
-        &mut self.asset_directory
     }
 
     /// Feishu CLI executable path text model.
@@ -1560,7 +1547,7 @@ impl SettingsPanel {
                         self.auto_save_delay.text.trim()
                     )
                 })?;
-        next.files.asset_directory = self.asset_directory.text.trim().to_owned();
+        next.files.asset_directory = pica_workspace::MANAGED_MEDIA_DIR.to_owned();
         next.git = self.draft.git;
         next.mcp = self.draft.mcp.clone();
         next.feishu.cli_path = self.feishu_cli_path.text.trim().to_owned();
@@ -1598,7 +1585,6 @@ impl SettingsPanel {
         self.sync_style_hex_fields();
         self.style_toml_error = None;
         self.auto_save_delay = TextEdit::new(self.draft.files.auto_save_delay_ms.to_string());
-        self.asset_directory = TextEdit::new(self.draft.files.asset_directory.clone());
         self.feishu_cli_path = TextEdit::new(self.draft.feishu.cli_path.clone());
     }
 

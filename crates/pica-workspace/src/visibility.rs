@@ -23,23 +23,30 @@ use crate::session::WorkspaceConfig;
 /// Name of the version-control directory that is never listed.
 pub(crate) const GIT_DIR: &str = ".git";
 
-/// Cache paths are outside the document set even when hidden files are shown.
+/// Cache paths (`.pica-cache` at any depth) are outside the document set even
+/// when hidden files are shown.
 pub(crate) fn is_workspace_cache(root: &Path, path: &Path) -> bool {
-    path.strip_prefix(root)
-        .ok()
-        .and_then(|path| path.components().next())
-        .and_then(|component| component.as_os_str().to_str())
-        .is_some_and(|component| component.eq_ignore_ascii_case(crate::WORKSPACE_CACHE_DIR))
+    path.strip_prefix(root).ok().is_some_and(|rel| {
+        rel.components().any(|component| {
+            component
+                .as_os_str()
+                .to_str()
+                .is_some_and(|part| part.eq_ignore_ascii_case(crate::WORKSPACE_CACHE_DIR))
+        })
+    })
 }
 
-/// The unified managed media vault (`.pica-assets`) is hidden from interactive
-/// note folders so note directories stay free of image/audio/video clutter.
+/// The unified managed media vault (`.pica-assets` at any depth) is hidden from
+/// interactive note folders so note directories stay free of image/audio/video clutter.
 pub(crate) fn is_managed_media_dir(root: &Path, path: &Path) -> bool {
-    path.strip_prefix(root)
-        .ok()
-        .and_then(|path| path.components().next())
-        .and_then(|component| component.as_os_str().to_str())
-        .is_some_and(|component| component.eq_ignore_ascii_case(crate::MANAGED_MEDIA_DIR))
+    path.strip_prefix(root).ok().is_some_and(|rel| {
+        rel.components().any(|component| {
+            component
+                .as_os_str()
+                .to_str()
+                .is_some_and(|part| part.eq_ignore_ascii_case(crate::MANAGED_MEDIA_DIR))
+        })
+    })
 }
 
 /// The ignore rules that live in one directory.

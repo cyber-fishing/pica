@@ -23,7 +23,8 @@ const SNAPSHOTS_PREFIX: &str = "snapshots/";
 const BLOBS_PREFIX: &str = "blobs/";
 
 /// Local cache of `(rel_path -> (size, mtime_secs, sha256))` stored in
-/// `.pica-cache/sync-index.json` so re-scanning thousands of images takes ms.
+/// Pica's OS application data directory (`sync-cache/<workspace-hash>/`) so
+/// re-scanning thousands of images takes ms without cluttering the notes folder.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct LocalHashIndex {
     entries: BTreeMap<String, CachedHash>,
@@ -37,7 +38,7 @@ struct CachedHash {
 }
 
 /// Local sync state (last synced snapshot baseline + known uploaded blobs) stored
-/// in `.pica-cache/sync-state.json`.
+/// in Pica's OS application data directory (`sync-cache/<workspace-hash>/`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct LocalSyncState {
     repo_id: String,
@@ -747,12 +748,27 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn cache_dir(&self) -> PathBuf {
+        let canon = fs::canonicalize(self.workspace_root)
+            .unwrap_or_else(|_| self.workspace_root.to_path_buf());
+        let ws_hash = &sha256_hex(canon.to_string_lossy().as_bytes())[..16];
+        let primary = sync_app_cache_root().join(ws_hash);
+        if fs::create_dir_all(&primary).is_ok() {
+            return primary;
+        }
+        let fallback = std::env::temp_dir().join("pica-sync-cache").join(ws_hash);
+        let _ = fs::create_dir_all(&fallback);
+        fallback
+    }
+
+    fn legacy_cache_dir(&self) -> PathBuf {
         self.workspace_root.join(".pica-cache")
     }
 
     fn load_hash_index(&self) -> LocalHashIndex {
-        let path = self.cache_dir().join("sync-index.json");
-        fs::read(&path)
+        let primary = self.cache_dir().join("sync-index.json");
+        let legacy = self.legacy_cache_dir().join("sync-index.json");
+        fs::read(&primary)
+            .or_else(|_| fs::read(&legacy))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
@@ -771,8 +787,10 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn load_local_state(&self) -> LocalSyncState {
-        let path = self.cache_dir().join("sync-state.json");
-        fs::read(&path)
+        let primary = self.cache_dir().join("sync-state.json");
+        let legacy = self.legacy_cache_dir().join("sync-state.json");
+        fs::read(&primary)
+            .or_else(|_| fs::read(&legacy))
             .ok()
             .and_then(|b| serde_json::from_slice::<LocalSyncState>(&b).ok())
             .filter(|s| s.repo_id == self.config.repo_id)
@@ -794,6 +812,31 @@ impl<'a> SyncEngine<'a> {
             }
         }
     }
+}
+
+fn sync_app_cache_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("PICA_DATA_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir).join("sync-cache");
+    }
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|home| home.join("Library").join("Application Support"));
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".local").join("share"))
+        });
+    base.unwrap_or_else(std::env::temp_dir)
+        .join("pica")
+        .join("sync-cache")
 }
 
 fn blob_object_key(sha256: &str) -> String {

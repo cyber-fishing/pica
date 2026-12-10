@@ -4069,7 +4069,7 @@ fn handle_editor_media_import(
     origin: pica_workspace::AssetOrigin,
     tx: &mut Tx,
 ) {
-    let Some((doc_id, pane_id, doc_path, note_media, asset_dir)) =
+    let Some((doc_id, pane_id, doc_path, note_media)) =
         state.windows.get(window_key).and_then(|w| {
             let doc_id = w.pane.tabs().active()?;
             let pane_id = w.pane.pane(doc_id)?;
@@ -4080,7 +4080,6 @@ fn handle_editor_media_import(
                 pane_id,
                 doc_path,
                 applied.plugins.enabled(plugin_ids::NOTE_MEDIA),
-                applied.files.asset_directory,
             ))
         })
     else {
@@ -4104,7 +4103,7 @@ fn handle_editor_media_import(
             doc_id,
             pane_id,
             doc_path,
-            &asset_dir,
+            pica_workspace::MANAGED_MEDIA_DIR,
             track,
             partitioned.media,
             origin,

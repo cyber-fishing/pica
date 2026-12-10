@@ -120,7 +120,7 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
                     doc_id,
                     pane_id,
                     doc_path,
-                    &applied.files.asset_directory,
+                    pica_workspace::MANAGED_MEDIA_DIR,
                     track,
                     png_bytes,
                 )

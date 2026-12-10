@@ -467,7 +467,7 @@ pub(crate) fn files_section<S: 'static>(
         },
     );
 
-    let mut block = section_block(
+    section_block(
         tr("settings.section_files"),
         tr("settings.section_files_description"),
         theme,
@@ -487,34 +487,7 @@ pub(crate) fn files_section<S: 'static>(
         tr("settings.auto_save_delay_range"),
         delay_input,
         theme,
-    ));
-
-    if panel.draft().plugins.enabled(plugin_ids::NOTE_MEDIA) {
-        let asset_input = styled_input(
-            "settings-asset-directory",
-            tr("settings.asset_directory"),
-            panel.asset_directory_text(),
-            InputMode::Text,
-            180.0,
-            theme,
-            {
-                let l = Rc::clone(&lens);
-                move |host| l(host).asset_directory_edit()
-            },
-            {
-                let l = Rc::clone(&lens);
-                move |host| {
-                    l(host).preview_draft();
-                }
-            },
-        );
-        block = block.child(labeled_row(
-            tr("settings.asset_directory"),
-            asset_input,
-            theme,
-        ));
-    }
-    block
+    ))
 }
 
 /// Builds the Export section (bundled Pandoc/Typst health check + last publish status).
@@ -910,11 +883,11 @@ pub(crate) fn plugins_section<S: 'static>(
                             "settings.note_media_assets_hint",
                             &[(
                                 "dir".to_owned(),
-                                panel.draft().files.asset_directory.clone(),
+                                pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
                             )],
                             &format!(
-                                "Assets are stored under “{}” (editable in Files).",
-                                panel.draft().files.asset_directory
+                                "Media files are managed automatically under “{}” (images / audio / video).",
+                                pica_workspace::MANAGED_MEDIA_DIR
                             ),
                         );
                         card = card.child(text(hint).font(theme.detail).color(theme.muted).wrap());

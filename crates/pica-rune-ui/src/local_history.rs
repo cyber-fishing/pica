@@ -107,22 +107,36 @@ pub(crate) struct LocalHistoryUiState {
     pub diff_mode: HistoryDiffMode,
 }
 
-/// Workspace-scoped local history timeline store (persisted under
-/// `.pica-cache/history/` when non-isolated; strictly in-memory when isolated).
+/// Workspace-scoped local history timeline store (persisted under Pica's OS
+/// application data directory `user_data_dir()/history/<workspace-hash>/` so it
+/// never clutters the user's notes folder; strictly in-memory when isolated).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LocalHistoryStore {
     cache_dir: Option<PathBuf>,
+    legacy_dir: Option<PathBuf>,
     next_id: u64,
     by_path: BTreeMap<String, Vec<HistorySnapshot>>,
 }
 
 impl LocalHistoryStore {
-    /// Creates a new store backed by `<workspace>/.pica-cache/history` unless `isolated`.
+    /// Creates a new store backed by Pica's user data directory (keyed by
+    /// workspace hash) unless `isolated`, keeping the notes folder free of
+    /// `.pica-cache` clutter.
     #[must_use]
     pub(crate) fn new(workspace_root: &Path, isolated: bool) -> Self {
-        let cache_dir = (!isolated).then(|| workspace_root.join(".pica-cache").join("history"));
+        let (cache_dir, legacy_dir) = if isolated {
+            (None, None)
+        } else {
+            let canon = std::fs::canonicalize(workspace_root)
+                .unwrap_or_else(|_| workspace_root.to_path_buf());
+            let ws_hash = fnv1a_hex(canon.to_string_lossy().as_bytes());
+            let primary = pica_settings::user_data_dir().join("history").join(ws_hash);
+            let legacy = workspace_root.join(".pica-cache").join("history");
+            (Some(primary), Some(legacy))
+        };
         Self {
             cache_dir,
+            legacy_dir,
             next_id: 1,
             by_path: BTreeMap::new(),
         }
@@ -193,10 +207,14 @@ impl LocalHistoryStore {
         if self.by_path.contains_key(rel_path) {
             return;
         }
-        let Some(path) = self.storage_file(rel_path) else {
-            return;
-        };
-        if let Ok(bytes) = std::fs::read(&path)
+        let bytes = self
+            .storage_file(rel_path)
+            .and_then(|p| std::fs::read(p).ok())
+            .or_else(|| {
+                self.legacy_storage_file(rel_path)
+                    .and_then(|p| std::fs::read(p).ok())
+            });
+        if let Some(bytes) = bytes
             && let Ok(loaded) = serde_json::from_slice::<Vec<HistorySnapshot>>(&bytes)
         {
             if let Some(max_id) = loaded.iter().map(|s| s.id).max() {
@@ -226,13 +244,22 @@ impl LocalHistoryStore {
 
     fn storage_file(&self, rel_path: &str) -> Option<PathBuf> {
         let dir = self.cache_dir.as_ref()?;
-        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-        for b in rel_path.as_bytes() {
-            hash ^= u64::from(*b);
-            hash = hash.wrapping_mul(0x0100_0000_01b3);
-        }
-        Some(dir.join(format!("{hash:016x}.json")))
+        Some(dir.join(format!("{}.json", fnv1a_hex(rel_path.as_bytes()))))
     }
+
+    fn legacy_storage_file(&self, rel_path: &str) -> Option<PathBuf> {
+        let dir = self.legacy_dir.as_ref()?;
+        Some(dir.join(format!("{}.json", fnv1a_hex(rel_path.as_bytes()))))
+    }
+}
+
+fn fnv1a_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
 }
 
 fn now_unix_secs() -> u64 {

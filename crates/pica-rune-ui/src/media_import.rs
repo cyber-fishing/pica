@@ -1,7 +1,7 @@
 //! Background media import pipeline for clipboard images, file pickers, and
 //! external OS file drops (`on_drop_files`).
 //!
-//! Files are copied & content-hashed into `settings.files.asset_directory` off
+//! Files are copied & content-hashed into `.pica-assets/{images,audio,video}/` off
 //! the UI thread via `pica_workspace::AssetStore`, with `DocumentSession::track`
 //! anchoring the insertion range across concurrent user edits and undo/redo.
 

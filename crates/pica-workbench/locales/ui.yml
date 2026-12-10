@@ -2423,8 +2423,8 @@ settings:
     en: "Local CLI control plane is active over this user's private socket. Use `pica` CLI or the Pica Agent skill to inspect, edit, or review open documents."
     zh-CN: "本机 CLI 控制面已通过当前用户私有套接字就绪。可使用 `pica` CLI 或 Pica Agent Skill 直接查看、编辑或审阅打开中的文档。"
   note_media_assets_hint:
-    en: "Assets are stored under “%{dir}” (editable in Files)."
-    zh-CN: "媒体资源保存在 “%{dir}” 目录中（可在「文件」分区修改）。"
+    en: "Media files are managed automatically under “%{dir}” (images / audio / video); customize the target folder when exporting."
+    zh-CN: "媒体资源已由 “%{dir}” 统一分类管理（images / audio / video）；导出 Markdown 时可自定义媒体目录。"
   kb_hint:
     en: "Click any shortcut box to record a new chord. Escape cancels; Backspace clears."
     zh-CN: "点击任意快捷键框以录制新组合键。Esc 取消，Backspace 清除。"
