@@ -17,11 +17,12 @@ use bitflags::bitflags;
 use pica_buffer::Bias;
 use pica_buffer::sum_tree::{Dimension, Item, SumTree, Summary};
 
-use crate::refs::BlockReferences;
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 use blocks::PackedBlock;
 pub(crate) use blocks::{BlockCache, Expansion};
 use tokens::TokenRun;
+
+const NO_LINE_ENDING: u32 = u32::MAX;
 
 bitflags! {
     /// Structural facts recorded on a [`GreenNode`] while parsing.
@@ -139,20 +140,36 @@ impl<'a> From<&'a GreenChild> for ChildRef<'a> {
 
 /// Summary used by the persistent top-level child sequence.
 #[doc(hidden)]
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GreenChildSummary {
-    pub(crate) text_len: usize,
-    pub(crate) count: usize,
-    first_line_ending: Option<u32>,
+    pub(crate) text_len: u32,
+    pub(crate) count: u32,
+    first_line_ending: u32,
+}
+
+impl Default for GreenChildSummary {
+    fn default() -> Self {
+        Self {
+            text_len: 0,
+            count: 0,
+            first_line_ending: NO_LINE_ENDING,
+        }
+    }
+}
+
+impl GreenChildSummary {
+    pub(crate) fn first_line_ending(&self) -> Option<u32> {
+        (self.first_line_ending != NO_LINE_ENDING).then_some(self.first_line_ending)
+    }
 }
 
 impl Summary for GreenChildSummary {
     fn add_summary(&mut self, other: &Self) {
-        let previous_len = u32::try_from(self.text_len).unwrap_or(u32::MAX);
-        if self.first_line_ending.is_none() {
-            self.first_line_ending = other
-                .first_line_ending
-                .map(|offset| previous_len.saturating_add(offset));
+        if self.first_line_ending == NO_LINE_ENDING && other.first_line_ending != NO_LINE_ENDING {
+            self.first_line_ending = self
+                .text_len
+                .saturating_add(other.first_line_ending)
+                .min(NO_LINE_ENDING - 1);
         }
         self.text_len = self.text_len.saturating_add(other.text_len);
         self.count = self.count.saturating_add(other.count);
@@ -163,14 +180,16 @@ impl Item for GreenChild {
     type Summary = GreenChildSummary;
 
     fn summary(&self) -> Self::Summary {
+        let first_line_ending = match self {
+            GreenChild::Node(node) => node.first_line_ending(),
+            GreenChild::Token(token) if token.kind == TokenKind::LineEnding => Some(0),
+            GreenChild::Token(_) => None,
+        };
         GreenChildSummary {
-            text_len: self.text_len() as usize,
+            text_len: self.text_len(),
             count: 1,
-            first_line_ending: match self {
-                GreenChild::Node(node) => node.first_line_ending(),
-                GreenChild::Token(token) if token.kind == TokenKind::LineEnding => Some(0),
-                GreenChild::Token(_) => None,
-            },
+            first_line_ending: first_line_ending
+                .map_or(NO_LINE_ENDING, |offset| offset.min(NO_LINE_ENDING - 1)),
         }
     }
 }
@@ -182,11 +201,11 @@ pub struct GreenChildIndex(pub usize);
 
 impl Dimension<GreenChildSummary> for GreenChildIndex {
     fn accumulate(&mut self, summary: &GreenChildSummary) {
-        self.0 = self.0.saturating_add(summary.count);
+        self.0 = self.0.saturating_add(summary.count as usize);
     }
 
     fn from_summary(summary: &GreenChildSummary) -> Self {
-        Self(summary.count)
+        Self(summary.count as usize)
     }
 }
 
@@ -194,19 +213,13 @@ impl Dimension<GreenChildSummary> for GreenChildIndex {
 #[derive(Clone, Debug)]
 pub(crate) struct BlockMeta {
     pub(crate) child: GreenChild,
-    pub(crate) len: u32,
-    pub(crate) clean: bool,
-    pub(crate) refs: Option<Arc<BlockReferences>>,
 }
 
 impl Item for BlockMeta {
     type Summary = GreenChildSummary;
 
     fn summary(&self) -> Self::Summary {
-        GreenChildSummary {
-            text_len: self.len as usize,
-            ..self.child.summary()
-        }
+        self.child.summary()
     }
 }
 
@@ -221,8 +234,8 @@ enum Children {
     Empty,
     One(GreenChild),
     Many(Box<[GreenChild]>),
-    Tokens(Arc<TokenRun>),
-    Block(Arc<PackedBlock>),
+    Tokens(Box<TokenRun>),
+    Block(Box<PackedBlock>),
     Document(Arc<DocumentChildren>),
 }
 
@@ -350,6 +363,12 @@ impl GreenNode {
     /// A document is limited to `u32::MAX` bytes; lengths saturate beyond it.
     #[must_use]
     pub fn new(kind: SyntaxKind, flags: NodeFlags, children: Vec<GreenChild>) -> Arc<Self> {
+        if kind == SyntaxKind::BlankLines
+            && flags.is_empty()
+            && let Some(interned) = interned_blank_lines(&children)
+        {
+            return interned;
+        }
         let text_len = children
             .iter()
             .fold(0_u32, |len, child| len.saturating_add(child.text_len()));
@@ -361,7 +380,7 @@ impl GreenNode {
                 .map_or(Children::Empty, Children::One),
             _ => TokenRun::pack(&children).map_or_else(
                 || Children::Many(children.into()),
-                |tokens| Children::Tokens(Arc::new(tokens)),
+                |tokens| Children::Tokens(Box::new(tokens)),
             ),
         };
         Arc::new(Self {
@@ -374,7 +393,7 @@ impl GreenNode {
 
     /// Builds the document root over the same block index used for seeks.
     pub(crate) fn new_document(tree: SumTree<BlockMeta>) -> Arc<Self> {
-        let text_len = u32::try_from(tree.summary().text_len).unwrap_or(u32::MAX);
+        let text_len = tree.summary().text_len;
         Arc::new(Self {
             kind: SyntaxKind::Document,
             text_len,
@@ -386,17 +405,21 @@ impl GreenNode {
         })
     }
 
-    pub(crate) fn pack_block(node: &mut Arc<Self>, cache: &Arc<BlockCache>) {
+    pub(crate) fn pack_block(node: &mut Arc<Self>) {
         if let Some(node) = Arc::get_mut(node)
-            && let Some(packed) = PackedBlock::pack(node, cache)
+            && let Some(packed) = PackedBlock::pack(node)
         {
             node.children = Children::Block(packed);
         }
     }
 
-    pub(crate) fn expand_block(&self, retain: bool) -> Option<Arc<Expansion>> {
+    pub(crate) fn expand_block(
+        &self,
+        cache: Option<&Arc<BlockCache>>,
+        retain: bool,
+    ) -> Option<Arc<Expansion>> {
         match &self.children {
-            Children::Block(block) => Some(block.expand(retain)),
+            Children::Block(block) => Some(block.expand(cache, retain)),
             _ => None,
         }
     }
@@ -429,7 +452,7 @@ impl GreenNode {
     /// Returns the relative byte offset of the first line-ending token.
     pub(crate) fn first_line_ending(&self) -> Option<u32> {
         if let Some(document) = self.document() {
-            return document.tree.summary().first_line_ending;
+            return document.tree.summary().first_line_ending();
         }
         if let Children::Block(block) = &self.children {
             return block.first_line_ending();
@@ -475,7 +498,7 @@ impl GreenNode {
                 }
             }
         } else if let Children::Tokens(tokens) = &self.children {
-            bytes += 2 * size_of::<usize>() + tokens.retained_bytes();
+            bytes += tokens.retained_bytes();
         } else if let Children::Block(block) = &self.children {
             bytes += block.retained_bytes(seen);
         } else {
@@ -538,7 +561,7 @@ impl GreenNode {
         &self,
         read: impl FnOnce(&mut dyn Iterator<Item = ChildRef<'_>>) -> R,
     ) -> R {
-        if let Some(expanded) = self.expand_block(false) {
+        if let Some(expanded) = self.expand_block(None, false) {
             read(&mut expanded.children.iter().map(ChildRef::from))
         } else {
             read(&mut self.elements())
@@ -561,6 +584,45 @@ impl GreenNode {
             self.children.local().get(index)
         }
     }
+}
+
+fn interned_blank_lines(children: &[GreenChild]) -> Option<Arc<GreenNode>> {
+    let count = children.len();
+    if !(1..=4).contains(&count) {
+        return None;
+    }
+    let first = children.first()?.as_token()?;
+    if first.kind != TokenKind::LineEnding || !(1..=2).contains(&first.len) {
+        return None;
+    }
+    if !children.iter().all(|child| child.as_token() == Some(first)) {
+        return None;
+    }
+    static CACHE: OnceLock<[Arc<GreenNode>; 8]> = OnceLock::new();
+    let table = CACHE.get_or_init(|| {
+        std::array::from_fn(|slot| {
+            let line_len = if slot < 4 { 1_u32 } else { 2_u32 };
+            let repeat = (slot % 4) + 1;
+            let token = GreenToken::new(TokenKind::LineEnding, line_len);
+            let children = if repeat == 1 {
+                Children::One(GreenChild::Token(token))
+            } else {
+                let vec = vec![GreenChild::Token(token); repeat];
+                TokenRun::pack(&vec).map_or_else(
+                    || Children::Many(vec.into()),
+                    |tokens| Children::Tokens(Box::new(tokens)),
+                )
+            };
+            Arc::new(GreenNode {
+                kind: SyntaxKind::BlankLines,
+                text_len: line_len * (repeat as u32),
+                flags: NodeFlags::empty(),
+                children,
+            })
+        })
+    });
+    let idx = if first.len == 1 { 0 } else { 4 } + (count - 1);
+    Some(Arc::clone(&table[idx]))
 }
 
 #[cfg(test)]
@@ -617,9 +679,6 @@ mod tests {
                             vec![GreenToken::new(TokenKind::Text, 1).into()],
                         )
                         .into(),
-                        len: 1,
-                        clean: true,
-                        refs: None,
                     })
                     .collect(),
             )
@@ -664,8 +723,10 @@ mod tests {
             children.clone(),
         );
         let unpacked = Arc::new(GreenNode {
+            kind: packed.kind,
+            text_len: packed.text_len,
+            flags: packed.flags,
             children: Children::Many(children.into()),
-            ..(*packed).clone()
         });
         assert!(packed.has_packed_tokens());
         assert_eq!(packed, unpacked);

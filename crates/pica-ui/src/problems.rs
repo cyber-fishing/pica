@@ -494,6 +494,15 @@ impl ProblemsState {
         self.rebuild_display_rows();
     }
 
+    /// Whether all debounced/in-flight diagnostic scans have completed and drained.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn is_settled(&self) -> bool {
+        !self.is_any_scan_pending()
+            && self.active_scan_cancel.is_none()
+            && self.scan_cancel.is_none()
+    }
+
     /// Whether the Problems page is currently visible on screen.
     #[must_use]
     pub(crate) fn is_visible(&self) -> bool {

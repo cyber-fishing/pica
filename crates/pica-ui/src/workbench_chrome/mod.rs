@@ -927,7 +927,14 @@ pub(crate) fn status_bar_section(
                 .sub
                 .doc_word_stats
                 .peek(id, doc.revision())
-                .unwrap_or_else(|| crate::usage_stats::count_text_stats(&doc.text().to_string()));
+                .or_else(|| window.sub.doc_word_stats.peek_latest(id))
+                .unwrap_or_else(|| {
+                    if doc.text().len() <= 64 * 1024 {
+                        crate::usage_stats::count_rope_stats(doc.text())
+                    } else {
+                        crate::usage_stats::DocumentTextStats::default()
+                    }
+                });
             let selected_words = (!primary.is_empty()).then(|| {
                 let slice = doc.text().slice(primary.range());
                 crate::usage_stats::count_text_stats(slice.as_ref()).words

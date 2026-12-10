@@ -21,7 +21,7 @@ use crate::Bias;
 /// Minimum number of entries in a non-root node. Unit tests use a tiny base
 /// so that small inputs already build deep trees.
 #[cfg(not(test))]
-pub(super) const MIN_CHILDREN: usize = 6;
+pub(super) const MIN_CHILDREN: usize = 12;
 #[cfg(test)]
 pub(super) const MIN_CHILDREN: usize = 2;
 

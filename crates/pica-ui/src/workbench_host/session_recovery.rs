@@ -1503,6 +1503,9 @@ pub(super) fn close_document_cleanly(
                 .app
                 .inline_review
                 .clear_document(&mut state.workspace, id);
+            if state.workspace.open_documents().next().is_none() {
+                state.app.islands.release_idle_caches();
+            }
         }
         if let Some(w) = state.windows.get_mut(window_key) {
             w.sub.autosave.clear_conflict(id);

@@ -128,6 +128,7 @@ const BLOCK_CACHE_TRIM_TARGET: usize = 192;
 pub(crate) struct CachedSnapshot {
     pub(crate) id: DocumentId,
     pub(crate) revision: u64,
+    pub(crate) syntax: pica_markdown::SyntaxTree,
     pub(crate) policy: ProjectionPolicy,
     pub(crate) reveal: Vec<Range<BufferOffset>>,
     pub(crate) snapshot: Option<crate::document::DocumentSnapshot>,
@@ -778,11 +779,12 @@ impl WorkbenchState {
         Self::open_with_settings(root, crate::settings::in_memory_session(), true, None)
     }
 
-    /// Like [`Self::open_for_tests`], without starting an OS filesystem watcher so
-    /// deterministic perf/layout tests are insulated from delayed macOS FSEvents.
+    /// Opens an unwatched isolated workspace for deterministic headless perf tests,
+    /// avoiding delayed OS FSEvents delivery for fixture files created immediately
+    /// before opening the workspace.
     #[cfg(test)]
     pub(crate) fn open_unwatched_for_tests(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
-        Self::open_with_settings_and_mode_watched(
+        Self::open_with_settings_mode_and_watch(
             root,
             crate::settings::in_memory_session(),
             true,
@@ -1021,7 +1023,7 @@ impl WorkbenchState {
         record_folder_recent: bool,
         record_file_recent: Option<std::path::PathBuf>,
     ) -> Result<Self, WorkbenchError> {
-        Self::open_with_settings_and_mode_watched(
+        Self::open_with_settings_mode_and_watch(
             root,
             settings,
             isolated,
@@ -1034,7 +1036,7 @@ impl WorkbenchState {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn open_with_settings_and_mode_watched(
+    fn open_with_settings_mode_and_watch(
         root: impl AsRef<Path>,
         settings: crate::settings::SharedSettings,
         isolated: bool,
@@ -1042,10 +1044,10 @@ impl WorkbenchState {
         mode: crate::workbench_host::WindowSessionMode,
         record_folder_recent: bool,
         record_file_recent: Option<std::path::PathBuf>,
-        watch_fs: bool,
+        watch: bool,
     ) -> Result<Self, WorkbenchError> {
         let applied = settings.borrow().applied().clone();
-        let workspace = if watch_fs {
+        let workspace = if watch {
             crate::ipc_mcp_host::LiveWorkspace::open(
                 root.as_ref(),
                 WorkspaceConfig::default(),
@@ -3310,6 +3312,7 @@ mod tests {
         let cached = CachedSnapshot {
             id,
             revision: doc.revision().get(),
+            syntax: doc.syntax().clone(),
             policy: ProjectionPolicy::LiveWysiwyg,
             reveal: Vec::new(),
             snapshot: None,

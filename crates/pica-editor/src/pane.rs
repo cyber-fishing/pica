@@ -1,14 +1,108 @@
 //! Per-pane view state (docs §3).
 
 use std::ops::Range;
+use std::sync::OnceLock;
 
-use pica_buffer::{BufferOffset, SelectionSet};
+use pica_buffer::{BufferOffset, Rope, SelectionSet};
+use pica_markdown::SyntaxTree;
 
 use crate::find::FindState;
-use crate::height::HeightSumTree;
+use crate::height::{HeightEstimator, HeightSumTree};
 use crate::pixels::Pixels;
 use crate::projection::ProjectionPolicy;
 use crate::scroll::ScrollAnchor;
+use crate::sync::estimate_blocks;
+
+/// Lazy wrapper around [`HeightSumTree`] so panes that never query block heights
+/// (for example Rune `pica-ui` panes that manage layout through `El::virtual_rows`)
+/// allocate zero height-tree nodes and pay zero per-edit estimation or splice work.
+///
+/// The first call to [`PaneState::heights`], [`PaneState::set_block_measured`],
+/// or [`PaneState::mark_heights_stale_except`] materializes the full
+/// [`HeightSumTree`] on demand from the current CoW `(Rope, SyntaxTree, HeightEstimator)`
+/// snapshot, maintaining 100% behavioral parity with eager construction.
+#[derive(Debug)]
+pub(crate) struct LazyHeights {
+    tree: OnceLock<HeightSumTree>,
+    /// Lightweight CoW snapshot kept only while `tree` is uninitialized.
+    /// Updated in `O(1)` on commits so old document revisions are never retained.
+    source: Option<(Rope, SyntaxTree, HeightEstimator)>,
+}
+
+impl Clone for LazyHeights {
+    fn clone(&self) -> Self {
+        if let Some(tree) = self.tree.get() {
+            let cell = OnceLock::new();
+            let _ = cell.set(tree.clone());
+            Self {
+                tree: cell,
+                source: None,
+            }
+        } else {
+            Self {
+                tree: OnceLock::new(),
+                source: self.source.clone(),
+            }
+        }
+    }
+}
+
+impl LazyHeights {
+    pub(crate) fn lazy(text: Rope, syntax: SyntaxTree, estimator: HeightEstimator) -> Self {
+        Self {
+            tree: OnceLock::new(),
+            source: Some((text, syntax, estimator)),
+        }
+    }
+
+    pub(crate) fn is_initialized(&self) -> bool {
+        self.tree.get().is_some()
+    }
+
+    pub(crate) fn get(&self) -> &HeightSumTree {
+        self.tree.get_or_init(|| match &self.source {
+            Some((text, syntax, estimator)) => {
+                let blocks = estimate_blocks(text, syntax, *estimator, 0..syntax.top_level_count());
+                HeightSumTree::from_blocks(blocks)
+            }
+            None => HeightSumTree::new(),
+        })
+    }
+
+    pub(crate) fn get_mut(&mut self) -> &mut HeightSumTree {
+        let _ = self.get();
+        self.source = None;
+        self.tree.get_mut().unwrap_or_else(|| unreachable!())
+    }
+
+    pub(crate) fn get_mut_if_initialized(&mut self) -> Option<&mut HeightSumTree> {
+        let tree = self.tree.get_mut()?;
+        self.source = None;
+        Some(tree)
+    }
+
+    pub(crate) fn update_source(
+        &mut self,
+        text: Rope,
+        syntax: SyntaxTree,
+        estimator: HeightEstimator,
+    ) {
+        if self.tree.get().is_none() {
+            self.source = Some((text, syntax, estimator));
+        }
+    }
+
+    pub(crate) fn set_estimator_if_uninitialized(&mut self, estimator: HeightEstimator) -> bool {
+        if self.tree.get().is_none() {
+            if let Some((_, _, current)) = &mut self.source {
+                *current = estimator;
+            }
+            true
+        } else {
+            false
+        }
+    }
+}
 
 /// Identifies one pane attached to a [`DocumentSession`](crate::DocumentSession).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -30,14 +124,15 @@ pub struct PaneState {
     pub(crate) selections: SelectionSet,
     projection: ProjectionPolicy,
     pub(crate) marked_range: Option<Range<BufferOffset>>,
-    pub(crate) heights: HeightSumTree,
+    pub(crate) heights: LazyHeights,
     pub(crate) scroll_anchor: ScrollAnchor,
     find: FindState,
 }
 
 impl PaneState {
-    /// Creates a pane with a caret at the start of the document.
-    pub(crate) fn new(heights: HeightSumTree) -> Self {
+    /// Creates a pane with a caret at the start of the document and a lazily
+    /// initialized height tree.
+    pub(crate) fn new(heights: LazyHeights) -> Self {
         Self {
             selections: SelectionSet::caret(BufferOffset::ZERO),
             projection: ProjectionPolicy::default(),
@@ -83,10 +178,16 @@ impl PaneState {
         self.marked_range = range;
     }
 
-    /// Returns the block heights.
+    /// Returns `true` if this pane has materialized its [`HeightSumTree`].
+    #[must_use]
+    pub fn is_heights_initialized(&self) -> bool {
+        self.heights.is_initialized()
+    }
+
+    /// Returns the block heights, initializing the tree lazily on first use.
     #[must_use]
     pub fn heights(&self) -> &HeightSumTree {
-        &self.heights
+        self.heights.get()
     }
 
     /// Records a measured height for top-level block `index` at
@@ -98,13 +199,15 @@ impl PaneState {
         height: Pixels,
         width_epoch: u64,
     ) -> Option<Pixels> {
-        self.heights.set_measured(index, height, width_epoch)
+        self.heights
+            .get_mut()
+            .set_measured(index, height, width_epoch)
     }
 
     /// Marks measured heights of other width epochs stale. See
     /// [`HeightSumTree::mark_stale_except`].
     pub fn mark_heights_stale_except(&mut self, width_epoch: u64) {
-        self.heights.mark_stale_except(width_epoch);
+        self.heights.get_mut().mark_stale_except(width_epoch);
     }
 
     /// Returns the scroll anchor.

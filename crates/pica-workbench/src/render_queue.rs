@@ -314,6 +314,39 @@ impl<K: Hash + Eq + Clone, V: Clone> RenderCache<K, V> {
         self.entries.clear();
     }
 
+    /// Total byte cost currently accounted across all cached entries.
+    #[must_use]
+    pub fn total_cost(&self) -> usize {
+        self.entries
+            .values()
+            .fold(0_usize, |total, entry| total.saturating_add(entry.cost))
+    }
+
+    /// Evicts oldest finished entries until [`Self::total_cost`] is at or below
+    /// `max_cost`, returning total bytes evicted.
+    pub fn trim_to_cost(&mut self, max_cost: usize) -> usize {
+        let mut total_cost = self.total_cost();
+        let mut evicted = 0_usize;
+        while total_cost > max_cost {
+            let oldest = self
+                .entries
+                .iter()
+                .filter(|(_, entry)| !matches!(entry.slot, Slot::Pending))
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => {
+                    if let Some(removed) = self.entries.remove(&key) {
+                        total_cost = total_cost.saturating_sub(removed.cost);
+                        evicted = evicted.saturating_add(removed.cost);
+                    }
+                }
+                None => break,
+            }
+        }
+        evicted
+    }
+
     fn finished(&self) -> usize {
         self.entries
             .values()

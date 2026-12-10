@@ -26,7 +26,7 @@ use pica_buffer::TextSource;
 pub(crate) use build::{bom_token, node};
 
 use crate::dialect::DialectFlags;
-use crate::green::{BlockCache, GreenChild, GreenNode, NodeFlags};
+use crate::green::{GreenChild, GreenNode, NodeFlags};
 use crate::refs::BlockReferences;
 use crate::syntax_kind::SyntaxKind;
 use crate::text::{Cursor, is_blank, line_bounds, slice, sub};
@@ -71,9 +71,9 @@ pub(crate) fn parse_blocks<S: TextSource + ?Sized>(
     dialect: DialectFlags,
     resume: Resume,
     mut probe: Option<&mut dyn SyncProbe>,
-    cache: Option<&Arc<BlockCache>>,
+    allow_pack: bool,
 ) -> (Vec<TopBlock>, bool) {
-    let mut parser = Parser::new(source, dialect, &resume, cache);
+    let mut parser = Parser::new(source, dialect, &resume, allow_pack);
     let mut document = OpenBlock::new(OpenKind::Document, 0, true);
     document.blank = resume.pending_blank;
     document.blank_clean = resume.pending_clean;
@@ -139,8 +139,8 @@ pub(crate) struct Parser<'s, S: TextSource + ?Sized> {
     pub stack: Vec<OpenBlock>,
     /// Finished top-level blocks.
     pub top: Vec<TopBlock>,
-    /// Large documents can retain the compact representation of finished blocks.
-    block_cache: Option<&'s Arc<BlockCache>>,
+    /// Large documents retain the compact representation of finished blocks.
+    pack_blocks: bool,
     /// The number of the current line, starting at 1.
     pub line_no: u64,
     /// Whether only the document was open at the start of the current line.
@@ -160,18 +160,13 @@ pub(crate) struct Parser<'s, S: TextSource + ?Sized> {
 }
 
 impl<'s, S: TextSource + ?Sized> Parser<'s, S> {
-    fn new(
-        source: &'s S,
-        dialect: DialectFlags,
-        resume: &Resume,
-        cache: Option<&'s Arc<BlockCache>>,
-    ) -> Self {
+    fn new(source: &'s S, dialect: DialectFlags, resume: &Resume, allow_pack: bool) -> Self {
         Self {
             source,
             dialect,
             stack: Vec::new(),
             top: Vec::new(),
-            block_cache: cache.filter(|_| source.len() >= 512 * 1024),
+            pack_blocks: allow_pack && source.len() >= 16 * 1024,
             line_no: 0,
             line_clean: true,
             at_doc_start: resume.position == 0,
@@ -343,8 +338,8 @@ impl<'s, S: TextSource + ?Sized> Parser<'s, S> {
     pub fn append(&mut self, mut green: Arc<GreenNode>, refs: BlockReferences, clean: bool) {
         self.flush_blank();
         if self.stack.len() == 1 {
-            if let Some(cache) = self.block_cache {
-                GreenNode::pack_block(&mut green, cache);
+            if self.pack_blocks {
+                GreenNode::pack_block(&mut green);
             }
             self.top.push(TopBlock {
                 green,

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use pica_buffer::BufferOffset;
 
-use crate::green::{ChildRef, Expansion, GreenNode, GreenToken, NodeFlags};
+use crate::green::{BlockCache, ChildRef, Expansion, GreenNode, GreenToken, NodeFlags};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
 #[derive(Debug)]
@@ -16,6 +16,7 @@ struct RedData {
     parent: Option<RedNode>,
     offset: BufferOffset,
     index: usize,
+    block_cache: Option<Arc<BlockCache>>,
     cache_blocks: bool,
     // Keep sibling identities stable while a child of a decoded block lives,
     // including when its block is evicted from the read-through cache.
@@ -61,15 +62,20 @@ impl RedNode {
     /// Creates the root of a red tree at offset `0`.
     #[must_use]
     pub fn new_root(green: Arc<GreenNode>) -> Self {
-        Self::root_with_cache(green, false)
+        Self::root_with_cache(green, None, false)
     }
 
-    pub(crate) fn root_with_cache(green: Arc<GreenNode>, cache_blocks: bool) -> Self {
+    pub(crate) fn root_with_cache(
+        green: Arc<GreenNode>,
+        block_cache: Option<Arc<BlockCache>>,
+        cache_blocks: bool,
+    ) -> Self {
         Self(Arc::new(RedData {
             green,
             parent: None,
             offset: BufferOffset::ZERO,
             index: 0,
+            block_cache,
             cache_blocks,
             expansion: None,
         }))
@@ -88,6 +94,7 @@ impl RedNode {
             parent: Some(self.clone()),
             offset,
             index,
+            block_cache: self.0.block_cache.clone(),
             cache_blocks: self.0.cache_blocks,
             expansion,
         }))
@@ -102,6 +109,7 @@ impl RedNode {
             parent: self.0.parent.clone(),
             offset: self.0.offset,
             index: self.0.index,
+            block_cache: self.0.block_cache.clone(),
             cache_blocks: self.0.cache_blocks,
             expansion: self.0.expansion.clone(),
         }))
@@ -151,7 +159,10 @@ impl RedNode {
     /// Iterates over the children (nodes and tokens) in source order.
     pub fn children(&self) -> impl Iterator<Item = RedElement> + '_ {
         let mut offset = self.0.offset;
-        let decoded = self.0.green.expand_block(self.0.cache_blocks);
+        let decoded = self
+            .0
+            .green
+            .expand_block(self.0.block_cache.as_ref(), self.0.cache_blocks);
         let mut local = decoded.is_none().then(|| self.0.green.elements());
         let mut index = 0;
         std::iter::from_fn(move || {

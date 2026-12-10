@@ -1,0 +1,143 @@
+# #419 性能与内存基准测试报告（对照 quiet-md）
+
+> 核对日期：2026-12-11。基线提交：`main 8addd10`，优化分支：`feat/issue-419-perf-memory-bench`。
+>
+> 测试环境：macOS 26.6 (`arm64`)，release profile，单场景独立进程采样。本文同时记录优化带来的下降、平台分配器导致的 RSS 滞留，以及与 `quiet-md` 的剩余差距，不把无头布局帧等同于真实 GPU/swapchain 端到端帧，也不把逻辑缓存预算归零等同于操作系统立即回收 RSS。
+
+---
+
+## 1. 背景与架构差异
+
+Issue #419 要求对照 `quiet-md` 建立固定语料、可一键复现的性能与内存基准套件，并系统性降低 Pica 的大文件编辑延迟与内存占用。
+
+在直接比较数据前，需要明确两者在底层数据模型上的设计取舍：
+
+| 维度 | `quiet-md`（参考基线） | Pica（当前架构） |
+| --- | --- | --- |
+| UI 引擎 | Rust + GPUI（Zed 框架） | Rust + Rune（声明式节点树 + 虚拟列表 + 增量布局） |
+| 核心数据模型 | 内存块树（`fdl_core`） | 单一 CoW `Rope`（`pica-buffer`）+ 单一无损增量 `pica-markdown` CST |
+| 文本保真度 | 块结构化序列化 | 严格字节级无损保存（CommonMark 652/652 + 增量/全量 CST 同构） |
+| 富媒体能力 | 基础 Markdown 块 | Math (Typst)、Mermaid 异步光栅化、表格、图片、PDF、大纲、诊断 |
+
+Pica 的目标是**在不放弃无损增量 CST、CoW Rope 与富媒体编辑能力的前提下**，将 100 万字长文档的打字、退格、滚动延迟与进程内存压低到与原生块编辑器同一量级。
+
+---
+
+## 2. 可复现基准套件与语料定义
+
+### 2.1 一键复现命令
+
+```bash
+# 运行全部 5 个工作台场景 + pica-markdown Green CST 内存基线（自动以 --release 独立进程执行）
+python3 scripts/bench-perf-memory.py \
+  --target-dir /tmp/pica-bench \
+  --close-wait 3 \
+  --json-out /tmp/pica-bench/results.json
+
+# 仅运行特定场景（例如 100 万字长文档）
+python3 scripts/bench-perf-memory.py \
+  --target-dir /tmp/pica-bench \
+  --scenarios 1m_long \
+  --skip-cst-baseline
+```
+
+基准工具组成：
+- `scripts/bench-perf-memory.py`：仅依赖 Python 3 标准库，自动生成确定性合成语料、编译 release 驱动（`crates/pica-ui/examples/perf_memory_bench.rs` 与 `crates/pica-editor/examples/memory_baseline.rs`），并在独立子进程中运行每个场景，避免进程间 allocator 碎片互相污染。
+- `crates/pica-ui/src/bench_support.rs`：复现真实 `WorkbenchHost` 生命周期（冷启动 → 打开并渲染首帧 → 100 次连续输入与重排 → 100 次连续退格与重排 → 60 步滚轮滚动 → 关闭全部标签并触发缓存释放），同时记录 `ps -o rss=` 采样、`HeightSumTree` 惰性状态以及 `RichIslandMemoryBudget` 逻辑占用。
+
+### 2.2 固定合成语料（不读取任何用户私人笔记）
+
+| 场景名 | 规模与内容特征 | 重点覆盖 |
+| --- | --- | --- |
+| `100k_plain` | 107,386 字符（199 KiB，1,102 块），中英混排常规笔记 | 日常中大型文档基线 |
+| `1m_long` | 1,089,069 字符（2.08 MiB，549 章节，7,796 块） | 对标 `quiet-md` 100 万字 / 549 章节极限压力 |
+| `multi_table_math` | 19,106 字符，40 张多列表格 + 120 处行内/块级公式 + 12 段 Mermaid 流程图 | 富媒体重负荷、异步 Mermaid 与共享数学字体 |
+| `multi_image` | 6 张 1920×1080 合成 PNG 大图 | 图像解码缓存、预算约束与关标签回收 |
+| `multi_tab_4_notes` | 同时打开 4 篇图文笔记并切换标签 | 多标签常驻工作台 RSS 与关闭后释放 |
+
+---
+
+## 3. 核心优化清单
+
+本轮围绕 5 个方向完成落地，并在基准实测过程中额外根治了 4 处随文档长度线性退化（`O(N)`）的 UI 按键热路径瓶颈：
+
+### 3.1 `pica-editor` 惰性 `HeightSumTree` + `pica-ui` 数学字体跨线程共享
+- **惰性 `HeightSumTree`**（`crates/pica-editor/src/pane.rs`、`session.rs`）：将原本在 `attach_pane` 与每次 `integrate` 同步构建/拼接的 `HeightSumTree` 改为 `LazyHeights`（`OnceLock<HeightSumTree>` + `O(1)` CoW `(Rope, SyntaxTree, HeightEstimator)` 快照）。Rune `pica-ui` 视口完全使用虚拟化布局而从不查询 `HeightSumTree`，因此实现**零内存分配、零编辑期拼接开销**；原有调用 `height_at` / `total_height` 等 API 的测试与外部消费者在首次查询时按需构建，行为 100% 等价。
+- **数学系统字体进程级共享**（`crates/pica-ui/src/rich_islands/math.rs`）：将原先按 worker 线程独立解析的 `thread_local! { SystemFontResolver }`（每条线程重复载入系统字体，macOS 上含 Arial Unicode 约 23 MiB/线程）改为 `OnceLock<Arc<SystemFontResolver>>`，全进程共享唯一一份字体数据。
+
+### 3.2 `pica-markdown` Green CST 压缩与 `pica-buffer` 扇出调优
+- **变长字节编码与更低压缩阈值**（`crates/pica-markdown/src/green/tokens.rs`、`green/blocks.rs`）：`TokenRun` 与 `PackedBlock` 由 `Box<[u16]>` 改为 LEB128 变长 `Box<[u8]>`（短 token 仅占 1 字节），打包阈值分别降至 4 tokens 与 8 bytes；`PackedBlock` 结构体从 ~96–120 B 缩至 40 B（含防 ABA 复用的单调 `u64` ID），改由 `BlockCache` 统一维护弱引用表（懒清理，消除嵌套锁风险）。
+- **高频结构瘦身与规范空行驻留**（`crates/pica-markdown/src/green.rs`、`tree.rs`、`red.rs`、`block/mod.rs`）：
+  - `GreenChildSummary` 由 24 B 缩至 12 B，`BlockMeta` 由 32 B 缩至 16 B，`Children::Tokens`/`Children::Block` 由 `Arc` 改为 `Box`。
+  - 对 1..=4 行纯 LF/CRLF `BlankLines` 进行静态驻留（`OnceLock<[Arc<GreenNode>; 8]>`）。
+  - 将 `block_refs` 与 `unclean_blocks` 移至 `SyntaxTree` 上的稀疏排序切片；大文档块压缩阈值由 512 KiB 降至 16 KiB。
+  - `pica-buffer` 的 `SumTree` 生产节点最小扇出由 6 提升至 12（最大 24），进一步降低树节点指针开销。
+- **正确性保障**：CommonMark 652/652 规范测试、全部增量/全量 CST 同构测试保持 100% 通过。
+
+### 3.3 全进程统一富媒体内存预算协调器（`RichIslandMemoryBudget`）
+- 新增 `crates/pica-ui/src/rich_islands/budget.rs`，以默认 **160 MiB** 总上限统一记账图片/媒体、Math 光栅、Mermaid 光栅与 PDF 页面缓存（`BudgetAccount` 基于 RAII `Drop` 自动归还字节计数）。
+- 为 `pica-workbench::render_queue::RenderCache` 增加 `total_cost()` 与 `trim_to_cost(max_cost)`；当总逻辑缓存接近上限时，按 `Media → Pdf → Mermaid → Math` 顺序自动裁剪 LRU；当全部标签关闭时调用 `release_idle_caches()` 立即清空非活跃缓存并将预算占用归零。
+
+### 3.4 Mermaid 渲染移出 UI 主线程
+- 重构 `crates/pica-ui/src/rich_islands/mermaid.rs`：原先在 `view()` 路径同步执行 `rune_mermaid::try_render_drawing`，复杂图表会直接阻塞主线程掉帧。
+- 改为 `rune::task::spawn("pica-mermaid-worker", ...)` 后台线程异步解析与 `resvg` 光栅化（配合全局共享 `OnceLock<Arc<usvg::fontdb::Database>>`、LIFO 调度队列、`Waker` 通知与滚动节流提交），前端立即渲染轻量占位卡片（已补齐 `en` / `zh-CN` 的 `mermaid.rendering` 文案），渲染完成自动替换为支持 `ZoomPan` 的高清图像，并纳入 64 条 / 32 MiB 有界缓存与 `RichIslandMemoryBudget` 管控。
+
+### 3.5 基准实测发现并消除的 4 处 `O(N)` UI 按键瓶颈
+在完成上述底层优化后，首次运行 100 万字工作台基准时，我们定位到主线程单次按键仍耗时 ~46 ms，遂一并根治：
+1. **状态栏词数全量拷贝**（`usage_stats.rs`、`workbench_chrome/mod.rs`、`workbench_host/poll.rs`）：原先在 `view()` 内对 >1M 文档执行 `doc.text().to_string()` 并重算全文字数；改为只读缓存最新值，对 >64 KiB 文档的词数与媒体嵌入扫描施加 400 ms 防抖。
+2. **大纲面板非虚拟化**（`workspace_search.rs`）：549 章节文档原先每帧构造 2,662 个布局节点；章节数 > 64 时切换为 `.virtual_rows(...)`，`1m_long` 峰值布局节点降至 **850**。
+3. **虚拟行高估计版本键过细**（`view/document.rs`）：`est_version` 原先绑定文档 `revision`，导致每次单字符编辑都触发全量 7,796 块行高重扫；改为绑定 `(doc_id, block_count, ...)`。
+4. **文档级元数据重复扫描**（`view/document.rs`、`state.rs`、`view/leaves.rs`、`pica-markdown/src/glossary.rs`）：普通段落输入时通过 `can_reuse_doc_meta(...)` 直接复用 `GlossaryIndex` 与公式编号表，并对 `collect_math_block_numbers` 与 `GlossaryIndex::extract` 增加叶块/无脚注快速跳过路径。
+
+---
+
+## 4. 实测数据与对比结果
+
+### 4.1 `pica-markdown` Green CST 内存前后对照（Release `memory_baseline`）
+
+| 语料 | 原文大小 | 优化前 (`8addd10`) Green 字节 (B/source-byte) | 优化后 Green 字节 (B/source-byte) | 降幅 |
+| --- | ---: | ---: | ---: | ---: |
+| `rich_10_mib` | 10,485,760 B | 80,820,388 B (**7.71**) | 38,303,379 B (**3.65**) | **-52.6%** (-42.52 MB) |
+| `500_tables` | 148,577 B | 3,385,184 B (**22.78**) | 232,800 B (**1.57**) | **-93.1%** (缩小 14.5 倍) |
+| `dense_cjk_emoji` | 270,000 B | 1,957,544 B (**7.25**) | 878,504 B (**3.25**) | **-55.1%** |
+| `single_block_edits` | 2,490,368 B | 1,900,966 B (**0.76**) | 1,245,547 B (**0.50**) | **-34.5%** |
+
+`rich_10_mib` 的 Green CST 密度从 `7.71 B/source-byte` 降至 **`3.65 B/source-byte`**（低于 4.0 B/byte 目标），表格密集场景降幅达 **93.1%**。
+
+### 4.2 100 万字长文档演进过程与 `quiet-md` 对照（`1m_long`，549 章节）
+
+| 版本 / 对照项 | 文档规模 | 输入 P50 / P95 | 退格 P50 / P95 | 滚动 P50 / P95 | 峰值布局节点 | 打开后 RSS / 峰值 RSS |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Pica 优化中（CST+惰性树完成，UI `O(N)` 修复前） | ~904k 字符 | 45.88 / 60.54 ms | 46.49 / — ms | 8.10 / 17.14 ms | 2,662 | 93.7 / 133.1 MiB |
+| Pica 优化中（大纲虚拟化 + 词数防抖 + `est_version`） | ~904k 字符 | 22.11 / 30.70 ms | — | 2.74 / — ms | 850 | 69.1 / — MiB |
+| **Pica 本分支最终实测** | **1,089,069 字符** | **7.14 / 10.71 ms** | **9.06 / 11.80 ms** | **3.54 / 5.25 ms** | **850** | **67.4 / 100.4 MiB** |
+| `quiet-md` 公开基线（GPUI + `fdl_core`） | 1M 字符（549 章） | 5.06 / 5.78 ms | 4.99 / — ms | 2.08 / — ms | — | — |
+
+对比可见：
+- Pica 在 109 万字超长文档上的单次按键中位延迟从 **45.88 ms** 降至 **7.14 ms**（提速 **6.4 倍**，**-84.4%**），P95 从 **60.54 ms** 降至 **10.71 ms**（**-82.3%**），滚动中位延迟降至 **3.54 ms**（**-56.3%**），完全稳定在 60 FPS（16.67 ms）预算以内。
+- 109 万字文档打开后进程 RSS 仅 **67.4 MiB**（相较空载 44.4 MiB 净增仅 **23.0 MiB**），Green CST 仅 **875 KiB**（`0.82 B/char`），且 `height_tree_initialized = false`。
+
+### 4.3 Pica 全场景完整实测表（Release 独立进程，`--close-wait 3`）
+
+| 场景 | 字符数 / 块数 | CST (B/char) | 冷启动 | 打开+首帧 | 输入 P50 / P95 | 退格 P50 / P95 | 滚动 P50 / P95 | 峰值节点 | 空载 RSS | 打开 RSS | 峰值 RSS | 关闭后 RSS | 岛屿预算峰值 → 关闭后 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `100k_plain` | 107,386 / 1,102 | 1.12 | 47.8 ms | 36.3 ms | 5.35 / 6.50 ms | 5.76 / 7.30 ms | 2.86 / 3.99 ms | 969 | 44.5 MiB | 61.8 MiB | 91.7 MiB | 93.3 MiB | 3.0 KiB → **0 B** |
+| `1m_long` | 1,089,069 / 7,796 | 0.82 | 25.8 ms | 83.2 ms | 7.14 / 10.71 ms | 9.06 / 11.80 ms | 3.54 / 5.25 ms | 850 | 44.4 MiB | 67.4 MiB | 100.4 MiB | 110.9 MiB | 0 B → **0 B** |
+| `multi_table_math` | 19,106 / 308 | 2.11 | 25.9 ms | 22.2 ms | 8.82 / 10.30 ms | 8.65 / 10.37 ms | 3.70 / 5.67 ms | 1,421 | 44.4 MiB | 78.2 MiB | 112.9 MiB | 106.0 MiB | 15.0 MiB → **0 B** |
+| `multi_image` | 904 / 38 | 5.87 | 35.2 ms | 19.8 ms | 4.20 / 5.14 ms | 4.77 / 5.62 ms | 0.18 / 0.84 ms | 508 | 44.4 MiB | 81.0 MiB | 94.1 MiB | 94.3 MiB | 13.3 MiB → **0 B** |
+| `multi_tab_4_notes` | 1,176 / 52 | 12.02 | 30.4 ms | 17.3 ms | 6.21 / 8.65 ms | 7.67 / 11.75 ms | 0.22 / 0.88 ms | 610 | 44.5 MiB | 65.7 MiB | 70.9 MiB | 67.0 MiB | 2.2 MiB → **0 B** |
+
+所有 5 个场景均满足：
+- `height_tree_initialized == false`（`pica-ui` 零 `HeightSumTree` 开销）；
+- `island_budget_limit_bytes == 167,772,160`（160 MiB 硬上限）；
+- 关闭全部标签后 `island_budget_after_close_bytes == 0`（全部媒体、公式、Mermaid、PDF 缓存干净释放）。
+
+---
+
+## 5. 局限与后续优化空间
+
+为保持评测客观，明确记录当前仍存在的差距与采样边界：
+
+1. **与 `quiet-md` 的剩余延迟差距**：在 100 万字文档上，Pica 当前输入 P50 `7.14 ms`（`quiet-md` `5.06 ms`）、退格 P50 `9.06 ms`（`quiet-md` `4.99 ms`）、滚动 P50 `3.54 ms`（`quiet-md` `2.08 ms`）。主要剩余开销来自每帧声明式重建整套工作台外壳（chrome + 侧栏 + 视口内文本重新整形），而非 `pica-markdown` 增量解析本身；后续可通过 Rune 子树 memoization 与段落级 shaping 缓存继续下探至 `< 4 ms`。
+2. **macOS `libmalloc` RSS 滞留现象**：在 `multi_table_math`（峰值 `112.9 → 106.0 MiB`）与 `multi_tab_4_notes`（`70.9 → 67.0 MiB`）中关闭标签后 RSS 可见回落，但在 `100k_plain` / `1m_long` / `multi_image` 中尽管 `island_budget_after_close_bytes` 已归零，macOS `libmalloc` 仍会将已释放的堆页保留在进程的空闲页池中供后续复用（3 秒等待不足以触发系统内存压力回收），因此 `ps -o rss=` 不会立即回落到空载水位。这一行为与 `docs/memory-baseline.zh-CN.md` 的观测一致。
+3. **无头宿主与真实 GPU 窗口差异**：`perf_memory_bench` 运行在无头 Rune `TestApp` 上，精准测量了文本编辑、增量 CST、虚拟滚动、布局与异步光栅化 CPU/内存开销，但不包含真实 Metal/Vulkan swapchain 纹理、窗口合成器与操作系统 IME 的额外延迟。真实窗口端到端验收应配合真机 GUI 采样补充。

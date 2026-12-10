@@ -31,6 +31,7 @@ use rune::{
 use rune_kit::{Button, ButtonVariant, ControlSize, ScrollBar as _, Spinner};
 
 use crate::i18n::{text as i18n_text, tr};
+use crate::rich_islands::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
 use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
 
 /// Root element key for the PDF viewer surface.
@@ -908,6 +909,7 @@ pub(crate) struct PdfPageCache {
     clock: u64,
     total_bytes: usize,
     max_bytes: usize,
+    budget: Option<BudgetAccount>,
     tx: Sender<RasterMessage>,
     rx: Receiver<RasterMessage>,
     waker: Option<Waker>,
@@ -941,10 +943,19 @@ impl PdfPageCache {
             clock: 0,
             total_bytes: 0,
             max_bytes: max_bytes.max(1),
+            budget: None,
             tx,
             rx,
             waker: None,
         }
+    }
+
+    /// Connects this PDF page cache to the shared process-wide [`RichIslandMemoryBudget`].
+    pub(crate) fn attach_memory_budget(&mut self, budget: &RichIslandMemoryBudget) {
+        let account = budget.register(CacheKind::Pdf);
+        account.set_bytes(self.total_bytes);
+        self.budget = Some(account);
+        self.evict_to_budget();
     }
 
     /// Installs the Rune runtime waker for both worker notifications and `ImageCache::rgba`.
@@ -992,6 +1003,9 @@ impl PdfPageCache {
         self.in_flight.clear();
         self.pinned.clear();
         self.total_bytes = 0;
+        if let Some(budget) = &self.budget {
+            budget.set_bytes(0);
+        }
     }
 
     /// Advances the zoom generation fence when zoom or display scale changes, discarding stale
@@ -1008,6 +1022,9 @@ impl PdfPageCache {
         self.in_flight.clear();
         self.pinned.clear();
         self.total_bytes = 0;
+        if let Some(budget) = &self.budget {
+            budget.set_bytes(0);
+        }
     }
 
     /// Marks the active frame's keys so LRU eviction never removes currently visible pages.
@@ -1160,7 +1177,10 @@ impl PdfPageCache {
     }
 
     fn evict_to_budget(&mut self) {
-        while self.entries.len() > MAX_CACHE_ENTRIES || self.total_bytes > self.max_bytes {
+        let effective_max = self.budget.as_ref().map_or(self.max_bytes, |account| {
+            account.effective_limit(self.max_bytes)
+        });
+        while self.entries.len() > MAX_CACHE_ENTRIES || self.total_bytes > effective_max {
             let Some(oldest) = self
                 .entries
                 .iter()
@@ -1173,6 +1193,9 @@ impl PdfPageCache {
             if let Some(removed) = self.entries.remove(&oldest) {
                 self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
             }
+        }
+        if let Some(budget) = &self.budget {
+            budget.set_bytes(self.total_bytes);
         }
     }
 }
@@ -1338,6 +1361,11 @@ impl PdfTabState {
         }
         tab.reload();
         tab
+    }
+
+    /// Connects this tab's page raster cache to the shared [`RichIslandMemoryBudget`].
+    pub(crate) fn attach_memory_budget(&mut self, budget: &RichIslandMemoryBudget) {
+        self.cache.attach_memory_budget(budget);
     }
 
     /// Creates a tab already populated with a parsed [`PdfDocument`] (synchronous/test helper).

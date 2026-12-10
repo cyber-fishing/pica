@@ -428,6 +428,17 @@ pub(super) fn collect_math_block_numbers(
             map.insert(node.range().start.get(), label);
             continue;
         }
+        if !matches!(
+            node.kind(),
+            pica_markdown::SyntaxKind::Document
+                | pica_markdown::SyntaxKind::BlockQuote
+                | pica_markdown::SyntaxKind::Callout
+                | pica_markdown::SyntaxKind::List
+                | pica_markdown::SyntaxKind::ListItem
+                | pica_markdown::SyntaxKind::FootnoteDefinition
+        ) {
+            continue;
+        }
         let children: Vec<_> = node.children().collect();
         for child in children.into_iter().rev() {
             if let pica_markdown::RedElement::Node(child_node) = child {

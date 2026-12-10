@@ -3,6 +3,65 @@
 #[allow(unused_imports)]
 use super::{blocks::*, chrome_tabs::*, launcher::*, leaves::*, *};
 
+/// Returns `true` when incremental CST diff guarantees that neither the
+/// document glossary/footnotes nor display math block numbers could have
+/// changed between `prev_syntax` and `new_syntax`, letting typing reuse
+/// `CachedDocMetadata` in `O(1)` without scanning the whole document.
+fn can_reuse_doc_meta(
+    prev_syntax: &pica_markdown::SyntaxTree,
+    new_syntax: &pica_markdown::SyntaxTree,
+    new_text: &pica_buffer::Rope,
+    meta: &crate::state::CachedDocMetadata,
+) -> bool {
+    use pica_markdown::SyntaxKind;
+
+    if prev_syntax.reference_epoch() != new_syntax.reference_epoch() {
+        return false;
+    }
+    if !meta.glossary.footnotes.is_empty()
+        || !meta.glossary.blocks.is_empty()
+        || !meta.math_block_numbers.is_empty()
+    {
+        return false;
+    }
+    let Some(change) = new_syntax.changed_blocks_since(prev_syntax.id()) else {
+        return false;
+    };
+    let is_safe_leaf = |kind: Option<SyntaxKind>| {
+        matches!(
+            kind,
+            Some(
+                SyntaxKind::Paragraph
+                    | SyntaxKind::BlankLines
+                    | SyntaxKind::Heading
+                    | SyntaxKind::ThematicBreak
+                    | SyntaxKind::FencedCodeBlock
+                    | SyntaxKind::IndentedCodeBlock
+                    | SyntaxKind::HtmlBlock
+                    | SyntaxKind::Table
+            )
+        )
+    };
+    for idx in change.old {
+        if !is_safe_leaf(prev_syntax.top_level_kind(idx)) {
+            return false;
+        }
+    }
+    for idx in change.new {
+        let kind = new_syntax.top_level_kind(idx);
+        if !is_safe_leaf(kind) {
+            return false;
+        }
+        if kind == Some(SyntaxKind::Paragraph)
+            && let Some(range) = new_syntax.top_level_range(idx)
+            && new_text.slice(range).contains("*[")
+        {
+            return false;
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn document_view(
     host: &WorkbenchState,
@@ -59,9 +118,16 @@ pub(crate) fn document_view(
                 let prev_viewport = prev_entry
                     .filter(|c| c.id == id && c.policy == projection)
                     .map(|c| c.viewport.clone());
-                let prev_doc_meta = prev_entry
-                    .filter(|c| c.id == id && c.revision == rev)
-                    .and_then(|c| c.doc_meta.borrow().clone());
+                let prev_doc_meta = prev_entry.filter(|c| c.id == id).and_then(|c| {
+                    let meta = c.doc_meta.borrow().clone()?;
+                    if c.revision == rev
+                        || can_reuse_doc_meta(&c.syntax, document.syntax(), document.text(), &meta)
+                    {
+                        Some(meta)
+                    } else {
+                        None
+                    }
+                });
                 let viewport = ViewportProjection::new(
                     document.text(),
                     document.syntax(),
@@ -75,6 +141,7 @@ pub(crate) fn document_view(
                     CachedSnapshot {
                         id,
                         revision: rev,
+                        syntax: document.syntax().clone(),
                         policy: projection,
                         reveal,
                         snapshot: snap,
@@ -1200,7 +1267,10 @@ pub(super) fn virtualized_document(
     let est_avail_w = shared_meta.avail_width;
     let est_sheet = shared_meta.sheet;
     let est_width_bucket = (est_avail_w / 16.0).round() as i32;
-    let est_version = (id, revision, est_width_bucket, shared_meta.theme_epoch);
+    // Key height estimates on structural block count + layout width/theme rather than
+    // every text revision so typing inside one paragraph never recomputes O(N) off-screen
+    // row estimates; visible rows always re-measure their own actual rendered height.
+    let est_version = (id, block_count, est_width_bucket, shared_meta.theme_epoch);
     let rows_version = (id, block_count, needs_trailing_caret);
 
     stack.child(
@@ -1468,7 +1538,10 @@ pub(super) fn virtualized_document(
                             shared_for_build.math_epoch,
                             shared_for_build.math_num_sig,
                         )),
-                        has_code.then_some(shared_for_build.highlight_epoch),
+                        has_code.then_some((
+                            shared_for_build.highlight_epoch,
+                            shared_for_build.mermaid_epoch,
+                        )),
                         shared_for_build.glossary_sig,
                         diag_count,
                         has_find_overlap.then_some(shared_for_build.find_sig),
@@ -1644,7 +1717,7 @@ pub(super) fn semantic_document(
                 (is_live, is_copied_code),
                 shared.theme_epoch,
                 has_math.then_some((shared.math_epoch, shared.math_num_sig)),
-                has_code.then_some(shared.highlight_epoch),
+                has_code.then_some((shared.highlight_epoch, shared.mermaid_epoch)),
                 (shared.glossary_sig, shared.custom_syntax_sig),
                 diag_count,
                 has_find_overlap.then_some(shared.find_sig),

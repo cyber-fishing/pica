@@ -511,6 +511,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) history_ui: crate::local_history::LocalHistoryUiState,
     /// Single-entry O(1) word/char/line cache for the active document status bar readout.
     pub(crate) doc_word_stats: crate::usage_stats::DocWordStatsCache,
+    /// Last wall-clock time a large-document word count scan ran (debounces rapid typing).
+    pub(crate) last_word_stats_at: Option<Instant>,
+    /// Last wall-clock time a large-document media embed scan ran on revision-only edits.
+    pub(crate) last_media_sync_at: Option<Instant>,
     /// Per-document last observed `(lines, words)` for live edit-delta tracking.
     pub(crate) doc_line_word_watermarks: BTreeMap<DocumentId, (u64, u64)>,
     /// Non-blocking background workspace corpus, media, and disk-size scanner.
@@ -784,6 +788,8 @@ impl WindowSubsystems {
             ),
             history_ui: crate::local_history::LocalHistoryUiState::default(),
             doc_word_stats: crate::usage_stats::DocWordStatsCache::default(),
+            last_word_stats_at: None,
+            last_media_sync_at: None,
             doc_line_word_watermarks: BTreeMap::new(),
             workspace_stats: crate::usage_stats::WorkspaceStatsHost::new(root.clone()),
             scattered_media_banner_dismissed: !is_workspace,

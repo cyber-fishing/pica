@@ -368,7 +368,9 @@ impl GlossaryIndex {
         workspace_entries: &[GlossaryEntry],
     ) -> Self {
         let mut footnotes = HashMap::new();
-        collect_footnotes_recursive(tree, source, &tree.root(), &mut footnotes);
+        if !tree.references().footnotes().is_empty() {
+            collect_footnotes_recursive(tree, source, &tree.root(), &mut footnotes);
+        }
 
         let mut blocks = Vec::new();
         let mut doc_entries = Vec::new();
@@ -379,6 +381,11 @@ impl GlossaryIndex {
                 continue;
             }
             let block_range = block.range();
+            // Fast path: glossary definition paragraphs must begin with `*[` (optional leading spaces).
+            let head = source.slice(block_range.start..block_range.end.min(block_range.start + 8));
+            if !head.trim_start_matches([' ', '\t']).starts_with("*[") {
+                continue;
+            }
             let raw = source.slice(block_range.clone());
             if let Some(parsed) = parse_glossary_paragraph(&raw, block_range.start) {
                 let mut block_entries = Vec::with_capacity(parsed.len());

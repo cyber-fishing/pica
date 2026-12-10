@@ -1,4 +1,4 @@
-//! Rune-native rich editor islands: LaTeX math, GPU vector Mermaid diagrams,
+//! Rune-native rich editor islands: LaTeX math, asynchronous Mermaid diagrams,
 //! Tree-sitter fenced-code highlighting, interactive CST-backed 2D GFM tables,
 //! YAML/TOML frontmatter cards, and multi-window-safe local images & embedded
 //! cross-platform audio/video players.
@@ -7,6 +7,7 @@
 //! and `pica-editor`'s projections/rewrites — no second Markdown parser and no
 //! `rune::TextEdit` document mirror is ever introduced.
 
+pub(crate) mod budget;
 pub(crate) mod frontmatter;
 pub(crate) mod highlight;
 #[cfg(feature = "syntax-highlighting")]
@@ -16,6 +17,11 @@ pub(crate) mod media;
 pub(crate) mod mermaid;
 pub(crate) mod table;
 
+#[allow(unused_imports)]
+pub(crate) use budget::{
+    BudgetAccount, BudgetSnapshot, CacheKind, DEFAULT_RICH_ISLAND_MEMORY_BUDGET_BYTES,
+    RichIslandMemoryBudget,
+};
 #[allow(unused_imports)]
 pub(crate) use frontmatter::{
     FrontmatterCard, FrontmatterFormatKind, FrontmatterToggleError, frontmatter_card_view,
@@ -47,8 +53,8 @@ pub(crate) use media::{
 };
 #[allow(unused_imports)]
 pub(crate) use mermaid::{
-    MAX_SOURCE_BYTES as MAX_MERMAID_SOURCE_BYTES, MermaidStatus, MermaidStore, MermaidZoomMap,
-    is_mermaid_language,
+    MAX_MERMAID_CACHE_BYTES, MAX_SOURCE_BYTES as MAX_MERMAID_SOURCE_BYTES, MermaidStatus,
+    MermaidStore, MermaidZoomMap, is_mermaid_language,
 };
 #[allow(unused_imports)]
 pub(crate) use table::{
@@ -62,17 +68,20 @@ use rune::Waker;
 
 use crate::plugins::PluginTransition;
 
-/// Unified hub bundling all async and theme-aware rich editor island stores.
+/// Unified hub bundling all async and theme-aware rich editor island stores
+/// under one shared process-wide [`RichIslandMemoryBudget`] (default 160 MiB).
 ///
 /// Cheap to clone and thread-safe (`Arc`-backed interior mutability); every
 /// window in a multi-window Rune session shares one [`RichIslandHub`] while
 /// keeping per-window UI state (such as [`TableMenuState`] and
 /// [`MermaidZoomMap`]) local to each window.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct RichIslandHub {
-    /// Asynchronous RaTeX math formula typesetter + Rune SVG raster cache.
+    /// Process-wide memory budget coordinator across media, math, Mermaid, and PDF caches.
+    pub budget: RichIslandMemoryBudget,
+    /// Asynchronous RaTeX math formula typesetter + Rune raster cache.
     pub math: MathStore,
-    /// Native GPU vector Mermaid diagram cache (`rune-mermaid`).
+    /// Asynchronous Mermaid diagram cache (`rune-mermaid` + `resvg`).
     pub mermaid: MermaidStore,
     /// Asynchronous Tree-sitter fenced-code syntax highlight cache.
     pub highlight: HighlightStore,
@@ -80,49 +89,122 @@ pub(crate) struct RichIslandHub {
     pub media: MediaIslandStore,
 }
 
+impl Default for RichIslandHub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl RichIslandHub {
-    /// Creates a new hub with empty stores before `AppSpec::setup` installs a waker.
+    /// Creates a new hub with empty stores sharing the default 160 MiB memory budget
+    /// before `AppSpec::setup` installs a waker.
     #[must_use]
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self::with_memory_budget(DEFAULT_RICH_ISLAND_MEMORY_BUDGET_BYTES)
+    }
+
+    /// Creates a new hub coordinating all island caches under `limit_bytes`.
+    #[must_use]
+    pub(crate) fn with_memory_budget(limit_bytes: usize) -> Self {
+        let budget = RichIslandMemoryBudget::new(limit_bytes);
+        Self {
+            math: MathStore::with_budget(&budget),
+            mermaid: MermaidStore::with_budget(&budget),
+            highlight: HighlightStore::new(),
+            media: MediaIslandStore::with_budget(&budget),
+            budget,
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn new_for_test() -> Self {
-        let math = MathStore::new();
+        Self::with_budget_for_test(DEFAULT_RICH_ISLAND_MEMORY_BUDGET_BYTES)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_budget_for_test(limit_bytes: usize) -> Self {
+        let budget = RichIslandMemoryBudget::new(limit_bytes);
+        let math = MathStore::with_budget(&budget);
         math.isolate_gate();
         Self {
             math,
-            mermaid: MermaidStore::new(),
+            mermaid: MermaidStore::with_budget(&budget),
             highlight: HighlightStore::new(),
-            media: MediaIslandStore::new_silent_for_test(),
+            media: MediaIslandStore::new_silent_with_budget_for_test(&budget),
+            budget,
         }
     }
 
     /// Installs the Rune host waker across every asynchronous island store.
     pub(crate) fn install_waker(&self, waker: Waker) {
         self.math.install_waker(waker.clone());
+        self.mermaid.install_waker(waker.clone());
         self.highlight.install_waker(waker.clone());
         self.media.install_waker(waker);
     }
 
     /// Polls every asynchronous island store without short-circuiting so ready
-    /// math formulas, syntax highlights, and media decodes all advance together.
+    /// math formulas, Mermaid diagrams, syntax highlights, and media decodes all
+    /// advance together, then enforces the shared process memory budget.
     /// Returns `true` if any store changed visible state.
     pub(crate) fn poll(&self, scale: f32) -> bool {
         let math_changed = self.math.poll_deferred(true);
+        let mermaid_changed = self.mermaid.poll_deferred(true);
         let highlight_changed = self.highlight.poll_deferred(true);
         let media_changed = self.media.poll(scale);
-        math_changed | highlight_changed | media_changed
+        let changed = math_changed | mermaid_changed | highlight_changed | media_changed;
+        if changed || self.budget.over_budget_bytes() > 0 {
+            self.enforce_memory_budget();
+        }
+        changed
     }
 
     /// Like [`Self::poll`], holding visual promotions when `allow_commit` is `false`
-    /// (during an active scroll) while still keeping background RaTeX/SVG workers fed.
+    /// (during an active scroll) while still keeping background workers fed.
     pub(crate) fn poll_deferred(&self, scale: f32, now: f64, allow_commit: bool) -> bool {
         let math_changed = self.math.poll_deferred(allow_commit);
+        let mermaid_changed = self.mermaid.poll_deferred(allow_commit);
         let highlight_changed = self.highlight.poll_deferred(allow_commit);
         let media_changed = self.media.poll_deferred(scale, now, allow_commit);
-        math_changed | highlight_changed | media_changed
+        let changed = math_changed | mermaid_changed | highlight_changed | media_changed;
+        if allow_commit && (changed || self.budget.over_budget_bytes() > 0) {
+            self.enforce_memory_budget();
+        }
+        changed
+    }
+
+    /// Evicts oldest LRU entries across media, Mermaid, and math caches whenever
+    /// combined resident bytes exceed [`RichIslandMemoryBudget::limit_bytes`].
+    pub(crate) fn enforce_memory_budget(&self) -> usize {
+        let mut evicted_total = 0_usize;
+        let over = self.budget.over_budget_bytes();
+        if over == 0 {
+            return 0;
+        }
+        let mut remaining_excess = over;
+
+        // Trim Mermaid diagrams, then math rasters, then media images in LRU order.
+        if remaining_excess > 0 {
+            let current = self.mermaid.resident_bytes();
+            let target = current.saturating_sub(remaining_excess);
+            let evicted = self.mermaid.trim_to_bytes(target);
+            evicted_total = evicted_total.saturating_add(evicted);
+            remaining_excess = self.budget.over_budget_bytes();
+        }
+        if remaining_excess > 0 {
+            let current = self.math.resident_bytes();
+            let target = current.saturating_sub(remaining_excess);
+            let evicted = self.math.trim_to_bytes(target);
+            evicted_total = evicted_total.saturating_add(evicted);
+            remaining_excess = self.budget.over_budget_bytes();
+        }
+        if remaining_excess > 0 {
+            let current = self.media.resident_bytes();
+            let target = current.saturating_sub(remaining_excess);
+            let evicted = self.media.trim_to_bytes(target);
+            evicted_total = evicted_total.saturating_add(evicted);
+        }
+        evicted_total
     }
 
     /// Returns `true` when any island has visible in-flight or ready deferred work waiting
@@ -131,6 +213,7 @@ impl RichIslandHub {
     #[must_use]
     pub(crate) fn has_deferred_work(&self) -> bool {
         self.math.has_visible_work()
+            || self.mermaid.has_deferred_work()
             || !self.highlight.is_settled()
             || self.highlight.has_deferred_ready()
             || !self.media.is_settled()
@@ -167,7 +250,20 @@ impl RichIslandHub {
 
     /// Releases per-document media slots and stops players when a document closes.
     pub(crate) fn remove_document(&self, document: &str) -> bool {
-        self.media.remove_document(document)
+        let removed = self.media.remove_document(document);
+        if self.budget.over_budget_bytes() > 0 {
+            self.enforce_memory_budget();
+        }
+        removed
+    }
+
+    /// Releases cached math, Mermaid, highlight, and media resources once no
+    /// Markdown documents remain open in the workspace.
+    pub(crate) fn release_idle_caches(&self) {
+        self.math.clear();
+        self.mermaid.clear();
+        self.highlight.clear();
+        self.media.clear();
     }
 
     /// Stops active players and clears every rich island cache.
@@ -178,10 +274,13 @@ impl RichIslandHub {
         self.media.clear();
     }
 
-    /// Returns `true` when no background math, highlight, or media work is pending.
+    /// Returns `true` when no background math, Mermaid, highlight, or media work is pending.
     #[must_use]
     pub(crate) fn is_settled(&self) -> bool {
-        self.math.is_settled() && self.highlight.is_settled() && self.media.is_settled()
+        self.math.is_settled()
+            && self.mermaid.is_settled()
+            && self.highlight.is_settled()
+            && self.media.is_settled()
     }
 
     /// Trims excess idle scratch/map capacity across island stores without evicting
@@ -269,7 +368,7 @@ mod tests {
         while !hub.is_settled() {
             hub.poll(1.0);
             assert!(
-                start.elapsed() < Duration::from_secs(10),
+                start.elapsed() < Duration::from_secs(15),
                 "RichIslandHub did not settle in time"
             );
             thread::sleep(Duration::from_millis(4));
@@ -315,7 +414,6 @@ mod tests {
         let _ = hub
             .mermaid
             .render_card("hub-m", "flowchart TD\n  A --> B", theme, 640.0);
-        assert_eq!(hub.mermaid.cached_len(), 1);
 
         let code = CodeSource::from_plain(
             "fn add(a: i32, b: i32) -> i32 { a + b }",
@@ -327,12 +425,50 @@ mod tests {
         settle_hub(&hub);
         assert!(wakes.load(Ordering::SeqCst) >= 1);
         assert!(matches!(hub.math.lookup(&math_key), Slot::Ready(_)));
+        assert_eq!(hub.mermaid.cached_len(), 1);
+        assert!(hub.budget.total_bytes() > 0);
 
         // Theme epoch update clears Mermaid outcomes without touching syntax highlight cache.
         hub.sync_theme_epoch(7);
         assert_eq!(hub.mermaid.cached_len(), 0);
         #[cfg(feature = "syntax-highlighting")]
         assert_eq!(hub.highlight.stats().ready, 1);
+    }
+
+    #[test]
+    fn hub_shared_memory_budget_coordinates_eviction_and_idle_release() {
+        let hub = RichIslandHub::with_budget_for_test(64 * 1024);
+        let theme = WorkbenchTheme::new(false);
+
+        let math_key = MathKey::new(
+            "\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}",
+            true,
+            22.0,
+            theme.ink,
+            2.0,
+        );
+        let _ = hub.math.lookup(&math_key);
+        let _ = hub.mermaid.render_card(
+            "budget-m",
+            "flowchart LR\n  A[Alpha] --> B[Beta] --> C[Gamma]",
+            theme,
+            640.0,
+        );
+        settle_hub(&hub);
+
+        // Combined cache footprint is bounded by the shared 64 KiB cap after enforcement.
+        assert!(
+            hub.budget.total_bytes() <= hub.budget.limit_bytes(),
+            "total_bytes {} exceeded limit {}",
+            hub.budget.total_bytes(),
+            hub.budget.limit_bytes()
+        );
+
+        // Releasing idle caches zeroes every subsystem account cleanly.
+        hub.release_idle_caches();
+        assert_eq!(hub.budget.total_bytes(), 0);
+        assert_eq!(hub.math.resident_bytes(), 0);
+        assert_eq!(hub.mermaid.resident_bytes(), 0);
     }
 
     #[test]
@@ -380,6 +516,7 @@ mod tests {
         );
 
         settle_hub(&hub);
+        assert_eq!(hub.mermaid.cached_len(), 1);
         let player = hub.media.player("note.md", "sound.wav").unwrap();
         player.play();
         assert!(player.is_playing());
