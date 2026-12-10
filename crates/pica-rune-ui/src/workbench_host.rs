@@ -200,6 +200,8 @@ pub(crate) struct AppSubsystems {
     pub(crate) last_menu_signature: Option<u64>,
     /// macOS 2-second double-`Cmd+Q` quit confirmation state.
     pub(crate) quit_confirmation: QuitConfirmation<String>,
+    /// Last custom `(sans, mono)` font family pair pushed via `Tx::set_font_families`.
+    pub(crate) last_font_families: Option<(String, String)>,
 }
 
 impl AppSubsystems {
@@ -248,6 +250,7 @@ impl AppSubsystems {
             app_handle: std::rc::Rc::new(std::cell::RefCell::new(None)),
             last_menu_signature: None,
             quit_confirmation: QuitConfirmation::default(),
+            last_font_families: None,
         }
     }
 
@@ -830,8 +833,27 @@ pub(crate) fn poll_all(
         }
     }
 
-    // Check locale synchronization & theme epoch invalidation for math/mermaid caches.
+    // Check locale synchronization, custom font families & theme epoch invalidation.
     if state.app.locale.apply(applied_settings.general.language) {
+        changed = true;
+    }
+    let sans_family = applied_settings
+        .typography
+        .font_family
+        .as_deref()
+        .unwrap_or("Inter");
+    let mono_family = applied_settings
+        .typography
+        .mono_font_family
+        .as_deref()
+        .unwrap_or("ui-monospace");
+    let desired_fonts = (sans_family.to_owned(), mono_family.to_owned());
+    let custom_fonts_requested = sans_family != "Inter" || mono_family != "ui-monospace";
+    if (state.app.last_font_families.is_some() || custom_fonts_requested)
+        && state.app.last_font_families.as_ref() != Some(&desired_fonts)
+    {
+        tx.set_font_families(sans_family, mono_family);
+        state.app.last_font_families = Some(desired_fonts);
         changed = true;
     }
     let theme_key = {
@@ -864,6 +886,8 @@ pub(crate) fn poll_all(
             .letter_spacing
             .to_bits()
             .hash(&mut h);
+        applied_settings.typography.font_family.hash(&mut h);
+        applied_settings.typography.mono_font_family.hash(&mut h);
         format!("{:?}", applied_settings.styles).hash(&mut h);
         h.finish()
     };

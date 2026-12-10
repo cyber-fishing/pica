@@ -633,8 +633,11 @@ pub enum ThemeSetting {
     System,
 }
 
+/// Maximum byte length of a configured font family name or fallback list.
+pub const FONT_FAMILY_MAX_BYTES: usize = 160;
+
 /// Typography settings shared by every editor pane.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TypographySettings {
     /// Body font size in logical pixels (10–32).
@@ -648,6 +651,12 @@ pub struct TypographySettings {
     /// Extra advance after each grapheme except the last, in logical pixels
     /// (0–4). This changes shaping, wrapping and hit-testing together.
     pub letter_spacing: f32,
+    /// Optional preferred proportional body font family or CSS-style fallback list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Optional preferred monospace font family or CSS-style fallback list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mono_font_family: Option<String>,
 }
 
 impl Default for TypographySettings {
@@ -658,8 +667,36 @@ impl Default for TypographySettings {
             paragraph_spacing: 6.0,
             leaf_spacing: 3.0,
             letter_spacing: 0.0,
+            font_family: None,
+            mono_font_family: None,
         }
     }
+}
+
+fn validate_font_family(field: &'static str, family: &Option<String>) -> Result<(), SettingsError> {
+    let Some(raw) = family.as_deref() else {
+        return Ok(());
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(SettingsError::InvalidValue {
+            field,
+            reason: "font family must not be blank when set",
+        });
+    }
+    if trimmed.len() > FONT_FAMILY_MAX_BYTES {
+        return Err(SettingsError::InvalidValue {
+            field,
+            reason: "font family must be at most 160 bytes",
+        });
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(SettingsError::InvalidValue {
+            field,
+            reason: "font family must not contain control characters",
+        });
+    }
+    Ok(())
 }
 
 impl SettingsSectionModel for TypographySettings {
@@ -708,6 +745,8 @@ impl SettingsSectionModel for TypographySettings {
                 });
             }
         }
+        validate_font_family("typography.font_family", &self.font_family)?;
+        validate_font_family("typography.mono_font_family", &self.mono_font_family)?;
         Ok(())
     }
 }
@@ -1323,5 +1362,41 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn custom_font_families_round_trip_and_validate() {
+        let mut settings = Settings::default();
+        assert_eq!(settings.typography.font_family, None);
+        assert_eq!(settings.typography.mono_font_family, None);
+        let default_toml = settings.to_toml().expect("default toml");
+        assert!(!default_toml.contains("font_family"));
+
+        settings.typography.font_family = Some("Georgia, PingFang SC, serif".to_owned());
+        settings.typography.mono_font_family = Some("JetBrains Mono, ui-monospace".to_owned());
+        let encoded = settings.to_toml().expect("serialize fonts");
+        assert!(encoded.contains("font_family = \"Georgia, PingFang SC, serif\""));
+        assert!(encoded.contains("mono_font_family = \"JetBrains Mono, ui-monospace\""));
+        assert_eq!(
+            Settings::from_toml(&encoded).expect("parse fonts"),
+            settings
+        );
+
+        for bad in [
+            "",
+            "   ",
+            "Inter\nInjected",
+            &"A".repeat(FONT_FAMILY_MAX_BYTES + 1),
+        ] {
+            let mut invalid = Settings::default();
+            invalid.typography.font_family = Some(bad.to_owned());
+            assert!(matches!(
+                invalid.validate(),
+                Err(SettingsError::InvalidValue {
+                    field: "typography.font_family",
+                    ..
+                })
+            ));
+        }
     }
 }

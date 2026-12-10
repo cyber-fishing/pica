@@ -11,9 +11,27 @@ use pica_settings::{
     AccentPalette, BLOCK_BORDER_BOTTOM_MAX, BLOCK_BORDER_LEFT_MAX, BLOCK_FONT_SCALE_MAX,
     BLOCK_FONT_SCALE_MIN, BLOCK_MARGIN_MAX, BLOCK_PADDING_X_MAX, BLOCK_PADDING_Y_MAX,
     BLOCK_RADIUS_MAX, BlockStyleOverride, INLINE_FONT_SCALE_MAX, INLINE_FONT_SCALE_MIN,
-    InlineStyleOverride, SyntaxStylesSettings,
+    InlineStyleOverride, StylePresetId, SyntaxStylesSettings,
 };
-use rune::{Color, Cursor, El, Span, TextStyle, col, el, row, text};
+use rune::{Color, Cursor, El, ScrollSpec, Span, TextStyle, col, el, row, text, text_input};
+
+/// Which color property slot on the selected syntax target a custom HEX input edits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum StyleColorSlot {
+    Foreground,
+    Background,
+    Accent,
+}
+
+impl StyleColorSlot {
+    pub(crate) const fn slug(self) -> &'static str {
+        match self {
+            Self::Foreground => "fg",
+            Self::Background => "bg",
+            Self::Accent => "accent",
+        }
+    }
+}
 
 use crate::i18n::tr;
 use crate::layout_engine::DocumentStyleSheet;
@@ -264,6 +282,231 @@ pub(crate) fn accent_picker_section<S: 'static>(
         .child(swatches)
 }
 
+/// Builds the Body & Monospace Font Family selectors mounted inside Settings → Typography.
+pub(crate) fn font_families_section<S: 'static>(
+    panel: &SettingsPanel,
+    theme: WorkbenchTheme,
+    lens: PanelLens<S>,
+) -> El {
+    let cur_sans = panel.draft().typography.font_family.as_deref();
+    let cur_mono = panel.draft().typography.mono_font_family.as_deref();
+
+    let sans_presets: [(Option<&str>, &str, &str); 4] = [
+        (None, "default", "settings.font_preset_default"),
+        (Some("Inter"), "inter", "Inter"),
+        (
+            Some("Georgia, Times New Roman, serif"),
+            "serif",
+            "settings.font_preset_serif",
+        ),
+        (
+            Some("PingFang SC, Noto Sans CJK SC, sans-serif"),
+            "cjk",
+            "settings.font_preset_cjk",
+        ),
+    ];
+    let mono_presets: [(Option<&str>, &str, &str); 3] = [
+        (None, "default", "settings.font_preset_default"),
+        (
+            Some("JetBrains Mono, ui-monospace"),
+            "jetbrains",
+            "settings.font_preset_jetbrains",
+        ),
+        (
+            Some("Menlo, Consolas, ui-monospace"),
+            "menlo",
+            "settings.font_preset_menlo",
+        ),
+    ];
+
+    let mut sans_chips = row().w_full().flex_wrap().gap(5.0).items_center();
+    for (val, slug, label_key) in sans_presets {
+        let selected = cur_sans == val;
+        let label = if label_key.starts_with("settings.") {
+            tr(label_key)
+        } else {
+            label_key.to_owned()
+        };
+        let l = Rc::clone(&lens);
+        sans_chips = sans_chips.child(font_preset_chip(
+            format!("settings-font-sans-{slug}"),
+            label,
+            selected,
+            theme,
+            move |host: &mut S| {
+                l(host).set_font_family(val);
+            },
+        ));
+    }
+
+    let mut mono_chips = row().w_full().flex_wrap().gap(5.0).items_center();
+    for (val, slug, label_key) in mono_presets {
+        let selected = cur_mono == val;
+        let label = tr(label_key);
+        let l = Rc::clone(&lens);
+        mono_chips = mono_chips.child(font_preset_chip(
+            format!("settings-font-mono-{slug}"),
+            label,
+            selected,
+            theme,
+            move |host: &mut S| {
+                l(host).set_mono_font_family(val);
+            },
+        ));
+    }
+
+    let sans_edit_l = Rc::clone(&lens);
+    let sans_change_l = Rc::clone(&lens);
+    let sans_submit_l = Rc::clone(&lens);
+    let sans_input = text_input(panel.font_family_text(), theme.detail)
+        .key("settings-font-family-input")
+        .role("textbox")
+        .label(tr("settings.font_family_sans"))
+        .placeholder(tr("settings.font_family_sans_placeholder"), theme.muted)
+        .single_line()
+        .color(theme.ink)
+        .caret(theme.accent, theme.selection)
+        .w_full()
+        .px(9.0)
+        .py(5.0)
+        .fill(theme.canvas)
+        .outline(1.0, 0.0, theme.rule)
+        .radius(6.0)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_edit(move |host| sans_edit_l(host).font_family_edit())
+        .on_input_change(move |host, _tx| {
+            sans_change_l(host).preview_draft();
+        })
+        .on_submit(move |host, _tx| {
+            sans_submit_l(host).save();
+        });
+
+    let mono_edit_l = Rc::clone(&lens);
+    let mono_change_l = Rc::clone(&lens);
+    let mono_submit_l = Rc::clone(&lens);
+    let mono_input = text_input(panel.mono_font_family_text(), theme.detail.mono())
+        .key("settings-mono-font-family-input")
+        .role("textbox")
+        .label(tr("settings.font_family_mono"))
+        .placeholder(tr("settings.font_family_mono_placeholder"), theme.muted)
+        .single_line()
+        .color(theme.ink)
+        .caret(theme.accent, theme.selection)
+        .w_full()
+        .px(9.0)
+        .py(5.0)
+        .fill(theme.canvas)
+        .outline(1.0, 0.0, theme.rule)
+        .radius(6.0)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_edit(move |host| mono_edit_l(host).mono_font_family_edit())
+        .on_input_change(move |host, _tx| {
+            mono_change_l(host).preview_draft();
+        })
+        .on_submit(move |host, _tx| {
+            mono_submit_l(host).save();
+        });
+
+    col()
+        .key("settings-font-families")
+        .w_full()
+        .gap(10.0)
+        .pt(8.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.6))
+        .child(
+            col()
+                .w_full()
+                .gap(3.0)
+                .child(
+                    text(tr("settings.font_family_title"))
+                        .font(TextStyle::new(12.5, 560.0).lh(17.0))
+                        .color(theme.ink),
+                )
+                .child(
+                    text(tr("settings.font_family_description"))
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .wrap(),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(tr("settings.font_family_sans"))
+                        .font(theme.detail)
+                        .color(theme.ink),
+                )
+                .child(sans_chips)
+                .child(sans_input),
+        )
+        .child(
+            col()
+                .w_full()
+                .gap(6.0)
+                .child(
+                    text(tr("settings.font_family_mono"))
+                        .font(theme.detail)
+                        .color(theme.ink),
+                )
+                .child(mono_chips)
+                .child(mono_input),
+        )
+}
+
+fn font_preset_chip<S: 'static>(
+    key: String,
+    label: String,
+    selected: bool,
+    theme: WorkbenchTheme,
+    on_press: impl Fn(&mut S) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .role("radio")
+        .label(label.clone())
+        .checked(selected)
+        .focusable(true)
+        .h(24.0)
+        .px(8.0)
+        .center()
+        .radius(4.0)
+        .cursor(Cursor::Pointer)
+        .fill(if selected {
+            theme.active_tab
+        } else {
+            Color::TRANSPARENT
+        })
+        .border(
+            1.0,
+            if selected {
+                theme.accent.alpha(0.6)
+            } else {
+                theme.rule.alpha(0.55)
+            },
+        )
+        .hover(theme.hover)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_press_tx(move |host: &mut S, _tx| on_press(host))
+        .child(
+            text(label)
+                .font(TextStyle::new(11.0, if selected { 520.0 } else { 440.0 }).lh(14.0))
+                .color(if selected { theme.ink } else { theme.muted })
+                .a11y_hidden(),
+        )
+}
+
+fn preset_label(preset: StylePresetId) -> String {
+    tr(match preset {
+        StylePresetId::Default => "settings.style_preset_default",
+        StylePresetId::Technical => "settings.style_preset_technical",
+        StylePresetId::Academic => "settings.style_preset_academic",
+        StylePresetId::WarmReading => "settings.style_preset_warm_reading",
+        StylePresetId::FocusContrast => "settings.style_preset_focus_contrast",
+    })
+}
+
 /// Builds the interactive Syntax Block & Inline Style Customizer + Live Preview Card
 /// mounted inside Settings → Typography.
 pub(crate) fn syntax_styles_section<S: 'static>(
@@ -275,6 +518,53 @@ pub(crate) fn syntax_styles_section<S: 'static>(
     let applied = panel.applied_settings();
     let styles = &panel.draft().styles;
     let sheet = DocumentStyleSheet::resolve(theme, &applied.typography, &applied.styles);
+
+    // 0. Curated non-green one-click Style Presets bar.
+    let mut presets_row = row().w_full().flex_wrap().gap(6.0).items_center();
+    for preset in StylePresetId::ALL {
+        let active = preset.matches_settings(panel.draft());
+        let swatch = accent_color(preset.accent(), theme.dark);
+        let label = preset_label(preset);
+        let l = Rc::clone(&lens);
+        presets_row = presets_row.child(
+            row()
+                .key(format!("settings-style-preset-{}", preset.slug()))
+                .role("button")
+                .label(label.clone())
+                .focusable(true)
+                .h(26.0)
+                .px(9.0)
+                .gap(6.0)
+                .items_center()
+                .radius(5.0)
+                .cursor(Cursor::Pointer)
+                .fill(if active {
+                    theme.active_tab
+                } else {
+                    Color::TRANSPARENT
+                })
+                .border(
+                    1.0,
+                    if active {
+                        swatch.alpha(0.7)
+                    } else {
+                        theme.rule.alpha(0.6)
+                    },
+                )
+                .hover(theme.hover)
+                .focus_ring(1.5, 1.0, focus_color(theme))
+                .on_press_tx(move |host: &mut S, _tx| {
+                    l(host).apply_style_preset(preset);
+                })
+                .child(el().size(8.0, 8.0).radius(4.0).fill(swatch))
+                .child(
+                    text(label)
+                        .font(TextStyle::new(11.5, if active { 540.0 } else { 440.0 }).lh(15.0))
+                        .color(if active { theme.ink } else { theme.muted })
+                        .a11y_hidden(),
+                ),
+        );
+    }
 
     // 1. Target selector pills.
     let mut tabs = row().w_full().flex_wrap().gap(6.0).items_center();
@@ -325,20 +615,42 @@ pub(crate) fn syntax_styles_section<S: 'static>(
         tabs = tabs.child(pill);
     }
 
-    // 2. Property controls for selected target.
+    // 2. Property controls for selected target (including custom #RRGGBB HEX inputs).
     let editor_controls = if target.is_inline() {
-        inline_controls(target, styles, &sheet, theme, Rc::clone(&lens))
+        inline_controls(panel, target, styles, &sheet, theme, Rc::clone(&lens))
     } else {
-        block_controls(target, styles, &sheet, theme, Rc::clone(&lens))
+        block_controls(panel, target, styles, &sheet, theme, Rc::clone(&lens))
     };
 
-    // 3. Reset buttons.
+    // 3. Export / Import TOML & Reset actions.
+    let l_copy_toml = Rc::clone(&lens);
+    let l_toggle_toml = Rc::clone(&lens);
     let l_reset_one = Rc::clone(&lens);
     let l_reset_all = Rc::clone(&lens);
     let actions = row()
         .w_full()
+        .flex_wrap()
         .justify_end()
         .gap(8.0)
+        .child(small_action_btn_tx(
+            "settings-style-copy-toml",
+            tr("settings.style_copy_toml"),
+            theme,
+            move |host: &mut S, tx| {
+                let p = l_copy_toml(host);
+                let snippet = p.export_style_toml();
+                tx.copy(snippet);
+                p.set_status_message(tr("settings.style_copied_toml"));
+            },
+        ))
+        .child(small_action_btn(
+            "settings-style-toml-toggle",
+            tr("settings.style_import_toml"),
+            theme,
+            move |host: &mut S| {
+                l_toggle_toml(host).toggle_style_toml_drawer();
+            },
+        ))
         .child(small_action_btn(
             "settings-style-reset-one",
             tr("settings.style_reset_one"),
@@ -355,6 +667,79 @@ pub(crate) fn syntax_styles_section<S: 'static>(
                 l_reset_all(host).reset_all_syntax_styles();
             },
         ));
+
+    let mut controls_card = col()
+        .w_full()
+        .px(14.0)
+        .py(12.0)
+        .gap(10.0)
+        .radius(8.0)
+        .fill(theme.canvas.alpha(if theme.dark { 0.65 } else { 0.7 }))
+        .child(editor_controls);
+
+    if let Some(hex_err) = panel.style_hex_error() {
+        controls_card = controls_card.child(
+            text(hex_err.to_owned())
+                .key("settings-style-hex-error")
+                .role("alert")
+                .font(theme.detail)
+                .color(theme.error)
+                .wrap(),
+        );
+    }
+    controls_card = controls_card.child(actions);
+
+    if panel.is_style_toml_open() {
+        let toml_edit_l = Rc::clone(&lens);
+        let toml_apply_l = Rc::clone(&lens);
+        let mut drawer = col()
+            .key("settings-style-toml-drawer")
+            .w_full()
+            .gap(8.0)
+            .pt(8.0)
+            .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.5))
+            .child(
+                text_input(
+                    panel.style_toml_text(),
+                    TextStyle::new(11.5, 420.0).lh(16.0).mono(),
+                )
+                .key("settings-style-toml-input")
+                .role("textbox")
+                .label(tr("settings.style_import_toml"))
+                .placeholder(tr("settings.style_import_toml_placeholder"), theme.muted)
+                .color(theme.ink)
+                .caret(theme.accent, theme.selection)
+                .w_full()
+                .h(96.0)
+                .px(10.0)
+                .py(8.0)
+                .fill(theme.paper)
+                .outline(1.0, 0.0, theme.rule)
+                .radius(6.0)
+                .scroll(ScrollSpec::default())
+                .focus_ring(1.5, 1.0, focus_color(theme))
+                .on_edit(move |host| toml_edit_l(host).style_toml_edit()),
+            );
+        if let Some(err) = panel.style_toml_error() {
+            drawer = drawer.child(
+                text(err.to_owned())
+                    .key("settings-style-toml-error")
+                    .role("alert")
+                    .font(theme.detail)
+                    .color(theme.error)
+                    .wrap(),
+            );
+        }
+        drawer = drawer.child(row().w_full().justify_end().child(small_action_btn(
+            "settings-style-toml-apply",
+            tr("settings.style_import_toml_apply"),
+            theme,
+            move |host: &mut S| {
+                toml_apply_l(host).import_style_toml();
+            },
+        )));
+        controls_card = controls_card.child(drawer);
+    }
 
     // 4. Live multi-element typography preview card rendered through DocumentStyleSheet.
     let preview = live_syntax_preview_card(theme, &sheet);
@@ -381,22 +766,24 @@ pub(crate) fn syntax_styles_section<S: 'static>(
                         .wrap(),
                 ),
         )
-        .child(tabs)
         .child(
             col()
                 .w_full()
-                .px(14.0)
-                .py(12.0)
-                .gap(10.0)
-                .radius(8.0)
-                .fill(theme.canvas.alpha(if theme.dark { 0.65 } else { 0.7 }))
-                .child(editor_controls)
-                .child(actions),
+                .gap(6.0)
+                .child(
+                    text(tr("settings.style_presets_title"))
+                        .font(theme.detail)
+                        .color(theme.muted),
+                )
+                .child(presets_row),
         )
+        .child(tabs)
+        .child(controls_card)
         .child(preview)
 }
 
 fn inline_controls<S: 'static>(
+    panel: &SettingsPanel,
     target: SyntaxStyleTarget,
     styles: &SyntaxStylesSettings,
     sheet: &DocumentStyleSheet,
@@ -414,10 +801,12 @@ fn inline_controls<S: 'static>(
 
     let l_fg = Rc::clone(&lens);
     let fg_row = color_chip_row(
-        "fg",
+        panel,
+        StyleColorSlot::Foreground,
         tr("settings.style_text_color"),
         ov.color.as_deref(),
         theme,
+        Rc::clone(&lens),
         move |host: &mut S, val| {
             l_fg(host).update_styles(|s| {
                 if let Some(i) = target.inline_mut(s) {
@@ -429,10 +818,12 @@ fn inline_controls<S: 'static>(
 
     let l_bg = Rc::clone(&lens);
     let bg_row = color_chip_row(
-        "bg",
+        panel,
+        StyleColorSlot::Background,
         tr("settings.style_background"),
         ov.background.as_deref(),
         theme,
+        Rc::clone(&lens),
         move |host: &mut S, val| {
             l_bg(host).update_styles(|s| {
                 if let Some(i) = target.inline_mut(s) {
@@ -494,6 +885,7 @@ fn inline_controls<S: 'static>(
 }
 
 fn block_controls<S: 'static>(
+    panel: &SettingsPanel,
     target: SyntaxStyleTarget,
     styles: &SyntaxStylesSettings,
     sheet: &DocumentStyleSheet,
@@ -513,10 +905,12 @@ fn block_controls<S: 'static>(
 
     let l_fg = Rc::clone(&lens);
     let fg_row = color_chip_row(
-        "fg",
+        panel,
+        StyleColorSlot::Foreground,
         tr("settings.style_text_color"),
         ov.color.as_deref(),
         theme,
+        Rc::clone(&lens),
         move |host: &mut S, val| {
             l_fg(host).update_styles(|s| {
                 if let Some(b) = target.block_mut(s) {
@@ -528,10 +922,12 @@ fn block_controls<S: 'static>(
 
     let l_bg = Rc::clone(&lens);
     let bg_row = color_chip_row(
-        "bg",
+        panel,
+        StyleColorSlot::Background,
         tr("settings.style_background"),
         ov.background.as_deref(),
         theme,
+        Rc::clone(&lens),
         move |host: &mut S, val| {
             l_bg(host).update_styles(|s| {
                 if let Some(b) = target.block_mut(s) {
@@ -543,10 +939,12 @@ fn block_controls<S: 'static>(
 
     let l_acc = Rc::clone(&lens);
     let acc_row = color_chip_row(
-        "accent",
+        panel,
+        StyleColorSlot::Accent,
         tr("settings.style_accent_color"),
         ov.accent_color.as_deref(),
         theme,
+        Rc::clone(&lens),
         move |host: &mut S, val| {
             l_acc(host).update_styles(|s| {
                 if let Some(b) = target.block_mut(s) {
@@ -709,13 +1107,16 @@ fn block_controls<S: 'static>(
 }
 
 fn color_chip_row<S: 'static>(
-    id: &'static str,
+    panel: &SettingsPanel,
+    slot: StyleColorSlot,
     label: String,
     current: Option<&str>,
     theme: WorkbenchTheme,
+    lens: PanelLens<S>,
     on_pick: impl Fn(&mut S, Option<String>) + Clone + 'static,
 ) -> El {
-    let mut chips = row().flex_wrap().gap(5.0).items_center();
+    let id = slot.slug();
+    let mut chips = row().w_full().flex_wrap().gap(5.0).items_center();
     for (token, label_key) in COLOR_CHIPS {
         let selected = match (current, token) {
             (None, None) => true,
@@ -769,9 +1170,69 @@ fn color_chip_row<S: 'static>(
         chips = chips.child(chip);
     }
 
-    row()
+    let hex_model = panel.style_hex_text(slot);
+    let preview_swatch = resolve_color_spec(hex_model.text.trim(), theme);
+    let edit_l = Rc::clone(&lens);
+    let submit_l = Rc::clone(&lens);
+    let apply_l = Rc::clone(&lens);
+    let hex_row = row()
         .w_full()
         .items_center()
+        .gap(6.0)
+        .child(
+            el().size(14.0, 14.0)
+                .radius(4.0)
+                .fill(preview_swatch.unwrap_or(Color::TRANSPARENT))
+                .border(1.0, theme.rule.alpha(0.8)),
+        )
+        .child(
+            text_input(hex_model, TextStyle::new(11.5, 440.0).lh(15.0).mono())
+                .key(format!("settings-style-hex-{id}"))
+                .role("textbox")
+                .label(format!("{} ({})", tr("settings.style_custom_hex"), label))
+                .placeholder(tr("settings.style_hex_placeholder"), theme.muted)
+                .single_line()
+                .color(theme.ink)
+                .caret(theme.accent, theme.selection)
+                .w(150.0)
+                .px(8.0)
+                .py(3.0)
+                .fill(theme.paper)
+                .outline(1.0, 0.0, theme.rule)
+                .radius(4.0)
+                .focus_ring(1.5, 1.0, focus_color(theme))
+                .on_edit(move |host| edit_l(host).style_hex_edit(slot))
+                .on_submit(move |host, _tx| {
+                    submit_l(host).apply_custom_style_color(slot);
+                }),
+        )
+        .child(
+            row()
+                .key(format!("settings-style-hex-{id}-apply"))
+                .role("button")
+                .label(tr("settings.style_hex_apply"))
+                .focusable(true)
+                .h(22.0)
+                .px(8.0)
+                .center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .fill(theme.hover)
+                .hover(theme.active_tab)
+                .on_press_tx(move |host: &mut S, _tx| {
+                    apply_l(host).apply_custom_style_color(slot);
+                })
+                .child(
+                    text(tr("settings.style_hex_apply"))
+                        .font(TextStyle::new(11.0, 480.0).lh(14.0))
+                        .color(theme.ink)
+                        .a11y_hidden(),
+                ),
+        );
+
+    row()
+        .w_full()
+        .items_start()
         .justify_between()
         .gap(12.0)
         .child(
@@ -779,9 +1240,17 @@ fn color_chip_row<S: 'static>(
                 .font(theme.detail)
                 .color(theme.muted)
                 .w(88.0)
+                .pt(3.0)
                 .shrink_by(0.0),
         )
-        .child(row().grow(1.0).min_w(0.0).child(chips))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(6.0)
+                .child(chips)
+                .child(hex_row),
+        )
 }
 
 fn weight_chip_row<S: 'static>(
@@ -964,6 +1433,15 @@ fn small_action_btn<S: 'static>(
     theme: WorkbenchTheme,
     on_press: impl Fn(&mut S) + 'static,
 ) -> El {
+    small_action_btn_tx(key, label, theme, move |host, _tx| on_press(host))
+}
+
+fn small_action_btn_tx<S: 'static>(
+    key: &'static str,
+    label: String,
+    theme: WorkbenchTheme,
+    on_press: impl Fn(&mut S, &mut rune::Tx) + 'static,
+) -> El {
     row()
         .key(key)
         .role("button")
@@ -976,7 +1454,7 @@ fn small_action_btn<S: 'static>(
         .cursor(Cursor::Pointer)
         .fill(theme.hover)
         .hover(theme.active_tab)
-        .on_press_tx(move |host: &mut S, _tx| on_press(host))
+        .on_press_tx(move |host: &mut S, tx| on_press(host, tx))
         .child(
             text(label)
                 .font(TextStyle::new(11.5, 460.0).lh(15.0))

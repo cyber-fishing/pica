@@ -29,7 +29,8 @@ use pica_release::UpdateCheck;
 use pica_settings::{
     AccentPalette, AutoSaveMode, FONT_SIZE_DEFAULT, FileOpenGesture, FileOpenLocation, Language,
     MarkdownViewMode, PushCommand, Settings, SettingsChange, SettingsError, SettingsNotice,
-    SettingsStore, SyntaxStylesSettings, ThemeSetting, TypographySettings,
+    SettingsStore, StylePresetId, StyleSnippet, SyntaxStylesSettings, ThemeSetting,
+    TypographySettings, is_valid_color_spec,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
@@ -387,7 +388,7 @@ impl NumberField {
 pub(crate) fn workbench_theme(settings: &Settings, system_dark: bool) -> WorkbenchTheme {
     let dark = resolved_dark(settings.appearance.theme, system_dark);
     let mut theme = WorkbenchTheme::with_accent(dark, settings.appearance.accent);
-    let typography = settings.typography;
+    let typography = &settings.typography;
     let scale = typography.font_size / FONT_SIZE_DEFAULT;
     theme.title = TextStyle::new(23.0 * scale, 520.0).lh(31.0 * scale);
     theme.ui = TextStyle::new(13.0 * scale, 480.0).lh(19.0 * scale);
@@ -469,6 +470,15 @@ pub(crate) struct SettingsPanel {
     open: bool,
     draft: Settings,
     selected_syntax_target: crate::style_customizer::SyntaxStyleTarget,
+    style_hex_fg: TextEdit,
+    style_hex_bg: TextEdit,
+    style_hex_accent: TextEdit,
+    style_hex_error: Option<String>,
+    style_toml_open: bool,
+    style_toml_input: TextEdit,
+    style_toml_error: Option<String>,
+    font_family: TextEdit,
+    mono_font_family: TextEdit,
     numbers: [TextEdit; 5],
     search: TextEdit,
     active_section: Option<SettingsSection>,
@@ -514,6 +524,17 @@ impl SettingsPanel {
         let committed = { session.borrow().settings().clone() };
         let numbers = NumberField::ALL
             .map(|field| TextEdit::new(number_text(field.value(&committed.typography))));
+        let font_family =
+            TextEdit::new(committed.typography.font_family.clone().unwrap_or_default());
+        let mono_font_family = TextEdit::new(
+            committed
+                .typography
+                .mono_font_family
+                .clone()
+                .unwrap_or_default(),
+        );
+        let target = crate::style_customizer::SyntaxStyleTarget::default();
+        let (hex_fg, hex_bg, hex_accent) = target_hex_strings(target, &committed.styles);
         let auto_save_delay = TextEdit::new(committed.files.auto_save_delay_ms.to_string());
         let asset_directory = TextEdit::new(committed.files.asset_directory.clone());
         let feishu_cli_path = TextEdit::new(committed.feishu.cli_path.clone());
@@ -527,7 +548,16 @@ impl SettingsPanel {
             session,
             open: false,
             draft: committed,
-            selected_syntax_target: crate::style_customizer::SyntaxStyleTarget::default(),
+            selected_syntax_target: target,
+            style_hex_fg: TextEdit::new(hex_fg),
+            style_hex_bg: TextEdit::new(hex_bg),
+            style_hex_accent: TextEdit::new(hex_accent),
+            style_hex_error: None,
+            style_toml_open: false,
+            style_toml_input: TextEdit::default(),
+            style_toml_error: None,
+            font_family,
+            mono_font_family,
             numbers,
             search: TextEdit::default(),
             active_section: None,
@@ -1026,12 +1056,198 @@ impl SettingsPanel {
         target: crate::style_customizer::SyntaxStyleTarget,
     ) {
         self.selected_syntax_target = target;
+        self.sync_style_hex_fields();
     }
 
     /// Mutates the draft's `[styles]` table and previews immediately.
     pub(crate) fn update_styles(&mut self, mutate: impl FnOnce(&mut SyntaxStylesSettings)) -> bool {
         mutate(&mut self.draft.styles);
+        let ok = self.preview_draft();
+        self.sync_style_hex_fields();
+        ok
+    }
+
+    /// Applies one built-in non-green [`StylePresetId`] to the draft and previews live.
+    pub(crate) fn apply_style_preset(&mut self, preset: StylePresetId) -> bool {
+        preset.apply_to(&mut self.draft);
+        for field in [NumberField::LineHeight, NumberField::ParagraphSpacing] {
+            self.numbers[field.index()] =
+                TextEdit::new(number_text(field.value(&self.draft.typography)));
+        }
+        let ok = self.preview_draft();
+        self.sync_style_hex_fields();
+        self.style_toml_error = None;
+        ok
+    }
+
+    /// Custom HEX / semantic color text model for one slot of the selected syntax target.
+    pub(crate) fn style_hex_text(
+        &self,
+        slot: crate::style_customizer::StyleColorSlot,
+    ) -> &TextEdit {
+        match slot {
+            crate::style_customizer::StyleColorSlot::Foreground => &self.style_hex_fg,
+            crate::style_customizer::StyleColorSlot::Background => &self.style_hex_bg,
+            crate::style_customizer::StyleColorSlot::Accent => &self.style_hex_accent,
+        }
+    }
+
+    /// Mutable custom HEX / semantic color text model for one slot of the selected syntax target.
+    pub(crate) fn style_hex_edit(
+        &mut self,
+        slot: crate::style_customizer::StyleColorSlot,
+    ) -> &mut TextEdit {
+        self.style_hex_error = None;
+        match slot {
+            crate::style_customizer::StyleColorSlot::Foreground => &mut self.style_hex_fg,
+            crate::style_customizer::StyleColorSlot::Background => &mut self.style_hex_bg,
+            crate::style_customizer::StyleColorSlot::Accent => &mut self.style_hex_accent,
+        }
+    }
+
+    /// Last inline HEX validation error, if any.
+    pub(crate) fn style_hex_error(&self) -> Option<&str> {
+        self.style_hex_error.as_deref()
+    }
+
+    /// Validates and applies the custom HEX/token text entered for `slot` on the
+    /// currently selected syntax element. Empty text resets that color slot to Default.
+    pub(crate) fn apply_custom_style_color(
+        &mut self,
+        slot: crate::style_customizer::StyleColorSlot,
+    ) -> bool {
+        let raw = self.style_hex_text(slot).text.trim().to_owned();
+        let next_val = if raw.is_empty() {
+            None
+        } else if is_valid_color_spec(&raw) {
+            Some(raw)
+        } else {
+            self.style_hex_error = Some(crate::i18n::tr("settings.style_hex_invalid"));
+            return false;
+        };
+        self.style_hex_error = None;
+        let target = self.selected_syntax_target;
+        self.update_styles(|s| {
+            if let Some(i) = target.inline_mut(s) {
+                match slot {
+                    crate::style_customizer::StyleColorSlot::Foreground => i.color = next_val,
+                    crate::style_customizer::StyleColorSlot::Background => i.background = next_val,
+                    crate::style_customizer::StyleColorSlot::Accent => {}
+                }
+            } else if let Some(b) = target.block_mut(s) {
+                match slot {
+                    crate::style_customizer::StyleColorSlot::Foreground => b.color = next_val,
+                    crate::style_customizer::StyleColorSlot::Background => b.background = next_val,
+                    crate::style_customizer::StyleColorSlot::Accent => b.accent_color = next_val,
+                }
+            }
+        })
+    }
+
+    /// Serializes the draft's accent + `[styles]` as a portable TOML snippet.
+    pub(crate) fn export_style_toml(&self) -> String {
+        StyleSnippet::from_settings(&self.draft)
+            .to_toml()
+            .unwrap_or_default()
+    }
+
+    /// Records a localized Style Studio status message in the Settings footer.
+    pub(crate) fn set_status_message(&mut self, message: String) {
+        self.error = None;
+        self.status = Some(message);
+    }
+
+    /// Whether the inline Style TOML import drawer is expanded.
+    pub(crate) fn is_style_toml_open(&self) -> bool {
+        self.style_toml_open
+    }
+
+    /// Toggles the inline Style TOML import drawer.
+    pub(crate) fn toggle_style_toml_drawer(&mut self) {
+        self.style_toml_open = !self.style_toml_open;
+        if self.style_toml_open && self.style_toml_input.text.trim().is_empty() {
+            self.style_toml_input = TextEdit::new(self.export_style_toml());
+        }
+        self.style_toml_error = None;
+    }
+
+    /// Style TOML import box text model.
+    pub(crate) fn style_toml_text(&self) -> &TextEdit {
+        &self.style_toml_input
+    }
+
+    /// Mutable Style TOML import box text model.
+    pub(crate) fn style_toml_edit(&mut self) -> &mut TextEdit {
+        self.style_toml_error = None;
+        &mut self.style_toml_input
+    }
+
+    /// Last TOML snippet parse/validation error, if any.
+    pub(crate) fn style_toml_error(&self) -> Option<&str> {
+        self.style_toml_error.as_deref()
+    }
+
+    /// Parses and previews the TOML snippet currently in `style_toml_input`.
+    pub(crate) fn import_style_toml(&mut self) -> bool {
+        match StyleSnippet::from_toml(&self.style_toml_input.text) {
+            Ok(snippet) => {
+                if let Some(accent) = snippet.accent {
+                    self.draft.appearance.accent = accent;
+                }
+                self.draft.styles = snippet.styles;
+                let ok = self.preview_draft();
+                self.sync_style_hex_fields();
+                self.style_toml_error = None;
+                if ok {
+                    self.status = Some(crate::i18n::tr("settings.style_imported_toml"));
+                }
+                ok
+            }
+            Err(err) => {
+                self.style_toml_error = Some(err.to_string());
+                false
+            }
+        }
+    }
+
+    /// Body proportional font family chrome input.
+    pub(crate) fn font_family_text(&self) -> &TextEdit {
+        &self.font_family
+    }
+
+    /// Mutable body proportional font family chrome input.
+    pub(crate) fn font_family_edit(&mut self) -> &mut TextEdit {
+        &mut self.font_family
+    }
+
+    /// Monospace code font family chrome input.
+    pub(crate) fn mono_font_family_text(&self) -> &TextEdit {
+        &self.mono_font_family
+    }
+
+    /// Mutable monospace code font family chrome input.
+    pub(crate) fn mono_font_family_edit(&mut self) -> &mut TextEdit {
+        &mut self.mono_font_family
+    }
+
+    /// Sets a body proportional font family preset (or `None` for system default) and previews live.
+    pub(crate) fn set_font_family(&mut self, family: Option<&str>) -> bool {
+        self.font_family = TextEdit::new(family.unwrap_or("").to_owned());
         self.preview_draft()
+    }
+
+    /// Sets a monospace code font family preset (or `None` for system default) and previews live.
+    pub(crate) fn set_mono_font_family(&mut self, family: Option<&str>) -> bool {
+        self.mono_font_family = TextEdit::new(family.unwrap_or("").to_owned());
+        self.preview_draft()
+    }
+
+    fn sync_style_hex_fields(&mut self) {
+        let (fg, bg, accent) = target_hex_strings(self.selected_syntax_target, &self.draft.styles);
+        self.style_hex_fg = TextEdit::new(fg);
+        self.style_hex_bg = TextEdit::new(bg);
+        self.style_hex_accent = TextEdit::new(accent);
+        self.style_hex_error = None;
     }
 
     /// Mutates the draft's `[typography]` table and previews immediately (tests only).
@@ -1041,6 +1257,24 @@ impl SettingsPanel {
         mutate: impl FnOnce(&mut pica_settings::TypographySettings),
     ) -> bool {
         mutate(&mut self.draft.typography);
+        for field in NumberField::ALL {
+            self.numbers[field.index()] =
+                TextEdit::new(number_text(field.value(&self.draft.typography)));
+        }
+        self.font_family = TextEdit::new(
+            self.draft
+                .typography
+                .font_family
+                .clone()
+                .unwrap_or_default(),
+        );
+        self.mono_font_family = TextEdit::new(
+            self.draft
+                .typography
+                .mono_font_family
+                .clone()
+                .unwrap_or_default(),
+        );
         self.preview_draft()
     }
 
@@ -1204,6 +1438,10 @@ impl SettingsPanel {
             let value = field.parse(self.number_text(field))?;
             field.set(&mut next.typography, value);
         }
+        let sans = self.font_family.text.trim();
+        next.typography.font_family = (!sans.is_empty()).then(|| sans.to_owned());
+        let mono = self.mono_font_family.text.trim();
+        next.typography.mono_font_family = (!mono.is_empty()).then(|| mono.to_owned());
         Ok(next)
     }
 
@@ -1212,6 +1450,22 @@ impl SettingsPanel {
             let text = number_text(field.value(&self.draft.typography));
             self.numbers[field.index()] = TextEdit::new(text);
         }
+        self.font_family = TextEdit::new(
+            self.draft
+                .typography
+                .font_family
+                .clone()
+                .unwrap_or_default(),
+        );
+        self.mono_font_family = TextEdit::new(
+            self.draft
+                .typography
+                .mono_font_family
+                .clone()
+                .unwrap_or_default(),
+        );
+        self.sync_style_hex_fields();
+        self.style_toml_error = None;
         self.auto_save_delay = TextEdit::new(self.draft.files.auto_save_delay_ms.to_string());
         self.asset_directory = TextEdit::new(self.draft.files.asset_directory.clone());
         self.feishu_cli_path = TextEdit::new(self.draft.feishu.cli_path.clone());
@@ -1239,6 +1493,27 @@ impl Drop for SettingsPanel {
         if let Ok(mut session) = self.session.try_borrow_mut() {
             session.cancel_preview(&self.owner);
         }
+    }
+}
+
+fn target_hex_strings(
+    target: crate::style_customizer::SyntaxStyleTarget,
+    styles: &SyntaxStylesSettings,
+) -> (String, String, String) {
+    if let Some(i) = target.inline_ref(styles) {
+        (
+            i.color.clone().unwrap_or_default(),
+            i.background.clone().unwrap_or_default(),
+            String::new(),
+        )
+    } else if let Some(b) = target.block_ref(styles) {
+        (
+            b.color.clone().unwrap_or_default(),
+            b.background.clone().unwrap_or_default(),
+            b.accent_color.clone().unwrap_or_default(),
+        )
+    } else {
+        (String::new(), String::new(), String::new())
     }
 }
 
@@ -1371,6 +1646,11 @@ pub(crate) fn view<S: 'static>(
                         theme,
                     ))
                     .child(numbers)
+                    .child(crate::style_customizer::font_families_section(
+                        panel,
+                        theme,
+                        Rc::clone(&lens),
+                    ))
                     .child(sample)
                     .child(crate::style_customizer::syntax_styles_section(
                         panel,

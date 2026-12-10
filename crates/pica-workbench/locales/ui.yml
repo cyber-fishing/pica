@@ -1802,6 +1802,87 @@ settings:
   style_reset_all:
     en: "Reset all styles"
     zh-CN: "重置全部样式"
+  style_presets_title:
+    en: "Style presets"
+    zh-CN: "样式预设"
+  style_preset_default:
+    en: "Default"
+    zh-CN: "默认"
+  style_preset_technical:
+    en: "Technical Notes"
+    zh-CN: "技术笔记"
+  style_preset_academic:
+    en: "Academic Paper"
+    zh-CN: "学术论文"
+  style_preset_warm_reading:
+    en: "Warm Reading"
+    zh-CN: "暖调阅读"
+  style_preset_focus_contrast:
+    en: "Focus Contrast"
+    zh-CN: "高对比聚焦"
+  style_custom_hex:
+    en: "Custom HEX"
+    zh-CN: "自定义 HEX"
+  style_hex_placeholder:
+    en: "#RRGGBB or token"
+    zh-CN: "#RRGGBB 或语义色"
+  style_hex_apply:
+    en: "Apply"
+    zh-CN: "应用"
+  style_hex_invalid:
+    en: "Enter #RGB, #RRGGBB, or a semantic color token (accent, amber, coral, indigo, violet, cyan, rose, ink, muted)."
+    zh-CN: "请输入 #RGB、#RRGGBB 或语义色（accent、amber、coral、indigo、violet、cyan、rose、ink、muted）。"
+  style_copy_toml:
+    en: "Copy TOML"
+    zh-CN: "复制 TOML"
+  style_copied_toml:
+    en: "Copied style TOML to clipboard."
+    zh-CN: "已复制样式 TOML 到剪贴板。"
+  style_import_toml:
+    en: "Import TOML"
+    zh-CN: "导入 TOML"
+  style_import_toml_placeholder:
+    en: "Paste [styles.*] TOML snippet..."
+    zh-CN: "粘贴 [styles.*] TOML 片段…"
+  style_import_toml_apply:
+    en: "Apply TOML"
+    zh-CN: "导入并预览"
+  style_imported_toml:
+    en: "Imported style TOML into live preview."
+    zh-CN: "已导入样式 TOML 并实时预览。"
+  font_family_title:
+    en: "Font families"
+    zh-CN: "字体族"
+  font_family_description:
+    en: "Choose installed proportional and monospace fonts (or comma-separated fallback lists)."
+    zh-CN: "设置已安装的正文与等宽字体（支持逗号分隔回退列表）。"
+  font_family_sans:
+    en: "Body font"
+    zh-CN: "正文字体"
+  font_family_mono:
+    en: "Code font"
+    zh-CN: "代码字体"
+  font_family_sans_placeholder:
+    en: "Inter, PingFang SC, sans-serif"
+    zh-CN: "Inter, PingFang SC, sans-serif"
+  font_family_mono_placeholder:
+    en: "JetBrains Mono, ui-monospace"
+    zh-CN: "JetBrains Mono, ui-monospace"
+  font_preset_default:
+    en: "System Default"
+    zh-CN: "系统默认"
+  font_preset_serif:
+    en: "Georgia Serif"
+    zh-CN: "衬线体"
+  font_preset_cjk:
+    en: "PingFang / Noto CJK"
+    zh-CN: "中文无衬线"
+  font_preset_jetbrains:
+    en: "JetBrains Mono"
+    zh-CN: "JetBrains Mono"
+  font_preset_menlo:
+    en: "Menlo / Consolas"
+    zh-CN: "Menlo / Consolas"
   body_font_size_description:
     en: "Set the body text size without changing window controls."
     zh-CN: "调整正文字号，不改变窗口控件字号。"

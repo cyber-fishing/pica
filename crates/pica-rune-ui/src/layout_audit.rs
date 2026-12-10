@@ -1890,3 +1890,240 @@ $$
         "Mod+Shift+K must wrap selection into [text]()"
     );
 }
+
+#[test]
+fn all_builtin_style_presets_pass_layout_audit_in_dark_and_light() {
+    let md = "\
+# 样式预设排版回归测试
+
+正文包含 **重点加粗**、*斜体提示*、`inline_code` 与 [超链接](https://example.com)。
+
+## 二级标题与引用块
+
+> 引用块正文：验证预设色板、左侧色条、内边距与字号倍率不会造成重叠。
+
+```rust
+pub fn layout_check(size: f32) -> f32 {
+    (size * 1.55).max(size + 6.0)
+}
+```
+
+| 指标 | 公式 | 状态 |
+| --- | --- | --- |
+| 预算 | $t < 8.33\\text{ms}$ | 达标 |
+
+$$
+\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}
+$$
+";
+    for preset in pica_settings::StylePresetId::ALL {
+        for dark in [true, false] {
+            let (_tmp, state) =
+                make_audit_workspace(&[("preset.md", md)], "preset.md", move |cfg| {
+                    preset.apply_to(cfg);
+                });
+            let mut rt = boot_strict(state, (1440.0, 900.0), dark);
+            settle_math_and_layout(&mut rt);
+            let label = format!(
+                "preset-{}-{}",
+                preset.slug(),
+                if dark { "dark" } else { "light" }
+            );
+            audit_runtime(&rt).assert_clean(&label);
+        }
+    }
+}
+
+#[test]
+fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit() {
+    let (_tmp, mut state) = make_audit_workspace(
+        &[("studio.md", "# Style Studio\n\n**Bold** and `code`.\n")],
+        "studio.md",
+        |_| {},
+    );
+    {
+        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel.set_open(true);
+        w.settings_panel
+            .set_active_section(Some(crate::settings_sections::SettingsSection::Typography));
+    }
+    let mut rt = boot_strict(state, (1440.0, 900.0), true);
+    let mem_clip = rune::clipboard::memory();
+    rt.use_clipboard(&mem_clip);
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("style-studio-initial");
+
+    let click_settings = |rt: &mut Runtime<WorkbenchState>, target_key: &str| {
+        for _ in 0..16 {
+            let els = rt.elements();
+            let body = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some("settings-body"))
+                .expect("settings-body must be mounted")
+                .rect;
+            let el = els
+                .iter()
+                .find(|e| !e.exiting && e.key.as_deref() == Some(target_key))
+                .unwrap_or_else(|| panic!("settings control `{target_key}` must be mounted"))
+                .rect;
+            let visible_top = body[1] + 8.0;
+            let visible_bottom = body[1] + body[3] - 8.0;
+            if el[1] >= visible_top && el[1] + el[3] <= visible_bottom {
+                break;
+            }
+            let cx = body[0] + body[2] * 0.5;
+            let cy = body[1] + body[3] * 0.5;
+            let delta = if el[1] + el[3] > visible_bottom {
+                -220.0
+            } else {
+                220.0
+            };
+            rt.wheel(cx, cy, delta);
+            rt.frame(1.0 / 60.0);
+        }
+        rt.click(target_key);
+        rt.frame(1.0 / 60.0);
+    };
+
+    // 1. Apply Technical preset via UI button and audit.
+    click_settings(&mut rt, "settings-style-preset-technical");
+    {
+        let applied = rt
+            .state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .applied_settings();
+        assert_eq!(
+            applied.appearance.accent,
+            pica_settings::AccentPalette::Indigo
+        );
+        assert_eq!(applied.styles.strong.color.as_deref(), Some("amber"));
+    }
+    audit_runtime(&rt).assert_clean("style-studio-preset-technical");
+
+    // 2. Apply custom #RRGGBB HEX color on Strong foreground and verify invalid HEX rejection.
+    rt.update(|s, _| {
+        let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
+        *p.style_hex_edit(crate::style_customizer::StyleColorSlot::Foreground) =
+            rune::TextEdit::new("#FF6B4A");
+    });
+    rt.frame(1.0 / 60.0);
+    click_settings(&mut rt, "settings-style-hex-fg-apply");
+    assert_eq!(
+        rt.state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .applied_settings()
+            .styles
+            .strong
+            .color
+            .as_deref(),
+        Some("#FF6B4A")
+    );
+    audit_runtime(&rt).assert_clean("style-studio-custom-hex-applied");
+
+    rt.update(|s, _| {
+        let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
+        *p.style_hex_edit(crate::style_customizer::StyleColorSlot::Foreground) =
+            rune::TextEdit::new("not-a-hex");
+    });
+    rt.frame(1.0 / 60.0);
+    click_settings(&mut rt, "settings-style-hex-fg-apply");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("settings-style-hex-error")),
+        "invalid HEX must mount inline validation alert"
+    );
+    assert_eq!(
+        rt.state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .applied_settings()
+            .styles
+            .strong
+            .color
+            .as_deref(),
+        Some("#FF6B4A"),
+        "invalid HEX must leave applied style untouched"
+    );
+
+    // 3. Copy TOML snippet to clipboard & import custom TOML through inline drawer.
+    click_settings(&mut rt, "settings-style-copy-toml");
+    let copied = mem_clip.text().expect("copied style TOML");
+    assert!(
+        copied.contains("#FF6B4A"),
+        "exported TOML must include custom HEX color: {}",
+        copied.as_str()
+    );
+
+    click_settings(&mut rt, "settings-style-toml-toggle");
+    audit_runtime(&rt).assert_clean("style-studio-toml-drawer-open");
+
+    rt.update(|s, _| {
+        let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
+        *p.style_toml_edit() = rune::TextEdit::new(
+            "accent = \"coral\"\n\n[styles.h2]\ncolor = \"#4A9EFF\"\nborder_left = 3.0\n",
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    click_settings(&mut rt, "settings-style-toml-apply");
+    {
+        let applied = rt
+            .state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .applied_settings();
+        assert_eq!(
+            applied.appearance.accent,
+            pica_settings::AccentPalette::Coral
+        );
+        assert_eq!(applied.styles.h2.color.as_deref(), Some("#4A9EFF"));
+        assert_eq!(applied.styles.h2.border_left, Some(3.0));
+    }
+    audit_runtime(&rt).assert_clean("style-studio-toml-imported");
+
+    // 4. Select custom body & mono font families and reset cleanly back to System Default.
+    click_settings(&mut rt, "settings-font-sans-serif");
+    click_settings(&mut rt, "settings-font-mono-jetbrains");
+    {
+        let applied = rt
+            .state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .applied_settings();
+        assert_eq!(
+            applied.typography.font_family.as_deref(),
+            Some("Georgia, Times New Roman, serif")
+        );
+        assert_eq!(
+            applied.typography.mono_font_family.as_deref(),
+            Some("JetBrains Mono, ui-monospace")
+        );
+    }
+    audit_runtime(&rt).assert_clean("style-studio-custom-font-families");
+
+    click_settings(&mut rt, "settings-font-sans-default");
+    click_settings(&mut rt, "settings-font-mono-default");
+    {
+        let applied = rt
+            .state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .applied_settings();
+        assert_eq!(applied.typography.font_family, None);
+        assert_eq!(applied.typography.mono_font_family, None);
+    }
+}

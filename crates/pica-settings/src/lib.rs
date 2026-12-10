@@ -20,8 +20,8 @@ pub use keybindings::{KeybindingsIssue, KeybindingsStore, user_keybindings_path}
 pub use mcp_credentials::{AgentRole, CredentialError, McpCredentials, RegisteredAgent};
 pub use model::{
     AUTO_SAVE_DELAY_DEFAULT, AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AgentSettings,
-    AppearanceSettings, AutoSaveMode, EditorSettings, FONT_SIZE_DEFAULT, FONT_SIZE_MAX,
-    FONT_SIZE_MIN, FeishuSettings, FileOpenGesture, FileOpenLocation, FilesSettings,
+    AppearanceSettings, AutoSaveMode, EditorSettings, FONT_FAMILY_MAX_BYTES, FONT_SIZE_DEFAULT,
+    FONT_SIZE_MAX, FONT_SIZE_MIN, FeishuSettings, FileOpenGesture, FileOpenLocation, FilesSettings,
     GeneralSettings, GitSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX,
     LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language, LayoutSettings,
     MarkdownViewMode, McpSettings, McpWriteMode, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN,
@@ -43,8 +43,8 @@ pub use styles::{
     BLOCK_FONT_SCALE_MIN, BLOCK_LINE_HEIGHT_MAX, BLOCK_LINE_HEIGHT_MIN, BLOCK_MARGIN_MAX,
     BLOCK_PADDING_X_MAX, BLOCK_PADDING_Y_MAX, BLOCK_RADIUS_MAX, BlockStyleOverride,
     FONT_WEIGHT_MAX, FONT_WEIGHT_MIN, INLINE_FONT_SCALE_MAX, INLINE_FONT_SCALE_MIN,
-    INLINE_RADIUS_MAX, InlineStyleOverride, SEMANTIC_COLOR_TOKENS, SyntaxStylesSettings,
-    is_valid_color_spec,
+    INLINE_RADIUS_MAX, InlineStyleOverride, SEMANTIC_COLOR_TOKENS, StylePresetId, StyleSnippet,
+    SyntaxStylesSettings, is_valid_color_spec,
 };
 
 pub use zoom::{ZoomStep, zoomed_font_size};
