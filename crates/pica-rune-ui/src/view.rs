@@ -970,49 +970,50 @@ pub(crate) fn outline_section(
         scale.to_bits(),
     );
 
-    memo(&memo_id, memo_ver, || {
-        let math_ctx =
-            active_doc
-                .filter(|_| math_enabled)
-                .map(|doc| workspace_search::OutlineMathContext {
+    el().key("outline-section")
+        .grow(1.0)
+        .min_h(0.0)
+        .w_full()
+        .child(memo(&memo_id, memo_ver, || {
+            let math_ctx = active_doc.filter(|_| math_enabled).map(|doc| {
+                workspace_search::OutlineMathContext {
                     rope: doc.text(),
                     tree: doc.syntax(),
                     math: &host.app.islands.math,
                     scale,
-                });
-        el().key("outline-section")
-            .grow(1.0)
-            .min_h(0.0)
-            .w_full()
-            .child(workspace_search::outline_view_with_math_dynamic(
-                outline,
-                dark,
-                math_ctx,
-                |state: &mut WorkbenchState, tx| {
-                    let key = WorkbenchState::event_key(tx).to_owned();
-                    state.route(&key, |window| {
-                        let active = window
-                            .active_document()
-                            .and_then(|id| window.document_path(id))
-                            .cloned();
-                        window
-                            .window
-                            .search_host
-                            .refresh_outline(window.workspace, active.as_ref());
-                    });
-                },
-                open_request::<WorkbenchState>,
-                report::<WorkbenchState>,
-                |state: &WorkbenchState, index: usize, tx: &rune::Tx| {
-                    let key = WorkbenchState::event_key(tx);
-                    let w = state.windows.get(key)?;
-                    let live_outline = w.search_host.outline();
-                    let path = live_outline.path()?.clone();
-                    let entry = live_outline.entries().get(index)?;
-                    Some(OpenRequest::new(path, Some(entry.caret_range())))
-                },
-            ))
-    })
+                }
+            });
+            el().grow(1.0).min_h(0.0).w_full().child(
+                workspace_search::outline_view_with_math_dynamic(
+                    outline,
+                    dark,
+                    math_ctx,
+                    |state: &mut WorkbenchState, tx| {
+                        let key = WorkbenchState::event_key(tx).to_owned();
+                        state.route(&key, |window| {
+                            let active = window
+                                .active_document()
+                                .and_then(|id| window.document_path(id))
+                                .cloned();
+                            window
+                                .window
+                                .search_host
+                                .refresh_outline(window.workspace, active.as_ref());
+                        });
+                    },
+                    open_request::<WorkbenchState>,
+                    report::<WorkbenchState>,
+                    |state: &WorkbenchState, index: usize, tx: &rune::Tx| {
+                        let key = WorkbenchState::event_key(tx);
+                        let w = state.windows.get(key)?;
+                        let live_outline = w.search_host.outline();
+                        let path = live_outline.path()?.clone();
+                        let entry = live_outline.entries().get(index)?;
+                        Some(OpenRequest::new(path, Some(entry.caret_range())))
+                    },
+                ),
+            )
+        }))
 }
 
 /// Fixed tab width so adjacent tabs never overlap and left-aligned close buttons
@@ -2390,13 +2391,18 @@ fn virtualized_document(
                         || has_find_overlap
                         || has_agent_overlap)
                         .then_some(top_range.start.get());
+                    let is_copied_code = is_code_block
+                        && wv
+                            .window
+                            .copied_code_block
+                            .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == index);
                     let width_bucket = (shared_for_build.avail_width / 16.0).round() as i32;
                     let memo_id = format!("{pfx_build}mblk-{}-{index}", document_key(id));
                     let memo_ver = (
                         offset_dep,
                         block_hash,
                         doc.syntax().reference_epoch(),
-                        is_live,
+                        (is_live, is_copied_code),
                         shared_for_build.theme_epoch,
                         has_math.then_some(shared_for_build.math_epoch),
                         has_code.then_some(shared_for_build.highlight_epoch),
@@ -2937,6 +2943,18 @@ fn render_semantic_block(
                     .child(card)
             }
         } else {
+            let code_copy_info = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
+                let (code_body, _) =
+                    extract_fenced_code_body_with_start(ctx.document.text(), &leaf.content_range);
+                let copied = ctx
+                    .state
+                    .window
+                    .copied_code_block
+                    .is_some_and(|(doc_id, blk, _)| doc_id == ctx.id && blk == block.index);
+                Some((ctx.id, code_body, copied))
+            } else {
+                None
+            };
             let mut base = leaf_element(
                 ctx.key_prefix,
                 block.index,
@@ -2950,7 +2968,17 @@ fn render_semantic_block(
                 ctx.caret.clone(),
                 &leaf_diags,
                 Some(ctx.window_key),
+                code_copy_info,
             );
+            // Live formula preview card right below a revealed math block or math-bearing
+            // leaf so users see real-time RaTeX rendering while editing LaTeX source.
+            if ctx.math_enabled
+                && is_live
+                && leaf_revealed
+                && let Some(preview) = build_live_math_edit_preview(ctx, block.index, leaf)
+            {
+                base = col().w_full().gap(6.0).child(base).child(preview);
+            }
             if !leaf_embeds.is_empty() {
                 let media_cbs = make_media_callbacks(ctx);
                 let mut stack = col().w_full().gap(8.0).child(base);
@@ -3341,6 +3369,120 @@ fn extract_fenced_code_body_with_start(
         .to_owned();
     let body_start = BufferOffset::new(range.start.get().saturating_add(start_off));
     (body, body_start)
+}
+
+/// Builds a calm, non-overlapping live RaTeX formula preview strip directly
+/// beneath a revealed math block (`$$ ... $$`) or math-bearing inline leaf while
+/// the caret is editing LaTeX source in Live mode.
+fn build_live_math_edit_preview(
+    ctx: &BlockRenderCtx<'_>,
+    block_index: usize,
+    leaf: &LeafSnapshot,
+) -> Option<El> {
+    let theme = ctx.theme;
+    let key = format!("{}math-live-preview-b{block_index}", ctx.key_prefix);
+    let caption = text(crate::i18n::tr("editor.math_live_preview"))
+        .font(TextStyle::new(10.5, 520.0).lh(14.0))
+        .color(theme.muted);
+
+    if matches!(leaf.kind, LeafKind::MathBlock) {
+        let raw = ctx
+            .document
+            .text()
+            .slice(leaf.content_range.clone())
+            .to_string();
+        let body = raw
+            .trim()
+            .strip_prefix("$$")
+            .and_then(|s| s.strip_suffix("$$"))
+            .unwrap_or(raw.as_str())
+            .trim();
+        if body.is_empty() {
+            return None;
+        }
+        let rendered = block_math_element_styled(
+            &ctx.host.app.islands.math,
+            body,
+            theme,
+            &ctx.sheet,
+            ctx.scale,
+        );
+        return Some(
+            col()
+                .key(key)
+                .w_full()
+                .gap(4.0)
+                .pt(2.0)
+                .child(caption)
+                .child(rendered),
+        );
+    }
+
+    let raw_runs: Vec<pica_editor::Run> = leaf
+        .runs
+        .iter()
+        .map(|r| pica_editor::Run {
+            range: r.range.clone(),
+            style: r.style,
+            class: r.class,
+            link: r.link.clone(),
+        })
+        .collect();
+    let spans = inline_math_spans(ctx.document.text(), &raw_runs);
+    if spans.is_empty() {
+        return None;
+    }
+    let math_size = ctx.sheet.inline_math_size(&leaf.kind);
+    let math_color = ctx.sheet.block_for_leaf(&leaf.kind).color;
+    let mut strip = row().w_full().flex_wrap().gap(10.0).items_center();
+    let mut count = 0usize;
+    for sp in spans {
+        let body = ctx.document.text().slice(sp.body).to_string();
+        let trimmed = body.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        count += 1;
+        if let Some((_, _, _, img_el)) = inline_math_box_sized(
+            &ctx.host.app.islands.math,
+            trimmed,
+            math_size,
+            math_color,
+            ctx.scale,
+        ) {
+            strip = strip.child(
+                row()
+                    .px(6.0)
+                    .py(3.0)
+                    .radius(4.0)
+                    .fill(theme.paper)
+                    .items_center()
+                    .child(img_el),
+            );
+        } else {
+            strip = strip.child(
+                text(trimmed.to_owned())
+                    .font(TextStyle::new(12.0, 440.0).lh(16.0).mono())
+                    .color(theme.muted),
+            );
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    Some(
+        col()
+            .key(key)
+            .w_full()
+            .px(10.0)
+            .py(7.0)
+            .gap(5.0)
+            .radius(6.0)
+            .fill(theme.sunken.alpha(if theme.dark { 0.65 } else { 0.55 }))
+            .border(1.0, theme.rule.alpha(0.55))
+            .child(caption)
+            .child(strip),
+    )
 }
 
 /// Resolves a block-relative UTF-8 offset into the active document's live
@@ -3763,6 +3905,7 @@ fn leaf_element(
         &'static str,
     )],
     window_key: Option<&str>,
+    code_copy: Option<(DocumentId, String, bool)>,
 ) -> El {
     let LeafDisplay {
         text: content,
@@ -3823,22 +3966,64 @@ fn leaf_element(
             .clip_rounded(cb.radius)
             .fill(cb.background.unwrap_or(theme.sunken))
             .border(1.0, cb.accent_color);
-        if let Some(lang) = language.as_deref().filter(|s| !s.is_empty()) {
-            card = card.child(
-                row()
-                    .w_full()
-                    .px(cb.padding_x)
-                    .py(6.0)
-                    .items_center()
-                    .fill(theme.ink.alpha(0.02))
-                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
-                    .child(
-                        text(lang.to_owned())
-                            .font(TextStyle::new(11.0, 520.0).lh(14.0).mono())
-                            .color(theme.muted),
-                    ),
+        let lang_label = language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("code");
+        let mut header = row()
+            .w_full()
+            .px(cb.padding_x)
+            .py(5.0)
+            .items_center()
+            .justify_between()
+            .fill(theme.ink.alpha(0.02))
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
+            .child(
+                text(lang_label.to_owned())
+                    .font(TextStyle::new(11.0, 520.0).lh(14.0).mono())
+                    .color(theme.muted),
             );
+        if let Some((doc_id, copy_body, is_copied)) = code_copy {
+            let copy_label = if is_copied {
+                crate::i18n::tr("editor.copied_code")
+            } else {
+                crate::i18n::tr("editor.copy_code")
+            };
+            let copy_btn = row()
+                .key(format!("{key_prefix}code-copy-btn-b{block_index}"))
+                .role("button")
+                .label(copy_label.clone())
+                .focusable(true)
+                .h(20.0)
+                .px(7.0)
+                .items_center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .fill(if is_copied {
+                    theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    tx.copy(copy_body.clone());
+                    let until = tx.clock() + 1.6;
+                    let wkey = WorkbenchState::event_key(tx).to_owned();
+                    if let Some(w) = s.windows.get_mut(&wkey) {
+                        w.copied_code_block = Some((doc_id, block_index, until));
+                    }
+                    tx.wake_at(until);
+                })
+                .child(
+                    text(copy_label)
+                        .font(TextStyle::new(10.5, if is_copied { 580.0 } else { 460.0 }).lh(14.0))
+                        .color(if is_copied { theme.accent } else { theme.muted })
+                        .a11y_hidden(),
+                );
+            header = header.child(copy_btn);
         }
+        card = card.child(header);
         let body = if leaf_revealed {
             el().w_full()
                 .px(cb.padding_x)

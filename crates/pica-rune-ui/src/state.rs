@@ -185,6 +185,9 @@ pub(crate) struct WindowState {
     pub(crate) last_window_title: String,
     /// Last recorded window dimensions `[width, height]` for debounced `AppState` window frame saves.
     pub(crate) last_window_size: Option<[f32; 2]>,
+    /// Tracks the last code block copied via its one-click header button
+    /// `(document_id, block_index, copied_until_clock)` for brief feedback.
+    pub(crate) copied_code_block: Option<(DocumentId, usize, f64)>,
     /// Cached derived document snapshots & DisplayMaps keyed by `PaneId` so
     /// split panes showing the same document each maintain independent cache hits.
     pub(crate) snapshot_cache: RefCell<BTreeMap<PaneId, CachedSnapshot>>,
@@ -246,6 +249,7 @@ impl WindowState {
             outline_width_live: rune::Live::new(224.0),
             last_window_title: String::new(),
             last_window_size: None,
+            copied_code_block: None,
             snapshot_cache: RefCell::new(BTreeMap::new()),
             sub: crate::workbench_host::WindowSubsystems::new(
                 workspace, &applied, isolated, auxiliary,
@@ -1409,6 +1413,41 @@ impl WindowViewMut<'_> {
     pub fn set_heading_level(&mut self, level: u8) -> bool {
         self.ime_cancel();
         self.edit(|document, pane| commands::set_heading_level(document, pane, level))
+    }
+
+    /// Inserts or wraps the primary selection in a Markdown link template
+    /// (`[selected](|)` when text is selected, or `[|]()` when empty).
+    pub fn insert_link_template(&mut self) -> bool {
+        self.ime_cancel();
+        self.edit(|document, pane| {
+            let sel = pane.selections().primary();
+            let range = sel.range();
+            let text_len = document.text().end().get();
+            if range.end.get() > text_len {
+                return None;
+            }
+            let (edits, after) = if range.is_empty() {
+                (
+                    vec![pica_buffer::TextEdit::insert(range.start, "[]()")],
+                    SelectionSet::caret(BufferOffset::new(range.start.get() + 1)),
+                )
+            } else {
+                let caret_in_parens = BufferOffset::new(range.end.get() + 3);
+                (
+                    vec![
+                        pica_buffer::TextEdit::insert(range.start, "["),
+                        pica_buffer::TextEdit::insert(range.end, "]()"),
+                    ],
+                    SelectionSet::caret(caret_in_parens),
+                )
+            };
+            Some(
+                pica_buffer::Transaction::new(edits)
+                    .with_origin(pica_buffer::TransactionOrigin::User)
+                    .with_selection(after)
+                    .with_undo_policy(pica_buffer::UndoPolicy::Boundary),
+            )
+        })
     }
 
     /// Toggles the task list checkbox at `offset`.

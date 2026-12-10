@@ -147,7 +147,6 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         let handled = match command {
             'a' => state.select_all(),
             'c' => state.copy_clipboard(tx),
-            'x' if event.mods.shift => state.toggle_inline(InlineFormat::Strikethrough),
             'x' => state.cut_clipboard(tx),
             's' => state.save_active().is_ok(),
             'z' if event.mods.shift => state.redo(),
@@ -160,10 +159,6 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 state.toggle_inline(InlineFormat::Emphasis)
             }
             'e' if !event.mods.shift && !event.mods.alt => state.toggle_inline(InlineFormat::Code),
-            '0'..='6' if event.mods.alt => {
-                let level = (command as u8).saturating_sub(b'0');
-                state.set_heading_level(level)
-            }
             // Native paste remains asynchronous and reaches on_paste / on_paste_content.
             'v' => false,
             _ => false,
@@ -172,6 +167,45 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             reveal_caret(tx);
         }
         return handled;
+    }
+
+    // Primary-modifier chords with Shift or Alt (Rune's `edit_command()` filters
+    // Shift/Alt on all keys except Shift+Z, so route formatting and link chords here).
+    let mac = cfg!(any(target_os = "macos", target_os = "ios"));
+    let chord_char = match &event.key {
+        Key::Command(ch) if !event.mods.logo => {
+            let wrong_primary = if mac { event.mods.ctrl } else { event.mods.cmd };
+            (!wrong_primary).then_some(ch.to_ascii_lowercase())
+        }
+        Key::Text(s)
+            if s.chars().count() == 1
+                && !event.mods.logo
+                && (if mac {
+                    event.mods.cmd && !event.mods.ctrl
+                } else {
+                    event.mods.ctrl && !event.mods.cmd
+                }) =>
+        {
+            s.chars().next().map(|c| c.to_ascii_lowercase())
+        }
+        _ => None,
+    };
+    if let Some(command) = chord_char {
+        let handled = match command {
+            'x' if event.mods.shift && !event.mods.alt => {
+                state.toggle_inline(InlineFormat::Strikethrough)
+            }
+            'k' if event.mods.shift && !event.mods.alt => state.insert_link_template(),
+            '0'..='6' if event.mods.alt && !event.mods.shift => {
+                let level = (command as u8).saturating_sub(b'0');
+                state.set_heading_level(level)
+            }
+            _ => false,
+        };
+        if handled {
+            reveal_caret(tx);
+            return true;
+        }
     }
 
     // Alt+Shift+F formats the active Markdown document when the formatter plugin is active.
@@ -196,7 +230,6 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
 
     let has_shortcut_modifier =
         event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo;
-    let mac = cfg!(any(target_os = "macos", target_os = "ios"));
     let page_lines = state.window.editor_scroll_rect.map_or(20_usize, |rect| {
         ((rect[3] / 24.0).floor() as usize).clamp(5, 40)
     });
@@ -655,5 +688,62 @@ mod tests {
                 .as_deref(),
             Some("same")
         );
+    }
+
+    #[test]
+    fn formatting_and_link_chords_work_with_shift_and_alt_modifiers() {
+        let (_temp, mut state) = workspace("hello");
+        let id = state.active_document().unwrap();
+        let mut tx = Tx::default();
+        let mac = cfg!(any(target_os = "macos", target_os = "ios"));
+        let primary = Mods {
+            cmd: mac,
+            ctrl: !mac,
+            ..Mods::default()
+        };
+
+        // Select all -> Mod+Shift+X toggles strikethrough.
+        assert!(key(&mut state, &command('a'), &mut tx));
+        assert!(key(
+            &mut state,
+            &KeyEvent {
+                key: Key::Command('x'),
+                mods: Mods {
+                    shift: true,
+                    ..primary
+                },
+            },
+            &mut tx
+        ));
+        assert_eq!(state.document_text(id).as_deref(), Some("~~hello~~"));
+
+        // Mod+Alt+2 sets H2 heading prefix.
+        assert!(key(
+            &mut state,
+            &KeyEvent {
+                key: Key::Text("2".to_owned()),
+                mods: Mods {
+                    alt: true,
+                    ..primary
+                },
+            },
+            &mut tx
+        ));
+        assert_eq!(state.document_text(id).as_deref(), Some("## ~~hello~~"));
+
+        // Select all -> Mod+Shift+K wraps into Markdown link template.
+        assert!(key(&mut state, &command('a'), &mut tx));
+        assert!(key(
+            &mut state,
+            &KeyEvent {
+                key: Key::Command('k'),
+                mods: Mods {
+                    shift: true,
+                    ..primary
+                },
+            },
+            &mut tx
+        ));
+        assert_eq!(state.document_text(id).as_deref(), Some("[## ~~hello~~]()"));
     }
 }

@@ -90,6 +90,22 @@ pub(crate) fn resolve_paste(
         return PasteOutcome::ImportImagePng(image.png().to_vec());
     }
 
+    let plain = content.text();
+    let trimmed = plain.trim();
+    if is_markdown
+        && !trimmed.is_empty()
+        && !trimmed.contains(['\n', '\r'])
+        && pane.selections().selections().len() == 1
+        && !pane.selections().primary().is_empty()
+        && url::Url::parse(trimmed).is_ok_and(|u| matches!(u.scheme(), "http" | "https"))
+        && let Some(transaction) = commands::insert_link(document, pane, trimmed)
+    {
+        return PasteOutcome::Transaction {
+            transaction,
+            warning: None,
+        };
+    }
+
     if is_markdown
         && policy == ProjectionPolicy::LiveWysiwyg
         && let Some(html) = content.html().filter(|s| !s.trim().is_empty())
@@ -184,6 +200,37 @@ mod tests {
                 assert_eq!(transaction.edits[0].replacement, "plain");
             }
             other => panic!("expected plain transaction, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pasting_url_onto_selected_text_wraps_as_markdown_link() {
+        let (mut doc, pane_id) = session("查看 排版文档 🙂 详情\n");
+        let start = "查看 ".len();
+        let end = start + "排版文档 🙂".len();
+        doc.pane_mut(pane_id)
+            .expect("pane")
+            .set_selections(SelectionSet::single(Selection::new(
+                BufferOffset::new(start),
+                BufferOffset::new(end),
+            )));
+        let clip = ClipboardContent::new("https://example.com/docs");
+        let pane = doc.pane(pane_id).expect("pane");
+        match resolve_paste(&doc, pane, ProjectionPolicy::LiveWysiwyg, true, true, &clip) {
+            PasteOutcome::Transaction { transaction, .. } => {
+                doc.commit(
+                    Some(pane_id),
+                    &transaction,
+                    None,
+                    pica_buffer::Timestamp::from_millis(0),
+                )
+                .expect("commit");
+                assert_eq!(
+                    doc.text().to_string(),
+                    "查看 [排版文档 🙂](https://example.com/docs) 详情\n"
+                );
+            }
+            other => panic!("expected URL-wrap link transaction, got {other:?}"),
         }
     }
 }

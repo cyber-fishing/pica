@@ -188,6 +188,15 @@ editor:
   import_cancelled:
     en: "Media import cancelled. Files that were already copied stay in the asset folder."
     zh-CN: "已取消媒体导入。已复制完成的文件会保留在资源目录中。"
+  copy_code:
+    en: "Copy"
+    zh-CN: "复制"
+  copied_code:
+    en: "Copied"
+    zh-CN: "已复制"
+  math_live_preview:
+    en: "Live Formula Preview"
+    zh-CN: "实时公式预览"
 
 frontmatter:
   title:

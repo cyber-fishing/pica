@@ -1728,3 +1728,165 @@ fn auditor_detects_injected_block_overlap_table_collision_overflow_and_zero_math
         );
     }
 }
+
+#[test]
+fn code_copy_button_link_shortcut_live_math_preview_and_ime_preedit_pass_audit() {
+    let md = "\
+# 编辑体验与 IME 测试
+
+正文含 **粗体中文** 与公式 $\\alpha + \\beta = \\gamma$ 段落。
+
+| 名称 | 公式 |
+| --- | --- |
+| 单元 | $E = mc^2$ |
+
+```rust
+fn hello_pica() -> &'static str {
+    \"ok\"
+}
+```
+
+$$
+\\int_0^1 x^2\\,dx = \\frac{1}{3}
+$$
+";
+    let (_tmp, state) = make_audit_workspace(&[("ergonomics.md", md)], "ergonomics.md", |_| {});
+    let mut rt = boot_strict(state, (1440.0, 900.0), true);
+    let mem_clip = rune::clipboard::memory();
+    rt.use_clipboard(&mem_clip);
+    settle_math_and_layout(&mut rt);
+
+    // 1. One-click code block Copy button copies exact code body (without fence backticks).
+    let copy_btn_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("code-copy-btn-"))
+        })
+        .and_then(|e| e.key)
+        .expect("code block copy button must be mounted");
+    rt.click(&copy_btn_key);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        mem_clip.text().as_deref().map(String::as_str),
+        Some("fn hello_pica() -> &'static str {\n    \"ok\"\n}"),
+        "code block copy button must copy exact code body without fences"
+    );
+    audit_runtime(&rt).assert_clean("after-code-copy-click");
+
+    // 2. Live math editing preview appears beneath revealed $$ ... $$ block with zero overlap.
+    let doc_id = rt.state.active_document().unwrap();
+    let src = rt.state.document_text(doc_id).unwrap();
+    let math_block_off = src.find("\\int_0^1").unwrap();
+    rt.update(|s, _| {
+        use crate::state::WindowHost as _;
+        s.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(
+                pica_buffer::BufferOffset::new(math_block_off)
+                    ..pica_buffer::BufferOffset::new(math_block_off),
+                false,
+            );
+        });
+    });
+    settle_math_and_layout(&mut rt);
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting
+            && e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("math-live-preview-"))),
+        "revealing a math block in Live mode must mount math-live-preview-*"
+    );
+    audit_runtime(&rt).assert_clean("live-math-block-edit-preview");
+
+    // 3. IME Preedit inside bold + inline-math paragraph passes full geometry audit cleanly.
+    let bold_off = src.find("粗体中文").unwrap();
+    rt.update(|s, _| {
+        use crate::state::WindowHost as _;
+        s.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(
+                pica_buffer::BufferOffset::new(bold_off)..pica_buffer::BufferOffset::new(bold_off),
+                false,
+            );
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    rt.ime(rune::Ime::Enabled);
+    rt.ime(rune::Ime::Preedit(
+        "正在输入中文预编辑".to_owned(),
+        Some((0, "正在输入中文预编辑".len())),
+        Vec::new(),
+    ));
+    settle_math_and_layout(&mut rt);
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting
+            && e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("math-live-preview-"))),
+        "revealing an inline-math paragraph must mount its live preview strip"
+    );
+    audit_runtime(&rt).assert_clean("ime-preedit-inside-bold-and-inline-math");
+    rt.ime(rune::Ime::Commit("新词".to_owned()));
+    rt.frame(1.0 / 60.0);
+
+    // 4. IME Preedit inside an active 2D table cell passes full geometry audit cleanly.
+    let updated_src = rt.state.document_text(doc_id).unwrap();
+    let cell_off = updated_src.find("单元").unwrap();
+    rt.update(|s, _| {
+        use crate::state::WindowHost as _;
+        s.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(
+                pica_buffer::BufferOffset::new(cell_off)..pica_buffer::BufferOffset::new(cell_off),
+                false,
+            );
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    rt.ime(rune::Ime::Preedit("表格拼音".to_owned(), None, Vec::new()));
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("ime-preedit-inside-2d-table-cell");
+    rt.ime(rune::Ime::Disabled);
+    rt.frame(1.0 / 60.0);
+
+    // 5. Mod+Shift+K wraps selected CJK text into `[text]()` placing caret inside `()`.
+    let sel_start = rt
+        .state
+        .document_text(doc_id)
+        .unwrap()
+        .find("粗体中文")
+        .unwrap();
+    let sel_end = sel_start + "粗体中文".len();
+    rt.click(crate::view::EDITOR_KEY);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        use crate::state::WindowHost as _;
+        s.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(
+                pica_buffer::BufferOffset::new(sel_start)..pica_buffer::BufferOffset::new(sel_end),
+                false,
+            );
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    let mods = Mods {
+        cmd: cfg!(target_os = "macos"),
+        ctrl: !cfg!(target_os = "macos"),
+        shift: true,
+        ..Mods::default()
+    };
+    rt.key(KeyEvent {
+        key: Key::Command('k'),
+        mods,
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .document_text(doc_id)
+            .unwrap()
+            .contains("[粗体中文]()"),
+        "Mod+Shift+K must wrap selection into [text]()"
+    );
+}

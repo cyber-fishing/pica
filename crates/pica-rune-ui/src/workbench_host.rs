@@ -1069,6 +1069,15 @@ pub(crate) fn poll_all(
             }
         }
 
+        if let Some((_, _, until)) = window.copied_code_block {
+            if now >= until {
+                window.copied_code_block = None;
+                changed = true;
+            } else {
+                tx.wake_at(until);
+            }
+        }
+
         // Quick Open, Folder Browser, Problems, Review.
         changed |= window.sub.quick_open.poll();
         changed |= window.sub.folder_browser.poll();
