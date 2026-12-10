@@ -2,7 +2,8 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
-- 2026-12-08，`feat/rune-ui-rewrite` 试验宿主与 R0 首批 UI/应用状态解耦基于 `70df1ce`（R0 固定提交；后续 Rune 检查点未开 PR）。见 §8 的 RUNEUI 试验行。
+- 2026-12-10，**Rune 桌面宿主转正为 `main` 唯一桌面实现**（旧 GPUI 版本归档于分支 `archive/main-gpui` / 标签 `archive-gpui-main`），完成统一 `DocumentStyleSheet` 排版引擎、语法块样式工坊（5 套非绿色预设、自定义 `#RRGGBB` HEX、TOML 导入/导出与自定义字体族）、4 万字文档 `< 4 ms` 增量打字优化（120fps 预算内）、代码块一键复制、公式编辑实时预览、URL 粘贴自动成链与 `Mod+Shift+K` 链接模板、自动化几何零重叠审计（`layout_audit`）+ 性能回归/Criterion 基准测试 + 8 场景 GPU 视觉验收，以及 `pica` CLI 控制平面（含 `pica style` 实时热重载与 `pica ui audit`）。见 §5、§6、§8。
+- 2026-12-08，`feat/rune-ui-rewrite` 试验宿主与 R0 首批 UI/应用状态解耦基于 `70df1ce`（R0 固定提交；后续 Rune 检查点未开 PR）。见 §8 的 RUNEUI 行。
 - 2026-12-08，导出终态通知、多窗口独立工作区与 Pica 默认 CJK 强调解析基于 `main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`（本地分支；issue / PR 编号待补）。见 §1“编辑与文档”及 §4“导出”。
 - 2026-12-07，CJK 友好的强调 flanking 开关与 `VMD006` 诊断及 `PadEmphasisDelimiter` 修复基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`，见 §1“编辑与文档”。 [PR #411](https://github.com/shihuaidexianyu/pica/pull/411)
 - **核对基线**　2026-12-07，超大 inline block 行内强调解析的二次遍历修复、急切投影 API 的定位与回归测试、Green CST 历史数值更正与按节点种类分解、无头核心关闭文档后的驻留分解基于 `main` 的 `90c06ee6a19c90a49a37894b8ee3e979a9b1d6aa`（未提交；PR 编号待补）。见 `core-contract.zh-CN.md` G-1、G-2、G-3、G-4、G-17、D-1
@@ -121,10 +122,10 @@
 | 设置 | 状态 | 说明 |
 | --- | --- | --- |
 | General：界面语言 | 已实装 | 点击保存后对所有窗口生效 |
-| Appearance：浅色 / 深色 / 跟随系统 | 已实装 | 草稿即时预览，保存后保留，取消回滚 |
+| Appearance：浅色 / 深色 / 跟随系统与非绿色强调色板 | 已实装 | 草稿即时预览，保存后保留，取消回滚；内置 6 套非绿色强调色板（默认 Indigo） |
 | 主题辅助文字可访问对比度 | 已实装 | #126；普通尺寸的信息性辅助文字在 Light / Dark 的 paper、raised、sunken 及 hover、selected、disabled 等合成表面上达到 WCAG 4.5:1；placeholder、tooltip、搜索详情、设置说明与 disabled 标签使用可读 token，装饰线使用独立 token，并有中英文真实离屏渲染回归测试 |
 | 图标尺寸与点击热区层级 | 已实装 | #136；inline 为 14px glyph / 24px target，普通工具栏为 18 / 32，Activity 为 20 / 36；文件树仍保持 24px 行高，Activity 栏保持 44px 宽。图标按钮具备 tooltip、可访问名称、键盘焦点环和稳定的 disabled/loading 热区，并覆盖 1× / 1.25× / 2× DPI、中英文、深浅色、长标签与窄窗口渲染 |
-| Typography：字号、行高、段落间距、块内换行间距、字间距 | 已实装 | 同上；缩放快捷键直接修改并保存正文字号 |
+| Typography & 语法块样式工坊：字号、行高、间距、字体族、5 套预设、自定义 `#RRGGBB` 与 TOML 导入导出 | 已实装 | 所有行内/块级语法样式通过统一 `DocumentStyleSheet` 排版引擎计算行高安全余量与盒模型间距，由自动化几何审计（`layout_audit`）保障深浅色零重叠；支持 `settings.toml` 持久化、剪贴板 TOML 导出/导入，以及 `pica style` CLI 实时热重载；缩放快捷键直接修改并保存正文字号 |
 | 多窗口设置草稿、冲突提示与预览所有权 | 已实装 | #123；各窗口独立合并非冲突的已提交字段，同字段冲突保留本地未保存值并显示提示；Cancel / Esc 仅回滚本窗口拥有的预览 |
 | Files：自动保存、媒体资源目录 | 已实装 | 保存后生效；目录相对工作区根目录，作用于粘贴、拖入和“插入图片或音视频”之后添加的图片/音频/视频，不移动已有媒体；便携导出使用自己的 `assets` 文件夹 |
 | Files：文件忽略规则 | 部分实装（Files 工具栏眼睛开关） | #213；可显示/隐藏 Git 忽略项，按工作区 session 原子持久化，空标签 session 也可恢复；仅影响交互式目录列举，默认文档清单、Quick Open、搜索、索引、导出和 MCP 继续应用 Git 忽略规则。显式点击本地链接或打开独立文件可打开被 Git 忽略的 Markdown、PDF 和媒体。隐藏规则及路径沙箱继续生效，重新隐藏不关闭文档；工具栏按钮支持键盘与 pressed 状态。尚无可编辑 `.gitignore` 规则的设置页 |
@@ -141,6 +142,7 @@
 
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
+| `pica` CLI 本地 Unix IPC 控制平面与 Skill | 已实装 | `pica status/open/ui/doc/proposal/style/call`：桌面运行时优先通过本用户 Unix Socket（`pica-ipc`）直连在线 `Rope` 与无损 CST，离线时文档命令自动回退无头 CST 模式；提供 `pica style get|presets|preset|set|reset` 实时热重载与 `pica ui audit` 布局/健康遥测，配套 `skills/pica/SKILL.md` 与跨进程 E2E 集成测试 |
 | Headless 与 Live-Attached MCP、`expected_revision` 乐观锁、审阅模式 | 已实装 | `mcp-server.zh-CN.md` |
 | MCP 客户端配置入口与实时编辑标注 | 已实装（#78 本轮范围） | 设置页提供 Live 配置、真实连接/待审/活动状态；实际 Agent 提交携带真实 client 与 UTF-8 编辑范围，所有已打开 Pane 显示可随后续编辑/历史操作映射的瞬态标记，过期、断开和视图释放会清理；Ready hunk 可打开准确 client/path/range，Stale 不导航。提案的发起连接可轮询状态、当前 revision 对比与保存结果，已用 Claude Code 验证 Live 握手。普通用户编辑不产生 Agent 活动，保存失败明确提示且提交仍可 Undo。覆盖连续事务、多文档/多 Pane、CJK/emoji、noop/stale/reject、Headless、保存失败与清理回归。持续 Agent 光标/presence、逐 token 写入不属于本功能；多角色审批、签发和吊销、人工接管以及 Agent 审批后的事务反馈由 #79 落地。用户指南见 `mcp-client.zh-CN.md` |
 | 多角色审批协议 | 部分实装 | #79、PR #203；已有有界提案历史、只读 `proposal_get` 与 `mcp-review-roles.zh-CN.md`。Reviewer 凭据/角色绑定、`proposal_review`、禁止 self-review、审批策略、设置 UI、历史持久化与审计尚未完成 |
@@ -163,7 +165,7 @@
 
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
-| RUNEUI 试验宿主 | 试验中（仅 `feat/rune-ui-full-parity`，未合入 `main`） | ADR 0012；R0 已将标签、审阅、导航、任务、快捷键等核心状态迁入无 UI 框架的 `pica-workbench`；R1–R4 已在 `feat/rune-ui-full-parity` 完成与 GPUI 宿主的功能对等实现，覆盖全部 17 个官方插件、跨平台菜单/Activity Bar/侧边栏/7 类主视图/11 层毛玻璃叠加浮层、Live 富元素（Frontmatter、Callout、任务复选框、RaTeX 数学、原生 GPU 矢量 `rune-mermaid`、Tree-sitter 代码高亮、交互式 2D 表格、本地媒体）、大文档 `El::virtual_rows` 虚拟化、文件夹 `El::virtual_grid`、PDF/音视频资源查看器、非阻塞保存/自动保存/恢复/会话持久化、多工作区与单实例 IPC、Git/GitHub/发布/导出/飞书/Live MCP 与中英文 i18n 键全量校验。正文真相仍唯一留在 `Rope` + `pica-markdown` CST + `DocumentSession`。已通过全 workspace 及 `--no-default-features` 测试、严格 Clippy、格式与边界检查；三平台真机原生窗口/系统 IME、真实外部导出/GitHub/飞书账号、大文档实机性能/内存基线与打包仍待手工验收，暂不替代 `main` 上的 GPUI 正式宿主 |
+| RUNEUI 桌面宿主（`pica-rune-ui` / `pica-desktop`） | 已实装（`main` 唯一桌面宿主） | ADR 0012；已完成 R0–R4 全部能力并替代旧 GPUI 宿主（归档于 `archive/main-gpui` / `archive-gpui-main`），覆盖全部 17 个官方插件、统一 `DocumentStyleSheet` 排版引擎、语法块样式工坊（5 套非绿色预设、自定义 HEX、TOML 导入导出、自定义字体族）、Live 富元素（Frontmatter、Callout、任务复选框、表格/大纲/编辑期实时 RaTeX 公式预览、原生 GPU 矢量 `rune-mermaid`、Tree-sitter 代码高亮与一键复制、交互式 2D 表格、本地媒体）、大文档 `El::virtual_rows` 虚拟化与 4 万字 `< 4 ms` 增量打字优化、文件夹 `El::virtual_grid`、PDF/音视频资源查看器、非阻塞保存/自动保存/恢复/会话持久化、多工作区与 `pica` CLI Unix IPC 控制平面、Git/GitHub/发布/导出/飞书与中英文 i18n 全量校验。正文真相仍唯一留在 `Rope` + `pica-markdown` CST + `DocumentSession`。内置自动化几何零重叠审计（`layout_audit`）、无头性能回归测试（`perf_tests`）、Criterion `layout_and_render` 基准测试与 8 场景 GPU 视觉验收（`scripts/rune-visual-check.py`）。三平台真机系统 IME、真实外部导出/GitHub/飞书账号与签名公证仍待对应环境手工验收 |
 | macOS 打包（DMG） | 已实装 | `scripts/package-macos.sh` |
 | macOS Finder 文件/目录“打开方式”与文档/媒体关联 | 部分实装（待 macOS 真机验收） | #229；`.md` / `.markdown` 使用 `net.daringfireball.markdown`，普通文本使用 `public.plain-text` / `public.utf8-plain-text`，音频/视频使用 `public.audio` / `public.movie`，目录使用独立 `public.folder`；文本/Markdown/目录为 `Editor`，音视频为 `Viewer`，全部 `Alternate`，不自行更改默认应用。LaunchServices `file://` 事件在 GPUI `run` 前排队，冷/热启动均复用父目录工作区、统一资源路由、活动文件标签和 dirty guard；批量事件按顺序处理，非法/非本地 URL 显示错误。plist 模板有跨平台测试，实际 app/DMG 由 `plutil` 校验；Finder 候选、默认应用、TCC 允许/拒绝、NFC/NFD、多选和真实媒体播放仍须真机验收。不含独立 Finder Sync / Quick Action，也未宣称 Sandbox/App Store 兼容 |
 | Linux tar.gz / Windows 便携 zip、CI 矩阵 | 部分实装（待三平台 CI 验收） | #90；脚本、桌面入口、图标、安装/卸载与 SHA-256 已落地，CI 会解包并运行 CLI；当前 Linux 开发机未执行完整发布构建，Windows/macOS 实机安装、文件关联、签名与公证仍未验收 |

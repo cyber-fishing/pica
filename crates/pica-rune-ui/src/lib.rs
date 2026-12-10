@@ -1,6 +1,6 @@
-//! Experimental Rune host for Pica.
+//! Rune desktop host for Pica.
 //!
-//! Invoke the binary as `pica-rune-ui [FOLDER] [MARKDOWN_RELATIVE_PATH]`.
+//! Invoke the binary as `pica-desktop [FOLDER] [MARKDOWN_RELATIVE_PATH]`.
 //! `FOLDER` defaults to the current directory; the optional Markdown path is
 //! opened relative to that workspace. Use `--` to separate optional Rune
 //! headless tooling arguments, for example `-- --snap /tmp/pica.png --settle`.
@@ -24,19 +24,16 @@ mod feishu_panel;
 #[allow(dead_code)] // Complete Files panel API surface exercised by unit tests.
 mod files_panel;
 mod find;
-#[allow(dead_code)] // Complete Folder Browser API surface exercised by unit tests.
 mod folders;
 #[cfg(test)]
 mod full_parity_tests;
 #[allow(dead_code)] // Complete Git panel API surface exercised by unit tests.
 mod git_panel;
-#[allow(dead_code)] // Complete GitHub account & docs publish API surface exercised by unit tests.
 mod github_panel;
 mod i18n;
 mod input;
 #[cfg(test)]
 mod input_runtime;
-#[allow(dead_code)] // Complete multi-window IPC & Live MCP host API exercised by unit tests.
 mod ipc_mcp_host;
 mod keybindings;
 #[cfg(test)]
@@ -49,7 +46,6 @@ mod menus;
 mod pdf_viewer;
 #[cfg(test)]
 mod perf_tests;
-#[allow(dead_code)] // Complete persistence, autosave, and recovery API exercised by unit tests.
 mod persistence;
 mod plugins;
 mod pointer;
@@ -68,7 +64,6 @@ mod search_host;
 mod settings;
 mod settings_host;
 mod settings_sections;
-#[allow(dead_code)] // Complete static site export API surface exercised by unit tests.
 mod site_export;
 mod site_visibility;
 mod state;

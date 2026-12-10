@@ -90,6 +90,7 @@ pub(crate) fn entry_key(path: &str) -> String {
 
 /// Active scroll viewport key for a given [`FolderViewMode`].
 #[must_use]
+#[cfg(test)]
 pub(crate) const fn active_scroll_key(mode: FolderViewMode) -> &'static str {
     match mode {
         FolderViewMode::Gallery => FOLDER_GALLERY_SCROLL_KEY,
@@ -676,20 +677,9 @@ impl FolderBrowserState {
     }
 
     /// Updates the Gallery grid column count used for keyboard `Up`/`Down` stride.
+    #[cfg(test)]
     pub(crate) fn set_gallery_columns(&mut self, columns: usize) {
         self.gallery_columns = columns.clamp(1, 6);
-    }
-
-    /// Whether the Folder Browser tab is currently visible.
-    #[must_use]
-    pub(crate) const fn is_visible(&self) -> bool {
-        self.visible
-    }
-
-    /// Workspace display name used for the root breadcrumb.
-    #[must_use]
-    pub(crate) fn workspace_title(&self) -> &str {
-        &self.workspace_name
     }
 
     /// Currently selected entry, if any.
@@ -704,14 +694,9 @@ impl FolderBrowserState {
         self.selected_entry().map(|e| e.path.as_str())
     }
 
-    /// Last listing error, if any.
-    #[must_use]
-    pub(crate) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
     /// Consumes a pending `(scroll_viewport_key, y_offset)` after navigating into
     /// a folder with a remembered [`FolderPlace`].
+    #[cfg(test)]
     pub(crate) fn take_pending_scroll_restore(&mut self) -> Option<(&'static str, f32)> {
         self.pending_scroll_restore
             .take()
@@ -1142,6 +1127,7 @@ impl FolderBrowserState {
 
     /// Handles keyboard navigation (`1`/`2`/`3`, arrows, `Home`/`End`, `Enter`,
     /// `Backspace`).
+    #[cfg(test)]
     pub(crate) fn handle_key(&mut self, event: &KeyEvent) -> Option<FolderAction> {
         self.dispatch_key(event).1
     }

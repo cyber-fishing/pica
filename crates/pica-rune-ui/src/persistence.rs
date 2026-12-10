@@ -34,6 +34,7 @@ pub(crate) struct SaveCompletion {
     /// Document that was written.
     pub document: DocumentId,
     /// Revision written by the worker.
+    #[allow(dead_code)]
     pub revision: Revision,
     /// Outcome of `SavePlan::write`.
     pub result: Result<SaveReceipt, WorkspaceError>,
@@ -363,6 +364,7 @@ impl RecoveryController {
     }
 
     /// Creates a recovery controller backed by `dir` and scans synchronously for existing drafts.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn open(dir: PathBuf) -> Self {
         let store = RecoveryStore::new(dir.clone());
@@ -676,6 +678,7 @@ impl SessionPersistence {
     }
 
     /// Loads per-workspace `SessionState` and global `AppState` inside an explicit directory (tests).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn load_for_workspace(
         base_dir: &Path,
@@ -808,13 +811,6 @@ impl SessionPersistence {
         self.app_state.recents()
     }
 
-    /// Saves global `AppState` (window frame + recents) synchronously.
-    pub(crate) fn save_app_state(&self) {
-        if let Some(path) = &self.state_file {
-            let _ = self.app_state.save(path);
-        }
-    }
-
     /// Saves global `AppState` on the serial background I/O worker when running interactively.
     pub(crate) fn save_app_state_async(&mut self) {
         let Some(path) = self.state_file.clone() else {
@@ -917,6 +913,7 @@ pub(crate) struct StagedOpenOutcome {
     /// Whether the tab was requested as a preview tab.
     pub preview: bool,
     /// Task Center token associated with this open operation, if any.
+    #[allow(dead_code)]
     pub task_id: Option<pica_workbench::tasks::TaskId>,
     /// Loaded document (`Ok(None)` when cancelled), or workspace I/O/decode error.
     pub result: Result<Option<LoadedDocument>, WorkspaceError>,
@@ -1020,6 +1017,7 @@ impl StagedOpenHost {
     }
 
     /// Path currently loading off-thread, if any.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn active_path(&self) -> Option<&WorkspacePath> {
         self.active.as_ref().map(|(_, path, _, _)| path)

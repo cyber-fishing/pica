@@ -1878,6 +1878,7 @@ impl GitHubHostState {
         self.site_publishing_enabled = enabled;
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn account(&self) -> &AccountState {
         &self.account
@@ -1886,13 +1887,6 @@ impl GitHubHostState {
     #[must_use]
     pub(crate) fn is_signed_in(&self) -> bool {
         self.account.is_signed_in()
-    }
-
-    #[must_use]
-    pub(crate) fn has_open_dialog(&self) -> bool {
-        self.sign_in_dialog.is_some()
-            || self.create_repo_dialog.is_some()
-            || self.docs_dialog.is_some()
     }
 
     /// Drains queued user notices (toasts).
@@ -1914,12 +1908,6 @@ impl GitHubHostState {
             self.check_persist_warning();
         }
         result
-    }
-
-    /// Exposes the backing service so Git background threads can obtain [`HttpsAuth`].
-    #[must_use]
-    pub(crate) fn https_auth_service(&self) -> Arc<dyn GitHubService> {
-        Arc::clone(&self.service)
     }
 
     /// Handles an [`AccountError`] returned from any GitHub or Git HTTPS call.

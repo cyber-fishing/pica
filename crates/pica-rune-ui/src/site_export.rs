@@ -71,6 +71,7 @@ pub(crate) enum SaveAllOutcome {
     /// Every unsaved document was written cleanly.
     Saved,
     /// The user cancelled saving.
+    #[allow(dead_code)]
     Cancelled,
     /// One or more documents could not be saved.
     Failed,
@@ -271,6 +272,7 @@ impl SiteExportFlow {
 
     /// Creates an idle flow backed by an injected [`ExportEnvironment`] (with
     /// render cache disabled so tests stay isolated to temp directories).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn with_environment(environment: Arc<dyn ExportEnvironment>) -> Self {
         Self::with_environment_and_cache(environment, None)
@@ -303,12 +305,8 @@ impl SiteExportFlow {
         self.waker = Some(waker);
     }
 
-    /// Replaces the export environment used for subsequent dry runs and builds.
-    pub(crate) fn set_environment(&mut self, environment: Arc<dyn ExportEnvironment>) {
-        self.environment = environment;
-    }
-
     /// Current state-machine phase.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn phase(&self) -> &SiteExportPhase {
         &self.phase
@@ -332,12 +330,6 @@ impl SiteExportFlow {
                     | SiteExportPhase::Confirming(_)
                     | SiteExportPhase::Building(_)
             )
-    }
-
-    /// Whether the flow was retired because `site_publishing` was disabled.
-    #[must_use]
-    pub(crate) fn is_retired(&self) -> bool {
-        self.retired
     }
 
     /// Re-enables the flow after `site_publishing` is enabled again.
@@ -373,6 +365,7 @@ impl SiteExportFlow {
     }
 
     /// Convenience entry point that invokes `save_all_first` after enforcing single-run guards.
+    #[cfg(test)]
     pub(crate) fn start_with_save(
         &mut self,
         save_all_first: impl FnOnce() -> SaveAllOutcome,
@@ -434,6 +427,7 @@ impl SiteExportFlow {
     }
 
     /// Directly starts a dry-run preview for `request` when no export is active.
+    #[cfg(test)]
     pub(crate) fn start_preview(&mut self, request: SiteExportRequest) -> bool {
         if self.retired || self.is_active() {
             return false;
@@ -752,6 +746,7 @@ fn args(pairs: &[(&str, String)]) -> Vec<(String, String)> {
 }
 
 /// Localized confirmation summary matching desktop `site_export.preview`.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn preview_message(output: &Path, preview: &SitePreview) -> String {
     let mut message = i18n::text(

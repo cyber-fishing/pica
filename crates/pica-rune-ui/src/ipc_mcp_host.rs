@@ -142,8 +142,10 @@ pub(crate) fn roots_overlap(a: &Path, b: &Path) -> bool {
 /// One shared workspace instance in [`WorkspacePool`].
 pub(crate) struct SharedWorkspaceHost {
     /// Canonical workspace root.
+    #[allow(dead_code)]
     pub root: WorkspaceRootKey,
     /// Single `McpServer` owning the canonical `WorkspaceSession` & `DocumentRegistry`.
+    #[allow(dead_code)]
     pub mcp: McpServer,
     /// Number of windows currently attached to this root.
     pub refcount: usize,
@@ -224,6 +226,7 @@ impl WorkspacePool {
     }
 
     /// Detaches one window from `key`, releasing the workspace when the last window closes.
+    #[cfg(test)]
     pub(crate) fn detach(&mut self, key: &WorkspaceRootKey) {
         let remove = if let Some(host) = self.hosts.get_mut(key) {
             host.refcount = host.refcount.saturating_sub(1);
@@ -237,6 +240,7 @@ impl WorkspacePool {
     }
 
     /// Read access to one workspace host.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn get(&self, key: &WorkspaceRootKey) -> Option<&SharedWorkspaceHost> {
         self.hosts.get(key)
@@ -300,6 +304,7 @@ impl SingleInstanceHost {
     }
 
     /// Acquires an explicit endpoint directory (deterministic tests).
+    #[cfg(test)]
     pub(crate) fn acquire_at(dir: PathBuf) -> Result<Option<Self>, pica_ipc::IpcError> {
         let endpoint = Endpoint::new(dir);
         Ok(SingleInstance::acquire(endpoint)?.map(|listener| Self {
