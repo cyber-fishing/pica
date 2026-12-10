@@ -535,12 +535,16 @@ pub(crate) struct WindowSubsystems {
         Option<std::sync::mpsc::Receiver<PreparedSessionRestore>>,
     /// Cached Feishu link badge updated in `poll_all` (zero disk I/O in `view()`).
     pub(crate) cached_feishu_status: Option<crate::status_chrome::FeishuSyncBadge>,
-    /// Last `(doc_id, revision, projection)` whose media embeds were synchronized off-view.
-    pub(crate) last_media_sync: Option<(
-        pica_workspace::DocumentId,
-        u64,
-        pica_editor::ProjectionPolicy,
-    )>,
+    /// Last visible rendered `(doc_id, revision, projection, decode_box_bits)` entries
+    /// whose media embeds were synchronized off-view for this window.
+    pub(crate) last_media_sync: Option<
+        Vec<(
+            pica_workspace::DocumentId,
+            u64,
+            pica_editor::ProjectionPolicy,
+            u32,
+        )>,
+    >,
     /// Last `(doc_id, theme_epoch, scale_bits)` whose document-wide
     /// background LaTeX CST pre-warm was scheduled.
     pub(crate) last_math_warmup: Option<(pica_workspace::DocumentId, u64, u32)>,

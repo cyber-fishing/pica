@@ -17,14 +17,15 @@
 //! # Native Rune playback
 //!
 //! - Still images decode off-thread through [`rune::ImageCache::load_scaled_with_limits`]
-//!   under a 16 MiB file ceiling and 128 MiB decoded-byte LRU budget.
+//!   under a 16 MiB file ceiling, bounded fetch/decode concurrency, and a 64 MiB
+//!   decoded-byte LRU budget.
 //! - Embedded video uses [`rune::Player`] rendered via [`rune::El::video`] with
 //!   [`rune::SurfaceFit::Fit`].
 //! - Embedded audio decodes into [`rune::AudioClipPlayer`] (cross-platform Linux/macOS/Windows
 //!   plus silent headless sink), falling back to [`rune::Player::audio`] for oversized files.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::fs::File;
 use std::hash::{Hash as _, Hasher as _};
@@ -60,8 +61,14 @@ use crate::theme::{WorkbenchTheme, focus_color};
 /// Largest encoded local image file read from disk (16 MiB).
 pub(crate) const MAX_ENCODED_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Largest decoded RGBA memory budget retained across all image slots (128 MiB).
-pub(crate) const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
+/// Largest decoded RGBA memory budget retained across all image slots (64 MiB).
+pub(crate) const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum concurrent background file-fetch/probe tasks for inline media embeds.
+const MAX_IN_FLIGHT_FETCHES: usize = 4;
+
+/// Maximum concurrent off-thread image decode jobs submitted to `rune::ImageCache`.
+const MAX_IN_FLIGHT_DECODES: usize = 4;
 
 /// Largest audio file decoded in memory into [`AudioClipPlayer`] (64 MiB);
 /// larger audio files fall back to streaming [`rune::Player::audio`].
@@ -74,6 +81,23 @@ pub(crate) const IMAGE_BOX_POINTS: f32 = 1600.0;
 /// Maximum vertical height for an inline document image in logical points so tall
 /// screenshots remain comfortably readable without swallowing multiple screens.
 const IMAGE_MAX_HEIGHT_POINTS: f32 = 640.0;
+
+/// Computes the logical decode target box (in points) for inline document images
+/// from the active typography reading column width, keeping native Retina sharpness
+/// without decoding oversized 3K–4K textures for a standard reading column.
+#[must_use]
+pub(crate) fn decode_box_for_column(max_line_width: f32) -> f32 {
+    max_line_width.clamp(IMAGE_MAX_HEIGHT_POINTS, pica_settings::MAX_LINE_WIDTH_MAX)
+}
+
+fn embed_decode_size(embed: &MediaEmbed, column_size_pt: f32) -> f32 {
+    let col = column_size_pt.clamp(64.0, IMAGE_BOX_POINTS);
+    match embed.size_spec {
+        Some(ImageSizeSpec::Pixels(px)) => px.clamp(64.0, col),
+        Some(ImageSizeSpec::Percent(pct)) => (col * (pct / 100.0)).clamp(64.0, col),
+        None => col,
+    }
+}
 
 /// Maximum height for an inline embedded video surface in logical points.
 const MAX_VIDEO_HEIGHT: f32 = 420.0;
@@ -1365,7 +1389,14 @@ struct Entry {
     requested_at: Revision,
     size_pt: f32,
     state: EntryState,
+    upgrade: Option<UpgradeState>,
     last_used: u64,
+}
+
+enum UpgradeState {
+    Pending,
+    FetchedImage { bytes: Arc<[u8]>, is_svg: bool },
+    DecodingImage { image: Image },
 }
 
 enum EntryState {
@@ -1424,6 +1455,8 @@ struct MediaInner {
     slots: BTreeMap<MediaKey, Entry>,
     wanted: BTreeMap<WantedScope, BTreeSet<MediaKey>>,
     revisions: BTreeMap<String, Revision>,
+    queued_fetches: VecDeque<FetchJob>,
+    in_flight_fetches: usize,
     generation: u64,
     clock: u64,
     last_player_tick: f64,
@@ -1435,6 +1468,7 @@ struct MediaShared {
     waker: Arc<Mutex<Option<Waker>>>,
     proxy_waker: Waker,
     silent_audio: bool,
+    max_decoded_bytes: usize,
 }
 
 /// Multi-window-safe async cache for bounded local images and embedded audio/video players.
@@ -1453,15 +1487,20 @@ impl MediaIslandStore {
     /// Creates an empty media store before any Rune waker is installed.
     #[must_use]
     pub(crate) fn new() -> Self {
-        Self::create(false)
+        Self::create(false, MAX_DECODED_BYTES)
     }
 
     #[cfg(test)]
     pub(crate) fn new_silent_for_test() -> Self {
-        Self::create(true)
+        Self::create(true, MAX_DECODED_BYTES)
     }
 
-    fn create(silent_audio: bool) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_budget_for_test(max_decoded_bytes: usize) -> Self {
+        Self::create(true, max_decoded_bytes)
+    }
+
+    fn create(silent_audio: bool, max_decoded_bytes: usize) -> Self {
         let waker_slot: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
         let proxy_waker: Waker = {
             let slot = Arc::clone(&waker_slot);
@@ -1478,6 +1517,8 @@ impl MediaIslandStore {
                     slots: BTreeMap::new(),
                     wanted: BTreeMap::new(),
                     revisions: BTreeMap::new(),
+                    queued_fetches: VecDeque::new(),
+                    in_flight_fetches: 0,
                     generation: 0,
                     clock: 0,
                     last_player_tick: 0.0,
@@ -1486,6 +1527,7 @@ impl MediaIslandStore {
                 waker: waker_slot,
                 proxy_waker,
                 silent_audio,
+                max_decoded_bytes,
             }),
         }
     }
@@ -1509,29 +1551,37 @@ impl MediaIslandStore {
         embeds: &[MediaEmbed],
         size_pt: f32,
     ) -> bool {
-        let mut jobs = Vec::new();
+        let mut to_spawn = Vec::new();
         let mut changed = false;
         {
             let mut inner = lock(&self.shared.inner);
-            inner.clock = inner.clock.saturating_add(1);
-            let clock = inner.clock;
             let revised = inner.revisions.insert(document.to_owned(), revision) != Some(revision);
 
-            let window_keys: BTreeSet<MediaKey> = embeds
-                .iter()
-                .filter(|e| e.revision == revision)
-                .map(|embed| MediaKey {
+            // Preserve document order while keeping the largest requested decode size per destination.
+            let mut ordered_keys: Vec<(MediaKey, f32)> = Vec::new();
+            let mut key_positions: BTreeMap<MediaKey, usize> = BTreeMap::new();
+            for embed in embeds.iter().filter(|e| e.revision == revision) {
+                let key = MediaKey {
                     document: document.to_owned(),
                     destination: embed.destination.clone(),
-                })
-                .collect();
+                };
+                let target_size = embed_decode_size(embed, size_pt);
+                if let Some(&idx) = key_positions.get(&key) {
+                    ordered_keys[idx].1 = ordered_keys[idx].1.max(target_size);
+                } else {
+                    key_positions.insert(key.clone(), ordered_keys.len());
+                    ordered_keys.push((key, target_size));
+                }
+            }
+            let window_keys: BTreeSet<MediaKey> =
+                ordered_keys.iter().map(|(k, _)| k.clone()).collect();
 
             inner.wanted.insert(
                 WantedScope {
                     window: window_key.to_owned(),
                     document: document.to_owned(),
                 },
-                window_keys.clone(),
+                window_keys,
             );
 
             // Retain every slot for `document` wanted by ANY active window.
@@ -1554,32 +1604,63 @@ impl MediaIslandStore {
                     changed = true;
                 }
             }
+            inner
+                .queued_fetches
+                .retain(|job| job.key.document != document || retained_for_doc.contains(&job.key));
 
-            for key in window_keys {
+            // Assign higher recency to earlier embeds so top-of-document visible images
+            // stay preferred over off-screen trailing images when enforcing the byte budget.
+            let count = ordered_keys.len() as u64;
+            let base_clock = inner.clock.saturating_add(1);
+            inner.clock = inner.clock.saturating_add(count.max(1));
+
+            for (pos, (key, target_size_pt)) in ordered_keys.into_iter().enumerate() {
+                let recency = base_clock.saturating_add(count.saturating_sub(pos as u64));
                 let retry = revised
                     && matches!(
                         inner.slots.get(&key).map(|entry| &entry.state),
                         Some(EntryState::Failed { .. })
                     );
+                let needs_sharper = inner.slots.get(&key).is_some_and(|entry| {
+                    entry.size_pt + 1.0 < target_size_pt
+                        && !matches!(
+                            entry.state,
+                            EntryState::PlayerReady { .. } | EntryState::Failed { .. }
+                        )
+                });
                 if let Some(entry) = inner.slots.get_mut(&key) {
-                    entry.last_used = clock;
-                    if !retry {
+                    entry.last_used = recency;
+                    if !retry && !needs_sharper {
                         continue;
                     }
                 }
                 inner.generation = inner.generation.saturating_add(1);
                 let generation = inner.generation;
-                inner.slots.insert(
-                    key.clone(),
-                    Entry {
-                        generation,
-                        requested_at: revision,
-                        size_pt,
-                        state: EntryState::Pending,
-                        last_used: clock,
-                    },
-                );
-                jobs.push(FetchJob {
+                if let Some(entry) = inner.slots.get_mut(&key)
+                    && matches!(entry.state, EntryState::ImageReady { .. })
+                    && needs_sharper
+                {
+                    // Keep the already-decoded image mounted with zero placeholder flash
+                    // while the sharper decode finishes off-thread.
+                    entry.generation = generation;
+                    entry.requested_at = revision;
+                    entry.size_pt = target_size_pt;
+                    entry.last_used = recency;
+                    entry.upgrade = Some(UpgradeState::Pending);
+                } else {
+                    inner.slots.insert(
+                        key.clone(),
+                        Entry {
+                            generation,
+                            requested_at: revision,
+                            size_pt: target_size_pt,
+                            state: EntryState::Pending,
+                            upgrade: None,
+                            last_used: recency,
+                        },
+                    );
+                }
+                inner.queued_fetches.push_back(FetchJob {
                     key,
                     media: media.clone(),
                     generation,
@@ -1587,10 +1668,39 @@ impl MediaIslandStore {
                     waker: self.shared.proxy_waker.clone(),
                     silent_audio: self.shared.silent_audio,
                 });
+                changed = true;
             }
+            drain_queued_fetches(&mut inner, &mut to_spawn);
         }
-        for job in jobs {
-            changed = true;
+        for job in to_spawn {
+            self.spawn(job);
+        }
+        changed
+    }
+
+    /// Retains only `visible_docs` in `window_key`'s wanted media scopes, releasing
+    /// decoded images and embedded players for hidden tabs in that window without
+    /// evicting documents still visible in split panes or other windows.
+    pub(crate) fn retain_window_documents(
+        &self,
+        window_key: &str,
+        visible_docs: &BTreeSet<String>,
+    ) -> bool {
+        let mut to_spawn = Vec::new();
+        let changed = {
+            let mut inner = lock(&self.shared.inner);
+            let before_wanted = inner.wanted.len();
+            inner.wanted.retain(|scope, _| {
+                scope.window != window_key || visible_docs.contains(&scope.document)
+            });
+            if inner.wanted.len() == before_wanted {
+                return false;
+            }
+            let pruned = prune_unwanted_slots(&mut inner);
+            drain_queued_fetches(&mut inner, &mut to_spawn);
+            pruned
+        };
+        for job in to_spawn {
             self.spawn(job);
         }
         changed
@@ -1609,7 +1719,8 @@ impl MediaIslandStore {
             document: document.to_owned(),
             destination: destination.to_owned(),
         };
-        let job = {
+        let mut to_spawn = Vec::new();
+        {
             let mut inner = lock(&self.shared.inner);
             inner.clock = inner.clock.saturating_add(1);
             let clock = inner.clock;
@@ -1623,34 +1734,47 @@ impl MediaIslandStore {
                 Entry {
                     generation,
                     requested_at: revision,
-                    size_pt,
+                    size_pt: size_pt.clamp(64.0, IMAGE_BOX_POINTS),
                     state: EntryState::Pending,
+                    upgrade: None,
                     last_used: clock,
                 },
             );
-            FetchJob {
+            inner.queued_fetches.push_front(FetchJob {
                 key,
                 media: media.clone(),
                 generation,
                 store: self.clone(),
                 waker: self.shared.proxy_waker.clone(),
                 silent_audio: self.shared.silent_audio,
-            }
-        };
-        self.spawn(job);
+            });
+            drain_queued_fetches(&mut inner, &mut to_spawn);
+        }
+        for job in to_spawn {
+            self.spawn(job);
+        }
         true
     }
 
     /// Releases all wanted entries for a closed window and prunes slots no remaining
     /// window still displays.
     pub(crate) fn remove_window(&self, window_key: &str) -> bool {
-        let mut inner = lock(&self.shared.inner);
-        let before_wanted = inner.wanted.len();
-        inner.wanted.retain(|scope, _| scope.window != window_key);
-        if inner.wanted.len() == before_wanted {
-            return false;
+        let mut to_spawn = Vec::new();
+        let changed = {
+            let mut inner = lock(&self.shared.inner);
+            let before_wanted = inner.wanted.len();
+            inner.wanted.retain(|scope, _| scope.window != window_key);
+            if inner.wanted.len() == before_wanted {
+                return false;
+            }
+            let pruned = prune_unwanted_slots(&mut inner);
+            drain_queued_fetches(&mut inner, &mut to_spawn);
+            pruned
+        };
+        for job in to_spawn {
+            self.spawn(job);
         }
-        prune_unwanted_slots(&mut inner)
+        changed
     }
 
     /// Releases all wanted entries, decoded images, and active players for a closed document.
@@ -1658,6 +1782,9 @@ impl MediaIslandStore {
         let mut inner = lock(&self.shared.inner);
         inner.wanted.retain(|scope, _| scope.document != document);
         inner.revisions.remove(document);
+        inner
+            .queued_fetches
+            .retain(|job| job.key.document != document);
         let dropped: Vec<MediaKey> = inner
             .slots
             .keys()
@@ -1693,6 +1820,7 @@ impl MediaIslandStore {
         inner.slots.clear();
         inner.wanted.clear();
         inner.revisions.clear();
+        inner.queued_fetches.clear();
     }
 
     /// Advances fetched image bytes into Rune's bounded decoder, promotes completed
@@ -1719,34 +1847,19 @@ impl MediaIslandStore {
         const PLAYER_TICK_INTERVAL_SECS: f64 = 1.0 / 30.0 - 0.001;
         let mut changed = false;
         let mut any_playing = false;
-        let mut promotions: Vec<(MediaKey, EntryState)> = Vec::new();
-        let mut ready_images: Vec<(u64, MediaKey, usize)> = Vec::new();
-        let mut total_decoded = 0_usize;
+        let mut finished_promotions: Vec<(MediaKey, EntryState)> = Vec::new();
+        let mut cleared_upgrades: Vec<MediaKey> = Vec::new();
+        let mut decode_candidates: Vec<(u64, MediaKey, bool)> = Vec::new();
+        let mut in_flight_decodes = 0_usize;
         {
             let mut inner = lock(&self.shared.inner);
             for (key, entry) in &inner.slots {
                 match &entry.state {
-                    EntryState::FetchedImage { bytes, is_svg } => {
-                        let image = if *is_svg {
-                            self.shared
-                                .image_cache
-                                .svg(bytes.clone(), entry.size_pt, scale)
-                        } else {
-                            self.shared.image_cache.load_scaled_with_limits(
-                                bytes.clone(),
-                                entry.size_pt,
-                                scale,
-                                decode_limits(),
-                            )
-                        };
-                        promotions.push((key.clone(), EntryState::DecodingImage { image }));
-                    }
                     EntryState::DecodingImage { image } => {
                         if !image.is_ready() {
-                            continue;
-                        }
-                        if let Some(error) = image.error() {
-                            promotions.push((
+                            in_flight_decodes = in_flight_decodes.saturating_add(1);
+                        } else if let Some(error) = image.error() {
+                            finished_promotions.push((
                                 key.clone(),
                                 EntryState::Failed {
                                     message: format!("cannot decode image: {error}"),
@@ -1754,7 +1867,7 @@ impl MediaIslandStore {
                                 },
                             ));
                         } else if let Some(size) = image.size() {
-                            promotions.push((
+                            finished_promotions.push((
                                 key.clone(),
                                 EntryState::ImageReady {
                                     pixels: image.pixels().clone(),
@@ -1764,16 +1877,40 @@ impl MediaIslandStore {
                             ));
                         }
                     }
-                    EntryState::ImageReady { cost, .. } => {
-                        total_decoded = total_decoded.saturating_add(*cost);
-                        ready_images.push((entry.last_used, key.clone(), *cost));
+                    EntryState::FetchedImage { .. } => {
+                        decode_candidates.push((entry.last_used, key.clone(), false));
                     }
                     EntryState::PlayerReady { player } => {
                         if player.is_playing() {
                             any_playing = true;
                         }
                     }
-                    EntryState::Pending | EntryState::Failed { .. } => {}
+                    EntryState::Pending
+                    | EntryState::ImageReady { .. }
+                    | EntryState::Failed { .. } => {}
+                }
+                match &entry.upgrade {
+                    Some(UpgradeState::DecodingImage { image }) => {
+                        if !image.is_ready() {
+                            in_flight_decodes = in_flight_decodes.saturating_add(1);
+                        } else if image.error().is_some() {
+                            cleared_upgrades.push(key.clone());
+                        } else if let Some(size) = image.size() {
+                            finished_promotions.push((
+                                key.clone(),
+                                EntryState::ImageReady {
+                                    pixels: image.pixels().clone(),
+                                    size,
+                                    cost: image.decoded_bytes(),
+                                },
+                            ));
+                            cleared_upgrades.push(key.clone());
+                        }
+                    }
+                    Some(UpgradeState::FetchedImage { .. }) => {
+                        decode_candidates.push((entry.last_used, key.clone(), true));
+                    }
+                    Some(UpgradeState::Pending) | None => {}
                 }
             }
             if any_playing {
@@ -1793,13 +1930,83 @@ impl MediaIslandStore {
             } else {
                 inner.last_player_tick = 0.0;
             }
-            for (key, state) in promotions {
+            // Apply finished decode promotions first so newly freed decode slots and newly
+            // decoded RGBA byte costs are both accounted for in this exact poll.
+            for (key, state) in finished_promotions {
                 if let Some(entry) = inner.slots.get_mut(&key) {
                     entry.state = state;
                 }
                 changed = true;
             }
-            if total_decoded > MAX_DECODED_BYTES {
+            for key in cleared_upgrades {
+                if let Some(entry) = inner.slots.get_mut(&key) {
+                    entry.upgrade = None;
+                }
+            }
+
+            // Start decoding fetched images highest-priority (newest/top-of-doc) first,
+            // strictly bounded by `MAX_IN_FLIGHT_DECODES` to prevent multi-hundred-MiB spikes.
+            if in_flight_decodes < MAX_IN_FLIGHT_DECODES && !decode_candidates.is_empty() {
+                decode_candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+                let mut started: Vec<(MediaKey, Image, bool)> = Vec::new();
+                for (_, key, is_upgrade) in decode_candidates {
+                    if in_flight_decodes >= MAX_IN_FLIGHT_DECODES {
+                        break;
+                    }
+                    let Some(entry) = inner.slots.get(&key) else {
+                        continue;
+                    };
+                    let (bytes, is_svg) = if is_upgrade {
+                        let Some(UpgradeState::FetchedImage { bytes, is_svg }) = &entry.upgrade
+                        else {
+                            continue;
+                        };
+                        (bytes, *is_svg)
+                    } else {
+                        let EntryState::FetchedImage { bytes, is_svg } = &entry.state else {
+                            continue;
+                        };
+                        (bytes, *is_svg)
+                    };
+                    let image = if is_svg {
+                        self.shared
+                            .image_cache
+                            .svg(bytes.clone(), entry.size_pt, scale)
+                    } else {
+                        self.shared.image_cache.load_scaled_with_limits(
+                            bytes.clone(),
+                            entry.size_pt,
+                            scale,
+                            decode_limits(),
+                        )
+                    };
+                    started.push((key, image, is_upgrade));
+                    in_flight_decodes = in_flight_decodes.saturating_add(1);
+                }
+                for (key, image, is_upgrade) in started {
+                    if let Some(entry) = inner.slots.get_mut(&key) {
+                        if is_upgrade {
+                            entry.upgrade = Some(UpgradeState::DecodingImage { image });
+                        } else {
+                            entry.state = EntryState::DecodingImage { image };
+                        }
+                    }
+                    changed = true;
+                }
+            }
+
+            // Compute total decoded RGBA bytes AFTER promotions so newly ready batches
+            // can never escape the LRU budget and remain permanently resident in RAM.
+            let mut total_decoded = 0_usize;
+            let mut ready_images: Vec<(u64, MediaKey, usize)> = Vec::new();
+            for (key, entry) in &inner.slots {
+                if let EntryState::ImageReady { cost, .. } = &entry.state {
+                    total_decoded = total_decoded.saturating_add(*cost);
+                    ready_images.push((entry.last_used, key.clone(), *cost));
+                }
+            }
+            let budget = self.shared.max_decoded_bytes;
+            if total_decoded > budget {
                 let wanted: BTreeSet<MediaKey> = inner
                     .wanted
                     .values()
@@ -1809,7 +2016,7 @@ impl MediaIslandStore {
                 // First evict slots no active window wants; if still over budget, evict oldest.
                 for pass in [false, true] {
                     for (_, key, cost) in &ready_images {
-                        if total_decoded <= MAX_DECODED_BYTES {
+                        if total_decoded <= budget {
                             break;
                         }
                         if !pass && wanted.contains(key) {
@@ -1833,7 +2040,18 @@ impl MediaIslandStore {
             document: document.to_owned(),
             destination: destination.to_owned(),
         };
-        let inner = lock(&self.shared.inner);
+        let mut inner = lock(&self.shared.inner);
+        let bump = matches!(
+            inner.slots.get(&key).map(|entry| &entry.state),
+            Some(EntryState::ImageReady { .. })
+        );
+        if bump {
+            inner.clock = inner.clock.saturating_add(1);
+            let clock = inner.clock;
+            if let Some(entry) = inner.slots.get_mut(&key) {
+                entry.last_used = clock;
+            }
+        }
         let entry = inner.slots.get(&key)?;
         Some(match &entry.state {
             EntryState::Pending
@@ -1856,6 +2074,18 @@ impl MediaIslandStore {
                 revision: entry.requested_at,
             },
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn total_decoded_bytes(&self) -> usize {
+        lock(&self.shared.inner)
+            .slots
+            .values()
+            .map(|entry| match &entry.state {
+                EntryState::ImageReady { cost, .. } => *cost,
+                _ => 0,
+            })
+            .sum()
     }
 
     /// Returns `true` when any embedded audio or video player is actively playing
@@ -1905,14 +2135,18 @@ impl MediaIslandStore {
     /// Returns `true` when every slot has settled (`ImageReady`, `PlayerReady`, or `Failed`).
     #[must_use]
     pub(crate) fn is_settled(&self) -> bool {
-        lock(&self.shared.inner).slots.values().all(|entry| {
-            matches!(
-                entry.state,
-                EntryState::ImageReady { .. }
-                    | EntryState::PlayerReady { .. }
-                    | EntryState::Failed { .. }
-            )
-        })
+        let inner = lock(&self.shared.inner);
+        inner.queued_fetches.is_empty()
+            && inner.in_flight_fetches == 0
+            && inner.slots.values().all(|entry| {
+                entry.upgrade.is_none()
+                    && matches!(
+                        entry.state,
+                        EntryState::ImageReady { .. }
+                            | EntryState::PlayerReady { .. }
+                            | EntryState::Failed { .. }
+                    )
+            })
     }
 
     /// Last revision synced for `document`.
@@ -1942,8 +2176,11 @@ impl MediaIslandStore {
     }
 
     fn land(&self, key: &MediaKey, generation: u64, outcome: FetchedOutcome) {
+        let mut next_jobs = Vec::new();
+        let mut should_wake = false;
         {
             let mut inner = lock(&self.shared.inner);
+            inner.in_flight_fetches = inner.in_flight_fetches.saturating_sub(1);
             if !inner
                 .slots
                 .get(key)
@@ -1952,30 +2189,73 @@ impl MediaIslandStore {
                 if let FetchedOutcome::Player(player) = outcome {
                     player.stop();
                 }
-                return;
-            }
-            let still_wanted = inner.wanted.values().any(|keys| keys.contains(key));
-            if !still_wanted {
-                if let FetchedOutcome::Player(player) = outcome {
-                    player.stop();
+            } else {
+                let still_wanted = inner.wanted.values().any(|keys| keys.contains(key));
+                if !still_wanted {
+                    if let FetchedOutcome::Player(player) = outcome {
+                        player.stop();
+                    }
+                    inner.slots.remove(key);
+                    should_wake = true;
+                } else {
+                    if let Some(entry) = inner.slots.get_mut(key) {
+                        if entry.upgrade.is_some() {
+                            match outcome {
+                                FetchedOutcome::ImageBytes { bytes, is_svg } => {
+                                    entry.upgrade =
+                                        Some(UpgradeState::FetchedImage { bytes, is_svg });
+                                }
+                                FetchedOutcome::Player(player) => {
+                                    player.stop();
+                                    entry.upgrade = None;
+                                }
+                                FetchedOutcome::Failed { .. } => {
+                                    entry.upgrade = None;
+                                }
+                            }
+                        } else {
+                            let state = match outcome {
+                                FetchedOutcome::ImageBytes { bytes, is_svg } => {
+                                    EntryState::FetchedImage { bytes, is_svg }
+                                }
+                                FetchedOutcome::Player(player) => {
+                                    EntryState::PlayerReady { player }
+                                }
+                                FetchedOutcome::Failed { message, kind } => {
+                                    EntryState::Failed { message, kind }
+                                }
+                            };
+                            entry.state = state;
+                        }
+                    }
+                    should_wake = true;
                 }
-                inner.slots.remove(key);
-                drop(inner);
-                (self.shared.proxy_waker)();
-                return;
             }
-            let state = match outcome {
-                FetchedOutcome::ImageBytes { bytes, is_svg } => {
-                    EntryState::FetchedImage { bytes, is_svg }
-                }
-                FetchedOutcome::Player(player) => EntryState::PlayerReady { player },
-                FetchedOutcome::Failed { message, kind } => EntryState::Failed { message, kind },
-            };
-            if let Some(entry) = inner.slots.get_mut(key) {
-                entry.state = state;
-            }
+            drain_queued_fetches(&mut inner, &mut next_jobs);
         }
-        (self.shared.proxy_waker)();
+        for job in next_jobs {
+            self.spawn(job);
+        }
+        if should_wake {
+            (self.shared.proxy_waker)();
+        }
+    }
+}
+
+fn drain_queued_fetches(inner: &mut MediaInner, out: &mut Vec<FetchJob>) {
+    while inner.in_flight_fetches < MAX_IN_FLIGHT_FETCHES {
+        let Some(job) = inner.queued_fetches.pop_front() else {
+            break;
+        };
+        let is_current = inner
+            .slots
+            .get(&job.key)
+            .is_some_and(|entry| entry.generation == job.generation);
+        if !is_current {
+            continue;
+        }
+        inner.in_flight_fetches = inner.in_flight_fetches.saturating_add(1);
+        out.push(job);
     }
 }
 
@@ -1985,6 +2265,7 @@ fn prune_unwanted_slots(inner: &mut MediaInner) -> bool {
         .values()
         .flat_map(|keys| keys.iter().cloned())
         .collect();
+    inner.queued_fetches.retain(|job| wanted.contains(&job.key));
     let dropped: Vec<MediaKey> = inner
         .slots
         .keys()
@@ -3229,5 +3510,177 @@ mod tests {
             "MediaIslandStore::poll must never invoke the installed waker synchronously"
         );
         player.stop();
+    }
+
+    /// Builds a valid uncompressed 24-bit BGR BMP of `width x height` pixels.
+    fn bmp_bytes(width: u32, height: u32, fill: [u8; 3]) -> Vec<u8> {
+        let row_stride = (width as usize * 3).div_ceil(4) * 4;
+        let pixel_bytes = row_stride * height as usize;
+        let file_size = 54 + pixel_bytes;
+        let mut out = Vec::with_capacity(file_size);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(file_size as u32).to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&54_u32.to_le_bytes());
+        out.extend_from_slice(&40_u32.to_le_bytes());
+        out.extend_from_slice(&(width as i32).to_le_bytes());
+        out.extend_from_slice(&(height as i32).to_le_bytes());
+        out.extend_from_slice(&1_u16.to_le_bytes());
+        out.extend_from_slice(&24_u16.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&(pixel_bytes as u32).to_le_bytes());
+        out.extend_from_slice(&2835_i32.to_le_bytes());
+        out.extend_from_slice(&2835_i32.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        let mut row = vec![0_u8; row_stride];
+        for x in 0..width as usize {
+            row[x * 3] = fill[2];
+            row[x * 3 + 1] = fill[1];
+            row[x * 3 + 2] = fill[0];
+        }
+        for _ in 0..height {
+            out.extend_from_slice(&row);
+        }
+        out
+    }
+
+    #[test]
+    fn newly_promoted_images_respect_decoded_byte_budget_immediately() {
+        // Each 128x128 raster with mipmaps decodes to ~87 KiB; budget allows at most 2.
+        let b0 = bmp_bytes(128, 128, [10, 20, 30]);
+        let b1 = bmp_bytes(128, 128, [40, 50, 60]);
+        let b2 = bmp_bytes(128, 128, [70, 80, 90]);
+        let b3 = bmp_bytes(128, 128, [100, 110, 120]);
+        let b4 = bmp_bytes(128, 128, [130, 140, 150]);
+        let b5 = bmp_bytes(128, 128, [160, 170, 180]);
+        let (_temp, _session, media) = workspace(&[
+            ("assets/p0.bmp", &b0),
+            ("assets/p1.bmp", &b1),
+            ("assets/p2.bmp", &b2),
+            ("assets/p3.bmp", &b3),
+            ("assets/p4.bmp", &b4),
+            ("assets/p5.bmp", &b5),
+        ]);
+        let src = (0..6)
+            .map(|i| format!("![img {i}](assets/p{i}.bmp)\n\n"))
+            .collect::<String>();
+        let (doc, pane) = doc_at_end(&src);
+        let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+        assert_eq!(embeds.len(), 6);
+
+        let budget = 200 * 1024;
+        let store = MediaIslandStore::with_budget_for_test(budget);
+        store.sync_media("main", "note.md", doc.revision(), &media, &embeds, 760.0);
+        settle(&store);
+
+        assert!(
+            store.total_decoded_bytes() <= budget,
+            "decoded bytes {} exceeded budget {budget}",
+            store.total_decoded_bytes()
+        );
+        // Top-of-document images have higher recency and must remain resident.
+        assert!(matches!(
+            store.snapshot("note.md", "assets/p0.bmp"),
+            Some(MediaSlot::ImageReady { .. })
+        ));
+    }
+
+    #[test]
+    fn retain_window_documents_prunes_hidden_tabs_without_evicting_other_windows() {
+        let b_a = bmp_bytes(32, 32, [10, 20, 30]);
+        let b_b = bmp_bytes(32, 32, [40, 50, 60]);
+        let (_temp, _session, media) = workspace(&[("assets/a.bmp", &b_a), ("assets/b.bmp", &b_b)]);
+        let (doc_a, pane_a) = doc_at_end("![A](assets/a.bmp)\n");
+        let (doc_b, pane_b) = doc_at_end("![B](assets/b.bmp)\n");
+        let embeds_a = detect_media_embeds(&doc_a, doc_a.pane(pane_a).unwrap());
+        let embeds_b = detect_media_embeds(&doc_b, doc_b.pane(pane_b).unwrap());
+
+        let store = MediaIslandStore::new_silent_for_test();
+        store.sync_media("win-1", "a.md", doc_a.revision(), &media, &embeds_a, 760.0);
+        store.sync_media("win-2", "a.md", doc_a.revision(), &media, &embeds_a, 760.0);
+        settle(&store);
+        assert!(matches!(
+            store.snapshot("a.md", "assets/a.bmp"),
+            Some(MediaSlot::ImageReady { .. })
+        ));
+
+        // win-1 switches to b.md: a.md stays alive because win-2 still displays it.
+        let mut win1_visible = BTreeSet::new();
+        win1_visible.insert("b.md".to_owned());
+        store.retain_window_documents("win-1", &win1_visible);
+        store.sync_media("win-1", "b.md", doc_b.revision(), &media, &embeds_b, 760.0);
+        settle(&store);
+        assert!(matches!(
+            store.snapshot("a.md", "assets/a.bmp"),
+            Some(MediaSlot::ImageReady { .. })
+        ));
+        assert!(matches!(
+            store.snapshot("b.md", "assets/b.bmp"),
+            Some(MediaSlot::ImageReady { .. })
+        ));
+
+        // Once win-2 also switches away from a.md, a.md's decoded pixels are pruned immediately.
+        assert!(store.retain_window_documents("win-2", &BTreeSet::new()));
+        assert!(store.snapshot("a.md", "assets/a.bmp").is_none());
+        assert!(matches!(
+            store.snapshot("b.md", "assets/b.bmp"),
+            Some(MediaSlot::ImageReady { .. })
+        ));
+    }
+
+    #[test]
+    fn column_decode_box_downsamples_oversized_images_and_upgrades_when_widened() {
+        assert_eq!(decode_box_for_column(520.0), IMAGE_MAX_HEIGHT_POINTS);
+        assert_eq!(decode_box_for_column(760.0), 760.0);
+        assert_eq!(
+            decode_box_for_column(2400.0),
+            pica_settings::MAX_LINE_WIDTH_MAX
+        );
+
+        let large = bmp_bytes(1600, 1000, [80, 120, 200]);
+        let (_temp, _session, media) = workspace(&[("assets/wide.bmp", &large)]);
+        let (doc, pane) = doc_at_end("![wide](assets/wide.bmp)\n");
+        let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+
+        let store = MediaIslandStore::new_silent_for_test();
+        store.sync_media(
+            "main",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds,
+            decode_box_for_column(760.0),
+        );
+        settle(&store);
+        let Some(MediaSlot::ImageReady { size: narrow, .. }) =
+            store.snapshot("note.md", "assets/wide.bmp")
+        else {
+            panic!("expected narrow decode to reach ImageReady");
+        };
+        assert!(
+            narrow[0] <= 760 && narrow[1] <= 760,
+            "expected image downsampled to <= 760px, got {narrow:?}"
+        );
+
+        // Widening the reading column triggers a crisp re-decode at the wider box.
+        assert!(store.sync_media(
+            "main",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds,
+            decode_box_for_column(1200.0),
+        ));
+        settle(&store);
+        let Some(MediaSlot::ImageReady { size: wider, .. }) =
+            store.snapshot("note.md", "assets/wide.bmp")
+        else {
+            panic!("expected widened decode to reach ImageReady");
+        };
+        assert!(
+            wider[0] > narrow[0] && wider[0] <= 1200,
+            "expected widened image to upgrade cleanly ({narrow:?} -> {wider:?})"
+        );
     }
 }

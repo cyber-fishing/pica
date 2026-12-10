@@ -1355,10 +1355,7 @@ pub(super) fn virtualized_document(
                                 };
                                 let arc = std::sync::Arc::new(projected);
                                 if !is_oversized {
-                                    cached
-                                        .block_cache
-                                        .borrow_mut()
-                                        .insert(index, std::sync::Arc::clone(&arc));
+                                    cached.insert_block(index, std::sync::Arc::clone(&arc));
                                 }
                                 arc
                             }
