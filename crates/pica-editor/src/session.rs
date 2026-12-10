@@ -16,7 +16,7 @@ use pica_buffer::{
 use pica_markdown::{DialectFlags, SyntaxTree};
 
 use crate::height::{BlockHeight, HeightEstimator, HeightState, HeightSumTree};
-use crate::pane::{PaneId, PaneState};
+use crate::pane::{LazyHeights, PaneId, PaneState};
 use crate::sync::{Mapping, changed_blocks, estimate_blocks};
 
 /// Why a session operation was rejected. The session is left untouched.
@@ -227,13 +227,16 @@ impl DocumentSession {
     }
 
     /// Attaches a new pane with a caret at the start, the default projection
-    /// and estimated heights for the current blocks.
+    /// and a lazily initialized height tree.
     pub fn attach_pane(&mut self) -> PaneId {
         let id = PaneId::new(self.next_pane);
         self.next_pane += 1;
-        let blocks = self.estimate(0..self.syntax.top_level_count());
-        self.panes
-            .insert(id, PaneState::new(HeightSumTree::from_blocks(blocks)));
+        let heights = LazyHeights::lazy(
+            self.history.text().clone(),
+            self.syntax.clone(),
+            self.estimator,
+        );
+        self.panes.insert(id, PaneState::new(heights));
         id
     }
 
@@ -275,8 +278,9 @@ impl DocumentSession {
         self.estimator
     }
 
-    /// Replaces the estimator and re-estimates every pane's entries that are
-    /// not [`HeightState::Measured`].
+    /// Replaces the estimator and re-estimates every initialized pane's entries
+    /// that are not [`HeightState::Measured`]. Uninitialized panes record the
+    /// new estimator in `O(1)` without building a height tree.
     pub fn set_height_estimator(&mut self, estimator: HeightEstimator) {
         if self.estimator == estimator {
             return;
@@ -285,10 +289,21 @@ impl DocumentSession {
         if self.panes.is_empty() {
             return;
         }
+        let mut any_initialized = false;
+        for pane in self.panes.values_mut() {
+            if !pane.heights.set_estimator_if_uninitialized(estimator) {
+                any_initialized = true;
+            }
+        }
+        if !any_initialized {
+            return;
+        }
         let fresh = self.estimate(0..self.syntax.top_level_count());
         for pane in self.panes.values_mut() {
-            let rebuilt: Vec<BlockHeight> = pane
-                .heights
+            let Some(heights) = pane.heights.get_mut_if_initialized() else {
+                continue;
+            };
+            let rebuilt: Vec<BlockHeight> = heights
                 .iter()
                 .zip(&fresh)
                 .map(|(old, estimate)| match old.state {
@@ -300,7 +315,7 @@ impl DocumentSession {
                     },
                 })
                 .collect();
-            pane.heights = HeightSumTree::from_blocks(rebuilt);
+            *heights = HeightSumTree::from_blocks(rebuilt);
         }
     }
 
@@ -436,14 +451,24 @@ impl DocumentSession {
         let reparsed = self.syntax.reparse(&self.history.text().reader(), hull);
         let (old_blocks, new_blocks) = changed_blocks(&self.syntax, &reparsed);
         self.syntax = reparsed;
-        let fresh = self.estimate(new_blocks.clone());
+        let any_heights = self
+            .panes
+            .values()
+            .any(|pane| pane.heights.is_initialized());
+        let fresh = any_heights.then(|| self.estimate(new_blocks.clone()));
         let text = self.history.text();
         for selections in self.tracked.values_mut() {
             *selections = mapping.selections(selections).clip(text);
         }
         for (id, pane) in &mut self.panes {
-            pane.heights
-                .splice(old_blocks.clone(), fresh.iter().copied());
+            if let Some(heights) = pane.heights.get_mut_if_initialized() {
+                if let Some(fresh) = &fresh {
+                    heights.splice(old_blocks.clone(), fresh.iter().copied());
+                }
+            } else {
+                pane.heights
+                    .update_source(text.clone(), self.syntax.clone(), self.estimator);
+            }
             let own = committing
                 .as_ref()
                 .filter(|(committing_id, _)| committing_id == id);

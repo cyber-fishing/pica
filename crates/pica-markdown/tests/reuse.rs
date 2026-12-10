@@ -75,10 +75,10 @@ fn untouched_blocks_keep_their_identity() {
     let new = blocks(&after);
     assert_eq!(old.len(), new.len());
     for (index, (a, b)) in old.iter().zip(&new).enumerate() {
-        // The edited paragraph and the blank runs around it are rebuilt: the
-        // parse restarts at the preceding blank run (reopened as pending
-        // blank lines) and resynchronises at the next paragraph.
-        let rebuilt = (19..=21).contains(&index);
+        // The edited paragraph is rebuilt with a fresh `Arc<GreenNode>`, while
+        // untouched blocks keep their identity and canonical single-newline
+        // `BlankLines` runs share an interned `Arc<GreenNode>`.
+        let rebuilt = index == 20;
         assert_eq!(Arc::ptr_eq(a, b), !rebuilt, "block {index}");
     }
 }
@@ -90,11 +90,12 @@ fn structural_edits_reuse_the_rest_of_the_document() {
     let tree = SyntaxTree::parse(text.as_str(), DialectFlags::pica());
     let total = blocks(&tree).len();
 
-    // Removing the closing fence swallows everything after it; only the
-    // blocks before the blank run that precedes the fence survive.
+    // Removing the closing fence swallows everything after it; the 19 blocks
+    // before the blank run survive, and the preceding canonical `BlankLines`
+    // run shares its interned `Arc<GreenNode>` (20 pointer-reused blocks).
     let close = text.rfind("```").unwrap();
     let (unclosed, unclosed_text) = edit(&tree, &text, close, close + 4, "");
-    assert_eq!(reused(&tree, &unclosed), 19);
+    assert_eq!(reused(&tree, &unclosed), 20);
     // Putting the fence back gives the original tree again.
     let (restored, restored_text) = edit(&unclosed, &unclosed_text, close, close, "```\n");
     assert_eq!(restored_text, text);

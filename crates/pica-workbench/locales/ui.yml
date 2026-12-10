@@ -3079,6 +3079,9 @@ table:
     en: "Right"
     zh-CN: "右对齐"
 mermaid:
+  rendering:
+    en: "Rendering Mermaid diagram…"
+    zh-CN: "正在渲染 Mermaid 图表…"
   render_failed:
     en: "Mermaid preview unavailable"
     zh-CN: "Mermaid 预览不可用"

@@ -4,7 +4,7 @@
 //! Formulas are extracted strictly from `pica-editor` CST runs (never by re-parsing
 //! Markdown `$` characters), laid out off the UI thread with `ratex-parser` +
 //! `ratex-layout` inside `std::panic::catch_unwind`, and rasterized directly from
-//! cached glyph outlines (`ratex-font-loader` + thread-local `SystemFontResolver`)
+//! cached glyph outlines (`ratex-font-loader` + process-shared `SystemFontResolver`)
 //! onto a `tiny-skia` pixmap in a single hop — eliminating SVG XML formatting,
 //! `roxmltree`/`usvg` re-parsing, and `ImageCache` FIFO queue contention.
 //!
@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ab_glyph::{Font, FontRef, FontVec, GlyphId, OutlineCurve};
 use pica_buffer::{BufferOffset, Rope, TextSource};
@@ -49,6 +49,7 @@ use rune::color::srgb_encode;
 use rune::{Color, El, Pixels, Waker, col, el, row, task, text};
 use rune_kit::{Badge, BadgeVariant};
 
+use super::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
 use crate::theme::WorkbenchTheme;
 
 /// Maximum accepted LaTeX source length in UTF-8 bytes.
@@ -240,11 +241,14 @@ pub(crate) const MAX_WARMUP_SCAN_KEYS: usize = 512;
 /// Maximum unique formulas scanned during a single near-viewport prefetch window.
 pub(crate) const MAX_VIEWPORT_PREFETCH_KEYS: usize = 128;
 
-thread_local! {
-    /// Per-worker-thread cached system Unicode/CJK/Emoji font resolver so large system
-    /// fonts (e.g., 23 MB `Arial Unicode.ttf`) are parsed at most once per worker thread
-    /// instead of on every formula containing CJK text.
-    static THREAD_SYSTEM_FONTS: SystemFontResolver = SystemFontResolver::new();
+/// Process-wide shared system Unicode/CJK/Emoji font resolver so large system
+/// fonts (e.g., 23 MiB `Arial Unicode.ttf`) are discovered and parsed once across
+/// all math worker threads instead of once per thread.
+static SHARED_SYSTEM_FONTS: OnceLock<Arc<SystemFontResolver>> = OnceLock::new();
+
+#[must_use]
+fn shared_system_fonts() -> &'static Arc<SystemFontResolver> {
+    SHARED_SYSTEM_FONTS.get_or_init(|| Arc::new(SystemFontResolver::new()))
 }
 
 /// Scheduling priority tier inside [`MathStore`].
@@ -633,30 +637,147 @@ fn rasterize_math_direct_unguarded(
     let canvas_w = px_w as f32;
     let canvas_h = px_h as f32;
 
-    THREAD_SYSTEM_FONTS.with(|system_fonts| {
-        for item in &list.items {
-            match item {
-                DisplayItem::GlyphPath {
-                    x,
-                    y,
-                    scale: g_scale,
-                    font,
-                    char_code,
-                    color,
-                } => {
-                    let gx = margin_px + (*x as f32) * em_px;
-                    let gy = margin_px + (*y as f32) * em_px;
-                    let glyph_em = (*g_scale as f32) * em_px;
-                    if let Some(path) = build_glyph_path(
-                        gx,
-                        gy,
-                        glyph_em,
-                        font,
-                        *char_code,
-                        &font_refs,
-                        system_fonts,
-                    ) {
-                        let paint = ratex_paint(color);
+    let system_fonts = shared_system_fonts();
+    for item in &list.items {
+        match item {
+            DisplayItem::GlyphPath {
+                x,
+                y,
+                scale: g_scale,
+                font,
+                char_code,
+                color,
+            } => {
+                let gx = margin_px + (*x as f32) * em_px;
+                let gy = margin_px + (*y as f32) * em_px;
+                let glyph_em = (*g_scale as f32) * em_px;
+                if let Some(path) =
+                    build_glyph_path(gx, gy, glyph_em, font, *char_code, &font_refs, system_fonts)
+                {
+                    let paint = ratex_paint(color);
+                    pixmap.fill_path(
+                        &path,
+                        &paint,
+                        FillRule::Winding,
+                        Transform::identity(),
+                        None,
+                    );
+                }
+            }
+            DisplayItem::Line {
+                x,
+                y,
+                width,
+                thickness,
+                color,
+                dashed,
+            } => {
+                let lx = margin_px + (*x as f32) * em_px;
+                let lw = (*width as f32) * em_px;
+                let lh = ((*thickness as f32) * em_px).max(1.0);
+                let ly = margin_px + (*y as f32) * em_px - lh * 0.5;
+                let x0 = lx.max(0.0);
+                let x1 = (lx + lw).min(canvas_w);
+                let y0 = ly.max(0.0);
+                let y1 = (ly + lh).min(canvas_h);
+                if x1 <= x0 || y1 <= y0 {
+                    continue;
+                }
+                let paint = ratex_paint(color);
+                if *dashed {
+                    let dash = (lh * 3.0).max(2.0);
+                    let period = dash * 2.0;
+                    let start_k = ((x0 - lx) / period).floor().max(0.0);
+                    let mut cx = lx + start_k * period;
+                    for _ in 0..MAX_DASHES {
+                        if cx >= x1 {
+                            break;
+                        }
+                        let seg0 = cx.max(x0);
+                        let seg1 = (cx + dash).min(x1);
+                        if seg1 > seg0
+                            && let Some(rect) = Rect::from_xywh(seg0, y0, seg1 - seg0, y1 - y0)
+                        {
+                            pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+                        }
+                        cx += period;
+                    }
+                } else if let Some(rect) = Rect::from_xywh(x0, y0, x1 - x0, y1 - y0) {
+                    pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+                }
+            }
+            DisplayItem::Rect {
+                x,
+                y,
+                width,
+                height,
+                color,
+            } => {
+                let rx = margin_px + (*x as f32) * em_px;
+                let ry = margin_px + (*y as f32) * em_px;
+                let rw = (*width as f32) * em_px;
+                let rh = (*height as f32) * em_px;
+                let x0 = rx.max(0.0);
+                let y0 = ry.max(0.0);
+                let x1 = (rx + rw).min(canvas_w);
+                let y1 = (ry + rh).min(canvas_h);
+                if x1 > x0
+                    && y1 > y0
+                    && let Some(rect) = Rect::from_xywh(x0, y0, x1 - x0, y1 - y0)
+                {
+                    let paint = ratex_paint(color);
+                    pixmap.fill_rect(rect, &paint, Transform::identity(), None);
+                }
+            }
+            DisplayItem::Path {
+                x,
+                y,
+                commands,
+                fill,
+                color,
+            } => {
+                let ox = margin_px + (*x as f32) * em_px;
+                let oy = margin_px + (*y as f32) * em_px;
+                let mut pb = PathBuilder::new();
+                for cmd in commands {
+                    match *cmd {
+                        PathCommand::MoveTo { x, y } => {
+                            pb.move_to(ox + (x as f32) * em_px, oy + (y as f32) * em_px);
+                        }
+                        PathCommand::LineTo { x, y } => {
+                            pb.line_to(ox + (x as f32) * em_px, oy + (y as f32) * em_px);
+                        }
+                        PathCommand::QuadTo { x1, y1, x, y } => {
+                            pb.quad_to(
+                                ox + (x1 as f32) * em_px,
+                                oy + (y1 as f32) * em_px,
+                                ox + (x as f32) * em_px,
+                                oy + (y as f32) * em_px,
+                            );
+                        }
+                        PathCommand::CubicTo {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            x,
+                            y,
+                        } => {
+                            pb.cubic_to(
+                                ox + (x1 as f32) * em_px,
+                                oy + (y1 as f32) * em_px,
+                                ox + (x2 as f32) * em_px,
+                                oy + (y2 as f32) * em_px,
+                                ox + (x as f32) * em_px,
+                                oy + (y as f32) * em_px,
+                            );
+                        }
+                        PathCommand::Close => pb.close(),
+                    }
+                }
+                if let Some(path) = pb.finish() {
+                    let paint = ratex_paint(color);
+                    if *fill {
                         pixmap.fill_path(
                             &path,
                             &paint,
@@ -664,143 +785,19 @@ fn rasterize_math_direct_unguarded(
                             Transform::identity(),
                             None,
                         );
-                    }
-                }
-                DisplayItem::Line {
-                    x,
-                    y,
-                    width,
-                    thickness,
-                    color,
-                    dashed,
-                } => {
-                    let lx = margin_px + (*x as f32) * em_px;
-                    let lw = (*width as f32) * em_px;
-                    let lh = ((*thickness as f32) * em_px).max(1.0);
-                    let ly = margin_px + (*y as f32) * em_px - lh * 0.5;
-                    let x0 = lx.max(0.0);
-                    let x1 = (lx + lw).min(canvas_w);
-                    let y0 = ly.max(0.0);
-                    let y1 = (ly + lh).min(canvas_h);
-                    if x1 <= x0 || y1 <= y0 {
-                        continue;
-                    }
-                    let paint = ratex_paint(color);
-                    if *dashed {
-                        let dash = (lh * 3.0).max(2.0);
-                        let period = dash * 2.0;
-                        let start_k = ((x0 - lx) / period).floor().max(0.0);
-                        let mut cx = lx + start_k * period;
-                        for _ in 0..MAX_DASHES {
-                            if cx >= x1 {
-                                break;
-                            }
-                            let seg0 = cx.max(x0);
-                            let seg1 = (cx + dash).min(x1);
-                            if seg1 > seg0
-                                && let Some(rect) = Rect::from_xywh(seg0, y0, seg1 - seg0, y1 - y0)
-                            {
-                                pixmap.fill_rect(rect, &paint, Transform::identity(), None);
-                            }
-                            cx += period;
-                        }
-                    } else if let Some(rect) = Rect::from_xywh(x0, y0, x1 - x0, y1 - y0) {
-                        pixmap.fill_rect(rect, &paint, Transform::identity(), None);
-                    }
-                }
-                DisplayItem::Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                    color,
-                } => {
-                    let rx = margin_px + (*x as f32) * em_px;
-                    let ry = margin_px + (*y as f32) * em_px;
-                    let rw = (*width as f32) * em_px;
-                    let rh = (*height as f32) * em_px;
-                    let x0 = rx.max(0.0);
-                    let y0 = ry.max(0.0);
-                    let x1 = (rx + rw).min(canvas_w);
-                    let y1 = (ry + rh).min(canvas_h);
-                    if x1 > x0
-                        && y1 > y0
-                        && let Some(rect) = Rect::from_xywh(x0, y0, x1 - x0, y1 - y0)
-                    {
-                        let paint = ratex_paint(color);
-                        pixmap.fill_rect(rect, &paint, Transform::identity(), None);
-                    }
-                }
-                DisplayItem::Path {
-                    x,
-                    y,
-                    commands,
-                    fill,
-                    color,
-                } => {
-                    let ox = margin_px + (*x as f32) * em_px;
-                    let oy = margin_px + (*y as f32) * em_px;
-                    let mut pb = PathBuilder::new();
-                    for cmd in commands {
-                        match *cmd {
-                            PathCommand::MoveTo { x, y } => {
-                                pb.move_to(ox + (x as f32) * em_px, oy + (y as f32) * em_px);
-                            }
-                            PathCommand::LineTo { x, y } => {
-                                pb.line_to(ox + (x as f32) * em_px, oy + (y as f32) * em_px);
-                            }
-                            PathCommand::QuadTo { x1, y1, x, y } => {
-                                pb.quad_to(
-                                    ox + (x1 as f32) * em_px,
-                                    oy + (y1 as f32) * em_px,
-                                    ox + (x as f32) * em_px,
-                                    oy + (y as f32) * em_px,
-                                );
-                            }
-                            PathCommand::CubicTo {
-                                x1,
-                                y1,
-                                x2,
-                                y2,
-                                x,
-                                y,
-                            } => {
-                                pb.cubic_to(
-                                    ox + (x1 as f32) * em_px,
-                                    oy + (y1 as f32) * em_px,
-                                    ox + (x2 as f32) * em_px,
-                                    oy + (y2 as f32) * em_px,
-                                    ox + (x as f32) * em_px,
-                                    oy + (y as f32) * em_px,
-                                );
-                            }
-                            PathCommand::Close => pb.close(),
-                        }
-                    }
-                    if let Some(path) = pb.finish() {
-                        let paint = ratex_paint(color);
-                        if *fill {
-                            pixmap.fill_path(
-                                &path,
-                                &paint,
-                                FillRule::Winding,
-                                Transform::identity(),
-                                None,
-                            );
-                        } else {
-                            let stroke = Stroke {
-                                width: (1.5 * scale).max(1.0),
-                                line_cap: LineCap::Butt,
-                                line_join: LineJoin::Miter,
-                                ..Stroke::default()
-                            };
-                            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
-                        }
+                    } else {
+                        let stroke = Stroke {
+                            width: (1.5 * scale).max(1.0),
+                            line_cap: LineCap::Butt,
+                            line_join: LineJoin::Miter,
+                            ..Stroke::default()
+                        };
+                        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
                     }
                 }
             }
         }
-    });
+    }
 
     // Unpremultiply tiny-skia's premultiplied RGBA8 into straight RGBA8 expected by `rune::Pixels`.
     let src = pixmap.data();
@@ -1437,6 +1434,7 @@ impl MathInner {
 struct MathShared {
     inner: Mutex<MathInner>,
     waker: Arc<Mutex<Option<Waker>>>,
+    budget: BudgetAccount,
     ready_epoch: AtomicU64,
 }
 
@@ -1457,9 +1455,16 @@ impl Default for MathStore {
 }
 
 impl MathStore {
-    /// Creates an empty math store before any Rune waker is installed.
+    /// Creates an empty math store with its own standalone memory budget.
     #[must_use]
     pub(crate) fn new() -> Self {
+        let budget = RichIslandMemoryBudget::default();
+        Self::with_budget(&budget)
+    }
+
+    /// Creates an empty math store registered against the shared `budget`.
+    #[must_use]
+    pub(crate) fn with_budget(budget: &RichIslandMemoryBudget) -> Self {
         let max_workers = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(4, 8));
         Self {
             shared: Arc::new(MathShared {
@@ -1479,9 +1484,30 @@ impl MathStore {
                     generation: 1,
                 }),
                 waker: Arc::new(Mutex::new(None)),
+                budget: budget.register(CacheKind::Math),
                 ready_epoch: AtomicU64::new(0),
             }),
         }
+    }
+
+    /// Returns total decoded RGBA bytes currently retained in the math raster cache.
+    #[must_use]
+    pub(crate) fn resident_bytes(&self) -> usize {
+        lock(&self.shared.inner).cache.total_cost()
+    }
+
+    /// Evicts oldest cached math rasters until resident bytes are at or below `max_bytes`.
+    pub(crate) fn trim_to_bytes(&self, max_bytes: usize) -> usize {
+        let (evicted, remaining) = {
+            let mut inner = lock(&self.shared.inner);
+            let evicted = inner.cache.trim_to_cost(max_bytes);
+            (evicted, inner.cache.total_cost())
+        };
+        self.shared.budget.set_bytes(remaining);
+        if evicted > 0 {
+            self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
+        }
+        evicted
     }
 
     /// Monotonic counter incremented whenever any visible formula commits or resets.
@@ -1730,12 +1756,13 @@ impl MathStore {
         if !allow_commit {
             return false;
         }
-        let changed = {
+        let effective_limit = self.shared.budget.effective_limit(MAX_CACHE_BYTES);
+        let (changed, total_bytes) = {
             let mut inner = lock(&self.shared.inner);
             inner.waker_notified = false;
             let landed = std::mem::take(&mut inner.landed_visible);
             if landed.is_empty() {
-                false
+                (false, None)
             } else {
                 for item in landed {
                     inner.visible_pending.remove(&item.key);
@@ -1751,9 +1778,13 @@ impl MathStore {
                         }
                     }
                 }
-                true
+                inner.cache.trim_to_cost(effective_limit);
+                (true, Some(inner.cache.total_cost()))
             }
         };
+        if let Some(bytes) = total_bytes {
+            self.shared.budget.set_bytes(bytes);
+        }
         if changed {
             self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
         }
@@ -1777,10 +1808,13 @@ impl MathStore {
 
     /// Clears all cached formulas, waiting requests, and in-flight rasters.
     pub(crate) fn clear(&self) {
-        let mut inner = lock(&self.shared.inner);
-        inner.epoch = inner.epoch.wrapping_add(1);
-        inner.cancel_queued_and_stale();
-        inner.cache.clear();
+        {
+            let mut inner = lock(&self.shared.inner);
+            inner.epoch = inner.epoch.wrapping_add(1);
+            inner.cancel_queued_and_stale();
+            inner.cache.clear();
+        }
+        self.shared.budget.set_bytes(0);
         self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -1888,7 +1922,12 @@ impl MathStore {
                         inner.cache.finish_with_cost(key, Slot::Failed(msg), 0);
                     }
                 }
-                false
+                let effective_limit = self.shared.budget.effective_limit(MAX_CACHE_BYTES);
+                inner.cache.trim_to_cost(effective_limit);
+                let total = inner.cache.total_cost();
+                drop(inner);
+                self.shared.budget.set_bytes(total);
+                return;
             }
         };
         if should_wake {
@@ -2752,6 +2791,17 @@ mod tests {
                     "row glyph scale drifted in {env} at y={row_y:.3}: expected {first_scale}, got {sc} (all: {eq_by_y:?})"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn system_font_resolver_is_shared_across_worker_threads() {
+        let main_ptr = Arc::as_ptr(shared_system_fonts()) as usize;
+        let handles: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(|| Arc::as_ptr(shared_system_fonts()) as usize))
+            .collect();
+        for handle in handles {
+            assert_eq!(handle.join().unwrap(), main_ptr);
         }
     }
 }

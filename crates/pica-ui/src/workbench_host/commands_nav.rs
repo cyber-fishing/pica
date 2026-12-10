@@ -334,11 +334,16 @@ pub(super) fn open_workspace_path_inner(
                 window.sub.dock.active_pane = existing_slot;
             }
             let waker = window.sub.waker.clone();
+            let pdf_budget = state.app.islands.budget.clone();
             window
                 .sub
                 .pdf_tabs
                 .entry(resolved.clone())
-                .or_insert_with(|| PdfTabState::open(root, resolved.clone(), waker));
+                .or_insert_with(|| {
+                    let mut tab = PdfTabState::open(root, resolved.clone(), waker);
+                    tab.attach_memory_budget(&pdf_budget);
+                    tab
+                });
             window.settings_panel.set_open(false);
             window.sub.active_surface = ActiveSurface::Pdf(resolved.clone());
             if let Some(pane) = window.sub.dock.active_mut() {

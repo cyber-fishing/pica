@@ -428,26 +428,39 @@ pub(crate) fn poll_all(
                 .schedule_outline(&state.workspace, active_path.as_ref(), active_rev);
 
         // Keep cached active document word/line stats warm and record edit deltas.
+        // For large documents (> 64 KiB) that already have a baseline readout, debounce
+        // full-Rope scans during rapid typing so keystrokes stay O(1) on the UI thread.
         if let Some(id) = active_id
             && let Some(rev) = active_rev
             && window.sub.doc_word_stats.peek(id, rev).is_none()
             && let Some(doc) = state.workspace.document(id)
         {
-            let stats = window
-                .sub
-                .doc_word_stats
-                .get_or_compute_rope(id, rev, doc.text());
-            let cur_lines = stats.lines as u64;
-            let cur_words = stats.words as u64;
-            if let Some((prev_lines, prev_words)) = window
-                .sub
-                .doc_line_word_watermarks
-                .insert(id, (cur_lines, cur_words))
-            {
-                let dl = cur_lines.saturating_sub(prev_lines);
-                let dw = cur_words.saturating_sub(prev_words);
-                if dl > 0 || dw > 0 {
-                    state.app.usage_tracker.record_edit_delta(dl, dw);
+            let is_large = doc.text().len() > 64 * 1024;
+            let has_baseline = window.sub.doc_word_stats.peek_latest(id).is_some();
+            let debounced = is_large
+                && has_baseline
+                && window
+                    .sub
+                    .last_word_stats_at
+                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
+            if !debounced {
+                let stats = window
+                    .sub
+                    .doc_word_stats
+                    .get_or_compute_rope(id, rev, doc.text());
+                window.sub.last_word_stats_at = Some(Instant::now());
+                let cur_lines = stats.lines as u64;
+                let cur_words = stats.words as u64;
+                if let Some((prev_lines, prev_words)) = window
+                    .sub
+                    .doc_line_word_watermarks
+                    .insert(id, (cur_lines, cur_words))
+                {
+                    let dl = cur_lines.saturating_sub(prev_lines);
+                    let dw = cur_words.saturating_sub(prev_words);
+                    if dl > 0 || dw > 0 {
+                        state.app.usage_tracker.record_edit_delta(dl, dw);
+                    }
                 }
             }
         }
@@ -905,8 +918,28 @@ pub(crate) fn poll_all(
                     visible_paths.insert(path.as_str().to_owned());
                 }
             }
-            if window.sub.last_media_sync.as_ref() != Some(&sync_entries) {
+            let any_large_doc = visible_doc_panes.iter().any(|&(doc_id, _)| {
+                state
+                    .workspace
+                    .document(doc_id)
+                    .is_some_and(|doc| doc.text().len() > 64 * 1024)
+            });
+            let structure_same = window.sub.last_media_sync.as_ref().is_some_and(|prev| {
+                prev.len() == sync_entries.len()
+                    && prev
+                        .iter()
+                        .zip(&sync_entries)
+                        .all(|(a, b)| a.0 == b.0 && a.2 == b.2 && a.3 == b.3)
+            });
+            let revision_debounced = any_large_doc
+                && structure_same
+                && window
+                    .sub
+                    .last_media_sync_at
+                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
+            if window.sub.last_media_sync.as_ref() != Some(&sync_entries) && !revision_debounced {
                 window.sub.last_media_sync = Some(sync_entries);
+                window.sub.last_media_sync_at = Some(Instant::now());
                 changed |= state
                     .app
                     .islands

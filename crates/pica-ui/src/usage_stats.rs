@@ -238,6 +238,14 @@ impl DocWordStatsCache {
         self.cached
             .and_then(|(cid, crev, stats)| (cid == doc_id && crev == rev).then_some(stats))
     }
+
+    /// Reads the most recent cached stats for `doc_id` regardless of revision,
+    /// avoiding synchronous full-document rescans inside `view()` during rapid typing.
+    #[must_use]
+    pub(crate) fn peek_latest(&self, doc_id: DocumentId) -> Option<DocumentTextStats> {
+        self.cached
+            .and_then(|(cid, _, stats)| (cid == doc_id).then_some(stats))
+    }
 }
 
 /// Count and total disk bytes for one media asset family.

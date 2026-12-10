@@ -555,3 +555,46 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn height_sum_tree_is_lazy_until_queried_and_matches_eager_parity() {
+    let mut s = session(DOC);
+    let lazy_pane = s.attach_pane();
+    let cloned_pane = s.attach_pane_from(lazy_pane).unwrap();
+    assert!(!s.pane(lazy_pane).unwrap().is_heights_initialized());
+    assert!(!s.pane(cloned_pane).unwrap().is_heights_initialized());
+
+    // Commits, estimator changes, undo, and redo must not force height-tree materialization.
+    s.commit(Some(lazy_pane), &insert(0, "前缀 "), None, at(10))
+        .unwrap();
+    s.set_height_estimator(HeightEstimator {
+        line_height: Pixels::new(26.0),
+        ..HeightEstimator::default()
+    });
+    s.undo(Some(lazy_pane)).unwrap();
+    s.redo(Some(lazy_pane)).unwrap();
+    assert!(!s.pane(lazy_pane).unwrap().is_heights_initialized());
+    assert!(!s.pane(cloned_pane).unwrap().is_heights_initialized());
+
+    // Querying `heights()` on one pane materializes it on demand with exact block/len parity,
+    // without forcing the untouched sibling pane to materialize.
+    let lazy_heights = s.pane(lazy_pane).unwrap().heights();
+    assert!(s.pane(lazy_pane).unwrap().is_heights_initialized());
+    assert!(!s.pane(cloned_pane).unwrap().is_heights_initialized());
+    assert_eq!(lazy_heights.block_count(), s.syntax().top_level_count());
+    assert_eq!(lazy_heights.total_len(), s.text().len());
+
+    // Subsequent edits splice the materialized pane while keeping the sibling lazy.
+    s.commit(Some(lazy_pane), &insert(0, "🙂\n\n"), None, at(20))
+        .unwrap();
+    assert!(s.pane(lazy_pane).unwrap().is_heights_initialized());
+    assert!(!s.pane(cloned_pane).unwrap().is_heights_initialized());
+    assert_eq!(
+        s.pane(lazy_pane).unwrap().heights().block_count(),
+        s.syntax().top_level_count()
+    );
+    assert_eq!(
+        s.pane(lazy_pane).unwrap().heights().total_len(),
+        s.text().len()
+    );
+}

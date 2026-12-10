@@ -55,6 +55,7 @@ use rune::{
 };
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Slider};
 
+use super::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
 use crate::i18n::{text as i18n_text, tr};
 use crate::theme::{WorkbenchTheme, focus_color};
 
@@ -1467,6 +1468,7 @@ struct MediaShared {
     image_cache: ImageCache,
     waker: Arc<Mutex<Option<Waker>>>,
     proxy_waker: Waker,
+    budget: BudgetAccount,
     silent_audio: bool,
     max_decoded_bytes: usize,
 }
@@ -1484,23 +1486,41 @@ impl Default for MediaIslandStore {
 }
 
 impl MediaIslandStore {
-    /// Creates an empty media store before any Rune waker is installed.
+    /// Creates an empty media store with its own standalone memory budget.
     #[must_use]
     pub(crate) fn new() -> Self {
-        Self::create(false, MAX_DECODED_BYTES)
+        let budget = RichIslandMemoryBudget::default();
+        Self::create(false, MAX_DECODED_BYTES, &budget)
+    }
+
+    /// Creates an empty media store registered against `budget`.
+    #[must_use]
+    pub(crate) fn with_budget(budget: &RichIslandMemoryBudget) -> Self {
+        Self::create(false, MAX_DECODED_BYTES, budget)
     }
 
     #[cfg(test)]
     pub(crate) fn new_silent_for_test() -> Self {
-        Self::create(true, MAX_DECODED_BYTES)
+        let budget = RichIslandMemoryBudget::default();
+        Self::create(true, MAX_DECODED_BYTES, &budget)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_silent_with_budget_for_test(budget: &RichIslandMemoryBudget) -> Self {
+        Self::create(true, MAX_DECODED_BYTES, budget)
     }
 
     #[cfg(test)]
     pub(crate) fn with_budget_for_test(max_decoded_bytes: usize) -> Self {
-        Self::create(true, max_decoded_bytes)
+        let budget = RichIslandMemoryBudget::new(max_decoded_bytes);
+        Self::create(true, max_decoded_bytes, &budget)
     }
 
-    fn create(silent_audio: bool, max_decoded_bytes: usize) -> Self {
+    fn create(
+        silent_audio: bool,
+        max_decoded_bytes: usize,
+        budget: &RichIslandMemoryBudget,
+    ) -> Self {
         let waker_slot: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
         let proxy_waker: Waker = {
             let slot = Arc::clone(&waker_slot);
@@ -1526,10 +1546,65 @@ impl MediaIslandStore {
                 image_cache: ImageCache::new(proxy_waker.clone()),
                 waker: waker_slot,
                 proxy_waker,
+                budget: budget.register(CacheKind::Media),
                 silent_audio,
                 max_decoded_bytes,
             }),
         }
+    }
+
+    /// Returns total decoded RGBA bytes currently retained across ready image slots.
+    #[must_use]
+    pub(crate) fn resident_bytes(&self) -> usize {
+        let inner = lock(&self.shared.inner);
+        inner.slots.values().fold(0_usize, |acc, entry| {
+            if let EntryState::ImageReady { cost, .. } = &entry.state {
+                acc.saturating_add(*cost)
+            } else {
+                acc
+            }
+        })
+    }
+
+    /// Evicts oldest ready image slots (preferring un-wanted slots first) until
+    /// decoded RGBA bytes are at or below `max_bytes`, returning evicted bytes.
+    pub(crate) fn trim_to_bytes(&self, max_bytes: usize) -> usize {
+        let (evicted, remaining) = {
+            let mut inner = lock(&self.shared.inner);
+            let mut total_decoded = 0_usize;
+            let mut ready_images: Vec<(u64, MediaKey, usize)> = Vec::new();
+            for (key, entry) in &inner.slots {
+                if let EntryState::ImageReady { cost, .. } = &entry.state {
+                    total_decoded = total_decoded.saturating_add(*cost);
+                    ready_images.push((entry.last_used, key.clone(), *cost));
+                }
+            }
+            let before = total_decoded;
+            if total_decoded > max_bytes {
+                let wanted: BTreeSet<MediaKey> = inner
+                    .wanted
+                    .values()
+                    .flat_map(|keys| keys.iter().cloned())
+                    .collect();
+                ready_images.sort_by_key(|(used, _, _)| *used);
+                for pass in [false, true] {
+                    for (_, key, cost) in &ready_images {
+                        if total_decoded <= max_bytes {
+                            break;
+                        }
+                        if !pass && wanted.contains(key) {
+                            continue;
+                        }
+                        if inner.slots.remove(key).is_some() {
+                            total_decoded = total_decoded.saturating_sub(*cost);
+                        }
+                    }
+                }
+            }
+            (before.saturating_sub(total_decoded), total_decoded)
+        };
+        self.shared.budget.set_bytes(remaining);
+        evicted
     }
 
     /// Installs or replaces the Rune waker provided by `AppSpec::setup`.
@@ -1779,25 +1854,35 @@ impl MediaIslandStore {
 
     /// Releases all wanted entries, decoded images, and active players for a closed document.
     pub(crate) fn remove_document(&self, document: &str) -> bool {
-        let mut inner = lock(&self.shared.inner);
-        inner.wanted.retain(|scope, _| scope.document != document);
-        inner.revisions.remove(document);
-        inner
-            .queued_fetches
-            .retain(|job| job.key.document != document);
-        let dropped: Vec<MediaKey> = inner
-            .slots
-            .keys()
-            .filter(|key| key.document == document)
-            .cloned()
-            .collect();
         let mut changed = false;
-        for key in dropped {
-            if let Some(entry) = inner.slots.remove(&key) {
-                entry.state.stop_if_player();
-                changed = true;
+        let remaining = {
+            let mut inner = lock(&self.shared.inner);
+            inner.wanted.retain(|scope, _| scope.document != document);
+            inner.revisions.remove(document);
+            inner
+                .queued_fetches
+                .retain(|job| job.key.document != document);
+            let dropped: Vec<MediaKey> = inner
+                .slots
+                .keys()
+                .filter(|key| key.document == document)
+                .cloned()
+                .collect();
+            for key in dropped {
+                if let Some(entry) = inner.slots.remove(&key) {
+                    entry.state.stop_if_player();
+                    changed = true;
+                }
             }
-        }
+            inner.slots.values().fold(0_usize, |acc, entry| {
+                if let EntryState::ImageReady { cost, .. } = &entry.state {
+                    acc.saturating_add(*cost)
+                } else {
+                    acc
+                }
+            })
+        };
+        self.shared.budget.set_bytes(remaining);
         changed
     }
 
@@ -1812,15 +1897,18 @@ impl MediaIslandStore {
 
     /// Stops every active player and clears all cached slots, wanted sets, and revisions.
     pub(crate) fn clear(&self) {
-        let mut inner = lock(&self.shared.inner);
-        for entry in inner.slots.values() {
-            entry.state.stop_if_player();
+        {
+            let mut inner = lock(&self.shared.inner);
+            for entry in inner.slots.values() {
+                entry.state.stop_if_player();
+            }
+            inner.generation = inner.generation.saturating_add(1);
+            inner.slots.clear();
+            inner.wanted.clear();
+            inner.revisions.clear();
+            inner.queued_fetches.clear();
         }
-        inner.generation = inner.generation.saturating_add(1);
-        inner.slots.clear();
-        inner.wanted.clear();
-        inner.revisions.clear();
-        inner.queued_fetches.clear();
+        self.shared.budget.set_bytes(0);
     }
 
     /// Advances fetched image bytes into Rune's bounded decoder, promotes completed
@@ -2005,7 +2093,10 @@ impl MediaIslandStore {
                     ready_images.push((entry.last_used, key.clone(), *cost));
                 }
             }
-            let budget = self.shared.max_decoded_bytes;
+            let budget = self
+                .shared
+                .budget
+                .effective_limit(self.shared.max_decoded_bytes);
             if total_decoded > budget {
                 let wanted: BTreeSet<MediaKey> = inner
                     .wanted
@@ -2029,6 +2120,8 @@ impl MediaIslandStore {
                     }
                 }
             }
+            drop(inner);
+            self.shared.budget.set_bytes(total_decoded);
         }
         changed
     }

@@ -1,4 +1,4 @@
-//! Dense storage for a node whose children are all tokens.
+//! Dense varint-byte storage for a node whose children are all tokens.
 
 use std::mem::size_of;
 use std::sync::OnceLock;
@@ -6,9 +6,9 @@ use std::sync::OnceLock;
 use super::{GreenChild, GreenToken};
 use crate::syntax_kind::TokenKind;
 
+pub(super) const NODE_BIT: u8 = 0x80;
 const KIND_BITS: u32 = 5;
-pub(super) const KIND_MASK: u16 = (1 << KIND_BITS) - 1;
-const WIDE: u16 = u16::MAX >> KIND_BITS;
+const KIND_MASK: u8 = (1 << KIND_BITS) - 1;
 
 const KINDS: [TokenKind; TokenKind::ByteOrderMark as usize + 1] = {
     use TokenKind::*;
@@ -44,74 +44,146 @@ const KINDS: [TokenKind; TokenKind::ByteOrderMark as usize + 1] = {
         ByteOrderMark,
     ]
 };
-// The final kind value tags structural records in a packed block.
-const _: () = assert!(KINDS.len() <= KIND_MASK as usize);
+const _: () = assert!(KINDS.len() <= KIND_MASK as usize + 1);
 
-pub(super) fn write_token(words: &mut Vec<u16>, token: GreenToken) {
-    let len = u16::try_from(token.len).unwrap_or(WIDE).min(WIDE);
-    words.push((len << KIND_BITS) | token.kind as u16);
-    if len == WIDE {
-        let [a, b, c, d] = token.len.to_le_bytes();
-        words.extend([u16::from_le_bytes([a, b]), u16::from_le_bytes([c, d])]);
+pub(super) fn write_varint(out: &mut Vec<u8>, mut value: u32) {
+    loop {
+        let mut byte = (value & 0x7F) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+            out.push(byte);
+        } else {
+            out.push(byte);
+            break;
+        }
+    }
+}
+
+pub(super) fn read_varint(bytes: &mut std::slice::Iter<'_, u8>) -> Option<u32> {
+    let mut value = 0_u32;
+    let mut shift = 0_u32;
+    loop {
+        let byte = *bytes.next()?;
+        if shift >= 32 {
+            return None;
+        }
+        value |= u32::from(byte & 0x7F) << shift;
+        if byte & 0x80 == 0 {
+            return Some(value);
+        }
+        shift += 7;
+    }
+}
+
+pub(super) fn write_token(out: &mut Vec<u8>, token: GreenToken) {
+    let kind = token.kind as u8;
+    if (1..=3).contains(&token.len) {
+        out.push(((token.len as u8) << KIND_BITS) | kind);
+    } else {
+        out.push(kind);
+        write_varint(out, token.len);
+    }
+}
+
+pub(super) fn read_token(bytes: &mut std::slice::Iter<'_, u8>) -> Option<GreenToken> {
+    let head = *bytes.next()?;
+    let kind = *KINDS.get(usize::from(head & KIND_MASK))?;
+    let len_code = (head >> KIND_BITS) & 0x03;
+    let len = if len_code == 0 {
+        read_varint(bytes)?
+    } else {
+        u32::from(len_code)
+    };
+    Some(GreenToken::new(kind, len))
+}
+
+#[inline]
+fn encoded_token_bytes(len: u32) -> usize {
+    if (1..=3).contains(&len) {
+        1
+    } else if len < (1 << 7) {
+        2
+    } else if len < (1 << 14) {
+        3
+    } else if len < (1 << 21) {
+        4
+    } else if len < (1 << 28) {
+        5
+    } else {
+        6
     }
 }
 
 pub(super) struct TokenRun {
-    words: Box<[u16]>,
-    // Borrowed GreenChild access is a public API. Red traversal reads words
-    // directly so it never populates this compatibility slice.
-    flat: OnceLock<Box<[GreenChild]>>,
+    bytes: Box<[u8]>,
+    // Borrowed GreenChild access is a public API. Red traversal reads bytes
+    // directly so it never populates this compatibility slice. Boxing the
+    // slice pointer keeps `OnceLock` at 16 bytes (down from 24 bytes).
+    flat: OnceLock<Box<Box<[GreenChild]>>>,
+}
+
+impl Clone for TokenRun {
+    fn clone(&self) -> Self {
+        Self {
+            bytes: self.bytes.clone(),
+            flat: OnceLock::new(),
+        }
+    }
 }
 
 impl TokenRun {
     pub(super) fn pack(children: &[GreenChild]) -> Option<Self> {
-        // Leave short arrays inline or boxed as ordinary children. Larger
-        // arrays save space even with the extra allocation and wide lengths.
-        if children.len() < 8 {
+        // Leave very short arrays (1..=3) inline or boxed as ordinary children.
+        // At 4+ tokens, a boxed TokenRun (32 B + ~1.3 B/token) is much smaller
+        // than Box<[GreenChild]> (16 B/token).
+        if children.len() < 4 {
             return None;
         }
-        let mut word_count = 0;
+        let mut byte_count = 0;
         for child in children {
             let token = child.as_token()?;
-            word_count += if token.len < u32::from(WIDE) { 1 } else { 3 };
+            byte_count += encoded_token_bytes(token.len);
         }
-        let mut words = Vec::with_capacity(word_count);
+        let mut bytes = Vec::with_capacity(byte_count);
         for token in children.iter().filter_map(GreenChild::as_token) {
-            write_token(&mut words, token);
+            write_token(&mut bytes, token);
         }
         Some(Self {
-            words: words.into_boxed_slice(),
+            bytes: bytes.into_boxed_slice(),
             flat: OnceLock::new(),
         })
     }
 
     pub(super) fn iter(&self) -> Tokens<'_> {
-        Tokens(self.words.iter())
+        Tokens(self.bytes.iter())
     }
 
-    pub(super) fn words(&self) -> &[u16] {
-        &self.words
+    pub(super) fn bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
-    pub(super) fn from_words(words: &[u16]) -> Self {
+    pub(super) fn from_bytes(bytes: &[u8]) -> Self {
         Self {
-            words: words.into(),
+            bytes: bytes.into(),
             flat: OnceLock::new(),
         }
     }
 
     pub(super) fn flat(&self) -> &[GreenChild] {
         self.flat
-            .get_or_init(|| self.iter().map(GreenChild::Token).collect())
+            .get_or_init(|| Box::new(self.iter().map(GreenChild::Token).collect()))
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        let flat_bytes = self.flat.get().map_or(0, |flat| size_of_val(&**flat));
-        size_of::<Self>() + size_of_val(&*self.words) + flat_bytes
+        let flat_bytes = self.flat.get().map_or(0, |flat| {
+            size_of::<Box<[GreenChild]>>() + size_of_val(&***flat)
+        });
+        size_of::<Self>() + size_of_val(&*self.bytes) + flat_bytes
     }
 }
 
-pub(super) struct Tokens<'a>(std::slice::Iter<'a, u16>);
+pub(super) struct Tokens<'a>(std::slice::Iter<'a, u8>);
 
 impl Iterator for Tokens<'_> {
     type Item = GreenToken;
@@ -121,27 +193,13 @@ impl Iterator for Tokens<'_> {
     }
 }
 
-pub(super) fn read_token(words: &mut std::slice::Iter<'_, u16>) -> Option<GreenToken> {
-    let word = *words.next()?;
-    let kind = *KINDS.get(usize::from(word & KIND_MASK))?;
-    let len = word >> KIND_BITS;
-    let len = if len == WIDE {
-        let low = *words.next()?;
-        let high = *words.next()?;
-        u32::from(low) | (u32::from(high) << u16::BITS)
-    } else {
-        u32::from(len)
-    };
-    Some(GreenToken::new(kind, len))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn token_kinds_and_full_width_lengths_round_trip() {
-        let lengths = [0, 1, u32::from(WIDE) - 1, u32::from(WIDE), 70_000, u32::MAX];
+        let lengths = [0, 1, 2, 3, 4, 127, 128, 16_384, 70_000, u32::MAX];
         let children: Vec<_> = KINDS
             .iter()
             .copied()

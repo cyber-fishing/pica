@@ -21,7 +21,7 @@ use crate::green::{
 };
 use crate::inline::{InlineCache, InlineCacheStats, parse_inline_snapshot};
 use crate::red::RedNode;
-use crate::refs::{ReferenceIndex, ReferenceSnapshot};
+use crate::refs::{BlockReferences, ReferenceIndex, ReferenceSnapshot};
 use crate::syntax_kind::{SyntaxKind, TokenKind};
 
 /// The source of reference epochs. Every new epoch comes from this one
@@ -86,10 +86,7 @@ struct LineageStep {
 impl From<TopBlock> for BlockMeta {
     fn from(block: TopBlock) -> Self {
         Self {
-            len: block.green.text_len(),
             child: GreenChild::Node(block.green),
-            clean: block.clean,
-            refs: block.refs,
         }
     }
 }
@@ -99,7 +96,7 @@ struct BlockOffset(usize);
 
 impl Dimension<GreenChildSummary> for BlockOffset {
     fn accumulate(&mut self, summary: &GreenChildSummary) {
-        self.0 = self.0.saturating_add(summary.text_len);
+        self.0 = self.0.saturating_add(summary.text_len as usize);
     }
 }
 
@@ -108,6 +105,10 @@ impl Dimension<GreenChildSummary> for BlockOffset {
 pub struct SyntaxTree {
     green: Arc<GreenNode>,
     blocks: SumTree<BlockMeta>,
+    /// Sparse sorted table of top-level blocks that carry reference or footnote definitions.
+    block_refs: Arc<[(usize, Arc<BlockReferences>)]>,
+    /// Sparse sorted list of top-level blocks whose first line did not start in a clean state.
+    unclean_blocks: Arc<[usize]>,
     references: Arc<ReferenceIndex>,
     reference_epoch: u64,
     dialect: DialectFlags,
@@ -126,7 +127,7 @@ impl SyntaxTree {
     #[must_use]
     pub fn parse(source: &(impl TextSource + ?Sized), dialect: DialectFlags) -> Self {
         let cache = Arc::default();
-        let (top, _) = parse_blocks(source, dialect, Resume::default(), None, Some(&cache));
+        let (top, _) = parse_blocks(source, dialect, Resume::default(), None, true);
         Self::assemble(top, dialect, None, cache)
     }
 
@@ -144,7 +145,7 @@ impl SyntaxTree {
             position,
             ..Resume::default()
         };
-        let (top, _) = parse_blocks(source, dialect, resume, None, Some(&cache));
+        let (top, _) = parse_blocks(source, dialect, resume, None, true);
         Self::assemble(top, dialect, None, cache)
     }
 
@@ -163,15 +164,9 @@ impl SyntaxTree {
                 .checked_sub(old_end - start)
                 .and_then(|kept| kept.checked_add(new_end - start))
                 == Some(new_source.len());
-        let count = self.blocks.summary().count;
+        let count = self.blocks.summary().count as usize;
         if !consistent || count == 0 || old_len >= u32::MAX as usize {
-            let (top, _) = parse_blocks(
-                new_source,
-                self.dialect,
-                Resume::default(),
-                None,
-                Some(&self.block_cache),
-            );
+            let (top, _) = parse_blocks(new_source, self.dialect, Resume::default(), None, true);
             return Self::assemble(top, self.dialect, Some(self), Arc::clone(&self.block_cache));
         }
 
@@ -190,7 +185,7 @@ impl SyntaxTree {
         {
             restart -= 1;
         }
-        while restart > 0 && !self.blocks_item(restart).is_some_and(|meta| meta.clean) {
+        while restart > 0 && !self.is_block_clean(restart) {
             restart -= 1;
         }
         let mut resume = Resume {
@@ -203,7 +198,7 @@ impl SyntaxTree {
         {
             keep = restart - 1;
             resume.pending_blank = previous.elements().map(|child| child.owned()).collect();
-            resume.pending_clean = self.blocks_item(keep).is_some_and(|meta| meta.clean);
+            resume.pending_clean = self.is_block_clean(keep);
         }
 
         let mut probe = Probe {
@@ -213,20 +208,27 @@ impl SyntaxTree {
             cursor: restart,
             synced: None,
         };
-        let (parsed, _) = parse_blocks(
-            new_source,
-            self.dialect,
-            resume,
-            Some(&mut probe),
-            Some(&self.block_cache),
-        );
+        let (parsed, _) = parse_blocks(new_source, self.dialect, resume, Some(&mut probe), true);
         let resume_at = probe.synced.unwrap_or(count);
-        let references_touched = parsed.iter().any(|block| block.refs.is_some())
-            || (keep..resume_at).any(|index| {
-                self.blocks_item(index)
-                    .is_some_and(|meta| meta.refs.is_some())
-            });
+        let references_touched =
+            parsed.iter().any(|block| block.refs.is_some()) || self.has_refs_in(keep..resume_at);
         self.assemble_splice(parsed, keep, resume_at, !references_touched)
+    }
+
+    fn is_block_clean(&self, index: usize) -> bool {
+        index < self.top_level_count() && self.unclean_blocks.binary_search(&index).is_err()
+    }
+
+    fn has_refs_in(&self, range: Range<usize>) -> bool {
+        if self.block_refs.is_empty() || range.is_empty() {
+            return false;
+        }
+        let start = self
+            .block_refs
+            .partition_point(|(index, _)| *index < range.start);
+        self.block_refs
+            .get(start)
+            .is_some_and(|(index, _)| *index < range.end)
     }
 
     /// Builds a tree from newly parsed top-level blocks.
@@ -236,12 +238,31 @@ impl SyntaxTree {
         previous: Option<&Self>,
         block_cache: Arc<BlockCache>,
     ) -> Self {
+        let mut block_refs = Vec::new();
+        let mut unclean_blocks = Vec::new();
+        for (index, block) in top.iter().enumerate() {
+            if let Some(refs) = &block.refs {
+                block_refs.push((index, Arc::clone(refs)));
+            }
+            if !block.clean {
+                unclean_blocks.push(index);
+            }
+        }
         let blocks: SumTree<BlockMeta> = top.into_iter().map(BlockMeta::from).collect();
         let change = previous.map(|previous| BlockChange {
             old: 0..previous.top_level_count(),
-            new: 0..blocks.summary().count,
+            new: 0..blocks.summary().count as usize,
         });
-        Self::finish(blocks, dialect, previous, change, false, block_cache)
+        Self::finish(
+            blocks,
+            Arc::from(block_refs),
+            Arc::from(unclean_blocks),
+            dialect,
+            previous,
+            change,
+            false,
+            block_cache,
+        )
     }
 
     /// Splices only the changed top-level range into the shared block index.
@@ -252,10 +273,15 @@ impl SyntaxTree {
         resume_at: usize,
         same_references: bool,
     ) -> Self {
+        let new_len = parsed.len();
+        let old_len = resume_at.saturating_sub(keep);
         let change = BlockChange {
             old: keep..resume_at,
-            new: keep..keep + parsed.len(),
+            new: keep..keep + new_len,
         };
+        let block_refs = splice_block_refs(&self.block_refs, &parsed, keep, resume_at, old_len);
+        let unclean_blocks =
+            splice_unclean_blocks(&self.unclean_blocks, &parsed, keep, resume_at, old_len);
         let mut blocks = self.blocks.clone();
         blocks.splice(
             BlockIndex(keep)..BlockIndex(resume_at),
@@ -264,6 +290,8 @@ impl SyntaxTree {
         );
         Self::finish(
             blocks,
+            block_refs,
+            unclean_blocks,
             self.dialect,
             Some(self),
             Some(change),
@@ -272,8 +300,11 @@ impl SyntaxTree {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finish(
         blocks: SumTree<BlockMeta>,
+        block_refs: Arc<[(usize, Arc<BlockReferences>)]>,
+        unclean_blocks: Arc<[usize]>,
         dialect: DialectFlags,
         previous: Option<&Self>,
         change: Option<BlockChange>,
@@ -296,7 +327,7 @@ impl SyntaxTree {
             }
             _ => {
                 let merged =
-                    ReferenceIndex::merge(blocks.iter().filter_map(|meta| meta.refs.as_deref()));
+                    ReferenceIndex::merge(block_refs.iter().map(|(_, refs)| refs.as_ref()));
                 match previous {
                     Some(previous) if *previous.references == merged => {
                         (Arc::clone(&previous.references), previous.reference_epoch)
@@ -308,6 +339,8 @@ impl SyntaxTree {
         Self {
             green: GreenNode::new_document(blocks.clone()),
             blocks,
+            block_refs,
+            unclean_blocks,
             references,
             reference_epoch,
             dialect,
@@ -347,7 +380,11 @@ impl SyntaxTree {
     /// Returns the red root node.
     #[must_use]
     pub fn root(&self) -> RedNode {
-        RedNode::new_root(Arc::clone(&self.green))
+        RedNode::root_with_cache(
+            Arc::clone(&self.green),
+            Some(Arc::clone(&self.block_cache)),
+            false,
+        )
     }
 
     /// Returns the document-level reference index.
@@ -458,7 +495,7 @@ impl SyntaxTree {
     /// Returns the number of top-level blocks.
     #[must_use]
     pub fn top_level_count(&self) -> usize {
-        self.blocks.summary().count
+        self.blocks.summary().count as usize
     }
 
     /// Returns `true` when the top-level block at `index` ends with a lone
@@ -493,14 +530,14 @@ impl SyntaxTree {
         let mut cursor = self.blocks.cursor();
         cursor.seek(&BlockIndex(index), Bias::Right);
         cursor.item()?;
-        Some(cursor.start().text_len)
+        Some(cursor.start().text_len as usize)
     }
 
     fn index_at(&self, offset: usize) -> Option<usize> {
         let mut cursor = self.blocks.cursor();
         cursor.seek(&BlockOffset(offset), Bias::Right);
         cursor.item()?;
-        Some(cursor.start().count)
+        Some(cursor.start().count as usize)
     }
 
     /// Returns the green node of the top-level block at `index`.
@@ -551,8 +588,8 @@ impl SyntaxTree {
     pub fn top_level_range(&self, index: usize) -> Option<Range<BufferOffset>> {
         let mut cursor = self.blocks.cursor();
         cursor.seek(&BlockIndex(index), Bias::Right);
-        let len = cursor.item()?.len as usize;
-        let start = cursor.start().text_len;
+        let len = cursor.item()?.child.text_len() as usize;
+        let start = cursor.start().text_len as usize;
         Some(BufferOffset::new(start)..BufferOffset::new(start + len))
     }
 
@@ -577,7 +614,7 @@ impl SyntaxTree {
 
     /// Whether the block's first line started with only the document open.
     pub(crate) fn top_level_clean(&self, index: usize) -> Option<bool> {
-        Some(self.blocks_item(index)?.clean)
+        (index < self.top_level_count()).then(|| self.is_block_clean(index))
     }
 
     /// Returns the red node of the top-level block at `index`.
@@ -586,10 +623,14 @@ impl SyntaxTree {
         let mut cursor = self.blocks.cursor();
         cursor.seek(&BlockIndex(index), Bias::Right);
         let green = Arc::clone(cursor.item()?.child.as_node()?);
-        let root = RedNode::root_with_cache(Arc::clone(&self.green), true);
+        let root = RedNode::root_with_cache(
+            Arc::clone(&self.green),
+            Some(Arc::clone(&self.block_cache)),
+            true,
+        );
         Some(root.child_node(
             green,
-            BufferOffset::new(cursor.start().text_len),
+            BufferOffset::new(cursor.start().text_len as usize),
             index,
             None,
         ))
@@ -628,10 +669,7 @@ impl SyncProbe for Probe<'_> {
             self.cursor += 1;
         }
         let aligned = self.tree.block_start(self.cursor) == Some(old_position);
-        let clean = self
-            .tree
-            .blocks_item(self.cursor)
-            .is_some_and(|meta| meta.clean);
+        let clean = self.tree.is_block_clean(self.cursor);
         // Offset 0 is special (byte order mark, frontmatter) on both sides.
         if aligned && clean && position > 0 && old_position > 0 && (!pending_blank || !line_blank) {
             self.synced = Some(self.cursor);
@@ -639,6 +677,68 @@ impl SyncProbe for Probe<'_> {
         }
         false
     }
+}
+
+fn splice_block_refs(
+    existing: &Arc<[(usize, Arc<BlockReferences>)]>,
+    parsed: &[TopBlock],
+    keep: usize,
+    resume_at: usize,
+    old_len: usize,
+) -> Arc<[(usize, Arc<BlockReferences>)]> {
+    let has_new = parsed.iter().any(|block| block.refs.is_some());
+    if existing.is_empty() && !has_new {
+        return Arc::clone(existing);
+    }
+    let new_len = parsed.len();
+    let mut out = Vec::with_capacity(existing.len() + usize::from(has_new));
+    for (index, refs) in existing.iter() {
+        if *index < keep {
+            out.push((*index, Arc::clone(refs)));
+        }
+    }
+    for (offset, block) in parsed.iter().enumerate() {
+        if let Some(refs) = &block.refs {
+            out.push((keep + offset, Arc::clone(refs)));
+        }
+    }
+    for (index, refs) in existing.iter() {
+        if *index >= resume_at {
+            out.push((*index - old_len + new_len, Arc::clone(refs)));
+        }
+    }
+    Arc::from(out)
+}
+
+fn splice_unclean_blocks(
+    existing: &Arc<[usize]>,
+    parsed: &[TopBlock],
+    keep: usize,
+    resume_at: usize,
+    old_len: usize,
+) -> Arc<[usize]> {
+    let has_new = parsed.iter().any(|block| !block.clean);
+    if existing.is_empty() && !has_new {
+        return Arc::clone(existing);
+    }
+    let new_len = parsed.len();
+    let mut out = Vec::with_capacity(existing.len() + usize::from(has_new));
+    for &index in existing.iter() {
+        if index < keep {
+            out.push(index);
+        }
+    }
+    for (offset, block) in parsed.iter().enumerate() {
+        if !block.clean {
+            out.push(keep + offset);
+        }
+    }
+    for &index in existing.iter() {
+        if index >= resume_at {
+            out.push(index - old_len + new_len);
+        }
+    }
+    Arc::from(out)
 }
 
 #[cfg(test)]
@@ -662,7 +762,7 @@ mod tests {
 
     fn ordinary(source: &str) -> SyntaxTree {
         let dialect = DialectFlags::pica();
-        let (blocks, _) = parse_blocks(source, dialect, Resume::default(), None, None);
+        let (blocks, _) = parse_blocks(source, dialect, Resume::default(), None, false);
         SyntaxTree::assemble(blocks, dialect, None, Arc::default())
     }
 
@@ -672,7 +772,7 @@ mod tests {
         let tree = SyntaxTree::parse(source.as_str(), DialectFlags::pica());
         let eager = ordinary(&source);
         let stored = tree.top_level_green(0).unwrap();
-        assert!(stored.expand_block(false).is_some());
+        assert!(stored.expand_block(None, false).is_some());
         assert_eq!(tree.green(), eager.green());
         assert_eq!(tree.references(), eager.references());
         assert_eq!(
