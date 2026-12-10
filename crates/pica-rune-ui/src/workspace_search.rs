@@ -1297,6 +1297,7 @@ where
 /// at the heading title start, so the host reveals the heading without
 /// selecting its title. `dark` resolves the settings theme choice against the
 /// system appearance ([`crate::settings::resolved_dark`]).
+#[cfg(test)]
 pub fn outline_view_with_math<S, E>(
     outline: &Outline,
     dark: bool,
@@ -1304,6 +1305,52 @@ pub fn outline_view_with_math<S, E>(
     refresh: impl Fn(&mut S, &mut Tx) + 'static,
     open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
     report: impl Fn(&mut S, String, &mut Tx) + 'static,
+) -> El
+where
+    S: 'static,
+    E: fmt::Display + 'static,
+{
+    outline_view_inner(outline, dark, math_ctx, refresh, open, report, None)
+}
+
+/// Like [`outline_view_with_math`], but resolves each clicked heading's latest
+/// [`OpenRequest`] dynamically from live host state via `resolve_entry(host, index, tx)`,
+/// allowing the caller to memoize the outline panel across body-text byte shifts.
+pub fn outline_view_with_math_dynamic<S, E>(
+    outline: &Outline,
+    dark: bool,
+    math_ctx: Option<OutlineMathContext<'_>>,
+    refresh: impl Fn(&mut S, &mut Tx) + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    report: impl Fn(&mut S, String, &mut Tx) + 'static,
+    resolve_entry: impl Fn(&S, usize, &Tx) -> Option<OpenRequest> + 'static,
+) -> El
+where
+    S: 'static,
+    E: fmt::Display + 'static,
+{
+    outline_view_inner(
+        outline,
+        dark,
+        math_ctx,
+        refresh,
+        open,
+        report,
+        Some(Rc::new(resolve_entry)),
+    )
+}
+
+type OutlineResolveAny<S> = Rc<dyn Fn(&S, usize, &Tx) -> Option<OpenRequest>>;
+
+#[allow(clippy::too_many_arguments)]
+fn outline_view_inner<S, E>(
+    outline: &Outline,
+    dark: bool,
+    math_ctx: Option<OutlineMathContext<'_>>,
+    refresh: impl Fn(&mut S, &mut Tx) + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    report: impl Fn(&mut S, String, &mut Tx) + 'static,
+    resolve_entry: Option<OutlineResolveAny<S>>,
 ) -> El
 where
     S: 'static,
@@ -1369,6 +1416,7 @@ where
                     math_ctx,
                     Rc::clone(&open),
                     Rc::clone(&report),
+                    resolve_entry.as_ref().map(Rc::clone),
                 ));
             }
         }
@@ -1575,8 +1623,9 @@ fn outline_row<S: 'static>(
     math_ctx: Option<OutlineMathContext<'_>>,
     open: OpenAny<S>,
     report: ReportAny<S>,
+    resolve_entry: Option<OutlineResolveAny<S>>,
 ) -> El {
-    let request = OpenRequest::new(path.clone(), Some(entry.caret_range()));
+    let fallback_request = OpenRequest::new(path.clone(), Some(entry.caret_range()));
     let indent = f32::from(entry.level.saturating_sub(1)) * 12.0;
     let location = crate::i18n::text(
         "outline.heading_level",
@@ -1628,7 +1677,11 @@ fn outline_row<S: 'static>(
         .press(palette.active)
         .focus_ring(1.5, 1.0, palette.accent)
         .on_press_tx(move |host, tx| {
-            activate(host, request.clone(), &open, &report, tx);
+            let req = resolve_entry
+                .as_ref()
+                .and_then(|resolver| resolver(host, index, tx))
+                .unwrap_or_else(|| fallback_request.clone());
+            activate(host, req, &open, &report, tx);
         })
         .child(title_el)
 }

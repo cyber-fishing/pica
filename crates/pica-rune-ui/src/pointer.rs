@@ -268,10 +268,18 @@ fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
     });
 }
 
+/// Parsed identity of a rendered document leaf element.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct LeafHit {
-    range: Range<BufferOffset>,
-    index: usize,
+enum LeafHit {
+    /// Offset-invariant `leaf-b{block}-{leaf}` key used by document blocks so
+    /// typing in an earlier paragraph never churns element keys for subsequent blocks.
+    Indexed { block: usize, leaf: usize },
+    /// Range-clipped `leaf-{start}-{end}-{index}` key used by active 2D table cell
+    /// editors (which slice one cell out of a multi-cell table leaf).
+    Range {
+        range: Range<BufferOffset>,
+        index: usize,
+    },
 }
 
 /// Returns `true` when `key` belongs to an interactive widget or floating
@@ -334,24 +342,29 @@ fn resolve_ready_inline_math<S: WindowHost>(
     {
         return Vec::new();
     }
+    let Some(block_idx) = (match leaf_hit {
+        LeafHit::Indexed { block, .. } => Some(*block),
+        LeafHit::Range { range, .. } => document.syntax().top_level_index_at(range.start),
+    }) else {
+        return Vec::new();
+    };
     let reveal: Vec<_> = pane
         .selections()
         .iter()
         .map(|s| s.range())
         .chain(pane.marked_range())
         .collect();
-    if reveal.iter().any(|r| {
-        if r.start == r.end {
-            r.start >= leaf_hit.range.start && r.start <= leaf_hit.range.end
-        } else {
-            r.start < leaf_hit.range.end && r.end > leaf_hit.range.start
-        }
-    }) {
+    if let LeafHit::Range { range, .. } = leaf_hit
+        && reveal.iter().any(|r| {
+            if r.start == r.end {
+                r.start >= range.start && r.start <= range.end
+            } else {
+                r.start < range.end && r.end > range.start
+            }
+        })
+    {
         return Vec::new();
     }
-    let Some(block_idx) = document.syntax().top_level_index_at(leaf_hit.range.start) else {
-        return Vec::new();
-    };
     let vp = ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
     let Some(block) = crate::document::block_snapshot_projected(document, &vp, block_idx) else {
         return Vec::new();
@@ -359,6 +372,15 @@ fn resolve_ready_inline_math<S: WindowHost>(
     let Some(leaf) = find_matching_leaf(&block, leaf_hit) else {
         return Vec::new();
     };
+    if reveal.iter().any(|r| {
+        if r.start == r.end {
+            r.start >= leaf.range.start && r.start <= leaf.range.end
+        } else {
+            r.start < leaf.range.end && r.end > leaf.range.start
+        }
+    }) {
+        return Vec::new();
+    }
     let theme = crate::settings_host::applied_theme(&view, view.window.last_system_dark.get());
     let sheet = crate::settings_host::applied_stylesheet(&view, view.window.last_system_dark.get());
     let scale = view.window.display_scale.max(1.0);
@@ -388,24 +410,29 @@ fn find_matching_leaf<'a>(
     block: &'a crate::document::BlockSnapshot,
     leaf_hit: &LeafHit,
 ) -> Option<&'a crate::document::LeafSnapshot> {
-    block
-        .leaves
-        .iter()
-        .find(|l| l.index == leaf_hit.index && l.range == leaf_hit.range)
-        .or_else(|| {
-            block.leaves.iter().find(|l| {
-                l.index == leaf_hit.index
-                    && leaf_hit.range.start >= l.range.start
-                    && leaf_hit.range.end <= l.range.end
+    match leaf_hit {
+        LeafHit::Indexed { leaf, .. } => block
+            .leaves
+            .iter()
+            .find(|l| l.index == *leaf)
+            .or_else(|| block.leaves.get(*leaf)),
+        LeafHit::Range { range, index } => block
+            .leaves
+            .iter()
+            .find(|l| l.index == *index && l.range == *range)
+            .or_else(|| {
+                block.leaves.iter().find(|l| {
+                    l.index == *index && range.start >= l.range.start && range.end <= l.range.end
+                })
             })
-        })
-        .or_else(|| block.leaves.iter().find(|l| l.range == leaf_hit.range))
-        .or_else(|| {
-            block
-                .leaves
-                .iter()
-                .find(|l| leaf_hit.range.start < l.range.end && leaf_hit.range.end > l.range.start)
-        })
+            .or_else(|| block.leaves.iter().find(|l| l.range == *range))
+            .or_else(|| {
+                block
+                    .leaves
+                    .iter()
+                    .find(|l| range.start < l.range.end && range.end > l.range.start)
+            }),
+    }
 }
 
 /// Maps a leaf hit to an exact [`BufferOffset`] directly through the single
@@ -423,7 +450,10 @@ fn resolve(
         return None;
     }
     let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
-    let block_idx = document.syntax().top_level_index_at(leaf_hit.range.start)?;
+    let block_idx = match leaf_hit {
+        LeafHit::Indexed { block, .. } => *block,
+        LeafHit::Range { range, .. } => document.syntax().top_level_index_at(range.start)?,
+    };
     let block = {
         let pane_id = window.window.active_pane_id(id);
         let cache = window.window.snapshot_cache.borrow();
@@ -454,7 +484,10 @@ fn resolve(
         }
     };
     let leaf = find_matching_leaf(&block, leaf_hit)?;
-    let clip = &leaf_hit.range;
+    let clip = match leaf_hit {
+        LeafHit::Indexed { .. } => &leaf.range,
+        LeafHit::Range { range, .. } => range,
+    };
     let mut emitted = 0usize;
     let mut last_end: Option<BufferOffset> = None;
     for run in &leaf.runs {
@@ -520,13 +553,19 @@ fn link_target_at(window: &WindowViewMut<'_>, hit: BufferOffset) -> Option<Strin
     None
 }
 
-/// Parses a leaf element key back into `(range, leaf_index)`, supporting both
-/// primary (`leaf-{start}-{end}-{index}`) and split-pane
-/// (`pane-N-leaf-{start}-{end}-{index}`) keys.
+/// Parses a leaf element key back into a [`LeafHit`], supporting both
+/// offset-invariant indexed keys (`[pane-N-]leaf-b{block}-{leaf}`) and
+/// range-clipped keys (`[pane-N-]leaf-{start}-{end}-{index}`).
 fn parse_leaf_key(key: &str) -> Option<LeafHit> {
     let rest = key
         .strip_prefix("leaf-")
         .or_else(|| key.rsplit_once("-leaf-").map(|(_, tail)| tail))?;
+    if let Some(indexed) = rest.strip_prefix('b') {
+        let (block_s, leaf_s) = indexed.split_once('-')?;
+        let block: usize = block_s.parse().ok()?;
+        let leaf: usize = leaf_s.parse().ok()?;
+        return Some(LeafHit::Indexed { block, leaf });
+    }
     let mut parts = rest.split('-');
     let start: usize = parts.next()?.parse().ok()?;
     let end: usize = parts.next()?.parse().ok()?;
@@ -534,15 +573,10 @@ fn parse_leaf_key(key: &str) -> Option<LeafHit> {
     if parts.next().is_some() || start > end {
         return None;
     }
-    Some(LeafHit {
+    Some(LeafHit::Range {
         range: BufferOffset::new(start)..BufferOffset::new(end),
         index,
     })
-}
-
-#[cfg(test)]
-fn leaf_range(key: &str) -> Option<Range<BufferOffset>> {
-    parse_leaf_key(key).map(|hit| hit.range)
 }
 
 #[cfg(test)]
@@ -594,7 +628,7 @@ mod tests {
                 element
                     .key
                     .as_deref()
-                    .is_some_and(|key| leaf_range(key).is_some())
+                    .is_some_and(|key| parse_leaf_key(key).is_some())
                     && element
                         .text
                         .as_deref()
@@ -603,10 +637,27 @@ mod tests {
             .unwrap_or_else(|| panic!("no presented leaf contains {needle:?}"))
     }
 
-    /// The buffer range a presented leaf was rendered with.
-    fn presented_range(element: &ElementInfo) -> Range<usize> {
-        let range = leaf_range(element.key.as_deref().unwrap()).unwrap();
-        range.start.get()..range.end.get()
+    /// The buffer range a presented leaf corresponds to in `id`.
+    fn presented_range(
+        runtime: &Runtime<WorkbenchState>,
+        id: DocumentId,
+        element: &ElementInfo,
+    ) -> Range<usize> {
+        let hit = parse_leaf_key(element.key.as_deref().unwrap()).unwrap();
+        match hit {
+            LeafHit::Range { range, .. } => range.start.get()..range.end.get(),
+            LeafHit::Indexed { block, .. } => {
+                let r = runtime
+                    .state
+                    .workspace
+                    .document(id)
+                    .unwrap()
+                    .syntax()
+                    .top_level_range(block)
+                    .unwrap();
+                r.start.get()..r.end.get()
+            }
+        }
     }
 
     fn point(rect: [f32; 4], dx: f32, dy: f32) -> (f32, f32) {
@@ -649,7 +700,7 @@ mod tests {
         let id = state.open_markdown("note.md").unwrap();
         let mut runtime = runtime(state);
         let target = leaf(&runtime, "你好世界");
-        let range = presented_range(&target);
+        let range = presented_range(&runtime, id, &target);
         let (x, y) = point(target.rect, 3.0, target.rect[3] / 2.0);
         runtime.pointer_down(x, y);
         runtime.pointer_up(x, y);
@@ -675,8 +726,8 @@ mod tests {
         let mut runtime = runtime(state);
         let first = leaf(&runtime, "first words");
         let second = leaf(&runtime, "second words");
-        let first_range = presented_range(&first);
-        let second_range = presented_range(&second);
+        let first_range = presented_range(&runtime, id, &first);
+        let second_range = presented_range(&runtime, id, &second);
 
         // Forward: press near the first leaf's start, drag into the second.
         let (x1, y1) = point(first.rect, 3.0, first.rect[3] / 2.0);
@@ -906,15 +957,23 @@ mod tests {
     #[test]
     fn split_pane_leaf_keys_parse_cleanly() {
         assert_eq!(
+            parse_leaf_key("leaf-b7-2"),
+            Some(LeafHit::Indexed { block: 7, leaf: 2 })
+        );
+        assert_eq!(
+            parse_leaf_key("pane-1-leaf-b7-2"),
+            Some(LeafHit::Indexed { block: 7, leaf: 2 })
+        );
+        assert_eq!(
             parse_leaf_key("leaf-12-34-2"),
-            Some(LeafHit {
+            Some(LeafHit::Range {
                 range: BufferOffset::new(12)..BufferOffset::new(34),
                 index: 2,
             })
         );
         assert_eq!(
             parse_leaf_key("pane-1-leaf-12-34-2"),
-            Some(LeafHit {
+            Some(LeafHit::Range {
                 range: BufferOffset::new(12)..BufferOffset::new(34),
                 index: 2,
             })
@@ -946,24 +1005,39 @@ mod tests {
         // Simulate `resolve` when `$x^2 + y^2 = z^2$` was omitted from `text(content)`:
         // `content` is `"前缀  后缀正文"` (`"前缀 "` = 7 bytes, `" "` = 1 byte -> `'后'` is at local=8).
         let local_at_suffix = "前缀 ".len() + " ".len();
-        let resolved = state
-            .route(MAIN_WINDOW_KEY, |w| {
-                resolve(
-                    w,
-                    &LeafHit {
-                        range: BufferOffset::new(line2_start)..BufferOffset::new(line2_end),
-                        index: 0,
-                    },
-                    local_at_suffix,
-                    &[BufferOffset::new(math_start)..BufferOffset::new(math_end)],
-                )
-            })
-            .flatten()
-            .expect("resolve should map offset past omitted inline math");
-        assert_eq!(
-            resolved.get(),
-            suffix_start,
-            "clicking '后' after rendered inline math must land on exact byte {suffix_start}, not inside TeX"
-        );
+        let line2_block = state
+            .workspace
+            .document(id)
+            .unwrap()
+            .syntax()
+            .top_level_index_at(BufferOffset::new(line2_start))
+            .unwrap();
+        for hit in [
+            LeafHit::Range {
+                range: BufferOffset::new(line2_start)..BufferOffset::new(line2_end),
+                index: 0,
+            },
+            LeafHit::Indexed {
+                block: line2_block,
+                leaf: 0,
+            },
+        ] {
+            let resolved = state
+                .route(MAIN_WINDOW_KEY, |w| {
+                    resolve(
+                        w,
+                        &hit,
+                        local_at_suffix,
+                        &[BufferOffset::new(math_start)..BufferOffset::new(math_end)],
+                    )
+                })
+                .flatten()
+                .expect("resolve should map offset past omitted inline math");
+            assert_eq!(
+                resolved.get(),
+                suffix_start,
+                "clicking '后' after rendered inline math ({hit:?}) must land on exact byte {suffix_start}, not inside TeX"
+            );
+        }
     }
 }

@@ -98,7 +98,7 @@ pub(crate) struct MediaEmbed {
 /// Fast zero-allocation prefilter: a Markdown block can contain an image or
 /// HTML media embed only if its raw source contains `!` (inline or reference
 /// image `![...]`) or an ASCII `<img` / `<video` / `<audio` tag.
-fn slice_may_contain_media(rope: &Rope, range: &Range<BufferOffset>) -> bool {
+pub(crate) fn slice_may_contain_media(rope: &Rope, range: &Range<BufferOffset>) -> bool {
     let raw = rope.slice(range.clone());
     let bytes = raw.as_bytes();
     if bytes.contains(&b'!') {

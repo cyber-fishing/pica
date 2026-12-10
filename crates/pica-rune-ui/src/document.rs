@@ -236,9 +236,19 @@ fn source_text(text: &Rope, range: &Range<BufferOffset>) -> String {
     text.slice(range.clone()).into_owned()
 }
 
-/// The stable element key of a leaf: `leaf-{start}-{end}-{index}` over UTF-8
-/// buffer offsets. Shared by the view (which paints it), pointer hit-testing
-/// (which parses it back) and visual-row motion (which probes its layout).
+/// Offset-invariant element key of a document leaf: `leaf-b{block}-{leaf}`.
+///
+/// Using top-level block index + intra-block leaf index instead of absolute UTF-8
+/// byte offsets keeps every unchanged block's Rune identity and `memo` cache
+/// intact when typing in an earlier paragraph.
+#[must_use]
+pub(crate) fn indexed_leaf_key(block_index: usize, leaf_index: usize) -> String {
+    format!("leaf-b{block_index}-{leaf_index}")
+}
+
+/// Range-clipped element key of a leaf: `leaf-{start}-{end}-{index}` over UTF-8
+/// buffer offsets (still used by active 2D table cell editors and tests).
+#[allow(dead_code)]
 #[must_use]
 pub(crate) fn leaf_key(leaf: &LeafSnapshot) -> String {
     format!(

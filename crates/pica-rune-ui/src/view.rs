@@ -933,23 +933,20 @@ pub(crate) fn outline_section(
         (outline.path() == Some(path)).then(|| state.workspace.document(id))?
     });
 
-    // Fingerprint the outline entries + math readiness so unrelated body edits,
-    // scrolls, and caret moves skip rebuilding & re-shaping every heading row.
+    // Fingerprint only heading levels & titles (not shifting byte ranges) so typing
+    // in body paragraphs skips rebuilding & re-shaping all outline rows even after
+    // background outline refreshes land; clicks resolve fresh ranges dynamically.
     let mut entries_hash: u64 = 0xcbf2_9ce4_8422_2325;
     for entry in outline.entries() {
         entries_hash ^= u64::from(entry.level);
-        entries_hash = entries_hash.wrapping_mul(0x0100_0000_01b3);
-        entries_hash ^= entry.range.start.get() as u64;
-        entries_hash = entries_hash.wrapping_mul(0x0100_0000_01b3);
-        entries_hash ^= entry.range.end.get() as u64;
         entries_hash = entries_hash.wrapping_mul(0x0100_0000_01b3);
         entries_hash ^= fast_hash_bytes(entry.title.as_bytes());
         entries_hash = entries_hash.wrapping_mul(0x0100_0000_01b3);
     }
     let phase_tag: u8 = match outline.phase() {
         workspace_search::OutlinePhase::Idle => 0,
-        workspace_search::OutlinePhase::Loading => 1,
-        workspace_search::OutlinePhase::Ready => 2,
+        workspace_search::OutlinePhase::Loading if outline.entries().is_empty() => 1,
+        workspace_search::OutlinePhase::Loading | workspace_search::OutlinePhase::Ready => 2,
         workspace_search::OutlinePhase::Failed(_) => 3,
         workspace_search::OutlinePhase::Cancelled => 4,
     };
@@ -987,7 +984,7 @@ pub(crate) fn outline_section(
             .grow(1.0)
             .min_h(0.0)
             .w_full()
-            .child(workspace_search::outline_view_with_math(
+            .child(workspace_search::outline_view_with_math_dynamic(
                 outline,
                 dark,
                 math_ctx,
@@ -1006,6 +1003,14 @@ pub(crate) fn outline_section(
                 },
                 open_request::<WorkbenchState>,
                 report::<WorkbenchState>,
+                |state: &WorkbenchState, index: usize, tx: &rune::Tx| {
+                    let key = WorkbenchState::event_key(tx);
+                    let w = state.windows.get(key)?;
+                    let live_outline = w.search_host.outline();
+                    let path = live_outline.path()?.clone();
+                    let entry = live_outline.entries().get(index)?;
+                    Some(OpenRequest::new(path, Some(entry.caret_range())))
+                },
             ))
     })
 }
@@ -2270,40 +2275,52 @@ fn virtualized_document(
                     else {
                         return col().w_full();
                     };
-                    let block = {
-                        let cached_hit = cached.block_cache.borrow().get(&index).cloned();
-                        if let Some(hit) = cached_hit {
-                            hit
-                        } else {
-                            let Some(projected) =
-                                block_snapshot_projected(doc, &cached.viewport, index)
-                            else {
-                                return col().w_full();
-                            };
-                            let arc = std::sync::Arc::new(projected);
-                            cached
-                                .block_cache
-                                .borrow_mut()
-                                .insert(index, std::sync::Arc::clone(&arc));
-                            arc
-                        }
+                    let Some(top_range) = doc.syntax().top_level_range(index) else {
+                        return col().w_full();
                     };
-                    let caret_in_block = caret_block_idx == Some(index);
-                    let revealed_in_block = range_touches_reveal(&block.range, &cached.reveal);
+                    let prev_buf_end = if index == 0 {
+                        BufferOffset::ZERO
+                    } else {
+                        doc.syntax()
+                            .top_level_range(index - 1)
+                            .map_or(BufferOffset::ZERO, |r| r.end)
+                    };
+                    let caret_in_block = caret_block_idx == Some(index)
+                        || (shared_for_build.caret_buffer >= prev_buf_end
+                            && shared_for_build.caret_buffer <= top_range.end);
+                    let revealed_in_block = range_touches_reveal(&top_range, &cached.reveal);
                     let table_menu_in_block = wv
                         .window
                         .sub
                         .table_menu
                         .table_range
                         .as_ref()
-                        .is_some_and(|r| r.start < block.range.end && r.end > block.range.start);
-                    let has_media_leaf = shared_for_build.note_media_enabled
-                        && block
-                            .leaves
-                            .iter()
-                            .any(|l| !leaf_media_embeds(doc, l).0.is_empty());
+                        .is_some_and(|r| r.start < top_range.end && r.end > top_range.start);
+                    let may_have_media = shared_for_build.note_media_enabled
+                        && crate::rich_islands::media::slice_may_contain_media(
+                            doc.text(),
+                            &top_range,
+                        );
 
                     let build_row = || {
+                        let block = {
+                            let cached_hit = cached.block_cache.borrow().get(&index).cloned();
+                            if let Some(hit) = cached_hit {
+                                hit
+                            } else {
+                                let Some(projected) =
+                                    block_snapshot_projected(doc, &cached.viewport, index)
+                                else {
+                                    return col().w_full();
+                                };
+                                let arc = std::sync::Arc::new(projected);
+                                cached
+                                    .block_cache
+                                    .borrow_mut()
+                                    .insert(index, std::sync::Arc::clone(&arc));
+                                arc
+                            }
+                        };
                         let ctx = BlockRenderCtx::from_shared(
                             s,
                             &wv,
@@ -2319,32 +2336,31 @@ fn virtualized_document(
                             scale,
                             &shared_for_build,
                         );
-                        let prev_buf_end = if index == 0 {
-                            BufferOffset::ZERO
-                        } else {
-                            doc.syntax()
-                                .top_level_range(index - 1)
-                                .map_or(BufferOffset::ZERO, |r| r.end)
-                        };
                         let mut dummy_caret = false;
                         render_semantic_block(&ctx, &block, prev_buf_end, &mut dummy_caret, None)
                     };
 
-                    if caret_in_block || revealed_in_block || table_menu_in_block || has_media_leaf
+                    if caret_in_block || revealed_in_block || table_menu_in_block || may_have_media
                     {
                         return build_row();
                     }
 
+                    let block_raw = doc.text().slice(top_range.clone());
+                    let block_bytes = block_raw.as_bytes();
+                    let block_hash = fast_hash_bytes(block_bytes);
+                    let kind = doc.syntax().top_level_kind(index);
                     let has_math = shared_for_build.math_enabled
-                        && block.leaves.iter().any(|l| {
-                            matches!(l.kind, LeafKind::MathBlock)
-                                || l.runs.iter().any(|r| r.style.contains(RunStyle::MATH))
-                        });
-                    let has_code = shared_for_build.highlight_enabled
-                        && block
-                            .leaves
-                            .iter()
-                            .any(|l| matches!(l.kind, LeafKind::CodeBlock { language: Some(_) }));
+                        && (matches!(kind, Some(pica_markdown::SyntaxKind::MathBlock))
+                            || block_bytes.contains(&b'$'));
+                    let is_code_block = matches!(
+                        kind,
+                        Some(
+                            pica_markdown::SyntaxKind::FencedCodeBlock
+                                | pica_markdown::SyntaxKind::IndentedCodeBlock
+                        )
+                    );
+                    let has_code = shared_for_build.highlight_enabled && is_code_block;
+                    let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table));
                     let diag_count = wv
                         .window
                         .sub
@@ -2352,25 +2368,41 @@ fn virtualized_document(
                         .active_rows()
                         .iter()
                         .filter(|r| {
-                            r.diagnostic.span.start < block.range.end
-                                && r.diagnostic.span.end > block.range.start
+                            r.diagnostic.span.start < top_range.end
+                                && r.diagnostic.span.end > top_range.start
                         })
                         .count();
+                    let has_find_overlap = shared_for_build
+                        .find_matches
+                        .iter()
+                        .any(|(r, _)| r.start < top_range.end && r.end > top_range.start);
+                    let has_agent_overlap = shared_for_build
+                        .agent_ranges
+                        .iter()
+                        .any(|r| r.start < top_range.end && r.end > top_range.start);
+                    // Only blocks whose callbacks or overlays capture absolute buffer
+                    // offsets depend on `top_range.start`; ordinary paragraphs, headings,
+                    // inline/block math, quotes, callouts, lists, and code blocks remain
+                    // 100% cache-hit across edits in earlier paragraphs!
+                    let offset_dep = (is_table
+                        || is_code_block
+                        || diag_count > 0
+                        || has_find_overlap
+                        || has_agent_overlap)
+                        .then_some(top_range.start.get());
                     let width_bucket = (shared_for_build.avail_width / 16.0).round() as i32;
-                    let block_raw = doc.text().slice(block.range.clone());
-                    let block_hash = fast_hash_bytes(block_raw.as_bytes());
                     let memo_id = format!("{pfx_build}mblk-{}-{index}", document_key(id));
                     let memo_ver = (
-                        block.range.start.get(),
-                        block.range.end.get(),
+                        offset_dep,
                         block_hash,
+                        doc.syntax().reference_epoch(),
                         is_live,
                         shared_for_build.theme_epoch,
                         has_math.then_some(shared_for_build.math_epoch),
                         has_code.then_some(shared_for_build.highlight_epoch),
                         diag_count,
-                        shared_for_build.find_sig,
-                        shared_for_build.agent_sig,
+                        has_find_overlap.then_some(shared_for_build.find_sig),
+                        has_agent_overlap.then_some(shared_for_build.agent_sig),
                         scale.to_bits(),
                         width_bucket,
                     );
@@ -2545,7 +2577,7 @@ fn render_semantic_block(
                 el().key(format!(
                     "{}{}",
                     ctx.key_prefix,
-                    crate::document::leaf_key(leaf)
+                    crate::document::indexed_leaf_key(block.index, leaf.index)
                 ))
                 .w_full()
                 .py(hr.padding_y.max(4.0))
@@ -2572,7 +2604,12 @@ fn render_semantic_block(
                 .and_then(|s| s.strip_suffix("$$"))
                 .unwrap_or(raw.as_str())
                 .trim();
-            let click_at = leaf.content_range.start;
+            let blk_idx = block.index;
+            let rel_off = leaf
+                .content_range
+                .start
+                .get()
+                .saturating_sub(block.range.start.get());
             let math_el = block_math_element_styled(
                 &ctx.host.app.islands.math,
                 body,
@@ -2583,15 +2620,21 @@ fn render_semantic_block(
             .key(format!(
                 "{}{}",
                 ctx.key_prefix,
-                crate::document::leaf_key(leaf)
+                crate::document::indexed_leaf_key(block.index, leaf.index)
             ))
             .cursor(Cursor::Pointer)
             .on_press_tx(move |s: &mut WorkbenchState, tx| {
                 let k = WorkbenchState::event_key(tx).to_owned();
-                s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
+                s.route(&k, |w| {
+                    if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
+                        w.select_buffer_range(at..at, false);
+                    }
+                });
                 tx.focus(EDITOR_KEY, false);
             });
             block_element = block_element.child(wrap_containers(
+                block.index,
+                block.range.start,
                 leaf,
                 math_el,
                 theme,
@@ -2643,6 +2686,8 @@ fn render_semantic_block(
                     },
                 );
             block_element = block_element.child(wrap_containers(
+                block.index,
+                block.range.start,
                 leaf,
                 diagram,
                 theme,
@@ -2703,6 +2748,8 @@ fn render_semantic_block(
                     Some(&ctx.sheet),
                 );
                 block_element = block_element.child(wrap_containers(
+                    block.index,
+                    block.range.start,
                     leaf,
                     table_el,
                     theme,
@@ -2772,11 +2819,16 @@ fn render_semantic_block(
                             leaf_math_color,
                             ctx.scale,
                         )?;
-                        let click_at = sp.body.start;
+                        let blk_idx = block.index;
+                        let rel_off = sp.body.start.get().saturating_sub(block.range.start.get());
                         let clickable = el.cursor(Cursor::Pointer).on_press_tx(
                             move |s: &mut WorkbenchState, tx| {
                                 let k = WorkbenchState::event_key(tx).to_owned();
-                                s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
+                                s.route(&k, |w| {
+                                    if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
+                                        w.select_buffer_range(at..at, false);
+                                    }
+                                });
                                 tx.focus(EDITOR_KEY, false);
                             },
                         );
@@ -2873,7 +2925,7 @@ fn render_semantic_block(
                     .key(format!(
                         "{}{}",
                         ctx.key_prefix,
-                        crate::document::leaf_key(leaf)
+                        crate::document::indexed_leaf_key(block.index, leaf.index)
                     ))
                     .w_full()
                     .cursor(Cursor::Pointer)
@@ -2887,6 +2939,7 @@ fn render_semantic_block(
         } else {
             let mut base = leaf_element(
                 ctx.key_prefix,
+                block.index,
                 leaf,
                 display,
                 theme,
@@ -2936,19 +2989,28 @@ fn render_semantic_block(
                 CalloutFamily::Danger => "×",
             };
             let title_content = if empty_callout_title {
-                let click_at = leaf.content_range.start;
+                let blk_idx = block.index;
+                let rel_off = leaf
+                    .content_range
+                    .start
+                    .get()
+                    .saturating_sub(block.range.start.get());
                 text(callout_default_title(kind))
                     .key(format!(
                         "{}{}",
                         ctx.key_prefix,
-                        crate::document::leaf_key(leaf)
+                        crate::document::indexed_leaf_key(block.index, leaf.index)
                     ))
                     .font(TextStyle::new(theme.body.size, 650.0).lh(theme.body.line_height))
                     .color(accent)
                     .cursor(Cursor::Pointer)
                     .on_press_tx(move |s: &mut WorkbenchState, tx| {
                         let k = WorkbenchState::event_key(tx).to_owned();
-                        s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
+                        s.route(&k, |w| {
+                            if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
+                                w.select_buffer_range(at..at, false);
+                            }
+                        });
                         tx.focus(EDITOR_KEY, false);
                     })
             } else {
@@ -2967,6 +3029,8 @@ fn render_semantic_block(
         }
 
         block_element = block_element.child(wrap_containers(
+            block.index,
+            block.range.start,
             leaf,
             rendered_leaf,
             theme,
@@ -3279,10 +3343,26 @@ fn extract_fenced_code_body_with_start(
     (body, body_start)
 }
 
+/// Resolves a block-relative UTF-8 offset into the active document's live
+/// [`BufferOffset`] at click time so memoized blocks never capture stale offsets.
+fn resolve_block_offset(
+    window: &crate::state::WindowViewMut<'_>,
+    block_index: usize,
+    rel_offset: usize,
+) -> Option<BufferOffset> {
+    let id = window.active_document()?;
+    let doc = window.workspace.document(id)?;
+    let start = doc.syntax().top_level_range(block_index)?.start.get();
+    let end = doc.text().end().get();
+    Some(BufferOffset::new(start.saturating_add(rel_offset).min(end)))
+}
+
 /// Wraps a rendered leaf in Live-mode Callout cards, Blockquote left rails,
 /// Bullet/Ordered/Task list gutters, nested list continuation indents, and
 /// Footnote definition labels derived strictly from `pica-editor::Container`.
 fn wrap_containers(
+    block_index: usize,
+    block_start: BufferOffset,
     leaf: &LeafSnapshot,
     inner: El,
     theme: WorkbenchTheme,
@@ -3299,10 +3379,10 @@ fn wrap_containers(
                 marker: ListMarker::Task { checked, at },
                 first: true,
             } => {
-                let box_at = *at;
+                let rel_off = at.get().saturating_sub(block_start.get());
                 let was_checked = *checked;
                 let checkbox = row()
-                    .key(format!("task-checkbox-{}", box_at.get()))
+                    .key(format!("task-checkbox-b{block_index}-{rel_off}"))
                     .role("checkbox")
                     .checked(was_checked)
                     .label(if was_checked {
@@ -3329,7 +3409,9 @@ fn wrap_containers(
                     .on_press_tx(move |s: &mut WorkbenchState, tx| {
                         let k = WorkbenchState::event_key(tx).to_owned();
                         s.route(&k, |w| {
-                            w.toggle_task_at(box_at);
+                            if let Some(box_at) = resolve_block_offset(w, block_index, rel_off) {
+                                w.toggle_task_at(box_at);
+                            }
                         });
                     })
                     .child(
@@ -3665,6 +3747,7 @@ fn leaf_display(
 #[allow(clippy::too_many_arguments)]
 fn leaf_element(
     key_prefix: &str,
+    block_index: usize,
     leaf: &LeafSnapshot,
     display: LeafDisplay,
     theme: WorkbenchTheme,
@@ -3697,7 +3780,10 @@ fn leaf_element(
     let font = leaf_font(leaf, is_live, in_quote, theme, sheet);
     let text_color = if is_live { block_box.color } else { theme.ink };
     let label = format!("Markdown {:?}: {}", leaf.kind, content);
-    let leaf_k = format!("{key_prefix}{}", crate::document::leaf_key(leaf));
+    let leaf_k = format!(
+        "{key_prefix}{}",
+        crate::document::indexed_leaf_key(block_index, leaf.index)
+    );
     let is_live_code_block = is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. });
     let mut element = text(content)
         .key(leaf_k.clone())

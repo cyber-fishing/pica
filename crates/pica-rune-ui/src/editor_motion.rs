@@ -535,14 +535,16 @@ fn prepare_visual(window: &mut WindowViewMut<'_>, up: bool, extend: bool) -> Vis
         .map(|(x, _)| x);
     let snapshot = crate::document::snapshot(document, pane, pane.projection());
     let mut leaves: Vec<VisualLeaf> = Vec::new();
-    for leaf in snapshot.blocks.iter().flat_map(|block| &block.leaves) {
-        leaves.push(VisualLeaf {
-            key: crate::document::leaf_key(leaf),
-            display_start: map.to_display(leaf.range.start, Bias::Right).get(),
-            display_end: map.to_display(leaf.range.end, Bias::Right).get(),
-            len: leaf.runs.iter().map(|run| run.text.len()).sum(),
-            last: leaf.range.end == text_end,
-        });
+    for block in &snapshot.blocks {
+        for leaf in &block.leaves {
+            leaves.push(VisualLeaf {
+                key: crate::document::indexed_leaf_key(block.index, leaf.index),
+                display_start: map.to_display(leaf.range.start, Bias::Right).get(),
+                display_end: map.to_display(leaf.range.end, Bias::Right).get(),
+                len: leaf.runs.iter().map(|run| run.text.len()).sum(),
+                last: leaf.range.end == text_end,
+            });
+        }
     }
     // Resolve the caret's leaf with the renderer's own rule (`semantic_document`
     // in view.rs): a boundary goes to the following leaf; only the final
