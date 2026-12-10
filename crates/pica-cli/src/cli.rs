@@ -402,6 +402,30 @@ pub enum DocAction {
         /// 1-based inclusive end line (requires `--start-line`).
         #[arg(long, requires = "start_line")]
         end_line: Option<u64>,
+        /// Return strict document-order multimodal segments (`text`, `image`, `math`, `table`).
+        #[arg(long)]
+        multimodal: bool,
+        /// Base64-encode local in-workspace images (implies `--multimodal`).
+        #[arg(long)]
+        embed_images: bool,
+    },
+    /// Search Markdown documents with structured heading breadcrumbs, section slugs, and section images.
+    Search {
+        /// Plain text or regex pattern to search for.
+        #[arg(value_name = "QUERY")]
+        query: String,
+        /// Treat `QUERY` as a regular expression.
+        #[arg(long)]
+        regex: bool,
+        /// Enable case-sensitive matching.
+        #[arg(long)]
+        case_sensitive: bool,
+        /// Match whole words only.
+        #[arg(long)]
+        whole_word: bool,
+        /// Maximum number of matches to return (1..=200).
+        #[arg(long)]
+        limit: Option<u64>,
     },
     /// List headings, slugs, levels, and byte ranges from the lossless CST.
     Outline {

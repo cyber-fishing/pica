@@ -6268,10 +6268,19 @@ fn sync_live_editor_context(state: &mut WorkbenchState, window_key: &str) {
         Some((doc_id, selections))
     });
     if let Some((doc_id, selections)) = active_snapshot {
+        let inline_count = state
+            .app
+            .inline_review
+            .summary(&state.workspace, Some(doc_id))
+            .active_doc_hunks;
         state
             .workspace
             .mcp_mut()
             .set_live_editor(doc_id, &selections, None);
+        state
+            .workspace
+            .mcp_mut()
+            .set_live_editor_inline_changes(inline_count);
     } else {
         state.workspace.mcp_mut().clear_live_editor();
     }

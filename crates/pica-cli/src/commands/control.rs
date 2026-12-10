@@ -480,6 +480,8 @@ pub fn run_doc(
             section,
             start_line,
             end_line,
+            multimodal,
+            embed_images,
         } => {
             let mut obj = Map::new();
             obj.insert("path".to_owned(), Value::String(path.clone()));
@@ -492,7 +494,37 @@ pub fn run_doc(
                     json!({ "start": start, "end": end }),
                 );
             }
-            ("doc_read", Value::Object(obj))
+            if *multimodal || *embed_images {
+                if *embed_images {
+                    obj.insert("embed_images".to_owned(), Value::Bool(true));
+                }
+                ("doc_read_multimodal", Value::Object(obj))
+            } else {
+                ("doc_read", Value::Object(obj))
+            }
+        }
+        DocAction::Search {
+            query,
+            regex,
+            case_sensitive,
+            whole_word,
+            limit,
+        } => {
+            let mut obj = Map::new();
+            obj.insert("query".to_owned(), Value::String(query.clone()));
+            if *regex {
+                obj.insert("regex".to_owned(), Value::Bool(true));
+            }
+            if *case_sensitive {
+                obj.insert("case_sensitive".to_owned(), Value::Bool(true));
+            }
+            if *whole_word {
+                obj.insert("whole_word".to_owned(), Value::Bool(true));
+            }
+            if let Some(lim) = limit {
+                obj.insert("limit".to_owned(), json!(lim));
+            }
+            ("workspace_search_structured", Value::Object(obj))
         }
         DocAction::Outline { path } => ("doc_outline", json!({ "path": path })),
         DocAction::Ast { path } => ("doc_ast", json!({ "path": path })),

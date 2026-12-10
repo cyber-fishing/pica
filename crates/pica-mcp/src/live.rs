@@ -323,14 +323,66 @@ impl McpServer {
         let selected_text = session.text().slice(primary.range()).to_string();
         let headings = outline(session.syntax(), session.text());
         let sections = crate::sections::sections(&headings, session.text().end());
-        let section_slug = headings
+        let chain =
+            crate::tools::doc_read_multimodal::heading_chain_at(&headings, &sections, primary.head);
+        let section_slug = chain.last().map(|heading| heading.slug.clone());
+        let heading_breadcrumbs: Vec<Value> = chain
+            .iter()
+            .map(|h| {
+                json!({
+                    "level": h.level,
+                    "title": h.title,
+                    "slug": h.slug,
+                })
+            })
+            .collect();
+        let active_section_range = headings
             .iter()
             .zip(&sections)
             .filter(|(heading, section)| {
                 heading.range.start <= primary.head && primary.head < section.range.end
             })
-            .map(|(heading, _)| heading.slug.clone())
-            .next_back();
+            .map(|(_, section)| section.range.clone())
+            .next_back()
+            .unwrap_or_else(|| BufferOffset::ZERO..session.text().end());
+
+        // Surrounding CST blocks: up to 2 before + current block + up to 2 after.
+        let mut surrounding_blocks = Vec::new();
+        let syntax = session.syntax();
+        let block_count = syntax.top_level_count();
+        if block_count > 0 {
+            let cur_idx = syntax
+                .top_level_index_at(primary.head)
+                .unwrap_or_else(|| block_count.saturating_sub(1));
+            let win_start = cur_idx.saturating_sub(2);
+            let win_end = (cur_idx + 3).min(block_count);
+            for idx in win_start..win_end {
+                if let Some(node) = syntax.top_level_block(idx) {
+                    if node.kind() == pica_markdown::SyntaxKind::BlankLines {
+                        continue;
+                    }
+                    let nr = node.range();
+                    let raw = session.text().slice(nr.clone()).to_string();
+                    let preview: String = raw.chars().take(800).collect();
+                    surrounding_blocks.push(json!({
+                        "block_index": idx,
+                        "kind": crate::tools::doc_read_multimodal::block_kind_label(node.kind()),
+                        "is_current": idx == cur_idx,
+                        "range": crate::sections::range_json(&nr),
+                        "text": preview,
+                    }));
+                }
+            }
+        }
+
+        let nearby_media = crate::tools::doc_read_multimodal::extract_images_in_range(
+            self.workspace.root(),
+            &path,
+            session.text(),
+            syntax,
+            active_section_range,
+        );
+
         let revision = self.ledger.token(document, session.revision());
         let range = primary.range();
         self.editor_context = Some(json!({
@@ -343,12 +395,23 @@ impl McpServer {
             },
             "selected_text": selected_text,
             "section_slug": section_slug,
+            "heading_breadcrumbs": heading_breadcrumbs,
+            "surrounding_blocks": surrounding_blocks,
+            "nearby_media": nearby_media,
+            "active_inline_changes": 0,
             "visible_lines": visible_lines.map(|range| json!({
                 "start": range.start,
                 "end": range.end,
                 "basis": "1-based, half-open",
             })),
         }));
+    }
+
+    /// Updates the `active_inline_changes` count on the current Live editor context.
+    pub fn set_live_editor_inline_changes(&mut self, count: usize) {
+        if let Some(Value::Object(map)) = self.editor_context.as_mut() {
+            map.insert("active_inline_changes".to_owned(), json!(count));
+        }
     }
 
     /// Clears the active context when the workbench has no active editor.

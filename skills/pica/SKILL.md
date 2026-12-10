@@ -32,16 +32,17 @@ pica open /path/to/workspace/or/note.md --json
 
 ### 2. Inspect & Navigate Live UI (`pica ui`)
 ```bash
-# Read active document path, revision, cursor offset, selection, selected Markdown, heading slug
+# Read active document path, revision, cursor/selection, heading_breadcrumbs, surrounding_blocks, nearby_media, and active_inline_changes
 pica ui context --workspace . --json
 
 # Jump & scroll the desktop editor to a heading slug or UTF-8 byte offset
 pica ui reveal notes/design.md --section architecture --workspace . --json
 pica ui reveal notes/design.md --offset 420 --workspace . --json
 
-# Switch Live Preview / Raw Source projection, focus, save, close tabs, inspect layout health, or manage inline Agent changes
+# Switch Live Preview / Raw Source / Locked Read-Only projection, focus, save, close tabs, inspect layout health, or manage inline Agent changes
 pica ui projection live --workspace . --json
 pica ui projection raw --workspace . --json
+pica ui projection reading --workspace . --json
 pica ui save --workspace . --json
 pica ui save --all --workspace . --json
 pica ui focus notes/design.md --workspace . --json
@@ -84,10 +85,15 @@ All `pica doc` commands accept `--workspace <DIR>`, `--json`, `--live | --headle
 pica doc list --workspace . --json
 pica doc list notes --workspace . --json
 
-# Read document (whole file, single heading section, or 1-based line range)
+# Read document (whole file, single heading section, 1-based line range, or strict document-order multimodal segments)
 pica doc read notes/guide.md --workspace . --json
 pica doc read notes/guide.md --section setup --workspace . --json
 pica doc read notes/guide.md --start-line 1 --end-line 40 --workspace . --json
+pica doc read notes/guide.md --multimodal --workspace . --json
+pica doc read notes/guide.md --multimodal --embed-images --section architecture --workspace . --json
+
+# Structured cross-file search returning heading_path, section_slug, block_kind, and section_images
+pica doc search "pipeline" --workspace . --json
 
 # Inspect structure, frontmatter, backlinks, Pandoc AST, and diagnostics
 pica doc outline notes/guide.md --workspace . --json

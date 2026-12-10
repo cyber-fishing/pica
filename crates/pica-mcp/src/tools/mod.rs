@@ -29,6 +29,7 @@ pub(crate) use doc_export::apply_export;
 mod doc_frontmatter;
 mod doc_outline;
 mod doc_read;
+pub(crate) mod doc_read_multimodal;
 pub(crate) mod doc_rename;
 mod doc_update_frontmatter;
 mod editor;
@@ -39,6 +40,7 @@ pub(crate) mod workspace_apply_safe_fixes;
 mod workspace_diagnostics;
 mod workspace_list;
 mod workspace_search;
+mod workspace_search_structured;
 
 /// Whether a tool can change the workspace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,10 +101,12 @@ pub(crate) trait Tool {
 pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(workspace_search::WorkspaceSearch),
+        Box::new(workspace_search_structured::WorkspaceSearchStructured),
         Box::new(workspace_diagnostics::WorkspaceDiagnostics),
         Box::new(workspace_apply_safe_fixes::WorkspaceApplySafeFixes),
         Box::new(workspace_list::WorkspaceList),
         Box::new(doc_read::DocRead),
+        Box::new(doc_read_multimodal::DocReadMultimodal),
         Box::new(doc_apply_edits::DocApplyEdits),
         Box::new(doc_create::DocCreate),
         Box::new(doc_rename::DocRename),
@@ -248,13 +252,13 @@ mod tests {
     /// without an entry fails the test, so a new tool must be covered here.
     fn valid_args(name: &str) -> Value {
         match name {
-            "workspace_search" => json!({ "query": "text" }),
+            "workspace_search" | "workspace_search_structured" => json!({ "query": "text" }),
             "workspace_diagnostics" => json!({}),
             "workspace_apply_safe_fixes" => json!({
                 "files": [{ "path": "a.md", "expected_revision": 0 }]
             }),
             "workspace_list" => json!({}),
-            "doc_read" => json!({ "path": "a.md" }),
+            "doc_read" | "doc_read_multimodal" => json!({ "path": "a.md" }),
             "doc_apply_edits" => json!({ "path": "a.md", "expected_revision": 0,
                 "edits": [{ "range": { "start": 0, "end": 1 }, "replacement": "X" }] }),
             "doc_create" => json!({ "path": "new.md", "content": "hi" }),
