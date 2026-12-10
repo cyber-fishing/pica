@@ -92,6 +92,7 @@ pub(crate) enum MenuCommand {
 #[derive(Clone, Debug)]
 pub(crate) struct MenuSnapshot {
     /// Currently open top-level menu key in the in-window menubar, if any.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub open_menu: Option<String>,
     /// Active plugin configuration.
     pub plugins: PluginSettings,
@@ -118,6 +119,7 @@ pub(crate) struct MenuSnapshot {
 }
 
 /// Builds the cross-platform in-window [`Menubar`] backed by `rune-kit`.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn menubar_view<S: 'static>(
     snapshot: &MenuSnapshot,
     keybindings: &KeybindingsHost,

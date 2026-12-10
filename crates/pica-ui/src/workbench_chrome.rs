@@ -29,13 +29,15 @@ use crate::status_chrome::{
     ActiveTargetStatus, PdfStatusInfo, PdfZoomDisplay, StatusBarProps, status_bar_view,
 };
 use crate::theme::{WorkbenchTheme, focus_color};
+#[cfg(not(target_os = "macos"))]
+use crate::workbench_host::dispatch_menu_command;
 use crate::workbench_host::{
     ActiveSurface, DocFlashKind, SidebarTab, dismiss_doc_flash, dispatch_comparison_resolution,
     dispatch_feishu_action, dispatch_files_action, dispatch_folder_action,
-    dispatch_location_action, dispatch_menu_command, dispatch_pdf_action,
-    dispatch_problems_command, dispatch_quick_open_action, dispatch_resource_action,
-    dispatch_result_action, dispatch_review_command, dispatch_status_action,
-    format_active_document_with_feedback, select_sidebar_tab,
+    dispatch_location_action, dispatch_pdf_action, dispatch_problems_command,
+    dispatch_quick_open_action, dispatch_resource_action, dispatch_result_action,
+    dispatch_review_command, dispatch_status_action, format_active_document_with_feedback,
+    select_sidebar_tab,
 };
 
 pub(crate) const ACTIVITY_FILES_KEY: &str = "activity-files";
