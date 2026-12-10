@@ -96,6 +96,10 @@ struct Launch {
 
 enum LaunchTarget {
     Welcome,
+    QuickNote,
+    SingleFile {
+        file: PathBuf,
+    },
     Workspace {
         folder: PathBuf,
         initial_file: Option<String>,
@@ -124,7 +128,8 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
             Ok(host) => Some(host),
             Err(endpoint) => {
                 let forward_path = match &target {
-                    LaunchTarget::Welcome => None,
+                    LaunchTarget::Welcome | LaunchTarget::QuickNote => None,
+                    LaunchTarget::SingleFile { file } => Some(file.clone()),
                     LaunchTarget::Workspace {
                         folder,
                         initial_file,
@@ -147,6 +152,61 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
     let state = match target {
         LaunchTarget::Welcome => state::WorkbenchState::open_welcome_with_ipc(single_instance)
             .map_err(|error| format!("could not open welcome screen: {error}"))?,
+        LaunchTarget::QuickNote => state::WorkbenchState::open_quick_note_with_ipc(single_instance)
+            .map_err(|error| format!("could not start quick note: {error}"))?,
+        LaunchTarget::SingleFile { file } => {
+            let mut state =
+                state::WorkbenchState::open_single_file_with_ipc(&file, single_instance)
+                    .map_err(|error| format!("could not open file {}: {error}", file.display()))?;
+            if !launch.rune_args.is_empty()
+                && let Some(relative) = state
+                    .windows
+                    .get_mut(state::MAIN_WINDOW_KEY)
+                    .and_then(|w| w.sub.pending_initial_file.take())
+            {
+                let is_md = state
+                    .workspace
+                    .resolve(&relative)
+                    .map(|p| p.is_markdown())
+                    .unwrap_or(false);
+                if is_md {
+                    let id = state.open_markdown(&relative).map_err(|error| {
+                        format!("could not open Markdown document {relative:?}: {error}")
+                    })?;
+                    let default_policy = match state
+                        .windows
+                        .get(state::MAIN_WINDOW_KEY)
+                        .map(|w| {
+                            w.settings_panel
+                                .applied_settings()
+                                .editor
+                                .default_markdown_view
+                        })
+                        .unwrap_or_default()
+                    {
+                        pica_settings::MarkdownViewMode::Live => {
+                            pica_editor::ProjectionPolicy::LiveWysiwyg
+                        }
+                        pica_settings::MarkdownViewMode::Source => {
+                            pica_editor::ProjectionPolicy::RawSource
+                        }
+                        pica_settings::MarkdownViewMode::Reading => {
+                            pica_editor::ProjectionPolicy::Reading
+                        }
+                    };
+                    use state::WindowHost as _;
+                    let _ = state.route(state::MAIN_WINDOW_KEY, |w| {
+                        w.set_projection(default_policy);
+                        if let Some(pane) = w.window.sub.dock.active_mut() {
+                            pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
+                        }
+                    });
+                } else if let Some(w) = state.windows.get_mut(state::MAIN_WINDOW_KEY) {
+                    w.sub.pending_initial_file = Some(relative);
+                }
+            }
+            state
+        }
         LaunchTarget::Workspace {
             folder,
             initial_file,
@@ -226,19 +286,7 @@ fn resolve_launch_target(launch: &Launch) -> Result<LaunchTarget, String> {
         }
         if path.is_file() {
             let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-            let parent = abs
-                .parent()
-                .ok_or_else(|| format!("cannot determine parent folder of {}", abs.display()))?
-                .to_path_buf();
-            let file_name = abs
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or_else(|| format!("file name is not valid UTF-8: {}", abs.display()))?
-                .to_owned();
-            return Ok(LaunchTarget::Workspace {
-                folder: parent,
-                initial_file: Some(file_name),
-            });
+            return Ok(LaunchTarget::SingleFile { file: abs });
         }
         return Ok(LaunchTarget::Workspace {
             folder: path.clone(),
@@ -250,30 +298,29 @@ fn resolve_launch_target(launch: &Launch) -> Result<LaunchTarget, String> {
         return Ok(LaunchTarget::Welcome);
     }
 
-    let app_state = pica_settings::AppState::load(&pica_settings::user_state_path());
-    if let Some(recent) = app_state.last_existing() {
-        match recent.kind {
-            pica_settings::RecentKind::Folder if recent.path.is_dir() => {
+    let settings = pica_settings::SettingsStore::user();
+    match settings.settings().general.launch_behavior {
+        pica_settings::LaunchBehavior::Launcher => Ok(LaunchTarget::Welcome),
+        pica_settings::LaunchBehavior::QuickNote => Ok(LaunchTarget::QuickNote),
+        pica_settings::LaunchBehavior::ResumeLast => {
+            let app_state = pica_settings::AppState::load(&pica_settings::user_state_path());
+            if let Some(folder) = app_state.last_existing_workspace() {
                 return Ok(LaunchTarget::Workspace {
-                    folder: recent.path.clone(),
+                    folder: folder.path.clone(),
                     initial_file: None,
                 });
             }
-            pica_settings::RecentKind::File if recent.path.is_file() => {
-                if let (Some(parent), Some(name)) = (
-                    recent.path.parent(),
-                    recent.path.file_name().and_then(|n| n.to_str()),
-                ) {
-                    return Ok(LaunchTarget::Workspace {
-                        folder: parent.to_path_buf(),
-                        initial_file: Some(name.to_owned()),
-                    });
-                }
+            if let Some(recent) = app_state.last_existing()
+                && recent.kind == pica_settings::RecentKind::File
+                && recent.path.is_file()
+            {
+                return Ok(LaunchTarget::SingleFile {
+                    file: recent.path.clone(),
+                });
             }
-            _ => {}
+            Ok(LaunchTarget::Welcome)
         }
     }
-    Ok(LaunchTarget::Welcome)
 }
 
 fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>, String> {
@@ -338,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn single_file_argument_resolves_parent_folder_and_file_name() {
+    fn single_file_argument_resolves_to_standalone_single_file_mode() {
         let dir = tempfile::tempdir().unwrap();
         let file_path = dir.path().join("日记.md");
         std::fs::write(&file_path, "# Hi\n").unwrap();
@@ -347,17 +394,16 @@ mod tests {
             .unwrap();
         let target = resolve_launch_target(&launch).unwrap();
         match target {
-            LaunchTarget::Workspace {
-                folder,
-                initial_file,
-            } => {
+            LaunchTarget::SingleFile { file } => {
                 assert_eq!(
-                    std::fs::canonicalize(folder).unwrap(),
-                    std::fs::canonicalize(dir.path()).unwrap()
+                    std::fs::canonicalize(file).unwrap(),
+                    std::fs::canonicalize(&file_path).unwrap()
                 );
-                assert_eq!(initial_file.as_deref(), Some("日记.md"));
             }
-            LaunchTarget::Welcome => panic!("expected workspace target for single file"),
+            other => panic!(
+                "expected SingleFile target for single file, got {:?}",
+                matches!(other, LaunchTarget::Welcome)
+            ),
         }
     }
 

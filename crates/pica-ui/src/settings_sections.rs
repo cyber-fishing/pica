@@ -8,7 +8,9 @@
 use std::rc::Rc;
 
 use pica_export::RuntimeStatus;
-use pica_settings::{AutoSaveMode, FileOpenGesture, FileOpenLocation, Language, MarkdownViewMode};
+use pica_settings::{
+    AutoSaveMode, FileOpenGesture, FileOpenLocation, Language, LaunchBehavior, MarkdownViewMode,
+};
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::plugins::{OFFICIAL_PLUGINS, PluginCategory, ids as plugin_ids};
 use rune::{
@@ -121,7 +123,9 @@ impl SettingsSection {
             Self::Typography => {
                 "typography font size line height spacing letter 字体 字号 行高 段落 间距 排版"
             }
-            Self::General => "general language locale english chinese 通用 语言 简体中文",
+            Self::General => {
+                "general language locale english chinese launch startup launcher quick note inbox tray menu bar 通用 语言 简体中文 启动 启动台 随手记 收件箱 菜单栏 托盘"
+            }
             Self::Editor => "editor markdown view live source wysiwyg 编辑器 视图 实时 源码",
             Self::Files => {
                 "files open click preview autosave delay assets folder 文件 自动保存 延迟 资源目录"
@@ -248,7 +252,7 @@ fn nav_item<S: 'static>(
         )
 }
 
-/// Builds the General section (Language selector).
+/// Builds the General section (Language, Launch Behavior, Quick Note Inbox, Menu Bar Icon).
 pub(crate) fn general_section<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
@@ -272,10 +276,10 @@ pub(crate) fn general_section<S: 'static>(
             tr("settings.language_chinese"),
         ),
     ];
-    let mut group = radio_group("settings-language-group", tr("settings.language"));
+    let mut lang_group = radio_group("settings-language-group", tr("settings.language"));
     for (idx, (lang, key, label)) in choices.into_iter().enumerate() {
         let l = Rc::clone(&lens);
-        group = group.child(radio_chip(
+        lang_group = lang_group.child(radio_chip(
             key,
             label,
             idx,
@@ -287,12 +291,164 @@ pub(crate) fn general_section<S: 'static>(
             },
         ));
     }
+
+    let current_launch = panel.draft().general.launch_behavior;
+    let launch_choices = [
+        (
+            LaunchBehavior::Launcher,
+            "settings-launch-launcher",
+            tr("settings.launch_launcher"),
+        ),
+        (
+            LaunchBehavior::ResumeLast,
+            "settings-launch-resume",
+            tr("settings.launch_resume_last"),
+        ),
+        (
+            LaunchBehavior::QuickNote,
+            "settings-launch-quick-note",
+            tr("settings.launch_quick_note"),
+        ),
+    ];
+    let mut launch_group = radio_group("settings-launch-group", tr("settings.launch_behavior"));
+    for (idx, (behavior, key, label)) in launch_choices.into_iter().enumerate() {
+        let l = Rc::clone(&lens);
+        launch_group = launch_group.child(radio_chip(
+            key,
+            label,
+            idx,
+            3,
+            current_launch == behavior,
+            theme,
+            move |host| {
+                l(host).set_launch_behavior(behavior);
+            },
+        ));
+    }
+
+    let inbox_edit_lens = Rc::clone(&lens);
+    let inbox_change_lens = Rc::clone(&lens);
+    let inbox_browse_lens = Rc::clone(&lens);
+    let inbox_input = styled_input(
+        "settings-inbox-directory",
+        tr("settings.inbox_directory"),
+        panel.inbox_directory_text(),
+        InputMode::Text,
+        240.0,
+        theme,
+        move |host| inbox_edit_lens(host).inbox_directory_edit(),
+        move |host| {
+            inbox_change_lens(host).preview_draft();
+        },
+    )
+    .placeholder(tr("settings.inbox_directory_placeholder"), theme.muted);
+    let inbox_browse = small_button(
+        "settings-inbox-browse",
+        tr("shell.open_folder_title"),
+        theme,
+        move |_host: &mut S, tx| {
+            let l = Rc::clone(&inbox_browse_lens);
+            let options = rune::FileDialogOptions {
+                title: tr("settings.inbox_directory"),
+                ..rune::FileDialogOptions::default()
+            };
+            tx.open_folder(options, move |host: &mut S, res, _tx| {
+                if let Ok(Some(folder)) = res {
+                    l(host).set_inbox_directory(Some(folder.display().to_string()));
+                }
+            });
+        },
+    );
+
+    let show_tray = panel.draft().general.show_tray_icon;
+    let tray_lens = Rc::clone(&lens);
+    let tray_toggle = crate::theme::pica_switch(
+        show_tray,
+        tr("settings.show_tray_icon"),
+        false,
+        false,
+        theme,
+        move |host| {
+            tray_lens(host).set_show_tray_icon(!show_tray);
+        },
+    )
+    .key("settings-show-tray-icon");
+
     section_block(
         tr("settings.section_general"),
         tr("settings.language_description"),
         theme,
     )
-    .child(group)
+    .child(lang_group)
+    .child(
+        col()
+            .w_full()
+            .pt(8.0)
+            .gap(6.0)
+            .child(
+                text(tr("settings.launch_behavior"))
+                    .font(theme.detail)
+                    .color(theme.ink),
+            )
+            .child(
+                text(tr("settings.launch_behavior_description"))
+                    .font(theme.detail)
+                    .color(theme.muted)
+                    .wrap_anywhere(),
+            )
+            .child(launch_group),
+    )
+    .child(
+        col()
+            .w_full()
+            .pt(8.0)
+            .gap(6.0)
+            .child(
+                text(tr("settings.inbox_directory"))
+                    .font(theme.detail)
+                    .color(theme.ink),
+            )
+            .child(
+                text(tr("settings.inbox_directory_description"))
+                    .font(theme.detail)
+                    .color(theme.muted)
+                    .wrap_anywhere(),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .items_center()
+                    .gap(8.0)
+                    .child(inbox_input)
+                    .child(inbox_browse),
+            ),
+    )
+    .child(
+        row()
+            .w_full()
+            .pt(8.0)
+            .items_center()
+            .justify_between()
+            .gap(12.0)
+            .child(
+                col()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .gap(2.0)
+                    .child(
+                        text(tr("settings.show_tray_icon"))
+                            .font(theme.detail)
+                            .color(theme.ink),
+                    )
+                    .child(
+                        text(tr("settings.show_tray_icon_description"))
+                            .font(theme.detail)
+                            .color(theme.muted)
+                            .wrap_anywhere(),
+                    ),
+            )
+            .child(tray_toggle),
+    )
 }
 
 /// Builds the Editor section (Default Markdown View).

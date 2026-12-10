@@ -17,6 +17,7 @@ mod files;
 mod folder_view_rules;
 mod fuzzy;
 mod import;
+mod inbox;
 mod index;
 mod media;
 mod media_files;
@@ -63,6 +64,11 @@ pub use error::WorkspaceError;
 pub use folder_view_rules::FolderViewRules;
 pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths, rank_paths_cancellable};
 pub use import::{ImportOutcome, ImportPlan, ImportRequest, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
+pub use inbox::{
+    NoteMigrationReport, default_inbox_dir, extract_markdown_headings, extract_markdown_preview,
+    extract_markdown_title, migrate_note_to_workspace, next_quick_note_filename, resolve_inbox_dir,
+    suggest_note_filename, unique_target_rel_path,
+};
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};
 pub use media::{MediaProbeError, MediaProber, ResolvedMedia};
 pub use media_files::MediaFiles;

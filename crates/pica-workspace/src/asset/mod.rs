@@ -8,7 +8,7 @@
 //! multi-gigabyte file never sits in memory. Every kind is stored as
 //! `pica-<hash>.<ext>` in the asset directory, written atomically.
 
-mod collect;
+pub(crate) mod collect;
 mod kind;
 mod stream;
 #[cfg(test)]

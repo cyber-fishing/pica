@@ -28,9 +28,9 @@ use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv, Lark
 use pica_release::UpdateCheck;
 use pica_settings::{
     AccentPalette, AutoSaveMode, FONT_SIZE_DEFAULT, FileOpenGesture, FileOpenLocation, Language,
-    MarkdownViewMode, Settings, SettingsChange, SettingsError, SettingsNotice, SettingsStore,
-    StylePresetId, StyleSnippet, SyntaxStylesSettings, ThemeSetting, TypographySettings,
-    is_valid_color_spec,
+    LaunchBehavior, MarkdownViewMode, Settings, SettingsChange, SettingsError, SettingsNotice,
+    SettingsStore, StylePresetId, StyleSnippet, SyntaxStylesSettings, ThemeSetting,
+    TypographySettings, is_valid_color_spec,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
@@ -516,6 +516,7 @@ pub(crate) struct SettingsPanel {
     search: TextEdit,
     active_section: Option<SettingsSection>,
     auto_save_delay: TextEdit,
+    inbox_directory: TextEdit,
     feishu_cli_path: TextEdit,
     keybindings: SharedKeybindings,
     recorders: BTreeMap<String, ShortcutRecorderState>,
@@ -574,6 +575,7 @@ impl SettingsPanel {
         let target = crate::style_customizer::SyntaxStyleTarget::default();
         let (hex_fg, hex_bg, hex_accent) = target_hex_strings(target, &committed.styles);
         let auto_save_delay = TextEdit::new(committed.files.auto_save_delay_ms.to_string());
+        let inbox_directory = TextEdit::new(committed.general.inbox_directory.clone());
         let feishu_cli_path = TextEdit::new(committed.feishu.cli_path.clone());
         let (recorders, recorders_generation) = {
             let kb = keybindings.borrow();
@@ -599,6 +601,7 @@ impl SettingsPanel {
             search: TextEdit::default(),
             active_section: None,
             auto_save_delay,
+            inbox_directory,
             feishu_cli_path,
             keybindings,
             recorders,
@@ -791,6 +794,16 @@ impl SettingsPanel {
     /// Mutable auto-save delay text model.
     pub(crate) fn auto_save_delay_edit(&mut self) -> &mut TextEdit {
         &mut self.auto_save_delay
+    }
+
+    /// Quick Note inbox directory text model.
+    pub(crate) fn inbox_directory_text(&self) -> &TextEdit {
+        &self.inbox_directory
+    }
+
+    /// Mutable Quick Note inbox directory text model.
+    pub(crate) fn inbox_directory_edit(&mut self) -> &mut TextEdit {
+        &mut self.inbox_directory
     }
 
     /// Feishu CLI executable path text model.
@@ -1139,6 +1152,26 @@ impl SettingsPanel {
     /// Selects an interface language and previews the draft.
     pub(crate) fn set_language(&mut self, language: Language) -> bool {
         self.draft.general.language = language;
+        self.preview_draft()
+    }
+
+    /// Selects the startup / wake behavior when launched without an explicit path.
+    pub(crate) fn set_launch_behavior(&mut self, behavior: LaunchBehavior) -> bool {
+        self.draft.general.launch_behavior = behavior;
+        self.preview_draft()
+    }
+
+    /// Updates the Quick Note inbox directory path from a folder picker and previews.
+    pub(crate) fn set_inbox_directory(&mut self, path: Option<String>) -> bool {
+        let value = path.unwrap_or_default();
+        self.inbox_directory = TextEdit::new(value.clone());
+        self.draft.general.inbox_directory = value;
+        self.preview_draft()
+    }
+
+    /// Toggles the OS menu bar / system tray quick-summon icon.
+    pub(crate) fn set_show_tray_icon(&mut self, enabled: bool) -> bool {
+        self.draft.general.show_tray_icon = enabled;
         self.preview_draft()
     }
 
@@ -1531,7 +1564,8 @@ impl SettingsPanel {
     /// sections this page does not edit (such as `layout`).
     fn draft_from_fields(&self) -> Result<Settings, String> {
         let mut next = self.committed();
-        next.general = self.draft.general;
+        next.general = self.draft.general.clone();
+        next.general.inbox_directory = self.inbox_directory.text.trim().to_owned();
         next.appearance = self.draft.appearance;
         next.styles = self.draft.styles.clone();
         next.editor = self.draft.editor;
@@ -1585,6 +1619,7 @@ impl SettingsPanel {
         self.sync_style_hex_fields();
         self.style_toml_error = None;
         self.auto_save_delay = TextEdit::new(self.draft.files.auto_save_delay_ms.to_string());
+        self.inbox_directory = TextEdit::new(self.draft.general.inbox_directory.clone());
         self.feishu_cli_path = TextEdit::new(self.draft.feishu.cli_path.clone());
     }
 

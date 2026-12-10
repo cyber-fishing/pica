@@ -23,7 +23,7 @@ pub use model::{
     AppearanceSettings, AutoSaveMode, EditorSettings, FONT_FAMILY_MAX_BYTES, FONT_SIZE_DEFAULT,
     FONT_SIZE_MAX, FONT_SIZE_MIN, FeishuSettings, FileOpenGesture, FileOpenLocation, FilesSettings,
     GeneralSettings, GitSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX,
-    LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language, LayoutSettings,
+    LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language, LaunchBehavior, LayoutSettings,
     MarkdownViewMode, McpSettings, McpWriteMode, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN,
     PluginSettings, PushCommand, SETTINGS_VERSION, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX,
     SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel, ThemeSetting, TypographySettings,

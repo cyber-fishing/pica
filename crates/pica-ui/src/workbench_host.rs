@@ -137,6 +137,76 @@ pub(crate) enum ActiveSurface {
     Settings,
 }
 
+/// Operating mode of a workbench window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WindowSessionMode {
+    /// Full Workspace mode managing a folder of Markdown notes & media.
+    #[default]
+    Workspace,
+    /// Standalone Single-File editor mode: edits one external file without
+    /// scanning, polluting, or backing up its parent folder.
+    SingleFile {
+        /// Workspace-relative file name inside its parent folder.
+        file_rel: String,
+    },
+    /// Lightweight Quick Note mode backed by the configured Inbox folder
+    /// (`~/Documents/Pica/Inbox`). Untouched empty quick notes are automatically
+    /// cleaned up when leaving so zero empty scratch files accumulate.
+    QuickNote {
+        /// Workspace-relative filename inside the Inbox folder.
+        note_rel: String,
+        /// Flips to `true` once the user types content, pastes media, or saves.
+        touched: bool,
+    },
+}
+
+impl WindowSessionMode {
+    #[must_use]
+    pub(crate) const fn is_workspace(&self) -> bool {
+        matches!(self, Self::Workspace)
+    }
+
+    #[must_use]
+    pub(crate) const fn is_single_file(&self) -> bool {
+        matches!(self, Self::SingleFile { .. })
+    }
+
+    #[must_use]
+    pub(crate) const fn is_quick_note(&self) -> bool {
+        matches!(self, Self::QuickNote { .. })
+    }
+
+    #[must_use]
+    pub(crate) const fn hide_workspace_chrome(&self) -> bool {
+        !self.is_workspace()
+    }
+}
+
+/// Modal state for migrating a Quick Note or Single File (with all referenced
+/// media rewritten losslessly) into a chosen Workspace.
+#[derive(Clone, Debug)]
+pub(crate) struct MoveToWorkspaceModal {
+    /// Target workspace directory currently selected.
+    pub(crate) target_workspace: Option<PathBuf>,
+    /// Optional workspace-relative subfolder (e.g. `notes/reading`).
+    pub(crate) subfolder: rune::TextEdit,
+    /// Target Markdown filename (auto-suggested from H1 heading).
+    pub(crate) filename: rune::TextEdit,
+    /// Whether to switch the window to the target workspace after migrating.
+    pub(crate) open_target: bool,
+    /// Inline validation or I/O error message, if any.
+    pub(crate) error: Option<String>,
+}
+
+/// Recently modified Markdown note entry displayed on the Empty Workspace Stage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EmptyStageNote {
+    /// Workspace-relative `/`-separated path.
+    pub(crate) rel_path: String,
+    /// Extracted H1 / frontmatter title (or file stem fallback).
+    pub(crate) title: String,
+}
+
 /// Deferred action paused behind the Unsaved Changes Save / Don't Save / Cancel modal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PendingDirtyAction {
@@ -167,6 +237,15 @@ pub(crate) enum PendingDirtyAction {
         /// Optional workspace-relative file to open after switching.
         open_file: Option<String>,
     },
+    /// Open a standalone external file in Single-File mode (no host-folder pollution).
+    OpenSingleFile {
+        /// Canonical file path to open.
+        file: PathBuf,
+    },
+    /// Start a blank Quick Note in the Inbox folder.
+    StartQuickNote,
+    /// Return the window to the Workspace Launcher screen.
+    ShowLauncher,
     /// Quit the entire application.
     QuitApp,
 }
@@ -455,19 +534,48 @@ pub(crate) struct WindowSubsystems {
     /// True while replaying a `GoBack` / `GoForward` navigation so `open_workspace_path`
     /// does not overwrite or truncate the forward history stack.
     pub(crate) navigating_history: bool,
+    /// Current window session mode (`Workspace`, `SingleFile`, or `QuickNote`).
+    pub(crate) session_mode: WindowSessionMode,
+    /// Active Move-to-Workspace modal dialog state, if open.
+    pub(crate) move_to_workspace_modal: Option<MoveToWorkspaceModal>,
+    /// Live filter input on the Workspace Launcher screen.
+    pub(crate) launcher_filter: rune::TextEdit,
+    /// Cached up-to-5 recently modified Markdown notes shown on the Empty Workspace Stage.
+    pub(crate) empty_stage_recent_notes: Vec<EmptyStageNote>,
+    /// Background channel delivering updated Empty Workspace Stage recent notes.
+    pub(crate) empty_stage_rx: Option<std::sync::mpsc::Receiver<Vec<EmptyStageNote>>>,
 }
 
 impl WindowSubsystems {
-    /// Initializes all per-window subsystems for `workspace`.
+    /// Initializes all per-window subsystems for `workspace` in Workspace mode.
+    #[allow(dead_code)]
     pub(crate) fn new(
         workspace: &WorkspaceSession,
         settings: &Settings,
         isolated: bool,
         auxiliary: bool,
     ) -> Self {
+        Self::new_with_mode(
+            workspace,
+            settings,
+            isolated,
+            auxiliary,
+            WindowSessionMode::Workspace,
+        )
+    }
+
+    /// Initializes all per-window subsystems for `workspace` with an explicit [`WindowSessionMode`].
+    pub(crate) fn new_with_mode(
+        workspace: &WorkspaceSession,
+        settings: &Settings,
+        isolated: bool,
+        auxiliary: bool,
+        session_mode: WindowSessionMode,
+    ) -> Self {
         let root = workspace.root().to_path_buf();
         let config = *workspace.config();
         let site_enabled = settings.plugins.enabled(plugin_ids::SITE_PUBLISHING);
+        let is_workspace = session_mode.is_workspace();
 
         let (recovery, session_persistence, pending_startup_session) = if isolated {
             (
@@ -475,6 +583,12 @@ impl WindowSubsystems {
                 SessionPersistence::in_memory(),
                 None,
             )
+        } else if !is_workspace {
+            // Single-File and Quick Note modes load user recents/pins without
+            // restoring unrelated folder sessions or writing workspace session files.
+            let data_dir = user_data_dir();
+            let recovery = RecoveryController::open_deferred(data_dir.join("recovery"));
+            (recovery, SessionPersistence::load_user_welcome(), None)
         } else {
             let data_dir = user_data_dir();
             let recovery = RecoveryController::open_deferred(data_dir.join("recovery"));
@@ -494,17 +608,17 @@ impl WindowSubsystems {
         folder_browser.set_open_gesture(settings.files.open_gesture);
 
         let mut problems = ProblemsState::new();
-        problems.set_enabled(settings.plugins.enabled(plugin_ids::MARKDOWN_CHECKS));
+        problems.set_enabled(is_workspace && settings.plugins.enabled(plugin_ids::MARKDOWN_CHECKS));
 
         let mut review = ReviewState::new();
-        review.set_enabled(settings.plugins.enabled(plugin_ids::AGENT_REVIEW));
+        review.set_enabled(is_workspace && settings.plugins.enabled(plugin_ids::AGENT_REVIEW));
 
-        let sync_panel = SyncPanelState::new(&root, isolated);
+        let sync_panel = SyncPanelState::new(&root, isolated || !is_workspace);
 
         let publish_registry = Arc::new(PublishRegistry::builtin());
         let publish_sidebar = PublishSidebarState::new(root.clone(), config, publish_registry);
 
-        let feishu = if isolated {
+        let feishu = if isolated || !is_workspace {
             FeishuHostState::with_store_root(root.join(".pica-test-feishu"))
         } else {
             FeishuHostState::new()
@@ -512,7 +626,11 @@ impl WindowSubsystems {
 
         Self {
             sidebar_tab: SidebarTab::Files,
-            sidebar_collapsed: settings.layout.sidebar_collapsed,
+            sidebar_collapsed: if is_workspace {
+                settings.layout.sidebar_collapsed
+            } else {
+                true
+            },
             sidebar_width: settings.layout.sidebar_width,
             active_surface: ActiveSurface::Document,
             dock: WindowDock::new(),
@@ -542,14 +660,21 @@ impl WindowSubsystems {
             agent_decorations: AgentDecorationStore::default(),
             quickfix_popover: None,
             definition_popover: None,
-            local_history: crate::local_history::LocalHistoryStore::new(&root, isolated),
+            local_history: crate::local_history::LocalHistoryStore::new(
+                &root,
+                isolated || !is_workspace,
+            ),
             history_ui: crate::local_history::LocalHistoryUiState::default(),
             doc_word_stats: crate::usage_stats::DocWordStatsCache::default(),
             doc_line_word_watermarks: BTreeMap::new(),
             workspace_stats: crate::usage_stats::WorkspaceStatsHost::new(root.clone()),
-            scattered_media_banner_dismissed: false,
+            scattered_media_banner_dismissed: !is_workspace,
             expanded_glossary_blocks: BTreeSet::new(),
-            workspace_glossary: crate::definitions::load_workspace_glossary(&root),
+            workspace_glossary: if is_workspace {
+                crate::definitions::load_workspace_glossary(&root)
+            } else {
+                Vec::new()
+            },
             table_menu: TableMenuState::new(),
             mermaid_zoom: MermaidZoomMap::new(),
             open_menu: None,
@@ -582,6 +707,15 @@ impl WindowSubsystems {
             tab_overflow_open: None,
             dragging_tab: None,
             navigating_history: false,
+            session_mode,
+            move_to_workspace_modal: None,
+            launcher_filter: rune::TextEdit::default(),
+            empty_stage_recent_notes: if isolated && is_workspace {
+                scan_workspace_recent_markdown_notes(&root, 5)
+            } else {
+                Vec::new()
+            },
+            empty_stage_rx: None,
         }
     }
 
@@ -1064,7 +1198,25 @@ pub(crate) fn poll_all(
             }
         }
 
-        // Keep Settings -> Backup & Sync loaded when visible and drive quiet background auto-backup.
+        if let Some(rx) = &window.sub.empty_stage_rx
+            && let Ok(notes) = rx.try_recv()
+        {
+            window.sub.empty_stage_recent_notes = notes;
+            window.sub.empty_stage_rx = None;
+            changed = true;
+        }
+        // Track whether an active Quick Note has been touched (typed/edited) so
+        // untouched empty quick notes can be cleaned up silently on close/switch.
+        if let WindowSessionMode::QuickNote { touched, .. } = &mut window.sub.session_mode
+            && !*touched
+            && let Some(id) = window.pane.tabs().active()
+            && let Some(doc) = state.workspace.document(id)
+            && (pica_buffer::TextSource::end(doc.text()).get() > 0 || doc.is_dirty())
+        {
+            *touched = true;
+        }
+        // Keep Settings -> Backup & Sync loaded when visible and drive quiet background auto-backup
+        // only in full Workspace mode (never auto-backup Desktop/Downloads in Single-File mode).
         let backup_plugin_enabled = window
             .settings_panel
             .draft()
@@ -1077,7 +1229,9 @@ pub(crate) fn poll_all(
                 None | Some(crate::settings_sections::SettingsSection::Backup)
             );
         window.sub.sync_panel.set_visible(backup_settings_visible);
-        if applied.plugins.enabled(plugin_ids::BACKUP_SYNC) {
+        if window.sub.session_mode.is_workspace()
+            && applied.plugins.enabled(plugin_ids::BACKUP_SYNC)
+        {
             window
                 .sub
                 .sync_panel
@@ -2595,15 +2749,24 @@ pub(crate) fn dispatch_command_effect(
             );
         }
         CommandEffect::NewNote => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.sidebar_collapsed = false;
-                window.sub.sidebar_tab = SidebarTab::Files;
-                window
-                    .sub
-                    .files_panel
-                    .start_create_in_selection(crate::files_panel::CreateKind::MarkdownFile);
+            let is_non_workspace = !state.has_workspace
+                || state
+                    .windows
+                    .get(window_key)
+                    .is_some_and(|w| !w.sub.session_mode.is_workspace());
+            if is_non_workspace {
+                start_quick_note(state, window_key, tx);
+            } else {
+                if let Some(window) = state.windows.get_mut(window_key) {
+                    window.sub.sidebar_collapsed = false;
+                    window.sub.sidebar_tab = SidebarTab::Files;
+                    window
+                        .sub
+                        .files_panel
+                        .start_create_in_selection(crate::files_panel::CreateKind::MarkdownFile);
+                }
+                tx.focus_when_shown(crate::files_panel::FILES_DIALOG_INPUT_KEY, false);
             }
-            tx.focus_when_shown(crate::files_panel::FILES_DIALOG_INPUT_KEY, false);
         }
         CommandEffect::SplitRight => {
             let source_info = state.windows.get(window_key).map(|w| {
@@ -4024,6 +4187,12 @@ pub(crate) fn dispatch_location_action(
             save_active_document_with_feedback(state, window_key, tx);
         }
         LocationAction::CompareConflict => open_disk_comparison_for_active(state, window_key),
+        LocationAction::PromoteToWorkspace => {
+            promote_single_file_to_workspace(state, window_key, tx);
+        }
+        LocationAction::MoveToWorkspace => {
+            open_move_to_workspace_modal(state, window_key, tx);
+        }
     }
 }
 
@@ -4423,31 +4592,38 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
         .windows
         .get_mut(key)
         .and_then(|w| w.sub.pending_startup_session.take());
-    if let Some(window) = state.windows.get_mut(key) {
-        if state.isolated {
-            window.sub.feishu.reload_links(&state.workspace);
-        } else {
-            window.sub.feishu.reload_links_async(&state.workspace);
+    let is_workspace_mode = state
+        .windows
+        .get(key)
+        .is_some_and(|w| w.sub.session_mode.is_workspace());
+    if is_workspace_mode {
+        if let Some(window) = state.windows.get_mut(key) {
+            if state.isolated {
+                window.sub.feishu.reload_links(&state.workspace);
+            } else {
+                window.sub.feishu.reload_links_async(&state.workspace);
+            }
+            window.sub.workspace_stats.ensure_scanned();
+            if !state.isolated {
+                // Quiet periodic startup orphan media GC with a 24h grace period so
+                // unsaved drafts or freshly imported media are never touched.
+                let open_docs: Vec<(WorkspacePath, String)> = state
+                    .workspace
+                    .open_documents()
+                    .filter_map(|(id, path)| {
+                        let doc = state.workspace.document(id)?;
+                        Some((path.clone(), doc.text().to_string()))
+                    })
+                    .collect();
+                window.sub.workspace_stats.start_media_gc(
+                    pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+                    open_docs,
+                    pica_workspace::DEFAULT_AUTO_GC_GRACE_SECS,
+                    false,
+                );
+            }
         }
-        window.sub.workspace_stats.ensure_scanned();
-        if !state.isolated {
-            // Quiet periodic startup orphan media GC with a 24h grace period so
-            // unsaved drafts or freshly imported media are never touched.
-            let open_docs: Vec<(WorkspacePath, String)> = state
-                .workspace
-                .open_documents()
-                .filter_map(|(id, path)| {
-                    let doc = state.workspace.document(id)?;
-                    Some((path.clone(), doc.text().to_string()))
-                })
-                .collect();
-            window.sub.workspace_stats.start_media_gc(
-                pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
-                open_docs,
-                pica_workspace::DEFAULT_AUTO_GC_GRACE_SECS,
-                false,
-            );
-        }
+        schedule_empty_stage_recent_notes(state, key);
     }
     if !has_open_tab && let Some(session) = pending {
         if !state.isolated && !rune::is_headless() {
@@ -5639,7 +5815,11 @@ pub(crate) fn request_dirty_guarded_action(
                     .unwrap_or_default()
             }
         }
-        PendingDirtyAction::SwitchWorkspace { .. } | PendingDirtyAction::QuitApp => {
+        PendingDirtyAction::SwitchWorkspace { .. }
+        | PendingDirtyAction::OpenSingleFile { .. }
+        | PendingDirtyAction::StartQuickNote
+        | PendingDirtyAction::ShowLauncher
+        | PendingDirtyAction::QuitApp => {
             state.workspace.open_documents().map(|(id, _)| id).collect()
         }
     };
@@ -5783,6 +5963,7 @@ fn execute_pending_dirty_action(
             close_split_pane_unchecked(state, window_key, slot, force);
         }
         PendingDirtyAction::CloseWindow => {
+            cleanup_untouched_quick_note(state, window_key);
             flush_session_now(state, window_key);
             if force {
                 let ids: Vec<DocumentId> = if window_key == crate::state::MAIN_WINDOW_KEY {
@@ -5805,6 +5986,7 @@ fn execute_pending_dirty_action(
             }
         }
         PendingDirtyAction::SwitchWorkspace { folder, open_file } => {
+            cleanup_untouched_quick_note(state, window_key);
             flush_session_async(state, window_key);
             let mcp_settings = state
                 .windows
@@ -5832,6 +6014,7 @@ fn execute_pending_dirty_action(
                             restore_session_state(state, window_key, &pending, tx);
                         }
                     }
+                    schedule_empty_stage_recent_notes(state, window_key);
                     sync_window_title(state, window_key, tx);
                 }
                 Err(err) => {
@@ -5846,7 +6029,99 @@ fn execute_pending_dirty_action(
                 }
             }
         }
+        PendingDirtyAction::OpenSingleFile { file } => {
+            cleanup_untouched_quick_note(state, window_key);
+            flush_session_async(state, window_key);
+            let canonical = std::fs::canonicalize(&file).unwrap_or(file);
+            let Some(parent) = canonical.parent().map(Path::to_path_buf) else {
+                return;
+            };
+            let Some(file_name) = canonical
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned)
+            else {
+                return;
+            };
+            let mode = WindowSessionMode::SingleFile {
+                file_rel: file_name.clone(),
+            };
+            match state.force_switch_workspace_with_mode(&parent, mode, false, Some(canonical)) {
+                Ok(()) => {
+                    let _ =
+                        open_workspace_path_interactive(state, window_key, &file_name, false, tx);
+                    sync_window_title(state, window_key, tx);
+                }
+                Err(err) => {
+                    if let Some(w) = state.windows.get_mut(window_key) {
+                        w.sub
+                            .toasts
+                            .push_error(err.to_string(), tx.clock(), Some(tx));
+                    }
+                }
+            }
+        }
+        PendingDirtyAction::StartQuickNote => {
+            cleanup_untouched_quick_note(state, window_key);
+            flush_session_async(state, window_key);
+            let inbox_dir = resolve_active_inbox_dir(state, window_key);
+            if let Err(err) = std::fs::create_dir_all(&inbox_dir) {
+                if let Some(w) = state.windows.get_mut(window_key) {
+                    w.sub
+                        .toasts
+                        .push_error(err.to_string(), tx.clock(), Some(tx));
+                }
+                return;
+            }
+            let note_rel = pica_workspace::next_quick_note_filename(&inbox_dir);
+            let note_abs = inbox_dir.join(&note_rel);
+            if let Err(err) = std::fs::write(&note_abs, "") {
+                if let Some(w) = state.windows.get_mut(window_key) {
+                    w.sub
+                        .toasts
+                        .push_error(err.to_string(), tx.clock(), Some(tx));
+                }
+                return;
+            }
+            let mode = WindowSessionMode::QuickNote {
+                note_rel: note_rel.clone(),
+                touched: false,
+            };
+            match state.force_switch_workspace_with_mode(&inbox_dir, mode, false, None) {
+                Ok(()) => {
+                    if open_workspace_path(state, window_key, &note_rel, false, tx).is_ok() {
+                        state.route(window_key, |w| {
+                            w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+                        });
+                        tx.focus(crate::view::EDITOR_KEY, false);
+                    }
+                    sync_window_title(state, window_key, tx);
+                }
+                Err(err) => {
+                    let _ = std::fs::remove_file(&note_abs);
+                    if let Some(w) = state.windows.get_mut(window_key) {
+                        w.sub
+                            .toasts
+                            .push_error(err.to_string(), tx.clock(), Some(tx));
+                    }
+                }
+            }
+        }
+        PendingDirtyAction::ShowLauncher => {
+            cleanup_untouched_quick_note(state, window_key);
+            flush_session_async(state, window_key);
+            if let Err(err) = state.return_to_launcher()
+                && let Some(w) = state.windows.get_mut(window_key)
+            {
+                w.sub
+                    .toasts
+                    .push_error(err.to_string(), tx.clock(), Some(tx));
+            } else {
+                sync_window_title(state, window_key, tx);
+            }
+        }
         PendingDirtyAction::QuitApp => {
+            cleanup_untouched_quick_note(state, crate::state::MAIN_WINDOW_KEY);
             flush_session_now(state, crate::state::MAIN_WINDOW_KEY);
             tx.quit();
         }
@@ -5923,7 +6198,13 @@ pub(crate) fn open_recent_path(
 
     let canonical = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     if canonical.is_dir() {
-        if state.has_workspace && canonical == state.workspace.root() {
+        let already_same_ws = state.has_workspace
+            && state
+                .windows
+                .get(window_key)
+                .is_some_and(|w| w.sub.session_mode.is_workspace())
+            && canonical == state.workspace.root();
+        if already_same_ws {
             tx.focus_window(window_key);
             return;
         }
@@ -5939,7 +6220,12 @@ pub(crate) fn open_recent_path(
         return;
     }
 
-    if state.has_workspace
+    let in_workspace_mode = state.has_workspace
+        && state
+            .windows
+            .get(window_key)
+            .is_some_and(|w| w.sub.session_mode.is_workspace());
+    if in_workspace_mode
         && let Ok(rel) = canonical.strip_prefix(state.workspace.root())
         && let Some(rel_str) = rel.to_str()
     {
@@ -5954,25 +6240,418 @@ pub(crate) fn open_recent_path(
         return;
     }
 
-    let Some(parent) = canonical.parent().map(Path::to_path_buf) else {
+    open_single_file_mode(state, window_key, canonical, tx);
+}
+
+/// Starts a blank Quick Note in the configured Inbox folder (with unsaved-change guard).
+pub(crate) fn start_quick_note(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    let _ = request_dirty_guarded_action(state, window_key, PendingDirtyAction::StartQuickNote, tx);
+}
+
+/// Opens an external standalone file in Single-File mode (no host-directory pollution).
+pub(crate) fn open_single_file_mode(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    file: PathBuf,
+    tx: &mut Tx,
+) {
+    let _ = request_dirty_guarded_action(
+        state,
+        window_key,
+        PendingDirtyAction::OpenSingleFile { file },
+        tx,
+    );
+}
+
+/// Returns the window to the Workspace Launcher screen (with unsaved-change guard).
+pub(crate) fn show_workspace_launcher(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    let _ = request_dirty_guarded_action(state, window_key, PendingDirtyAction::ShowLauncher, tx);
+}
+
+/// Promotes the active Single-File window's parent directory into a full Workspace.
+pub(crate) fn promote_single_file_to_workspace(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) {
+    let current_rel = state.windows.get(window_key).and_then(|w| {
+        if let WindowSessionMode::SingleFile { file_rel } = &w.sub.session_mode {
+            Some(file_rel.clone())
+        } else {
+            None
+        }
+    });
+    let Some(file_rel) = current_rel else {
         return;
     };
-    let Some(file_name) = canonical
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(str::to_owned)
-    else {
-        return;
-    };
+    let root = state.workspace.root().to_path_buf();
     let _ = request_dirty_guarded_action(
         state,
         window_key,
         PendingDirtyAction::SwitchWorkspace {
-            folder: parent,
-            open_file: Some(file_name),
+            folder: root,
+            open_file: Some(file_rel),
         },
         tx,
     );
+}
+
+/// Creates a new untitled blank Markdown note in the current Workspace root and opens it.
+pub(crate) fn create_quick_blank_note_in_workspace(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) {
+    if !state.has_workspace {
+        start_quick_note(state, window_key, tx);
+        return;
+    }
+    let stem = crate::i18n::tr("shell.untitled_stem");
+    let root = state.workspace.root().to_path_buf();
+    let mut rel = format!("{stem}.md");
+    let mut suffix = 2u32;
+    while root.join(&rel).exists() {
+        rel = format!("{stem}-{suffix}.md");
+        suffix += 1;
+    }
+    if let Err(err) = std::fs::write(root.join(&rel), "") {
+        if let Some(w) = state.windows.get_mut(window_key) {
+            w.sub
+                .toasts
+                .push_error(err.to_string(), tx.clock(), Some(tx));
+        }
+        return;
+    }
+    if let Some(w) = state.windows.get_mut(window_key) {
+        let site_enabled = w
+            .settings_panel
+            .applied_settings()
+            .plugins
+            .enabled(plugin_ids::SITE_PUBLISHING);
+        w.sub
+            .files_panel
+            .sync_from_session(&state.workspace, site_enabled);
+    }
+    if open_workspace_path(state, window_key, &rel, false, tx).is_ok() {
+        state.route(window_key, |w| {
+            w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+        });
+        tx.focus(crate::view::EDITOR_KEY, false);
+    }
+    schedule_empty_stage_recent_notes(state, window_key);
+    sync_window_title(state, window_key, tx);
+}
+
+/// Opens the Move-to-Workspace modal for the active Quick Note or Single File.
+pub(crate) fn open_move_to_workspace_modal(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) {
+    let Some(window) = state.windows.get(window_key) else {
+        return;
+    };
+    let active_doc = window.pane.tabs().active();
+    let (content, fallback_name) = active_doc
+        .and_then(|id| {
+            let doc = state.workspace.document(id)?;
+            let name = state
+                .workspace
+                .document_path(id)
+                .map(|p| p.file_name().to_owned())
+                .unwrap_or_else(|| "note.md".to_owned());
+            Some((doc.text().to_string(), name))
+        })
+        .unwrap_or_else(|| (String::new(), "note.md".to_owned()));
+    let extracted_title = pica_workspace::extract_markdown_title(&content);
+    let suggested =
+        pica_workspace::suggest_note_filename(extracted_title.as_deref(), &fallback_name);
+
+    // Pick first existing pinned workspace, else first existing recent workspace.
+    let current_root = state.workspace.root().to_path_buf();
+    let default_target = window
+        .sub
+        .session_persistence
+        .pinned_workspaces()
+        .iter()
+        .chain(
+            window
+                .sub
+                .session_persistence
+                .app_state
+                .recent_workspaces()
+                .map(|e| &e.path),
+        )
+        .find(|p| p.is_dir() && **p != current_root)
+        .cloned();
+
+    if let Some(w) = state.windows.get_mut(window_key) {
+        w.sub.move_to_workspace_modal = Some(MoveToWorkspaceModal {
+            target_workspace: default_target,
+            subfolder: rune::TextEdit::default(),
+            filename: rune::TextEdit::new(suggested),
+            open_target: true,
+            error: None,
+        });
+    }
+    tx.focus_when_shown("move-ws-filename", false);
+}
+
+/// Executes the confirmed Move-to-Workspace migration (rewriting media losslessly
+/// into the target Workspace's `.pica-assets/`, removing source note, and GC'ing Inbox).
+pub(crate) fn confirm_move_to_workspace(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    let (modal, active_doc) = match state.windows.get(window_key) {
+        Some(w) => (
+            w.sub.move_to_workspace_modal.clone(),
+            w.pane.tabs().active(),
+        ),
+        None => return,
+    };
+    let Some(modal) = modal else {
+        return;
+    };
+    let Some(target_workspace) = modal.target_workspace.clone().filter(|p| p.is_dir()) else {
+        if let Some(w) = state.windows.get_mut(window_key)
+            && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
+        {
+            m.error = Some(crate::i18n::tr("shell.move_modal_no_workspace"));
+        }
+        return;
+    };
+    let Some(doc_id) = active_doc else {
+        return;
+    };
+    // Ensure the active document is saved to disk before migration so its latest
+    // text and media references are migrated faithfully.
+    if state
+        .workspace
+        .document(doc_id)
+        .is_some_and(pica_editor::DocumentSession::is_dirty)
+        && let Err(err) = state.workspace.save_document(doc_id)
+    {
+        if let Some(w) = state.windows.get_mut(window_key)
+            && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
+        {
+            m.error = Some(err.to_string());
+        }
+        return;
+    }
+    let Some(source_rel) = state
+        .workspace
+        .document_path(doc_id)
+        .map(|p| p.as_str().to_owned())
+    else {
+        return;
+    };
+    let source_root = state.workspace.root().to_path_buf();
+    let subfolder_trim = modal.subfolder.text.trim();
+    let desired_filename = modal.filename.text.trim();
+    let desired_filename = if desired_filename.is_empty() {
+        "note.md"
+    } else {
+        desired_filename
+    };
+    let target_rel =
+        pica_workspace::unique_target_rel_path(&target_workspace, subfolder_trim, desired_filename);
+
+    match pica_workspace::migrate_note_to_workspace(
+        &source_root,
+        &source_rel,
+        None,
+        &target_workspace,
+        &target_rel,
+        true,
+    ) {
+        Ok(report) => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub.move_to_workspace_modal = None;
+                // Mark untouched=false so cleanup won't touch anything; file is already gone.
+                if let WindowSessionMode::QuickNote { touched, .. } = &mut w.sub.session_mode {
+                    *touched = true;
+                }
+            }
+            let ws_name = target_workspace
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("Workspace")
+                .to_owned();
+            let toast_msg = if report.migrated_media > 0 {
+                crate::i18n::text(
+                    "shell.moved_to_workspace_toast",
+                    &[
+                        ("workspace".to_owned(), ws_name),
+                        ("media".to_owned(), report.migrated_media.to_string()),
+                    ],
+                    &format!("Moved ({} media migrated)", report.migrated_media),
+                )
+            } else {
+                crate::i18n::text(
+                    "shell.moved_to_workspace_no_media_toast",
+                    &[("workspace".to_owned(), ws_name)],
+                    "Moved to workspace",
+                )
+            };
+            if modal.open_target {
+                let target_rel = report.target_rel_path.as_str().to_owned();
+                if state.force_switch_workspace(&target_workspace).is_ok() {
+                    let _ =
+                        open_workspace_path_interactive(state, window_key, &target_rel, false, tx);
+                    schedule_empty_stage_recent_notes(state, window_key);
+                    sync_window_title(state, window_key, tx);
+                }
+            } else {
+                let _ = state.return_to_launcher();
+                sync_window_title(state, window_key, tx);
+            }
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub.toasts.push_success(toast_msg, tx.clock(), Some(tx));
+            }
+        }
+        Err(err) => {
+            if let Some(w) = state.windows.get_mut(window_key)
+                && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
+            {
+                m.error = Some(err.to_string());
+            }
+        }
+    }
+}
+
+fn resolve_active_inbox_dir(state: &WorkbenchState, window_key: &str) -> PathBuf {
+    let custom = state
+        .windows
+        .get(window_key)
+        .map(|w| w.settings_panel.applied_settings().general.inbox_directory)
+        .unwrap_or_default();
+    if state.isolated && custom.trim().is_empty() {
+        return std::env::temp_dir().join(format!("pica-test-inbox-{}", std::process::id()));
+    }
+    pica_workspace::resolve_inbox_dir(&custom)
+}
+
+fn cleanup_untouched_quick_note(state: &WorkbenchState, window_key: &str) {
+    let Some(w) = state.windows.get(window_key) else {
+        return;
+    };
+    let WindowSessionMode::QuickNote { note_rel, touched } = &w.sub.session_mode else {
+        return;
+    };
+    if *touched {
+        return;
+    }
+    let abs = state.workspace.root().join(note_rel);
+    let buffer_empty = w
+        .pane
+        .tabs()
+        .active()
+        .and_then(|id| state.workspace.document(id))
+        .is_none_or(|doc| pica_buffer::TextSource::end(doc.text()).get() == 0 && !doc.is_dirty());
+    let disk_empty = std::fs::metadata(&abs).is_ok_and(|m| m.len() == 0);
+    if buffer_empty && disk_empty {
+        let _ = std::fs::remove_file(&abs);
+    }
+}
+
+/// Schedules a lightweight background scan of the top 5 recently modified Markdown
+/// notes in the workspace for the Empty Workspace Stage (zero disk I/O in `view()`).
+pub(crate) fn schedule_empty_stage_recent_notes(state: &mut WorkbenchState, window_key: &str) {
+    if !state.has_workspace {
+        return;
+    }
+    let root = state.workspace.root().to_path_buf();
+    let Some(w) = state.windows.get_mut(window_key) else {
+        return;
+    };
+    if !w.sub.session_mode.is_workspace() {
+        return;
+    }
+    if state.isolated || rune::is_headless() {
+        w.sub.empty_stage_recent_notes = scan_workspace_recent_markdown_notes(&root, 5);
+        w.sub.empty_stage_rx = None;
+        return;
+    }
+    let (tx_ch, rx_ch) = std::sync::mpsc::channel();
+    let waker = w.sub.waker.clone();
+    w.sub.empty_stage_rx = Some(rx_ch);
+    let _ = rune::task::spawn("pica-empty-stage-recents", move || {
+        let notes = scan_workspace_recent_markdown_notes(&root, 5);
+        let _ = tx_ch.send(notes);
+        if let Some(wake) = waker {
+            wake();
+        }
+    });
+}
+
+/// Scans `root` for up to `limit` most recently modified Markdown notes (bounded depth & read).
+pub(crate) fn scan_workspace_recent_markdown_notes(
+    root: &Path,
+    limit: usize,
+) -> Vec<EmptyStageNote> {
+    let mut stack = vec![(root.to_path_buf(), 0usize)];
+    let mut found: Vec<(std::time::SystemTime, String, PathBuf)> = Vec::new();
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 6 || found.len() >= 2000 {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with('.') || name_str == "node_modules" || name_str == "target" {
+                continue;
+            }
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_dir() {
+                stack.push((path, depth + 1));
+            } else if ft.is_file() {
+                let is_md = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown"));
+                if is_md
+                    && let Ok(rel) = path.strip_prefix(root)
+                    && let Some(rel_s) = rel.to_str()
+                {
+                    let modified = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    found.push((modified, rel_s.replace('\\', "/"), path));
+                }
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    found
+        .into_iter()
+        .take(limit)
+        .map(|(_, rel_path, abs)| {
+            let prefix = read_head_utf8(&abs, 2048);
+            let title = pica_workspace::extract_markdown_title(&prefix).unwrap_or_else(|| {
+                abs.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&rel_path)
+                    .to_owned()
+            });
+            EmptyStageNote { rel_path, title }
+        })
+        .collect()
+}
+
+fn read_head_utf8(path: &Path, max_bytes: usize) -> String {
+    use std::io::Read as _;
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let mut buf = vec![0u8; max_bytes];
+    let n = file.read(&mut buf).unwrap_or(0);
+    buf.truncate(n);
+    String::from_utf8_lossy(&buf).into_owned()
 }
 
 /// Opens a native `Save As…` file dialog for `doc_override` (or the active document).
@@ -6116,9 +6795,25 @@ pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx
                 ActiveSurface::Settings => Some(crate::i18n::tr("settings.title")),
             }
         });
-        match item {
-            Some(item) => format!("{item} — {ws_name} — Pica"),
-            None => format!("{ws_name} — Pica"),
+        let mode = state
+            .windows
+            .get(window_key)
+            .map(|w| w.sub.session_mode.clone())
+            .unwrap_or_default();
+        match (mode, item) {
+            (WindowSessionMode::QuickNote { .. }, Some(item)) => {
+                format!(
+                    "{} — {item} — Pica",
+                    crate::i18n::tr("shell.quick_note_badge")
+                )
+            }
+            (WindowSessionMode::QuickNote { .. }, None) => {
+                format!("{} — Pica", crate::i18n::tr("shell.quick_note_badge"))
+            }
+            (WindowSessionMode::SingleFile { .. }, Some(item)) => format!("{item} — Pica"),
+            (WindowSessionMode::SingleFile { file_rel }, None) => format!("{file_rel} — Pica"),
+            (WindowSessionMode::Workspace, Some(item)) => format!("{item} — {ws_name} — Pica"),
+            (WindowSessionMode::Workspace, None) => format!("{ws_name} — Pica"),
         }
     };
     if let Some(window) = state.windows.get_mut(window_key)

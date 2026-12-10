@@ -31,6 +31,18 @@ pub(crate) enum DocumentSaveState {
     Conflict,
 }
 
+/// Window session mode rendered in the Document Location bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LocationBarMode {
+    /// Standard Workspace mode showing ancestor folder breadcrumbs.
+    #[default]
+    Workspace,
+    /// Standalone Single-File mode (offers 1-click promote-to-workspace & move).
+    SingleFile,
+    /// Lightweight Quick Note mode (offers 1-click move-to-workspace).
+    QuickNote,
+}
+
 /// Interaction emitted by the Document Location bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum LocationAction {
@@ -44,6 +56,10 @@ pub(crate) enum LocationAction {
     RetrySave,
     /// Open the read-only Disk Conflict comparison dialog.
     CompareConflict,
+    /// Promote the active Single-File window's parent folder into a full Workspace.
+    PromoteToWorkspace,
+    /// Open the Move-to-Workspace migration modal for the active Quick Note / Single File.
+    MoveToWorkspace,
 }
 
 /// Read-only view data for one pane's Document Location header bar.
@@ -67,6 +83,8 @@ pub(crate) struct LocationBarProps {
     pub is_preview: bool,
     /// Current pane width for compact layout adaptation.
     pub pane_width: f32,
+    /// Current window session mode (`Workspace`, `SingleFile`, or `QuickNote`).
+    pub mode: LocationBarMode,
 }
 
 /// Renders one pane's Document Location header bar with an optional inline
@@ -119,7 +137,7 @@ pub(crate) fn view_with_projection<S: 'static>(
         );
     }
 
-    // Breadcrumb segments: Workspace Root / dir1 / dir2 / filename
+    // Breadcrumb segments in Workspace mode, or subtle mode pill in Single-File / Quick Note mode.
     let parts: Vec<&str> = props.relative_path.split('/').collect();
     let (dirs, filename) = if parts.len() > 1 {
         (&parts[..parts.len() - 1], parts[parts.len() - 1])
@@ -127,38 +145,13 @@ pub(crate) fn view_with_projection<S: 'static>(
         (&[][..], props.relative_path.as_str())
     };
 
-    if !compact {
-        let cb = on_action.clone();
-        let slash_color = theme.muted.alpha(0.5);
-        left = left.child(
-            el().key(format!("{pfx}location-crumb-root"))
-                .role("button")
-                .px(5.0)
-                .py(2.0)
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .hover_fill(theme.hover)
-                .on_press_tx(move |state: &mut S, tx| {
-                    cb(state, LocationAction::OpenFolder(String::new()), tx);
-                })
-                .child(
-                    text(&props.workspace_name)
-                        .font(theme.detail)
-                        .color(theme.muted),
-                ),
-        );
-        let mut accum = String::new();
-        for (idx, segment) in dirs.iter().enumerate() {
-            if !accum.is_empty() {
-                accum.push('/');
-            }
-            accum.push_str(segment);
-            let folder_path = accum.clone();
-            let cb = on_action.clone();
-            left = left
-                .child(text("/").font(theme.detail).color(slash_color))
-                .child(
-                    el().key(format!("{pfx}location-crumb-{idx}"))
+    match props.mode {
+        LocationBarMode::Workspace => {
+            if !compact {
+                let cb = on_action.clone();
+                let slash_color = theme.muted.alpha(0.5);
+                left = left.child(
+                    el().key(format!("{pfx}location-crumb-root"))
                         .role("button")
                         .px(5.0)
                         .py(2.0)
@@ -166,12 +159,73 @@ pub(crate) fn view_with_projection<S: 'static>(
                         .cursor(Cursor::Pointer)
                         .hover_fill(theme.hover)
                         .on_press_tx(move |state: &mut S, tx| {
-                            cb(state, LocationAction::OpenFolder(folder_path.clone()), tx);
+                            cb(state, LocationAction::OpenFolder(String::new()), tx);
                         })
-                        .child(text(*segment).font(theme.detail).color(theme.muted)),
+                        .child(
+                            text(&props.workspace_name)
+                                .font(theme.detail)
+                                .color(theme.muted),
+                        ),
                 );
+                let mut accum = String::new();
+                for (idx, segment) in dirs.iter().enumerate() {
+                    if !accum.is_empty() {
+                        accum.push('/');
+                    }
+                    accum.push_str(segment);
+                    let folder_path = accum.clone();
+                    let cb = on_action.clone();
+                    left = left
+                        .child(text("/").font(theme.detail).color(slash_color))
+                        .child(
+                            el().key(format!("{pfx}location-crumb-{idx}"))
+                                .role("button")
+                                .px(5.0)
+                                .py(2.0)
+                                .radius(4.0)
+                                .cursor(Cursor::Pointer)
+                                .hover_fill(theme.hover)
+                                .on_press_tx(move |state: &mut S, tx| {
+                                    cb(state, LocationAction::OpenFolder(folder_path.clone()), tx);
+                                })
+                                .child(text(*segment).font(theme.detail).color(theme.muted)),
+                        );
+                }
+                left = left.child(text("/").font(theme.detail).color(slash_color));
+            }
         }
-        left = left.child(text("/").font(theme.detail).color(slash_color));
+        LocationBarMode::SingleFile => {
+            left = left.child(
+                row()
+                    .key(format!("{pfx}location-mode-single-file"))
+                    .px(7.0)
+                    .py(2.0)
+                    .radius(4.0)
+                    .shrink_by(0.0)
+                    .fill(theme.hover)
+                    .child(
+                        text(tr("shell.single_file_badge"))
+                            .font(TextStyle::new(11.0, 520.0).lh(14.0))
+                            .color(theme.muted),
+                    ),
+            );
+        }
+        LocationBarMode::QuickNote => {
+            left = left.child(
+                row()
+                    .key(format!("{pfx}location-mode-quick-note"))
+                    .px(7.0)
+                    .py(2.0)
+                    .radius(4.0)
+                    .shrink_by(0.0)
+                    .fill(theme.accent.alpha(0.14))
+                    .child(
+                        text(tr("shell.quick_note_badge"))
+                            .font(TextStyle::new(11.0, 560.0).lh(14.0))
+                            .color(theme.accent),
+                    ),
+            );
+        }
     }
 
     left = left.child(
@@ -196,7 +250,86 @@ pub(crate) fn view_with_projection<S: 'static>(
     let mut right = row()
         .items_center()
         .shrink_by(0.0)
-        .gap(if compact { 6.0 } else { 10.0 });
+        .gap(if compact { 6.0 } else { 8.0 });
+
+    match props.mode {
+        LocationBarMode::SingleFile => {
+            if !compact {
+                let cb_promote = on_action.clone();
+                right = right.child(
+                    row()
+                        .key(format!("{pfx}location-promote-workspace"))
+                        .role("button")
+                        .label(tr("shell.open_folder_as_workspace"))
+                        .focusable(true)
+                        .px(8.0)
+                        .py(3.0)
+                        .radius(5.0)
+                        .cursor(Cursor::Pointer)
+                        .fill(theme.hover)
+                        .hover_fill(theme.active_tab)
+                        .on_press_tx(move |s: &mut S, tx| {
+                            cb_promote(s, LocationAction::PromoteToWorkspace, tx);
+                        })
+                        .child(
+                            text(tr("shell.open_folder_as_workspace"))
+                                .font(theme.detail)
+                                .color(theme.ink)
+                                .a11y_hidden(),
+                        ),
+                );
+            }
+            let cb_move = on_action.clone();
+            right = right.child(
+                row()
+                    .key(format!("{pfx}location-move-workspace"))
+                    .role("button")
+                    .label(tr("shell.move_to_workspace"))
+                    .focusable(true)
+                    .px(8.0)
+                    .py(3.0)
+                    .radius(5.0)
+                    .cursor(Cursor::Pointer)
+                    .fill(theme.accent.alpha(0.14))
+                    .hover_fill(theme.accent.alpha(0.22))
+                    .on_press_tx(move |s: &mut S, tx| {
+                        cb_move(s, LocationAction::MoveToWorkspace, tx);
+                    })
+                    .child(
+                        text(tr("shell.move_to_workspace"))
+                            .font(theme.detail)
+                            .color(theme.accent)
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+        LocationBarMode::QuickNote => {
+            let cb_move = on_action.clone();
+            right = right.child(
+                row()
+                    .key(format!("{pfx}location-move-workspace"))
+                    .role("button")
+                    .label(tr("shell.move_to_workspace"))
+                    .focusable(true)
+                    .px(9.0)
+                    .py(3.0)
+                    .radius(5.0)
+                    .cursor(Cursor::Pointer)
+                    .fill(theme.accent.alpha(0.16))
+                    .hover_fill(theme.accent.alpha(0.24))
+                    .on_press_tx(move |s: &mut S, tx| {
+                        cb_move(s, LocationAction::MoveToWorkspace, tx);
+                    })
+                    .child(
+                        text(tr("shell.move_to_workspace"))
+                            .font(TextStyle::new(12.0, 560.0).lh(16.0))
+                            .color(theme.accent)
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+        LocationBarMode::Workspace => {}
+    }
 
     if let Some(save_state) = &props.save_state {
         right = right.child(save_indicator_view(pfx, save_state, theme, on_action));

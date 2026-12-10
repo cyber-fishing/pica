@@ -811,6 +811,56 @@ impl SessionPersistence {
         self.app_state.recents()
     }
 
+    /// Pinned workspace folders in user-pinned order.
+    #[must_use]
+    pub(crate) fn pinned_workspaces(&self) -> &[PathBuf] {
+        self.app_state.pinned_workspaces()
+    }
+
+    /// Whether `path` is pinned as a favorite workspace.
+    #[must_use]
+    pub(crate) fn is_workspace_pinned(&self, path: &Path) -> bool {
+        self.app_state.is_workspace_pinned(path)
+    }
+
+    /// Toggles pin status for workspace folder `path` and persists `AppState`.
+    pub(crate) fn toggle_pinned_workspace(&mut self, path: PathBuf) -> bool {
+        let pinned = self.app_state.toggle_pinned_workspace(path);
+        self.save_app_state_async();
+        pinned
+    }
+
+    /// Starred/pinned note relative paths for `workspace_root`.
+    #[must_use]
+    pub(crate) fn pinned_notes(&self, workspace_root: &Path) -> &[String] {
+        self.app_state.pinned_notes(workspace_root)
+    }
+
+    /// Whether note `rel` is starred in `workspace_root`.
+    #[must_use]
+    pub(crate) fn is_note_pinned(&self, workspace_root: &Path, rel: &str) -> bool {
+        self.app_state.is_note_pinned(workspace_root, rel)
+    }
+
+    /// Toggles star state for note `rel` in `workspace_root` and persists `AppState`.
+    pub(crate) fn toggle_pinned_note(&mut self, workspace_root: &Path, rel: &str) -> bool {
+        let starred = self.app_state.toggle_pinned_note(workspace_root, rel);
+        self.save_app_state_async();
+        starred
+    }
+
+    /// Updates a starred note path after rename/move.
+    pub(crate) fn rename_pinned_note(&mut self, workspace_root: &Path, old: &str, new: &str) {
+        self.app_state.rename_pinned_note(workspace_root, old, new);
+        self.save_app_state_async();
+    }
+
+    /// Removes a deleted note from the workspace's starred list.
+    pub(crate) fn remove_pinned_note(&mut self, workspace_root: &Path, rel: &str) {
+        self.app_state.remove_pinned_note(workspace_root, rel);
+        self.save_app_state_async();
+    }
+
     /// Saves global `AppState` on the serial background I/O worker when running interactively.
     pub(crate) fn save_app_state_async(&mut self) {
         let Some(path) = self.state_file.clone() else {

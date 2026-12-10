@@ -356,6 +356,36 @@ activity:
     en: "Backup & Sync"
     zh-CN: "备份与同步"
 files:
+  nav_drill_down:
+    en: "Drill-down"
+    zh-CN: "层级聚焦"
+  nav_tree:
+    en: "Tree"
+    zh-CN: "目录树"
+  nav_up:
+    en: "Up"
+    zh-CN: "上一级"
+  nav_root:
+    en: "Root"
+    zh-CN: "根目录"
+  starred_section:
+    en: "Starred"
+    zh-CN: "星标"
+  recent_section:
+    en: "Recent"
+    zh-CN: "最近编辑"
+  star_note:
+    en: "Star note"
+    zh-CN: "收藏到星标"
+  unstar_note:
+    en: "Remove star"
+    zh-CN: "取消星标"
+  open_folder_gallery:
+    en: "Browse in gallery"
+    zh-CN: "在画廊中浏览"
+  empty_folder_hint:
+    en: "This folder has no notes yet."
+    zh-CN: "此目录暂无笔记。"
   move_to_folder:
     en: "Move to Folder…"
     zh-CN: "移动到文件夹…"
@@ -1083,6 +1113,84 @@ window:
     zh-CN: "• "
 
 shell:
+  quick_note_badge:
+    en: "Quick Note"
+    zh-CN: "随手记"
+  single_file_badge:
+    en: "Single File"
+    zh-CN: "单文件"
+  open_folder_as_workspace:
+    en: "Open Folder as Workspace"
+    zh-CN: "以 Workspace 打开所在目录"
+  move_to_workspace:
+    en: "Move to Workspace…"
+    zh-CN: "移入 Workspace…"
+  open_launcher:
+    en: "Workspace Launcher"
+    zh-CN: "打开启动台"
+  new_quick_note:
+    en: "New Quick Note"
+    zh-CN: "新建随手记"
+  quick_note_saved_toast:
+    en: "Saved to Inbox"
+    zh-CN: "已保存到随手记收件箱"
+  moved_to_workspace_toast:
+    en: "Moved to %{workspace} (%{media} media migrated)"
+    zh-CN: "已移入 %{workspace}（同步迁移 %{media} 个媒体资源）"
+  moved_to_workspace_no_media_toast:
+    en: "Moved to %{workspace}"
+    zh-CN: "已移入 %{workspace}"
+  move_modal_title:
+    en: "Move Note to Workspace"
+    zh-CN: "将笔记移入 Workspace"
+  move_modal_subtitle:
+    en: "Moves the note and migrates any referenced media into the target workspace's managed vault."
+    zh-CN: "自动将正文与引用的媒体资源同步迁移到目标工作区的统一媒体库，并无损更新链接。"
+  move_modal_target_workspace:
+    en: "Target Workspace"
+    zh-CN: "目标 Workspace"
+  move_modal_choose_workspace:
+    en: "Choose another folder…"
+    zh-CN: "选择其他文件夹…"
+  move_modal_subfolder:
+    en: "Subfolder (optional)"
+    zh-CN: "目标子目录（可选）"
+  move_modal_subfolder_placeholder:
+    en: "e.g. notes/reading (leave blank for root)"
+    zh-CN: "例如 notes/reading（留空则放在根目录）"
+  move_modal_filename:
+    en: "File name"
+    zh-CN: "文件名"
+  move_modal_confirm:
+    en: "Move Note"
+    zh-CN: "确认移入"
+  move_modal_no_workspace:
+    en: "Choose a target workspace first."
+    zh-CN: "请先选择目标 Workspace。"
+  move_modal_open_target:
+    en: "Switch to target workspace after moving"
+    zh-CN: "移入后切换到目标 Workspace"
+  location_siblings_empty:
+    en: "No sibling items"
+    zh-CN: "没有同级项目"
+  location_browse_folder:
+    en: "Browse folder in gallery"
+    zh-CN: "在画廊中浏览此目录"
+  tray_new_quick_note:
+    en: "New Quick Note"
+    zh-CN: "新建随手记"
+  tray_open_folder:
+    en: "Open Folder as Workspace…"
+    zh-CN: "打开文件夹为 Workspace…"
+  tray_open_file:
+    en: "Open Single File…"
+    zh-CN: "打开单个文件…"
+  tray_open_launcher:
+    en: "Open Launcher"
+    zh-CN: "打开启动台"
+  tray_quit:
+    en: "Quit Pica"
+    zh-CN: "退出 Pica"
   disk_conflict:
     en: "%{name} changed on disk. Your unsaved edits were kept."
     zh-CN: "%{name} 在磁盘上已被修改。你未保存的编辑已保留。"
@@ -1185,6 +1293,42 @@ shell:
     zh-CN: "Pica %{version}"
 
 welcome:
+  quick_note:
+    en: "New Quick Note"
+    zh-CN: "新建随手记"
+  quick_note_hint:
+    en: "Start writing immediately in a blank scratch note"
+    zh-CN: "立即打开空白随手记，稍后可一键连图带文移入工作区"
+  workspaces_title:
+    en: "Workspaces"
+    zh-CN: "工作区"
+  workspaces_empty:
+    en: "No recent workspaces yet. Open a folder to manage notes as a workspace."
+    zh-CN: "暂无最近打开的工作区。打开本地文件夹以工作区模式管理笔记。"
+  recent_files_title:
+    en: "Recent Single Files"
+    zh-CN: "最近单文件"
+  filter_placeholder:
+    en: "Filter workspaces…"
+    zh-CN: "筛选工作区…"
+  pin_workspace:
+    en: "Pin workspace"
+    zh-CN: "置顶工作区"
+  unpin_workspace:
+    en: "Unpin workspace"
+    zh-CN: "取消置顶"
+  open_file_single:
+    en: "Open File…"
+    zh-CN: "打开单个文件…"
+  new_blank_note:
+    en: "New Blank Note"
+    zh-CN: "新建空白笔记"
+  recent_in_workspace:
+    en: "Recently Edited"
+    zh-CN: "最近编辑"
+  quick_open_hint:
+    en: "Quick Open"
+    zh-CN: "快速跳转"
   title:
     en: "Welcome to Pica"
     zh-CN: "欢迎使用 Pica"
@@ -1408,6 +1552,36 @@ links:
     zh-CN: "文件不存在"
 
 settings:
+  launch_behavior:
+    en: "Launch behavior"
+    zh-CN: "启动时行为"
+  launch_behavior_description:
+    en: "Choose what opens when Pica starts without a file or folder argument."
+    zh-CN: "选择未指定文件或目录直接启动 Pica 时的默认界面。"
+  launch_launcher:
+    en: "Workspace Launcher"
+    zh-CN: "工作区启动台"
+  launch_resume_last:
+    en: "Reopen last workspace"
+    zh-CN: "恢复上次工作区"
+  launch_quick_note:
+    en: "New Quick Note"
+    zh-CN: "新建随手记"
+  inbox_directory:
+    en: "Quick Note inbox"
+    zh-CN: "随手记收件箱目录"
+  inbox_directory_description:
+    en: "Stores saved Quick Notes and their pasted media before you move them into a workspace. Leave blank for the default Documents/Pica/Inbox path."
+    zh-CN: "存放随手记正文及其粘贴的媒体文件，移入工作区时会自动连图带文迁移。留空则使用默认 Documents/Pica/Inbox 目录。"
+  inbox_directory_placeholder:
+    en: "Default (~/Documents/Pica/Inbox)"
+    zh-CN: "默认（~/Documents/Pica/Inbox）"
+  show_tray_icon:
+    en: "Menu bar icon"
+    zh-CN: "菜单栏常驻图标"
+  show_tray_icon_description:
+    en: "Keep a lightweight Pica icon in the system menu bar to summon Quick Notes or jump straight into a workspace."
+    zh-CN: "在系统菜单栏显示轻量 Pica 图标，随时唤起随手记或一键进入常用工作区。"
   section_export:
     en: "Export"
     zh-CN: "导出"
@@ -2684,6 +2858,24 @@ editor_drop:
     zh-CN: "%{name} 是文件夹，请拖入其中的文件。"
 
 quick_open:
+  placeholder_enhanced:
+    en: "Search by title, filename, path, or heading…"
+    zh-CN: "按标题、文件名、路径或章节标题搜索…"
+  preview_empty:
+    en: "Select a note to preview its opening lines."
+    zh-CN: "选中笔记即可预览正文开头与章节。"
+  preview_pdf:
+    en: "PDF document"
+    zh-CN: "PDF 文档"
+  section_starred:
+    en: "Starred"
+    zh-CN: "星标"
+  section_recent:
+    en: "Recent"
+    zh-CN: "最近打开"
+  section_results:
+    en: "Results"
+    zh-CN: "匹配结果"
   title:
     en: "Go to file"
     zh-CN: "转到文件"

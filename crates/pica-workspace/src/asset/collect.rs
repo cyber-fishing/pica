@@ -226,9 +226,9 @@ pub struct MediaCollectReport {
     pub pending_open_originals: Vec<String>,
 }
 
-struct DestinationSpan {
-    byte_range: Range<usize>,
-    decoded: String,
+pub(crate) struct DestinationSpan {
+    pub(crate) byte_range: Range<usize>,
+    pub(crate) decoded: String,
 }
 
 struct AnalyzedNote {
@@ -1368,7 +1368,7 @@ fn probe_importable_media(real: &Path) -> Option<(AssetKind, u64, &'static str)>
     Some((kind, meta.len(), ext))
 }
 
-fn collect_destination_spans(
+pub(crate) fn collect_destination_spans(
     tree: &SyntaxTree,
     rope: &Rope,
     source_text: &str,
@@ -1550,7 +1550,7 @@ fn find_html_attr_span(attrs: &str, name: &str) -> Option<(Range<usize>, String)
     None
 }
 
-fn split_local_destination(dest: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_local_destination(dest: &str) -> Option<(&str, &str)> {
     let trimmed = dest.trim();
     if trimmed.is_empty()
         || trimmed.contains("://")
@@ -1577,7 +1577,7 @@ fn split_local_destination(dest: &str) -> Option<(&str, &str)> {
     Some((path_part, suffix_part))
 }
 
-fn resolve_local_wp(note: &WorkspacePath, raw_path: &str) -> Option<WorkspacePath> {
+pub(crate) fn resolve_local_wp(note: &WorkspacePath, raw_path: &str) -> Option<WorkspacePath> {
     let decoded = decode_link_component_lossy(raw_path);
     let (mut parts, rel) = if let Some(from_root) = decoded.strip_prefix('/') {
         (Vec::new(), from_root)

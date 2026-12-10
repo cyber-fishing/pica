@@ -208,6 +208,26 @@ impl WindowState {
         isolated: bool,
         auxiliary: bool,
     ) -> Result<Self, WorkbenchError> {
+        Self::new_with_mode(
+            workspace,
+            key,
+            settings,
+            keybindings,
+            isolated,
+            auxiliary,
+            crate::workbench_host::WindowSessionMode::Workspace,
+        )
+    }
+
+    fn new_with_mode(
+        workspace: &WorkspaceSession,
+        key: &str,
+        settings: crate::settings::SharedSettings,
+        keybindings: crate::keybindings::SharedKeybindings,
+        isolated: bool,
+        auxiliary: bool,
+        mode: crate::workbench_host::WindowSessionMode,
+    ) -> Result<Self, WorkbenchError> {
         let applied = settings.borrow().applied().clone();
         Ok(Self {
             pane: WorkspacePane::new(),
@@ -243,7 +263,7 @@ impl WindowState {
             media_player_focus_index: None,
             display_scale: 1.0,
             last_system_dark: std::cell::Cell::new(false),
-            outline_inspector_open: true,
+            outline_inspector_open: mode.is_workspace(),
             outline_inspector_width: 224.0,
             scroll_progress_px: rune::Live::new(0.0),
             sidebar_width_live: rune::Live::new(applied.layout.sidebar_width.clamp(
@@ -255,8 +275,8 @@ impl WindowState {
             last_window_size: None,
             copied_code_block: None,
             snapshot_cache: RefCell::new(BTreeMap::new()),
-            sub: crate::workbench_host::WindowSubsystems::new(
-                workspace, &applied, isolated, auxiliary,
+            sub: crate::workbench_host::WindowSubsystems::new_with_mode(
+                workspace, &applied, isolated, auxiliary, mode,
             ),
         })
     }
@@ -707,11 +727,153 @@ impl WorkbenchState {
         })
     }
 
+    /// Opens a single standalone file in lightweight Single-File mode (no host-folder pollution).
+    pub(crate) fn open_single_file_with_ipc(
+        file: &Path,
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
+    ) -> Result<Self, WorkbenchError> {
+        Self::open_single_file_inner(
+            file,
+            crate::settings::user_settings(),
+            false,
+            single_instance,
+        )
+    }
+
+    /// Opens a single standalone file in isolated test mode.
+    #[cfg(test)]
+    pub(crate) fn open_single_file_for_tests(file: &Path) -> Result<Self, WorkbenchError> {
+        Self::open_single_file_inner(file, crate::settings::in_memory_session(), true, None)
+    }
+
+    fn open_single_file_inner(
+        file: &Path,
+        settings: crate::settings::SharedSettings,
+        isolated: bool,
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
+    ) -> Result<Self, WorkbenchError> {
+        let canonical = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+        let parent = canonical
+            .parent()
+            .ok_or_else(|| {
+                WorkbenchError::Workspace(pica_workspace::WorkspaceError::InvalidPath {
+                    path: canonical.clone(),
+                    reason: "file has no parent directory",
+                })
+            })?
+            .to_path_buf();
+        let file_name = canonical
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| {
+                WorkbenchError::Workspace(pica_workspace::WorkspaceError::InvalidPath {
+                    path: canonical.clone(),
+                    reason: "file name is not valid UTF-8",
+                })
+            })?
+            .to_owned();
+        let mode = crate::workbench_host::WindowSessionMode::SingleFile {
+            file_rel: file_name.clone(),
+        };
+        let mut state = Self::open_with_settings_and_mode(
+            parent,
+            settings,
+            isolated,
+            single_instance,
+            mode,
+            false,
+            Some(canonical),
+        )?;
+        if let Some(w) = state.windows.get_mut(MAIN_WINDOW_KEY) {
+            w.sub.pending_initial_file = Some(file_name);
+        }
+        Ok(state)
+    }
+
+    /// Opens a fresh blank Quick Note in the configured Inbox directory.
+    pub(crate) fn open_quick_note_with_ipc(
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
+    ) -> Result<Self, WorkbenchError> {
+        let settings = crate::settings::user_settings();
+        let custom_inbox = settings.borrow().applied().general.inbox_directory.clone();
+        let inbox_dir = pica_workspace::resolve_inbox_dir(&custom_inbox);
+        Self::open_quick_note_inner(&inbox_dir, settings, false, single_instance)
+    }
+
+    /// Opens an isolated Quick Note rooted at `inbox_dir` for unit/headless tests.
+    #[cfg(test)]
+    pub(crate) fn open_quick_note_for_tests(inbox_dir: &Path) -> Result<Self, WorkbenchError> {
+        Self::open_quick_note_inner(inbox_dir, crate::settings::in_memory_session(), true, None)
+    }
+
+    fn open_quick_note_inner(
+        inbox_dir: &Path,
+        settings: crate::settings::SharedSettings,
+        isolated: bool,
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
+    ) -> Result<Self, WorkbenchError> {
+        std::fs::create_dir_all(inbox_dir).map_err(|source| {
+            WorkbenchError::Workspace(pica_workspace::WorkspaceError::Io {
+                path: inbox_dir.to_path_buf(),
+                source,
+            })
+        })?;
+        let note_rel = pica_workspace::next_quick_note_filename(inbox_dir);
+        let note_abs = inbox_dir.join(&note_rel);
+        std::fs::write(&note_abs, "").map_err(|source| {
+            WorkbenchError::Workspace(pica_workspace::WorkspaceError::Io {
+                path: note_abs.clone(),
+                source,
+            })
+        })?;
+        let mode = crate::workbench_host::WindowSessionMode::QuickNote {
+            note_rel: note_rel.clone(),
+            touched: false,
+        };
+        let mut state = Self::open_with_settings_and_mode(
+            inbox_dir,
+            settings,
+            isolated,
+            single_instance,
+            mode,
+            false,
+            None,
+        )?;
+        let id = state.open_markdown(&note_rel)?;
+        let _ = state.route(MAIN_WINDOW_KEY, |w| {
+            w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+            if let Some(pane) = w.window.sub.dock.active_mut() {
+                pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
+            }
+        });
+        Ok(state)
+    }
+
     fn open_with_settings(
         root: impl AsRef<Path>,
         settings: crate::settings::SharedSettings,
         isolated: bool,
         single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
+    ) -> Result<Self, WorkbenchError> {
+        Self::open_with_settings_and_mode(
+            root,
+            settings,
+            isolated,
+            single_instance,
+            crate::workbench_host::WindowSessionMode::Workspace,
+            true,
+            None,
+        )
+    }
+
+    fn open_with_settings_and_mode(
+        root: impl AsRef<Path>,
+        settings: crate::settings::SharedSettings,
+        isolated: bool,
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
+        mode: crate::workbench_host::WindowSessionMode,
+        record_folder_recent: bool,
+        record_file_recent: Option<std::path::PathBuf>,
     ) -> Result<Self, WorkbenchError> {
         let applied = settings.borrow().applied().clone();
         let workspace = crate::ipc_mcp_host::LiveWorkspace::open(
@@ -721,22 +883,33 @@ impl WorkbenchState {
             applied.mcp.allow_agent_review,
         )?;
         let app = crate::workbench_host::AppSubsystems::new(&applied, isolated, single_instance);
-        let mut window = WindowState::new(
+        let mut window = WindowState::new_with_mode(
             &workspace,
             MAIN_WINDOW_KEY,
             settings.clone(),
             app.keybindings.clone(),
             isolated,
             false,
+            mode.clone(),
         )?;
         if !isolated {
-            window.sub.session_persistence.record_recent(
-                workspace.root().to_path_buf(),
-                pica_settings::RecentKind::Folder,
-            );
+            if record_folder_recent {
+                window.sub.session_persistence.record_recent(
+                    workspace.root().to_path_buf(),
+                    pica_settings::RecentKind::Folder,
+                );
+            }
+            if let Some(file_path) = record_file_recent {
+                window
+                    .sub
+                    .session_persistence
+                    .record_recent(file_path, pica_settings::RecentKind::File);
+            }
         }
         let mut pool = std::collections::BTreeSet::new();
-        pool.insert(workspace.root().to_path_buf());
+        if mode.is_workspace() {
+            pool.insert(workspace.root().to_path_buf());
+        }
         Ok(Self {
             workspace,
             has_workspace: true,
@@ -766,6 +939,23 @@ impl WorkbenchState {
 
     /// Switches the active workspace directory unconditionally (after dirty prompt resolution).
     pub(crate) fn force_switch_workspace(&mut self, folder: &Path) -> Result<(), WorkbenchError> {
+        self.force_switch_workspace_with_mode(
+            folder,
+            crate::workbench_host::WindowSessionMode::Workspace,
+            true,
+            None,
+        )
+    }
+
+    /// Switches the active workspace root with an explicit [`crate::workbench_host::WindowSessionMode`],
+    /// controlling whether the folder or a standalone file is recorded in user recents.
+    pub(crate) fn force_switch_workspace_with_mode(
+        &mut self,
+        folder: &Path,
+        mode: crate::workbench_host::WindowSessionMode,
+        record_folder_recent: bool,
+        record_file_recent: Option<std::path::PathBuf>,
+    ) -> Result<(), WorkbenchError> {
         let applied = self.settings.borrow().applied().clone();
         let next_workspace = crate::ipc_mcp_host::LiveWorkspace::open(
             folder,
@@ -778,25 +968,86 @@ impl WorkbenchState {
         }
         self.workspace = next_workspace;
         self.has_workspace = true;
-        self.workspace_pool
-            .insert(self.workspace.root().to_path_buf());
+        if mode.is_workspace() {
+            self.workspace_pool
+                .insert(self.workspace.root().to_path_buf());
+        }
         self.app.islands.clear_all();
         let keys: Vec<String> = self.windows.keys().cloned().collect();
         for key in keys {
             let auxiliary = key != MAIN_WINDOW_KEY;
-            let mut next_win = WindowState::new(
+            let mut next_win = WindowState::new_with_mode(
                 &self.workspace,
                 &key,
                 self.settings.clone(),
                 self.app.keybindings.clone(),
                 self.isolated,
                 auxiliary,
+                mode.clone(),
             )?;
             if !self.isolated && !auxiliary {
-                next_win.sub.session_persistence.record_recent(
-                    self.workspace.root().to_path_buf(),
-                    pica_settings::RecentKind::Folder,
-                );
+                if record_folder_recent {
+                    next_win.sub.session_persistence.record_recent(
+                        self.workspace.root().to_path_buf(),
+                        pica_settings::RecentKind::Folder,
+                    );
+                }
+                if let Some(file_path) = record_file_recent.as_ref() {
+                    next_win
+                        .sub
+                        .session_persistence
+                        .record_recent(file_path.clone(), pica_settings::RecentKind::File);
+                }
+            }
+            if let Some(waker) = self.search_waker.clone() {
+                next_win.search_host.install_waker(waker.clone());
+                next_win.settings_panel.install_waker(waker.clone());
+                next_win.sub.install_waker(waker);
+            }
+            self.windows.insert(key, next_win);
+        }
+        Ok(())
+    }
+
+    /// Returns the window to the Workspace Launcher (Welcome) screen.
+    pub(crate) fn return_to_launcher(&mut self) -> Result<(), WorkbenchError> {
+        let placeholder = std::env::temp_dir().join(format!(
+            "pica-welcome-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::create_dir_all(&placeholder);
+        let applied = self.settings.borrow().applied().clone();
+        let next_workspace = crate::ipc_mcp_host::LiveWorkspace::open(
+            &placeholder,
+            WorkspaceConfig::default(),
+            crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
+            applied.mcp.allow_agent_review,
+        )?;
+        if let Some(old_placeholder) = self.welcome_placeholder.replace(placeholder) {
+            let _ = std::fs::remove_dir_all(old_placeholder);
+        }
+        self.workspace = next_workspace;
+        self.has_workspace = false;
+        self.app.islands.clear_all();
+        let keys: Vec<String> = self.windows.keys().cloned().collect();
+        for key in keys {
+            let auxiliary = key != MAIN_WINDOW_KEY;
+            let mut next_win = WindowState::new_with_mode(
+                &self.workspace,
+                &key,
+                self.settings.clone(),
+                self.app.keybindings.clone(),
+                self.isolated,
+                auxiliary,
+                crate::workbench_host::WindowSessionMode::Workspace,
+            )?;
+            if !self.isolated {
+                next_win.sub.session_persistence =
+                    crate::persistence::SessionPersistence::load_user_welcome();
+                next_win.sub.pending_startup_session = None;
             }
             if let Some(waker) = self.search_waker.clone() {
                 next_win.search_host.install_waker(waker.clone());

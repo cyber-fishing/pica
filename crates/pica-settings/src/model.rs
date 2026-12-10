@@ -271,16 +271,67 @@ pub trait SettingsSectionModel {
     }
 }
 
-/// Application-wide preferences that belong to no other section.
+/// What Pica opens when launched without an explicit folder or file argument.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchBehavior {
+    /// Open the lightweight Workspace Launcher (JetBrains-style workspace picker
+    /// with one-click Quick Note).
+    #[default]
+    Launcher,
+    /// Resume the most recently opened Workspace folder (falls back to Launcher
+    /// when no recent workspace exists).
+    ResumeLast,
+    /// Open straight into a distraction-free Quick Note scratchpad in the Inbox.
+    QuickNote,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+/// Application-wide preferences that belong to no other section.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GeneralSettings {
     /// The interface language.
     pub language: Language,
+    /// Startup target when launched without explicit file/folder arguments.
+    pub launch_behavior: LaunchBehavior,
+    /// Optional custom directory for Quick Note Inbox files (empty = platform
+    /// default `~/Documents/Pica/Inbox`).
+    pub inbox_directory: String,
+    /// Whether to show Pica's quick-access icon in the OS menu bar / system tray.
+    #[serde(default = "default_true")]
+    pub show_tray_icon: bool,
+}
+
+impl Default for GeneralSettings {
+    fn default() -> Self {
+        Self {
+            language: Language::default(),
+            launch_behavior: LaunchBehavior::default(),
+            inbox_directory: String::new(),
+            show_tray_icon: true,
+        }
+    }
 }
 
 impl SettingsSectionModel for GeneralSettings {
     const KEY: &'static str = "general";
+
+    fn validate(&self) -> Result<(), SettingsError> {
+        let dir = self.inbox_directory.trim();
+        if !dir.is_empty()
+            && (dir.chars().any(char::is_control) || !std::path::Path::new(dir).is_absolute())
+        {
+            return Err(SettingsError::InvalidValue {
+                field: "general.inbox_directory",
+                reason: "must be empty or an absolute directory path",
+            });
+        }
+        Ok(())
+    }
 }
 
 /// Window and component appearance preferences.

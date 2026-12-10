@@ -2,6 +2,7 @@
 //! places opened recently. It lives next to the user data, apart from
 //! `settings.toml`, and is disposable: a corrupt file loads as empty.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,13 @@ pub struct AppState {
     /// The last window frame, if one was recorded.
     pub window: Option<WindowFrame>,
     recents: Vec<RecentEntry>,
+    /// User-pinned workspace folders shown first in the Launcher & tray menu.
+    #[serde(default)]
+    pinned_workspaces: Vec<PathBuf>,
+    /// Per-workspace user-pinned/starred relative Markdown paths shown at the top
+    /// of the Files sidebar and Quick Open.
+    #[serde(default)]
+    pinned_notes: BTreeMap<PathBuf, Vec<String>>,
 }
 
 impl Default for AppState {
@@ -55,6 +63,8 @@ impl Default for AppState {
             keep_file: false,
             window: None,
             recents: Vec::new(),
+            pinned_workspaces: Vec::new(),
+            pinned_notes: BTreeMap::new(),
         }
     }
 }
@@ -87,6 +97,11 @@ impl AppState {
         let mut state = toml::from_str::<Self>(&input).unwrap_or_default();
         state.recents.retain(|entry| entry.path.is_absolute());
         state.recents.truncate(RECENT_LIMIT);
+        state.pinned_workspaces.retain(|path| path.is_absolute());
+        state.pinned_notes.retain(|root, notes| {
+            notes.retain(|rel| !rel.trim().is_empty());
+            root.is_absolute() && !notes.is_empty()
+        });
         state
     }
 
@@ -135,6 +150,114 @@ impl AppState {
     #[must_use]
     pub fn last_existing(&self) -> Option<&RecentEntry> {
         self.recents.iter().find(|entry| entry.path.exists())
+    }
+
+    /// The most recent existing workspace folder (ignoring standalone recent files).
+    #[must_use]
+    pub fn last_existing_workspace(&self) -> Option<&RecentEntry> {
+        self.recents
+            .iter()
+            .find(|entry| entry.kind == RecentKind::Folder && entry.path.is_dir())
+    }
+
+    /// All recent workspace folders, newest first.
+    pub fn recent_workspaces(&self) -> impl Iterator<Item = &RecentEntry> {
+        self.recents
+            .iter()
+            .filter(|entry| entry.kind == RecentKind::Folder)
+    }
+
+    /// All recent standalone files, newest first.
+    pub fn recent_files(&self) -> impl Iterator<Item = &RecentEntry> {
+        self.recents
+            .iter()
+            .filter(|entry| entry.kind == RecentKind::File)
+    }
+
+    /// Pinned workspace folders in user-pinned order.
+    #[must_use]
+    pub fn pinned_workspaces(&self) -> &[PathBuf] {
+        &self.pinned_workspaces
+    }
+
+    /// Returns whether `path` is pinned as a favorite workspace.
+    #[must_use]
+    pub fn is_workspace_pinned(&self, path: &Path) -> bool {
+        self.pinned_workspaces.iter().any(|p| p == path)
+    }
+
+    /// Toggles pin state for workspace folder `path`; returns the new pinned state.
+    pub fn toggle_pinned_workspace(&mut self, path: PathBuf) -> bool {
+        if path.to_str().is_none() || !path.is_absolute() {
+            return false;
+        }
+        if let Some(pos) = self.pinned_workspaces.iter().position(|p| p == &path) {
+            self.pinned_workspaces.remove(pos);
+            false
+        } else {
+            self.pinned_workspaces.push(path);
+            true
+        }
+    }
+
+    /// Starred/pinned note relative paths for `workspace_root`.
+    #[must_use]
+    pub fn pinned_notes(&self, workspace_root: &Path) -> &[String] {
+        self.pinned_notes
+            .get(workspace_root)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns whether `rel` is starred in `workspace_root`.
+    #[must_use]
+    pub fn is_note_pinned(&self, workspace_root: &Path, rel: &str) -> bool {
+        self.pinned_notes(workspace_root)
+            .iter()
+            .any(|item| item == rel)
+    }
+
+    /// Toggles star state for note `rel` in `workspace_root`; returns the new starred state.
+    pub fn toggle_pinned_note(&mut self, workspace_root: &Path, rel: &str) -> bool {
+        if !workspace_root.is_absolute() || workspace_root.to_str().is_none() || rel.is_empty() {
+            return false;
+        }
+        let list = self
+            .pinned_notes
+            .entry(workspace_root.to_path_buf())
+            .or_default();
+        if let Some(pos) = list.iter().position(|item| item == rel) {
+            list.remove(pos);
+            if list.is_empty() {
+                self.pinned_notes.remove(workspace_root);
+            }
+            false
+        } else {
+            list.insert(0, rel.to_owned());
+            true
+        }
+    }
+
+    /// Updates a starred note's relative path when renamed or moved within a workspace.
+    pub fn rename_pinned_note(&mut self, workspace_root: &Path, old_rel: &str, new_rel: &str) {
+        if let Some(list) = self.pinned_notes.get_mut(workspace_root) {
+            for item in list.iter_mut() {
+                if item == old_rel {
+                    *item = new_rel.to_owned();
+                }
+            }
+            let mut seen = std::collections::HashSet::new();
+            list.retain(|item| seen.insert(item.clone()));
+        }
+    }
+
+    /// Removes a deleted note from a workspace's starred list.
+    pub fn remove_pinned_note(&mut self, workspace_root: &Path, rel: &str) {
+        if let Some(list) = self.pinned_notes.get_mut(workspace_root) {
+            list.retain(|item| item != rel);
+            if list.is_empty() {
+                self.pinned_notes.remove(workspace_root);
+            }
+        }
     }
 }
 
