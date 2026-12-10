@@ -99,7 +99,7 @@ impl AgentChange {
     pub fn client(&self) -> Option<&str> {
         match &self.origin {
             TransactionOrigin::Agent { client } => Some(client),
-            TransactionOrigin::User => None,
+            TransactionOrigin::User | TransactionOrigin::Plugin { .. } => None,
         }
     }
 }

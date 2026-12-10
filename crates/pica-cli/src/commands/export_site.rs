@@ -116,6 +116,7 @@ pub(super) fn print_unmatched(out: &mut dyn Write, unmatched: &[String]) -> Resu
 ///
 /// The workspace-open failure, or an export, output-folder or runtime failure.
 pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
+    super::plugins::ensure_plugin_allowed("site_publishing")?;
     let job = site_job(&args.build, args.output.clone())?;
     if args.dry_run {
         let plan = job.plan()?;

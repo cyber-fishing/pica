@@ -19,6 +19,7 @@ use crate::output::{escape_control, write_line};
 ///
 /// Returns a path, decode, concurrent modification or output error.
 pub fn run(args: &FormatArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
+    super::plugins::ensure_plugin_allowed("formatter")?;
     if !args.write && !args.check && !args.dry_run && !args.json && args.paths.len() != 1 {
         return Err(CliError::Usage(
             "formatting multiple files requires --check, --dry-run, or --write".to_owned(),

@@ -627,9 +627,22 @@ impl PluginSettings {
         self.0.get(id).copied().unwrap_or(id == "backup_sync")
     }
 
+    /// Returns the user's explicit preference for `id`, or `None` when not
+    /// explicitly configured in `settings.toml`.
+    #[must_use]
+    pub fn explicit_enabled(&self, id: &str) -> Option<bool> {
+        self.0.get(id).copied()
+    }
+
     /// Records a preference without changing any other plugin's choice.
     pub fn set_enabled(&mut self, id: &str, enabled: bool) {
         self.0.insert(id.to_owned(), enabled);
+    }
+
+    /// Read-only view of every explicitly stored plugin toggle.
+    #[must_use]
+    pub fn entries(&self) -> &BTreeMap<String, bool> {
+        &self.0
     }
 }
 

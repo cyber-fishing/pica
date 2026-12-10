@@ -32,6 +32,8 @@ pub enum Command {
     Prompt(PromptArgs),
     /// Validate, publish, version, open, and diff pure-Markdown artifacts.
     Artifact(ArtifactArgs),
+    /// List, enable, or disable official plugins, Layer 0 packs, and Layer 1 sandbox plugins.
+    Plugins(PluginsArgs),
     /// Read and edit Markdown documents via Pica's lossless CST (live-first, headless fallback).
     Doc(DocArgs),
     /// Inspect and decide pending Agent Review Center proposals in the running desktop.
@@ -339,6 +341,46 @@ pub enum UiAction {
         /// UTF-8 byte offset inside the document.
         #[arg(long)]
         offset: Option<usize>,
+    },
+}
+
+/// Arguments of `pica plugins`.
+#[derive(Debug, Args)]
+pub struct PluginsArgs {
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Override the user config directory containing `settings.toml` (defaults to `PICA_CONFIG_DIR` or platform config dir).
+    #[arg(long, global = true, value_name = "DIR")]
+    pub config_dir: Option<PathBuf>,
+    /// Override the Unix IPC socket directory for live desktop notification.
+    #[arg(long, global = true, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+    /// Plugin action to run.
+    #[command(subcommand)]
+    pub action: PluginsAction,
+}
+
+/// Plugin management subcommands (`pica plugins ...`).
+#[derive(Debug, Subcommand)]
+pub enum PluginsAction {
+    /// List official built-in plugins, Layer 0 TOML packs, and Layer 1 sandbox plugins.
+    List {
+        /// Optional workspace directory to also scan `.pica-packs/`.
+        #[arg(long, value_name = "DIR")]
+        workspace: Option<PathBuf>,
+    },
+    /// Enable a plugin or Layer 0 pack in `settings.toml`.
+    Enable {
+        /// Stable plugin or pack identifier.
+        #[arg(value_name = "ID")]
+        id: String,
+    },
+    /// Disable a plugin or Layer 0 pack in `settings.toml`.
+    Disable {
+        /// Stable plugin or pack identifier.
+        #[arg(value_name = "ID")]
+        id: String,
     },
 }
 

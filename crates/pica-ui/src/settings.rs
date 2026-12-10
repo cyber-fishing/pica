@@ -34,6 +34,8 @@ use pica_settings::{
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
+use pica_workbench::plugin_host::{PluginHost, PluginSummary};
+use pica_workbench::plugin_packs::PackRegistry;
 use rune::{
     Color, Cx, El, InputMode, LiveRegion, Orientation, ScrollSpec, ShortcutError, TextEdit,
     TextStyle, Waker, col, el, icon, row, text, text_input,
@@ -636,6 +638,8 @@ pub(crate) struct SettingsPanel {
     recorders_generation: u64,
     pending_conflict: Option<(String, KeyChord, String)>,
     expanded_plugin: Option<&'static str>,
+    pack_registry: PackRegistry,
+    plugin_host: PluginHost,
     export_health: ExportHealthState,
     update_check: UpdateCheckState,
     feishu_probe: FeishuProbeState,
@@ -707,6 +711,11 @@ impl SettingsPanel {
             let kb = keybindings.borrow();
             (build_recorders(&kb), kb.generation())
         };
+        let mut pack_registry = PackRegistry::new();
+        if !cfg!(test) {
+            let _ = pack_registry.reload(None, None, &committed.plugins);
+        }
+        let plugin_host = PluginHost::with_builtin_samples(&committed.plugins);
         let (async_tx, async_rx) = mpsc::channel();
         Self {
             owner: owner.into(),
@@ -744,6 +753,8 @@ impl SettingsPanel {
             recorders_generation,
             pending_conflict: None,
             expanded_plugin: None,
+            pack_registry,
+            plugin_host,
             export_health: ExportHealthState::Unchecked,
             update_check: UpdateCheckState::Idle,
             feishu_probe: FeishuProbeState::Idle,
@@ -1912,6 +1923,73 @@ impl SettingsPanel {
         {
             self.active_section = None;
         }
+        self.preview_draft()
+    }
+
+    /// Read-only view of discovered Layer 0 declarative TOML extension packs.
+    pub(crate) fn pack_registry(&self) -> &PackRegistry {
+        &self.pack_registry
+    }
+
+    /// Mutable access to the Layer 0 declarative pack registry.
+    #[cfg(test)]
+    pub(crate) fn pack_registry_mut(&mut self) -> &mut PackRegistry {
+        &mut self.pack_registry
+    }
+
+    /// Reloads Layer 0 declarative packs from `<config_dir>/packs/` and
+    /// optional `<workspace>/.pica-packs/`.
+    pub(crate) fn reload_plugin_packs(
+        &mut self,
+        config_dir: Option<&std::path::Path>,
+        workspace_root: Option<&std::path::Path>,
+    ) {
+        let _ = self
+            .pack_registry
+            .reload(config_dir, workspace_root, &self.draft.plugins);
+    }
+
+    /// Toggles a Layer 0 declarative pack immediately (freeing memory on
+    /// disable or hot-reloading on enable) and records the toggle in `[plugins]`.
+    pub(crate) fn set_pack_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        if let Err(err) = self.pack_registry.set_enabled(id, enabled) {
+            self.reject(err.to_string());
+            return false;
+        }
+        self.draft.plugins.set_enabled(id, enabled);
+        self.preview_draft()
+    }
+
+    /// Snapshots of all registered Layer 1 sandboxed plugins with live metrics.
+    pub(crate) fn sandbox_plugin_summaries(&self) -> Vec<PluginSummary> {
+        self.plugin_host.summaries()
+    }
+
+    /// Most recent declarative native UI output for Layer 1 plugin `id`, if any.
+    pub(crate) fn sandbox_last_ui(
+        &self,
+        id: &str,
+    ) -> Option<&pica_workbench::plugin_host::PluginUiNode> {
+        self.plugin_host
+            .last_response(id)
+            .and_then(|res| res.ui.as_ref())
+    }
+
+    /// Mutable access to the Layer 1 sandbox host (for tests and live invokes).
+    #[cfg(test)]
+    pub(crate) fn plugin_host_mut(&mut self) -> &mut PluginHost {
+        &mut self.plugin_host
+    }
+
+    /// Toggles a Layer 1 sandbox plugin immediately (unloading its worker and
+    /// freeing memory to `0 B` when disabled, or resetting pause state when
+    /// re-enabled) and records the toggle in `[plugins]`.
+    pub(crate) fn set_sandbox_plugin_enabled(&mut self, id: &str, enabled: bool) -> bool {
+        if let Err(err) = self.plugin_host.set_enabled(id, enabled) {
+            self.reject(err.to_string());
+            return false;
+        }
+        self.draft.plugins.set_enabled(id, enabled);
         self.preview_draft()
     }
 
@@ -3135,6 +3213,103 @@ mod tests {
                 .templates
                 .len(),
             4
+        );
+    }
+
+    #[test]
+    fn plugins_section_displays_layer0_packs_layer1_metrics_and_frees_memory_on_disable() {
+        let session = session();
+        let mut p = panel("main", &session);
+        p.set_active_section(Some(SettingsSection::Plugins));
+
+        // Load a Layer 0 declarative pack in memory and invoke both Layer 1 sample plugins.
+        let pack = pica_settings::PackManifest::parse_toml(
+            r#"
+id = "pack.test-observability"
+name = "Test Pack"
+version = "1.0.0"
+description = "Declarative test pack."
+layer = 0
+permissions = ["snippets"]
+
+[[snippets]]
+trigger = "hi"
+title = "Greeting"
+body = "Hello Pica"
+"#,
+        )
+        .unwrap();
+        p.pack_registry_mut().register_in_memory(
+            pack,
+            pica_workbench::plugin_packs::PackSource::Workspace,
+            std::path::PathBuf::from("test/pica-pack.toml"),
+            true,
+        );
+        let card_res = p
+            .plugin_host_mut()
+            .render_fenced_block("callout-card", "title: Metrics OK\nNative Rune card.")
+            .unwrap()
+            .expect("callout-card output");
+        let stats_res = p
+            .plugin_host_mut()
+            .render_panel(
+                pica_workbench::plugin_host::SAMPLE_DOC_STATS_ID,
+                pica_workbench::plugin_host::DocumentSnapshot::new(
+                    "note.md",
+                    pica_buffer::Revision::new(1),
+                    "# Hello\n\n测试正文内容\n",
+                ),
+            )
+            .unwrap();
+
+        // Render both declarative PluginUiNode outputs natively with Rune (zero WebView).
+        let theme = WorkbenchTheme::new(false);
+        let _card_el = crate::plugins::render_plugin_ui_node(card_res.ui.as_ref().unwrap(), theme);
+        let _stats_el =
+            crate::plugins::render_plugin_ui_node(stats_res.ui.as_ref().unwrap(), theme);
+
+        let mut rt = runtime(p);
+        let pack_metrics = element(&rt, "settings-pack-metrics-pack.test-observability");
+        assert!(
+            pack_metrics
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("1.0.0") && t.contains("ms")),
+            "expected pack metrics text, got {:?}",
+            pack_metrics.text
+        );
+        let sandbox_metrics = element(&rt, "settings-sandbox-metrics-pica.sample.callout-card");
+        assert!(
+            sandbox_metrics
+                .text
+                .as_deref()
+                .is_some_and(|t| t.contains("P95") && t.contains("Timeouts 0")),
+            "expected sandbox metrics text, got {:?}",
+            sandbox_metrics.text
+        );
+
+        // One-click disable immediately releases memory for both Layer 0 pack and Layer 1 plugin.
+        assert!(
+            rt.state
+                .panel
+                .set_pack_enabled("pack.test-observability", false)
+        );
+        assert_eq!(rt.state.panel.pack_registry().total_memory_bytes(), 0);
+        assert!(rt.state.panel.set_sandbox_plugin_enabled(
+            pica_workbench::plugin_host::SAMPLE_CALLOUT_CARD_ID,
+            false
+        ));
+        let disabled_summary = rt
+            .state
+            .panel
+            .sandbox_plugin_summaries()
+            .into_iter()
+            .find(|s| s.manifest.id == pica_workbench::plugin_host::SAMPLE_CALLOUT_CARD_ID)
+            .unwrap();
+        assert_eq!(disabled_summary.metrics.memory_bytes, 0);
+        assert_eq!(
+            disabled_summary.metrics.status,
+            pica_workbench::plugin_host::PluginRuntimeStatus::Disabled
         );
     }
 }

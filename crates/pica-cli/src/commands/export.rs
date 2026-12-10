@@ -42,6 +42,7 @@ fn pandoc_format(target: TargetFormat) -> Option<ExportFormat> {
 ///
 /// Returns a read, decode, output or [`pica_export::ExportError`] failure.
 pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
+    super::plugins::ensure_plugin_allowed("document_export")?;
     let (tree, text) = load(&args.input)?;
     let Some(format) = pandoc_format(args.to) else {
         let options = AstOptions {

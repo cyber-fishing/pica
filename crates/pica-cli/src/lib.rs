@@ -14,9 +14,9 @@ pub use cli::{
     ArtifactAction, ArtifactArgs, BackupAction, BackupArgs, CallArgs, CheckArgs, CleanArgs, Cli,
     Command, ConflictPolicyArg, ControlConnArgs, DaemonAction, DaemonArgs, DocAction, DocArgs,
     ExportArgs, ExportSiteArgs, FormatArgs, MetadataAction, MetadataArgs, ModeArg, OpenArgs,
-    OutputFormat, ProjectionArg, PromptAction, PromptArgs, ProposalAction, ProposalArgs,
-    PublishSiteArgs, SearchArgs, SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction,
-    StyleArgs, TargetFormat, UiAction, UiArgs, WatchArgs,
+    OutputFormat, PluginsAction, PluginsArgs, ProjectionArg, PromptAction, PromptArgs,
+    ProposalAction, ProposalArgs, PublishSiteArgs, SearchArgs, SectionOpArg, SiteBuildArgs,
+    SiteTheme, StatusArgs, StyleAction, StyleArgs, TargetFormat, UiAction, UiArgs, WatchArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -42,6 +42,7 @@ pub fn run(
         Command::Style(args) => commands::style::run(args, output),
         Command::Prompt(args) => commands::prompt::run(args, output),
         Command::Artifact(args) => commands::artifact::run(args, input, output),
+        Command::Plugins(args) => commands::plugins::run(args, output),
         Command::Doc(args) => commands::control::run_doc(args, input, output),
         Command::Proposal(args) => commands::control::run_proposal(args, output),
         Command::Call(args) => commands::control::run_call(args, output),

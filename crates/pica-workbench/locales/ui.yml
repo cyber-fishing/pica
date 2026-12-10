@@ -2137,6 +2137,51 @@ settings:
   plugin_workspace_tools_use:
     en: "Outline and Search in the sidebar"
     zh-CN: "左侧的大纲和搜索"
+  plugins_layer0_title:
+    en: "Layer 0 Declarative Packs"
+    zh-CN: "第 0 层：声明式配置包（TOML）"
+  plugins_layer0_description:
+    en: "Zero-code TOML packs from packs/ or .pica-packs/ (themes, snippets, templates, export presets; < 1 MB memory)."
+    zh-CN: "从 packs/ 或 .pica-packs/ 加载的零代码 TOML 包（主题、快捷片段、模板、导出预设；内存 < 1 MB）。"
+  plugins_layer0_empty:
+    en: "No Layer 0 packs installed. Drop a pica-pack.toml into packs/ or .pica-packs/ to activate immediately."
+    zh-CN: "暂未安装第 0 层配置包。将 pica-pack.toml 放入 packs/ 或工作区 .pica-packs/ 即可立即生效。"
+  plugins_layer0_reload:
+    en: "Reload packs"
+    zh-CN: "重新加载"
+  plugins_layer1_title:
+    en: "Layer 1 Sandboxed Plugins"
+    zh-CN: "第 1 层：后台沙箱插件"
+  plugins_layer1_description:
+    en: "Isolated background worker plugins with native Rune UI, <= 500 ms watchdog abort, and 3-strike auto-pause."
+    zh-CN: "独立后台线程沙箱插件，使用原生 Rune 界面协议、<= 500 ms 看门狗熔断与连续 3 次失败自动暂停。"
+  plugins_status_paused:
+    en: "Auto-paused"
+    zh-CN: "已自动暂停"
+  plugins_status_slow:
+    en: "Slow (>100ms)"
+    zh-CN: "较慢 (>100ms)"
+  plugins_status_healthy:
+    en: "Healthy"
+    zh-CN: "正常"
+  plugins_status_disabled:
+    en: "Disabled · 0 B"
+    zh-CN: "已停用 · 0 B"
+  plugins_resume:
+    en: "Re-enable"
+    zh-CN: "重新启用"
+  plugins_metrics_line:
+    en: "Load %{load_ms} ms · Avg %{avg_ms} ms · P95 %{p95_ms} ms · Max %{max_ms} ms · Mem %{memory} · Timeouts %{timeouts}"
+    zh-CN: "加载 %{load_ms} ms · 平均 %{avg_ms} ms · P95 %{p95_ms} ms · 最大 %{max_ms} ms · 内存 %{memory} · 超时 %{timeouts}"
+  plugins_pack_metrics_line:
+    en: "v%{version} · %{source} · Load %{load_ms} ms · Mem %{memory} · %{snippets} snippets · %{templates} templates · %{presets} presets"
+    zh-CN: "v%{version} · %{source} · 加载 %{load_ms} ms · 内存 %{memory} · %{snippets} 片段 · %{templates} 模板 · %{presets} 预设"
+  plugins_pack_source_user:
+    en: "User"
+    zh-CN: "用户目录"
+  plugins_pack_source_workspace:
+    en: "Workspace"
+    zh-CN: "工作区"
   plugin_media_preview:
     en: "Media Preview"
     zh-CN: "媒体预览"
