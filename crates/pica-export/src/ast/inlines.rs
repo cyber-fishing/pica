@@ -146,6 +146,10 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
             SyntaxKind::Emphasis => acc.push(node::emph(self.children_of(inline))),
             SyntaxKind::Strong => acc.push(node::strong(self.children_of(inline))),
             SyntaxKind::Strikethrough => acc.push(node::strikeout(self.children_of(inline))),
+            SyntaxKind::Highlight => acc.push(node::span(
+                node::attr("", &["mark"], &[]),
+                self.children_of(inline),
+            )),
             SyntaxKind::Superscript => acc.push(node::superscript(self.children_of(inline))),
             SyntaxKind::Subscript => acc.push(node::subscript(self.children_of(inline))),
             SyntaxKind::CodeSpan => {

@@ -173,6 +173,8 @@ pub enum SyntaxKind {
     Strong,
     /// GFM strikethrough (`~x~`, `~~x~~`).
     Strikethrough,
+    /// Highlighted mark (`==x==`).
+    Highlight,
     /// Superscript (`^x^`).
     Superscript,
     /// Subscript (`~x~` when the subscript extension claims it).

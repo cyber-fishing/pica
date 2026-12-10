@@ -1419,18 +1419,15 @@ fn menu_action_row<S: 'static>(
     }
 
     if item.enabled {
-        let hover_op = item.op.clone();
-        let on_hover = Rc::clone(&callbacks.on_hover_op);
         let focus_op = item.op.clone();
         let on_focus = Rc::clone(&callbacks.on_hover_op);
         let apply_op = item.op.clone();
         let on_apply = Rc::clone(&callbacks.on_apply_op);
         let on_close = Rc::clone(&callbacks.on_close_menu);
 
+        // Paint hover purely via Rune `.hover(...)` without committing `view()` on every
+        // menu item crossed by the pointer; keyboard focus keeps structural previews active.
         row_el = row_el
-            .on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| {
-                on_hover(s, inside.then(|| hover_op.clone()), tx);
-            })
             .on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
                 on_focus(s, focused.then(|| focus_op.clone()), tx);
             })

@@ -35,6 +35,9 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
         if !event.mods.shift {
             let table_handled = state
                 .route(&key, |window| {
+                    if window.is_read_only() {
+                        return None;
+                    }
                     window.touch_caret(tx.clock());
                     let id = window.active_document()?;
                     let pane_id = window.window.pane.pane(id)?;
@@ -96,7 +99,7 @@ pub fn paste<S: WindowHost>(state: &mut S, text: &str, tx: &mut Tx) {
 pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, tx: &mut Tx) {
     let key = S::event_key(tx).to_owned();
     state.route(&key, |state| {
-        if tx.text_focused() || state.active_document().is_none() {
+        if tx.text_focused() || state.active_document().is_none() || state.is_read_only() {
             return;
         }
         if let Some(png_bytes) = state.paste_clipboard(content)
@@ -194,6 +197,9 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         let handled = match command {
             'x' if event.mods.shift && !event.mods.alt => {
                 state.toggle_inline(InlineFormat::Strikethrough)
+            }
+            'h' if event.mods.shift && !event.mods.alt => {
+                state.toggle_inline(InlineFormat::Highlight)
             }
             'k' if event.mods.shift && !event.mods.alt => state.insert_link_template(),
             '0'..='6' if event.mods.alt && !event.mods.shift => {

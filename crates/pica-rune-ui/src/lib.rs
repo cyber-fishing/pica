@@ -186,6 +186,9 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
                             pica_settings::MarkdownViewMode::Source => {
                                 pica_editor::ProjectionPolicy::RawSource
                             }
+                            pica_settings::MarkdownViewMode::Reading => {
+                                pica_editor::ProjectionPolicy::Reading
+                            }
                         };
                         use state::WindowHost as _;
                         let _ = state.route(state::MAIN_WINDOW_KEY, |w| {

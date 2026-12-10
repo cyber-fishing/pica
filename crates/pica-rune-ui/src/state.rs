@@ -1468,9 +1468,19 @@ impl WindowViewMut<'_> {
         self.edit(|document, pane| commands::toggle_task(document, pane, offset))
     }
 
+    /// Whether the active pane is locked in read-only reading mode.
+    #[must_use]
+    pub fn is_read_only(&self) -> bool {
+        self.projection()
+            .is_some_and(ProjectionPolicy::is_read_only)
+    }
+
     /// Handles `Tab` / `Shift+Tab` structurally (table cell navigation, then list indent/outdent).
     /// Returns `false` outside tables and lists so keyboard focus traversal still works.
     pub fn structural_tab(&mut self, shift: bool) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         let Some(id) = self.active_document() else {
             return false;
         };
@@ -1517,6 +1527,9 @@ impl WindowViewMut<'_> {
 
     /// Toggles the frontmatter `draft` flag when `workspace_tools` is enabled.
     pub fn toggle_frontmatter_draft(&mut self) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         let enabled = self
             .window
             .settings_panel
@@ -1570,6 +1583,9 @@ impl WindowViewMut<'_> {
 
     /// Cuts the active selection(s) as rich Markdown + HTML.
     pub fn cut_clipboard(&mut self, tx: &mut rune::Tx) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         if !self.copy_clipboard(tx) {
             return false;
         }
@@ -1580,6 +1596,9 @@ impl WindowViewMut<'_> {
     /// image bytes (when `note_media` is enabled) -> HTML in Live mode -> plain text.
     /// Returns encoded PNG bytes if the host should run background `MediaImportHost`.
     pub fn paste_clipboard(&mut self, content: &rune::ClipboardContent) -> Option<Vec<u8>> {
+        if self.is_read_only() {
+            return None;
+        }
         let id = self.active_document()?;
         self.ime_cancel();
         let pane_id = self.window.active_pane_id(id)?;
@@ -1681,12 +1700,18 @@ impl WindowViewMut<'_> {
 
     /// Undoes the active document's last undo step. `false` means no-op or failure.
     pub fn undo(&mut self) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         self.ime_cancel();
         self.history(DocumentSession::undo)
     }
 
     /// Redoes the active document's last undone step. `false` means no-op or failure.
     pub fn redo(&mut self) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         self.ime_cancel();
         self.history(DocumentSession::redo)
     }
@@ -1847,6 +1872,9 @@ impl WindowViewMut<'_> {
 
     /// Applies a replacement transaction to the shared document with its revision guard.
     pub fn replace_match(&mut self, all: bool) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         let Some(id) = self.active_document() else {
             return false;
         };
@@ -1917,6 +1945,9 @@ impl WindowViewMut<'_> {
     /// While it is active Pica's structural commands are frozen. Empty preedit
     /// cancels the composition. Selection changes are also composition boundaries.
     pub fn ime_preedit(&mut self, text: String) {
+        if self.is_read_only() {
+            return;
+        }
         if text.is_empty() {
             self.ime_cancel();
             return;
@@ -1963,6 +1994,9 @@ impl WindowViewMut<'_> {
     /// text deletes the range selected for composition, as the core command
     /// specifies; an empty caret-only commit is a no-op.
     pub fn ime_commit(&mut self, text: String) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         self.ime_cancel();
         self.insert_text(&text)
     }
@@ -1988,6 +2022,9 @@ impl WindowViewMut<'_> {
         &mut self,
         command: impl FnOnce(&DocumentSession, &PaneState) -> Option<Transaction>,
     ) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
         let Some(id) = self.active_document() else {
             return false;
         };

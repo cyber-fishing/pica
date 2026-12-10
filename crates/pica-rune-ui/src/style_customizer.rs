@@ -47,6 +47,7 @@ pub(crate) enum SyntaxStyleTarget {
     InlineCode,
     Link,
     Strikethrough,
+    Highlight,
     H1,
     H2,
     H3,
@@ -57,12 +58,13 @@ pub(crate) enum SyntaxStyleTarget {
 }
 
 impl SyntaxStyleTarget {
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Strong,
         Self::Emphasis,
         Self::InlineCode,
         Self::Link,
         Self::Strikethrough,
+        Self::Highlight,
         Self::H1,
         Self::H2,
         Self::H3,
@@ -75,7 +77,12 @@ impl SyntaxStyleTarget {
     pub(crate) const fn is_inline(self) -> bool {
         matches!(
             self,
-            Self::Strong | Self::Emphasis | Self::InlineCode | Self::Link | Self::Strikethrough
+            Self::Strong
+                | Self::Emphasis
+                | Self::InlineCode
+                | Self::Link
+                | Self::Strikethrough
+                | Self::Highlight
         )
     }
 
@@ -86,6 +93,7 @@ impl SyntaxStyleTarget {
             Self::InlineCode => "inline-code",
             Self::Link => "link",
             Self::Strikethrough => "strikethrough",
+            Self::Highlight => "highlight",
             Self::H1 => "h1",
             Self::H2 => "h2",
             Self::H3 => "h3",
@@ -103,6 +111,7 @@ impl SyntaxStyleTarget {
             Self::InlineCode => "settings.style_target_inline_code",
             Self::Link => "settings.style_target_link",
             Self::Strikethrough => "settings.style_target_strikethrough",
+            Self::Highlight => "settings.style_target_highlight",
             Self::H1 => "settings.style_target_h1",
             Self::H2 => "settings.style_target_h2",
             Self::H3 => "settings.style_target_h3",
@@ -123,6 +132,7 @@ impl SyntaxStyleTarget {
             Self::InlineCode => Some(&mut s.inline_code),
             Self::Link => Some(&mut s.link),
             Self::Strikethrough => Some(&mut s.strikethrough),
+            Self::Highlight => Some(&mut s.highlight),
             _ => None,
         }
     }
@@ -134,6 +144,7 @@ impl SyntaxStyleTarget {
             Self::InlineCode => Some(&s.inline_code),
             Self::Link => Some(&s.link),
             Self::Strikethrough => Some(&s.strikethrough),
+            Self::Highlight => Some(&s.highlight),
             _ => None,
         }
     }
@@ -1492,9 +1503,11 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
     let q = sheet.quote;
     let cb = sheet.code_block;
 
-    // Sample paragraph with Bold + Italic + Inline Code + Link.
+    // Sample paragraph with Bold + Highlight + Italic + Inline Code + Link.
     let prefix = "排版引擎自动校准行高：";
     let bold_txt = "重点加粗词";
+    let mid0 = "、";
+    let hl_txt = "高亮标注";
     let mid1 = "、";
     let em_txt = "斜体强调";
     let mid2 = "、";
@@ -1507,6 +1520,10 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
     let b0 = para.len();
     para.push_str(bold_txt);
     let b1 = para.len();
+    para.push_str(mid0);
+    let hl0 = para.len();
+    para.push_str(hl_txt);
+    let hl1 = para.len();
     para.push_str(mid1);
     let e0 = para.len();
     para.push_str(em_txt);
@@ -1520,6 +1537,17 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
     para.push_str(link_txt);
     let l1 = para.len();
     para.push_str(suffix);
+
+    let mut hl_sp = Span::new(hl0, hl1);
+    if let Some(c) = sheet.highlight.color {
+        hl_sp = hl_sp.color(c);
+    }
+    if let Some(w) = sheet.highlight.weight {
+        hl_sp = hl_sp.weight(w);
+    }
+    if let Some(bg) = sheet.highlight.background {
+        hl_sp = hl_sp.bg(bg, sheet.highlight.safe_radius(p.font.line_px()));
+    }
 
     let mut bold_sp = Span::new(b0, b1).weight(sheet.strong.weight.unwrap_or(680.0));
     if let Some(c) = sheet.strong.color {
@@ -1673,7 +1701,7 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
                         .font(p.font)
                         .color(p.color)
                         .wrap()
-                        .spans(vec![bold_sp, em_sp, code_sp, link_sp]),
+                        .spans(vec![bold_sp, hl_sp, em_sp, code_sp, link_sp]),
                 ),
         )
         .child(

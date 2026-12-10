@@ -343,8 +343,7 @@ fn resolve_ready_inline_math<S: WindowHost>(
     }
     let policy = view.projection().unwrap_or(ProjectionPolicy::RawSource);
     let applied = view.window.settings_panel.applied_settings();
-    if policy != ProjectionPolicy::LiveWysiwyg || !applied.plugins.enabled(plugin_ids::MATH_PREVIEW)
-    {
+    if !policy.is_rendered() || !applied.plugins.enabled(plugin_ids::MATH_PREVIEW) {
         return Vec::new();
     }
     let Some(block_idx) = (match leaf_hit {
@@ -353,12 +352,15 @@ fn resolve_ready_inline_math<S: WindowHost>(
     }) else {
         return Vec::new();
     };
-    let reveal: Vec<_> = pane
-        .selections()
-        .iter()
-        .map(|s| s.range())
-        .chain(pane.marked_range())
-        .collect();
+    let reveal: Vec<_> = if policy.is_read_only() {
+        Vec::new()
+    } else {
+        pane.selections()
+            .iter()
+            .map(|s| s.range())
+            .chain(pane.marked_range())
+            .collect()
+    };
     if let LeafHit::Range { range, .. } = leaf_hit
         && reveal.iter().any(|r| {
             if r.start == r.end {
@@ -475,12 +477,15 @@ fn resolve(
         if let Some(hit) = cached_block {
             hit
         } else {
-            let reveal: Vec<_> = pane
-                .selections()
-                .iter()
-                .map(|selection| selection.range())
-                .chain(pane.marked_range())
-                .collect();
+            let reveal: Vec<_> = if policy.is_read_only() {
+                Vec::new()
+            } else {
+                pane.selections()
+                    .iter()
+                    .map(|selection| selection.range())
+                    .chain(pane.marked_range())
+                    .collect()
+            };
             let vp =
                 ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
             std::sync::Arc::new(crate::document::block_snapshot_projected(

@@ -1325,6 +1325,9 @@ settings:
   markdown_view_source:
     en: "Source"
     zh-CN: "源码"
+  markdown_view_reading:
+    en: "Read-only"
+    zh-CN: "只读"
   file_open_location:
     en: "Open files in"
     zh-CN: "文件打开位置"
@@ -1784,6 +1787,9 @@ settings:
   style_target_strikethrough:
     en: "Strikethrough"
     zh-CN: "删除线"
+  style_target_highlight:
+    en: "Highlight"
+    zh-CN: "高亮"
   style_target_h1:
     en: "Heading 1"
     zh-CN: "一级标题"

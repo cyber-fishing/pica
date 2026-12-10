@@ -169,6 +169,9 @@ impl<'a> Parser<'a> {
         if dialect.superscript_subscript {
             mark(b"^");
         }
+        if dialect.highlight {
+            mark(b"=");
+        }
         if dialect.math {
             mark(b"$");
         }
@@ -199,7 +202,7 @@ impl<'a> Parser<'a> {
                 b'\n' | b'\r' => self.line_break(),
                 b'\\' => self.backslash(),
                 b'`' => self.backticks(),
-                b'*' | b'_' | b'~' | b'^' => self.delimiter_run(byte),
+                b'*' | b'_' | b'~' | b'^' | b'=' => self.delimiter_run(byte),
                 b'$' if self.dialect.math => self.dollar(),
                 b'[' => self.open_bracket(),
                 b'!' => self.bang(),

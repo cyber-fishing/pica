@@ -192,6 +192,7 @@ fn node_kind(format: InlineFormat) -> SyntaxKind {
         InlineFormat::Emphasis => SyntaxKind::Emphasis,
         InlineFormat::Code => SyntaxKind::CodeSpan,
         InlineFormat::Strikethrough => SyntaxKind::Strikethrough,
+        InlineFormat::Highlight => SyntaxKind::Highlight,
     }
 }
 

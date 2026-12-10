@@ -373,6 +373,9 @@ pub struct SyntaxStylesSettings {
     /// Strikethrough (`~~text~~`) inline override.
     #[serde(skip_serializing_if = "InlineStyleOverride::is_empty")]
     pub strikethrough: InlineStyleOverride,
+    /// Highlight (`==text==`) inline override.
+    #[serde(skip_serializing_if = "InlineStyleOverride::is_empty")]
+    pub highlight: InlineStyleOverride,
     /// Level-1 heading (`# ...`) block override.
     #[serde(skip_serializing_if = "BlockStyleOverride::is_empty")]
     pub h1: BlockStyleOverride,
@@ -417,6 +420,7 @@ impl SyntaxStylesSettings {
             && self.inline_code.is_empty()
             && self.link.is_empty()
             && self.strikethrough.is_empty()
+            && self.highlight.is_empty()
             && self.h1.is_empty()
             && self.h2.is_empty()
             && self.h3.is_empty()
@@ -440,6 +444,7 @@ impl SettingsSectionModel for SyntaxStylesSettings {
         self.inline_code.validate("styles.inline_code")?;
         self.link.validate("styles.link")?;
         self.strikethrough.validate("styles.strikethrough")?;
+        self.highlight.validate("styles.highlight")?;
         self.h1.validate("styles.h1")?;
         self.h2.validate("styles.h2")?;
         self.h3.validate("styles.h3")?;
@@ -484,6 +489,9 @@ impl SyntaxStylesSettings {
             "strikethrough" => {
                 apply_inline_field(&mut candidate.strikethrough, &prop_norm, cleaned)?;
             }
+            "highlight" => {
+                apply_inline_field(&mut candidate.highlight, &prop_norm, cleaned)?;
+            }
             "h1" => apply_block_field(&mut candidate.h1, &prop_norm, cleaned)?,
             "h2" => apply_block_field(&mut candidate.h2, &prop_norm, cleaned)?,
             "h3" => apply_block_field(&mut candidate.h3, &prop_norm, cleaned)?,
@@ -517,6 +525,7 @@ impl SyntaxStylesSettings {
             "inline_code" => self.inline_code = InlineStyleOverride::default(),
             "link" => self.link = InlineStyleOverride::default(),
             "strikethrough" => self.strikethrough = InlineStyleOverride::default(),
+            "highlight" => self.highlight = InlineStyleOverride::default(),
             "h1" => self.h1 = BlockStyleOverride::default(),
             "h2" => self.h2 = BlockStyleOverride::default(),
             "h3" => self.h3 = BlockStyleOverride::default(),

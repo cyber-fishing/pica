@@ -81,6 +81,7 @@ pub(super) fn block_candidates(
             SyntaxKind::Emphasis
             | SyntaxKind::Strong
             | SyntaxKind::Strikethrough
+            | SyntaxKind::Highlight
             | SyntaxKind::Superscript
             | SyntaxKind::Subscript => {
                 collector.delimiters(&node, &children);

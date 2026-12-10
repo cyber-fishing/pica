@@ -292,6 +292,11 @@ pub(crate) fn editor_section<S: 'static>(
             "settings-editor-source",
             tr("settings.markdown_view_source"),
         ),
+        (
+            MarkdownViewMode::Reading,
+            "settings-editor-reading",
+            tr("settings.markdown_view_reading"),
+        ),
     ];
     let mut group = radio_group(
         "settings-editor-view-group",
@@ -303,7 +308,7 @@ pub(crate) fn editor_section<S: 'static>(
             key,
             label,
             idx,
-            2,
+            3,
             current == mode,
             theme,
             move |host| {

@@ -65,6 +65,7 @@ pub(super) fn analyse<S: TextSource + ?Sized>(
                 SyntaxKind::Emphasis
                 | SyntaxKind::Strong
                 | SyntaxKind::Strikethrough
+                | SyntaxKind::Highlight
                 | SyntaxKind::Superscript
                 | SyntaxKind::Subscript
                 | SyntaxKind::Link
@@ -361,11 +362,12 @@ const MAX_FIX_EDITS: usize = 64;
 
 /// The resolved kinds whose tokens the inline parser scanned as prose, so a
 /// `*` or `_` run among them is a delimiter run it judged.
-const PROSE: [SyntaxKind; 11] = [
+const PROSE: [SyntaxKind; 12] = [
     SyntaxKind::InlineContent,
     SyntaxKind::Emphasis,
     SyntaxKind::Strong,
     SyntaxKind::Strikethrough,
+    SyntaxKind::Highlight,
     SyntaxKind::Superscript,
     SyntaxKind::Subscript,
     SyntaxKind::Link,
@@ -377,10 +379,11 @@ const PROSE: [SyntaxKind; 11] = [
 
 /// The kinds whose `OpenDelim` and `CloseDelim` children are emphasis
 /// delimiters.
-const FORMATTING: [SyntaxKind; 5] = [
+const FORMATTING: [SyntaxKind; 6] = [
     SyntaxKind::Emphasis,
     SyntaxKind::Strong,
     SyntaxKind::Strikethrough,
+    SyntaxKind::Highlight,
     SyntaxKind::Superscript,
     SyntaxKind::Subscript,
 ];

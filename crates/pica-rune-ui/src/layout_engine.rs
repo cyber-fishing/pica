@@ -128,6 +128,8 @@ pub(crate) struct DocumentStyleSheet {
     pub link: ResolvedInlineStyle,
     /// Inline strikethrough (`~~...~~`).
     pub strikethrough: ResolvedInlineStyle,
+    /// Inline highlight (`==...==`).
+    pub highlight: ResolvedInlineStyle,
 
     /// Heading levels 1 through 4 (levels 5–6 reuse `h4`).
     pub h1: ResolvedBlockBox,
@@ -237,6 +239,24 @@ impl DocumentStyleSheet {
                 radius: 3.0,
             },
         );
+        let default_highlight_bg = if theme.dark {
+            rune::oklcha(0.78, 0.14, 82.0, 0.24)
+        } else {
+            rune::oklcha(0.86, 0.14, 86.0, 0.36)
+        };
+        let highlight = resolve_inline(
+            &styles.highlight,
+            theme,
+            InlineDefaults {
+                color: Some(theme.ink),
+                background: Some(default_highlight_bg),
+                font_scale: 1.0,
+                weight: None,
+                italic: false,
+                underline: false,
+                radius: 3.0,
+            },
+        );
 
         // Compute prose inline headroom so enlarged or pill-backed inline spans
         // can NEVER collide across wrapped lines.
@@ -246,13 +266,15 @@ impl DocumentStyleSheet {
             inline_code.font_scale,
             link.font_scale,
             strikethrough.font_scale,
+            highlight.font_scale,
         ]
         .into_iter()
         .fold(1.0_f32, f32::max);
         let has_prose_pill = strong.background.is_some()
             || emphasis.background.is_some()
             || inline_code.background.is_some()
-            || link.background.is_some();
+            || link.background.is_some()
+            || highlight.background.is_some();
 
         let paragraph = resolve_block(
             &styles.paragraph,
@@ -573,6 +595,7 @@ impl DocumentStyleSheet {
             inline_code,
             link,
             strikethrough,
+            highlight,
             h1,
             h2,
             h3,

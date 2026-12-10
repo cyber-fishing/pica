@@ -589,6 +589,7 @@ fn m1_default_markdown_view_setting_is_respected_on_open() {
     {
         pica_settings::MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
         pica_settings::MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+        pica_settings::MarkdownViewMode::Reading => pica_editor::ProjectionPolicy::Reading,
     };
 
     let mut tx = rune::Tx::default();

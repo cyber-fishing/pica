@@ -23,14 +23,19 @@ use crate::ProjectionPolicy;
 
 impl DisplayMap {
     /// Computes every block of `syntax`.
-    pub(super) fn fresh(text: &Rope, syntax: &SyntaxTree, reveal: RevealSet) -> Self {
+    pub(super) fn fresh(
+        text: &Rope,
+        syntax: &SyntaxTree,
+        policy: ProjectionPolicy,
+        reveal: RevealSet,
+    ) -> Self {
         let tree = syntax
             .root()
             .child_nodes()
             .map(|block| project_block(text, syntax, &block, &reveal))
             .collect();
         Self {
-            policy: ProjectionPolicy::LiveWysiwyg,
+            policy,
             buffer_len: text.len(),
             reference_epoch: syntax.reference_epoch(),
             syntax_id: Some(syntax.id()),
@@ -49,7 +54,7 @@ impl DisplayMap {
         syntax: &SyntaxTree,
         reveal: &RevealSet,
     ) -> Option<Self> {
-        if self.policy != ProjectionPolicy::LiveWysiwyg {
+        if !self.policy.is_rendered() {
             return None;
         }
         let references_changed = self.reference_epoch != syntax.reference_epoch();

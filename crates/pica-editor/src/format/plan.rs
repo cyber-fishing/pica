@@ -118,6 +118,7 @@ impl Planner<'_> {
                     SyntaxKind::Emphasis
                     | SyntaxKind::Strong
                     | SyntaxKind::Strikethrough
+                    | SyntaxKind::Highlight
                     | SyntaxKind::Superscript
                     | SyntaxKind::Subscript
                     | SyntaxKind::LinkText => self.inline_lines(inner),

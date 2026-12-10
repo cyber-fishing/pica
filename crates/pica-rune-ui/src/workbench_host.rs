@@ -995,7 +995,7 @@ pub(crate) fn poll_all(
                         );
                     }
                 }
-                if math_enabled && pane.projection() == pica_editor::ProjectionPolicy::LiveWysiwyg {
+                if math_enabled && pane.projection().is_rendered() {
                     let sys_dark = window.last_system_dark.get();
                     let math_theme = crate::settings_host::theme_for_settings(&applied, sys_dark);
                     let math_sheet =
@@ -2589,6 +2589,9 @@ pub(crate) fn dispatch_action_id(
                 let next = match w.projection() {
                     Some(pica_editor::ProjectionPolicy::LiveWysiwyg) => {
                         pica_editor::ProjectionPolicy::RawSource
+                    }
+                    Some(pica_editor::ProjectionPolicy::RawSource) => {
+                        pica_editor::ProjectionPolicy::Reading
                     }
                     _ => pica_editor::ProjectionPolicy::LiveWysiwyg,
                 };
@@ -4324,6 +4327,7 @@ fn finish_attaching_markdown_doc(
     {
         MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
         MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+        MarkdownViewMode::Reading => pica_editor::ProjectionPolicy::Reading,
     };
     let active_slot = state
         .windows
@@ -4401,20 +4405,25 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
         for (_handle, tab) in dock_pane.ordered_tabs() {
             let entry = match tab {
                 PaneTab::Document(id) => state.workspace.document_path(*id).map(|path| {
-                    let (anchor, head, live) = state
+                    let (anchor, head, view_mode) = state
                         .workspace
                         .document(*id)
                         .and_then(|doc| {
                             let pane_id = window.pane_id_for_slot(Some(*slot), *id)?;
                             let p = doc.pane(pane_id)?;
                             let sel = p.selections().primary();
-                            Some((
-                                sel.anchor.get(),
-                                sel.head.get(),
-                                p.projection() == pica_editor::ProjectionPolicy::LiveWysiwyg,
-                            ))
+                            let vm = match p.projection() {
+                                pica_editor::ProjectionPolicy::LiveWysiwyg => {
+                                    MarkdownViewMode::Live
+                                }
+                                pica_editor::ProjectionPolicy::RawSource => {
+                                    MarkdownViewMode::Source
+                                }
+                                pica_editor::ProjectionPolicy::Reading => MarkdownViewMode::Reading,
+                            };
+                            Some((sel.anchor.get(), sel.head.get(), vm))
                         })
-                        .unwrap_or((0, 0, false));
+                        .unwrap_or((0, 0, MarkdownViewMode::Source));
                     let scroll_y =
                         if *slot == window.sub.dock.active_pane && active_doc == Some(*id) {
                             window.editor_scroll_y.get().max(dock_pane.scroll_y.get())
@@ -4423,7 +4432,7 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
                         };
                     make_tab_session(
                         path.as_str().to_owned(),
-                        text_tab_position(anchor, head, 0, scroll_y, live),
+                        text_tab_position(anchor, head, 0, scroll_y, view_mode),
                     )
                 }),
                 PaneTab::Pdf(path) => window.sub.pdf_tabs.get(path).map(|pdf| {
@@ -4466,20 +4475,21 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
         let mut active_idx = None;
         for &id in window.pane.tabs().tabs() {
             if let Some(path) = state.workspace.document_path(id) {
-                let (anchor, head, live) = state
+                let (anchor, head, view_mode) = state
                     .workspace
                     .document(id)
                     .and_then(|doc| {
                         let pane_id = window.pane.pane(id)?;
                         let p = doc.pane(pane_id)?;
                         let sel = p.selections().primary();
-                        Some((
-                            sel.anchor.get(),
-                            sel.head.get(),
-                            p.projection() == pica_editor::ProjectionPolicy::LiveWysiwyg,
-                        ))
+                        let vm = match p.projection() {
+                            pica_editor::ProjectionPolicy::LiveWysiwyg => MarkdownViewMode::Live,
+                            pica_editor::ProjectionPolicy::RawSource => MarkdownViewMode::Source,
+                            pica_editor::ProjectionPolicy::Reading => MarkdownViewMode::Reading,
+                        };
+                        Some((sel.anchor.get(), sel.head.get(), vm))
                     })
-                    .unwrap_or((0, 0, false));
+                    .unwrap_or((0, 0, MarkdownViewMode::Source));
                 let scroll_y = if active_doc == Some(id) {
                     window.editor_scroll_y.get()
                 } else {
@@ -4490,7 +4500,7 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
                 }
                 tabs.push(make_tab_session(
                     path.as_str().to_owned(),
-                    text_tab_position(anchor, head, 0, scroll_y, live),
+                    text_tab_position(anchor, head, 0, scroll_y, view_mode),
                 ));
             }
         }
@@ -4634,6 +4644,7 @@ pub(crate) fn restore_session_state(
                         let policy = match mode {
                             MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
                             MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+                            MarkdownViewMode::Reading => pica_editor::ProjectionPolicy::Reading,
                         };
                         state.route(window_key, |w| {
                             w.set_projection(policy);
@@ -5636,6 +5647,7 @@ pub(crate) fn attach_document_in_slot(
                     {
                         MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
                         MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+                        MarkdownViewMode::Reading => pica_editor::ProjectionPolicy::Reading,
                     }
                 })
                 .unwrap_or(pica_editor::ProjectionPolicy::RawSource)
@@ -6493,6 +6505,7 @@ pub(crate) fn handle_cli_command(
                             projection = Some(match pane.projection() {
                                 pica_editor::ProjectionPolicy::LiveWysiwyg => "live",
                                 pica_editor::ProjectionPolicy::RawSource => "raw",
+                                pica_editor::ProjectionPolicy::Reading => "reading",
                             });
                         }
                     }
@@ -6743,11 +6756,17 @@ pub(crate) fn handle_cli_command(
                 let target = match requested {
                     "live" => pica_editor::ProjectionPolicy::LiveWysiwyg,
                     "raw" | "source" => pica_editor::ProjectionPolicy::RawSource,
+                    "reading" | "readonly" | "read_only" | "lock" => {
+                        pica_editor::ProjectionPolicy::Reading
+                    }
                     "toggle" => match current {
                         pica_editor::ProjectionPolicy::LiveWysiwyg => {
                             pica_editor::ProjectionPolicy::RawSource
                         }
                         pica_editor::ProjectionPolicy::RawSource => {
+                            pica_editor::ProjectionPolicy::Reading
+                        }
+                        pica_editor::ProjectionPolicy::Reading => {
                             pica_editor::ProjectionPolicy::LiveWysiwyg
                         }
                     },
@@ -6755,7 +6774,7 @@ pub(crate) fn handle_cli_command(
                         return Err((
                             "invalid_argument".to_owned(),
                             format!(
-                                "unknown projection mode `{other}` (expected live, raw, or toggle)"
+                                "unknown projection mode `{other}` (expected live, raw, reading, or toggle)"
                             ),
                         ));
                     }
@@ -6769,6 +6788,7 @@ pub(crate) fn handle_cli_command(
             let label = match next_policy {
                 pica_editor::ProjectionPolicy::LiveWysiwyg => "live",
                 pica_editor::ProjectionPolicy::RawSource => "raw",
+                pica_editor::ProjectionPolicy::Reading => "reading",
             };
             Ok(serde_json::json!({ "projection": label }))
         }
@@ -6948,6 +6968,7 @@ pub(crate) fn handle_cli_command(
                             projection = Some(match pane.projection() {
                                 pica_editor::ProjectionPolicy::LiveWysiwyg => "live",
                                 pica_editor::ProjectionPolicy::RawSource => "raw",
+                                pica_editor::ProjectionPolicy::Reading => "reading",
                             });
                         }
                     }

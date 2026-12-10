@@ -1901,6 +1901,15 @@ pub(crate) fn projection_control(
             projection,
             theme,
         ))
+        .child(projection_button(
+            window_key,
+            pane_slot,
+            format!("{key_prefix}projection-reading"),
+            crate::i18n::tr("settings.markdown_view_reading"),
+            ProjectionPolicy::Reading,
+            projection,
+            theme,
+        ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1914,6 +1923,7 @@ fn projection_button(
     theme: WorkbenchTheme,
 ) -> El {
     let active = policy == current;
+    let is_reading = policy.is_read_only();
     let wkey = window_key.to_owned();
     let mut btn = row()
         .key(key)
@@ -1926,16 +1936,29 @@ fn projection_button(
         .checked(active)
         .focusable(true)
         .h(22.0)
-        .px(10.0)
+        .px(if is_reading { 9.0 } else { 10.0 })
+        .gap(4.0)
         .center()
         .radius(5.0)
         .cursor(Cursor::Pointer)
         .fill(if active {
-            theme.raised
+            if is_reading {
+                theme.accent.alpha(if theme.dark { 0.18 } else { 0.12 })
+            } else {
+                theme.raised
+            }
         } else {
             Color::TRANSPARENT
         })
-        .hover(if active { theme.raised } else { theme.hover })
+        .hover(if active {
+            if is_reading {
+                theme.accent.alpha(if theme.dark { 0.22 } else { 0.16 })
+            } else {
+                theme.raised
+            }
+        } else {
+            theme.hover
+        })
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
@@ -1950,17 +1973,28 @@ fn projection_button(
                 state.set_projection(policy);
             });
             crate::workbench_host::mark_session_dirty(state, &key);
-        })
-        .child(
-            text(label)
-                .font(if active {
-                    TextStyle::new(12.0, 520.0).lh(16.0)
-                } else {
-                    TextStyle::new(12.0, 420.0).lh(16.0)
-                })
-                .color(if active { theme.ink } else { theme.muted })
+        });
+    if is_reading {
+        btn = btn.child(
+            rune::icon(&rune_kit::glyphs::EYE, 11.5)
+                .color(if active { theme.accent } else { theme.muted })
                 .a11y_hidden(),
         );
+    }
+    btn = btn.child(
+        text(label)
+            .font(if active {
+                TextStyle::new(12.0, 520.0).lh(16.0)
+            } else {
+                TextStyle::new(12.0, 420.0).lh(16.0)
+            })
+            .color(if active {
+                if is_reading { theme.accent } else { theme.ink }
+            } else {
+                theme.muted
+            })
+            .a11y_hidden(),
+    );
     if active {
         btn = btn.box_shadow(Shadow {
             x: 0.0,
@@ -2051,7 +2085,8 @@ impl SharedDocMeta {
     ) -> Self {
         let applied = state.window.settings_panel.applied_settings();
         let plugins = &applied.plugins;
-        let is_live = policy == ProjectionPolicy::LiveWysiwyg;
+        let is_live = policy.is_rendered();
+        let is_read_only = policy.is_read_only();
         let typography = crate::settings_host::applied_typography(state);
         let sheet =
             crate::settings_host::applied_stylesheet(state, state.window.last_system_dark.get());
@@ -2094,9 +2129,10 @@ impl SharedDocMeta {
         let first_block_range = document.syntax().top_level_range(0);
         let frontmatter_card_shown = is_live
             && plugins.enabled(plugin_ids::WORKSPACE_TOOLS)
-            && !first_block_range
-                .as_ref()
-                .is_some_and(|r| range_touches_reveal(r, reveal));
+            && (is_read_only
+                || !first_block_range
+                    .as_ref()
+                    .is_some_and(|r| range_touches_reveal(r, reveal)));
 
         let find_sig = find_matches.len();
         let agent_sig = agent_ranges.len();
@@ -2125,7 +2161,7 @@ impl SharedDocMeta {
             math_enabled: is_live && plugins.enabled(plugin_ids::MATH_PREVIEW),
             mermaid_enabled: is_live && plugins.enabled(plugin_ids::MERMAID),
             highlight_enabled: crate::plugins::syntax_highlighting_active(plugins),
-            table_ops_enabled: plugins.enabled(plugin_ids::TABLE_OPERATIONS),
+            table_ops_enabled: !is_read_only && plugins.enabled(plugin_ids::TABLE_OPERATIONS),
             avail_width: (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w - 104.0)
                 .clamp(280.0, 720.0),
             theme_epoch: state.window.sub.theme_epoch,
@@ -2166,8 +2202,12 @@ impl<'a> BlockRenderCtx<'a> {
         } else {
             &[]
         };
-        let caret = CaretDisplay::from_window(is_focused_pane, state.window, theme);
-        let preedit = if is_focused_pane {
+        let caret = CaretDisplay::from_window(
+            is_focused_pane && !policy.is_read_only(),
+            state.window,
+            theme,
+        );
+        let preedit = if is_focused_pane && !policy.is_read_only() {
             state.composition_text()
         } else {
             None
@@ -2180,7 +2220,7 @@ impl<'a> BlockRenderCtx<'a> {
             document,
             pane,
             policy,
-            is_live: policy == ProjectionPolicy::LiveWysiwyg,
+            is_live: policy.is_rendered(),
             reveal,
             theme,
             sheet: shared.sheet,
@@ -2219,6 +2259,9 @@ fn build_frontmatter_card(
             let k = WorkbenchState::event_key(tx).to_owned();
             let clock = tx.clock();
             s.route(&k, |w| {
+                if w.is_read_only() {
+                    return;
+                }
                 if let Some(doc_id) = w.active_document()
                     && let Some(pane_id) = w.window.active_pane_id(doc_id)
                     && let Some(doc) = w.workspace.document_mut(doc_id)
@@ -2255,6 +2298,9 @@ fn make_table_callbacks(window_key: &str) -> TableCallbacks<WorkbenchState> {
             let k = WorkbenchState::event_key(tx).to_owned();
             let clock = tx.clock();
             s.route(&k, |w| {
+                if w.is_read_only() {
+                    return;
+                }
                 w.touch_caret(clock);
                 if let Some(doc_id) = w.active_document()
                     && let Some(pane_id) = w.window.active_pane_id(doc_id)
@@ -2289,8 +2335,12 @@ fn make_table_callbacks(window_key: &str) -> TableCallbacks<WorkbenchState> {
                 w.sub.table_menu.close();
             }
         }),
-        on_hover_op: Rc::new(move |s, op, _| {
+        on_hover_op: Rc::new(move |s, op, tx| {
             if let Some(w) = s.windows.get_mut(&wkey_t3) {
+                if w.sub.table_menu.hovered_op == op {
+                    tx.live_only();
+                    return;
+                }
                 w.sub.table_menu.hovered_op = op;
             }
         }),
@@ -2300,6 +2350,9 @@ fn make_table_callbacks(window_key: &str) -> TableCallbacks<WorkbenchState> {
             }
             let k = WorkbenchState::event_key(tx).to_owned();
             s.route(&k, |w| {
+                if w.is_read_only() {
+                    return;
+                }
                 if let Some(doc_id) = w.active_document()
                     && let Some(pane_id) = w.window.active_pane_id(doc_id)
                     && let Some(doc) = w.workspace.document_mut(doc_id)
@@ -2372,7 +2425,7 @@ fn virtualized_document(
     let revision = document.revision().get();
     let applied = state.window.settings_panel.applied_settings();
     let plugins = &applied.plugins;
-    let is_live = policy == ProjectionPolicy::LiveWysiwyg;
+    let is_live = policy.is_rendered();
 
     // Build shared document-level metadata ONCE per frame instead of once per virtual row.
     let (shared_meta, needs_trailing_caret) = {
@@ -2868,7 +2921,8 @@ fn render_semantic_block(
         let caret_here = !*caret_rendered
             && ctx.caret_buffer >= prev_buf_end
             && (ctx.caret_buffer < leaf_upper || (is_final_leaf && ctx.caret_buffer == leaf_upper));
-        let leaf_revealed = caret_here || range_touches_reveal(&leaf.range, ctx.reveal);
+        let leaf_revealed = !ctx.policy.is_read_only()
+            && (caret_here || range_touches_reveal(&leaf.range, ctx.reveal));
 
         // Hide raw Frontmatter text when Live card is active and cursor is outside.
         if ctx.frontmatter_card_shown
@@ -4427,7 +4481,7 @@ fn leaf_display(
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
 ) -> LeafDisplay {
-    let is_live = policy == ProjectionPolicy::LiveWysiwyg;
+    let is_live = policy.is_rendered();
     let mut content = String::new();
     let mut spans = Vec::new();
     let mut strikes: Vec<(usize, usize, Option<Color>)> = Vec::new();
@@ -4551,7 +4605,9 @@ fn leaf_display(
             }
         }
     }
-    if caret_buffer.is_some() && caret_at.is_none() {
+    if policy.is_read_only() {
+        caret_at = None;
+    } else if caret_buffer.is_some() && caret_at.is_none() {
         caret_at = fallback_caret_after
             .or(fallback_caret_before)
             .or(Some(content.len()));
@@ -5095,6 +5151,31 @@ fn run_span(
     if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX) {
         let sk = sheet.strikethrough;
         span = span.color(sk.color.unwrap_or(theme.muted));
+    }
+    if run.style.contains(RunStyle::HIGHLIGHT) && !run.style.contains(RunStyle::SYNTAX) {
+        let hl = sheet.highlight;
+        if is_live {
+            if let Some(color) = hl.color {
+                span = span.color(color);
+            }
+            if let Some(weight) = hl.weight {
+                span = span.weight(weight);
+            }
+            if (hl.font_scale - 1.0).abs() > 0.005 {
+                span = span.size(hl.resolved_size(host_size));
+            }
+            if hl.italic {
+                span = span.italic();
+            }
+            if hl.underline {
+                span = span.underline(hl.color.unwrap_or(theme.ink));
+            }
+            if let Some(bg) = hl.background {
+                span = span.bg(bg, hl.safe_radius(host_lh));
+            }
+        } else if let Some(bg) = hl.background {
+            span = span.bg(bg.alpha(0.55), 2.0);
+        }
     }
     if run.style.contains(RunStyle::SYNTAX) {
         span = span.color(theme.muted);

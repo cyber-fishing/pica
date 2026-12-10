@@ -24,6 +24,8 @@ pub enum InlineFormat {
     Code,
     /// GFM strikethrough (`~~x~~`).
     Strikethrough,
+    /// Highlighted mark (`==x==`).
+    Highlight,
 }
 
 impl InlineFormat {
@@ -33,6 +35,7 @@ impl InlineFormat {
             Self::Emphasis => SyntaxKind::Emphasis,
             Self::Code => SyntaxKind::CodeSpan,
             Self::Strikethrough => SyntaxKind::Strikethrough,
+            Self::Highlight => SyntaxKind::Highlight,
         }
     }
 
@@ -43,6 +46,7 @@ impl InlineFormat {
             Self::Emphasis => "*",
             Self::Code => "`",
             Self::Strikethrough => "~~",
+            Self::Highlight => "==",
         }
     }
 }
@@ -207,7 +211,7 @@ fn neighbour_delimiter(
             let character = raw.chars().next()?;
             let intraword = character == '_' && is_intraword(text, range);
             return Some(match kind {
-                SyntaxKind::Strikethrough => raw,
+                SyntaxKind::Strikethrough | SyntaxKind::Highlight => raw,
                 _ if intraword => return None,
                 SyntaxKind::Strong => character.to_string().repeat(2),
                 _ => character.to_string(),

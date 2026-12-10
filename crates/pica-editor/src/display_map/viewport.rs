@@ -110,11 +110,12 @@ impl ViewportProjection {
                 Some(Arc::new(Mutex::new(carried)))
             })
             .unwrap_or_default();
+        let effective_reveal = if policy.is_read_only() { &[] } else { reveal };
         Self {
             text: text.clone(),
             syntax: syntax.clone(),
             policy,
-            reveal: RevealSet::new(reveal),
+            reveal: RevealSet::new(effective_reveal),
             reveal_id: Arc::new(()),
             cache,
         }
@@ -127,8 +128,7 @@ impl ViewportProjection {
     }
 
     fn index_at(&self, offset: BufferOffset) -> Option<usize> {
-        if self.policy == ProjectionPolicy::RawSource
-            || self.syntax.green().text_len() as usize != self.text.len()
+        if !self.policy.is_rendered() || self.syntax.green().text_len() as usize != self.text.len()
         {
             return None;
         }

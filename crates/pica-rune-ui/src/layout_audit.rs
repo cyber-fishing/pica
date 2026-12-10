@@ -2493,3 +2493,162 @@ fn plan_a_inline_agent_review_20_changes_three_diff_modes_and_batch_actions_pass
     );
     audit_runtime(&rt).assert_clean("inline-agent-review-resolved");
 }
+
+#[test]
+fn three_modes_locked_reading_and_highlight_syntax_pass_audit() {
+    let md = "\
+# 三模态与高亮语法回归
+
+正文包含 ==重点高亮词==、**粗体**、*斜体*、`code`、~~删除线~~ 与 $E = mc^2$。
+
+- [ ] 待办事项在只读模式下必须锁定不可勾选
+
+| 列A | 列B |
+| --- | --- |
+| 单元1 | 单元2 |
+";
+    let (_tmp, state) = make_audit_workspace(&[("modes.md", md)], "modes.md", |_| {});
+    let mut rt = boot_strict(state, (1280.0, 800.0), true);
+    settle_math_and_layout(&mut rt);
+
+    // 1. All three mode buttons must be mounted cleanly with zero overlap.
+    for key in ["projection-raw", "projection-live", "projection-reading"] {
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(key)),
+            "mode switcher button `{key}` must be mounted"
+        );
+    }
+    audit_runtime(&rt).assert_clean("three-modes-live");
+
+    // 2. Highlight text must fold `==` delimiters in Live mode when caret is outside.
+    let doc_id = rt.state.active_document().unwrap();
+    let para_leaf = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("重点高亮词")))
+        .expect("highlight paragraph leaf must be mounted");
+    assert!(
+        !para_leaf.text.as_deref().unwrap().contains("=="),
+        "Live mode must fold `==` delimiters outside caret: {:?}",
+        para_leaf.text
+    );
+
+    // 3. Mod+Shift+H wraps selected text into `==...==` in Live mode.
+    let src = rt.state.document_text(doc_id).unwrap();
+    let target_start = src.find("正文包含").unwrap();
+    let target_end = target_start + "正文包含".len();
+    rt.click(crate::view::EDITOR_KEY);
+    rt.frame(1.0 / 60.0);
+    rt.update(|s, _| {
+        use crate::state::WindowHost as _;
+        s.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(
+                pica_buffer::BufferOffset::new(target_start)
+                    ..pica_buffer::BufferOffset::new(target_end),
+                false,
+            );
+        });
+    });
+    rt.frame(1.0 / 60.0);
+    let mods = Mods {
+        cmd: cfg!(target_os = "macos"),
+        ctrl: !cfg!(target_os = "macos"),
+        shift: true,
+        ..Mods::default()
+    };
+    rt.key(KeyEvent {
+        key: Key::Command('h'),
+        mods,
+    });
+    rt.frame(1.0 / 60.0);
+    let after_hl = rt.state.document_text(doc_id).unwrap();
+    assert!(
+        after_hl.contains("==正文包含=="),
+        "Mod+Shift+H must wrap selection into ==text==, got: {after_hl}"
+    );
+
+    // 4. Switch to Locked Read-Only (`projection-reading`):
+    //    - Delimiters must stay folded even when caret sits inside `==重点高亮词==`!
+    //    - Typing, Backspace, IME Commit, Mod+B, and task toggle must ALL be blocked!
+    rt.click("projection-reading");
+    rt.frame(1.0 / 60.0);
+    let hl_inside = after_hl.find("重点高亮词").unwrap() + 3;
+    rt.update(|s, _| {
+        use crate::state::WindowHost as _;
+        s.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(
+                pica_buffer::BufferOffset::new(hl_inside)
+                    ..pica_buffer::BufferOffset::new(hl_inside),
+                false,
+            );
+        });
+    });
+    settle_math_and_layout(&mut rt);
+    audit_runtime(&rt).assert_clean("three-modes-reading-locked");
+
+    let reading_leaf = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("重点高亮词")))
+        .expect("highlight paragraph leaf must be mounted in Reading mode");
+    assert!(
+        !reading_leaf.text.as_deref().unwrap().contains("=="),
+        "Reading mode must NEVER reveal raw `==` delimiters even when caret is inside"
+    );
+
+    let snapshot_before_lock_attempts = rt.state.document_text(doc_id).unwrap();
+    rt.key(KeyEvent::from(Key::Text("SHOULD_NOT_INSERT".to_owned())));
+    rt.key(KeyEvent::from(Key::Backspace));
+    rt.ime(rune::Ime::Commit("中文不应插入".to_owned()));
+    rt.key(KeyEvent {
+        key: Key::Command('b'),
+        mods: Mods {
+            cmd: cfg!(target_os = "macos"),
+            ctrl: !cfg!(target_os = "macos"),
+            ..Mods::default()
+        },
+    });
+    if let Some(cb_key) = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("task-checkbox-"))
+        })
+        .and_then(|e| e.key)
+    {
+        rt.click(&cb_key);
+    }
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.document_text(doc_id).unwrap(),
+        snapshot_before_lock_attempts,
+        "Locked Read-Only mode must block typing, Backspace, IME commit, formatting, and task checkbox toggles"
+    );
+
+    // 5. Switch to Source mode (`projection-raw`) -> raw delimiters visible and editable again!
+    rt.click("projection-raw");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("three-modes-source");
+    let source_leaf = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("==重点高亮词=="))
+        })
+        .expect("Source mode must display raw `==重点高亮词==` delimiters");
+    assert!(
+        source_leaf
+            .text
+            .as_deref()
+            .unwrap()
+            .contains("==重点高亮词==")
+    );
+}

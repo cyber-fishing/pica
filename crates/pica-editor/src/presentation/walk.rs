@@ -131,6 +131,7 @@ fn node_style(kind: SyntaxKind) -> RunStyle {
         SyntaxKind::Emphasis => RunStyle::EMPHASIS,
         SyntaxKind::Strong => RunStyle::STRONG,
         SyntaxKind::Strikethrough => RunStyle::STRIKETHROUGH,
+        SyntaxKind::Highlight => RunStyle::HIGHLIGHT,
         SyntaxKind::Superscript => RunStyle::SUPERSCRIPT,
         SyntaxKind::Subscript => RunStyle::SUBSCRIPT,
         SyntaxKind::CodeSpan => RunStyle::CODE,

@@ -357,6 +357,8 @@ pub enum MarkdownViewMode {
     Live,
     /// The underlying Markdown source.
     Source,
+    /// Locked read-only rendered presentation.
+    Reading,
 }
 
 /// Editor preferences.

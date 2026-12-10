@@ -323,7 +323,9 @@ pub enum ProjectionArg {
     Live,
     /// Raw Markdown source projection.
     Raw,
-    /// Toggle between live and raw.
+    /// Locked read-only rendered projection.
+    Reading,
+    /// Cycle between live, raw, and reading.
     Toggle,
 }
 
@@ -334,6 +336,7 @@ impl ProjectionArg {
         match self {
             Self::Live => "live",
             Self::Raw => "raw",
+            Self::Reading => "reading",
             Self::Toggle => "toggle",
         }
     }

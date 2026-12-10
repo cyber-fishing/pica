@@ -65,6 +65,7 @@ const KINDS: [SyntaxKind; SyntaxKind::CloseMathDelim as usize + 1] = {
         Emphasis,
         Strong,
         Strikethrough,
+        Highlight,
         Superscript,
         Subscript,
         CodeSpan,

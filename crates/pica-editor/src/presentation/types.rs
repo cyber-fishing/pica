@@ -221,5 +221,7 @@ bitflags! {
         const FOOTNOTE_REF = 1 << 11;
         /// Part of a hard line break.
         const HARD_BREAK = 1 << 12;
+        /// Inside highlighted text (`==x==`).
+        const HIGHLIGHT = 1 << 13;
     }
 }

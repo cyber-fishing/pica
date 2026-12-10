@@ -75,7 +75,7 @@ impl DelimStack {
 }
 
 /// The number of `openers_bottom` buckets.
-const BUCKETS: usize = 17;
+const BUCKETS: usize = 19;
 
 /// CommonMark §6.2 flanking: the run is left-flanking when it is not
 /// followed by whitespace and either not followed by punctuation or
@@ -211,6 +211,7 @@ impl Parser<'_> {
                 _ => false,
             },
             b'^' => len == 1 && dialect.superscript_subscript,
+            b'=' => len == 2 && dialect.highlight,
             _ => false,
         }
     }
@@ -221,6 +222,7 @@ impl Parser<'_> {
         match ch {
             b'~' if len == 1 && self.dialect.superscript_subscript => SyntaxKind::Subscript,
             b'~' => SyntaxKind::Strikethrough,
+            b'=' => SyntaxKind::Highlight,
             b'^' => SyntaxKind::Superscript,
             _ if len == 1 => SyntaxKind::Emphasis,
             _ => SyntaxKind::Strong,
@@ -245,6 +247,7 @@ impl Parser<'_> {
                         || !self.dialect.superscript_subscript
                         || !self.has_whitespace(opener.end, closer.start))
             }
+            b'=' => opener.orig_len == 2 && closer.orig_len == 2,
             _ => !self.has_whitespace(opener.end, closer.start),
         }
     }
@@ -355,6 +358,7 @@ impl Parser<'_> {
         let use_len = match closer.ch {
             b'*' | b'_' if closer.end - closer.start >= 2 && opener.end - opener.start >= 2 => 2,
             b'~' => closer.end - closer.start,
+            b'=' => 2,
             _ => 1,
         };
         let open_start = opener.end - use_len;
@@ -397,6 +401,7 @@ fn bucket_of(closer: &Delim) -> usize {
         b'*' => open * 3 + closer.orig_len % 3,
         b'_' => 6 + open * 3 + closer.orig_len % 3,
         b'~' => 12 + (closer.orig_len.min(2) - 1) * 2 + open,
+        b'=' => 17 + open,
         _ => 16,
     }
 }

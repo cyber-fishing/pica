@@ -865,18 +865,14 @@ pub(crate) fn text_tab_position(
     head: usize,
     scroll_offset: usize,
     scroll_y: f32,
-    live: bool,
+    view_mode: MarkdownViewMode,
 ) -> ViewPosition {
     ViewPosition::Text(TextPosition {
         anchor: anchor as u64,
         head: head as u64,
         scroll_offset: scroll_offset as u64,
         scroll_y,
-        markdown_view: Some(if live {
-            MarkdownViewMode::Live
-        } else {
-            MarkdownViewMode::Source
-        }),
+        markdown_view: Some(view_mode),
     })
 }
 

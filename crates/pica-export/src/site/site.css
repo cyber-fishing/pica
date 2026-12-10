@@ -147,6 +147,8 @@ a { color: var(--accent); }
 .pica-article p, .pica-article ul, .pica-article ol { margin: 0.75em 0; }
 .pica-article img { max-width: 100%; height: auto; border-radius: 10px; }
 .pica-article code { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; font-size: 0.9em; background: var(--code); padding: 0.12em 0.36em; border-radius: 5px; }
+.pica-article mark, .pica-article .mark { background: rgba(250, 204, 21, 0.36); color: inherit; padding: 0.08em 0.28em; border-radius: 4px; }
+@media (prefers-color-scheme: dark) { .pica-article mark, .pica-article .mark { background: rgba(234, 179, 8, 0.26); } }
 .pica-article pre { background: var(--code); padding: 14px 16px; border-radius: 12px; overflow: auto; line-height: 1.5; }
 .pica-article pre code { background: none; padding: 0; font-size: 0.88em; }
 .pica-article blockquote { margin: 1em 0; padding: 0.2em 1em; border-left: 3px solid var(--line); color: var(--muted); }

@@ -28,6 +28,8 @@ pub struct DialectFlags {
     pub callouts: bool,
     /// Superscript (`^x^`) and subscript (`~x~`).
     pub superscript_subscript: bool,
+    /// Highlight (`==x==`).
+    pub highlight: bool,
     /// Recognition of the semantic inline HTML allowlist.
     pub safe_inline_html: bool,
     /// CJK-friendly emphasis flanking (the amendments of
@@ -52,6 +54,7 @@ impl DialectFlags {
             footnotes: false,
             callouts: false,
             superscript_subscript: false,
+            highlight: false,
             safe_inline_html: false,
             cjk_friendly_emphasis: false,
         }
@@ -79,6 +82,7 @@ impl DialectFlags {
             footnotes: true,
             callouts: true,
             superscript_subscript: true,
+            highlight: true,
             safe_inline_html: true,
             cjk_friendly_emphasis: true,
             ..Self::gfm()

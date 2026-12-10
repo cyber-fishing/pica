@@ -140,14 +140,15 @@ impl DisplayMap {
         previous: Option<&Self>,
     ) -> Self {
         let buffer_len = text.len();
-        if policy == ProjectionPolicy::RawSource || syntax.green().text_len() as usize != buffer_len
-        {
+        if !policy.is_rendered() || syntax.green().text_len() as usize != buffer_len {
             return Self::identity(policy, buffer_len);
         }
-        let reveal = RevealSet::new(reveal);
+        let effective_reveal = if policy.is_read_only() { &[] } else { reveal };
+        let reveal = RevealSet::new(effective_reveal);
         previous
+            .filter(|prev| prev.policy == policy)
             .and_then(|previous| previous.spliced(text, syntax, &reveal))
-            .unwrap_or_else(|| Self::fresh(text, syntax, reveal))
+            .unwrap_or_else(|| Self::fresh(text, syntax, policy, reveal))
     }
 
     /// Builds a map from explicit folds, for tests and future widgets.

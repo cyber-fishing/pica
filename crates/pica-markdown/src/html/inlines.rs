@@ -77,6 +77,7 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
             SyntaxKind::Emphasis => self.wrapped(node, "em"),
             SyntaxKind::Strong => self.wrapped(node, "strong"),
             SyntaxKind::Strikethrough => self.wrapped(node, "del"),
+            SyntaxKind::Highlight => self.wrapped(node, "mark"),
             SyntaxKind::Superscript => self.wrapped(node, "sup"),
             SyntaxKind::Subscript => self.wrapped(node, "sub"),
             SyntaxKind::CodeSpan => self.code_span(node),

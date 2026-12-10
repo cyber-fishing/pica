@@ -48,6 +48,8 @@ pub enum CommandId {
     SourceProjection,
     /// Show the live WYSIWYG projection.
     LiveProjection,
+    /// Show the locked read-only reading projection.
+    ReadingProjection,
     /// Undo the active document.
     Undo,
     /// Redo the active document.
@@ -102,6 +104,8 @@ pub enum CommandId {
     ToggleCode,
     /// Toggle strikethrough (`Mod+Shift+X`).
     ToggleStrikethrough,
+    /// Toggle highlight (`Mod+Shift+H`).
+    ToggleHighlight,
     /// Import and insert local image/audio/video media into the active note.
     InsertMedia,
     /// Open single-document Export dialog.
@@ -134,11 +138,12 @@ pub enum CommandId {
 
 impl CommandId {
     /// Every command in palette order.
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 47] = [
         Self::Save,
         Self::NewWindow,
         Self::SourceProjection,
         Self::LiveProjection,
+        Self::ReadingProjection,
         Self::Undo,
         Self::Redo,
         Self::SelectAll,
@@ -166,6 +171,7 @@ impl CommandId {
         Self::ToggleItalic,
         Self::ToggleCode,
         Self::ToggleStrikethrough,
+        Self::ToggleHighlight,
         Self::InsertMedia,
         Self::ExportDocument,
         Self::ExportSite,
@@ -189,6 +195,7 @@ impl CommandId {
             Self::NewWindow => "workbench.new_window",
             Self::SourceProjection => "editor.projection.source",
             Self::LiveProjection => "editor.projection.live",
+            Self::ReadingProjection => "editor.projection.reading",
             Self::Undo => "edit.undo",
             Self::Redo => "edit.redo",
             Self::SelectAll => "edit.select_all",
@@ -216,6 +223,7 @@ impl CommandId {
             Self::ToggleItalic => "editor.italic",
             Self::ToggleCode => "editor.code",
             Self::ToggleStrikethrough => "editor.strikethrough",
+            Self::ToggleHighlight => "editor.highlight",
             Self::InsertMedia => pica_workbench::actions::INSERT_MEDIA_ID,
             Self::ExportDocument => pica_workbench::actions::EXPORT_DOCUMENT_ID,
             Self::ExportSite => "site.export",
@@ -283,6 +291,8 @@ impl CommandSpec {
             CommandId::NewWindow => Some("menu.new_window"),
             CommandId::SourceProjection => Some("settings.markdown_view_source"),
             CommandId::LiveProjection => Some("settings.markdown_view_live"),
+            CommandId::ReadingProjection => Some("settings.markdown_view_reading"),
+            CommandId::ToggleHighlight => Some("settings.style_target_highlight"),
             CommandId::Undo => Some("menu.undo"),
             CommandId::Redo => Some("menu.redo"),
             CommandId::SelectAll => Some("menu.select_all"),
@@ -343,11 +353,12 @@ macro_rules! registry {
 }
 
 /// The closed command registry, in display order.
-pub static COMMANDS: [CommandSpec; 45] = registry![
+pub static COMMANDS: [CommandSpec; 47] = registry![
     Save: "Save", "保存 save persist", "⌘S", "Ctrl+S";
     NewWindow: "New window", "新建窗口 window", "", "";
     SourceProjection: "Source projection", "源码 原文 source raw", "", "";
     LiveProjection: "Live projection", "实时 预览 live preview wysiwyg", "", "";
+    ReadingProjection: "Read-only mode", "只读 锁定 阅读 read only lock reading", "", "";
     Undo: "Undo", "撤销 undo", "⌘Z", "Ctrl+Z";
     Redo: "Redo", "重做 redo", "⇧⌘Z", "Ctrl+Shift+Z";
     SelectAll: "Select all", "全选 select all", "⌘A", "Ctrl+A";
@@ -375,6 +386,7 @@ pub static COMMANDS: [CommandSpec; 45] = registry![
     ToggleItalic: "Italic", "斜体 italic emphasis", "⌘I", "Ctrl+I";
     ToggleCode: "Inline code", "行内代码 code", "⌘E", "Ctrl+E";
     ToggleStrikethrough: "Strikethrough", "删除线 strikethrough", "⇧⌘X", "Ctrl+Shift+X";
+    ToggleHighlight: "Highlight", "高亮 荧光笔 highlight mark", "⇧⌘H", "Ctrl+Shift+H";
     InsertMedia: "Insert image or media", "插入图片 媒体 音频 视频 insert media image", "", "";
     ExportDocument: "Export document", "导出文档 pandoc typst pdf docx", "⇧⌘E", "Ctrl+Shift+E";
     ExportSite: "Export website", "导出网站 static site", "", "";
@@ -545,6 +557,9 @@ pub fn execute<S: WindowHost>(
                 CommandId::LiveProjection => {
                     ignore(window.set_projection(ProjectionPolicy::LiveWysiwyg));
                 }
+                CommandId::ReadingProjection => {
+                    ignore(window.set_projection(ProjectionPolicy::Reading));
+                }
                 CommandId::Undo => ignore(window.undo()),
                 CommandId::Redo => ignore(window.redo()),
                 CommandId::SelectAll => ignore(window.select_all()),
@@ -560,6 +575,9 @@ pub fn execute<S: WindowHost>(
                 CommandId::ToggleCode => ignore(window.toggle_inline(InlineFormat::Code)),
                 CommandId::ToggleStrikethrough => {
                     ignore(window.toggle_inline(InlineFormat::Strikethrough));
+                }
+                CommandId::ToggleHighlight => {
+                    ignore(window.toggle_inline(InlineFormat::Highlight));
                 }
                 CommandId::NewWindow => return Some(CommandEffect::NewWindow),
                 CommandId::WorkspaceSearch => return Some(CommandEffect::WorkspaceSearch),

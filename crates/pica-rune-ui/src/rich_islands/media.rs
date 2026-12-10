@@ -1885,8 +1885,8 @@ pub(crate) fn media_island_view<S: 'static>(
         Some(MediaSlot::ImageReady { pixels, size, .. }) => {
             let max_box = available_width.clamp(120.0, IMAGE_BOX_POINTS);
             let (width, height) = fit_image_box(*size, max_box);
-            row().w_full().justify_center().child(
-                el().key(key)
+            row().key(key.clone()).w_full().justify_center().child(
+                el().key(format!("{key}-image"))
                     .role("img")
                     .label(format!("Image: {display_name}"))
                     .help(embed.destination.clone())
@@ -1931,7 +1931,7 @@ pub(crate) fn media_island_view<S: 'static>(
             callbacks,
         ),
         _ => col()
-            .key(key)
+            .key(key.clone())
             .role("img")
             .label(format!("{} {display_name}", tr("media.loading")))
             .busy(true)
@@ -1943,6 +1943,7 @@ pub(crate) fn media_island_view<S: 'static>(
             .radius(6.0)
             .child(
                 text(format!("{} {display_name}", tr("media.loading")))
+                    .key(format!("{key}-loading"))
                     .font(theme.detail)
                     .color(theme.muted)
                     .a11y_hidden(),
@@ -2070,6 +2071,7 @@ fn media_player_card<S: 'static>(
         );
         card = card.child(
             row()
+                .key(format!("{key}-video-frame"))
                 .w_full()
                 .justify_center()
                 .fill(Color::BLACK)
@@ -2103,6 +2105,7 @@ fn media_player_card<S: 'static>(
         .child(vol_slider);
 
     let title_bar = row()
+        .key(format!("{key}-title"))
         .w_full()
         .px(10.0)
         .pt(8.0)
@@ -2170,6 +2173,7 @@ fn media_error_card<S: 'static>(
         .radius(6.0)
         .child(
             row()
+                .key(format!("{key}-error-header"))
                 .w_full()
                 .gap(8.0)
                 .items_center()
@@ -2189,7 +2193,13 @@ fn media_error_card<S: 'static>(
                 .child(spacer())
                 .child(retry_btn),
         )
-        .child(text(message).font(theme.detail).color(theme.muted).wrap())
+        .child(
+            text(message)
+                .key(format!("{key}-error-message"))
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap(),
+        )
 }
 
 fn fit_image_box(size: [u32; 2], max_box: f32) -> (f32, f32) {
