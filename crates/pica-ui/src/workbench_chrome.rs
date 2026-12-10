@@ -1785,7 +1785,7 @@ pub(crate) fn mount_overlays(
             SiteExportActions {
                 on_manage: Rc::new(move |s, root, config, tx| {
                     if let Some(w) = s.windows.get_mut(&k_manage)
-                        && let Err(err) = w.sub.site_visibility.open(&root, config)
+                        && let Err(err) = w.sub.site_visibility.open_async(root, config)
                     {
                         w.sub.toasts.push_error(err, tx.clock(), Some(tx));
                     }
@@ -2854,12 +2854,15 @@ fn move_to_workspace_modal_view(
     let current_root = state.workspace.root().to_path_buf();
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     for p in window.sub.session_persistence.pinned_workspaces() {
-        if p.is_dir() && *p != current_root && !candidates.contains(p) {
+        if window.sub.cached_path_exists(p) && *p != current_root && !candidates.contains(p) {
             candidates.push(p.clone());
         }
     }
     for entry in window.sub.session_persistence.app_state.recent_workspaces() {
-        if entry.path.is_dir() && entry.path != current_root && !candidates.contains(&entry.path) {
+        if window.sub.cached_path_exists(&entry.path)
+            && entry.path != current_root
+            && !candidates.contains(&entry.path)
+        {
             candidates.push(entry.path.clone());
         }
     }

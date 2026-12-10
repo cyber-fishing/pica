@@ -28,7 +28,7 @@ pub mod testing;
 
 pub use assets::{ExportTheme, PreparedExport, prepare_export};
 pub use ast::{AstOptions, ImagePolicy, MermaidPolicy, PandocDocument, RawHtmlPolicy, to_pandoc};
-pub use emoji::contains_emoji;
+pub use emoji::{contains_emoji, contains_emoji_chunks};
 pub use environment::{BundledEnvironment, ExportEnvironment, require_ready};
 pub use error::ExportError;
 pub use job::{ExportJob, ExportReport, ExportStage};

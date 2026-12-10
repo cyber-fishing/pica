@@ -16,7 +16,7 @@ use std::time::Duration;
 use pica_buffer::Revision;
 use pica_export::{
     BundledEnvironment, ExportEnvironment, ExportError, ExportFormat, ExportJob, ExportReport,
-    ExportStage, ExportTheme, OutputLayout, ReadyRuntime, RuntimeStatus, contains_emoji,
+    ExportStage, ExportTheme, OutputLayout, ReadyRuntime, RuntimeStatus, contains_emoji_chunks,
 };
 use pica_workbench::export_model::{
     Blocker, ExportOptions, ExportRun, ExportState, Failure, FormatControls, OutputCheck,
@@ -519,7 +519,7 @@ impl ExportPanel {
         {
             return found;
         }
-        let found = contains_emoji(&document.text().to_string());
+        let found = contains_emoji_chunks(document.text().chunks());
         self.emoji = Some((key.0, key.1, found));
         found
     }

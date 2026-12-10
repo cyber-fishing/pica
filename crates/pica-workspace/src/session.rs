@@ -244,6 +244,30 @@ impl WorkspaceSession {
         })
     }
 
+    /// Opens a workspace session without starting a recursive OS file watcher.
+    ///
+    /// Suitable for short-lived metadata/site scans that do not poll [`Self::poll_file_watch`].
+    ///
+    /// # Errors
+    ///
+    /// Same as [`Self::open`].
+    pub fn open_unwatched(root: &Path, config: WorkspaceConfig) -> Result<Self, WorkspaceError> {
+        let canonical =
+            std::fs::canonicalize(root).map_err(|error| WorkspaceError::from_io(root, error))?;
+        if !canonical.is_dir() {
+            return Err(WorkspaceError::NotAFile { path: canonical });
+        }
+        let lint = load_lint_config(&canonical)?;
+        let watcher = FileWatcher::disabled(&canonical);
+        Ok(Self {
+            root: canonical,
+            config,
+            lint,
+            registry: Registry::default(),
+            watcher,
+        })
+    }
+
     /// The canonical absolute root.
     #[must_use]
     pub fn root(&self) -> &Path {

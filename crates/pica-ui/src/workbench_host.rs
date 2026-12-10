@@ -581,6 +581,21 @@ pub(crate) struct WindowSubsystems {
     pub(crate) empty_stage_rx: Option<std::sync::mpsc::Receiver<Vec<EmptyStageNote>>>,
     /// Active frosted sibling-switcher popover opened from `document-location-bar`.
     pub(crate) location_siblings: Option<LocationSiblingPopover>,
+    /// Background channel delivering extracted titles for `location_siblings`.
+    pub(crate) location_siblings_titles_rx:
+        Option<std::sync::mpsc::Receiver<(String, Vec<(String, Option<String>)>)>>,
+    /// Off-thread path existence cache for Welcome & Move-to-Workspace launchers (zero `stat()` in `view()`).
+    pub(crate) path_exists_cache: BTreeMap<PathBuf, bool>,
+    /// Background channel delivering refreshed path-existence probe batches.
+    pub(crate) path_probe_rx: Option<std::sync::mpsc::Receiver<BTreeMap<PathBuf, bool>>>,
+    /// Last hashed input signature of probed recent/pinned launcher paths.
+    pub(crate) last_path_probe_sig: u64,
+    /// Last hashed signature passed to `TrayHost::sync` (zero every-frame tray syncs).
+    pub(crate) last_tray_sig: u64,
+    /// Workspace root remembered for off-thread `.pica-glossary.md` reloads.
+    pub(crate) glossary_root: PathBuf,
+    /// Background channel delivering `.pica-glossary.md` entries off-thread.
+    pub(crate) glossary_rx: Option<std::sync::mpsc::Receiver<Vec<pica_markdown::GlossaryEntry>>>,
 }
 
 impl WindowSubsystems {
@@ -713,7 +728,7 @@ impl WindowSubsystems {
             workspace_stats: crate::usage_stats::WorkspaceStatsHost::new(root.clone()),
             scattered_media_banner_dismissed: !is_workspace,
             expanded_glossary_blocks: BTreeSet::new(),
-            workspace_glossary: if is_workspace {
+            workspace_glossary: if is_workspace && (isolated || cfg!(test) || rune::is_headless()) {
                 crate::definitions::load_workspace_glossary(&root)
             } else {
                 Vec::new()
@@ -760,12 +775,58 @@ impl WindowSubsystems {
             },
             empty_stage_rx: None,
             location_siblings: None,
+            location_siblings_titles_rx: None,
+            path_exists_cache: BTreeMap::new(),
+            path_probe_rx: None,
+            last_path_probe_sig: 0,
+            last_tray_sig: 0,
+            glossary_root: root,
+            glossary_rx: None,
         }
+    }
+
+    /// Reads the cached existence flag for a recent/pinned workspace or file path without
+    /// touching the filesystem on the UI thread (defaults to `true` while an initial async
+    /// probe is still in flight).
+    #[must_use]
+    pub(crate) fn cached_path_exists(&self, path: &Path) -> bool {
+        self.path_exists_cache
+            .get(path)
+            .copied()
+            .unwrap_or_else(|| {
+                if cfg!(test) || rune::is_headless() {
+                    path.exists()
+                } else {
+                    true
+                }
+            })
+    }
+
+    fn schedule_glossary_reload(&mut self, root: PathBuf) {
+        self.glossary_root = root.clone();
+        if cfg!(test) || rune::is_headless() || self.waker.is_none() {
+            self.workspace_glossary = crate::definitions::load_workspace_glossary(&root);
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.glossary_rx = Some(rx);
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-glossary-load", move || {
+            let entries = crate::definitions::load_workspace_glossary(&root);
+            let _ = tx.send(entries);
+            if let Some(w) = waker {
+                w();
+            }
+        });
     }
 
     /// Installs the Rune [`Waker`] into every background host owned by this window.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
         self.waker = Some(waker.clone());
+        self.files_panel.install_waker(waker.clone());
+        if self.session_mode.is_workspace() && !(cfg!(test) || rune::is_headless()) {
+            self.schedule_glossary_reload(self.glossary_root.clone());
+        }
         self.quick_open.install_waker(waker.clone());
         self.folder_browser.install_waker(waker.clone());
         self.problems.install_waker(waker.clone());
@@ -775,6 +836,7 @@ impl WindowSubsystems {
         self.publish_wizard.set_waker(waker.clone());
         self.export_panel.install_waker(waker.clone());
         self.site_export.install_waker(waker.clone());
+        self.site_visibility.install_waker(waker.clone());
         self.feishu.install_waker(waker.clone());
         self.save_flow.install_waker(waker.clone());
         self.recovery.start_async_scan(waker.clone());
@@ -1001,8 +1063,7 @@ pub(crate) fn poll_all(
                 .iter()
                 .any(|p| p.as_str() == crate::definitions::WORKSPACE_GLOSSARY_FILE),
         };
-        let refreshed_glossary = glossary_changed
-            .then(|| crate::definitions::load_workspace_glossary(state.workspace.root()));
+        let glossary_root = glossary_changed.then(|| state.workspace.root().to_path_buf());
         for window in state.windows.values_mut() {
             window
                 .sub
@@ -1012,8 +1073,8 @@ pub(crate) fn poll_all(
                 .sub
                 .folder_browser
                 .on_file_changes(&state.workspace, &fs_update.changes);
-            if let Some(ref glossary) = refreshed_glossary {
-                window.sub.workspace_glossary = glossary.clone();
+            if let Some(ref root) = glossary_root {
+                window.sub.schedule_glossary_reload(root.clone());
             }
         }
         reconcile_open_documents(state, window_key, tx);
@@ -1201,26 +1262,100 @@ pub(crate) fn poll_all(
                     handle.set_color_scheme(scheme);
                 }
             }
-            if window_key == crate::state::MAIN_WINDOW_KEY {
-                let mut tray_workspaces: Vec<(PathBuf, bool)> = Vec::new();
+            if window.sub.startup_ready_done {
+                let mut probe_sig: u64 = 0xcbf2_9ce4_8422_2325;
+                let mut probe_targets: Vec<(PathBuf, bool)> = Vec::new();
                 for p in window.sub.session_persistence.pinned_workspaces() {
-                    if p.is_dir() && !tray_workspaces.iter().any(|(x, _)| x == p) {
-                        tray_workspaces.push((p.clone(), true));
+                    for &b in p.to_string_lossy().as_bytes() {
+                        probe_sig ^= u64::from(b);
+                        probe_sig = probe_sig.wrapping_mul(0x0100_0000_01b3);
                     }
+                    probe_targets.push((p.clone(), true));
                 }
                 for entry in window.sub.session_persistence.app_state.recent_workspaces() {
-                    if entry.path.is_dir() && !tray_workspaces.iter().any(|(x, _)| x == &entry.path)
-                    {
-                        tray_workspaces.push((entry.path.clone(), false));
+                    for &b in entry.path.to_string_lossy().as_bytes() {
+                        probe_sig ^= u64::from(b);
+                        probe_sig = probe_sig.wrapping_mul(0x0100_0000_01b3);
+                    }
+                    probe_targets.push((entry.path.clone(), true));
+                }
+                for entry in window.sub.session_persistence.app_state.recent_files() {
+                    for &b in entry.path.to_string_lossy().as_bytes() {
+                        probe_sig ^= u64::from(b);
+                        probe_sig = probe_sig.wrapping_mul(0x0100_0000_01b3);
+                    }
+                    probe_targets.push((entry.path.clone(), false));
+                }
+                if window.sub.last_path_probe_sig != probe_sig {
+                    window.sub.last_path_probe_sig = probe_sig;
+                    if state.isolated || cfg!(test) || rune::is_headless() {
+                        let mut map = BTreeMap::new();
+                        for (p, expect_dir) in probe_targets {
+                            let ok = if expect_dir { p.is_dir() } else { p.is_file() };
+                            map.insert(p, ok);
+                        }
+                        window.sub.path_exists_cache = map;
+                    } else {
+                        let (ptx, prx) = std::sync::mpsc::channel();
+                        window.sub.path_probe_rx = Some(prx);
+                        let waker = window.sub.waker.clone();
+                        let _ = rune::task::spawn("pica-path-probe", move || {
+                            let mut map = BTreeMap::new();
+                            for (p, expect_dir) in probe_targets {
+                                let ok = if expect_dir { p.is_dir() } else { p.is_file() };
+                                map.insert(p, ok);
+                            }
+                            let _ = ptx.send(map);
+                            if let Some(w) = waker {
+                                w();
+                            }
+                        });
                     }
                 }
+                if let Some(rx) = &window.sub.path_probe_rx
+                    && let Ok(map) = rx.try_recv()
+                {
+                    window.sub.path_probe_rx = None;
+                    if window.sub.path_exists_cache != map {
+                        window.sub.path_exists_cache = map;
+                        window.sub.last_tray_sig = 0;
+                        changed = true;
+                    }
+                }
+            }
+            if window_key == crate::state::MAIN_WINDOW_KEY {
                 let locale_tag = state.app.locale.tag().to_owned();
-                state.app.tray.sync(
-                    applied.general.show_tray_icon,
-                    state.isolated,
-                    &locale_tag,
-                    &tray_workspaces,
-                );
+                let mut tray_sig: u64 = window.sub.last_path_probe_sig
+                    ^ u64::from(applied.general.show_tray_icon)
+                    ^ (window.sub.path_exists_cache.len() as u64).wrapping_mul(31);
+                for &b in locale_tag.as_bytes() {
+                    tray_sig ^= u64::from(b);
+                    tray_sig = tray_sig.wrapping_mul(0x0100_0000_01b3);
+                }
+                if window.sub.last_tray_sig != tray_sig {
+                    window.sub.last_tray_sig = tray_sig;
+                    let mut tray_workspaces: Vec<(PathBuf, bool)> = Vec::new();
+                    for p in window.sub.session_persistence.pinned_workspaces() {
+                        if window.sub.cached_path_exists(p)
+                            && !tray_workspaces.iter().any(|(x, _)| x == p)
+                        {
+                            tray_workspaces.push((p.clone(), true));
+                        }
+                    }
+                    for entry in window.sub.session_persistence.app_state.recent_workspaces() {
+                        if window.sub.cached_path_exists(&entry.path)
+                            && !tray_workspaces.iter().any(|(x, _)| x == &entry.path)
+                        {
+                            tray_workspaces.push((entry.path.clone(), false));
+                        }
+                    }
+                    state.app.tray.sync(
+                        applied.general.show_tray_icon,
+                        state.isolated,
+                        &locale_tag,
+                        &tray_workspaces,
+                    );
+                }
             }
         }
         window
@@ -1250,7 +1385,7 @@ pub(crate) fn poll_all(
             let stats = window
                 .sub
                 .doc_word_stats
-                .get_or_compute(id, rev, || doc.text().to_string());
+                .get_or_compute_rope(id, rev, doc.text());
             let cur_lines = stats.lines as u64;
             let cur_words = stats.words as u64;
             if let Some((prev_lines, prev_words)) = window
@@ -1272,6 +1407,39 @@ pub(crate) fn poll_all(
             window.sub.empty_stage_recent_notes = notes;
             window.sub.empty_stage_rx = None;
             changed = true;
+        }
+        if let Some(rx) = &window.sub.glossary_rx
+            && let Ok(entries) = rx.try_recv()
+        {
+            window.sub.workspace_glossary = entries;
+            window.sub.glossary_rx = None;
+            changed = true;
+        }
+        if window.sub.files_panel.poll_note_titles() {
+            changed = true;
+        }
+        let (site_vis_changed, site_vis_err) = window.sub.site_visibility.poll();
+        changed |= site_vis_changed;
+        if let Some(err) = site_vis_err {
+            window.sub.toasts.push_error(err, now, None);
+            changed = true;
+        }
+        if let Some(rx) = &window.sub.location_siblings_titles_rx
+            && let Ok((dir_key, batch)) = rx.try_recv()
+        {
+            window.sub.location_siblings_titles_rx = None;
+            if let Some(pop) = window.sub.location_siblings.as_mut()
+                && pop.dir == dir_key
+            {
+                for (rel, title) in batch {
+                    if let Some(item) = pop.entries.iter_mut().find(|e| e.rel_path == rel)
+                        && item.title != title
+                    {
+                        item.title = title;
+                        changed = true;
+                    }
+                }
+            }
         }
         // Track whether an active Quick Note has been touched (typed/edited) so
         // untouched empty quick notes can be cleaned up silently on close/switch.
@@ -1998,6 +2166,7 @@ pub(crate) fn poll_all(
                     window.sub.autosave.clear_conflict(doc_id);
                     window.sub.autosave.clear_failure(doc_id);
                     window.sub.save_errors.remove(&doc_id);
+                    window.sub.hidden_conflict_docs.remove(&doc_id);
                     let flash_until = now + DOC_FLASH_SECS;
                     window.sub.doc_flash = Some(DocActionFlash {
                         doc_id,
@@ -3129,7 +3298,7 @@ pub(crate) fn dispatch_command_effect(
             let root = state.workspace.root().to_path_buf();
             let config = *state.workspace.config();
             if let Some(window) = state.windows.get_mut(window_key)
-                && let Err(err) = window.sub.site_visibility.open(&root, config)
+                && let Err(err) = window.sub.site_visibility.open_async(root, config)
             {
                 window.sub.toasts.push_error(err, tx.clock(), Some(tx));
             }
@@ -4523,6 +4692,7 @@ pub(crate) fn open_location_siblings_popover(
         .list_dir_for_tree(dir_wp.as_ref(), show_gitignored)
         .unwrap_or_default();
     let mut entries = Vec::new();
+    let mut async_probes: Vec<(String, PathBuf)> = Vec::new();
     for entry in raw_entries.into_iter().take(120) {
         let is_dir = entry.kind == pica_workspace::EntryKind::Directory;
         let is_navigable = is_dir
@@ -4533,10 +4703,25 @@ pub(crate) fn open_location_siblings_popover(
         if !is_navigable {
             continue;
         }
+        let cached_title = state
+            .windows
+            .get(window_key)
+            .and_then(|w| w.sub.files_panel.cached_note_title(entry.path.as_str()))
+            .map(str::to_owned);
         let title = if entry.kind == pica_workspace::EntryKind::Markdown {
-            let abs = state.workspace.absolute(&entry.path);
-            let head = read_head_utf8(&abs, 2048);
-            pica_workspace::extract_markdown_title(&head)
+            if cached_title.is_some() {
+                cached_title
+            } else if state.isolated || cfg!(test) || rune::is_headless() {
+                let abs = state.workspace.absolute(&entry.path);
+                let head = read_head_utf8(&abs, 2048);
+                pica_workspace::extract_markdown_title(&head)
+            } else {
+                async_probes.push((
+                    entry.path.as_str().to_owned(),
+                    state.workspace.absolute(&entry.path),
+                ));
+                None
+            }
         } else {
             None
         };
@@ -4580,6 +4765,25 @@ pub(crate) fn open_location_siblings_popover(
             active_rel,
             selected,
         });
+        if !async_probes.is_empty() {
+            let dir_owned = dir.to_owned();
+            let (ptx, prx) = std::sync::mpsc::channel();
+            w.sub.location_siblings_titles_rx = Some(prx);
+            let waker = w.sub.waker.clone();
+            let _ = rune::task::spawn("pica-sibling-titles", move || {
+                let results: Vec<(String, Option<String>)> = async_probes
+                    .into_iter()
+                    .map(|(rel, abs)| {
+                        let head = read_head_utf8(&abs, 2048);
+                        (rel, pica_workspace::extract_markdown_title(&head))
+                    })
+                    .collect();
+                let _ = ptx.send((dir_owned, results));
+                if let Some(wk) = waker {
+                    wk();
+                }
+            });
+        }
     }
 }
 
@@ -7971,10 +8175,33 @@ pub(crate) fn save_active_document_with_feedback(
     let active_doc = state
         .windows
         .get(window_key)
-        .and_then(|w| w.pane.tabs().active());
+        .and_then(|w| w.active_document_id());
     let Some(doc_id) = active_doc else {
         return;
     };
+    if !(state.isolated || cfg!(test) || rune::is_headless()) {
+        let is_dirty_or_err = state
+            .workspace
+            .document(doc_id)
+            .is_some_and(pica_editor::DocumentSession::is_dirty)
+            || state.windows.get(window_key).is_some_and(|w| {
+                w.sub.autosave.is_conflicted(doc_id) || w.sub.save_errors.contains_key(&doc_id)
+            });
+        if let Some(window) = state.windows.get_mut(window_key) {
+            if !is_dirty_or_err {
+                let flash_until = tx.clock() + DOC_FLASH_SECS;
+                window.sub.doc_flash = Some(DocActionFlash {
+                    doc_id,
+                    kind: DocFlashKind::Saved,
+                    expires_at: Some(flash_until),
+                });
+                tx.wake_at(flash_until);
+            } else {
+                let _ = window.sub.save_flow.start(&mut state.workspace, doc_id);
+            }
+        }
+        return;
+    }
     let save_res = state
         .route(window_key, |w| w.save_active())
         .unwrap_or(Ok(()));
@@ -9232,7 +9459,7 @@ pub(crate) fn inline_review_set_mode_and_center(
     let active_doc = state
         .windows
         .get(window_key)
-        .and_then(|w| w.pane.tabs().active());
+        .and_then(|w| w.active_document_id());
     let Some(doc_id) = active_doc else {
         return;
     };
@@ -9309,7 +9536,7 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
             window
                 .sub
                 .doc_word_stats
-                .get_or_compute(id, doc.revision(), || doc.text().to_string()),
+                .get_or_compute_rope(id, doc.revision(), doc.text()),
         )
     });
     let snap = state.app.usage_tracker.snapshot(

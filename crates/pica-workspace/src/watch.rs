@@ -84,6 +84,16 @@ impl FileWatcher {
         }
     }
 
+    pub(crate) fn disabled(root: &Path) -> Self {
+        let (_sender, receiver) = sync_channel(1);
+        Self {
+            watcher: None,
+            receiver,
+            overflow: Arc::new(AtomicBool::new(false)),
+            queue: EventQueue::new(root),
+        }
+    }
+
     fn poll(&mut self) -> FileWatchUpdate {
         let now = Instant::now();
         let mut drained = 0;

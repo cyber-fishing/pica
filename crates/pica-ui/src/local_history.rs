@@ -100,11 +100,40 @@ pub(crate) struct HistoryHunk {
 }
 
 /// Transient modal state for the Local History Timeline drawer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LocalHistoryUiState {
     pub open: bool,
     pub selected_id: Option<u64>,
     pub diff_mode: HistoryDiffMode,
+    /// Memoized `(snapshot_id, live_text_hash, live_len, hunks)` so `view()` never
+    /// recomputes `O(N*M)` paragraph diffs on cursor blinks or hover frames.
+    cached_hunks: std::cell::RefCell<Option<(u64, u64, usize, Vec<HistoryHunk>)>>,
+}
+
+impl PartialEq for LocalHistoryUiState {
+    fn eq(&self, other: &Self) -> bool {
+        self.open == other.open
+            && self.selected_id == other.selected_id
+            && self.diff_mode == other.diff_mode
+    }
+}
+impl Eq for LocalHistoryUiState {}
+
+impl LocalHistoryUiState {
+    fn hunks_for(&self, snap: &HistorySnapshot, live_text: &str) -> Vec<HistoryHunk> {
+        let live_hash = fnv1a_u64(live_text.as_bytes());
+        let live_len = live_text.len();
+        if let Some((sid, lhash, llen, ref hunks)) = *self.cached_hunks.borrow()
+            && sid == snap.id
+            && lhash == live_hash
+            && llen == live_len
+        {
+            return hunks.clone();
+        }
+        let computed = compute_history_hunks(&snap.content, live_text);
+        *self.cached_hunks.borrow_mut() = Some((snap.id, live_hash, live_len, computed.clone()));
+        computed
+    }
 }
 
 /// Workspace-scoped local history timeline store (persisted under Pica's OS
@@ -231,14 +260,15 @@ impl LocalHistoryStore {
         let Some(entries) = self.by_path.get(rel_path) else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(json) = serde_json::to_vec(entries) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+        let Ok(json) = serde_json::to_vec(entries) else {
+            return;
+        };
+        if cfg!(test) || rune::is_headless() {
+            write_history_file_atomic(&path, &json);
+        } else {
+            let _ = rune::task::spawn("pica-history-persist", move || {
+                write_history_file_atomic(&path, &json);
+            });
         }
     }
 
@@ -253,13 +283,44 @@ impl LocalHistoryStore {
     }
 }
 
-fn fnv1a_hex(bytes: &[u8]) -> String {
+fn write_history_file_atomic(path: &Path, json: &[u8]) {
+    static NEXT_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let seq = NEXT_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid = std::process::id();
+    let stem = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("history.json");
+    let tmp = path.with_file_name(format!(".{stem}.{pid}.{seq}.tmp"));
+    if let Ok(mut file) = std::fs::File::create(&tmp) {
+        use std::io::Write as _;
+        if file.write_all(json).is_ok() {
+            let _ = file.sync_all();
+            drop(file);
+            if std::fs::rename(&tmp, path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        } else {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+}
+
+fn fnv1a_u64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {
         hash ^= u64::from(*b);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    format!("{hash:016x}")
+    hash
+}
+
+fn fnv1a_hex(bytes: &[u8]) -> String {
+    format!("{:016x}", fnv1a_u64(bytes))
 }
 
 fn now_unix_secs() -> u64 {
@@ -778,7 +839,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
     let mut stage_body = col().w_full().min_w(0.0).padding(16.0).gap(12.0);
     let mut restore_footer = el();
     if let Some(snap) = selected {
-        let hunks = compute_history_hunks(&snap.content, live_text);
+        let hunks = ui.hunks_for(snap, live_text);
         match ui.diff_mode {
             HistoryDiffMode::Snapshot => {
                 stage_body = stage_body.child(

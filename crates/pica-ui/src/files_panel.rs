@@ -665,9 +665,10 @@ impl FilesTree {
         self.listings.clear();
         self.rebuild(session);
         self.expanded.retain(|dir| {
-            session
-                .list_dir_for_tree(Some(dir), self.show_gitignored)
-                .is_ok()
+            self.listings.contains_key(&Some(dir.clone()))
+                || session
+                    .list_dir_for_tree(Some(dir), self.show_gitignored)
+                    .is_ok()
         });
     }
 
@@ -963,6 +964,10 @@ pub(crate) struct FilesPanel {
     scoped_entries: Vec<TreeEntry>,
     /// Bounded cache of extracted H1 / frontmatter titles for Markdown notes (zero I/O in `view()`).
     note_titles: HashMap<String, Option<String>>,
+    /// Background channel delivering extracted H1/frontmatter titles off-thread.
+    note_titles_rx: Option<std::sync::mpsc::Receiver<Vec<(String, Option<String>)>>>,
+    /// Optional Rune waker waking `poll_all` when background note titles finish loading.
+    waker: Option<rune::Waker>,
     /// Whether the top ★ Starred & Recent section is collapsed.
     quick_access_collapsed: bool,
 }
@@ -1011,11 +1016,38 @@ impl FilesPanel {
             focused_dir: None,
             scoped_entries: Vec::new(),
             note_titles: HashMap::new(),
+            note_titles_rx: None,
+            waker: None,
             quick_access_collapsed: false,
         };
         panel.sync_open_documents(session);
         panel.rebuild_row_hidden(session);
         panel
+    }
+
+    /// Installs the Rune [`rune::Waker`] so off-thread Markdown title probes wake `poll_all`.
+    pub(crate) fn install_waker(&mut self, waker: rune::Waker) {
+        self.waker = Some(waker);
+    }
+
+    /// Drains any completed off-thread Markdown note-title batch, returning `true` when changed.
+    pub(crate) fn poll_note_titles(&mut self) -> bool {
+        let Some(rx) = &self.note_titles_rx else {
+            return false;
+        };
+        let Ok(batch) = rx.try_recv() else {
+            return false;
+        };
+        self.note_titles_rx = None;
+        let mut changed = false;
+        for (rel, title) in batch {
+            if self.note_titles.insert(rel, title).flatten().is_none() {
+                changed = true;
+            } else {
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Current Files sidebar navigation mode (`DrillDown` or `Tree`).
@@ -1094,17 +1126,38 @@ impl FilesPanel {
                 .list_dir_for_tree(None, self.tree.show_gitignored())
                 .unwrap_or_default();
         }
-        // Populate bounded H1/frontmatter title cache for visible Markdown children (zero I/O in view).
-        let mut scanned = 0usize;
+        // Populate bounded H1/frontmatter title cache for visible Markdown children off-thread
+        // in live UI windows (zero main-thread file opens!).
+        let mut to_probe: Vec<(String, PathBuf)> = Vec::new();
         for entry in &entries {
-            if entry.kind == EntryKind::Markdown && scanned < 120 {
+            if entry.kind == EntryKind::Markdown && to_probe.len() < 120 {
                 let key = entry.path.as_str().to_owned();
-                if let std::collections::hash_map::Entry::Vacant(slot) = self.note_titles.entry(key)
-                {
-                    let abs = session.absolute(&entry.path);
-                    let title = read_markdown_head_title(&abs);
-                    slot.insert(title);
-                    scanned += 1;
+                if !self.note_titles.contains_key(&key) {
+                    to_probe.push((key, session.absolute(&entry.path)));
+                }
+            }
+        }
+        if !to_probe.is_empty() {
+            if self.waker.is_some() && !(cfg!(test) || rune::is_headless()) {
+                for (key, _) in &to_probe {
+                    self.note_titles.insert(key.clone(), None);
+                }
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.note_titles_rx = Some(rx);
+                let waker = self.waker.clone();
+                let _ = rune::task::spawn("pica-files-note-titles", move || {
+                    let results: Vec<(String, Option<String>)> = to_probe
+                        .into_iter()
+                        .map(|(k, abs)| (k, read_markdown_head_title(&abs)))
+                        .collect();
+                    let _ = tx.send(results);
+                    if let Some(w) = waker {
+                        w();
+                    }
+                });
+            } else {
+                for (key, abs) in to_probe {
+                    self.note_titles.insert(key, read_markdown_head_title(&abs));
                 }
             }
         }

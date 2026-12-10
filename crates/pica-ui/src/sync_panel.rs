@@ -594,36 +594,44 @@ impl SyncPanelState {
 
     /// Builds a validated [`SyncRepoConfig`] + [`RepoSecrets`] from the current form inputs.
     /// Encryption is intentionally kept off for maximum snapshot speed and zero passphrase friction.
-    fn build_form_config(&self) -> Result<(SyncRepoConfig, RepoSecrets), String> {
-        let existing_id = self.config.as_ref().map(|c| c.repo_id.clone());
-        let repo_id = existing_id.unwrap_or_else(|| {
-            let seed = format!(
-                "{}:{}",
-                self.workspace_root.display(),
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_nanos()
-            );
-            format!("pica-{}", &sha256_hex(seed.as_bytes())[..12])
-        });
+    fn build_form_config_with_secret_lookup(
+        &self,
+        lookup_stored_secrets: bool,
+    ) -> Result<(SyncRepoConfig, RepoSecrets), String> {
+        let repo_id = self.config.as_ref().map_or_else(
+            || {
+                let seed = format!(
+                    "{}:{}",
+                    self.workspace_root.display(),
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos()
+                );
+                format!("pica-{}", &sha256_hex(seed.as_bytes())[..12])
+            },
+            |c| c.repo_id.clone(),
+        );
 
         let mut secrets = RepoSecrets::default();
-        if self.backend_choice == BackendChoice::S3 && self.s3_secret_key.text.trim().is_empty() {
-            secrets.s3_secret_key = self
-                .credentials
-                .get(&repo_id, SecretSlot::S3SecretKey)
-                .ok()
-                .flatten();
-        }
-        if self.backend_choice == BackendChoice::WebDav
-            && self.webdav_password.text.trim().is_empty()
-        {
-            secrets.webdav_password = self
-                .credentials
-                .get(&repo_id, SecretSlot::WebDavPassword)
-                .ok()
-                .flatten();
+        if lookup_stored_secrets {
+            if self.backend_choice == BackendChoice::S3 && self.s3_secret_key.text.trim().is_empty()
+            {
+                secrets.s3_secret_key = self
+                    .credentials
+                    .get(&repo_id, SecretSlot::S3SecretKey)
+                    .ok()
+                    .flatten();
+            }
+            if self.backend_choice == BackendChoice::WebDav
+                && self.webdav_password.text.trim().is_empty()
+            {
+                secrets.webdav_password = self
+                    .credentials
+                    .get(&repo_id, SecretSlot::WebDavPassword)
+                    .ok()
+                    .flatten();
+            }
         }
         let backend = match self.backend_choice {
             BackendChoice::S3 => {
@@ -642,7 +650,7 @@ impl SyncPanelState {
                 let secret_input = self.s3_secret_key.text.trim();
                 if !secret_input.is_empty() {
                     secrets.s3_secret_key = Some(SecretString::from(secret_input.to_owned()));
-                } else if secrets.s3_secret_key.is_none() {
+                } else if lookup_stored_secrets && secrets.s3_secret_key.is_none() {
                     return Err(tr("sync.err_missing_fields"));
                 }
                 BackendConfig::S3 {
@@ -663,7 +671,7 @@ impl SyncPanelState {
                 let pw_input = self.webdav_password.text.trim();
                 if !pw_input.is_empty() {
                     secrets.webdav_password = Some(SecretString::from(pw_input.to_owned()));
-                } else if secrets.webdav_password.is_none() {
+                } else if lookup_stored_secrets && secrets.webdav_password.is_none() {
                     return Err(tr("sync.err_missing_fields"));
                 }
                 BackendConfig::WebDav {
@@ -694,13 +702,15 @@ impl SyncPanelState {
 
     /// Saves form settings to `.pica-sync.toml` and secrets to [`SyncCredentialStore`].
     pub(crate) fn save_form(&mut self) -> Result<(), String> {
-        let (cfg, secrets) = self.build_form_config()?;
-        if let Some(s) = &secrets.s3_secret_key {
+        let typed_s3 = !self.s3_secret_key.text.trim().is_empty();
+        let typed_webdav = !self.webdav_password.text.trim().is_empty();
+        let (cfg, secrets) = self.build_form_config_with_secret_lookup(true)?;
+        if typed_s3 && let Some(s) = &secrets.s3_secret_key {
             self.credentials
                 .set(&cfg.repo_id, SecretSlot::S3SecretKey, s)
                 .map_err(|e| e.to_string())?;
         }
-        if let Some(p) = &secrets.webdav_password {
+        if typed_webdav && let Some(p) = &secrets.webdav_password {
             self.credentials
                 .set(&cfg.repo_id, SecretSlot::WebDavPassword, p)
                 .map_err(|e| e.to_string())?;
@@ -726,7 +736,7 @@ impl SyncPanelState {
         if self.busy.is_some() {
             return;
         }
-        let (cfg, secrets) = match self.build_form_config() {
+        let (cfg, mut secrets) = match self.build_form_config_with_secret_lookup(false) {
             Ok(pair) => pair,
             Err(err) => {
                 self.notice = Some((true, err));
@@ -736,11 +746,33 @@ impl SyncPanelState {
         self.busy = Some(SyncOpKind::TestConnection);
         self.notice = None;
         let root = self.workspace_root.clone();
+        let creds = Arc::clone(&self.credentials);
         let waker = self.waker.clone();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         if spawn("pica-sync-test".to_owned(), move || {
             let res = (|| -> Result<usize, String> {
+                match &cfg.backend {
+                    BackendConfig::S3 { .. } if secrets.s3_secret_key.is_none() => {
+                        secrets.s3_secret_key = creds
+                            .get(&cfg.repo_id, SecretSlot::S3SecretKey)
+                            .ok()
+                            .flatten();
+                        if secrets.s3_secret_key.is_none() {
+                            return Err(tr("sync.err_missing_fields"));
+                        }
+                    }
+                    BackendConfig::WebDav { .. } if secrets.webdav_password.is_none() => {
+                        secrets.webdav_password = creds
+                            .get(&cfg.repo_id, SecretSlot::WebDavPassword)
+                            .ok()
+                            .flatten();
+                        if secrets.webdav_password.is_none() {
+                            return Err(tr("sync.err_missing_fields"));
+                        }
+                    }
+                    _ => {}
+                }
                 let backend = open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
                 let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
                     .map_err(|e| e.to_string())?;

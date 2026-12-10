@@ -113,6 +113,58 @@ pub(crate) fn count_text_stats(text: &str) -> DocumentTextStats {
     }
 }
 
+/// Zero-allocation streaming CJK + Latin word, character, line, and reading-time
+/// counter directly over [`pica_buffer::Rope::chunks`].
+#[must_use]
+pub(crate) fn count_rope_stats(rope: &pica_buffer::Rope) -> DocumentTextStats {
+    if rope.is_empty() {
+        return DocumentTextStats::default();
+    }
+    let mut words = 0_usize;
+    let mut chars_no_ws = 0_usize;
+    let mut in_latin_word = false;
+    let mut newlines = 0_usize;
+    let mut ends_with_newline = false;
+
+    for chunk in rope.chunks() {
+        for ch in chunk.chars() {
+            if ch == '\n' {
+                newlines += 1;
+                ends_with_newline = true;
+            } else {
+                ends_with_newline = false;
+            }
+            if !ch.is_whitespace() {
+                chars_no_ws += 1;
+            }
+            if is_cjk_char(ch) {
+                words += 1;
+                in_latin_word = false;
+            } else if ch.is_alphanumeric() {
+                if !in_latin_word {
+                    words += 1;
+                    in_latin_word = true;
+                }
+            } else {
+                in_latin_word = false;
+            }
+        }
+    }
+
+    let lines = if ends_with_newline {
+        newlines
+    } else {
+        newlines + 1
+    };
+    let reading_seconds = reading_seconds_for_words(words as u64);
+    DocumentTextStats {
+        words,
+        chars_no_ws,
+        lines,
+        reading_seconds,
+    }
+}
+
 /// Estimated reading duration in seconds for `words` at [`WORDS_PER_MINUTE`].
 #[must_use]
 pub(crate) const fn reading_seconds_for_words(words: u64) -> u64 {
@@ -144,6 +196,7 @@ pub(crate) struct DocWordStatsCache {
 
 impl DocWordStatsCache {
     /// Returns cached stats for `(doc_id, rev)`, recomputing only on revision change.
+    #[allow(dead_code)]
     pub(crate) fn get_or_compute(
         &mut self,
         doc_id: DocumentId,
@@ -157,6 +210,24 @@ impl DocWordStatsCache {
             return stats;
         }
         let stats = count_text_stats(&text_fn());
+        self.cached = Some((doc_id, rev, stats));
+        stats
+    }
+
+    /// Zero-allocation variant computing stats directly over `rope.chunks()`.
+    pub(crate) fn get_or_compute_rope(
+        &mut self,
+        doc_id: DocumentId,
+        rev: Revision,
+        rope: &pica_buffer::Rope,
+    ) -> DocumentTextStats {
+        if let Some((cid, crev, stats)) = self.cached
+            && cid == doc_id
+            && crev == rev
+        {
+            return stats;
+        }
+        let stats = count_rope_stats(rope);
         self.cached = Some((doc_id, rev, stats));
         stats
     }
@@ -368,6 +439,7 @@ pub(crate) struct WorkspaceStatsHost {
     collect_running: bool,
     empty_clean_running: bool,
     collect_progress: Option<CollectProgress>,
+    collect_wake_pending: std::sync::Arc<std::sync::atomic::AtomicBool>,
     latest: Option<WorkspaceStats>,
 }
 
@@ -402,6 +474,7 @@ impl WorkspaceStatsHost {
             collect_running: false,
             empty_clean_running: false,
             collect_progress: None,
+            collect_wake_pending: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             latest: None,
         }
     }
@@ -502,6 +575,9 @@ impl WorkspaceStatsHost {
         let progress_tx = self.collect_progress_tx.clone();
         let waker = self.waker.clone();
         let progress_waker = self.waker.clone();
+        self.collect_wake_pending
+            .store(false, std::sync::atomic::Ordering::Release);
+        let wake_gate = std::sync::Arc::clone(&self.collect_wake_pending);
         let _ = rune::task::spawn("pica-media-collect", move || {
             let result = collect_scattered_media_with_progress(
                 &root,
@@ -512,7 +588,9 @@ impl WorkspaceStatsHost {
                 false,
                 move |p| {
                     let _ = progress_tx.send(p);
-                    if let Some(w) = &progress_waker {
+                    if !wake_gate.swap(true, std::sync::atomic::Ordering::AcqRel)
+                        && let Some(w) = &progress_waker
+                    {
                         w();
                     }
                 },
@@ -528,6 +606,8 @@ impl WorkspaceStatsHost {
     /// Drains live stage-by-stage progress updates for an active consolidation job,
     /// returning `true` when visible progress changed.
     pub(crate) fn poll_collect_progress(&mut self) -> bool {
+        self.collect_wake_pending
+            .store(false, std::sync::atomic::Ordering::Release);
         let mut updated = false;
         while let Ok(p) = self.collect_progress_rx.try_recv() {
             if self.collect_running {
@@ -2529,5 +2609,25 @@ mod tests {
         assert_eq!(snap.lifetime_words_processed, 12_810);
         assert_eq!(snap.last_7_days.len(), 7);
         assert_eq!(snap.last_7_days.last().unwrap().opens, 2);
+    }
+
+    #[test]
+    fn streaming_rope_stats_match_string_stats_across_chunks() {
+        for sample in [
+            "",
+            "single line",
+            "# 中文标题\n\nHello Pica 2026! 第二段🙂\n",
+            "no trailing newline\nsecond line 中文 words",
+        ] {
+            let rope = pica_buffer::Rope::from(sample);
+            assert_eq!(
+                count_rope_stats(&rope),
+                count_text_stats(sample),
+                "{sample:?}"
+            );
+        }
+        let multi_chunk = "# 章节\n\nHere is a multi-chunk document 混合统计 test.\n".repeat(400);
+        let rope = pica_buffer::Rope::from(multi_chunk.as_str());
+        assert_eq!(count_rope_stats(&rope), count_text_stats(&multi_chunk));
     }
 }

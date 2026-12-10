@@ -96,6 +96,18 @@ struct Composition {
     text: String,
 }
 
+/// Revision-bound document CST metadata (`GlossaryIndex` + display-math numbering)
+/// cached across cursor moves, selection drags, and scroll frames whenever `revision`
+/// and workspace glossary length are unchanged.
+#[derive(Clone)]
+pub(crate) struct CachedDocMetadata {
+    pub(crate) ws_glossary_len: usize,
+    pub(crate) glossary: std::rc::Rc<pica_markdown::GlossaryIndex>,
+    pub(crate) glossary_base_sig: u64,
+    pub(crate) math_block_numbers: std::rc::Rc<std::collections::BTreeMap<usize, String>>,
+    pub(crate) math_num_sig: u64,
+}
+
 /// Cached semantic document projection keyed by `(document, revision, policy, reveal)`
 /// so chrome repaints and unrelated state updates skip redundant CST projection.
 /// For large virtualized documents (> 64 blocks), `snapshot` stays `None` and
@@ -110,6 +122,7 @@ pub(crate) struct CachedSnapshot {
     pub(crate) block_cache: std::cell::RefCell<
         std::collections::HashMap<usize, std::sync::Arc<crate::document::BlockSnapshot>>,
     >,
+    pub(crate) doc_meta: std::cell::RefCell<Option<CachedDocMetadata>>,
 }
 
 /// UI-local state for one native window over the shared workspace.

@@ -404,6 +404,7 @@ pub(crate) struct ProblemsState {
     active_scan_generation: u64,
     active_scan_cancel: Option<ScanCancel>,
     active_scan: Latest<Option<ActiveDocDiagOutcome>>,
+    has_waker: bool,
     display_rows: Vec<DisplayRow>,
 }
 
@@ -450,12 +451,14 @@ impl ProblemsState {
             active_scan_generation: 0,
             active_scan_cancel: None,
             active_scan: Latest::default().debounce(Duration::from_millis(200)),
+            has_waker: false,
             display_rows: Vec::new(),
         }
     }
 
     /// Attaches the Rune runtime waker so finished scans wake `poll`.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.has_waker = true;
         self.debounced_scan.set_waker(waker.clone());
         self.immediate_scan.set_waker(waker.clone());
         self.active_scan.set_waker(waker);
@@ -588,11 +591,43 @@ impl ProblemsState {
             return;
         };
         let revision = document.revision();
-        if document.syntax().top_level_count() > ASYNC_ACTIVE_DIAG_THRESHOLD {
-            // Offload full syntax, lint, embedded-language, and resource checks
-            // for large (> 64 block) documents to the debounced background
-            // `AnalysisSnapshot` worker so typing never blocks the UI thread.
-            if self.active_revision != Some(revision) {
+        let async_live = self.has_waker && !(cfg!(test) || rune::is_headless());
+        if async_live || document.syntax().top_level_count() > ASYNC_ACTIVE_DIAG_THRESHOLD {
+            // In live UI windows (for ANY block count) or >64-block documents, NEVER
+            // probe local file/image paths synchronously on the UI thread!
+            // Refresh pure in-memory CST syntax/lint diagnostics at 0ms while retaining
+            // any still-in-bounds cached resource rows until the background worker lands.
+            if document.syntax().top_level_count() <= ASYNC_ACTIVE_DIAG_THRESHOLD {
+                let doc_end = document.text().end();
+                let mut diagnostics: Vec<Diagnostic> =
+                    workspace.diagnostics(document).as_slice().to_vec();
+                for prev in &self.active_rows {
+                    if prev.diagnostic.code.as_str().starts_with("VMD2")
+                        && prev.diagnostic.span.end <= doc_end
+                        && !diagnostics.iter().any(|d| {
+                            d.code == prev.diagnostic.code && d.span == prev.diagnostic.span
+                        })
+                    {
+                        diagnostics.push(prev.diagnostic.clone());
+                    }
+                }
+                diagnostics.sort_by(|a, b| {
+                    (a.severity, a.code, a.span.start, a.span.end).cmp(&(
+                        b.severity,
+                        b.code,
+                        b.span.start,
+                        b.span.end,
+                    ))
+                });
+                self.active_rows = diagnostics
+                    .into_iter()
+                    .map(|diagnostic| ProblemRow {
+                        diagnostic,
+                        revision,
+                    })
+                    .collect();
+                self.active_revision = Some(revision);
+            } else if self.active_revision != Some(revision) {
                 self.active_rows.clear();
                 self.active_revision = None;
             }

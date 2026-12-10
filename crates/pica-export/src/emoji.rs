@@ -15,6 +15,12 @@ pub fn contains_emoji(text: &str) -> bool {
     })
 }
 
+/// Zero-allocation streaming emoji probe over UTF-8 Rope chunks (`Rope::chunks()`).
+#[must_use]
+pub fn contains_emoji_chunks<'a>(chunks: impl IntoIterator<Item = &'a str>) -> bool {
+    chunks.into_iter().any(contains_emoji)
+}
+
 #[cfg(test)]
 mod tests {
     use super::contains_emoji;

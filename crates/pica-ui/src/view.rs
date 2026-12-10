@@ -713,7 +713,7 @@ fn welcome_window_view(
             .min_w(0.0)
             .gap(4.0);
         for (idx, (ws_path, is_pinned)) in filtered_ws.iter().enumerate() {
-            let exists = ws_path.is_dir();
+            let exists = window_view.window.sub.cached_path_exists(ws_path);
             let name = ws_path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -1028,7 +1028,7 @@ fn welcome_window_view(
                 .color(theme.muted),
         );
         for (idx, fpath) in recent_files.iter().take(5).enumerate() {
-            let exists = fpath.is_file();
+            let exists = window_view.window.sub.cached_path_exists(fpath);
             let fname = fpath
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -2049,10 +2049,13 @@ pub(crate) fn document_view(
                     && (is_virtualized || c.snapshot.is_some())
             });
             if !cache_hit {
-                let prev_viewport = cache_map
-                    .get(&pane_id)
+                let prev_entry = cache_map.get(&pane_id);
+                let prev_viewport = prev_entry
                     .filter(|c| c.id == id && c.policy == projection)
                     .map(|c| c.viewport.clone());
+                let prev_doc_meta = prev_entry
+                    .filter(|c| c.id == id && c.revision == rev)
+                    .and_then(|c| c.doc_meta.borrow().clone());
                 let viewport = ViewportProjection::new(
                     document.text(),
                     document.syntax(),
@@ -2071,6 +2074,7 @@ pub(crate) fn document_view(
                         snapshot: snap,
                         viewport,
                         block_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+                        doc_meta: std::cell::RefCell::new(prev_doc_meta),
                     },
                 );
             }
@@ -2808,9 +2812,9 @@ struct SharedDocMeta {
     find_matches: Vec<(Range<BufferOffset>, bool)>,
     agent_ranges: Vec<Range<BufferOffset>>,
     inline_hunks: Vec<crate::agent_inline_review::InlineHunkSnapshot>,
-    glossary: pica_markdown::GlossaryIndex,
-    glossary_sig: usize,
-    math_block_numbers: std::collections::BTreeMap<usize, String>,
+    glossary: std::rc::Rc<pica_markdown::GlossaryIndex>,
+    glossary_sig: u64,
+    math_block_numbers: std::rc::Rc<std::collections::BTreeMap<usize, String>>,
     math_num_sig: u64,
     doc_path: Option<pica_workspace::WorkspacePath>,
     doc_rel: String,
@@ -2824,8 +2828,8 @@ struct SharedDocMeta {
     theme_epoch: u64,
     math_epoch: u64,
     highlight_epoch: u64,
-    find_sig: usize,
-    agent_sig: usize,
+    find_sig: u64,
+    agent_sig: u64,
     inline_review_gen: u64,
 }
 
@@ -2867,18 +2871,101 @@ impl SharedDocMeta {
         };
         let inline_hunks = host.app.inline_review.snapshots_for_doc(id, document);
         let inline_review_gen = host.app.inline_review.generation();
-        let glossary = if is_live {
-            pica_markdown::GlossaryIndex::extract(
+        let ws_glossary = &state.window.sub.workspace_glossary;
+        let pane_id_opt = state.window.pane_id_for_slot(pane_slot, id);
+        let rev_u64 = document.revision().get();
+        let cached_meta = pane_id_opt.and_then(|pid| {
+            let map = state.window.snapshot_cache.borrow();
+            let entry = map
+                .get(&pid)
+                .filter(|c| c.id == id && c.revision == rev_u64)?;
+            let existing = entry
+                .doc_meta
+                .borrow()
+                .as_ref()
+                .filter(|m| m.ws_glossary_len == ws_glossary.len())
+                .cloned();
+            if existing.is_some() {
+                return existing;
+            }
+            if !is_live {
+                return None;
+            }
+            let glossary = pica_markdown::GlossaryIndex::extract(
                 document.syntax(),
                 document.text(),
-                &state.window.sub.workspace_glossary,
-            )
+                ws_glossary,
+            );
+            let mut g_sig: u64 = 0xcbf2_9ce4_8422_2325;
+            for e in &glossary.entries {
+                g_sig ^= fast_hash_bytes(e.term.as_bytes());
+                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+                g_sig ^= fast_hash_bytes(e.definition.as_bytes());
+                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+            }
+            for (fid, f) in &glossary.footnotes {
+                g_sig ^= fast_hash_bytes(fid.as_bytes());
+                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+                g_sig ^= fast_hash_bytes(f.body_markdown.as_bytes());
+                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+            }
+            let math_nums = collect_math_block_numbers(document.text(), document.syntax());
+            let mut m_sig = math_nums.len() as u64;
+            for (k, v) in &math_nums {
+                m_sig = m_sig.wrapping_mul(0x0100_0000_01b3).wrapping_add(*k as u64);
+                m_sig ^= fast_hash_bytes(v.as_bytes());
+            }
+            let built = crate::state::CachedDocMetadata {
+                ws_glossary_len: ws_glossary.len(),
+                glossary: std::rc::Rc::new(glossary),
+                glossary_base_sig: g_sig,
+                math_block_numbers: std::rc::Rc::new(math_nums),
+                math_num_sig: m_sig,
+            };
+            *entry.doc_meta.borrow_mut() = Some(built.clone());
+            Some(built)
+        });
+        let (glossary, mut glossary_sig, math_block_numbers, math_num_sig) = if is_live {
+            if let Some(m) = cached_meta {
+                let (mb, ms) = if plugins.enabled(plugin_ids::MATH_PREVIEW) {
+                    (m.math_block_numbers, m.math_num_sig)
+                } else {
+                    (std::rc::Rc::new(std::collections::BTreeMap::new()), 0)
+                };
+                (m.glossary, m.glossary_base_sig, mb, ms)
+            } else {
+                let g = pica_markdown::GlossaryIndex::extract(
+                    document.syntax(),
+                    document.text(),
+                    ws_glossary,
+                );
+                let g_sig = (g.entries.len() as u64) * 1009 + (g.footnotes.len() as u64) * 31;
+                let mb = if plugins.enabled(plugin_ids::MATH_PREVIEW) {
+                    collect_math_block_numbers(document.text(), document.syntax())
+                } else {
+                    std::collections::BTreeMap::new()
+                };
+                let mut m_sig = mb.len() as u64;
+                for (k, v) in &mb {
+                    m_sig = m_sig.wrapping_mul(0x0100_0000_01b3).wrapping_add(*k as u64);
+                    m_sig ^= fast_hash_bytes(v.as_bytes());
+                }
+                (std::rc::Rc::new(g), g_sig, std::rc::Rc::new(mb), m_sig)
+            }
         } else {
-            pica_markdown::GlossaryIndex::default()
+            (
+                std::rc::Rc::new(pica_markdown::GlossaryIndex::default()),
+                0,
+                std::rc::Rc::new(std::collections::BTreeMap::new()),
+                0,
+            )
         };
-        let glossary_sig = glossary.entries.len() * 1009
-            + glossary.footnotes.len() * 31
-            + state.window.sub.expanded_glossary_blocks.len();
+        for &(doc_id, blk_idx) in &state.window.sub.expanded_glossary_blocks {
+            if doc_id == id {
+                glossary_sig ^= (blk_idx as u64).wrapping_add(1);
+                glossary_sig = glossary_sig.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
         let mut agent_ranges: Vec<Range<BufferOffset>> = state
             .window
             .sub
@@ -2904,8 +2991,21 @@ impl SharedDocMeta {
                     .as_ref()
                     .is_some_and(|r| range_touches_reveal(r, reveal)));
 
-        let find_sig = find_matches.len();
-        let agent_sig = agent_ranges.len();
+        let mut find_sig: u64 = 0xcbf2_9ce4_8422_2325 ^ (find_matches.len() as u64);
+        for (r, is_active) in &find_matches {
+            find_sig ^= (r.start.get() as u64)
+                .wrapping_shl(16)
+                .wrapping_add(r.end.get() as u64)
+                ^ if *is_active { 0x9e37_79b9_7f4a_7c15 } else { 0 };
+            find_sig = find_sig.wrapping_mul(0x0100_0000_01b3);
+        }
+        let mut agent_sig: u64 = 0xcbf2_9ce4_8422_2325 ^ (agent_ranges.len() as u64);
+        for r in &agent_ranges {
+            agent_sig ^= (r.start.get() as u64)
+                .wrapping_shl(16)
+                .wrapping_add(r.end.get() as u64);
+            agent_sig = agent_sig.wrapping_mul(0x0100_0000_01b3);
+        }
         let sidebar_w = if state.window.sub.sidebar_collapsed && !state.window.search_open {
             0.0
         } else {
@@ -2926,18 +3026,6 @@ impl SharedDocMeta {
         } else {
             52.0
         };
-        let math_block_numbers = if is_live && plugins.enabled(plugin_ids::MATH_PREVIEW) {
-            collect_math_block_numbers(document.text(), document.syntax())
-        } else {
-            std::collections::BTreeMap::new()
-        };
-        let mut math_num_sig = math_block_numbers.len() as u64;
-        for (k, v) in &math_block_numbers {
-            math_num_sig = math_num_sig
-                .wrapping_mul(0x0100_0000_01b3)
-                .wrapping_add(*k as u64);
-            math_num_sig ^= fast_hash_bytes(v.as_bytes());
-        }
         Self {
             typography,
             sheet,
@@ -3757,22 +3845,122 @@ fn semantic_document(
         blocks = blocks.child(card);
     }
 
+    let doc_end = document.text().end();
+    let is_live = snapshot.policy.is_rendered();
+    let doc_key_id = document_key(id);
     for block in &snapshot.blocks {
-        let block_el = render_semantic_block(
-            &ctx,
-            block,
-            prev_buf_end,
-            &mut caret_rendered,
-            if is_focused_pane {
-                Some(overlays)
-            } else {
-                None
-            },
-        );
-        prev_buf_end = block
+        let block_upper = block
             .leaves
             .last()
             .map_or(block.range.end, |l| l.range.end.max(block.range.end));
+        let is_final_block = block_upper == doc_end;
+        let caret_in_block = !caret_rendered
+            && shared.caret_buffer >= prev_buf_end
+            && (shared.caret_buffer < block_upper
+                || (is_final_block && shared.caret_buffer == block_upper));
+        let revealed_in_block = range_touches_reveal(&block.range, reveal);
+        let table_menu_in_block = state
+            .window
+            .sub
+            .table_menu
+            .table_range
+            .as_ref()
+            .is_some_and(|r| r.start < block.range.end && r.end > block.range.start);
+        let may_have_media = shared.note_media_enabled
+            && crate::rich_islands::media::slice_may_contain_media(document.text(), &block.range);
+        let is_glossary_block = shared.glossary.glossary_block_at(block.index).is_some();
+
+        let block_el = if caret_in_block
+            || revealed_in_block
+            || table_menu_in_block
+            || may_have_media
+            || is_glossary_block
+        {
+            render_semantic_block(
+                &ctx,
+                block,
+                prev_buf_end,
+                &mut caret_rendered,
+                if is_focused_pane {
+                    Some(overlays)
+                } else {
+                    None
+                },
+            )
+        } else {
+            let block_raw = document.text().slice(block.range.clone());
+            let block_bytes = block_raw.as_bytes();
+            let block_hash = fast_hash_bytes(block_bytes);
+            let kind = document.syntax().top_level_kind(block.index);
+            let has_math = shared.math_enabled
+                && (matches!(kind, Some(pica_markdown::SyntaxKind::MathBlock))
+                    || block_bytes.contains(&b'$'));
+            let is_code_block = matches!(
+                kind,
+                Some(
+                    pica_markdown::SyntaxKind::FencedCodeBlock
+                        | pica_markdown::SyntaxKind::IndentedCodeBlock
+                )
+            );
+            let has_code = shared.highlight_enabled && is_code_block;
+            let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table));
+            let diag_count = ctx
+                .active_diags
+                .iter()
+                .filter(|r| {
+                    r.diagnostic.span.start < block.range.end
+                        && r.diagnostic.span.end > block.range.start
+                })
+                .count();
+            let has_find_overlap = shared
+                .find_matches
+                .iter()
+                .any(|(r, _)| r.start < block.range.end && r.end > block.range.start);
+            let has_agent_overlap = shared
+                .agent_ranges
+                .iter()
+                .any(|r| r.start < block.range.end && r.end > block.range.start)
+                || shared.inline_hunks.iter().any(|h| {
+                    if h.range.is_empty() {
+                        h.range.start >= block.range.start && h.range.start <= block.range.end
+                    } else {
+                        h.range.start < block.range.end && h.range.end > block.range.start
+                    }
+                });
+            let offset_dep = (is_table
+                || is_code_block
+                || diag_count > 0
+                || has_find_overlap
+                || has_agent_overlap)
+                .then_some(block.range.start.get());
+            let is_copied_code = is_code_block
+                && state
+                    .window
+                    .copied_code_block
+                    .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == block.index);
+            let width_bucket = (shared.avail_width / 16.0).round() as i32;
+            let memo_id = format!("{key_prefix}smblk-{doc_key_id}-{}", block.index);
+            let memo_ver = (
+                offset_dep,
+                block_hash,
+                document.syntax().reference_epoch(),
+                (is_live, is_copied_code),
+                shared.theme_epoch,
+                has_math.then_some((shared.math_epoch, shared.math_num_sig)),
+                has_code.then_some(shared.highlight_epoch),
+                shared.glossary_sig,
+                diag_count,
+                has_find_overlap.then_some(shared.find_sig),
+                has_agent_overlap.then_some((shared.agent_sig, shared.inline_review_gen)),
+                (scale.to_bits(), width_bucket),
+            );
+            let cur_prev = prev_buf_end;
+            memo(&memo_id, memo_ver, || {
+                let mut dummy_caret = false;
+                render_semantic_block(&ctx, block, cur_prev, &mut dummy_caret, None)
+            })
+        };
+        prev_buf_end = block_upper;
         blocks = blocks.child(block_el);
     }
 

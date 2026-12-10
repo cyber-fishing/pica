@@ -51,7 +51,7 @@ pub(crate) fn load_manage_tree(
     root: &Path,
     config: WorkspaceConfig,
 ) -> Result<(WorkspaceSession, SiteConfigSnapshot, ManageTree), WorkspaceError> {
-    let session = WorkspaceSession::open(root, config)?;
+    let session = WorkspaceSession::open_unwatched(root, config)?;
     let snapshot = session.site_config()?;
     let paths = session.markdown_files()?;
     let front: HashSet<String> = paths
@@ -63,6 +63,8 @@ pub(crate) fn load_manage_tree(
     let tree = ManageTree::new(&files, snapshot.visibility.clone(), front);
     Ok((session, snapshot, tree))
 }
+
+type SiteVisibilityLoadResult = Result<(WorkspaceSession, SiteConfigSnapshot, ManageTree), String>;
 
 /// Interactive state for the Site Visibility checkbox tree dialog.
 pub(crate) struct SiteVisibilityDialog {
@@ -77,6 +79,8 @@ pub(crate) struct SiteVisibilityDialog {
     tree_generation: u64,
     /// Bumped on every load or toggle.
     revision: u64,
+    waker: Option<rune::Waker>,
+    load_rx: Option<std::sync::mpsc::Receiver<SiteVisibilityLoadResult>>,
 }
 
 impl Default for SiteVisibilityDialog {
@@ -97,7 +101,14 @@ impl SiteVisibilityDialog {
             error: None,
             tree_generation: 0,
             revision: 0,
+            waker: None,
+            load_rx: None,
         }
+    }
+
+    /// Installs the Rune waker for off-thread loading in live desktop windows.
+    pub(crate) fn install_waker(&mut self, waker: rune::Waker) {
+        self.waker = Some(waker);
     }
 
     /// Whether the dialog is currently open.
@@ -128,7 +139,61 @@ impl SiteVisibilityDialog {
         self.open = true;
         self.tree_generation = self.tree_generation.saturating_add(1);
         self.revision = self.revision.saturating_add(1);
+        self.load_rx = None;
         Ok(())
+    }
+
+    /// Loads the workspace off-thread in live desktop windows (or synchronously in tests /
+    /// headless snapshots) without blocking the UI thread.
+    pub(crate) fn open_async(
+        &mut self,
+        root: std::path::PathBuf,
+        config: WorkspaceConfig,
+    ) -> Result<(), String> {
+        if self.waker.is_none() || cfg!(test) || rune::is_headless() {
+            return self.open(&root, config);
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.load_rx = Some(rx);
+        let waker = self.waker.clone();
+        let _ = rune::task::spawn("pica-site-visibility-load", move || {
+            let res = load_manage_tree(&root, config).map_err(|error| {
+                i18n::text(
+                    "site_visibility.manage_failed",
+                    &[("message".to_owned(), error.to_string())],
+                    "The website list could not be read.",
+                )
+            });
+            let _ = tx.send(res);
+            if let Some(w) = waker {
+                w();
+            }
+        });
+        Ok(())
+    }
+
+    /// Drains any completed off-thread load, returning `(changed, error_toast)`.
+    pub(crate) fn poll(&mut self) -> (bool, Option<String>) {
+        let Some(rx) = &self.load_rx else {
+            return (false, None);
+        };
+        let Ok(result) = rx.try_recv() else {
+            return (false, None);
+        };
+        self.load_rx = None;
+        match result {
+            Ok((session, snapshot, tree)) => {
+                self.session = Some(session);
+                self.snapshot = Some(snapshot);
+                self.tree = Some(tree);
+                self.error = None;
+                self.open = true;
+                self.tree_generation = self.tree_generation.saturating_add(1);
+                self.revision = self.revision.saturating_add(1);
+                (true, None)
+            }
+            Err(err) => (false, Some(err)),
+        }
     }
 
     /// Closes the dialog and discards unsaved edits.
@@ -138,6 +203,7 @@ impl SiteVisibilityDialog {
         self.snapshot = None;
         self.tree = None;
         self.error = None;
+        self.load_rx = None;
     }
 
     /// Active [`ManageTree`] while open.
