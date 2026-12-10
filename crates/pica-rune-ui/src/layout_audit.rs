@@ -127,6 +127,7 @@ pub(crate) struct LayoutAuditReport {
     pub checked_math_imgs: usize,
     pub checked_outline_rows: usize,
     pub checked_settings_controls: usize,
+    pub checked_contained_nodes: usize,
 }
 
 impl LayoutAuditReport {
@@ -227,6 +228,7 @@ pub(crate) fn audit_elements(elements: &[ElementInfo], viewport: (f32, f32)) -> 
     audit_math_boxes(&live, &by_path, &mut report);
     audit_outline_rows(&live, &mut report);
     audit_settings_studio(&live, &mut report);
+    audit_card_and_text_containment(&live, &by_path, &mut report);
 
     report
 }
@@ -1160,6 +1162,114 @@ fn audit_settings_studio(live: &[&ElementInfo], report: &mut LayoutAuditReport) 
     check_disjoint_group("settings-style-tab-", "settings_style_tab_overlap", report);
 }
 
+/// 11. Descendants of non-scrollable cards, settings sections, diff cards, and
+///     document blocks must NEVER overflow past their container's horizontal
+///     (and for self-sizing cards, vertical) bounds.
+///
+/// Specifically prevents CSS/Taffy flex-row unwrapped-text escapes (e.g., placing
+/// `.wrap()` text inside `el()` without `col()` / `.min_w(0.0)`), where text
+/// bleeds past a card's right border.
+fn audit_card_and_text_containment(
+    live: &[&ElementInfo],
+    by_path: &HashMap<&str, &ElementInfo>,
+    report: &mut LayoutAuditReport,
+) {
+    let is_scroll_x_or_overlay = |el: &ElementInfo| -> bool {
+        let k = key_of(el);
+        k.starts_with("code-scroll-x-")
+            || k.starts_with("rich-table-")
+            || k.starts_with("math-block-")
+            || k.starts_with("math-live-preview-")
+            || k.starts_with("tab-strip")
+            || k == crate::view::EDITOR_CARET
+            || k == "editor-caret-slot"
+            || k.contains("scroll-x")
+            || k.contains("-popover")
+            || k.contains("-menu")
+            || k.contains("-tooltip")
+            || k.contains("-dialog")
+            || k.contains("-modal")
+            || k.starts_with("command-palette")
+            || k.starts_with("quick-open")
+    };
+
+    let card_kind = |k: &str| -> Option<(&'static str, bool)> {
+        if k == "settings-syntax-live-preview" {
+            Some(("settings_preview_overflow", true))
+        } else if k.starts_with("settings-card-") || k == "settings-syntax-styles" {
+            Some(("settings_card_overflow", true))
+        } else if k.starts_with("agent-hunk-card-") || k == "agent-inline-review-bar" {
+            Some(("inline_review_overflow", true))
+        } else if k.starts_with("glossary-card-") {
+            Some(("glossary_card_overflow", true))
+        } else if k.starts_with("block-") {
+            Some(("block_child_overflow", false))
+        } else {
+            None
+        }
+    };
+
+    for el in live {
+        if is_scroll_x_or_overlay(el) {
+            continue;
+        }
+        let r = AuditRect::from_raw(el.rect);
+        if r.w <= 0.0 || r.h <= 0.0 {
+            continue;
+        }
+        // Only check leaf-like visual items (text, img, buttons, cards) and direct boxes
+        // so error messages stay crisp and actionable.
+        let is_visual = el.text.is_some()
+            || el.role == "img"
+            || el.role == "button"
+            || el.role == "textbox"
+            || el.key.is_some();
+        if !is_visual {
+            continue;
+        }
+
+        // Walk ancestors up to root; stop if we cross a horizontal scroll area or overlay.
+        let mut cur = parent_path(&el.path);
+        while let Some(ap) = cur {
+            let Some(anc) = by_path.get(ap).copied() else {
+                cur = parent_path(ap);
+                continue;
+            };
+            if is_scroll_x_or_overlay(anc) {
+                break;
+            }
+            let ak = key_of(anc);
+            if let Some((check_name, check_vertical)) = card_kind(ak) {
+                let ar = AuditRect::from_raw(anc.rect);
+                if ar.w > 1.0 && ar.h > 1.0 {
+                    report.checked_contained_nodes += 1;
+                    let horiz_ok = ar.contains_horizontally(r, 2.0);
+                    let vert_ok =
+                        !check_vertical || (r.y >= ar.y - 2.0 && r.bottom() <= ar.bottom() + 2.0);
+                    if !horiz_ok || !vert_ok {
+                        let snippet: String =
+                            el.text.as_deref().unwrap_or("").chars().take(36).collect();
+                        report.push(
+                            check_name,
+                            format!(
+                                "descendant (key='{}', role='{}', text={:?}) {} overflows container '{}' {}",
+                                key_of(el),
+                                el.role,
+                                snippet,
+                                rect_fmt(r),
+                                ak,
+                                rect_fmt(ar),
+                            ),
+                        );
+                        break;
+                    }
+                }
+            }
+            cur = parent_path(ap);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Test harness & comprehensive rendering regression matrix
 // ---------------------------------------------------------------------------
@@ -1435,11 +1545,26 @@ fn extreme_hostile_custom_syntax_styles_never_overlap_or_clip() {
                 .is_some_and(|l| l.contains("Heading { level: 1 }"))
         })
         .expect("H1 leaf must be mounted");
-    let h1_box = by_path[parent_path(&h1_leaf.path).unwrap()];
-    let h1_left_inset = h1_leaf.rect[0] - h1_box.rect[0];
+    let h1_box = els
+        .iter()
+        .find(|e| {
+            key_of(e).starts_with("heading-frame-") && is_descendant_of(&h1_leaf.path, &e.path)
+        })
+        .expect("H1 box must enclose H1 leaf");
+    let h1_badge = els
+        .iter()
+        .find(|e| {
+            key_of(e).starts_with("heading-level-") && is_descendant_of(&e.path, &h1_box.path)
+        })
+        .expect("H1 level badge must be mounted inside H1 box");
+    let h1_left_inset = h1_badge.rect[0] - h1_box.rect[0];
     assert!(
         h1_left_inset >= 13.5,
         "hostile H1 (border_left=6, padding_x=0) must enforce >= 14px rendered left clearance, got {h1_left_inset:.1}px"
+    );
+    assert!(
+        h1_leaf.rect[0] >= h1_badge.rect[0] + h1_badge.rect[2] + 7.5,
+        "H1 level badge must sit cleanly left of heading text without crowding"
     );
 
     let quote_leaf = els
@@ -1952,6 +2077,81 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
     rt.use_clipboard(&mem_clip);
     rt.frame(1.0 / 60.0);
     audit_runtime(&rt).assert_clean("style-studio-initial");
+
+    // Verify narrow-window Settings preview card wraps both paragraph & quote strictly inside card.
+    {
+        let (_tmp_narrow, mut narrow_state) = make_audit_workspace(
+            &[(
+                "narrow.md",
+                "# 一级标题\n\n## 二级标题\n\n### 三级标题\n\n#### 四级标题\n",
+            )],
+            "narrow.md",
+            |_| {},
+        );
+        {
+            let w = narrow_state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+            w.settings_panel.set_open(true);
+            w.settings_panel
+                .set_active_section(Some(crate::settings_sections::SettingsSection::Typography));
+        }
+        let mut narrow_rt = boot_strict(narrow_state, (860.0, 700.0), true);
+        narrow_rt.frame(1.0 / 60.0);
+        let narrow_report = audit_runtime(&narrow_rt);
+        narrow_report.assert_clean("style-studio-narrow-860px");
+        assert!(
+            narrow_report.checked_contained_nodes > 0,
+            "card containment auditor must check settings preview descendants"
+        );
+        assert!(
+            narrow_rt
+                .elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some("settings-preview-heading-level")),
+            "Settings style preview must display H2 heading level badge"
+        );
+    }
+
+    // Verify H1..H4 heading badges mount in both Live Preview editor and Outline inspector.
+    {
+        let (_tmp_h, h_state) = make_audit_workspace(
+            &[(
+                "headings.md",
+                "# 标题一\n\n## 标题二\n\n### 标题三\n\n#### 标题四\n\n正文。\n",
+            )],
+            "headings.md",
+            |_| {},
+        );
+        let mut h_rt = boot_strict(h_state, (1280.0, 800.0), true);
+        h_rt.frame(1.0 / 60.0);
+        audit_runtime(&h_rt).assert_clean("heading-level-badges-editor-and-outline");
+        let els = h_rt.elements();
+        let editor_badges = els
+            .iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("heading-level-"))
+            })
+            .count();
+        let outline_badges = els
+            .iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("outline-level-"))
+            })
+            .count();
+        assert_eq!(
+            editor_badges, 4,
+            "all 4 Live Preview headings must mount level badges"
+        );
+        assert_eq!(
+            outline_badges, 4,
+            "all 4 Outline rows must mount level badges"
+        );
+    }
 
     let click_settings = |rt: &mut Runtime<WorkbenchState>, target_key: &str| {
         for _ in 0..16 {

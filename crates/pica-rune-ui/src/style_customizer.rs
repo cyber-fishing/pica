@@ -520,7 +520,12 @@ pub(crate) fn syntax_styles_section<S: 'static>(
     let sheet = DocumentStyleSheet::resolve(theme, &applied.typography, &applied.styles);
 
     // 0. Curated non-green one-click Style Presets bar.
-    let mut presets_row = row().w_full().flex_wrap().gap(6.0).items_center();
+    let mut presets_row = row()
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(6.0)
+        .items_center();
     for preset in StylePresetId::ALL {
         let active = preset.matches_settings(panel.draft());
         let swatch = accent_color(preset.accent(), theme.dark);
@@ -567,7 +572,12 @@ pub(crate) fn syntax_styles_section<S: 'static>(
     }
 
     // 1. Target selector pills.
-    let mut tabs = row().w_full().flex_wrap().gap(6.0).items_center();
+    let mut tabs = row()
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(6.0)
+        .items_center();
     for item in SyntaxStyleTarget::ALL {
         let active = item == target;
         let modified = item.inline_ref(styles).is_some_and(|i| !i.is_empty())
@@ -747,6 +757,7 @@ pub(crate) fn syntax_styles_section<S: 'static>(
     col()
         .key("settings-syntax-styles")
         .w_full()
+        .min_w(0.0)
         .gap(12.0)
         .pt(8.0)
         .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.6))
@@ -1177,10 +1188,13 @@ fn color_chip_row<S: 'static>(
     let apply_l = Rc::clone(&lens);
     let hex_row = row()
         .w_full()
+        .min_w(0.0)
+        .flex_wrap()
         .items_center()
         .gap(6.0)
         .child(
             el().size(14.0, 14.0)
+                .shrink_by(0.0)
                 .radius(4.0)
                 .fill(preview_swatch.unwrap_or(Color::TRANSPARENT))
                 .border(1.0, theme.rule.alpha(0.8)),
@@ -1194,7 +1208,9 @@ fn color_chip_row<S: 'static>(
                 .single_line()
                 .color(theme.ink)
                 .caret(theme.accent, theme.selection)
-                .w(150.0)
+                .grow(1.0)
+                .min_w(72.0)
+                .max_w(150.0)
                 .px(8.0)
                 .py(3.0)
                 .fill(theme.paper)
@@ -1258,7 +1274,12 @@ fn weight_chip_row<S: 'static>(
     theme: WorkbenchTheme,
     on_pick: impl Fn(&mut S, Option<u16>) + Clone + 'static,
 ) -> El {
-    let mut chips = row().flex_wrap().gap(5.0).items_center();
+    let mut chips = row()
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .gap(5.0)
+        .items_center();
     for (w, label) in [
         (None, tr("settings.style_default")),
         (Some(400), "400".to_owned()),
@@ -1319,7 +1340,7 @@ fn weight_chip_row<S: 'static>(
                 .w(88.0)
                 .shrink_by(0.0),
         )
-        .child(row().grow(1.0).min_w(0.0).child(chips))
+        .child(chips.grow(1.0).min_w(0.0))
 }
 
 fn stepper_row<S: 'static>(
@@ -1538,7 +1559,7 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
         link_sp = link_sp.underline(lk_col);
     }
 
-    let mut h2_el = col().w_full().pb(h2.margin_bottom.min(10.0));
+    let mut h2_el = col().w_full().min_w(0.0).pb(h2.margin_bottom.min(10.0));
     if h2.border_bottom > 0.0 || h2.border_left > 0.0 {
         h2_el = h2_el.border_sides(
             [0.0, 0.0, h2.border_bottom, h2.border_left],
@@ -1551,15 +1572,48 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
     if let Some(bg) = h2.background {
         h2_el = h2_el.fill(bg).radius(h2.radius);
     }
+    let h2_badge_pad = ((h2.font.line_px() - 16.0) * 0.5).max(0.0);
+    let h2_badge = col().pt(h2_badge_pad).shrink_by(0.0).child(
+        row()
+            .key("settings-preview-heading-level")
+            .w(24.0)
+            .h(16.0)
+            .center()
+            .radius(4.0)
+            .fill(theme.accent.alpha(if theme.dark { 0.14 } else { 0.10 }))
+            .border(
+                1.0,
+                theme.accent.alpha(if theme.dark { 0.30 } else { 0.24 }),
+            )
+            .child(
+                text("H2")
+                    .font(TextStyle::new(9.5, 620.0).lh(12.0).mono())
+                    .color(theme.accent.alpha(if theme.dark { 0.85 } else { 0.80 }))
+                    .a11y_hidden(),
+            ),
+    );
     h2_el = h2_el.child(
-        text("二级标题样式预览")
-            .font(h2.font)
-            .color(h2.color)
-            .wrap(),
+        row()
+            .w_full()
+            .min_w(0.0)
+            .items_start()
+            .gap(8.0)
+            .child(h2_badge)
+            .child(
+                col().grow(1.0).min_w(0.0).child(
+                    text("二级标题样式预览")
+                        .w_full()
+                        .min_w(0.0)
+                        .font(h2.font)
+                        .color(h2.color)
+                        .wrap(),
+                ),
+            ),
     );
 
-    let mut quote_el = el()
+    let mut quote_el = col()
         .w_full()
+        .min_w(0.0)
         .pl(q.padding_x)
         .pr(q.padding_x.min(14.0))
         .py(q.padding_y)
@@ -1573,6 +1627,8 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
     }
     quote_el = quote_el.child(
         text("引用块：每个语法块独立定义颜色、间距与边框，排版引擎实时保障零重叠。")
+            .w_full()
+            .min_w(0.0)
             .font(q.font)
             .color(q.color)
             .wrap(),
@@ -1580,6 +1636,7 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
 
     let code_el = col()
         .w_full()
+        .min_w(0.0)
         .px(cb.padding_x)
         .py(cb.padding_y)
         .radius(cb.radius)
@@ -1587,6 +1644,8 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
         .border(1.0, cb.accent_color)
         .child(
             text("let lh = (size * ratio).max(size + headroom);")
+                .w_full()
+                .min_w(0.0)
                 .font(cb.font)
                 .color(cb.color)
                 .wrap(),
@@ -1595,6 +1654,7 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
     col()
         .key("settings-syntax-live-preview")
         .w_full()
+        .min_w(0.0)
         .px(16.0)
         .py(14.0)
         .radius(8.0)
@@ -1602,14 +1662,26 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
         .border(1.0, theme.rule.alpha(0.75))
         .child(h2_el)
         .child(
-            el().w_full().pb(p.margin_bottom.min(14.0)).child(
-                text(para)
-                    .font(p.font)
-                    .color(p.color)
-                    .wrap()
-                    .spans(vec![bold_sp, em_sp, code_sp, link_sp]),
-            ),
+            col()
+                .w_full()
+                .min_w(0.0)
+                .pb(p.margin_bottom.min(14.0))
+                .child(
+                    text(para)
+                        .w_full()
+                        .min_w(0.0)
+                        .font(p.font)
+                        .color(p.color)
+                        .wrap()
+                        .spans(vec![bold_sp, em_sp, code_sp, link_sp]),
+                ),
         )
-        .child(el().w_full().pb(q.margin_bottom.min(14.0)).child(quote_el))
+        .child(
+            col()
+                .w_full()
+                .min_w(0.0)
+                .pb(q.margin_bottom.min(14.0))
+                .child(quote_el),
+        )
         .child(code_el)
 }

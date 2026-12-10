@@ -1656,6 +1656,29 @@ fn outline_row<S: 'static>(
     };
 
     let title_el = build_outline_title(index, entry, font, ink, math_ctx);
+    let clamped_level = entry.level.clamp(1, 6);
+    let level_tag = row()
+        .key(format!("outline-level-{index}"))
+        .w(18.0)
+        .h(15.0)
+        .shrink_by(0.0)
+        .center()
+        .radius(3.0)
+        .fill(if clamped_level <= 2 {
+            palette.accent.alpha(0.11)
+        } else {
+            palette.hover.alpha(0.75)
+        })
+        .child(
+            text(format!("H{clamped_level}"))
+                .font(TextStyle::new(9.0, 600.0).lh(11.0).mono())
+                .color(if clamped_level <= 2 {
+                    palette.accent.alpha(0.84)
+                } else {
+                    palette.muted.alpha(0.74)
+                })
+                .a11y_hidden(),
+        );
 
     row()
         .key(outline_entry_key(index))
@@ -1664,11 +1687,12 @@ fn outline_row<S: 'static>(
         .position_in_set(index + 1, count)
         .focusable(true)
         .w_full()
+        .min_w(0.0)
         .min_h(24.0)
         .pl(8.0 + indent)
         .pr(10.0)
         .py(3.0)
-        .gap(8.0)
+        .gap(6.0)
         .items_center()
         .radius(5.0)
         .clip_rounded(5.0)
@@ -1683,6 +1707,7 @@ fn outline_row<S: 'static>(
                 .unwrap_or_else(|| fallback_request.clone());
             activate(host, req, &open, &report, tx);
         })
+        .child(level_tag)
         .child(title_el)
 }
 
@@ -1704,7 +1729,7 @@ fn build_outline_title(
         let mut inline_boxes: Vec<(usize, rune::InlineBox, El)> = Vec::new();
         // Keep inline math boxes strictly inside even minimum-width outline rails
         // while preserving their exact aspect ratio.
-        const OUTLINE_MATH_MAX_W: f32 = 152.0;
+        const OUTLINE_MATH_MAX_W: f32 = 132.0;
         for (piece_idx, piece) in pieces.into_iter().enumerate() {
             match piece {
                 crate::rich_islands::HeadingPiece::Text(t) => display.push_str(&t),
@@ -1758,6 +1783,8 @@ fn build_outline_title(
     text(entry.display_title().to_owned())
         .font(font)
         .color(ink)
+        .grow(1.0)
+        .min_w(0.0)
         .truncate()
         .a11y_hidden()
 }

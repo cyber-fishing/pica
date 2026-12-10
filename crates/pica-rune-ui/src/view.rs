@@ -3381,8 +3381,9 @@ fn render_semantic_block(
         let cb = ctx.sheet.callout;
         outer_box = cb;
         let fill = cb.background.unwrap_or(default_fill);
-        block_element = el()
+        block_element = col()
             .w_full()
+            .min_w(0.0)
             .px(cb.padding_x)
             .py(cb.padding_y)
             .radius(cb.radius)
@@ -3392,8 +3393,9 @@ fn render_semantic_block(
     } else if block_is_quote {
         let qb = ctx.sheet.quote;
         outer_box = qb;
-        let mut q = el()
+        let mut q = col()
             .w_full()
+            .min_w(0.0)
             .pl(qb.padding_x)
             .pr(qb.padding_x.min(16.0))
             .py(qb.padding_y)
@@ -4306,7 +4308,7 @@ fn wrap_containers(
                     .child(el().grow(1.0).min_w(0.0).child(out));
             }
             Container::ListItem { first: false, .. } => {
-                out = el().w_full().pl(24.0).child(out);
+                out = col().w_full().min_w(0.0).pl(24.0).child(out);
             }
             Container::Footnote {
                 id: label_id,
@@ -4331,11 +4333,12 @@ fn wrap_containers(
                     .child(el().grow(1.0).min_w(0.0).child(out));
             }
             Container::Footnote { first: false, .. } => {
-                out = el().w_full().pl(38.0).child(out);
+                out = col().w_full().min_w(0.0).pl(38.0).child(out);
             }
             Container::Quote if !skip_block_container => {
-                out = el()
+                out = col()
                     .w_full()
+                    .min_w(0.0)
                     .pl(16.0)
                     .border_sides([0.0, 0.0, 0.0, 3.0], theme.rule)
                     .child(out);
@@ -4343,8 +4346,9 @@ fn wrap_containers(
             Container::Callout { kind, .. } if !skip_block_container => {
                 let family = CalloutFamily::from_kind(kind);
                 let (accent, fill) = theme.callout_colors(family);
-                out = el()
+                out = col()
                     .w_full()
+                    .min_w(0.0)
                     .px(14.0)
                     .py(8.0)
                     .radius(8.0)
@@ -4717,7 +4721,9 @@ fn leaf_element(
         }
         card = card.child(header);
         let body = if leaf_revealed {
-            el().w_full()
+            col()
+                .w_full()
+                .min_w(0.0)
                 .px(cb.padding_x)
                 .py(cb.padding_y)
                 .child(element)
@@ -4732,7 +4738,70 @@ fn leaf_element(
         card.child(body)
     } else if is_live && let LeafKind::Heading { level } = leaf.kind {
         let hb = sheet.heading(level);
-        let mut box_el = col().w_full();
+        let clamped_level = level.clamp(1, 6);
+        let level_label = format!("H{clamped_level}");
+        let badge_h = 16.0_f32;
+        let top_pad = ((hb.font.line_px() - badge_h) * 0.5).max(0.0);
+        let badge_ink = if leaf_revealed {
+            theme.accent.alpha(0.92)
+        } else if clamped_level <= 2 {
+            theme.accent.alpha(if theme.dark { 0.82 } else { 0.78 })
+        } else {
+            theme.muted.alpha(if theme.dark { 0.78 } else { 0.72 })
+        };
+        let badge_fill = if leaf_revealed {
+            theme.accent.alpha(if theme.dark { 0.18 } else { 0.13 })
+        } else if clamped_level <= 2 {
+            theme.accent.alpha(if theme.dark { 0.12 } else { 0.08 })
+        } else {
+            theme.sunken.alpha(if theme.dark { 0.55 } else { 0.65 })
+        };
+        let badge_border = if leaf_revealed || clamped_level <= 2 {
+            theme.accent.alpha(if theme.dark { 0.28 } else { 0.22 })
+        } else {
+            theme.rule.alpha(if theme.dark { 0.50 } else { 0.60 })
+        };
+        let mut badge_pill = row()
+            .key(format!("heading-level-{block_index}-{}", leaf.index))
+            .role("note")
+            .label(format!("Heading level {clamped_level}"))
+            .w(24.0)
+            .h(badge_h)
+            .center()
+            .radius(4.0)
+            .fill(badge_fill)
+            .border(1.0, badge_border)
+            .child(
+                text(level_label)
+                    .font(TextStyle::new(9.5, 620.0).lh(12.0).mono())
+                    .color(badge_ink)
+                    .a11y_hidden(),
+            );
+        if let Some(wkey) = window_key {
+            let wkey_cb = wkey.to_owned();
+            let focus_off = leaf.content_range.start;
+            badge_pill = badge_pill
+                .cursor(Cursor::Pointer)
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    use crate::state::WindowHost as _;
+                    let _ = s.route(&wkey_cb, |w| {
+                        w.select_buffer_range(focus_off..focus_off, false);
+                    });
+                    tx.focus(EDITOR_KEY, false);
+                });
+        }
+        let heading_row = row()
+            .w_full()
+            .min_w(0.0)
+            .items_start()
+            .gap(8.0)
+            .child(col().pt(top_pad).shrink_by(0.0).child(badge_pill))
+            .child(col().grow(1.0).min_w(0.0).child(element));
+        let mut box_el = col()
+            .key(format!("heading-frame-{block_index}-{}", leaf.index))
+            .w_full()
+            .min_w(0.0);
         if hb.padding_x > 0.0 {
             box_el = box_el.px(hb.padding_x);
         }
@@ -4750,7 +4819,7 @@ fn leaf_element(
                 hb.accent_color,
             );
         }
-        box_el.child(element)
+        box_el.child(heading_row)
     } else if is_live
         && !in_quote
         && matches!(leaf.kind, LeafKind::Paragraph)

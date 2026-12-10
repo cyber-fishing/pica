@@ -1633,6 +1633,7 @@ pub(crate) fn view<S: 'static>(
     let card = |content: El| {
         col()
             .w_full()
+            .min_w(0.0)
             .max_w(720.0)
             .px(20.0)
             .py(16.0)
@@ -1648,6 +1649,7 @@ pub(crate) fn view<S: 'static>(
         .role("region")
         .label(crate::i18n::tr("settings.title"))
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .pr(12.0)
@@ -1681,6 +1683,7 @@ pub(crate) fn view<S: 'static>(
             card(
                 col()
                     .w_full()
+                    .min_w(0.0)
                     .gap(12.0)
                     .child(section(
                         crate::i18n::tr("settings.section_typography"),
@@ -1815,9 +1818,11 @@ pub(crate) fn view<S: 'static>(
     let kit = theme.kit();
     let scrolled_body = rune_kit::scroll_bar(&kit, SETTINGS_BODY_KEY, "settings-scrollbar", body)
         .grow(1.0)
+        .min_w(0.0)
         .min_h(0.0);
     let content_split = row()
         .w_full()
+        .min_w(0.0)
         .grow(1.0)
         .min_h(0.0)
         .gap(16.0)
