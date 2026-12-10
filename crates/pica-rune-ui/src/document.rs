@@ -67,6 +67,16 @@ impl DocumentSnapshot {
     }
 }
 
+/// Single top-level block byte threshold above which Pica activates its
+/// non-blocking raw safety valve instead of running whole-block Live inline
+/// projection (`DisplayMap` folds + `BlockCache`). Prevents accidental 2+ MB
+/// minified JSON/base64 pastes from stalling the main thread while keeping
+/// the underlying `Rope` 100% lossless.
+pub const OVERSIZED_BLOCK_BYTES: usize = 64 * 1024;
+
+/// Bounded UTF-8 preview window rendered inside an oversized single block.
+const OVERSIZED_WINDOW_BYTES: usize = 8 * 1024;
+
 /// One top-level CST block, keyed by its index at the snapshot's revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockSnapshot {
@@ -76,6 +86,9 @@ pub struct BlockSnapshot {
     pub range: Range<BufferOffset>,
     /// Semantic leaves and their styled visible text.
     pub leaves: Vec<LeafSnapshot>,
+    /// Set to the full byte length when the 64 KiB single-block safety valve
+    /// engaged for this block (`None` for every normal Markdown block).
+    pub oversized_bytes: Option<usize>,
 }
 
 /// One semantic leaf with its source ranges, containers and visible runs.
@@ -123,6 +136,59 @@ pub struct TextRun {
     pub link: Option<LinkTarget>,
 }
 
+/// Builds a bounded, O(window) raw snapshot for an oversized single top-level
+/// block (> `OVERSIZED_BLOCK_BYTES`) without invoking whole-block inline
+/// projection or fold caching.
+fn oversized_block_snapshot(
+    document: &DocumentSession,
+    index: usize,
+    range: Range<BufferOffset>,
+    caret: Option<BufferOffset>,
+) -> BlockSnapshot {
+    let text = document.text();
+    let total_bytes = range.end.get().saturating_sub(range.start.get());
+    let win_start_raw = caret
+        .filter(|&c| c >= range.start && c <= range.end)
+        .map_or(range.start.get(), |c| {
+            c.get()
+                .saturating_sub(OVERSIZED_WINDOW_BYTES / 2)
+                .max(range.start.get())
+        });
+    let max_start = range.end.get().saturating_sub(OVERSIZED_WINDOW_BYTES);
+    let clamped_start = win_start_raw.min(max_start).max(range.start.get());
+    let win_end_raw = (clamped_start + OVERSIZED_WINDOW_BYTES).min(range.end.get());
+    let snap_floor = |raw: usize| -> BufferOffset {
+        let mut pos = raw.min(text.len());
+        while pos > 0 && !text.is_char_boundary(BufferOffset::new(pos)) {
+            pos -= 1;
+        }
+        BufferOffset::new(pos)
+    };
+    let win_start = snap_floor(clamped_start);
+    let win_end = snap_floor(win_end_raw).max(win_start);
+    let win_range = win_start..win_end;
+    let slice = source_text(text, &win_range);
+    BlockSnapshot {
+        index,
+        range: range.clone(),
+        leaves: vec![LeafSnapshot {
+            index: 0,
+            range: win_range.clone(),
+            content_range: win_range.clone(),
+            kind: LeafKind::Paragraph,
+            containers: Vec::new(),
+            runs: vec![TextRun {
+                range: win_range,
+                text: slice,
+                style: RunStyle::empty(),
+                class: TokenClass::Text,
+                link: None,
+            }],
+        }],
+        oversized_bytes: Some(total_bytes),
+    }
+}
+
 /// Projects one top-level CST block on demand using a prebuilt incremental
 /// [`ViewportProjection`], keeping 100k-line documents O(visible) without
 /// reconstructing projection state per row.
@@ -132,6 +198,23 @@ pub fn block_snapshot_projected(
     projection: &ViewportProjection,
     index: usize,
 ) -> Option<BlockSnapshot> {
+    block_snapshot_projected_for_caret(document, projection, index, None)
+}
+
+/// Like [`block_snapshot_projected`], centering the bounded raw preview window
+/// around `caret` when the 64 KiB single-block safety valve engages.
+#[must_use]
+pub fn block_snapshot_projected_for_caret(
+    document: &DocumentSession,
+    projection: &ViewportProjection,
+    index: usize,
+    caret: Option<BufferOffset>,
+) -> Option<BlockSnapshot> {
+    if let Some(top_range) = document.syntax().top_level_range(index)
+        && top_range.end.get().saturating_sub(top_range.start.get()) > OVERSIZED_BLOCK_BYTES
+    {
+        return Some(oversized_block_snapshot(document, index, top_range, caret));
+    }
     let block = present_block(document.text(), document.syntax(), projection, index)?;
     Some(BlockSnapshot {
         index,
@@ -159,6 +242,7 @@ pub fn block_snapshot_projected(
                     .collect(),
             })
             .collect(),
+        oversized_bytes: None,
     })
 }
 
@@ -183,8 +267,14 @@ pub fn snapshot(
     let projection =
         ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
     let block_count = document.syntax().top_level_count();
+    let primary_caret = pane.selections().primary().head;
     let blocks = (0..block_count)
         .map(|index| {
+            if let Some(top_range) = document.syntax().top_level_range(index)
+                && top_range.end.get().saturating_sub(top_range.start.get()) > OVERSIZED_BLOCK_BYTES
+            {
+                return oversized_block_snapshot(document, index, top_range, Some(primary_caret));
+            }
             let Some(block) = present_block(document.text(), document.syntax(), &projection, index)
             else {
                 unreachable!("every top-level CST index is accepted by present_block");
@@ -219,6 +309,7 @@ pub fn snapshot(
                             .collect(),
                     })
                     .collect(),
+                oversized_bytes: None,
             }
         })
         .collect();

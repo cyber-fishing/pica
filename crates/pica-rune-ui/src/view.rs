@@ -26,7 +26,8 @@ use rune::{
 use rune_kit::ScrollBar as _;
 
 use crate::document::{
-    BlockSnapshot, DocumentSnapshot, LeafSnapshot, TextRun, block_snapshot_projected, snapshot,
+    BlockSnapshot, DocumentSnapshot, LeafSnapshot, TextRun, block_snapshot_projected,
+    block_snapshot_projected_for_caret, snapshot,
 };
 use crate::editor_decorations::{QuickFixPopover, diagnostic_squiggle, severity_color};
 use crate::input;
@@ -791,7 +792,7 @@ fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
     ) {
         let window_key = S::event_key(tx).to_owned();
         if state.route(&window_key, operation).unwrap_or(false) {
-            tx.scroll_into_view(EDITOR_CARET);
+            scroll_to_caret_smooth(state, &window_key, tx);
         }
     }
     fn close<S: WindowHost>(state: &mut S, tx: &mut rune::Tx) {
@@ -822,6 +823,97 @@ fn find_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>) -> El {
     )
 }
 
+/// Smoothly glides the document viewport to center the active caret when offscreen,
+/// transparently mounting the target virtual row first for long virtualized documents.
+pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
+    state: &mut S,
+    window_key: &str,
+    tx: &mut rune::Tx,
+) {
+    let target = state
+        .route(window_key, |w| {
+            let doc_id = w.active_document()?;
+            let doc = w.workspace.document(doc_id)?;
+            if doc.syntax().top_level_count() > VIRTUALIZE_BLOCK_THRESHOLD {
+                let pane_id = w.window.active_pane_id(doc_id)?;
+                let caret = doc.pane(pane_id)?.selections().primary().head;
+                let blk = doc
+                    .syntax()
+                    .top_level_index_at(caret)
+                    .unwrap_or_else(|| doc.syntax().top_level_count().saturating_sub(1));
+                Some(format!(
+                    "vrow-{}-{blk}/{EDITOR_CARET}",
+                    document_key(doc_id)
+                ))
+            } else {
+                Some(EDITOR_CARET.to_owned())
+            }
+        })
+        .flatten();
+    if let Some(target) = target {
+        tx.scroll_center_unless_visible_in("document-scroll", target);
+    } else {
+        tx.scroll_into_view(EDITOR_CARET);
+    }
+}
+
+/// Fast O(1) per-block height estimate for `El::virtual_row_estimates`, calibrated
+/// from CST block kind, UTF-8 byte length, available text measure, and the active
+/// `DocumentStyleSheet` so scrollbar thumb size and continuous glide velocity stay
+/// rock-solid from frame 1 without laying out offscreen blocks.
+fn estimate_virtual_block_height(
+    doc: &pica_editor::DocumentSession,
+    index: usize,
+    avail_width: f32,
+    sheet: &DocumentStyleSheet,
+) -> f32 {
+    use pica_markdown::SyntaxKind;
+    let bytes = doc
+        .syntax()
+        .top_level_range(index)
+        .map_or(0, |r| r.end.get().saturating_sub(r.start.get()));
+    let kind = doc.syntax().top_level_kind(index);
+    let body_lh = sheet.paragraph.font.line_px();
+    let para_gap = sheet.paragraph.margin_bottom;
+    let measure = (avail_width - 16.0).max(240.0);
+    // Average logical width per UTF-8 byte across mixed CJK (~font_size/3) and
+    // Latin (~0.54*font_size) prose is ~0.46 * font_size.
+    let px_per_byte = (sheet.paragraph.font.size * 0.46).max(5.5);
+    match kind {
+        Some(SyntaxKind::BlankLines) => (para_gap * 0.5).max(8.0),
+        Some(SyntaxKind::Heading) => {
+            let hb = sheet.h2;
+            let lines = ((bytes as f32 * (hb.font.size * 0.46)) / measure)
+                .ceil()
+                .clamp(1.0, 3.0);
+            hb.margin_top + lines * hb.font.line_px() + hb.margin_bottom
+        }
+        Some(SyntaxKind::ThematicBreak) => 28.0 + para_gap,
+        Some(SyntaxKind::MathBlock) => 92.0 + para_gap,
+        Some(SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock) => {
+            let approx_lines = (bytes as f32 / 36.0).ceil().clamp(2.0, 44.0);
+            42.0 + approx_lines * sheet.code_block.font.line_px() + para_gap
+        }
+        Some(SyntaxKind::Table) => {
+            let approx_rows = (bytes as f32 / 48.0).ceil().clamp(2.0, 36.0);
+            40.0 + approx_rows * 34.0 + para_gap
+        }
+        Some(SyntaxKind::Frontmatter) => 84.0 + para_gap,
+        Some(SyntaxKind::BlockQuote | SyntaxKind::Callout) => {
+            let lines = ((bytes as f32 * px_per_byte) / (measure - 32.0).max(180.0))
+                .ceil()
+                .clamp(1.0, 18.0);
+            24.0 + lines * body_lh + para_gap
+        }
+        _ => {
+            let lines = ((bytes as f32 * px_per_byte) / measure)
+                .ceil()
+                .clamp(1.0, 24.0);
+            lines * body_lh + para_gap
+        }
+    }
+}
+
 /// Opens the workspace search's or outline's target: the document activates
 /// and the caret reveals the captured byte range. Focus returns to the editor
 /// on success; failures are left for the view's `report` callback.
@@ -838,7 +930,7 @@ fn open_request<S: WindowHost>(
     }) {
         Some(Ok(id)) => {
             tx.focus(EDITOR_KEY, false);
-            tx.scroll_into_view(EDITOR_CARET);
+            scroll_to_caret_smooth(state, &key, tx);
             Ok(id)
         }
         Some(Err(error)) => Err(error),
@@ -1523,7 +1615,9 @@ pub(crate) fn document_view(
             .self_center()
             .px(horiz_pad)
             .pt(32.0)
-            .pb(112.0)
+            // Generous typewriter bottom breathing room so writing at the end
+            // of a document glides naturally instead of pinning against the bezel.
+            .pb(240.0)
             .child(body),
     );
 
@@ -1536,6 +1630,7 @@ pub(crate) fn document_view(
         );
     let active_scroll_cell = is_focused_pane.then(|| state.window.editor_scroll_y.clone());
     let scroll_tick_cell = state.window.scroll_tick.clone();
+    let scroll_progress_live = is_focused_pane.then(|| state.window.scroll_progress_px.clone());
     let doc_key = format!("{key_prefix}document");
     let scroll_key = format!("{key_prefix}document-scroll");
     let scrollbar_key = format!("{key_prefix}document-scrollbar");
@@ -1549,6 +1644,9 @@ pub(crate) fn document_view(
         .min_h(0.0)
         .fill(theme.paper)
         .scroll(ScrollSpec::default())
+        .scroll_anchor()
+        .scroll_margin(64.0)
+        .scroll_edge_fade(18.0)
         .on_scroll_offset(move |pos| {
             let prev = scroll_y_cell.get();
             if (prev - pos.offset[1]).abs() > 0.5 {
@@ -1557,6 +1655,14 @@ pub(crate) fn document_view(
             scroll_y_cell.set(pos.offset[1]);
             if let Some(ref active_cell) = active_scroll_cell {
                 active_cell.set(pos.offset[1]);
+            }
+            if let Some(ref prog) = scroll_progress_live {
+                let width_px = if pos.max[1] > 1.0 && pos.offset[1] > 0.5 {
+                    (pos.offset[1] / pos.max[1]).clamp(0.0, 1.0) * pos.viewport[0]
+                } else {
+                    0.0
+                };
+                prog.set(width_px);
             }
         })
         .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
@@ -1579,6 +1685,24 @@ pub(crate) fn document_view(
         .grow(1.0)
         .min_h(0.0)
         .fill(theme.paper);
+    if is_focused_pane {
+        // Ultra-thin 2px reading progress hairline driven on GPU via Live<f32>
+        // (width = 0 at top of doc or on short pages; zero view() rebuilds while scrolling).
+        doc_col = doc_col.child(
+            row()
+                .key("reading-progress-track")
+                .w_full()
+                .h(2.0)
+                .shrink_by(0.0)
+                .child(
+                    el().key("reading-progress-bar")
+                        .h(2.0)
+                        .live_width(&state.window.scroll_progress_px)
+                        .fill(theme.accent.alpha(if theme.dark { 0.65 } else { 0.55 }))
+                        .a11y_hidden(),
+                ),
+        );
+    }
     if is_focused_pane && !host.app.inline_review.is_empty() {
         doc_col = doc_col.child(build_inline_review_bar(host, window_key, id, theme));
     }
@@ -2575,13 +2699,37 @@ fn virtualized_document(
     let shared_for_build = Rc::clone(&shared_meta);
     let math_prefetch_enabled = is_live && shared_meta.math_enabled;
 
+    let wkey_est = window_key.to_owned();
+    let est_avail_w = shared_meta.avail_width;
+    let est_sheet = shared_meta.sheet;
+    let est_width_bucket = (est_avail_w / 16.0).round() as i32;
+    let est_version = (id, revision, est_width_bucket, shared_meta.theme_epoch);
+    let rows_version = (id, block_count, needs_trailing_caret);
+
     stack.child(
         col()
             .key(format!("{key_prefix}document-virtual-blocks"))
             .w_full()
             .growth(rune::GrowthSpec::default())
             .whole_rows()
-            .virtual_overscan(1.25, 0.75)
+            // Generous 2.25-viewport overscan + 1.25-viewport edge threshold eliminates
+            // mid-glide remount pauses during fast continuous scrolling.
+            .virtual_overscan(2.25, 1.25)
+            .virtual_rows_version(rows_version)
+            .virtual_row_estimates_version(est_version)
+            .virtual_row_estimates(move |s: &WorkbenchState, index: usize| {
+                if index >= block_count {
+                    return Some(est_sheet.paragraph.font.line_px() + 12.0);
+                }
+                let wv = s.view(Some(&wkey_est))?;
+                let (doc, _, _) = wv.document_and_pane_in_slot(pane_slot, id)?;
+                Some(estimate_virtual_block_height(
+                    doc,
+                    index,
+                    est_avail_w,
+                    &est_sheet,
+                ))
+            })
             .on_visible_rows(move |s: &mut WorkbenchState, range| {
                 if is_focused_pane
                     && let Some(w) = s.windows.get(&wkey_vis)
@@ -2689,20 +2837,32 @@ fn virtualized_document(
 
                     let build_row = || {
                         let block = {
-                            let cached_hit = cached.block_cache.borrow().get(&index).cloned();
+                            let is_oversized =
+                                top_range.end.get().saturating_sub(top_range.start.get())
+                                    > crate::document::OVERSIZED_BLOCK_BYTES;
+                            let cached_hit = if is_oversized && caret_in_block {
+                                None
+                            } else {
+                                cached.block_cache.borrow().get(&index).cloned()
+                            };
                             if let Some(hit) = cached_hit {
                                 hit
                             } else {
-                                let Some(projected) =
-                                    block_snapshot_projected(doc, &cached.viewport, index)
-                                else {
+                                let Some(projected) = block_snapshot_projected_for_caret(
+                                    doc,
+                                    &cached.viewport,
+                                    index,
+                                    caret_in_block.then_some(shared_for_build.caret_buffer),
+                                ) else {
                                     return col().w_full();
                                 };
                                 let arc = std::sync::Arc::new(projected);
-                                cached
-                                    .block_cache
-                                    .borrow_mut()
-                                    .insert(index, std::sync::Arc::clone(&arc));
+                                if !is_oversized {
+                                    cached
+                                        .block_cache
+                                        .borrow_mut()
+                                        .insert(index, std::sync::Arc::clone(&arc));
+                                }
                                 arc
                             }
                         };
@@ -2952,6 +3112,36 @@ fn render_semantic_block(
         ))
         .w_full()
         .gap(ctx.typography.leaf_spacing.max(0.0));
+    if let Some(total_bytes) = block.oversized_bytes {
+        let kb = total_bytes.div_ceil(1024);
+        let notice = crate::i18n::text(
+            "editor.oversized_block_notice",
+            &[("kb".to_owned(), kb.to_string())],
+            &format!("Fast raw mode for oversized single block ({kb} KiB) — lossless Rope intact"),
+        );
+        block_element = block_element.child(
+            row()
+                .key(format!("{}oversized-notice-{}", ctx.key_prefix, block.index))
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(5.0)
+                .radius(6.0)
+                .fill(theme.warning.alpha(if theme.dark { 0.12 } else { 0.09 }))
+                .border(
+                    1.0,
+                    theme.warning.alpha(if theme.dark { 0.28 } else { 0.24 }),
+                )
+                .child(
+                    text(notice)
+                        .w_full()
+                        .min_w(0.0)
+                        .font(TextStyle::new(11.5, 500.0).lh(16.0))
+                        .color(theme.warning)
+                        .wrap(),
+                ),
+        );
+    }
     let mut prev_buf_end = initial_prev_buf_end;
     let leaf_count = block.leaves.len();
 

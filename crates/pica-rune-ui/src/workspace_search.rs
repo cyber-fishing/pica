@@ -1489,6 +1489,7 @@ where
         .pb(14.0)
         .scroll(ScrollSpec::default())
         .scroll_anchor()
+        .scroll_edge_fade(12.0)
         .child(body);
     panel.child(
         list_viewport

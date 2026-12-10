@@ -73,6 +73,10 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         .init(move || state)
         .centered()
         .titlebar(rune::Titlebar::new(TITLEBAR_HEIGHT))
+        // Critically damped analytic spring preserves velocity across continuous wheel
+        // ticks for seamless, uninterrupted scrolling without ease-in-out hiccups.
+        .wheel_glide(true)
+        .wheel_curve(rune::WheelCurve::FastStart)
         .on_ime(input::ime::<WorkbenchState>)
         .on_key_capture(command_key_capture)
         .on_open_files(handle_open_files)

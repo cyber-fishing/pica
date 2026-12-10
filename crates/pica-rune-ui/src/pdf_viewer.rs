@@ -3088,7 +3088,7 @@ fn pages_viewport_view<S: 'static>(
         .virtual_row_heights(move |state: &S, index: usize| get_heights(state).row_height(index))
         .virtual_rows_version(doc_gen)
         .virtual_row_heights_version(layout_ver)
-        .virtual_overscan(1.0, 0.5)
+        .virtual_overscan(1.5, 0.75)
         .on_visible_rows(move |state: &mut S, range: Range<usize>| {
             visible_mut(state).on_visible_pages(range)
         });
@@ -3101,6 +3101,8 @@ fn pages_viewport_view<S: 'static>(
         .min_h(0.0)
         .fill(theme.sunken)
         .scroll_xy()
+        .scroll_resize_proportion(true)
+        .scroll_edge_fade(14.0)
         .on_layout_tx(move |state: &mut S, rect: [f32; 4], tx: &mut Tx| {
             let pdf = layout_mut(state);
             let (pw, ph) = pdf.viewport;

@@ -177,6 +177,9 @@ pub(crate) struct WindowState {
     pub(crate) outline_inspector_open: bool,
     /// User-resizable width in points of the right-side Outline inspector rail.
     pub(crate) outline_inspector_width: f32,
+    /// Live GPU width (in logical px) for the subtle top reading-progress hairline,
+    /// updated from `on_scroll_offset` with zero `view()` rebuilds.
+    pub(crate) scroll_progress_px: rune::Live<f32>,
     /// Live Taffy width driving left sidebar resize at 120fps without `view()` rebuilds.
     pub(crate) sidebar_width_live: rune::Live<f32>,
     /// Live Taffy width driving right Outline inspector resize at 120fps without `view()` rebuilds.
@@ -242,6 +245,7 @@ impl WindowState {
             last_system_dark: std::cell::Cell::new(false),
             outline_inspector_open: true,
             outline_inspector_width: 224.0,
+            scroll_progress_px: rune::Live::new(0.0),
             sidebar_width_live: rune::Live::new(applied.layout.sidebar_width.clamp(
                 pica_settings::SIDEBAR_WIDTH_MIN,
                 pica_settings::SIDEBAR_WIDTH_MAX,

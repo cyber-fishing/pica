@@ -2562,6 +2562,7 @@ fn build_tree_region<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_edge_fade(12.0)
         .on_key(move |state: &mut S, ev: &KeyEvent, tx: &mut Tx| {
             let (consumed, actions, scroll_key, focus_key) = {
                 let (p, ws) = (key_hooks.edit)(state);

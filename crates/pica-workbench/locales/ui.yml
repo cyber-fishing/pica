@@ -197,6 +197,9 @@ editor:
   math_live_preview:
     en: "Live Formula Preview"
     zh-CN: "实时公式预览"
+  oversized_block_notice:
+    en: "Fast raw mode for oversized single block (%{kb} KiB) — lossless Rope intact"
+    zh-CN: "超长单块快速模式（%{kb} KiB）— 原文 Rope 完整保留"
 
 frontmatter:
   title:

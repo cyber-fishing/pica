@@ -2792,3 +2792,68 @@ Pica 使用 CST 驱动无损排版[^1]，并用 RaTeX 实时渲染数学公式�
         "definition-popover must close cleanly"
     );
 }
+
+#[test]
+fn continuous_scroll_progress_and_oversized_block_safety_valve_pass_audit() {
+    // 1. Oversized single-block (>64 KiB) activates bounded raw safety valve without stalling.
+    let huge_single_block =
+        "这是一段意外粘贴的超长无空行文本，含 **加粗** 与 `code` 与 [link](https://example.com)。"
+            .repeat(1200);
+    assert!(huge_single_block.len() > crate::document::OVERSIZED_BLOCK_BYTES);
+    let (_tmp1, state_huge) =
+        make_audit_workspace(&[("huge.md", &huge_single_block)], "huge.md", |_| {});
+    let rt_huge = boot_strict(state_huge, (1280.0, 820.0), true);
+    assert!(
+        rt_huge
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("oversized-notice-0")),
+        "single block > 64 KiB must mount oversized-notice-0 safety notice"
+    );
+    audit_runtime(&rt_huge).assert_clean("oversized-single-block-safety-valve");
+    // Underlying Rope stays 100% lossless!
+    let doc_id = rt_huge.state.active_document().expect("active doc");
+    let rope_len = rt_huge
+        .state
+        .workspace
+        .document(doc_id)
+        .expect("doc")
+        .text()
+        .len();
+    assert_eq!(rope_len, huge_single_block.len());
+
+    // 2. Virtualized long document continuous scroll drives Live reading-progress hairline cleanly.
+    let mut long_doc = String::from("# 无极滚动测试\n\n");
+    for i in 1..=90 {
+        long_doc.push_str(&format!(
+            "## 第 {i} 节\n\n第 {i} 节用于验证虚拟滚动 `virtual_row_estimates` 与无极平滑推进。\n\n"
+        ));
+    }
+    let (_tmp2, state_long) = make_audit_workspace(&[("long.md", &long_doc)], "long.md", |_| {});
+    let mut rt_long = boot_strict(state_long, (1280.0, 820.0), true);
+    assert!(
+        rt_long
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("reading-progress-bar")),
+        "reading-progress-bar must mount on focused document"
+    );
+    let (sx, sy) = rt_long.find("document-scroll").expect("document-scroll");
+    for _ in 0..8 {
+        rt_long.wheel(sx, sy, -320.0);
+        rt_long.frame(1.0 / 60.0);
+    }
+    for _ in 0..20 {
+        rt_long.frame(1.0 / 60.0);
+    }
+    let progress_w = rt_long
+        .state
+        .windows
+        .get(MAIN_WINDOW_KEY)
+        .map_or(0.0, |w| w.scroll_progress_px.get());
+    assert!(
+        progress_w > 10.0,
+        "continuous scrolling down long document must advance Live reading-progress bar, got {progress_w}"
+    );
+    audit_runtime(&rt_long).assert_clean("continuous-scroll-long-doc");
+}

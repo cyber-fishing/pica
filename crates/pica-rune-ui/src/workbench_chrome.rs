@@ -1840,7 +1840,7 @@ pub(crate) fn mount_overlays(
                         w.sub.definition_popover = None;
                     }
                     tx.focus(crate::view::EDITOR_KEY, false);
-                    tx.scroll_into_view(crate::view::EDITOR_CARET);
+                    crate::view::scroll_to_caret_smooth(s, &k_jump, tx);
                 },
                 move |s, _| {
                     if let Some(w) = s.windows.get_mut(&k_close) {
