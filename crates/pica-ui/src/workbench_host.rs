@@ -166,11 +166,13 @@ impl WindowSessionMode {
         matches!(self, Self::Workspace)
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_single_file(&self) -> bool {
         matches!(self, Self::SingleFile { .. })
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn is_quick_note(&self) -> bool {
         matches!(self, Self::QuickNote { .. })
@@ -196,6 +198,32 @@ pub(crate) struct MoveToWorkspaceModal {
     pub(crate) open_target: bool,
     /// Inline validation or I/O error message, if any.
     pub(crate) error: Option<String>,
+}
+
+/// One cached sibling entry shown in the Document Location breadcrumb popover.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocationSiblingEntry {
+    /// Workspace-relative `/`-separated path.
+    pub(crate) rel_path: String,
+    /// Display file or folder name.
+    pub(crate) name: String,
+    /// Optional extracted H1/frontmatter title for Markdown notes.
+    pub(crate) title: Option<String>,
+    /// Whether this entry is a subdirectory.
+    pub(crate) is_dir: bool,
+}
+
+/// Active frosted sibling-switcher dropdown opened from a breadcrumb segment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocationSiblingPopover {
+    /// Target workspace-relative directory (`""` = workspace root).
+    pub(crate) dir: String,
+    /// Human-readable directory heading.
+    pub(crate) heading: String,
+    /// Cached direct children of `dir` (folders first, then notes).
+    pub(crate) entries: Vec<LocationSiblingEntry>,
+    /// Currently active workspace-relative path (highlighted with checkmark).
+    pub(crate) active_rel: String,
 }
 
 /// Recently modified Markdown note entry displayed on the Empty Workspace Stage.
@@ -313,6 +341,8 @@ pub(crate) struct AppSubsystems {
     pub(crate) last_app_icon_state: Option<bool>,
     /// Last OS color scheme pushed via [`rune::AppHandle::set_color_scheme`].
     pub(crate) last_color_scheme: Option<pica_settings::ThemeSetting>,
+    /// Native OS menu bar / system tray host for Quick Note & Workspace switching.
+    pub(crate) tray: crate::tray_host::TrayHost,
 }
 
 impl AppSubsystems {
@@ -366,13 +396,15 @@ impl AppSubsystems {
             usage_tracker: crate::usage_stats::AppUsageTracker::load(isolated),
             last_app_icon_state: None,
             last_color_scheme: None,
+            tray: crate::tray_host::TrayHost::new(),
         }
     }
 
     /// Installs the Rune [`Waker`] into app-level background hosts.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
         self.islands.install_waker(waker.clone());
-        self.github.set_waker(waker);
+        self.github.set_waker(waker.clone());
+        self.tray.install_waker(waker);
     }
 }
 
@@ -544,6 +576,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) empty_stage_recent_notes: Vec<EmptyStageNote>,
     /// Background channel delivering updated Empty Workspace Stage recent notes.
     pub(crate) empty_stage_rx: Option<std::sync::mpsc::Receiver<Vec<EmptyStageNote>>>,
+    /// Active frosted sibling-switcher popover opened from `document-location-bar`.
+    pub(crate) location_siblings: Option<LocationSiblingPopover>,
 }
 
 impl WindowSubsystems {
@@ -599,7 +633,11 @@ impl WindowSubsystems {
         };
 
         let show_gitignored = session_persistence.show_gitignored;
-        let files_panel = FilesPanel::new_with_gitignore(workspace, site_enabled, show_gitignored);
+        let mut files_panel =
+            FilesPanel::new_with_gitignore(workspace, site_enabled, show_gitignored);
+        if is_workspace {
+            files_panel.set_nav_mode(crate::files_panel::FilesNavMode::DrillDown, workspace);
+        }
         let mut folder_browser = if isolated {
             FolderBrowserState::new(workspace)
         } else {
@@ -716,6 +754,7 @@ impl WindowSubsystems {
                 Vec::new()
             },
             empty_stage_rx: None,
+            location_siblings: None,
         }
     }
 
@@ -1153,6 +1192,27 @@ pub(crate) fn poll_all(
                     };
                     handle.set_color_scheme(scheme);
                 }
+            }
+            if window_key == crate::state::MAIN_WINDOW_KEY {
+                let mut tray_workspaces: Vec<(PathBuf, bool)> = Vec::new();
+                for p in window.sub.session_persistence.pinned_workspaces() {
+                    if p.is_dir() && !tray_workspaces.iter().any(|(x, _)| x == p) {
+                        tray_workspaces.push((p.clone(), true));
+                    }
+                }
+                for entry in window.sub.session_persistence.app_state.recent_workspaces() {
+                    if entry.path.is_dir() && !tray_workspaces.iter().any(|(x, _)| x == &entry.path)
+                    {
+                        tray_workspaces.push((entry.path.clone(), false));
+                    }
+                }
+                let locale_tag = format!("{:?}", applied.general.language);
+                state.app.tray.sync(
+                    applied.general.show_tray_icon,
+                    state.isolated,
+                    &locale_tag,
+                    &tray_workspaces,
+                );
             }
         }
         window
@@ -2132,6 +2192,41 @@ pub(crate) fn poll_all(
         }
     }
 
+    // Drain native menu bar / system tray actions on the main window.
+    if window_key == crate::state::MAIN_WINDOW_KEY {
+        for action in state.app.tray.drain() {
+            changed = true;
+            match action {
+                crate::tray_host::TrayAction::NewQuickNote => {
+                    start_quick_note(state, window_key, tx);
+                    tx.focus_window(window_key);
+                }
+                crate::tray_host::TrayAction::OpenWorkspace(path) => {
+                    open_recent_path(state, window_key, &path, tx);
+                    tx.focus_window(window_key);
+                }
+                crate::tray_host::TrayAction::OpenFolderDialog => {
+                    tx.focus_window(window_key);
+                    dispatch_command_effect(state, window_key, CommandEffect::OpenFolder, tx);
+                }
+                crate::tray_host::TrayAction::OpenFileDialog => {
+                    tx.focus_window(window_key);
+                    dispatch_menu_command(state, window_key, MenuCommand::OpenFile, tx);
+                }
+                crate::tray_host::TrayAction::OpenLauncher => {
+                    show_workspace_launcher(state, window_key, tx);
+                    tx.focus_window(window_key);
+                }
+                crate::tray_host::TrayAction::FocusApp => {
+                    tx.focus_window(window_key);
+                }
+                crate::tray_host::TrayAction::Quit => {
+                    crate::window::request_workspace_quit(state, tx);
+                }
+            }
+        }
+    }
+
     // Drain completed off-thread StagedOpen loads (`>= 128 KiB` Markdown files).
     let staged_outcomes = state
         .windows
@@ -2710,7 +2805,15 @@ pub(crate) fn dispatch_command_effect(
         CommandEffect::QuickOpen => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 let recents = window.sub.session_persistence.app_state.recents().to_vec();
-                window.sub.quick_open.open(&state.workspace, &recents);
+                let starred = window
+                    .sub
+                    .session_persistence
+                    .pinned_notes(state.workspace.root())
+                    .to_vec();
+                window
+                    .sub
+                    .quick_open
+                    .open_with_starred(&state.workspace, &recents, &starred);
             }
             tx.focus_when_shown(crate::quick_open::QUICK_OPEN_QUERY_KEY, false);
         }
@@ -3365,6 +3468,21 @@ pub(crate) fn dispatch_files_action(
         FilesAction::ToggleSiteVisibility(_) | FilesAction::FilesMutated => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.folder_browser.refresh(&state.workspace);
+                let root = state.workspace.root().to_path_buf();
+                let stale: Vec<String> = window
+                    .sub
+                    .session_persistence
+                    .pinned_notes(&root)
+                    .iter()
+                    .filter(|rel| !root.join(rel).exists())
+                    .cloned()
+                    .collect();
+                for rel in stale {
+                    window
+                        .sub
+                        .session_persistence
+                        .remove_pinned_note(&root, &rel);
+                }
             }
         }
         FilesAction::FeishuAction(action_id, target) => {
@@ -3384,7 +3502,22 @@ pub(crate) fn dispatch_files_action(
             mark_session_dirty(state, window_key);
         }
         FilesAction::Renamed { from, to, .. } => {
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.session_persistence.rename_pinned_note(
+                    state.workspace.root(),
+                    &from,
+                    &to,
+                );
+            }
             rebase_renamed_path(state, &from, &to);
+        }
+        FilesAction::ToggleStar(rel) => {
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window
+                    .sub
+                    .session_persistence
+                    .toggle_pinned_note(state.workspace.root(), &rel);
+            }
         }
         FilesAction::ShowNotice(msg) => {
             if let Some(window) = state.windows.get_mut(window_key) {
@@ -4181,7 +4314,13 @@ pub(crate) fn dispatch_location_action(
             dispatch_menu_command(state, window_key, MenuCommand::GoForward, tx);
         }
         LocationAction::OpenFolder(folder) => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub.location_siblings = None;
+            }
             open_folder_browser(state, window_key, Some(&folder));
+        }
+        LocationAction::ToggleSiblings(folder) => {
+            toggle_location_siblings_popover(state, window_key, &folder);
         }
         LocationAction::RetrySave => {
             save_active_document_with_feedback(state, window_key, tx);
@@ -4193,6 +4332,97 @@ pub(crate) fn dispatch_location_action(
         LocationAction::MoveToWorkspace => {
             open_move_to_workspace_modal(state, window_key, tx);
         }
+    }
+}
+
+/// Opens or toggles the Document Location breadcrumb sibling-switcher popover for `dir`.
+pub(crate) fn toggle_location_siblings_popover(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    dir: &str,
+) {
+    let already_same = state.windows.get(window_key).is_some_and(|w| {
+        w.sub
+            .location_siblings
+            .as_ref()
+            .is_some_and(|p| p.dir == dir)
+    });
+    if already_same {
+        if let Some(w) = state.windows.get_mut(window_key) {
+            w.sub.location_siblings = None;
+        }
+        return;
+    }
+    open_location_siblings_popover(state, window_key, dir);
+}
+
+/// Populates and opens the breadcrumb sibling-switcher popover for `dir` (`""` = root).
+pub(crate) fn open_location_siblings_popover(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    dir: &str,
+) {
+    let active_rel = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.pane.tabs().active())
+        .and_then(|id| state.workspace.document_path(id))
+        .map(|p| p.as_str().to_owned())
+        .unwrap_or_default();
+    let show_gitignored = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| w.sub.files_panel.show_gitignored());
+    let dir_wp = (!dir.is_empty())
+        .then(|| state.workspace.resolve(dir).ok())
+        .flatten();
+    let raw_entries = state
+        .workspace
+        .list_dir_for_tree(dir_wp.as_ref(), show_gitignored)
+        .unwrap_or_default();
+    let mut entries = Vec::new();
+    for entry in raw_entries.into_iter().take(120) {
+        let is_dir = entry.kind == pica_workspace::EntryKind::Directory;
+        let is_navigable = is_dir
+            || matches!(
+                entry.kind,
+                pica_workspace::EntryKind::Markdown | pica_workspace::EntryKind::Pdf
+            );
+        if !is_navigable {
+            continue;
+        }
+        let title = if entry.kind == pica_workspace::EntryKind::Markdown {
+            let abs = state.workspace.absolute(&entry.path);
+            let head = read_head_utf8(&abs, 2048);
+            pica_workspace::extract_markdown_title(&head)
+        } else {
+            None
+        };
+        entries.push(LocationSiblingEntry {
+            rel_path: entry.path.as_str().to_owned(),
+            name: entry.name,
+            title,
+            is_dir,
+        });
+    }
+    let heading = if dir.is_empty() {
+        state
+            .workspace
+            .root()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Workspace")
+            .to_owned()
+    } else {
+        dir.rsplit('/').next().unwrap_or(dir).to_owned()
+    };
+    if let Some(w) = state.windows.get_mut(window_key) {
+        w.sub.location_siblings = Some(LocationSiblingPopover {
+            dir: dir.to_owned(),
+            heading,
+            entries,
+            active_rel,
+        });
     }
 }
 

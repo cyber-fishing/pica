@@ -2129,3 +2129,219 @@ fn save_uses_compact_corner_badge_without_bottom_bar_and_non_save_pill_is_dismis
     assert!(!has_key(&rt, "status-notice-pill"));
     assert_eq!(rt.state.status(), None);
 }
+
+#[test]
+fn workspace_launcher_single_file_quick_note_move_and_drill_down_navigation_work_end_to_end() {
+    // 1. Workspace Launcher separates pinned/recent Workspaces vs Recent Single Files.
+    let ws_a = TempDir::new().unwrap();
+    let ws_b = TempDir::new().unwrap();
+    let solo_dir = TempDir::new().unwrap();
+    fs::create_dir_all(ws_a.path().join("chapters")).unwrap();
+    fs::write(
+        ws_a.path().join("chapters/01-intro.md"),
+        "# 计算机系统导论\n\n## 第一节\n\n正文内容。\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_a.path().join("chapters/02-abi.md"),
+        "# 汇编与调用约定\n\n## 寄存器\n\n寄存器说明。\n",
+    )
+    .unwrap();
+    let solo_file = solo_dir.path().join("scratch-solo.md");
+    fs::write(&solo_file, "# Standalone Note\n\nNo host pollution.\n").unwrap();
+
+    let mut welcome_state = WorkbenchState::open_welcome_for_tests().unwrap();
+    {
+        let w = welcome_state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub
+            .session_persistence
+            .record_recent(ws_a.path().to_path_buf(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .record_recent(ws_b.path().to_path_buf(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .record_recent(solo_file.clone(), pica_settings::RecentKind::File);
+        w.sub
+            .session_persistence
+            .toggle_pinned_workspace(ws_a.path().to_path_buf());
+    }
+    let rt_welcome = boot(welcome_state, (1200.0, 800.0));
+    assert!(has_key(&rt_welcome, "welcome-screen"));
+    assert!(has_key(&rt_welcome, "welcome-quick-note"));
+    assert!(has_key(&rt_welcome, "welcome-recent-0"));
+    assert!(has_key(&rt_welcome, "welcome-pin-0"));
+    assert!(has_key(&rt_welcome, "welcome-recent-files"));
+    assert!(has_key(&rt_welcome, "welcome-file-0"));
+
+    // 2. Standalone Single-File mode hides workspace chrome, avoids host pollution,
+    //    and can be promoted 1-click into a full Workspace.
+    let single_state = WorkbenchState::open_single_file_for_tests(&solo_file).unwrap();
+    let mut rt_single = boot(single_state, (1200.0, 800.0));
+    rt_single.update(|s, tx| {
+        crate::workbench_host::on_app_ready(s, tx);
+    });
+    rt_single.frame(1.0 / 60.0);
+    assert!(
+        rt_single.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .session_mode
+            .is_single_file()
+    );
+    assert!(has_key(&rt_single, "activity-bar-hidden"));
+    assert!(has_key(&rt_single, "sidebar-hidden"));
+    assert!(has_key(&rt_single, "location-mode-single-file"));
+    assert!(has_key(&rt_single, "location-promote-workspace"));
+    assert!(has_key(&rt_single, "location-move-workspace"));
+    assert!(
+        !solo_dir.path().join(".pica-assets").exists(),
+        "Single-File mode must not pollute host folder with .pica-assets"
+    );
+    rt_single.click("location-promote-workspace");
+    rt_single.frame(1.0 / 60.0);
+    assert!(
+        rt_single.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .session_mode
+            .is_workspace(),
+        "clicking Promote must upgrade Single-File into full Workspace mode"
+    );
+
+    // 3. Quick Note untouched cleanup: starting a quick note and leaving untouched
+    //    deletes the empty scratch file cleanly.
+    let inbox_dir = TempDir::new().unwrap();
+    let qn_empty = WorkbenchState::open_quick_note_for_tests(inbox_dir.path()).unwrap();
+    let empty_note_rel = match &qn_empty.windows[MAIN_WINDOW_KEY].sub.session_mode {
+        crate::workbench_host::WindowSessionMode::QuickNote { note_rel, .. } => note_rel.clone(),
+        other => panic!("expected QuickNote mode, got {other:?}"),
+    };
+    assert!(inbox_dir.path().join(&empty_note_rel).is_file());
+    let mut rt_qn = boot(qn_empty, (1200.0, 800.0));
+    assert!(
+        rt_qn.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .session_mode
+            .is_quick_note()
+    );
+    assert!(has_key(&rt_qn, "location-mode-quick-note"));
+    rt_qn.update(|s, tx| {
+        crate::workbench_host::show_workspace_launcher(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt_qn.frame(1.0 / 60.0);
+    assert!(!rt_qn.state.has_workspace);
+    assert!(
+        !inbox_dir.path().join(&empty_note_rel).exists(),
+        "leaving an untouched empty Quick Note must clean up the blank file"
+    );
+
+    // 4. Quick Note Move-to-Workspace migrates both note AND Inbox media into target Workspace!
+    let tiny_png: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    fs::create_dir_all(inbox_dir.path().join(".pica-assets/images")).unwrap();
+    fs::write(
+        inbox_dir.path().join(".pica-assets/images/pic.png"),
+        tiny_png,
+    )
+    .unwrap();
+    let qn_live = WorkbenchState::open_quick_note_for_tests(inbox_dir.path()).unwrap();
+    let mut rt_move = boot(qn_live, (1200.0, 800.0));
+    rt_move
+        .state
+        .insert_text("# 周会纪要\n\n![图](.pica-assets/images/pic.png)\n");
+    rt_move.update(|s, tx| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .session_persistence
+            .record_recent(ws_b.path().to_path_buf(), pica_settings::RecentKind::Folder);
+        crate::workbench_host::open_move_to_workspace_modal(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt_move.frame(1.0 / 60.0);
+    assert!(has_key(&rt_move, "move-to-workspace-modal"));
+    {
+        let modal = rt_move.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .move_to_workspace_modal
+            .as_ref()
+            .expect("move modal open");
+        assert_eq!(modal.filename.text, "周会纪要.md");
+        assert_eq!(modal.target_workspace.as_deref(), Some(ws_b.path()));
+    }
+    rt_move.click("move-ws-confirm");
+    rt_move.frame(1.0 / 60.0);
+    assert!(!has_key(&rt_move, "move-to-workspace-modal"));
+    assert!(ws_b.path().join("周会纪要.md").is_file());
+    assert!(ws_b.path().join(".pica-assets").is_dir());
+    let migrated_text = fs::read_to_string(ws_b.path().join("周会纪要.md")).unwrap();
+    assert!(migrated_text.contains(".pica-assets/"));
+
+    // 5. Empty Workspace Stage -> Drill-Down Files Sidebar + ★ Starred + Breadcrumb Siblings.
+    let ws_state = WorkbenchState::open_for_tests(ws_a.path()).unwrap();
+    let mut rt_ws = boot(ws_state, (1200.0, 800.0));
+    assert!(has_key(&rt_ws, "empty-stage-new-note"));
+    assert!(has_key(&rt_ws, "empty-stage-recent-list"));
+    assert_eq!(
+        rt_ws.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .files_panel
+            .nav_mode(),
+        crate::files_panel::FilesNavMode::DrillDown
+    );
+
+    // Drill into `chapters` folder in Files sidebar and star `chapters/01-intro.md`.
+    rt_ws.click("files-row-chapters");
+    rt_ws.frame(1.0 / 60.0);
+    assert!(has_key(&rt_ws, crate::files_panel::FILES_DRILL_UP_KEY));
+    assert!(has_key(&rt_ws, "files-row-chapters%2F01-intro.md"));
+    rt_ws.click("files-star-files-row-chapters%2F01-intro.md");
+    rt_ws.frame(1.0 / 60.0);
+    assert!(
+        rt_ws.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .session_persistence
+            .is_note_pinned(rt_ws.state.workspace.root(), "chapters/01-intro.md")
+    );
+    assert!(has_key(&rt_ws, "files-quick-access"));
+
+    // Open `chapters/01-intro.md` and jump to sibling `chapters/02-abi.md` via Breadcrumb popover.
+    rt_ws.update(|s, tx| {
+        let _ = crate::workbench_host::open_workspace_path(
+            s,
+            MAIN_WINDOW_KEY,
+            "chapters/01-intro.md",
+            false,
+            tx,
+        );
+    });
+    rt_ws.frame(1.0 / 60.0);
+    rt_ws.click("location-siblings-trigger");
+    rt_ws.frame(1.0 / 60.0);
+    assert!(has_key(&rt_ws, "location-sibling-popover"));
+    rt_ws.click("location-sibling-1");
+    rt_ws.frame(1.0 / 60.0);
+    assert!(!has_key(&rt_ws, "location-sibling-popover"));
+    let active_path = rt_ws.state.windows[MAIN_WINDOW_KEY]
+        .pane
+        .tabs()
+        .active()
+        .and_then(|id| rt_ws.state.workspace.document_path(id))
+        .map(|p| p.as_str().to_owned());
+    assert_eq!(active_path.as_deref(), Some("chapters/02-abi.md"));
+
+    // Toggle back to classic Tree mode cleanly.
+    rt_ws.click(crate::files_panel::FILES_NAV_MODE_TOGGLE_KEY);
+    rt_ws.frame(1.0 / 60.0);
+    assert_eq!(
+        rt_ws.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .files_panel
+            .nav_mode(),
+        crate::files_panel::FilesNavMode::Tree
+    );
+}

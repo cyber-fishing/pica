@@ -837,6 +837,7 @@ impl SessionPersistence {
     }
 
     /// Whether note `rel` is starred in `workspace_root`.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn is_note_pinned(&self, workspace_root: &Path, rel: &str) -> bool {
         self.app_state.is_note_pinned(workspace_root, rel)

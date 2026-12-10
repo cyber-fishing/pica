@@ -433,7 +433,7 @@ pub fn migrate_note_to_workspace(
     }
 
     // Apply CST span replacements in descending byte order so earlier ranges stay valid.
-    edits.sort_by(|a, b| b.0.start.cmp(&a.0.start));
+    edits.sort_by_key(|a| std::cmp::Reverse(a.0.start));
     let mut rewritten = source_text;
     let mut rewritten_links = 0usize;
     let mut last_start = usize::MAX;

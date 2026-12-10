@@ -4113,3 +4113,104 @@ fn universal_box_text_containment_blocks_overflow_across_toasts_popovers_dialogs
     rt_narrow.frame(1.0 / 60.0);
     audit_runtime(&rt_narrow).assert_clean("narrow-viewport-toast-long-path");
 }
+
+#[test]
+fn audit_launcher_quick_note_move_modal_drill_down_breadcrumb_and_quick_open_preview() {
+    let ws_a = TempDir::new().unwrap();
+    fs::create_dir_all(ws_a.path().join("10-计算机系统导论/子目录")).unwrap();
+    fs::write(
+        ws_a.path().join("10-计算机系统导论/01-非常长标题的计算机体系结构与总线协议导论.md"),
+        "# 非常长标题的计算机体系结构与总线协议导论\n\n## 寄存器与调用约定\n\n正文预览第一行：这里是一段用于测试两栏 Quick Open 预览与面包屑切换的中文正文。\n",
+    )
+    .unwrap();
+    fs::write(
+        ws_a.path().join("10-计算机系统导论/02-汇编.md"),
+        "# 汇编语言基础\n\n## 寻址方式\n\n寄存器间接寻址说明。\n",
+    )
+    .unwrap();
+
+    // 1. Workspace Launcher with long paths + pinned workspace + recent single files.
+    let mut welcome = WorkbenchState::open_welcome_for_tests().unwrap();
+    {
+        let w = welcome.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub
+            .session_persistence
+            .record_recent(ws_a.path().to_path_buf(), pica_settings::RecentKind::Folder);
+        w.sub
+            .session_persistence
+            .toggle_pinned_workspace(ws_a.path().to_path_buf());
+        w.sub.session_persistence.record_recent(
+            ws_a.path()
+                .join("10-计算机系统导论/01-非常长标题的计算机体系结构与总线协议导论.md"),
+            pica_settings::RecentKind::File,
+        );
+    }
+    let rt_launcher = boot_strict(welcome, (1280.0, 820.0), false);
+    audit_runtime(&rt_launcher).assert_clean("workspace-launcher-light");
+
+    // 2. Empty Workspace Stage + Drill-Down Files Sidebar (dark theme).
+    let ws_state = WorkbenchState::open_for_tests(ws_a.path()).unwrap();
+    let mut rt_ws = boot_strict(ws_state, (1280.0, 820.0), true);
+    audit_runtime(&rt_ws).assert_clean("empty-workspace-stage-drill-down-dark");
+
+    // 3. Drill into subfolder, open note, open Breadcrumb Sibling Popover.
+    rt_ws.click("files-row-10-计算机系统导论");
+    rt_ws.settle_all();
+    rt_ws.frame(1.0 / 60.0);
+    audit_runtime(&rt_ws).assert_clean("files-drill-down-subfolder-dark");
+
+    rt_ws.update(|s, tx| {
+        let _ = crate::workbench_host::open_workspace_path(
+            s,
+            MAIN_WINDOW_KEY,
+            "10-计算机系统导论/01-非常长标题的计算机体系结构与总线协议导论.md",
+            false,
+            tx,
+        );
+    });
+    rt_ws.settle_all();
+    rt_ws.frame(1.0 / 60.0);
+    rt_ws.click("location-siblings-trigger");
+    rt_ws.settle_all();
+    rt_ws.frame(1.0 / 60.0);
+    audit_runtime(&rt_ws).assert_clean("breadcrumb-sibling-popover-dark");
+
+    // Dismiss sibling popover and open two-column Quick Open with live preview pane.
+    rt_ws.update(|s, tx| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .location_siblings = None;
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::QuickOpen,
+            tx,
+        );
+    });
+    for _ in 0..8 {
+        rt_ws.frame(0.05);
+    }
+    audit_runtime(&rt_ws).assert_clean("quick-open-two-column-preview-dark");
+
+    // 4. Quick Note + Move-to-Workspace Modal.
+    let inbox_dir = TempDir::new().unwrap();
+    let qn_state = WorkbenchState::open_quick_note_for_tests(inbox_dir.path()).unwrap();
+    let mut rt_qn = boot_strict(qn_state, (1280.0, 820.0), false);
+    rt_qn
+        .state
+        .insert_text("# 随手记迁移测试标题\n\n测试正文内容。\n");
+    rt_qn.update(|s, tx| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .session_persistence
+            .record_recent(ws_a.path().to_path_buf(), pica_settings::RecentKind::Folder);
+        crate::workbench_host::open_move_to_workspace_modal(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt_qn.settle_all();
+    rt_qn.frame(1.0 / 60.0);
+    audit_runtime(&rt_qn).assert_clean("quick-note-move-to-workspace-modal");
+}

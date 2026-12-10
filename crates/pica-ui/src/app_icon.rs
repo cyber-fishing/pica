@@ -41,6 +41,49 @@ pub(crate) fn build_icon_svg(dark: bool, pending_attention: bool) -> String {
     )
 }
 
+/// Builds a crisp minimal `> #` SVG for the OS menu bar / system tray.
+///
+/// On macOS (`monochrome_template == true`), renders pure black strokes on a
+/// transparent background so `NSStatusItem` template rendering automatically
+/// adapts to light and dark menu bars. On Linux / Windows, uses the canonical
+/// high-contrast dark tile with vermilion `>` and crisp `#`.
+#[must_use]
+pub(crate) fn build_tray_icon_svg(monochrome_template: bool) -> String {
+    if monochrome_template {
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <path d="M18 36 L44 64 L18 92" fill="none" stroke="#000000" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="72" y1="32" x2="62" y2="96" stroke="#000000" stroke-width="11" stroke-linecap="round"/>
+  <line x1="98" y1="32" x2="88" y2="96" stroke="#000000" stroke-width="11" stroke-linecap="round"/>
+  <line x1="54" y1="52" x2="110" y2="52" stroke="#000000" stroke-width="11" stroke-linecap="round"/>
+  <line x1="48" y1="76" x2="104" y2="76" stroke="#000000" stroke-width="11" stroke-linecap="round"/>
+</svg>
+"##
+        .to_owned()
+    } else {
+        build_icon_svg(true, false)
+    }
+}
+
+/// Renders Pica's menu bar / system tray icon into an RGBA PNG byte buffer.
+pub(crate) fn render_tray_icon_png(
+    monochrome_template: bool,
+    size: u32,
+) -> Result<Vec<u8>, String> {
+    let svg = build_tray_icon_svg(monochrome_template);
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_str(&svg, &opt)
+        .map_err(|err| format!("parse pica tray icon svg: {err}"))?;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size)
+        .ok_or_else(|| format!("allocate {size}x{size} tray icon pixmap"))?;
+    let sx = size as f32 / tree.size().width().max(1.0);
+    let sy = size as f32 / tree.size().height().max(1.0);
+    let transform = resvg::tiny_skia::Transform::from_scale(sx, sy);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    pixmap
+        .encode_png()
+        .map_err(|err| format!("encode pica tray icon png: {err}"))
+}
+
 /// Renders Pica's icon into an RGBA PNG byte buffer at `size × size` pixels.
 pub(crate) fn render_icon_png(
     dark: bool,
@@ -111,6 +154,12 @@ mod tests {
         assert!(dark_svg.contains("stroke=\"#FF4D2E\""));
         assert!(dark_svg.contains("stroke=\"#FAFAFA\""));
         assert!(!dark_svg.contains("#FF3B30"));
+
+        let tray_template = render_tray_icon_png(true, 44).unwrap();
+        let tray_color = render_tray_icon_png(false, 44).unwrap();
+        assert!(tray_template.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert!(tray_color.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_ne!(tray_template, tray_color);
     }
 
     #[test]

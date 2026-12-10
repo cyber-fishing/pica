@@ -47,6 +47,10 @@ pub(crate) const FILES_WORKSPACE_ROOT_KEY: &str = "files-workspace-root";
 pub(crate) const FILES_NEW_NOTE_KEY: &str = "files-new-note";
 /// Key of the Show/Hide `.gitignore` eye toggle in the toolbar.
 pub(crate) const FILES_GITIGNORE_TOGGLE_KEY: &str = "files-toggle-gitignored";
+/// Key of the Drill-Down / Tree navigation mode toggle button in the toolbar.
+pub(crate) const FILES_NAV_MODE_TOGGLE_KEY: &str = "files-nav-mode-toggle";
+/// Key of the Drill-Down "Up one level" scope back button.
+pub(crate) const FILES_DRILL_UP_KEY: &str = "files-drill-up";
 /// Key of the Workspace Actions overflow menu in the toolbar.
 pub(crate) const FILES_WORKSPACE_MENU_KEY: &str = "files-workspace-menu";
 /// Key of the row/root right-click context menu.
@@ -88,6 +92,34 @@ static ICON_ELLIPSIS: Icon = Icon {
         r#"<circle cx="12.5" cy="8" r="1.15" fill="currentColor"/>"#,
     ),
 };
+
+static ICON_DRILL_MODE: Icon = Icon {
+    name: "pica-files-drill-mode",
+    view: 16.0,
+    body: concat!(
+        r#"<rect x="2" y="2.5" width="12" height="3.2" rx="1" stroke="currentColor"/>"#,
+        r#"<rect x="2" y="7.5" width="12" height="6" rx="1" stroke="currentColor"/>"#,
+    ),
+};
+
+static ICON_TREE_MODE: Icon = Icon {
+    name: "pica-files-tree-mode",
+    view: 16.0,
+    body: concat!(
+        r#"<path d="M3 3H13M6 8H13M6 13H13" stroke="currentColor" stroke-linecap="round"/>"#,
+        r#"<path d="M3 3V13H6" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    ),
+};
+
+/// Navigation mode of the Files sidebar panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FilesNavMode {
+    /// Scoped single-level drill-down view (clean, zero nested indentation clutter).
+    DrillDown,
+    /// Classic recursive collapsible directory tree.
+    #[default]
+    Tree,
+}
 
 const FEISHU_NOTE_COMMANDS: [(&str, &str); 5] = [
     (actions::FEISHU_SYNC_ID, "feishu_sync.sync_title"),
@@ -141,6 +173,8 @@ pub(crate) enum FilesAction {
     },
     /// Workspace entries were created, renamed, moved, imported, deleted, or toggled.
     FilesMutated,
+    /// Toggle ★ star/pin state for a workspace-relative Markdown note.
+    ToggleStar(String),
     /// User-facing informational or error message for toast / notification center.
     ShowNotice(String),
 }
@@ -921,6 +955,16 @@ pub(crate) struct FilesPanel {
     drag_destination: Option<(Option<WorkspacePath>, bool)>,
     hover_expand: Option<(WorkspacePath, f64)>,
     error: Option<String>,
+    /// Current navigation layout (`DrillDown` or classic `Tree`).
+    nav_mode: FilesNavMode,
+    /// Active directory focused in [`FilesNavMode::DrillDown`] (`None` = workspace root).
+    focused_dir: Option<WorkspacePath>,
+    /// Cached direct children of `focused_dir` (folders first, then files).
+    scoped_entries: Vec<TreeEntry>,
+    /// Bounded cache of extracted H1 / frontmatter titles for Markdown notes (zero I/O in `view()`).
+    note_titles: HashMap<String, Option<String>>,
+    /// Whether the top ★ Starred & Recent section is collapsed.
+    quick_access_collapsed: bool,
 }
 
 impl FilesPanel {
@@ -963,10 +1007,108 @@ impl FilesPanel {
             drag_destination: None,
             hover_expand: None,
             error: None,
+            nav_mode: FilesNavMode::Tree,
+            focused_dir: None,
+            scoped_entries: Vec::new(),
+            note_titles: HashMap::new(),
+            quick_access_collapsed: false,
         };
         panel.sync_open_documents(session);
         panel.rebuild_row_hidden(session);
         panel
+    }
+
+    /// Current Files sidebar navigation mode (`DrillDown` or `Tree`).
+    #[must_use]
+    pub(crate) const fn nav_mode(&self) -> FilesNavMode {
+        self.nav_mode
+    }
+
+    /// Switches between [`FilesNavMode::DrillDown`] and [`FilesNavMode::Tree`].
+    pub(crate) fn set_nav_mode(&mut self, mode: FilesNavMode, session: &WorkspaceSession) {
+        self.nav_mode = mode;
+        if mode == FilesNavMode::DrillDown {
+            self.reload_scoped_entries(session);
+        }
+    }
+
+    /// Toggles between [`FilesNavMode::DrillDown`] and [`FilesNavMode::Tree`].
+    pub(crate) fn toggle_nav_mode(&mut self, session: &WorkspaceSession) {
+        let next = match self.nav_mode {
+            FilesNavMode::DrillDown => FilesNavMode::Tree,
+            FilesNavMode::Tree => FilesNavMode::DrillDown,
+        };
+        self.set_nav_mode(next, session);
+    }
+
+    /// Currently focused directory in [`FilesNavMode::DrillDown`] (`None` = root).
+    #[must_use]
+    pub(crate) fn focused_dir(&self) -> Option<&WorkspacePath> {
+        self.focused_dir.as_ref()
+    }
+
+    /// Cached direct entries of the focused directory in [`FilesNavMode::DrillDown`].
+    #[must_use]
+    pub(crate) fn scoped_entries(&self) -> &[TreeEntry] {
+        &self.scoped_entries
+    }
+
+    /// Cached extracted H1/frontmatter title for a workspace-relative Markdown path.
+    #[must_use]
+    pub(crate) fn cached_note_title(&self, rel: &str) -> Option<&str> {
+        self.note_titles.get(rel).and_then(|v| v.as_deref())
+    }
+
+    /// Drills into `dir` (`None` = workspace root) in [`FilesNavMode::DrillDown`].
+    pub(crate) fn drill_into(&mut self, dir: Option<WorkspacePath>, session: &WorkspaceSession) {
+        self.focused_dir = dir;
+        self.close_menus();
+        self.reload_scoped_entries(session);
+    }
+
+    /// Steps up to the parent directory in [`FilesNavMode::DrillDown`].
+    pub(crate) fn drill_up(&mut self, session: &WorkspaceSession) {
+        let parent = self.focused_dir.as_ref().and_then(WorkspacePath::parent);
+        self.drill_into(parent, session);
+    }
+
+    /// Toggles whether the ★ Starred & Recent quick-access strip is collapsed.
+    pub(crate) fn toggle_quick_access(&mut self) {
+        self.quick_access_collapsed = !self.quick_access_collapsed;
+    }
+
+    fn reload_scoped_entries(&mut self, session: &WorkspaceSession) {
+        let mut entries = session
+            .list_dir_for_tree(self.focused_dir.as_ref(), self.tree.show_gitignored())
+            .unwrap_or_default();
+        // If focused_dir no longer exists, fall back cleanly to workspace root.
+        if entries.is_empty()
+            && self.focused_dir.is_some()
+            && self
+                .focused_dir
+                .as_ref()
+                .is_some_and(|p| !session.absolute(p).is_dir())
+        {
+            self.focused_dir = None;
+            entries = session
+                .list_dir_for_tree(None, self.tree.show_gitignored())
+                .unwrap_or_default();
+        }
+        // Populate bounded H1/frontmatter title cache for visible Markdown children (zero I/O in view).
+        let mut scanned = 0usize;
+        for entry in &entries {
+            if entry.kind == EntryKind::Markdown && scanned < 120 {
+                let key = entry.path.as_str().to_owned();
+                if let std::collections::hash_map::Entry::Vacant(slot) = self.note_titles.entry(key)
+                {
+                    let abs = session.absolute(&entry.path);
+                    let title = read_markdown_head_title(&abs);
+                    slot.insert(title);
+                    scanned += 1;
+                }
+            }
+        }
+        self.scoped_entries = entries;
     }
 
     /// Underlying lazy flattened tree model.
@@ -1106,6 +1248,17 @@ impl FilesPanel {
         self.active = Some(path.clone());
         self.selected_kind = self.tree.rows().get(index).map(|row| row.entry.kind);
         self.selected = Some(path.clone());
+        if self.nav_mode == FilesNavMode::DrillDown {
+            let target_dir = if self.selected_kind == Some(EntryKind::Directory) {
+                Some(path.clone())
+            } else {
+                path.parent()
+            };
+            if self.focused_dir != target_dir {
+                self.focused_dir = target_dir;
+                self.reload_scoped_entries(session);
+            }
+        }
         self.rebuild_row_hidden(session);
         Some(index)
     }
@@ -1147,6 +1300,10 @@ impl FilesPanel {
     pub(crate) fn refresh(&mut self, session: &WorkspaceSession) {
         self.workspace_label = workspace_name(session.root());
         self.tree.refresh(session);
+        self.note_titles.clear();
+        if self.nav_mode == FilesNavMode::DrillDown {
+            self.reload_scoped_entries(session);
+        }
         self.reload_site_marks(session);
         self.sync_open_documents(session);
         self.rebuild_row_hidden(session);
@@ -1155,6 +1312,18 @@ impl FilesPanel {
     /// Applies an incremental watcher batch to the tree and site marks.
     pub(crate) fn refresh_changes(&mut self, changes: &FileChanges, session: &WorkspaceSession) {
         self.tree.apply_changes(changes, session);
+        match changes {
+            FileChanges::None => {}
+            FileChanges::Rescan => self.note_titles.clear(),
+            FileChanges::Paths(paths) => {
+                for p in paths {
+                    self.note_titles.remove(p.as_str());
+                }
+            }
+        }
+        if self.nav_mode == FilesNavMode::DrillDown {
+            self.reload_scoped_entries(session);
+        }
         self.reload_site_marks(session);
         self.sync_open_documents(session);
         self.rebuild_row_hidden(session);
@@ -1364,15 +1533,19 @@ impl FilesPanel {
         }));
     }
 
-    /// Opens the Create modal dialog using the current tree selection's folder.
+    /// Opens the Create modal dialog using the current tree selection or focused drill-down folder.
     pub(crate) fn start_create_in_selection(&mut self, kind: CreateKind) {
-        let directory = self.selected.as_ref().and_then(|path| {
-            if self.selected_kind == Some(EntryKind::Directory) {
-                Some(path.clone())
-            } else {
-                path.parent()
-            }
-        });
+        let directory = if self.nav_mode == FilesNavMode::DrillDown {
+            self.focused_dir.clone()
+        } else {
+            self.selected.as_ref().and_then(|path| {
+                if self.selected_kind == Some(EntryKind::Directory) {
+                    Some(path.clone())
+                } else {
+                    path.parent()
+                }
+            })
+        };
         self.start_create(kind, directory);
     }
 
@@ -1944,11 +2117,17 @@ impl FilesPanel {
     }
 
     fn kind_of(&self, path: &WorkspacePath) -> Option<EntryKind> {
-        self.tree
-            .rows()
+        self.scoped_entries
             .iter()
-            .find(|row| &row.entry.path == path)
-            .map(|row| row.entry.kind)
+            .find(|e| &e.path == path)
+            .map(|e| e.kind)
+            .or_else(|| {
+                self.tree
+                    .rows()
+                    .iter()
+                    .find(|row| &row.entry.path == path)
+                    .map(|row| row.entry.kind)
+            })
     }
 
     fn selected_index(&self) -> Option<usize> {
@@ -2108,6 +2287,19 @@ pub(crate) struct FilesViewConfig {
     pub plugins: PluginSettings,
     /// User file-open click gesture setting.
     pub open_gesture: FileOpenGesture,
+    /// Persisted starred Markdown note relative paths for the active workspace.
+    pub pinned_notes: Vec<String>,
+    /// Up to 5 recently edited workspace Markdown notes `(rel_path, title)`.
+    pub recent_notes: Vec<(String, String)>,
+}
+
+fn read_markdown_head_title(path: &Path) -> Option<String> {
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = [0u8; 2048];
+    let n = file.read(&mut buf).ok()?;
+    let head = String::from_utf8_lossy(&buf[..n]);
+    pica_workspace::extract_markdown_title(&head)
 }
 
 trait EditHook<S>:
@@ -2393,6 +2585,30 @@ fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .build(kit)
         .key(FILES_GITIGNORE_TOGGLE_KEY);
 
+    let ed_nav = hooks.edit.clone();
+    let is_drill = panel.nav_mode == FilesNavMode::DrillDown;
+    let nav_tip = tr(if is_drill {
+        "files.nav_tree"
+    } else {
+        "files.nav_drill_down"
+    });
+    let nav_mode_btn = IconButton::new(if is_drill {
+        &ICON_TREE_MODE
+    } else {
+        &ICON_DRILL_MODE
+    })
+    .variant(IconButtonVariant::GhostMuted)
+    .control_size(ControlSize::Small)
+    .label(nav_tip.clone())
+    .help(nav_tip)
+    .pressed(is_drill)
+    .on_press(move |s: &mut S| {
+        let (p, ws) = ed_nav(s);
+        p.toggle_nav_mode(ws);
+    })
+    .build(kit)
+    .key(FILES_NAV_MODE_TOGGLE_KEY);
+
     let workspace_menu = build_workspace_menu(panel, config, kit, overlays, hooks);
 
     row()
@@ -2408,6 +2624,7 @@ fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
             row()
                 .items_center()
                 .gap(2.0)
+                .child(nav_mode_btn)
                 .child(new_note_btn)
                 .child(gitignore_btn)
                 .child(workspace_menu),
@@ -2507,7 +2724,9 @@ fn build_tree_region<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .filter(|p| panel.tree.row_index(p).is_some())
         .map(row_key);
 
-    let list_el = if row_count == 0 {
+    let list_el = if panel.nav_mode == FilesNavMode::DrillDown {
+        build_drill_down_list(panel, config, hooks)
+    } else if row_count == 0 {
         col()
             .key("files-empty")
             .w_full()
@@ -2554,6 +2773,8 @@ fn build_tree_region<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
             .reveal_selected(true)
             .virtual_selected_row(selected_row_key.as_deref())
     };
+
+    let quick_access = build_quick_access_section(panel, config, hooks);
 
     let root_drop_state = panel
         .drag_destination
@@ -2654,6 +2875,7 @@ fn build_tree_region<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .on_drop_files(move |s: &mut S, files: &[PathBuf], tx| {
             ext_drop_hooks.run_actions(s, tx, |p, ws| p.import_external(ws, files, None));
         })
+        .child(quick_access)
         .child(list_el)
         .scroll_bar(kit)
         .w_full()
@@ -2661,6 +2883,490 @@ fn build_tree_region<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .min_h(0.0);
 
     build_context_menu(panel, config, kit, overlays, viewport, hooks)
+}
+
+fn build_quick_access_section<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
+    panel: &FilesPanel,
+    config: &FilesViewConfig,
+    hooks: &PanelHooks<S, E, A>,
+) -> El {
+    let theme = config.theme;
+    // Keep a strict single source of truth: Recently Edited lives on the Empty
+    // Workspace Stage and Quick Open, while the Files sidebar shows a dedicated
+    // ★ Starred strip once the user pins favorite notes.
+    if config.pinned_notes.is_empty() {
+        return el().key("files-quick-access-empty");
+    }
+
+    let ed_toggle = hooks.edit.clone();
+    let header_title = tr("files.starred_section");
+
+    let mut section = col()
+        .key("files-quick-access")
+        .w_full()
+        .min_w(0.0)
+        .px(6.0)
+        .pt(4.0)
+        .pb(6.0)
+        .gap(2.0)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
+        .child(
+            row()
+                .key("files-quick-access-toggle")
+                .role("button")
+                .label(header_title.clone())
+                .focusable(true)
+                .w_full()
+                .h(22.0)
+                .px(6.0)
+                .gap(5.0)
+                .items_center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .hover_fill(theme.hover)
+                .on_press(move |s: &mut S| {
+                    ed_toggle(s).0.toggle_quick_access();
+                })
+                .child(
+                    text(if panel.quick_access_collapsed {
+                        "▸"
+                    } else {
+                        "▾"
+                    })
+                    .font(rune::TextStyle::new(10.0, 500.0).lh(12.0))
+                    .color(theme.muted)
+                    .a11y_hidden(),
+                )
+                .child(
+                    text(header_title)
+                        .font(rune::TextStyle::new(11.0, 600.0).lh(14.0))
+                        .color(theme.muted)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .a11y_hidden(),
+                ),
+        );
+
+    if panel.quick_access_collapsed {
+        return section;
+    }
+
+    for (idx, rel) in config.pinned_notes.iter().enumerate() {
+        let title = panel
+            .cached_note_title(rel)
+            .map(str::to_owned)
+            .or_else(|| {
+                config
+                    .recent_notes
+                    .iter()
+                    .find(|(p, _)| p == rel)
+                    .map(|(_, t)| t.clone())
+            })
+            .unwrap_or_else(|| {
+                Path::new(rel)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(rel)
+                    .to_owned()
+            });
+        let is_active = panel.active.as_ref().is_some_and(|a| a.as_str() == rel);
+        let open_rel = rel.clone();
+        let star_rel = rel.clone();
+        let act_open = hooks.on_action.clone();
+        let act_star = hooks.on_action.clone();
+        section = section.child(
+            row()
+                .key(format!("files-starred-{idx}"))
+                .role("button")
+                .label(title.clone())
+                .help(rel.clone())
+                .focusable(true)
+                .w_full()
+                .min_w(0.0)
+                .h(25.0)
+                .px(6.0)
+                .gap(5.0)
+                .items_center()
+                .radius(5.0)
+                .cursor(Cursor::Pointer)
+                .fill(if is_active {
+                    theme.active_tab
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(theme.hover)
+                .on_press_tx(move |s: &mut S, tx| {
+                    act_open(s, FilesAction::OpenFile(open_rel.clone()), tx);
+                })
+                .child(
+                    row()
+                        .key(format!("files-starred-unpin-{idx}"))
+                        .role("button")
+                        .label(tr("files.unstar_note"))
+                        .size(16.0, 16.0)
+                        .center()
+                        .radius(3.0)
+                        .cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut S, tx| {
+                            act_star(s, FilesAction::ToggleStar(star_rel.clone()), tx);
+                        })
+                        .child(
+                            text("★")
+                                .font(rune::TextStyle::new(11.0, 500.0).lh(14.0))
+                                .color(theme.accent)
+                                .a11y_hidden(),
+                        ),
+                )
+                .child(
+                    text(title)
+                        .font(theme.tree_row_font(is_active))
+                        .color(if is_active {
+                            theme.ink
+                        } else {
+                            theme.ink.alpha(0.84)
+                        })
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .a11y_hidden(),
+                ),
+        );
+    }
+
+    section
+}
+
+fn build_drill_down_list<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
+    panel: &FilesPanel,
+    config: &FilesViewConfig,
+    hooks: &PanelHooks<S, E, A>,
+) -> El {
+    let theme = config.theme;
+    let mut container = col()
+        .key(FILES_TREE_LIST_KEY)
+        .w_full()
+        .min_w(0.0)
+        .px(6.0)
+        .py(4.0)
+        .gap(2.0);
+
+    // Sticky scope header when drilled into a subfolder.
+    if let Some(dir) = panel.focused_dir.as_ref() {
+        let ed_up = hooks.edit.clone();
+        let act_gallery = hooks.on_action.clone();
+        let dir_str = dir.as_str().to_owned();
+        let dir_label = dir.file_name().to_owned();
+        container = container.child(
+            row()
+                .key("files-drill-scope-header")
+                .w_full()
+                .min_w(0.0)
+                .h(28.0)
+                .px(4.0)
+                .mb(4.0)
+                .gap(6.0)
+                .items_center()
+                .radius(6.0)
+                .fill(theme.hover.alpha(0.65))
+                .child(
+                    row()
+                        .key(FILES_DRILL_UP_KEY)
+                        .role("button")
+                        .label(tr("files.nav_up"))
+                        .focusable(true)
+                        .px(6.0)
+                        .h(22.0)
+                        .items_center()
+                        .radius(4.0)
+                        .cursor(Cursor::Pointer)
+                        .hover_fill(theme.active_tab)
+                        .on_press(move |s: &mut S| {
+                            let (p, ws) = ed_up(s);
+                            p.drill_up(ws);
+                        })
+                        .child(
+                            text(format!("← {}", tr("files.nav_up")))
+                                .font(rune::TextStyle::new(11.5, 540.0).lh(14.0))
+                                .color(theme.ink)
+                                .a11y_hidden(),
+                        ),
+                )
+                .child(
+                    text(dir_label)
+                        .font(rune::TextStyle::new(12.0, 600.0).lh(16.0))
+                        .color(theme.ink)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    row()
+                        .key("files-drill-gallery")
+                        .role("button")
+                        .label(tr("files.open_folder_gallery"))
+                        .help(tr("files.open_folder_gallery"))
+                        .focusable(true)
+                        .size(22.0, 22.0)
+                        .center()
+                        .radius(4.0)
+                        .cursor(Cursor::Pointer)
+                        .hover_fill(theme.active_tab)
+                        .on_press_tx(move |s: &mut S, tx| {
+                            act_gallery(
+                                s,
+                                FilesAction::OpenFolderBrowser(Some(dir_str.clone())),
+                                tx,
+                            );
+                        })
+                        .child(
+                            icon(&glyphs::FOLDER_OPEN, 12.0)
+                                .color(theme.muted)
+                                .a11y_hidden(),
+                        ),
+                ),
+        );
+    }
+
+    if panel.scoped_entries.is_empty() {
+        return container.child(
+            col()
+                .key("files-empty")
+                .w_full()
+                .min_w(0.0)
+                .px(8.0)
+                .py(18.0)
+                .child(
+                    text(tr("files.empty_folder_hint"))
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                ),
+        );
+    }
+
+    for entry in &panel.scoped_entries {
+        container = container.child(build_drill_down_row(panel, entry, config, hooks));
+    }
+    container
+}
+
+fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
+    panel: &FilesPanel,
+    entry: &TreeEntry,
+    config: &FilesViewConfig,
+    hooks: &PanelHooks<S, E, A>,
+) -> El {
+    let theme = config.theme;
+    let path = entry.path.clone();
+    let kind = entry.kind;
+    let is_dir = kind == EntryKind::Directory;
+    let rkey = row_key(&path);
+    let dirty = panel.dirty_paths.contains(&path);
+    let hidden = panel.site_reason(&path);
+    let is_active = panel.active.as_ref() == Some(&path);
+    let is_selected = panel.selected.as_ref() == Some(&path);
+    let highlighted = is_active || (panel.active.is_none() && is_selected);
+
+    let extracted_title = if kind == EntryKind::Markdown {
+        panel
+            .cached_note_title(path.as_str())
+            .filter(|t| {
+                let stem = Path::new(&entry.name)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(&entry.name);
+                !t.eq_ignore_ascii_case(stem)
+            })
+            .map(str::to_owned)
+    } else {
+        None
+    };
+
+    let bg = if highlighted {
+        theme.active_tab
+    } else if is_selected {
+        theme.hover
+    } else {
+        Color::TRANSPARENT
+    };
+    let name_color = if kind == EntryKind::Other || hidden.is_some() {
+        theme.muted.alpha(0.85)
+    } else if highlighted {
+        theme.ink
+    } else {
+        theme.ink.alpha(0.84)
+    };
+
+    let entry_icon = match kind {
+        EntryKind::Directory => &glyphs::FOLDER,
+        EntryKind::Markdown => &glyphs::FILE_TEXT,
+        EntryKind::Pdf | EntryKind::Other => &glyphs::FILE,
+    };
+
+    let label_col = if let Some(title) = extracted_title {
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(1.0)
+            .child(
+                text(title)
+                    .font(theme.tree_row_font(highlighted))
+                    .color(name_color)
+                    .truncate(),
+            )
+            .child(
+                text(&entry.name)
+                    .font(rune::TextStyle::new(10.5, 400.0).lh(13.0))
+                    .color(theme.muted.alpha(0.82))
+                    .truncate(),
+            )
+    } else {
+        col().grow(1.0).min_w(0.0).child(
+            text(&entry.name)
+                .font(theme.tree_row_font(highlighted))
+                .color(name_color)
+                .truncate(),
+        )
+    };
+
+    let mut row_el = row()
+        .key(rkey.clone())
+        .role("treeitem")
+        .label(entry.name.clone())
+        .help(path.to_string())
+        .w_full()
+        .min_w(0.0)
+        .min_h(28.0)
+        .px(7.0)
+        .py(4.0)
+        .gap(6.0)
+        .items_center()
+        .radius(6.0)
+        .cursor(Cursor::Pointer)
+        .fill(bg);
+    if !highlighted && !is_selected {
+        row_el = row_el.hover_fill(theme.hover);
+    }
+
+    row_el = row_el
+        .child(
+            icon(entry_icon, 13.5)
+                .color(if highlighted || is_dir {
+                    if highlighted {
+                        theme.accent
+                    } else {
+                        theme.muted
+                    }
+                } else {
+                    theme.muted.alpha(0.85)
+                })
+                .shrink_by(0.0)
+                .a11y_hidden(),
+        )
+        .child(label_col);
+
+    if dirty {
+        row_el = row_el.child(
+            el().key("dirty-dot")
+                .size(6.0, 6.0)
+                .radius(3.0)
+                .fill(theme.accent)
+                .shrink_by(0.0)
+                .a11y_hidden(),
+        );
+    }
+
+    if is_dir {
+        row_el = row_el.child(
+            text("›")
+                .font(rune::TextStyle::new(13.0, 500.0).lh(14.0))
+                .color(theme.muted.alpha(0.7))
+                .shrink_by(0.0)
+                .a11y_hidden(),
+        );
+    } else if kind == EntryKind::Markdown {
+        let rel = path.as_str().to_owned();
+        let is_starred = config.pinned_notes.iter().any(|p| p == &rel);
+        let act_star = hooks.on_action.clone();
+        row_el = row_el.child(
+            row()
+                .key(format!("files-star-{rkey}"))
+                .role("button")
+                .label(tr(if is_starred {
+                    "files.unstar_note"
+                } else {
+                    "files.star_note"
+                }))
+                .size(18.0, 18.0)
+                .center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .shrink_by(0.0)
+                .hover_fill(theme.hover)
+                .on_press_tx(move |s: &mut S, tx| {
+                    act_star(s, FilesAction::ToggleStar(rel.clone()), tx);
+                })
+                .child(
+                    text(if is_starred { "★" } else { "☆" })
+                        .font(rune::TextStyle::new(11.0, 500.0).lh(14.0))
+                        .color(if is_starred {
+                            theme.accent
+                        } else {
+                            theme.muted.alpha(0.55)
+                        })
+                        .a11y_hidden(),
+                ),
+        );
+    }
+
+    let ed_click = hooks.edit.clone();
+    let act_click = hooks.on_action.clone();
+    let p_click = path.clone();
+    let gesture = config.open_gesture;
+    let ed_dbl = hooks.edit.clone();
+    let act_dbl = hooks.on_action.clone();
+    let p_dbl = path.clone();
+    let ed_sec = hooks.edit.clone();
+    let p_sec = path;
+
+    row_el
+        .on_press_tx(move |s: &mut S, tx| {
+            if is_dir {
+                let (p, ws) = ed_click(s);
+                p.drill_into(Some(p_click.clone()), ws);
+            } else {
+                let rel = p_click.as_str().to_owned();
+                {
+                    let (p, _) = ed_click(s);
+                    p.select_path(&p_click);
+                    p.close_menus();
+                }
+                match gesture {
+                    FileOpenGesture::Preview => {
+                        act_click(s, FilesAction::PreviewFile(rel), tx);
+                    }
+                    FileOpenGesture::SingleClick => {
+                        act_click(s, FilesAction::OpenFile(rel), tx);
+                    }
+                    FileOpenGesture::DoubleClick => {}
+                }
+            }
+        })
+        .on_double_press_tx(move |s: &mut S, tx| {
+            if !is_dir {
+                let rel = p_dbl.as_str().to_owned();
+                let (p, _) = ed_dbl(s);
+                p.select_path(&p_dbl);
+                p.close_menus();
+                act_dbl(s, FilesAction::OpenFile(rel), tx);
+            }
+        })
+        .on_secondary_press(move |s: &mut S, point, _tx| {
+            ed_sec(s).0.open_row_context_menu(&p_sec, point);
+        })
 }
 
 fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
@@ -2816,6 +3522,39 @@ fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                 .key("site-hidden")
                 .color(theme.muted)
                 .a11y_hidden(),
+        );
+    }
+    if kind == EntryKind::Markdown {
+        let rel = path.as_str().to_owned();
+        let is_starred = config.pinned_notes.iter().any(|p| p == &rel);
+        let act_star = hooks.on_action.clone();
+        row_el = row_el.child(
+            row()
+                .key(format!("files-star-{}", row_data.row_key))
+                .role("button")
+                .label(tr(if is_starred {
+                    "files.unstar_note"
+                } else {
+                    "files.star_note"
+                }))
+                .size(18.0, 18.0)
+                .center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .hover_fill(theme.hover)
+                .on_press_tx(move |s: &mut S, tx| {
+                    act_star(s, FilesAction::ToggleStar(rel.clone()), tx);
+                })
+                .child(
+                    text(if is_starred { "★" } else { "☆" })
+                        .font(rune::TextStyle::new(11.0, 500.0).lh(14.0))
+                        .color(if is_starred {
+                            theme.accent
+                        } else {
+                            theme.muted.alpha(0.55)
+                        })
+                        .a11y_hidden(),
+                ),
         );
     }
 
@@ -3957,6 +4696,8 @@ mod tests {
                 theme: WorkbenchTheme::new(true),
                 plugins: state.plugins.clone(),
                 open_gesture: FileOpenGesture::Preview,
+                pinned_notes: Vec::new(),
+                recent_notes: Vec::new(),
             },
             &mut overlays,
             |s: &Harness| Some(&s.panel),

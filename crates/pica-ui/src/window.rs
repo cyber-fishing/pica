@@ -69,6 +69,7 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     // and report through each window's poll.
     spec.setup = Some(crate::state::setup);
     spec.poll = Some(crate::state::poll);
+    let register_global_hotkey = !state.isolated && !rune::is_headless();
     let mut app = App::new(spec)
         .init(move || state)
         .centered()
@@ -83,6 +84,14 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         .on_open_url(handle_open_url)
         .on_close_request(close_request)
         .on_quit_request_with_reason(quit_request);
+    if register_global_hotkey {
+        app = app.global_shortcut_named(
+            "alt+shift+n",
+            "pica.quick_note",
+            "New Pica Quick Note",
+            handle_global_quick_note,
+        );
+    }
     for item in crate::menus::native_menu_items::<WorkbenchState>(
         &initial_snapshot,
         &keybindings,
@@ -95,6 +104,12 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     }
     *app_handle_slot.borrow_mut() = Some(app.handle());
     app
+}
+
+fn handle_global_quick_note(state: &mut WorkbenchState, tx: &mut Tx) {
+    let key = MAIN_WINDOW_KEY;
+    crate::workbench_host::start_quick_note(state, key, tx);
+    tx.focus_window(key);
 }
 
 fn handle_open_files(state: &mut WorkbenchState, paths: &[std::path::PathBuf], tx: &mut Tx) {

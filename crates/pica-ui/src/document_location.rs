@@ -52,6 +52,8 @@ pub(crate) enum LocationAction {
     GoForward,
     /// Open the Folder Browser at the clicked ancestor directory (`""` = root).
     OpenFolder(String),
+    /// Toggle the frosted sibling-switcher dropdown anchored to a folder path (`""` = root).
+    ToggleSiblings(String),
     /// Retry saving the active document.
     RetrySave,
     /// Open the read-only Disk Conflict comparison dialog.
@@ -186,7 +188,11 @@ pub(crate) fn view_with_projection<S: 'static>(
                                 .cursor(Cursor::Pointer)
                                 .hover_fill(theme.hover)
                                 .on_press_tx(move |state: &mut S, tx| {
-                                    cb(state, LocationAction::OpenFolder(folder_path.clone()), tx);
+                                    cb(
+                                        state,
+                                        LocationAction::ToggleSiblings(folder_path.clone()),
+                                        tx,
+                                    );
                                 })
                                 .child(text(*segment).font(theme.detail).color(theme.muted)),
                         );
@@ -228,15 +234,58 @@ pub(crate) fn view_with_projection<S: 'static>(
         }
     }
 
-    left = left.child(
-        text(filename)
-            .key(format!("{pfx}document-title"))
-            .font(TextStyle::new(13.0, 540.0).lh(18.0))
-            .color(theme.ink)
-            .truncate()
-            .min_w(0.0)
-            .shrink(),
-    );
+    if props.mode == LocationBarMode::Workspace {
+        let parent_dir = dirs.join("/");
+        let cb_sib = on_action.clone();
+        left = left.child(
+            row()
+                .key(format!("{pfx}location-siblings-trigger"))
+                .role("button")
+                .label(filename.to_owned())
+                .items_center()
+                .gap(4.0)
+                .px(5.0)
+                .py(2.0)
+                .radius(4.0)
+                .min_w(0.0)
+                .shrink()
+                .cursor(Cursor::Pointer)
+                .hover_fill(theme.hover)
+                .on_press_tx(move |state: &mut S, tx| {
+                    cb_sib(
+                        state,
+                        LocationAction::ToggleSiblings(parent_dir.clone()),
+                        tx,
+                    );
+                })
+                .child(
+                    text(filename)
+                        .key(format!("{pfx}document-title"))
+                        .font(TextStyle::new(13.0, 540.0).lh(18.0))
+                        .color(theme.ink)
+                        .truncate()
+                        .min_w(0.0)
+                        .shrink(),
+                )
+                .child(
+                    text("▾")
+                        .font(TextStyle::new(10.0, 500.0).lh(12.0))
+                        .color(theme.muted.alpha(0.75))
+                        .shrink_by(0.0)
+                        .a11y_hidden(),
+                ),
+        );
+    } else {
+        left = left.child(
+            text(filename)
+                .key(format!("{pfx}document-title"))
+                .font(TextStyle::new(13.0, 540.0).lh(18.0))
+                .color(theme.ink)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        );
+    }
 
     if props.is_preview {
         left = left.child(
