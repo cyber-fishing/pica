@@ -126,9 +126,15 @@ pub(crate) fn poll_all(
             pica_workspace::FileChanges::Rescan => true,
             pica_workspace::FileChanges::Paths(paths) => paths
                 .iter()
-                .any(|p| p.as_str() == crate::definitions::WORKSPACE_GLOSSARY_FILE),
+                .any(|p| pica_workspace::is_glossary_vault_rel(p.as_str())),
         };
         let glossary_root = glossary_changed.then(|| state.workspace.root().to_path_buf());
+        let glossary_global = state.windows.get(window_key).and_then(|w| {
+            w.settings_panel
+                .applied_settings()
+                .glossary
+                .global_dir_path()
+        });
         for window in state.windows.values_mut() {
             window
                 .sub
@@ -139,7 +145,9 @@ pub(crate) fn poll_all(
                 .folder_browser
                 .on_file_changes(&state.workspace, &fs_update.changes);
             if let Some(ref root) = glossary_root {
-                window.sub.schedule_glossary_reload(root.clone());
+                window
+                    .sub
+                    .schedule_glossary_reload(root.clone(), glossary_global.clone());
             }
         }
         reconcile_open_documents(state, window_key, tx);
@@ -452,9 +460,11 @@ pub(crate) fn poll_all(
             changed = true;
         }
         if let Some(rx) = &window.sub.glossary_rx
-            && let Ok(entries) = rx.try_recv()
+            && let Ok((entries, records)) = rx.try_recv()
         {
             window.sub.workspace_glossary = entries;
+            window.sub.workspace_glossary_records = records;
+            window.sub.glossary_epoch = window.sub.glossary_epoch.wrapping_add(1);
             window.sub.glossary_rx = None;
             changed = true;
         }

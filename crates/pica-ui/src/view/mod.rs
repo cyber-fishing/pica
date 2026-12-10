@@ -705,6 +705,7 @@ impl SharedDocMeta {
             &state.window.sub.workspace_custom_syntax,
         );
         let custom_rules_sig = effective_custom_rules.signature();
+        let ws_glossary_epoch = state.window.sub.glossary_epoch as usize;
         let pane_id_opt = state.window.pane_id_for_slot(pane_slot, id);
         let rev_u64 = document.revision().get();
         let cached_meta = pane_id_opt.and_then(|pid| {
@@ -717,7 +718,7 @@ impl SharedDocMeta {
                 .borrow()
                 .as_ref()
                 .filter(|m| {
-                    m.ws_glossary_len == ws_glossary.len()
+                    m.ws_glossary_len == ws_glossary_epoch
                         && m.custom_syntax_sig == custom_rules_sig
                 })
                 .cloned();
@@ -738,6 +739,12 @@ impl SharedDocMeta {
                 g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
                 g_sig ^= fast_hash_bytes(e.definition.as_bytes());
                 g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+                g_sig ^= u64::from(e.mastered);
+                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+                if let Some(vp) = &e.vault_path {
+                    g_sig ^= fast_hash_bytes(vp.as_bytes());
+                    g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+                }
             }
             for (fid, f) in &glossary.footnotes {
                 g_sig ^= fast_hash_bytes(fid.as_bytes());
@@ -764,7 +771,7 @@ impl SharedDocMeta {
                 pica_markdown::collect_protected_ranges(document.syntax(), document.text())
             };
             let built = crate::state::CachedDocMetadata {
-                ws_glossary_len: ws_glossary.len(),
+                ws_glossary_len: ws_glossary_epoch,
                 glossary: std::rc::Rc::new(glossary),
                 glossary_base_sig: g_sig,
                 math_block_numbers: std::rc::Rc::new(math_nums),

@@ -10,77 +10,33 @@ use serde_json::Value;
 use super::image::is_allowed;
 use super::node;
 use super::text::{safe_url, words};
-use super::{Converter, MAX_DEPTH, Note, RawHtmlPolicy};
+use super::{Converter, GlossaryExportMode, MAX_DEPTH, Note, RawHtmlPolicy};
 use pica_markdown::cst::{
-    child_of_kind, code_span_text, footnote_id, link_target, normalize_newlines,
+    child_of_kind, code_span_text, footnote_id, link_target, normalize_newlines, term_ref_parts,
     text_without_prefixes, token_text,
 };
 
 /// Collects inlines, merging adjacent text into one `Str` per word.
-struct Acc<'a> {
+#[derive(Default)]
+struct Acc {
     out: Vec<Value>,
     text: String,
-    glossary: Option<&'a pica_markdown::GlossaryIndex>,
 }
 
-impl<'a> Acc<'a> {
-    fn new(glossary: Option<&'a pica_markdown::GlossaryIndex>) -> Self {
-        Self {
-            out: Vec::new(),
-            text: String::new(),
-            glossary,
-        }
-    }
-
+impl Acc {
     fn text(&mut self, text: &str) {
         self.text.push_str(text);
     }
 
-    fn flush(&mut self) {
+    fn flush_plain(&mut self) {
         if !self.text.is_empty() {
             let text = std::mem::take(&mut self.text);
-            if let Some(gl) = self.glossary
-                && !gl.entries.is_empty()
-            {
-                let matches = gl.find_term_matches(&text);
-                if !matches.is_empty() {
-                    let mut cursor = 0;
-                    for m in matches {
-                        if m.start > cursor {
-                            self.out.extend(words(&text[cursor..m.start]));
-                        }
-                        let entry = &gl.entries[m.entry_index];
-                        self.out.push(node::span(
-                            node::attr(
-                                "",
-                                &["pica-term"],
-                                &[
-                                    ("title", &entry.definition),
-                                    ("data-term", &entry.term),
-                                    ("data-definition", &entry.definition),
-                                ],
-                            ),
-                            words(&text[m.start..m.end]),
-                        ));
-                        cursor = m.end;
-                    }
-                    if cursor < text.len() {
-                        self.out.extend(words(&text[cursor..]));
-                    }
-                    return;
-                }
-            }
             self.out.extend(words(&text));
         }
     }
 
-    fn push(&mut self, value: Value) {
-        self.flush();
-        self.out.push(value);
-    }
-
-    fn finish(mut self) -> Vec<Value> {
-        self.flush();
+    fn finish_plain(mut self) -> Vec<Value> {
+        self.flush_plain();
         drop_spaces_at_breaks(self.out)
     }
 }
@@ -136,7 +92,7 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
     }
 
     fn elements(&mut self, children: &[RedElement]) -> Vec<Value> {
-        let mut acc = Acc::new(None);
+        let mut acc = Acc::default();
         if self.depth >= MAX_DEPTH {
             for child in children {
                 match child {
@@ -146,12 +102,8 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
                     }
                 }
             }
-            return acc.finish();
+            return acc.finish_plain();
         }
-        // Snapshot the immutable glossary ref only when active so `&mut self` can still recurse.
-        let glossary_clone = (!self.suppress_glossary && !self.glossary.entries.is_empty())
-            .then(|| self.glossary.clone());
-        let mut acc = Acc::new(glossary_clone.as_ref());
         self.depth += 1;
         for child in children {
             match child {
@@ -160,7 +112,89 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
             }
         }
         self.depth -= 1;
-        acc.finish()
+        self.flush_acc(&mut acc);
+        drop_spaces_at_breaks(acc.out)
+    }
+
+    fn flush_acc(&mut self, acc: &mut Acc) {
+        if acc.text.is_empty() {
+            return;
+        }
+        let text = std::mem::take(&mut acc.text);
+        if self.suppress_glossary
+            || self.glossary.entries.is_empty()
+            || self.glossary_mode == GlossaryExportMode::Plain
+        {
+            acc.out.extend(words(&text));
+            return;
+        }
+        let matches = self.glossary.find_term_matches(&text);
+        if matches.is_empty() {
+            acc.out.extend(words(&text));
+            return;
+        }
+        let mut cursor = 0;
+        for m in matches {
+            if m.start > cursor {
+                acc.out.extend(words(&text[cursor..m.start]));
+            }
+            let matched = &text[m.start..m.end];
+            self.emit_glossary_occurrence(m.entry_index, matched, &mut acc.out);
+            cursor = m.end;
+        }
+        if cursor < text.len() {
+            acc.out.extend(words(&text[cursor..]));
+        }
+    }
+
+    fn push_inline(&mut self, acc: &mut Acc, value: Value) {
+        self.flush_acc(acc);
+        acc.out.push(value);
+    }
+
+    fn emit_glossary_occurrence(
+        &mut self,
+        entry_index: usize,
+        display: &str,
+        out: &mut Vec<Value>,
+    ) {
+        let is_first = self.record_glossary_ref(entry_index);
+        let Some(entry) = self.glossary.entries.get(entry_index).cloned() else {
+            out.extend(words(display));
+            return;
+        };
+        match self.glossary_mode {
+            GlossaryExportMode::Plain => {
+                out.extend(words(display));
+            }
+            GlossaryExportMode::Footnotes => {
+                out.extend(words(display));
+                if is_first && !self.in_note {
+                    let mut note_inlines =
+                        vec![node::strong(words(&entry.term)), node::str_(" — ")];
+                    note_inlines.extend(words(&entry.definition));
+                    out.push(node::note(vec![node::para(note_inlines)]));
+                }
+            }
+            GlossaryExportMode::Appendix => {
+                if self.suppress_glossary {
+                    out.extend(words(display));
+                } else {
+                    out.push(node::span(
+                        node::attr(
+                            "",
+                            &["pica-term"],
+                            &[
+                                ("title", &entry.definition),
+                                ("data-term", &entry.term),
+                                ("data-definition", &entry.definition),
+                            ],
+                        ),
+                        words(display),
+                    ));
+                }
+            }
+        }
     }
 
     /// The elements of `node` without its delimiters.
@@ -184,26 +218,41 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
         }
     }
 
-    fn inline_node(&mut self, inline: &RedNode, acc: &mut Acc<'_>) {
+    fn inline_node(&mut self, inline: &RedNode, acc: &mut Acc) {
         match inline.kind() {
-            SyntaxKind::Emphasis => acc.push(node::emph(self.children_of(inline))),
-            SyntaxKind::Strong => acc.push(node::strong(self.children_of(inline))),
-            SyntaxKind::Strikethrough => acc.push(node::strikeout(self.children_of(inline))),
-            SyntaxKind::Highlight => acc.push(node::span(
-                node::attr("", &["mark"], &[]),
-                self.children_of(inline),
-            )),
-            SyntaxKind::Superscript => acc.push(node::superscript(self.children_of(inline))),
-            SyntaxKind::Subscript => acc.push(node::subscript(self.children_of(inline))),
+            SyntaxKind::Emphasis => {
+                let inner = self.children_of(inline);
+                self.push_inline(acc, node::emph(inner));
+            }
+            SyntaxKind::Strong => {
+                let inner = self.children_of(inline);
+                self.push_inline(acc, node::strong(inner));
+            }
+            SyntaxKind::Strikethrough => {
+                let inner = self.children_of(inline);
+                self.push_inline(acc, node::strikeout(inner));
+            }
+            SyntaxKind::Highlight => {
+                let inner = self.children_of(inline);
+                self.push_inline(acc, node::span(node::attr("", &["mark"], &[]), inner));
+            }
+            SyntaxKind::Superscript => {
+                let inner = self.children_of(inline);
+                self.push_inline(acc, node::superscript(inner));
+            }
+            SyntaxKind::Subscript => {
+                let inner = self.children_of(inline);
+                self.push_inline(acc, node::subscript(inner));
+            }
             SyntaxKind::CodeSpan => {
                 let literal = code_span_text(self.source, inline, self.in_cell);
-                acc.push(node::code(node::null_attr(), &literal));
+                self.push_inline(acc, node::code(node::null_attr(), &literal));
             }
             SyntaxKind::InlineMath => {
                 let body = child_of_kind(inline, SyntaxKind::MathBody)
                     .map(|body| text_without_prefixes(self.source, &body))
                     .unwrap_or_default();
-                acc.push(node::math(false, &normalize_newlines(&body)));
+                self.push_inline(acc, node::math(false, &normalize_newlines(&body)));
             }
             SyntaxKind::Link => {
                 let target = link_target(self.source, self.tree, inline).unwrap_or_default();
@@ -211,12 +260,13 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
                 self.suppress_glossary = true;
                 let text = self.link_text(inline);
                 self.suppress_glossary = prev;
-                acc.push(node::link(
+                let link = node::link(
                     node::null_attr(),
                     text,
                     &safe_url(&target.destination),
                     target.title.as_deref().unwrap_or_default(),
-                ));
+                );
+                self.push_inline(acc, link);
             }
             SyntaxKind::Image => {
                 let target = link_target(self.source, self.tree, inline).unwrap_or_default();
@@ -230,26 +280,43 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
                         Some(w) => node::attr("", &[], &[("width", w)]),
                         None => node::null_attr(),
                     };
-                    acc.push(node::image(
+                    let img = node::image(
                         attr,
                         alt,
                         &target.destination,
                         target.title.as_deref().unwrap_or_default(),
-                    ));
+                    );
+                    self.push_inline(acc, img);
                 } else {
                     // The alt text stands in for an image that must not load.
-                    acc.flush();
+                    self.flush_acc(acc);
                     acc.out.extend(alt);
                 }
             }
-            SyntaxKind::Autolink => acc.push(self.autolink(inline)),
+            SyntaxKind::Autolink => {
+                let al = self.autolink(inline);
+                self.push_inline(acc, al);
+            }
             SyntaxKind::InlineHtml => {
                 if self.policy == RawHtmlPolicy::Sanitize {
                     let raw = normalize_newlines(&text_without_prefixes(self.source, inline));
-                    acc.push(node::raw_inline("html", &sanitize_html(&raw)));
+                    self.push_inline(acc, node::raw_inline("html", &sanitize_html(&raw)));
                 }
             }
             SyntaxKind::FootnoteRef => self.footnote_ref(inline, acc),
+            SyntaxKind::TermRef => {
+                self.flush_acc(acc);
+                if let Some(parts) = term_ref_parts(self.source, inline) {
+                    if let Some((idx, _)) = self.glossary.lookup(&parts.term) {
+                        self.emit_glossary_occurrence(idx, &parts.display, &mut acc.out);
+                    } else {
+                        acc.out.extend(words(&parts.display));
+                    }
+                } else {
+                    let raw = text_without_prefixes(self.source, inline);
+                    acc.text(&raw);
+                }
+            }
             SyntaxKind::Escape => {
                 let raw = text_without_prefixes(self.source, inline);
                 acc.text(raw.get(1..).unwrap_or_default());
@@ -258,13 +325,13 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
                 let raw = text_without_prefixes(self.source, inline);
                 acc.text(&decode_reference(&raw).unwrap_or(raw));
             }
-            SyntaxKind::SoftBreak => acc.push(node::soft_break()),
-            SyntaxKind::HardBreak => acc.push(node::line_break()),
+            SyntaxKind::SoftBreak => self.push_inline(acc, node::soft_break()),
+            SyntaxKind::HardBreak => self.push_inline(acc, node::line_break()),
             // Container prefixes are layout of the enclosing blocks.
             SyntaxKind::ContainerPrefix => {}
             _ => {
                 let inner = self.children_of(inline);
-                acc.flush();
+                self.flush_acc(acc);
                 acc.out.extend(inner);
             }
         }
@@ -303,7 +370,7 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
     /// text. A reference inside a footnote body, or one that would push the
     /// emitted note content past the budget, becomes a plain superscript
     /// marker.
-    fn footnote_ref(&mut self, inline: &RedNode, acc: &mut Acc<'_>) {
+    fn footnote_ref(&mut self, inline: &RedNode, acc: &mut Acc) {
         let label = footnote_id(self.source, inline).unwrap_or_default();
         let key = normalize_label(&label);
         let Some(definition) = self.footnotes.get(&key).cloned() else {
@@ -311,19 +378,23 @@ impl<S: TextSource + ?Sized> Converter<'_, S> {
             return;
         };
         if self.in_note {
-            acc.push(node::superscript(words(&label)));
+            self.push_inline(acc, node::superscript(words(&label)));
             return;
         }
         if !self.notes.contains_key(&key) {
             let note = self.convert_note(&definition);
             self.notes.insert(key.clone(), note);
         }
-        match self.notes.get(&key) {
+        let note_to_emit = match self.notes.get(&key) {
             Some(note) if self.note_bytes.saturating_add(note.bytes) <= self.max_note_bytes => {
                 self.note_bytes += note.bytes;
-                acc.push(node::note(note.blocks.clone()));
+                Some(node::note(note.blocks.clone()))
             }
-            _ => acc.push(node::superscript(words(&label))),
+            _ => None,
+        };
+        match note_to_emit {
+            Some(note) => self.push_inline(acc, note),
+            None => self.push_inline(acc, node::superscript(words(&label))),
         }
     }
 

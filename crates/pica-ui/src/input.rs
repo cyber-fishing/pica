@@ -308,6 +308,10 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
                 state.window.sub.history_ui.open = false;
                 true
             }
+            Key::Escape if state.window.sub.glossary_browser.open => {
+                state.window.sub.glossary_browser.close();
+                true
+            }
             Key::Escape if state.window.sub.definition_popover.is_some() => {
                 state.window.sub.definition_popover = None;
                 true

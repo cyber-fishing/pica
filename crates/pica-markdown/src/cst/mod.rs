@@ -83,6 +83,50 @@ pub fn footnote_id(source: &(impl TextSource + ?Sized), node: &RedNode) -> Optio
     Some(text_without_prefixes(source, &id))
 }
 
+/// Parsed components of an explicit inline glossary reference
+/// (`[[term:Term]]` or `[[term:Term|Display]]`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermRefParts {
+    /// Canonical term name referenced inside `[[term:...]]`.
+    pub term: String,
+    /// Visible display text (the text after `|`, or the term itself).
+    pub display: String,
+    /// Whether an explicit `|Display` override was written.
+    pub has_custom_display: bool,
+}
+
+/// Extracts the canonical term and display text from a [`SyntaxKind::TermRef`] node.
+#[must_use]
+pub fn term_ref_parts(source: &(impl TextSource + ?Sized), node: &RedNode) -> Option<TermRefParts> {
+    if node.kind() != SyntaxKind::TermRef {
+        return None;
+    }
+    let raw = text_without_prefixes(source, node);
+    let inner = raw.strip_prefix("[[term:")?.strip_suffix("]]")?;
+    if let Some((term, display)) = inner.split_once('|') {
+        let term = term.trim();
+        let display = display.trim();
+        if term.is_empty() || display.is_empty() {
+            return None;
+        }
+        Some(TermRefParts {
+            term: term.to_owned(),
+            display: display.to_owned(),
+            has_custom_display: true,
+        })
+    } else {
+        let term = inner.trim();
+        if term.is_empty() {
+            return None;
+        }
+        Some(TermRefParts {
+            term: term.to_owned(),
+            display: term.to_owned(),
+            has_custom_display: false,
+        })
+    }
+}
+
 /// One piece of a run of inline elements: the text of a token, or a node
 /// the consumer renders itself.
 pub enum InlinePiece<'a> {

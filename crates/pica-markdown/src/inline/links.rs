@@ -38,12 +38,21 @@ struct Tail {
 }
 
 impl Parser<'_> {
-    /// A `[`: a footnote reference when it is one, else a link opener.
+    /// A `[`: a footnote reference or explicit `[[term:...]]` glossary
+    /// reference when it is one, else a link opener.
     pub(super) fn open_bracket(&mut self) {
         if self.dialect.footnotes
             && let Some(end) = self.footnote_reference_end(self.pos)
         {
             self.footnote_reference(self.pos, end);
+            return;
+        }
+        if self.dialect.glossary
+            && let Some((open_end, close_start, end)) = self.term_ref_bounds(self.pos)
+        {
+            self.spans
+                .push(Span::term_ref(self.pos, open_end, close_start, end));
+            self.pos = end;
             return;
         }
         self.push_bracket(self.pos, self.pos, false);
@@ -215,5 +224,59 @@ impl Parser<'_> {
             end,
         ));
         self.pos = end;
+    }
+
+    /// Scans an explicit inline glossary reference `[[term:Term]]` or
+    /// `[[term:Term|Display]]` starting at `at`.
+    ///
+    /// Returns `(open_end, close_start, end)` where `at..open_end` is the
+    /// foldable opening syntax (`[[term:` or `[[term:Term|`), `open_end..close_start`
+    /// is the visible display text, and `close_start..end` is `]]`.
+    fn term_ref_bounds(&self, at: usize) -> Option<(usize, usize, usize)> {
+        const PREFIX: &str = "[[term:";
+        const MAX_TERM_REF_CHARS: usize = 256;
+
+        let rest = self.text.get(at..)?.strip_prefix(PREFIX)?;
+        let content_start = at + PREFIX.len();
+        let bytes = rest.as_bytes();
+        let mut i = 0_usize;
+        let mut chars = 0_usize;
+        let mut close_rel = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b']' && bytes.get(i + 1) == Some(&b']') {
+                close_rel = Some(i);
+                break;
+            }
+            if matches!(b, b'\n' | b'\r' | b'[' | b']' | b'\0') {
+                return None;
+            }
+            if b & 0xc0 != 0x80 {
+                chars += 1;
+                if chars > MAX_TERM_REF_CHARS {
+                    return None;
+                }
+            }
+            i += 1;
+        }
+        let close_rel = close_rel?;
+        let inner = rest.get(..close_rel)?;
+        let close_start = content_start + close_rel;
+        let end = close_start + 2;
+
+        if let Some(pipe_rel) = inner.find('|') {
+            let term = inner[..pipe_rel].trim();
+            let display = &inner[pipe_rel + 1..];
+            if term.is_empty() || display.trim().is_empty() {
+                return None;
+            }
+            let open_end = content_start + pipe_rel + 1;
+            Some((open_end, close_start, end))
+        } else {
+            if inner.trim().is_empty() {
+                return None;
+            }
+            Some((content_start, close_start, end))
+        }
     }
 }

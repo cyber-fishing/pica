@@ -13,6 +13,7 @@ mod budget;
 mod emoji;
 mod environment;
 mod error;
+mod glossary;
 mod job;
 mod markdown_bundle;
 mod materialize;
@@ -26,14 +27,18 @@ mod site;
 #[cfg(all(unix, feature = "test-support"))]
 pub mod testing;
 
-pub use assets::{ExportTheme, PreparedExport, prepare_export, prepare_export_with_custom_syntax};
+pub use assets::{
+    ExportTheme, PreparedExport, prepare_export, prepare_export_with_custom_syntax,
+    prepare_export_with_glossary,
+};
 pub use ast::{
-    AstOptions, ImagePolicy, MermaidPolicy, PandocDocument, RawHtmlPolicy, to_pandoc,
-    to_pandoc_with_custom_syntax,
+    AstOptions, GlossaryExportMode, ImagePolicy, MermaidPolicy, PandocDocument, RawHtmlPolicy,
+    to_pandoc, to_pandoc_with_custom_syntax, to_pandoc_with_glossary,
 };
 pub use emoji::{contains_emoji, contains_emoji_chunks};
 pub use environment::{BundledEnvironment, ExportEnvironment, require_ready};
 pub use error::ExportError;
+pub use glossary::{export_html_with_glossary, export_markdown_with_glossary};
 pub use job::{ExportJob, ExportReport, ExportStage};
 pub use markdown_bundle::{MarkdownBundleRequest, export_markdown_bundle, validate_assets_dir};
 pub use pandoc::{

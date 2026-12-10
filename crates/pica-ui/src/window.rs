@@ -278,6 +278,7 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 || w.sub.location_siblings.take().is_some()
                 || w.sub.quickfix_popover.take().is_some()
                 || w.sub.definition_popover.take().is_some()
+                || std::mem::take(&mut w.sub.glossary_browser.open)
                 || w.sub.move_to_workspace_modal.take().is_some())
         {
             return true;

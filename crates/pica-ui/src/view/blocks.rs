@@ -214,6 +214,7 @@ pub(super) fn render_semantic_block(
             let doc_id = ctx.id;
             let wkey_tog = ctx.window_key.to_owned();
             let wkey_edit = ctx.window_key.to_owned();
+            let wkey_vault = ctx.window_key.to_owned();
             let expanded = ctx
                 .state
                 .window
@@ -239,6 +240,18 @@ pub(super) fn render_semantic_block(
                         w.select_buffer_range(offset..offset, false);
                     });
                     tx.focus(EDITOR_KEY, false);
+                },
+                move |s, _| {
+                    let root = s.workspace.root().to_path_buf();
+                    if let Some(w) = s.windows.get_mut(&wkey_vault) {
+                        let gdir = w
+                            .settings_panel
+                            .applied_settings()
+                            .glossary
+                            .global_dir_path();
+                        w.sub.reload_glossary_now(&root, gdir.as_deref());
+                        w.sub.glossary_browser.open_modal();
+                    }
                 },
             );
             block_element = block_element.child(card);
@@ -744,7 +757,7 @@ pub(super) fn render_semantic_block(
         let glossary_for_leaf = (is_live
             && !leaf_revealed
             && matches!(leaf.kind, LeafKind::Paragraph)
-            && !ctx.glossary.entries.is_empty())
+            && (!ctx.glossary.entries.is_empty() || !ctx.glossary.term_refs.is_empty()))
         .then_some((ctx.glossary, block.index, ctx.key_prefix, ctx.window_key));
 
         let custom_inline_for_leaf = (is_live

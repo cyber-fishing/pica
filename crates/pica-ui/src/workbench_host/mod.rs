@@ -399,6 +399,7 @@ impl AppSubsystems {
         } else {
             crate::keybindings::KeybindingsHost::shared_user()
         };
+
         Self {
             locale,
             single_instance,
@@ -518,12 +519,18 @@ pub(crate) struct WindowSubsystems {
     pub(crate) scattered_media_banner_dismissed: bool,
     /// Document glossary blocks (`(DocumentId, block_index)`) currently expanded in Live/Reading view.
     pub(crate) expanded_glossary_blocks: BTreeSet<(DocumentId, usize)>,
-    /// Cached workspace-level glossary entries parsed from `.pica-glossary.md`.
+    /// Cached workspace + global glossary entries loaded from `.pica-glossary/` & `.pica-glossary.md`.
     pub(crate) workspace_glossary: Vec<pica_markdown::GlossaryEntry>,
     /// Cached workspace-local custom syntax rules parsed from `.pica-syntax.toml`.
     pub(crate) workspace_custom_syntax: pica_markdown::CustomSyntaxRuleSet,
     /// Custom collapsible blocks (`(DocumentId, start_block_index)`) whose fold state was toggled by the user.
     pub(crate) toggled_custom_blocks: BTreeSet<(DocumentId, usize)>,
+    /// Full vault records powering the Glossary Vault browser & quick actions.
+    pub(crate) workspace_glossary_records: Vec<pica_workspace::GlossaryRecord>,
+    /// Monotonic epoch bumped whenever `workspace_glossary` reloads or mutates.
+    pub(crate) glossary_epoch: u64,
+    /// Interactive Glossary Vault browser modal state.
+    pub(crate) glossary_browser: crate::glossary_panel::GlossaryBrowserState,
     /// Floating interactive 2D table menu state.
     pub(crate) table_menu: TableMenuState,
     /// Per-diagram Mermaid zoom/pan state map.
@@ -626,10 +633,18 @@ pub(crate) struct WindowSubsystems {
     pub(crate) last_path_probe_sig: u64,
     /// Last hashed signature passed to `TrayHost::sync` (zero every-frame tray syncs).
     pub(crate) last_tray_sig: u64,
-    /// Workspace root remembered for off-thread `.pica-glossary.md` reloads.
+    /// Workspace root remembered for off-thread `.pica-glossary/` reloads.
     pub(crate) glossary_root: PathBuf,
-    /// Background channel delivering `.pica-glossary.md` entries off-thread.
-    pub(crate) glossary_rx: Option<std::sync::mpsc::Receiver<Vec<pica_markdown::GlossaryEntry>>>,
+    /// Optional global glossary vault directory from settings.
+    pub(crate) glossary_global_dir: Option<PathBuf>,
+    /// Background channel delivering refreshed glossary entries & records off-thread.
+    pub(crate) glossary_rx: Option<
+        std::sync::mpsc::Receiver<(
+            Vec<pica_markdown::GlossaryEntry>,
+            Vec<pica_workspace::GlossaryRecord>,
+        )>,
+    >,
+    /// Background channel delivering workspace `.pica-syntax.toml` rules off-thread.
     pub(crate) custom_syntax_rx:
         Option<std::sync::mpsc::Receiver<pica_markdown::CustomSyntaxRuleSet>>,
 }
@@ -718,6 +733,15 @@ impl WindowSubsystems {
             FeishuHostState::new()
         };
 
+        let initial_glossary_global = settings.glossary.global_dir_path();
+        let (initial_glossary_entries, initial_glossary_records) = if is_workspace
+            && (isolated || cfg!(test) || rune::is_headless())
+        {
+            crate::definitions::load_workspace_glossary(&root, initial_glossary_global.as_deref())
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
         Self {
             sidebar_tab: SidebarTab::Files,
             sidebar_collapsed: if is_workspace {
@@ -764,11 +788,10 @@ impl WindowSubsystems {
             workspace_stats: crate::usage_stats::WorkspaceStatsHost::new(root.clone()),
             scattered_media_banner_dismissed: !is_workspace,
             expanded_glossary_blocks: BTreeSet::new(),
-            workspace_glossary: if is_workspace && (isolated || cfg!(test) || rune::is_headless()) {
-                crate::definitions::load_workspace_glossary(&root)
-            } else {
-                Vec::new()
-            },
+            workspace_glossary: initial_glossary_entries,
+            workspace_glossary_records: initial_glossary_records,
+            glossary_epoch: 1,
+            glossary_browser: crate::glossary_panel::GlossaryBrowserState::default(),
             workspace_custom_syntax: if is_workspace
                 && (isolated || cfg!(test) || rune::is_headless())
             {
@@ -827,6 +850,7 @@ impl WindowSubsystems {
             last_path_probe_sig: 0,
             last_tray_sig: 0,
             glossary_root: root,
+            glossary_global_dir: initial_glossary_global,
             glossary_rx: None,
             custom_syntax_rx: None,
         }
@@ -849,10 +873,24 @@ impl WindowSubsystems {
             })
     }
 
-    fn schedule_glossary_reload(&mut self, root: PathBuf) {
+    pub(crate) fn reload_glossary_now(&mut self, root: &Path, global_dir: Option<&Path>) {
+        self.glossary_root = root.to_path_buf();
+        self.glossary_global_dir = global_dir.map(Path::to_path_buf);
+        let (entries, records) = crate::definitions::load_workspace_glossary(root, global_dir);
+        self.workspace_glossary = entries;
+        self.workspace_glossary_records = records;
+        self.glossary_epoch = self.glossary_epoch.wrapping_add(1);
+    }
+
+    pub(crate) fn schedule_glossary_reload(&mut self, root: PathBuf, global_dir: Option<PathBuf>) {
         self.glossary_root = root.clone();
+        self.glossary_global_dir = global_dir.clone();
         if cfg!(test) || rune::is_headless() || self.waker.is_none() {
-            self.workspace_glossary = crate::definitions::load_workspace_glossary(&root);
+            let (entries, records) =
+                crate::definitions::load_workspace_glossary(&root, global_dir.as_deref());
+            self.workspace_glossary = entries;
+            self.workspace_glossary_records = records;
+            self.glossary_epoch = self.glossary_epoch.wrapping_add(1);
             self.workspace_custom_syntax =
                 crate::custom_syntax::load_workspace_custom_syntax(&root);
             return;
@@ -863,9 +901,9 @@ impl WindowSubsystems {
         self.custom_syntax_rx = Some(srx);
         let waker = self.waker.clone();
         let _ = rune::task::spawn("pica-glossary-load", move || {
-            let entries = crate::definitions::load_workspace_glossary(&root);
+            let loaded = crate::definitions::load_workspace_glossary(&root, global_dir.as_deref());
             let syntax = crate::custom_syntax::load_workspace_custom_syntax(&root);
-            let _ = tx.send(entries);
+            let _ = tx.send(loaded);
             let _ = stx.send(syntax);
             if let Some(w) = waker {
                 w();
@@ -878,7 +916,10 @@ impl WindowSubsystems {
         self.waker = Some(waker.clone());
         self.files_panel.install_waker(waker.clone());
         if self.session_mode.is_workspace() && !(cfg!(test) || rune::is_headless()) {
-            self.schedule_glossary_reload(self.glossary_root.clone());
+            self.schedule_glossary_reload(
+                self.glossary_root.clone(),
+                self.glossary_global_dir.clone(),
+            );
         }
         self.quick_open.install_waker(waker.clone());
         self.folder_browser.install_waker(waker.clone());

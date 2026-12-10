@@ -3169,6 +3169,202 @@ Pica 使用 CST 驱动无损排版[^1]，并用 RaTeX 实时渲染数学公式�
 }
 
 #[test]
+fn glossary_vault_inline_term_ref_save_mastered_and_browser_pass_audit() {
+    let brief = "\
+# AI 行业日报
+
+今日追踪 [[term:KV Cache|键值缓存]] 与 [[term:Speculative Decoding]] 的最新推理优化，代码 `[[term:KV Cache]]` 不应解析。
+
+*[Speculative Decoding]: 用小草稿模型并行验证以加速大语言模型自回归解码。
+";
+    let kv_vault_note = "\
+---
+term: KV Cache
+aliases:
+  - 键值缓存
+summary: 在自回归推理中缓存历史注意力键值对以加速解码。
+tags:
+  - llm
+  - inference
+sources:
+  - daily/2026-12-10.md
+mastered: false
+---
+
+长上下文下 KV Cache 显存占用与序列长度线性增长。
+";
+    let (_tmp, state) = make_audit_workspace(
+        &[
+            (".pica-glossary/kv-cache.md", kv_vault_note),
+            ("daily/brief.md", brief),
+        ],
+        "daily/brief.md",
+        |_| {},
+    );
+    let ws_root = state.workspace.root().to_path_buf();
+    let mut rt = boot_strict(state, (1280.0, 860.0), true);
+    settle_math_and_layout(&mut rt);
+    audit_runtime(&rt).assert_clean("glossary-vault-initial-dark");
+
+    // 1. Both explicit `[[term:...]]` references mount clickable triggers (code span skipped).
+    let term_triggers: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("glossary-term-"))
+        })
+        .filter_map(|e| e.key)
+        .collect();
+    assert_eq!(
+        term_triggers.len(),
+        2,
+        "expected 2 glossary term triggers, got: {term_triggers:?}"
+    );
+
+    // 2. Click vault term (`KV Cache`) -> anchored popover shows summary, personal note preview,
+    //    Open full term note, and Mark mastered; passes viewport-clamped non-overlap audit!
+    rt.click(&term_triggers[0]);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("显存占用与序列长度"))),
+        "vault popover must show personal note body preview"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("definition-popover-open-note")),
+        "vault popover must expose Open full term note button"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("definition-popover-toggle-mastered")),
+        "vault popover must expose Mark mastered button"
+    );
+    audit_runtime(&rt).assert_clean("glossary-vault-popover-open");
+
+    // 3. Toggle mastered persists `mastered: true` to `.pica-glossary/kv-cache.md`!
+    rt.click("definition-popover-toggle-mastered");
+    rt.frame(1.0 / 60.0);
+    let updated_kv = std::fs::read_to_string(ws_root.join(".pica-glossary/kv-cache.md"))
+        .expect("read kv-cache.md");
+    assert!(
+        updated_kv.contains("mastered: true"),
+        "toggling mastered must persist to disk:\n{updated_kv}"
+    );
+    audit_runtime(&rt).assert_clean("glossary-vault-popover-mastered");
+
+    // 4. Click ad-hoc document term (`Speculative Decoding`) -> offers One-click save to vault!
+    rt.click(&term_triggers[1]);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("definition-popover-save-vault")),
+        "ad-hoc term popover must expose Save to my vault button"
+    );
+    audit_runtime(&rt).assert_clean("glossary-adhoc-popover-open");
+
+    rt.click("definition-popover-save-vault");
+    rt.frame(1.0 / 60.0);
+    let saved_path = ws_root.join(".pica-glossary/speculative-decoding.md");
+    assert!(
+        saved_path.is_file(),
+        "one-click save must create .pica-glossary/speculative-decoding.md"
+    );
+    let saved_md = std::fs::read_to_string(&saved_path).expect("read saved term");
+    assert!(
+        saved_md.contains("daily/brief.md"),
+        "saved vault note must record active brief in sources:\n{saved_md}"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("definition-popover-open-note")),
+        "after saving to vault, popover must transition to vault actions"
+    );
+    rt.click("definition-popover-close");
+    rt.frame(1.0 / 60.0);
+
+    // 5. Open Glossary Vault Browser via card button & verify filtering (`Unmastered`, `Mastered`, tags).
+    let open_vault_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("glossary-open-vault-"))
+        })
+        .and_then(|e| e.key)
+        .expect("glossary card must expose Vault browser trigger");
+    rt.click(&open_vault_key);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("glossary-browser-overlay")),
+        "Glossary Vault browser overlay must mount"
+    );
+    audit_runtime(&rt).assert_clean("glossary-browser-all-open");
+
+    // Filter to Unmastered -> only Speculative Decoding (KV Cache was mastered above).
+    rt.click("glossary-filter-unmastered");
+    rt.frame(1.0 / 60.0);
+    let unmastered_rows: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key.as_deref().is_some_and(|k| {
+                    k.starts_with("glossary-item-")
+                        && !k.contains("mastered")
+                        && !k.contains("open")
+                })
+        })
+        .collect();
+    assert_eq!(
+        unmastered_rows.len(),
+        1,
+        "only 1 unmastered term should match"
+    );
+    audit_runtime(&rt).assert_clean("glossary-browser-unmastered");
+
+    // Filter to Mastered -> only KV Cache.
+    rt.click("glossary-filter-mastered");
+    rt.frame(1.0 / 60.0);
+    let mastered_rows: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key.as_deref().is_some_and(|k| {
+                    k.starts_with("glossary-item-")
+                        && !k.contains("mastered")
+                        && !k.contains("open")
+                })
+        })
+        .collect();
+    assert_eq!(mastered_rows.len(), 1, "only 1 mastered term should match");
+
+    // Close browser cleanly.
+    rt.click("glossary-browser-close");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("glossary-browser-overlay")),
+        "Glossary Vault browser must close cleanly"
+    );
+}
+
+#[test]
 fn continuous_scroll_progress_and_oversized_block_safety_valve_pass_audit() {
     // 1. Oversized single-block (>64 KiB) activates bounded raw safety valve without stalling.
     let huge_single_block =

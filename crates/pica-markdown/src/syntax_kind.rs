@@ -195,6 +195,8 @@ pub enum SyntaxKind {
     InlineHtml,
     /// A footnote reference (`[^id]`).
     FootnoteRef,
+    /// An explicit inline glossary term reference (`[[term:Term]]` or `[[term:Term|Display]]`).
+    TermRef,
     /// A backslash escape (`\*`).
     Escape,
     /// An entity or numeric character reference (`&amp;`, `&#35;`).

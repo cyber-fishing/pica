@@ -329,6 +329,9 @@ pub(crate) fn mount_overlays(
     // 10a. Footnote & Glossary Term Popover (`El::anchored_fit` frosted card)
     if let Some(popover) = &window.sub.definition_popover {
         let k_jump = window_key.to_owned();
+        let k_open = window_key.to_owned();
+        let k_master = window_key.to_owned();
+        let k_save = window_key.to_owned();
         let k_close = window_key.to_owned();
         let math_opt = plugins
             .enabled(plugin_ids::MATH_PREVIEW)
@@ -338,26 +341,86 @@ pub(crate) fn mount_overlays(
                 popover,
                 math_opt,
                 theme,
-                move |s, offset, tx| {
-                    {
-                        use crate::state::WindowHost as _;
-                        let _ = s.route(&k_jump, |w| {
-                            w.select_buffer_range(offset..offset, false);
-                        });
-                    }
-                    if let Some(w) = s.windows.get_mut(&k_jump) {
-                        w.sub.definition_popover = None;
-                    }
-                    tx.focus(crate::view::EDITOR_KEY, false);
-                    crate::view::scroll_to_caret_smooth(s, &k_jump, tx);
-                },
-                move |s, _| {
-                    if let Some(w) = s.windows.get_mut(&k_close) {
-                        w.sub.definition_popover = None;
-                    }
+                crate::definitions::PopoverActions {
+                    on_jump: Box::new(move |s, offset, tx| {
+                        {
+                            use crate::state::WindowHost as _;
+                            let _ = s.route(&k_jump, |w| {
+                                w.select_buffer_range(offset..offset, false);
+                            });
+                        }
+                        if let Some(w) = s.windows.get_mut(&k_jump) {
+                            w.sub.definition_popover = None;
+                        }
+                        tx.focus(crate::view::EDITOR_KEY, false);
+                        crate::view::scroll_to_caret_smooth(s, &k_jump, tx);
+                    }),
+                    on_open_note: Box::new(move |s, path_str, tx| {
+                        if let Some(w) = s.windows.get_mut(&k_open) {
+                            w.sub.definition_popover = None;
+                        }
+                        open_glossary_note_path(s, &k_open, &path_str, tx);
+                    }),
+                    on_toggle_mastered: Box::new(move |s, path_str, next_mastered, tx| {
+                        toggle_glossary_note_mastered(s, &k_master, &path_str, next_mastered, tx);
+                    }),
+                    on_save_to_vault: Box::new(move |s, term, summary, tx| {
+                        save_glossary_term_to_vault(s, &k_save, &term, &summary, tx);
+                    }),
+                    on_close: Box::new(move |s, _| {
+                        if let Some(w) = s.windows.get_mut(&k_close) {
+                            w.sub.definition_popover = None;
+                        }
+                    }),
                 },
             ),
         );
+    }
+
+    // 10a1. Standalone Glossary Vault Browser & Search Modal
+    if window.sub.glossary_browser.open {
+        let k_lens = window_key.to_owned();
+        let k_edit = window_key.to_owned();
+        let k_open = window_key.to_owned();
+        let k_master = window_key.to_owned();
+        let k_close = window_key.to_owned();
+        overlays.push(crate::glossary_panel::glossary_browser_overlay_view::<
+            WorkbenchState,
+        >(
+            &window.sub.glossary_browser,
+            &window.sub.workspace_glossary_records,
+            theme,
+            crate::glossary_panel::GlossaryBrowserActions {
+                mutate: std::rc::Rc::new(move |s: &mut WorkbenchState, f| {
+                    if let Some(w) = s.windows.get_mut(&k_lens) {
+                        f(&mut w.sub.glossary_browser);
+                    }
+                }),
+                edit_query: std::rc::Rc::new(move |s: &mut WorkbenchState| {
+                    &mut s
+                        .windows
+                        .get_mut(&k_edit)
+                        .unwrap_or_else(|| unreachable!("glossary browser window exists"))
+                        .sub
+                        .glossary_browser
+                        .query
+                }),
+                on_open_note: std::rc::Rc::new(move |s, path_str, tx| {
+                    if let Some(w) = s.windows.get_mut(&k_open) {
+                        w.sub.glossary_browser.close();
+                    }
+                    open_glossary_note_path(s, &k_open, &path_str, tx);
+                }),
+                on_toggle_mastered: std::rc::Rc::new(move |s, path_str, next_mastered, tx| {
+                    toggle_glossary_note_mastered(s, &k_master, &path_str, next_mastered, tx);
+                }),
+                on_close: std::rc::Rc::new(move |s, _| {
+                    if let Some(w) = s.windows.get_mut(&k_close) {
+                        w.sub.glossary_browser.close();
+                    }
+                }),
+            },
+        ));
     }
 
     // 10a2. Local History Timeline & Three-View Editorial Diff
@@ -1391,4 +1454,151 @@ pub(super) fn mount_tab_overflow_overlay(
             }),
     );
     overlays.push(list);
+}
+
+fn open_glossary_note_path(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    path_str: &str,
+    tx: &mut Tx,
+) {
+    let candidate = std::path::Path::new(path_str);
+    if !candidate.is_absolute() {
+        let _ = crate::workbench_host::open_workspace_path_interactive(
+            state, window_key, path_str, false, tx,
+        );
+        return;
+    }
+    if let Ok(rel) = candidate.strip_prefix(state.workspace.root()) {
+        let rel_posix = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("/");
+        let _ = crate::workbench_host::open_workspace_path_interactive(
+            state, window_key, &rel_posix, false, tx,
+        );
+    } else {
+        let _ = tx.open_path(candidate);
+    }
+}
+
+fn toggle_glossary_note_mastered(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    path_str: &str,
+    next_mastered: bool,
+    tx: &mut Tx,
+) {
+    let root = state.workspace.root().to_path_buf();
+    let global_dir = state.windows.get(window_key).and_then(|w| {
+        w.settings_panel
+            .applied_settings()
+            .glossary
+            .global_dir_path()
+    });
+    let abs = {
+        let p = std::path::Path::new(path_str);
+        if p.is_absolute() {
+            p.to_path_buf()
+        } else {
+            root.join(p)
+        }
+    };
+    match pica_workspace::GlossaryVault::set_mastered(&abs, Some(&root), next_mastered) {
+        Ok(updated) => {
+            for w in state.windows.values_mut() {
+                w.sub.reload_glossary_now(&root, global_dir.as_deref());
+                if let Some(pop) = w.sub.definition_popover.as_mut()
+                    && let crate::definitions::DefinitionPopoverKind::GlossaryTerm {
+                        term,
+                        mastered,
+                        ..
+                    } = &mut pop.kind
+                    && term.eq_ignore_ascii_case(&updated.term)
+                {
+                    *mastered = updated.mastered;
+                }
+            }
+        }
+        Err(err) => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub
+                    .toasts
+                    .push_error(err.to_string(), tx.clock(), Some(tx));
+            }
+        }
+    }
+}
+
+fn save_glossary_term_to_vault(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    term: &str,
+    summary: &str,
+    tx: &mut Tx,
+) {
+    let root = state.workspace.root().to_path_buf();
+    let global_dir = state.windows.get(window_key).and_then(|w| {
+        w.settings_panel
+            .applied_settings()
+            .glossary
+            .global_dir_path()
+    });
+    let current_source = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.active_document_id())
+        .and_then(|id| state.workspace.document_path(id))
+        .map(|p| p.as_str().to_owned());
+    let sources = current_source.into_iter().collect::<Vec<_>>();
+    match pica_workspace::GlossaryVault::upsert_term(
+        &root,
+        &pica_workspace::GlossaryUpsert {
+            term: term.to_owned(),
+            summary: summary.to_owned(),
+            aliases: Vec::new(),
+            tags: Vec::new(),
+            sources,
+            mastered: None,
+            body: None,
+            dry_run: false,
+        },
+    ) {
+        Ok(written) => {
+            let toast_msg = crate::i18n::text(
+                "definitions.saved_to_vault_toast",
+                &[("term".to_owned(), written.record.term.clone())],
+                &format!("Saved \"{}\" to .pica-glossary/", written.record.term),
+            );
+            for w in state.windows.values_mut() {
+                w.sub.reload_glossary_now(&root, global_dir.as_deref());
+            }
+            if let Some(w) = state.windows.get_mut(window_key) {
+                if let Some(pop) = w.sub.definition_popover.as_mut()
+                    && let crate::definitions::DefinitionPopoverKind::GlossaryTerm {
+                        source,
+                        vault_path,
+                        mastered,
+                        ..
+                    } = &mut pop.kind
+                {
+                    *source = pica_markdown::GlossarySource::Workspace;
+                    *vault_path =
+                        written.record.relative_path.clone().or_else(|| {
+                            Some(written.record.file_path.to_string_lossy().into_owned())
+                        });
+                    *mastered = written.record.mastered;
+                }
+                w.sub.toasts.push_success(toast_msg, tx.clock(), Some(tx));
+            }
+        }
+        Err(err) => {
+            if let Some(w) = state.windows.get_mut(window_key) {
+                w.sub
+                    .toasts
+                    .push_error(err.to_string(), tx.clock(), Some(tx));
+            }
+        }
+    }
 }

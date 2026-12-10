@@ -13,10 +13,12 @@ use std::io::{BufRead, Write};
 pub use cli::{
     ArtifactAction, ArtifactArgs, BackupAction, BackupArgs, CallArgs, CheckArgs, CleanArgs, Cli,
     Command, ConflictPolicyArg, ControlConnArgs, DaemonAction, DaemonArgs, DocAction, DocArgs,
-    ExportArgs, ExportSiteArgs, FormatArgs, MetadataAction, MetadataArgs, ModeArg, OpenArgs,
-    OutputFormat, PluginsAction, PluginsArgs, ProjectionArg, PromptAction, PromptArgs,
-    ProposalAction, ProposalArgs, PublishSiteArgs, SearchArgs, SectionOpArg, SiteBuildArgs,
-    SiteTheme, StatusArgs, StyleAction, StyleArgs, TargetFormat, UiAction, UiArgs, WatchArgs,
+    ExportArgs, ExportSiteArgs, FormatArgs, GlossaryAction, GlossaryAddArgs, GlossaryArgs,
+    GlossaryCheckArgs, GlossaryListArgs, GlossaryLookupArgs, GlossaryModeArg, GlossarySearchArgs,
+    MetadataAction, MetadataArgs, ModeArg, OpenArgs, OutputFormat, PluginsAction, PluginsArgs,
+    ProjectionArg, PromptAction, PromptArgs, ProposalAction, ProposalArgs, PublishSiteArgs,
+    SearchArgs, SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction, StyleArgs,
+    TargetFormat, UiAction, UiArgs, WatchArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -41,6 +43,7 @@ pub fn run(
         Command::Ui(args) => commands::control::run_ui(args, output),
         Command::Style(args) => commands::style::run(args, output),
         Command::Prompt(args) => commands::prompt::run(args, output),
+        Command::Glossary(args) => commands::glossary::run(args, output),
         Command::Artifact(args) => commands::artifact::run(args, input, output),
         Command::Plugins(args) => commands::plugins::run(args, output),
         Command::Doc(args) => commands::control::run_doc(args, input, output),

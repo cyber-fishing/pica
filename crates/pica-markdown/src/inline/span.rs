@@ -145,6 +145,23 @@ impl Span {
         }
     }
 
+    /// An explicit inline glossary term reference (`[[term:Term]]` or `[[term:Term|Display]]`):
+    /// `OpenDelim` (`[[term:` or `[[term:Term|`), verbatim display tokens, `CloseDelim` (`]]`).
+    pub fn term_ref(start: usize, open_end: usize, close_start: usize, end: usize) -> Self {
+        Self {
+            kind: SyntaxKind::TermRef,
+            start,
+            end,
+            shape: Shape::Delimited {
+                open_end,
+                close_start,
+                open_kind: Some(SyntaxKind::OpenDelim),
+                close_kind: Some(SyntaxKind::CloseDelim),
+                inner: Inner::Raw(None),
+            },
+        }
+    }
+
     /// An inline math span: `OpenMathDelim`, `MathBody`, `CloseMathDelim`.
     pub fn math(start: usize, open_end: usize, close_start: usize, end: usize) -> Self {
         Self {

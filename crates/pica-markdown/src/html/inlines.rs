@@ -8,7 +8,8 @@ use pica_buffer::TextSource;
 use super::escape::{escape_into, normalize_newlines};
 use super::{RawHtml, Renderer, UrlPolicy};
 use crate::cst::{
-    InlinePiece, child_of_kind, code_span_text, inline_pieces, link_target, text_without_prefixes,
+    InlinePiece, child_of_kind, code_span_text, inline_pieces, link_target, term_ref_parts,
+    text_without_prefixes,
 };
 use crate::html_safety::{is_safe_url, sanitize_html};
 use crate::inline::{decode_reference, normalize_uri};
@@ -136,6 +137,25 @@ impl<S: TextSource + ?Sized> Renderer<'_, S> {
             }
             SyntaxKind::FootnoteRef => {
                 if !self.footnote_reference(node) {
+                    let raw = text_without_prefixes(self.source, node);
+                    self.out.text(&raw);
+                }
+            }
+            SyntaxKind::TermRef => {
+                if let Some(parts) = term_ref_parts(self.source, node) {
+                    if !self.in_link
+                        && let Some((_, entry)) = self.glossary.lookup(&parts.term)
+                    {
+                        let title_attr = escaped(&entry.definition);
+                        self.out.tag(&format!(
+                            "<abbr class=\"pica-term\" title=\"{title_attr}\">"
+                        ));
+                        self.out.text(&parts.display);
+                        self.out.tag("</abbr>");
+                    } else {
+                        self.out.text(&parts.display);
+                    }
+                } else {
                     let raw = text_without_prefixes(self.source, node);
                     self.out.text(&raw);
                 }

@@ -29,6 +29,7 @@ mod text;
 mod tree;
 mod uri;
 
+pub use cst::TermRefParts;
 pub use custom_syntax::{
     BlockAttributeOverrides, BlockExportStrategy, CompiledSyntaxRules, ConflictKind,
     ConflictSeverity, CustomBlockKind, CustomBlockMatch, CustomBlockRule, CustomInlineRule,
@@ -46,8 +47,9 @@ pub use diagnostics::{
 };
 pub use dialect::DialectFlags;
 pub use glossary::{
-    FootnoteDef, GlossaryBlock, GlossaryEntry, GlossaryIndex, GlossarySource, TermMatch,
-    parse_glossary_line, parse_workspace_glossary,
+    FootnoteDef, GlossaryBlock, GlossaryEntry, GlossaryIndex, GlossarySource, ParsedGlossaryFile,
+    TermMatch, TermRefOccurrence, collect_term_refs, parse_glossary_line, parse_glossary_term_file,
+    parse_workspace_glossary,
 };
 pub use green::{GreenChild, GreenNode, GreenToken, NodeFlags};
 pub use html::{HtmlOptions, RawHtml, UrlPolicy, render_html};
