@@ -1601,6 +1601,7 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
         h2_el = h2_el.fill(bg).radius(h2.radius);
     }
     let h2_badge_pad = ((h2.font.line_px() - 16.0) * 0.5).max(0.0);
+    let (h2_badge_fill, h2_badge_border, h2_badge_ink) = theme.heading_badge_colors(2, false);
     let h2_badge = col().pt(h2_badge_pad).shrink_by(0.0).child(
         row()
             .key("settings-preview-heading-level")
@@ -1608,15 +1609,12 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
             .h(16.0)
             .center()
             .radius(4.0)
-            .fill(theme.accent.alpha(if theme.dark { 0.14 } else { 0.10 }))
-            .border(
-                1.0,
-                theme.accent.alpha(if theme.dark { 0.30 } else { 0.24 }),
-            )
+            .fill(h2_badge_fill)
+            .border(1.0, h2_badge_border)
             .child(
                 text("H2")
                     .font(TextStyle::new(9.5, 620.0).lh(12.0).mono())
-                    .color(theme.accent.alpha(if theme.dark { 0.85 } else { 0.80 }))
+                    .color(h2_badge_ink)
                     .a11y_hidden(),
             ),
     );

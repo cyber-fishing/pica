@@ -978,6 +978,8 @@ impl OutlineDocument {
 /// theme type. A host may override any public field.
 #[derive(Clone, Copy, Debug)]
 pub struct SearchPalette {
+    /// Whether dark surfaces are active.
+    pub dark: bool,
     /// Panel background.
     pub canvas: Color,
     /// Field and row background.
@@ -1007,6 +1009,7 @@ impl SearchPalette {
     #[must_use]
     pub fn from_theme(theme: crate::theme::WorkbenchTheme) -> Self {
         Self {
+            dark: theme.dark,
             canvas: theme.canvas,
             paper: theme.paper,
             ink: theme.ink,
@@ -1634,49 +1637,51 @@ fn outline_row<S: 'static>(
     );
     let (font, ink) = match entry.level {
         1 => (
-            TextStyle::new(12.5, 540.0).lh(17.0),
+            TextStyle::new(12.5, 560.0).lh(17.0),
+            if entry.title.trim().is_empty() {
+                palette.muted
+            } else {
+                palette.ink
+            },
+        ),
+        2 => (
+            TextStyle::new(12.0, 480.0).lh(17.0),
             if entry.title.trim().is_empty() {
                 palette.muted
             } else {
                 palette.ink.alpha(0.86)
             },
         ),
-        2 => (
-            TextStyle::new(12.0, 440.0).lh(17.0),
+        3 => (
+            TextStyle::new(11.5, 430.0).lh(16.0),
             if entry.title.trim().is_empty() {
                 palette.muted
             } else {
-                palette.ink.alpha(0.72)
+                palette.ink.alpha(0.76)
             },
         ),
-        _ => (
-            TextStyle::new(11.5, 400.0).lh(16.0),
-            palette.muted.alpha(0.88),
-        ),
+        _ => (TextStyle::new(11.5, 400.0).lh(16.0), palette.muted),
     };
 
     let title_el = build_outline_title(index, entry, font, ink, math_ctx);
     let clamped_level = entry.level.clamp(1, 6);
+    let mut badge_theme = crate::theme::WorkbenchTheme::new(palette.dark);
+    badge_theme.accent = palette.accent;
+    let (badge_fill, badge_border, badge_ink) =
+        badge_theme.heading_badge_colors(clamped_level, false);
     let level_tag = row()
         .key(format!("outline-level-{index}"))
-        .w(18.0)
-        .h(15.0)
+        .w(21.0)
+        .h(16.0)
         .shrink_by(0.0)
         .center()
-        .radius(3.0)
-        .fill(if clamped_level <= 2 {
-            palette.accent.alpha(0.11)
-        } else {
-            palette.hover.alpha(0.75)
-        })
+        .radius(3.5)
+        .fill(badge_fill)
+        .border(1.0, badge_border)
         .child(
             text(format!("H{clamped_level}"))
-                .font(TextStyle::new(9.0, 600.0).lh(11.0).mono())
-                .color(if clamped_level <= 2 {
-                    palette.accent.alpha(0.84)
-                } else {
-                    palette.muted.alpha(0.74)
-                })
+                .font(TextStyle::new(9.5, 620.0).lh(11.0).mono())
+                .color(badge_ink)
                 .a11y_hidden(),
         );
 

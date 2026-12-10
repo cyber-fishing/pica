@@ -2,6 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
+- 2026-12-10，**精雕细琢里程碑（`451bc2c` / `6cf192c` / `df36233` / `37554df`）**：新增三模态文档视图（`源码` / `实时预览` / `只读` 锁定）、`==高亮==` 全链路语法、`H1`–`H6` 静默层级徽章与永久卡片边界防溢出审计（`layout_audit` 第 11 条）；补齐多模态按原序阅读（`doc_read_multimodal` / `pica doc read --multimodal`）、实时上下文增强与结构化 CST 检索（`workspace_search_structured` / `pica doc search`）；落地无损优雅降级的脚注（`[^id]`，含 2D 表格单元格内脚注）与术语表（`*[Term]: Definition` + 工作区 `.pica-glossary.md`）悬停展开卡片及 `<abbr>` / Pandoc `DefinitionList` / 纯 CSS tooltip 导出降级。见 §1、§5、§6、§8。
 - 2026-12-10，**Rune 桌面宿主转正为 `main` 唯一桌面实现**（旧 GPUI 版本归档于分支 `archive/main-gpui` / 标签 `archive-gpui-main`），完成统一 `DocumentStyleSheet` 排版引擎、语法块样式工坊（5 套非绿色预设、自定义 `#RRGGBB` HEX、TOML 导入/导出与自定义字体族）、4 万字文档 `< 4 ms` 增量打字优化（120fps 预算内）、代码块一键复制、公式编辑实时预览、URL 粘贴自动成链与 `Mod+Shift+K` 链接模板、自动化几何零重叠审计（`layout_audit`）+ 性能回归/Criterion 基准测试 + 8 场景 GPU 视觉验收，以及 `pica` CLI 控制平面（含 `pica style` 实时热重载与 `pica ui audit`）。见 §5、§6、§8。
 - 2026-12-08，`feat/rune-ui-rewrite` 试验宿主与 R0 首批 UI/应用状态解耦基于 `70df1ce`（R0 固定提交；后续 Rune 检查点未开 PR）。见 §8 的 RUNEUI 行。
 - 2026-12-08，导出终态通知、多窗口独立工作区与 Pica 默认 CJK 强调解析基于 `main` 的 `f8dadc85f4dd86d3a37f6c3aab63af4018be4dfa`（本地分支；issue / PR 编号待补）。见 §1“编辑与文档”及 §4“导出”。
@@ -39,7 +40,9 @@
 
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
-| Live / Source 编辑、增量 CST、诊断与 QuickFix | 已实装 | M1–M4，见 `m1-acceptance.zh-CN.md`、`m4-acceptance.zh-CN.md` |
+| Live / Source / 只读三模态编辑、增量 CST、诊断与 QuickFix | 已实装 | M1–M4 + `6cf192c`：顶栏三段切换（`源码` / `实时预览` / `只读`）及 `pica ui projection raw|live|reading`；只读模式全程不暴露语法定界符、隐藏插入光标、拦截一切编辑/粘贴/表格与复选框修改，同时保留文本选区、复制与脚注/术语查看。见 `m1-acceptance.zh-CN.md`、`m4-acceptance.zh-CN.md` |
+| `==高亮==` 语法、`H1`–`H6` 标题层级徽章与卡片边界防溢出审计 | 已实装 | `451bc2c`、`6cf192c`：Pica 方言原生解析 `==highlight==`（`DialectFlags::highlight`，CommonMark/GFM 严格模式关闭），贯通 `RunStyle::HIGHLIGHT`、`Mod+Shift+H`、样式工坊、2D 表格单元格、HTML `<mark>` 与 Pandoc `.mark` span；正文、样式预览与大纲统一展示静默 `H1`–`H6` 等宽层级徽章；`layout_audit` 第 11 条永久校验卡片与窄窗边界零溢出 |
+| 无损脚注（`[^id]`）与术语表（`*[Term]: Definition`）悬停展开及导出优雅降级 | 已实装 | `37554df`：由唯一 `pica_markdown::GlossaryIndex`（零正则）解析文档内 `*[Term]: Definition`（自动合并可选工作区根目录 `.pica-glossary.md` 并随文件监听热重载）与 `[^id]` 脚注；Live/只读模式下正文与 2D GFM 表格单元格内的脚注渲染为可点击上标胶囊，术语渲染虚下划线与微触发图标，点击弹出磨砂 `El::anchored_fit` 卡片（支持行内 Markdown 与原生 RaTeX `$math$` 及「跳转至定义 →」），文末术语定义区默认折叠为摘要卡片；导出时 HTML 生成 `<abbr class="pica-term" title="...">`，Pandoc/PDF/DOCX/Typst/站点生成 `.pica-term` span、纯 CSS 悬停提示及文末 `DefinitionList` 术语附录且移除原始定义行 |
 | 中文文本旁的强调（`这是**内容（括号）**后面`） | 已实装（Pica 默认开启；无独立偏好参数） | `DialectFlags::cjk_friendly_emphasis` 实现 markdown-cjk-friendly 修订；`pica()` 与 `WorkspaceConfig::default()` 默认开启，`commonmark()` / `gfm()` 保持严格 flanking，调用方仍可通过 `WorkspaceConfig.dialect` 按工作区关闭。编辑器、CLI/MCP 与站点导出使用同一方言，生成普通 Emphasis / Strong / Strikethrough CST，Live 折叠、样式和 Pandoc AST 不需要第二套解析器。严格模式下 `VMD006` 诊断被拦住的分隔符，`PadEmphasisDelimiter` 加一个空格，并重新验证行内读法与实际源码 clean-restart 验证跨度的块结构；单个动作最多 64 个插入点，超限降级为仅诊断。官方 CommonMark 652 例、参考实现快照、工作区默认/严格覆盖及桌面导出均有回归（#411 后续，基于 main `f8dadc8`）。 |
 | 公式预览、表格操作、Markdown 检查与修复插件 | 已实装 | #380。在「设置 → 官方插件」分别启停。停用公式时显示源文本。基础表格可继续编辑，结构菜单按需启用。停用检查会关闭问题页并取消在途桌面检查。 |
 | Live 水平分割线 | 已实装 | `---` / `***` / `___`（含 CommonMark 允许的空格形式）在非编辑时由同一 `ThematicBreak` CST 折叠并直绘为横线，光标/选区触碰时恢复源码；保留 LF/CRLF 与坐标映射。Setext 标题、frontmatter、表格分隔行不受影响；DisplayMap reveal 和真实画布布局均有回归 |
@@ -130,7 +133,7 @@
 | Files：自动保存、媒体资源目录 | 已实装 | 保存后生效；目录相对工作区根目录，作用于粘贴、拖入和“插入图片或音视频”之后添加的图片/音频/视频，不移动已有媒体；便携导出使用自己的 `assets` 文件夹 |
 | Files：文件忽略规则 | 部分实装（Files 工具栏眼睛开关） | #213；可显示/隐藏 Git 忽略项，按工作区 session 原子持久化，空标签 session 也可恢复；仅影响交互式目录列举，默认文档清单、Quick Open、搜索、索引、导出和 MCP 继续应用 Git 忽略规则。显式点击本地链接或打开独立文件可打开被 Git 忽略的 Markdown、PDF 和媒体。隐藏规则及路径沙箱继续生效，重新隐藏不关闭文档；工具栏按钮支持键盘与 pressed 状态。尚无可编辑 `.gitignore` 规则的设置页 |
 | Git：推送命令（`git push` / `git send-pack`） | 已实装 | #222；`settings.toml` 的 `[git] push_command`，默认 `push`。选 `git send-pack` 后 Pica 的每一次推送都避开 `git push`（SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端经 `git remote-https` / `git remote-http` 底层 helper 推送，不运行 pre-push hook），统一覆盖 Git 面板、`pica publish-site` 与 GitHub 文档站，保存后立即生效且不退回 `git push`；FTP 或第三方 remote helper 在计划阶段被拒。macOS GUI 启动时若进程未设代理环境变量会自动继承系统代理（`scutil --proxy`）；Git 面板在非仓库目录提供「初始化 Git 仓库」入口 |
-| Editor：默认 Markdown 视图 | 已实装 | 保存后新标签可选 Live 或源码，已打开标签和新分屏的当前模式不变；恢复会话读取各标签记住的模式。 |
+| Editor：默认 Markdown 视图 | 已实装 | 保存后新标签可选 `实时预览` / `源码` / `只读` 三种模式（`6cf192c`），已打开标签和新分屏的当前模式不变；恢复会话读取各标签记住的模式。 |
 | Editor：默认视图与编辑增强 | 已实装 | 编辑器设置选择默认 Markdown 视图。格式化、代码高亮和 Mermaid 在「官方插件」单独启停（#372）。 |
 | Agent 偏好设置 | 未实装（偏好为空） | Agent 审阅与实时编辑标注功能本身可用；多角色审阅设置见 #79 |
 | MCP 偏好设置 | 已实装 | 设置页提供 Live 启停、三级写权限、工作区/CLI/平台状态、已初始化连接数、待审数、最近 Agent 活动与连接错误，以及 Live/Headless stdio 配置复制；保存后立即作用于当前桌面。注册 Author 与 Reviewer、查看指纹、更换或吊销凭证，并单独启用 AI 审批。审批结果显示在 Review Center。Headless 进程独立 |
@@ -142,7 +145,7 @@
 
 | 能力 | 状态 | 说明 / 链接 |
 | --- | --- | --- |
-| `pica` CLI 本地 Unix IPC 控制平面与 Skill | 已实装 | `pica status/open/ui/doc/proposal/style/call`：桌面运行时优先通过本用户 Unix Socket（`pica-ipc`）直连在线 `Rope` 与无损 CST，离线时文档命令自动回退无头 CST 模式；提供 `pica style get|presets|preset|set|reset` 实时热重载与 `pica ui audit` 布局/健康遥测，配套 `skills/pica/SKILL.md` 与跨进程 E2E 集成测试 |
+| `pica` CLI 本地 Unix IPC 控制平面、多模态按原序阅读与结构化检索 | 已实装 | `pica status/open/ui/doc/proposal/style/call` + `df36233`：桌面运行时优先通过本用户 Unix Socket（`pica-ipc`）直连在线 `Rope` 与无损 CST，离线时文档命令自动回退无头 CST 模式；新增 `doc_read_multimodal`（`pica doc read --multimodal [--embed-images]`）严格按 UTF-8 原文顺序返回 `[text, image, math, table]` 片段（支持 Markdown 图片与 HTML `<img>`、纯 Rust 头部探测尺寸/MIME 与工作区沙箱校验），`editor_get_context` 实时附带标题面包屑、邻近块、邻近媒体与行内待审变更，`workspace_search_structured`（`pica doc search`）返回每条命中的 `heading_path`、`section_slug`、`block_kind` 与同节配图；另提供 `pica style` 实时热重载、`pica ui audit` 与文档内联 Keep/Undo 审阅带（Plan A），配套 `skills/pica/SKILL.md` |
 | Headless 与 Live-Attached MCP、`expected_revision` 乐观锁、审阅模式 | 已实装 | `mcp-server.zh-CN.md` |
 | MCP 客户端配置入口与实时编辑标注 | 已实装（#78 本轮范围） | 设置页提供 Live 配置、真实连接/待审/活动状态；实际 Agent 提交携带真实 client 与 UTF-8 编辑范围，所有已打开 Pane 显示可随后续编辑/历史操作映射的瞬态标记，过期、断开和视图释放会清理；Ready hunk 可打开准确 client/path/range，Stale 不导航。提案的发起连接可轮询状态、当前 revision 对比与保存结果，已用 Claude Code 验证 Live 握手。普通用户编辑不产生 Agent 活动，保存失败明确提示且提交仍可 Undo。覆盖连续事务、多文档/多 Pane、CJK/emoji、noop/stale/reject、Headless、保存失败与清理回归。持续 Agent 光标/presence、逐 token 写入不属于本功能；多角色审批、签发和吊销、人工接管以及 Agent 审批后的事务反馈由 #79 落地。用户指南见 `mcp-client.zh-CN.md` |
 | 多角色审批协议 | 部分实装 | #79、PR #203；已有有界提案历史、只读 `proposal_get` 与 `mcp-review-roles.zh-CN.md`。Reviewer 凭据/角色绑定、`proposal_review`、禁止 self-review、审批策略、设置 UI、历史持久化与审计尚未完成 |

@@ -4520,30 +4520,25 @@ fn wrap_containers(
             Container::ListItem { first: false, .. } => {
                 out = col().w_full().min_w(0.0).pl(24.0).child(out);
             }
-            Container::Footnote {
-                id: label_id,
-                first: true,
-            } => {
-                out = row()
+            Container::Footnote { first: true, .. } => {
+                // `pica-editor` keeps `[^id]:` editable inside the leaf text;
+                // frame the footnote definition with a quiet left hairline instead
+                // of rendering a duplicate `[^id]` label beside `[^id]:`.
+                out = col()
                     .w_full()
-                    .gap(8.0)
-                    .items_start()
-                    .child(
-                        row().min_w(30.0).pt(2.0).child(
-                            text(format!("[^{label_id}]"))
-                                .font(
-                                    TextStyle::new(theme.detail.size, 600.0)
-                                        .lh(theme.detail.line_height)
-                                        .mono(),
-                                )
-                                .color(theme.accent)
-                                .a11y_hidden(),
-                        ),
-                    )
-                    .child(el().grow(1.0).min_w(0.0).child(out));
+                    .min_w(0.0)
+                    .pl(12.0)
+                    .py(1.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.75))
+                    .child(out);
             }
             Container::Footnote { first: false, .. } => {
-                out = col().w_full().min_w(0.0).pl(38.0).child(out);
+                out = col()
+                    .w_full()
+                    .min_w(0.0)
+                    .pl(12.0)
+                    .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.45))
+                    .child(out);
             }
             Container::Quote if !skip_block_container => {
                 out = col()
@@ -4983,25 +4978,8 @@ fn leaf_element(
         let level_label = format!("H{clamped_level}");
         let badge_h = 16.0_f32;
         let top_pad = ((hb.font.line_px() - badge_h) * 0.5).max(0.0);
-        let badge_ink = if leaf_revealed {
-            theme.accent.alpha(0.92)
-        } else if clamped_level <= 2 {
-            theme.accent.alpha(if theme.dark { 0.82 } else { 0.78 })
-        } else {
-            theme.muted.alpha(if theme.dark { 0.78 } else { 0.72 })
-        };
-        let badge_fill = if leaf_revealed {
-            theme.accent.alpha(if theme.dark { 0.18 } else { 0.13 })
-        } else if clamped_level <= 2 {
-            theme.accent.alpha(if theme.dark { 0.12 } else { 0.08 })
-        } else {
-            theme.sunken.alpha(if theme.dark { 0.55 } else { 0.65 })
-        };
-        let badge_border = if leaf_revealed || clamped_level <= 2 {
-            theme.accent.alpha(if theme.dark { 0.28 } else { 0.22 })
-        } else {
-            theme.rule.alpha(if theme.dark { 0.50 } else { 0.60 })
-        };
+        let (badge_fill, badge_border, badge_ink) =
+            theme.heading_badge_colors(clamped_level, leaf_revealed);
         let mut badge_pill = row()
             .key(format!("heading-level-{block_index}-{}", leaf.index))
             .role("note")

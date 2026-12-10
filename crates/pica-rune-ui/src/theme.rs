@@ -351,6 +351,56 @@ impl WorkbenchTheme {
         (accent, accent.alpha(if self.dark { 0.13 } else { 0.08 }))
     }
 
+    /// High-contrast `(fill, border, ink)` tokens for `H1`–`H6` heading-level
+    /// badges across the Outline inspector, Live Preview, and Style Studio.
+    ///
+    /// Never calls `.alpha(...)` on already-translucent tokens like `hover`
+    /// (which would overwrite their low alpha and create a muddy mid-gray fill);
+    /// every level meets WCAG >= 4.5:1 contrast over both `canvas` and `paper`.
+    #[must_use]
+    pub(crate) fn heading_badge_colors(self, level: u8, revealed: bool) -> (Color, Color, Color) {
+        let mix = |a: Color, b: Color, t: f32| Color {
+            r: a.r * (1.0 - t) + b.r * t,
+            g: a.g * (1.0 - t) + b.g * t,
+            b: a.b * (1.0 - t) + b.b * t,
+            a: 1.0,
+        };
+        let clamped = level.clamp(1, 6);
+        if revealed {
+            let accent_ink = mix(self.accent, self.ink, if self.dark { 0.54 } else { 0.44 });
+            (
+                self.accent.alpha(if self.dark { 0.16 } else { 0.11 }),
+                self.accent.alpha(if self.dark { 0.40 } else { 0.30 }),
+                accent_ink,
+            )
+        } else if clamped <= 2 {
+            let accent_ink = mix(self.accent, self.ink, if self.dark { 0.42 } else { 0.38 });
+            (
+                self.accent.alpha(if self.dark { 0.13 } else { 0.09 }),
+                self.accent.alpha(if self.dark { 0.32 } else { 0.24 }),
+                accent_ink,
+            )
+        } else {
+            (
+                if self.dark {
+                    oklch(0.242, 0.005, 255.0)
+                } else {
+                    oklch(0.924, 0.004, 255.0)
+                },
+                if self.dark {
+                    oklch(0.326, 0.006, 255.0)
+                } else {
+                    oklch(0.842, 0.006, 255.0)
+                },
+                if self.dark {
+                    oklch(0.820, 0.006, 255.0)
+                } else {
+                    oklch(0.340, 0.010, 255.0)
+                },
+            )
+        }
+    }
+
     /// Derives a complete `rune-kit::Kit` design system matched to this theme.
     #[must_use]
     pub(crate) fn kit(self) -> Kit {
@@ -591,6 +641,61 @@ pub(crate) fn focus_color(theme: WorkbenchTheme) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn composite_over(fg: Color, bg: Color) -> Color {
+        let a = fg.a.clamp(0.0, 1.0);
+        Color {
+            r: fg.r * a + bg.r * (1.0 - a),
+            g: fg.g * a + bg.g * (1.0 - a),
+            b: fg.b * a + bg.b * (1.0 - a),
+            a: 1.0,
+        }
+    }
+
+    fn wcag_contrast(fg: Color, bg: Color) -> f32 {
+        let lum = |c: Color| 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+        let l1 = lum(fg).max(lum(bg));
+        let l2 = lum(fg).min(lum(bg));
+        (l1 + 0.05) / (l2 + 0.05)
+    }
+
+    #[test]
+    fn heading_badges_and_outline_tiers_meet_wcag_aa_contrast_across_all_palettes() {
+        let palettes = [
+            AccentPalette::Indigo,
+            AccentPalette::Amber,
+            AccentPalette::Coral,
+            AccentPalette::Violet,
+            AccentPalette::Cyan,
+            AccentPalette::Graphite,
+        ];
+        for dark in [false, true] {
+            for palette in palettes {
+                let theme = WorkbenchTheme::with_accent(dark, palette);
+                for surface in [theme.canvas, theme.paper] {
+                    for level in 1..=6 {
+                        for revealed in [false, true] {
+                            let (fill, _border, ink) = theme.heading_badge_colors(level, revealed);
+                            let pill_bg = composite_over(fill, surface);
+                            let fg = composite_over(ink, pill_bg);
+                            let ratio = wcag_contrast(fg, pill_bg);
+                            assert!(
+                                ratio >= 4.5,
+                                "heading badge H{level} (dark={dark}, palette={palette:?}, revealed={revealed}) contrast {ratio:.2} < 4.5"
+                            );
+                        }
+                    }
+                    // Outline secondary text (muted) must also remain comfortably legible over canvas/paper.
+                    let muted_fg = composite_over(theme.muted, surface);
+                    let muted_ratio = wcag_contrast(muted_fg, surface);
+                    assert!(
+                        muted_ratio >= 4.2,
+                        "muted ink (dark={dark}, palette={palette:?}) contrast {muted_ratio:.2} < 4.2"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn kit_and_mermaid_styles_derive_cleanly_for_both_modes() {

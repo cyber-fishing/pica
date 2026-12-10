@@ -86,9 +86,10 @@ pub(crate) const TABLE_BODY_FONT_SIZE: f32 = 13.5;
 #[must_use]
 pub(crate) fn outline_heading_style(level: u8, theme: WorkbenchTheme) -> (f32, Color) {
     match level {
-        1 => (12.5, theme.ink.alpha(0.86)),
-        2 => (12.0, theme.ink.alpha(0.72)),
-        _ => (11.5, theme.muted.alpha(0.88)),
+        1 => (12.5, theme.ink),
+        2 => (12.0, theme.ink.alpha(0.86)),
+        3 => (11.5, theme.ink.alpha(0.76)),
+        _ => (11.5, theme.muted),
     }
 }
 
