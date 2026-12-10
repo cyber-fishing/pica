@@ -9,6 +9,8 @@
 
 pub(crate) mod frontmatter;
 pub(crate) mod highlight;
+#[cfg(feature = "syntax-highlighting")]
+mod lex_highlight;
 pub(crate) mod math;
 pub(crate) mod media;
 pub(crate) mod mermaid;
@@ -181,6 +183,66 @@ impl RichIslandHub {
     pub(crate) fn is_settled(&self) -> bool {
         self.math.is_settled() && self.highlight.is_settled() && self.media.is_settled()
     }
+
+    /// Trims excess idle scratch/map capacity across island stores without evicting
+    /// active rendered entries (invoked from Rune's thread-rest hook).
+    pub(crate) fn trim_idle_capacity(&self) {
+        self.math.trim_idle_capacity();
+        self.mermaid.trim_idle_capacity();
+        self.highlight.trim_idle_capacity();
+    }
+}
+
+std::thread_local! {
+    /// Active UI-thread weak references to live [`RichIslandHub`] stores trimmed
+    /// when Rune invokes `register_thread_rest_hook`.
+    static REST_HUBS: std::cell::RefCell<Vec<std::sync::Weak<RichIslandHub>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+static REST_HOOK_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn on_rune_thread_rest() {
+    REST_HOOK_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _ = REST_HUBS.try_with(|cell| {
+        if let Ok(mut list) = cell.try_borrow_mut() {
+            list.retain(|weak| {
+                if let Some(hub) = weak.upgrade() {
+                    hub.trim_idle_capacity();
+                    true
+                } else {
+                    false
+                }
+            });
+            let target = list.len().max(4);
+            if list.capacity() > target.saturating_mul(2) {
+                list.shrink_to(target);
+            }
+        }
+    });
+}
+
+/// Registers `hub` with Rune's thread-rest memory reclamation hook
+/// (`rune::register_thread_rest_hook`) and returns an owned keep-alive token.
+///
+/// Dropping the returned `Arc` automatically unregisters `hub` on the next rest pass.
+pub(crate) fn register_rest_hook(hub: RichIslandHub) -> std::sync::Arc<RichIslandHub> {
+    let token = std::sync::Arc::new(hub);
+    let weak = std::sync::Arc::downgrade(&token);
+    let _ = REST_HUBS.try_with(|cell| {
+        if let Ok(mut list) = cell.try_borrow_mut() {
+            list.retain(|w| w.strong_count() > 0);
+            list.push(weak);
+        }
+    });
+    rune::register_thread_rest_hook(on_rune_thread_rest);
+    token
+}
+
+/// Number of times Pica's Rune thread-rest callback has run in this process.
+#[cfg(test)]
+pub(crate) fn rest_hook_invocations() -> u64 {
+    REST_HOOK_RUNS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]

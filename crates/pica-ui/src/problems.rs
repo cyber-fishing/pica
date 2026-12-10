@@ -734,6 +734,13 @@ impl ProblemsState {
             || self.scan_cancel.as_ref().is_some_and(|c| !c.is_cancelled())
     }
 
+    /// Returns `true` when either a workspace scan or the debounced active-document
+    /// diagnostic scan is still pending (used by test settling harnesses).
+    #[cfg(test)]
+    pub(crate) fn is_any_scan_pending(&self) -> bool {
+        self.is_scanning() || self.active_scan.is_pending()
+    }
+
     /// Number of flattened virtual rows currently projected for [`El::virtual_rows`].
     #[must_use]
     pub(crate) fn display_row_count(&self) -> usize {

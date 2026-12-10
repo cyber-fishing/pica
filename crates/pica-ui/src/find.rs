@@ -545,6 +545,7 @@ pub fn view<S: 'static>(
         )
         .single_line()
         .input_mode(InputMode::Text)
+        .spellcheck(!panel.options.regex)
         .color(theme.ink)
         .caret(theme.accent, theme.selection)
         .grow(1.0)

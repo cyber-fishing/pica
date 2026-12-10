@@ -24,9 +24,9 @@ use pica_workbench::i18n::PRIMARY_MODIFIER_LABEL;
 use pica_workbench::links::{LinkAction, pdf_uri_action};
 use pica_workspace::WorkspacePath;
 use rune::{
-    Color, Cursor, Drag, El, GrowthSpec, Image, ImageCache, InputMode, Key, KeyEvent, Latest, Live,
-    MagnifyEvent, Phase, Pixels, ScrollPos, Shape, Spring, SpringPair, SurfaceFit, TextEdit,
-    Transition, Tx, Waker, WheelEvent, canvas, col, el, row, text, text_input,
+    Color, Cursor, El, GrowthSpec, Image, ImageCache, InputMode, Key, KeyEvent, Latest, Live,
+    MagnifyEvent, Pixels, ScrollPos, Shape, Spring, SpringPair, SurfaceFit, TextEdit, Transition,
+    Tx, Waker, WheelEvent, canvas, col, el, row, text, text_input,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, ScrollBar as _, Spinner};
 
@@ -1300,6 +1300,7 @@ pub(crate) struct PdfTabState {
     zoom: PdfZoomMode,
     cache: PdfPageCache,
     page_texts: HashMap<usize, Arc<PageText>>,
+    positioned_texts: HashMap<usize, rune::PositionedText>,
     page_links: HashMap<usize, Arc<[PdfLink]>>,
     extract_in_flight: HashSet<usize>,
     extract_tx: Sender<ExtractMessage>,
@@ -1381,6 +1382,7 @@ impl PdfTabState {
             zoom: PdfZoomMode::FitWidth,
             cache: PdfPageCache::new(),
             page_texts: HashMap::new(),
+            positioned_texts: HashMap::new(),
             page_links: HashMap::new(),
             extract_in_flight: HashSet::new(),
             extract_tx,
@@ -1700,7 +1702,16 @@ impl PdfTabState {
                 if self.page_texts.len() >= MAX_EXTRACTED_PAGES {
                     let visible = self.visible_pages.clone();
                     self.page_texts.retain(|p, _| visible.contains(p));
+                    self.positioned_texts.retain(|p, _| visible.contains(p));
                     self.page_links.retain(|p, _| visible.contains(p));
+                }
+                if let Some(info) = self
+                    .document()
+                    .and_then(|doc| doc.pages().get(msg.page).copied())
+                    && !page_text.is_empty()
+                {
+                    self.positioned_texts
+                        .insert(msg.page, build_positioned_text(&page_text, info));
                 }
                 self.page_texts.insert(msg.page, page_text);
                 self.page_links.insert(msg.page, links);
@@ -1737,6 +1748,7 @@ impl PdfTabState {
 
     fn apply_load_outcome(&mut self, outcome: Result<Option<PdfDocument>, String>) {
         self.page_texts.clear();
+        self.positioned_texts.clear();
         self.page_links.clear();
         self.extract_in_flight.clear();
         self.visible_pages = 0..0;
@@ -2086,6 +2098,12 @@ impl PdfTabState {
         }
         if let (Some(text), Some(links)) = (doc.cached_page_text(page), doc.cached_page_links(page))
         {
+            if let Some(&info) = doc.pages().get(page)
+                && !text.is_empty()
+            {
+                self.positioned_texts
+                    .insert(page, build_positioned_text(&text, info));
+            }
             self.page_texts.insert(page, text);
             self.page_links.insert(page, links);
             return;
@@ -2120,6 +2138,21 @@ impl PdfTabState {
             .get(&page)
             .cloned()
             .or_else(|| self.document()?.cached_page_text(page))
+    }
+
+    /// Returns cached Rune [`rune::PositionedText`] geometry for `page` (scaled automatically
+    /// via `view_box`), enabling native drag-selection, copy, and AccessKit text runs.
+    pub(crate) fn positioned_text_for(&self, page: usize) -> Option<rune::PositionedText> {
+        if let Some(pt) = self.positioned_texts.get(&page) {
+            return Some(pt.clone());
+        }
+        let doc = self.document()?;
+        let info = *doc.pages().get(page)?;
+        let text = self.page_text_for(page)?;
+        if text.is_empty() {
+            return None;
+        }
+        Some(build_positioned_text(&text, info))
     }
 
     fn page_links_for(&self, page: usize) -> Option<Arc<[PdfLink]>> {
@@ -3068,6 +3101,7 @@ fn pages_viewport_view<S: 'static>(
 
     let list = col()
         .key(PDF_PAGES_KEY)
+        .selection_group(true)
         .w(list_width)
         .pt(PAGE_GAP)
         .growth(GrowthSpec::default())
@@ -3138,6 +3172,38 @@ fn pages_viewport_view<S: 'static>(
         .scroll_bars_xy(kit)
 }
 
+/// Builds Rune's immutable [`rune::PositionedText`] overlay from `pica-pdf`'s
+/// extracted page-space characters and lines, normalized to `page_info`'s PDF point
+/// view box so zooming scales character hit boxes with zero rebuilds.
+#[must_use]
+pub(crate) fn build_positioned_text(
+    page_text: &PageText,
+    page_info: PageInfo,
+) -> rune::PositionedText {
+    let chars = page_text.chars();
+    let lines = page_text.lines();
+    let mut content = String::with_capacity(chars.len() + lines.len());
+    let mut rects: Vec<[f32; 4]> = Vec::with_capacity(chars.len() + lines.len());
+    for (line_idx, line) in lines.iter().enumerate() {
+        if line_idx > 0 {
+            content.push('\n');
+            rects.push([0.0; 4]);
+        }
+        let start = line.range.start.min(chars.len());
+        let end = line.range.end.min(chars.len());
+        for tc in &chars[start..end] {
+            content.push(tc.ch);
+            rects.push([
+                tc.rect.x0,
+                tc.rect.y0,
+                tc.rect.width().max(0.0),
+                tc.rect.height().max(0.0),
+            ]);
+        }
+    }
+    rune::PositionedText::new(content, rects).view_box(page_info.width, page_info.height)
+}
+
 fn build_page_row<S: 'static>(
     tab: &PdfTabState,
     page: usize,
@@ -3194,22 +3260,17 @@ fn build_page_row<S: 'static>(
         );
     }
 
-    if tab.page_text_for(page).is_some_and(|t| !t.is_empty()) {
-        let drag_mut = get_mut.clone();
-        page_surface = page_surface.cursor(Cursor::Text).on_drag(
-            move |state: &mut S, drag: &mut Drag, tx: &mut Tx| {
-                let pt = (drag.x / scale, drag.y / scale);
-                match drag.phase {
-                    Phase::Down => {
-                        tx.focus(PDF_ROOT_KEY, false);
-                        drag_mut(state).begin_selection_on_page(page, pt, drag.clicks);
-                    }
-                    Phase::Move => {
-                        drag_mut(state).extend_selection_from_page_drag(page, drag.x, drag.y)
-                    }
-                    Phase::Up => drag_mut(state).end_selection(drag.cancelled()),
-                }
-            },
+    if let Some(positioned) = tab.positioned_text_for(page) {
+        let sel_mut = get_mut.clone();
+        page_surface = page_surface.child(
+            rune::positioned_text(&positioned)
+                .key(format!("pdf-page-text-{page}"))
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .selection_color(theme.selection)
+                .on_selection_change(move |state: &mut S, _change, tx: &mut Tx| {
+                    let _ = sel_mut(state).clear_selection();
+                    tx.focus(PDF_ROOT_KEY, false);
+                }),
         );
     } else {
         page_surface = page_surface.on_background_press_tx(|_state: &mut S, tx: &mut Tx| {
@@ -4002,5 +4063,56 @@ mod tests {
         rt.frame(1.0 / 60.0);
         let keys_cancelled: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
         assert!(keys_cancelled.iter().any(|k| k == "pdf-retry-load"));
+    }
+
+    #[test]
+    fn positioned_text_layer_mounts_over_pdf_page_and_preserves_geometry() {
+        struct Harness {
+            tab: PdfTabState,
+            actions: Vec<PdfAction>,
+        }
+
+        let (_dir, root, ws_path, bytes) = workspace_pdf_fixture(&[(
+            "BT /F1 12 Tf 20 170 Td (Hello Rune PDF) Tj 0 -18 Td (Second Line) Tj ET",
+            "",
+        )]);
+        let doc = Arc::new(pica_pdf::parse(Arc::new(bytes)).expect("parse pdf"));
+        let page0 = doc.page_text(0).expect("page 0 text");
+        let info0 = doc.pages()[0];
+
+        let pt = build_positioned_text(&page0, info0);
+        assert!(pt.text().contains("Hello Rune PDF"));
+        assert_eq!(pt.char_count(), pt.text().chars().count());
+        assert!(pt.bounds()[2] > 0.0 && pt.bounds()[3] > 0.0);
+
+        let mut tab = PdfTabState::from_document(root, ws_path, Arc::clone(&doc));
+        tab.set_viewport(800.0, 600.0);
+        assert!(tab.positioned_text_for(0).is_some());
+
+        fn harness_view(state: &Harness, _cx: &mut rune::Cx<Harness>) -> El {
+            view(
+                &state.tab,
+                WorkbenchTheme::new(false),
+                |s: &Harness| &s.tab,
+                |s: &mut Harness| &mut s.tab,
+                |s: &mut Harness, action, _| s.actions.push(action),
+            )
+        }
+
+        let mut rt = Runtime::new(
+            Harness {
+                tab,
+                actions: Vec::new(),
+            },
+            harness_view,
+            (800.0, 600.0),
+            Env::new(false, 1.0),
+        );
+        rt.frame(0.0);
+        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        assert!(
+            keys.iter().any(|k| k == "pdf-page-text-0"),
+            "PDF page 0 must mount rune::positioned_text layer: {keys:?}"
+        );
     }
 }

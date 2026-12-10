@@ -500,19 +500,30 @@ pub(super) fn leaf_element(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("code");
+        let card_bg = cb.background.unwrap_or(theme.sunken);
         let mut header = row()
             .w_full()
             .px(cb.padding_x)
             .py(5.0)
             .items_center()
             .justify_between()
-            .fill(theme.ink.alpha(0.02))
+            .fill(card_bg)
             .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
             .child(
                 text(lang_label.to_owned())
                     .font(TextStyle::new(11.0, 520.0).lh(14.0).mono())
                     .color(theme.muted),
             );
+        if content_line_count >= 10 {
+            header = header.sticky_top(0.0).stuck_shadow(Shadow {
+                x: 0.0,
+                y: 1.0,
+                blur: 4.0,
+                spread: 0.0,
+                color: Color::BLACK.alpha(if theme.dark { 0.28 } else { 0.08 }),
+                inset: false,
+            });
+        }
         if let Some((doc_id, copy_body, is_copied)) = code_copy {
             let copy_label = if is_copied {
                 crate::i18n::tr("editor.copied_code")

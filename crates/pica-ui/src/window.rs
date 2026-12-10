@@ -99,6 +99,14 @@ pub(crate) fn sync_launcher_window_size(state: &mut WorkbenchState, window_key: 
 /// Builds the primary application and its shared-window lifecycle hooks.
 pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     crate::menus::install_rune_labels();
+    state.app._rest_hook_token = Some(crate::rich_islands::register_rest_hook(
+        state.app.islands.clone(),
+    ));
+    let perf_monitor = state.app.perf_monitor.clone();
+    let perf_ready = perf_monitor.clone();
+    let perf_obs = perf_monitor.clone();
+    let perf_gate = perf_monitor.gate();
+    let first_frame_ready = std::sync::Arc::clone(&state.app.first_frame_ready);
     let app_handle_slot = std::rc::Rc::clone(&state.app.app_handle);
     let keybindings = state.app.keybindings.borrow().clone();
     let initial_snapshot = crate::workbench_host::build_menu_snapshot(&state, MAIN_WINDOW_KEY);
@@ -141,6 +149,15 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         // ticks for seamless, uninterrupted scrolling without ease-in-out hiccups.
         .wheel_glide(true)
         .wheel_curve(rune::WheelCurve::FastStart)
+        .on_ready(move |_window_handle| {
+            first_frame_ready.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(age) = rune::process_age() {
+                perf_ready.record_ready_ms(age.as_secs_f64() * 1000.0);
+            }
+        })
+        .on_frame_observation_when(perf_gate, move |obs| {
+            perf_obs.record_observation(obs);
+        })
         .on_ime(input::ime::<WorkbenchState>)
         .on_key_capture(command_key_capture)
         .on_open_files(handle_open_files)

@@ -1547,13 +1547,27 @@ pub(crate) fn settle_math_and_layout(rt: &mut Runtime<WorkbenchState>) {
     while Instant::now() < deadline {
         rt.frame(1.0 / 60.0);
         let math_ready = rt.state.app.islands.math.is_settled();
+        let highlight_ready = rt.state.app.islands.highlight.is_settled();
+        let windows_ready = rt.state.windows.values().all(|w| {
+            !w.sub.workspace_stats.is_scanning()
+                && !w.sub.problems.is_any_scan_pending()
+                && w.sub.empty_stage_rx.is_none()
+                && w.sub.glossary_rx.is_none()
+                && w.sub.location_siblings_titles_rx.is_none()
+                && !w.sub.files_panel.has_pending_note_titles()
+                && !matches!(
+                    w.search_host.outline().phase(),
+                    crate::workspace_search::OutlinePhase::Loading
+                )
+        });
         let math_changed = rt.state.app.islands.math.poll();
-        if math_changed {
+        let highlight_changed = rt.state.app.islands.highlight.poll();
+        if math_changed || highlight_changed {
             rt.invalidate();
             settled_streak = 0;
             continue;
         }
-        if math_ready {
+        if math_ready && highlight_ready && windows_ready {
             settled_streak += 1;
             if settled_streak >= 3 {
                 break;

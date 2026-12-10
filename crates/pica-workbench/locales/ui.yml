@@ -34,6 +34,12 @@ menu:
   export:
     en: "Export…"
     zh-CN: "导出…"
+  print:
+    en: "Print…"
+    zh-CN: "打印…"
+  toggle_perf_monitor:
+    en: "Toggle Performance Monitor"
+    zh-CN: "切换性能监视器"
   rename_entry:
     en: "Rename File or Folder…"
     zh-CN: "重命名文件或文件夹…"
@@ -200,6 +206,33 @@ editor:
   oversized_block_notice:
     en: "Fast raw mode for oversized single block (%{kb} KiB) — lossless Rope intact"
     zh-CN: "超长单块快速模式（%{kb} KiB）— 原文 Rope 完整保留"
+  export_png:
+    en: "Export PNG"
+    zh-CN: "导出 PNG"
+  export_png_title:
+    en: "Save PNG Image"
+    zh-CN: "保存 PNG 图片"
+  export_png_saved:
+    en: "Exported PNG: %{path}"
+    zh-CN: "已导出 PNG：%{path}"
+  export_png_failed:
+    en: "PNG export failed: %{reason}"
+    zh-CN: "导出 PNG 失败：%{reason}"
+  print_unsupported:
+    en: "Printing is not supported in this environment."
+    zh-CN: "当前环境不支持系统打印。"
+  print_submitted:
+    en: "Sent document to system print dialog."
+    zh-CN: "已将文档发送至系统打印对话框。"
+  print_failed:
+    en: "Print failed: %{reason}"
+    zh-CN: "打印失败：%{reason}"
+  perf_monitor_enabled:
+    en: "Performance monitor enabled"
+    zh-CN: "已开启性能监视器"
+  perf_monitor_disabled:
+    en: "Performance monitor disabled"
+    zh-CN: "已关闭性能监视器"
 
 history:
   button:

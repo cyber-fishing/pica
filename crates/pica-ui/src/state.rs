@@ -774,6 +774,22 @@ impl WorkbenchState {
         Self::open_with_settings(root, crate::settings::in_memory_session(), true, None)
     }
 
+    /// Like [`Self::open_for_tests`], without starting an OS filesystem watcher so
+    /// deterministic perf/layout tests are insulated from delayed macOS FSEvents.
+    #[cfg(test)]
+    pub(crate) fn open_unwatched_for_tests(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
+        Self::open_with_settings_and_mode_watched(
+            root,
+            crate::settings::in_memory_session(),
+            true,
+            None,
+            crate::workbench_host::WindowSessionMode::Workspace,
+            true,
+            None,
+            false,
+        )
+    }
+
     /// Opens a workspace over a settings session backed by one explicit file,
     /// so save-persistence tests verify the durable write without touching the
     /// platform user configuration.
@@ -1001,13 +1017,45 @@ impl WorkbenchState {
         record_folder_recent: bool,
         record_file_recent: Option<std::path::PathBuf>,
     ) -> Result<Self, WorkbenchError> {
+        Self::open_with_settings_and_mode_watched(
+            root,
+            settings,
+            isolated,
+            single_instance,
+            mode,
+            record_folder_recent,
+            record_file_recent,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn open_with_settings_and_mode_watched(
+        root: impl AsRef<Path>,
+        settings: crate::settings::SharedSettings,
+        isolated: bool,
+        single_instance: Option<crate::ipc_mcp_host::SingleInstanceHost>,
+        mode: crate::workbench_host::WindowSessionMode,
+        record_folder_recent: bool,
+        record_file_recent: Option<std::path::PathBuf>,
+        watch_fs: bool,
+    ) -> Result<Self, WorkbenchError> {
         let applied = settings.borrow().applied().clone();
-        let workspace = crate::ipc_mcp_host::LiveWorkspace::open(
-            root.as_ref(),
-            WorkspaceConfig::default(),
-            crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
-            applied.mcp.allow_agent_review,
-        )?;
+        let workspace = if watch_fs {
+            crate::ipc_mcp_host::LiveWorkspace::open(
+                root.as_ref(),
+                WorkspaceConfig::default(),
+                crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
+                applied.mcp.allow_agent_review,
+            )?
+        } else {
+            crate::ipc_mcp_host::LiveWorkspace::open_unwatched(
+                root.as_ref(),
+                WorkspaceConfig::default(),
+                crate::ipc_mcp_host::map_write_mode(applied.mcp.write_mode),
+                applied.mcp.allow_agent_review,
+            )?
+        };
         let app = crate::workbench_host::AppSubsystems::new(&applied, isolated, single_instance);
         let mut window = WindowState::new_with_mode(
             &workspace,

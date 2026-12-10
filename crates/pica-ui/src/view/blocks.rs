@@ -271,7 +271,14 @@ pub(super) fn render_semantic_block(
                     ctx.key_prefix, block.index, leaf.index
                 )
             });
-            let math_el = block_math_element_styled_numbered(
+            let capture_key = format!(
+                "{}math-capture-b{}-{}",
+                ctx.key_prefix, block.index, leaf.index
+            );
+            let export_wkey = ctx.window_key.to_owned();
+            let export_cap_key = capture_key.clone();
+            let export_name = format!("formula-{}.png", block.index + 1);
+            let math_inner = block_math_element_styled_numbered(
                 &ctx.host.app.islands.math,
                 body,
                 theme,
@@ -281,21 +288,63 @@ pub(super) fn render_semantic_block(
                 eq_key,
                 Some(ctx.avail_width),
             )
-            .key(format!(
-                "{}{}",
-                ctx.key_prefix,
-                crate::document::indexed_leaf_key(block.index, leaf.index)
-            ))
-            .cursor(Cursor::Pointer)
-            .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                let k = WorkbenchState::event_key(tx).to_owned();
-                s.route(&k, |w| {
-                    if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
-                        w.select_buffer_range(at..at, false);
-                    }
-                });
-                tx.focus(EDITOR_KEY, false);
-            });
+            .key(capture_key);
+            let export_btn = row()
+                .key(format!(
+                    "{}math-export-png-b{}-{}",
+                    ctx.key_prefix, block.index, leaf.index
+                ))
+                .role("button")
+                .label(crate::i18n::tr("editor.export_png"))
+                .help(crate::i18n::tr("editor.export_png"))
+                .focusable(true)
+                .h(20.0)
+                .px(6.0)
+                .shrink_by(0.0)
+                .items_center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .hover(theme.hover)
+                .on_press_tx(move |_s: &mut WorkbenchState, tx| {
+                    crate::native_export::export_subtree_as_png(
+                        export_cap_key.clone(),
+                        export_name.clone(),
+                        export_wkey.clone(),
+                        tx,
+                    );
+                })
+                .child(
+                    text("PNG")
+                        .font(TextStyle::new(10.0, 520.0).lh(13.0).mono())
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                );
+            let math_el = row()
+                .key(format!(
+                    "{}{}",
+                    ctx.key_prefix,
+                    crate::document::indexed_leaf_key(block.index, leaf.index)
+                ))
+                .w_full()
+                .min_w(0.0)
+                .gap(4.0)
+                .items_center()
+                .child(
+                    el().grow(1.0)
+                        .min_w(0.0)
+                        .cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            let k = WorkbenchState::event_key(tx).to_owned();
+                            s.route(&k, |w| {
+                                if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
+                                    w.select_buffer_range(at..at, false);
+                                }
+                            });
+                            tx.focus(EDITOR_KEY, false);
+                        })
+                        .child(math_inner),
+                )
+                .child(export_btn);
             block_element = block_element.child(wrap_containers(
                 block.index,
                 block.range.start,
@@ -324,12 +373,15 @@ pub(super) fn render_semantic_block(
             let wkey_z = ctx.window_key.to_owned();
             let current_zoom = ctx.state.window.sub.mermaid_zoom.get(&dkey);
             let click_at = leaf.content_range.start;
+            let export_cap_key = format!("{dkey}-capture");
+            let export_wkey = ctx.window_key.to_owned();
+            let export_name = format!("diagram-{}.png", block.index + 1);
             let diagram = ctx
                 .host
                 .app
                 .islands
                 .mermaid
-                .render_zoomable_card_editable::<WorkbenchState>(
+                .render_zoomable_card_with_export::<WorkbenchState>(
                     &dkey,
                     &code,
                     theme,
@@ -347,6 +399,14 @@ pub(super) fn render_semantic_block(
                         let k = WorkbenchState::event_key(tx).to_owned();
                         s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
                         tx.focus(EDITOR_KEY, false);
+                    },
+                    move |_s, tx| {
+                        crate::native_export::export_subtree_as_png(
+                            export_cap_key.clone(),
+                            export_name.clone(),
+                            export_wkey.clone(),
+                            tx,
+                        );
                     },
                 );
             block_element = block_element.child(wrap_containers(

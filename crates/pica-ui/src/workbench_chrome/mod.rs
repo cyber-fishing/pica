@@ -192,39 +192,51 @@ pub(crate) fn activity_bar_view(
     let settings_open = window.settings_panel.is_open();
     let has_publish = plugins.enabled(plugin_ids::SITE_PUBLISHING);
 
-    let mut top = col().w_full().items_center().gap(4.0).pt(6.0);
-
-    top = top.child(activity_btn(
-        ACTIVITY_FILES_KEY,
-        &ICON_FILES,
-        tr("panels.files"),
-        !collapsed && active_tab == SidebarTab::Files,
-        theme,
+    let top_sig = (
+        state.app.locale.epoch(),
+        theme.cache_signature(),
+        collapsed,
+        active_tab,
+        window.search_open,
+        has_publish,
         window_key,
-        |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Files, tx),
-    ));
-    top = top.child(activity_btn(
-        ACTIVITY_SEARCH_KEY,
-        &ICON_SEARCH,
-        tr("panels.search"),
-        !collapsed && (active_tab == SidebarTab::Search || window.search_open),
-        theme,
-        window_key,
-        |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Search, tx),
-    ));
+    );
+    let top = rune::region_with(format!("activity-bar-top-{window_key}"), top_sig, || {
+        let mut top = col().w_full().items_center().gap(4.0).pt(6.0);
 
-    if has_publish {
-        top = top.child(el().w(16.0).h(1.0).my(4.0).fill(theme.rule.alpha(0.6)));
         top = top.child(activity_btn(
-            ACTIVITY_PUBLISH_KEY,
-            &ICON_PUBLISH,
-            tr("publish_center.panel"),
-            !collapsed && active_tab == SidebarTab::Publish,
+            ACTIVITY_FILES_KEY,
+            &ICON_FILES,
+            tr("panels.files"),
+            !collapsed && active_tab == SidebarTab::Files,
             theme,
             window_key,
-            |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Publish, tx),
+            |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Files, tx),
         ));
-    }
+        top = top.child(activity_btn(
+            ACTIVITY_SEARCH_KEY,
+            &ICON_SEARCH,
+            tr("panels.search"),
+            !collapsed && (active_tab == SidebarTab::Search || window.search_open),
+            theme,
+            window_key,
+            |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Search, tx),
+        ));
+
+        if has_publish {
+            top = top.child(el().w(16.0).h(1.0).my(4.0).fill(theme.rule.alpha(0.6)));
+            top = top.child(activity_btn(
+                ACTIVITY_PUBLISH_KEY,
+                &ICON_PUBLISH,
+                tr("publish_center.panel"),
+                !collapsed && active_tab == SidebarTab::Publish,
+                theme,
+                window_key,
+                |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Publish, tx),
+            ));
+        }
+        top
+    });
 
     let mut bottom = col().w_full().items_center().gap(6.0).pb(8.0);
     if plugins.enabled(plugin_ids::GITHUB) {
@@ -895,7 +907,7 @@ pub(crate) fn effective_surface(window: &crate::state::WindowState) -> ActiveSur
 /// (with Task Center + Notification Center popovers) and the preserved
 /// `document-status` / `status-message` notice region.
 pub(crate) fn status_bar_section(
-    _state: &WorkbenchState,
+    state: &WorkbenchState,
     window_view: &WindowView<'_>,
     window_key: &str,
     active: Option<DocumentId>,
@@ -964,14 +976,117 @@ pub(crate) fn status_bar_section(
     };
 
     let k_act = window_key.to_owned();
-    let rich_bar = status_bar_view::<WorkbenchState>(
-        &props,
-        &window.sub.tasks,
-        &window.sub.notifications,
-        theme,
-        overlays,
-        move |s, action, tx| dispatch_status_action(s, &k_act, action, tx),
-    );
+    let perf_pill = crate::perf_monitor::perf_hud_pill(&state.app.perf_monitor, theme);
+    let popovers_open = window.sub.tasks.is_open()
+        || window.sub.notifications.is_open()
+        || !window.sub.tasks.active().is_empty();
+    let rich_bar = if !popovers_open && perf_pill.is_none() {
+        let status_sig = {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            window_key.hash(&mut h);
+            state.app.locale.epoch().hash(&mut h);
+            theme.cache_signature().hash(&mut h);
+            props.viewport_width.to_bits().hash(&mut h);
+            props
+                .plugins
+                .enabled(pica_workbench::plugins::ids::FEISHU)
+                .hash(&mut h);
+            props
+                .plugins
+                .enabled(pica_workbench::plugins::ids::MARKDOWN_CHECKS)
+                .hash(&mut h);
+            props
+                .plugins
+                .enabled(pica_workbench::plugins::ids::AGENT_REVIEW)
+                .hash(&mut h);
+            props.problem_count.hash(&mut h);
+            props.review_pending_count.hash(&mut h);
+            std::mem::discriminant(&props.feishu_status).hash(&mut h);
+            if let Some(fs) = props.feishu_status {
+                std::mem::discriminant(&fs).hash(&mut h);
+            }
+            match props.target {
+                None => 0u8.hash(&mut h),
+                Some(ActiveTargetStatus::Editor {
+                    position,
+                    word_count,
+                }) => {
+                    1u8.hash(&mut h);
+                    position.line.hash(&mut h);
+                    position.column.hash(&mut h);
+                    word_count
+                        .map(|w| {
+                            (
+                                w.total.words,
+                                w.total.chars_no_ws,
+                                w.total.lines,
+                                w.total.reading_seconds,
+                                w.selected_words,
+                            )
+                        })
+                        .hash(&mut h);
+                }
+                Some(ActiveTargetStatus::Pdf(info)) => {
+                    2u8.hash(&mut h);
+                    info.page.hash(&mut h);
+                    info.page_count.hash(&mut h);
+                    std::mem::discriminant(&info.zoom).hash(&mut h);
+                    if let PdfZoomDisplay::Percent(pct) = info.zoom {
+                        pct.hash(&mut h);
+                    }
+                }
+                Some(ActiveTargetStatus::Media(kind)) => {
+                    3u8.hash(&mut h);
+                    std::mem::discriminant(&kind).hash(&mut h);
+                }
+            }
+            window.sub.tasks.unread_count().hash(&mut h);
+            window.sub.tasks.has_unread_failed().hash(&mut h);
+            window.sub.tasks.attention().hash(&mut h);
+            window.sub.notifications.len().hash(&mut h);
+            if let Some(n) = window.sub.notifications.prominent() {
+                std::mem::discriminant(&n.severity()).hash(&mut h);
+                n.summary().hash(&mut h);
+            }
+            h.finish()
+        };
+        rune::region_with(
+            format!("workbench-status-bar-region-{window_key}"),
+            status_sig,
+            || {
+                let mut empty_ov = Vec::new();
+                el().w_full().child(status_bar_view::<WorkbenchState>(
+                    &props,
+                    &window.sub.tasks,
+                    &window.sub.notifications,
+                    theme,
+                    &mut empty_ov,
+                    move |s, action, tx| dispatch_status_action(s, &k_act, action, tx),
+                ))
+            },
+        )
+    } else {
+        let base_bar = status_bar_view::<WorkbenchState>(
+            &props,
+            &window.sub.tasks,
+            &window.sub.notifications,
+            theme,
+            overlays,
+            move |s, action, tx| dispatch_status_action(s, &k_act, action, tx),
+        );
+        if let Some(pill) = perf_pill {
+            row()
+                .w_full()
+                .items_center()
+                .gap(6.0)
+                .fill(theme.canvas)
+                .child(el().grow(1.0).min_w(0.0).child(base_bar))
+                .child(el().pr(8.0).shrink_by(0.0).child(pill))
+        } else {
+            base_bar
+        }
+    };
 
     // Keep the semantic `document-status` / `status-message` ARIA surface at
     // zero height (no giant full-width bottom bar). Save feedback renders as a

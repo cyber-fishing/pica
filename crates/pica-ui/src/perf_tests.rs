@@ -72,7 +72,7 @@ fn open_live_runtime(content: &str, size: (f32, f32)) -> (TempDir, Runtime<Workb
     fs::create_dir(&root).unwrap();
     fs::write(root.join("perf.md"), content).unwrap();
 
-    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    let mut state = WorkbenchState::open_unwatched_for_tests(&root).unwrap();
     {
         let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
         let all = pica_workbench::plugins::all_plugins_enabled();
@@ -486,5 +486,103 @@ fn stylesheet_resolution_and_math_cst_pipeline_meet_throughput_budgets() {
     assert!(
         store.is_settled(),
         "warm MathStore cache hits must not schedule any background work"
+    );
+}
+
+#[test]
+fn rune_native_regions_perf_hud_sticky_and_png_export_audit_clean() {
+    let md = "\
+# Rune Native Features
+
+$$
+E = mc^2
+$$
+
+```mermaid
+flowchart LR
+  A[Start] --> B[End]
+```
+
+```typescript
+// 12 lines to activate El::sticky_top header bar
+interface Metrics {
+  fps: number;
+  memoHit: number;
+}
+function check(m: Metrics): boolean {
+  const ok = m.fps >= 60;
+  const hit = m.memoHit > 0.8;
+  const label = \"ready\";
+  console.log(label, ok, hit);
+  return ok && hit;
+}
+```
+
+| Col A | Col B |
+| --- | --- |
+| 1 | a |
+| 2 | b |
+| 3 | c |
+| 4 | d |
+| 5 | e |
+| 6 | f |
+";
+    let (_tmp, mut rt) = open_live_runtime(md, (1440.0, 900.0));
+    settle_math_and_layout(&mut rt);
+
+    // 1. Export PNG buttons mount cleanly on both display math and Mermaid cards.
+    let keys: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .collect();
+    assert!(
+        keys.iter().any(|k| k.starts_with("math-export-png-")),
+        "block math card must expose Export PNG button: {keys:?}"
+    );
+    assert!(
+        keys.iter()
+            .any(|k| k.ends_with("-export-png") && k.starts_with("mermaid-")),
+        "mermaid card must expose Export PNG button: {keys:?}"
+    );
+    audit_runtime(&rt).assert_clean("rune-native-features-default");
+
+    // 2. Toggle opt-in Perf Monitor HUD on and verify clean mount + unmount.
+    assert!(rt.find(crate::perf_monitor::PERF_HUD_KEY).is_none());
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::TogglePerfMonitor,
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.find(crate::perf_monitor::PERF_HUD_KEY).is_some(),
+        "TogglePerfMonitor must mount perf-monitor-hud in status bar"
+    );
+    audit_runtime(&rt).assert_clean("rune-native-features-perf-hud");
+
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::TogglePerfMonitor,
+            tx,
+        );
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(rt.find(crate::perf_monitor::PERF_HUD_KEY).is_none());
+
+    // 3. Re-render frames to exercise `rune::region_with` cache reuse and prove
+    // zero debug stale-region warnings across chrome regions.
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rune::memo::region_warnings().is_empty(),
+        "stale rune::region_with warnings detected: {:?}",
+        rune::memo::region_warnings()
     );
 }
