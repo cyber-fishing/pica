@@ -74,6 +74,7 @@ mod state;
 mod status_chrome;
 mod style_customizer;
 mod theme;
+mod usage_stats;
 mod view;
 mod window;
 mod workbench_chrome;

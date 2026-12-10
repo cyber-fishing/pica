@@ -204,6 +204,8 @@ pub(crate) struct AppSubsystems {
     pub(crate) last_font_families: Option<(String, String)>,
     /// Plan A: live in-memory Agent changeset store for inline Keep/Undo review.
     pub(crate) inline_review: crate::agent_inline_review::InlineReviewStore,
+    /// Local-only persistent usage duration, daily open frequency, and lifetime line/word tracker.
+    pub(crate) usage_tracker: crate::usage_stats::AppUsageTracker,
 }
 
 impl AppSubsystems {
@@ -254,6 +256,7 @@ impl AppSubsystems {
             quit_confirmation: QuitConfirmation::default(),
             last_font_families: None,
             inline_review: crate::agent_inline_review::InlineReviewStore::default(),
+            usage_tracker: crate::usage_stats::AppUsageTracker::load(isolated),
         }
     }
 
@@ -338,6 +341,12 @@ pub(crate) struct WindowSubsystems {
     pub(crate) local_history: crate::local_history::LocalHistoryStore,
     /// Transient modal state for the Local History Timeline & Three-View Diff overlay.
     pub(crate) history_ui: crate::local_history::LocalHistoryUiState,
+    /// Single-entry O(1) word/char/line cache for the active document status bar readout.
+    pub(crate) doc_word_stats: crate::usage_stats::DocWordStatsCache,
+    /// Per-document last observed `(lines, words)` for live edit-delta tracking.
+    pub(crate) doc_line_word_watermarks: BTreeMap<DocumentId, (u64, u64)>,
+    /// Non-blocking background workspace corpus, media, and disk-size scanner.
+    pub(crate) workspace_stats: crate::usage_stats::WorkspaceStatsHost,
     /// Document glossary blocks (`(DocumentId, block_index)`) currently expanded in Live/Reading view.
     pub(crate) expanded_glossary_blocks: BTreeSet<(DocumentId, usize)>,
     /// Cached workspace-level glossary entries parsed from `.pica-glossary.md`.
@@ -504,6 +513,9 @@ impl WindowSubsystems {
             definition_popover: None,
             local_history: crate::local_history::LocalHistoryStore::new(&root, isolated),
             history_ui: crate::local_history::LocalHistoryUiState::default(),
+            doc_word_stats: crate::usage_stats::DocWordStatsCache::default(),
+            doc_line_word_watermarks: BTreeMap::new(),
+            workspace_stats: crate::usage_stats::WorkspaceStatsHost::new(root.clone()),
             expanded_glossary_blocks: BTreeSet::new(),
             workspace_glossary: crate::definitions::load_workspace_glossary(&root),
             table_menu: TableMenuState::new(),
@@ -557,6 +569,7 @@ impl WindowSubsystems {
         self.recovery.start_async_scan(waker.clone());
         self.staged_open.install_waker(waker.clone());
         self.media_import.install_waker(waker.clone());
+        self.workspace_stats.install_waker(waker.clone());
         for pdf in self.pdf_tabs.values_mut() {
             pdf.install_waker(waker.clone());
         }
@@ -955,8 +968,16 @@ pub(crate) fn poll_all(
 
     if let Some(window) = state.windows.get_mut(window_key) {
         let now_inst = Instant::now();
+        state.app.usage_tracker.tick_activity(now_inst, false);
         changed |= window.search_host.drain(&state.workspace);
         changed |= window.settings_panel.poll();
+        if let Some(ws_stats) = window.sub.workspace_stats.poll().cloned() {
+            state
+                .app
+                .usage_tracker
+                .record_workspace_scan(state.workspace.root(), &ws_stats);
+            changed = true;
+        }
         if let Some(transition) = window.settings_panel.take_plugin_transition() {
             plugin_transition = Some(transition);
             changed = true;
@@ -987,6 +1008,57 @@ pub(crate) fn poll_all(
             window
                 .search_host
                 .schedule_outline(&state.workspace, active_path.as_ref(), active_rev);
+
+        // Keep cached active document word/line stats warm and record edit deltas.
+        if let Some(id) = active_id
+            && let Some(rev) = active_rev
+            && window.sub.doc_word_stats.peek(id, rev).is_none()
+            && let Some(doc) = state.workspace.document(id)
+        {
+            let stats = window
+                .sub
+                .doc_word_stats
+                .get_or_compute(id, rev, || doc.text().to_string());
+            let cur_lines = stats.lines as u64;
+            let cur_words = stats.words as u64;
+            if let Some((prev_lines, prev_words)) = window
+                .sub
+                .doc_line_word_watermarks
+                .insert(id, (cur_lines, cur_words))
+            {
+                let dl = cur_lines.saturating_sub(prev_lines);
+                let dw = cur_words.saturating_sub(prev_words);
+                if dl > 0 || dw > 0 {
+                    state.app.usage_tracker.record_edit_delta(dl, dw);
+                }
+            }
+        }
+
+        // Keep Settings -> Statistics snapshot fresh while Statistics (or All) is visible.
+        let stats_visible = window.settings_panel.is_open()
+            && matches!(
+                window.settings_panel.active_section(),
+                None | Some(crate::settings_sections::SettingsSection::Statistics)
+            );
+        if window.settings_panel.take_stats_refresh_requested() {
+            state.app.usage_tracker.tick_activity(now_inst, true);
+            window.sub.workspace_stats.refresh();
+            changed = true;
+        }
+        if stats_visible {
+            window.sub.workspace_stats.ensure_scanned();
+            let active_doc_name = active_path.as_ref().map(|p| p.file_name().to_owned());
+            let active_doc_stats = active_id
+                .zip(active_rev)
+                .and_then(|(id, rev)| window.sub.doc_word_stats.peek(id, rev));
+            let snap = state.app.usage_tracker.snapshot(
+                window.sub.workspace_stats.latest().cloned(),
+                window.sub.workspace_stats.is_scanning(),
+                active_doc_name,
+                active_doc_stats,
+            );
+            changed |= window.settings_panel.set_usage_insights(snap);
+        }
 
         // Synchronize active document media embeds, off-thread math CST pre-warming,
         // and Feishu link badge off-view so `view()` performs zero filesystem or scan I/O.
@@ -3403,6 +3475,9 @@ pub(crate) fn dispatch_status_action(
         StatusAction::ShowReview => {
             dispatch_command_effect(state, window_key, CommandEffect::OpenReview, tx);
         }
+        StatusAction::OpenStatistics => {
+            open_statistics_section(state, window_key, tx);
+        }
         StatusAction::SyncFeishu => {
             dispatch_feishu_command(state, window_key, FeishuCommand::Sync, None, tx);
         }
@@ -3934,6 +4009,7 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
         } else {
             window.sub.feishu.reload_links_async(&state.workspace);
         }
+        window.sub.workspace_stats.ensure_scanned();
     }
     if !has_open_tab && let Some(session) = pending {
         if !state.isolated && !rune::is_headless() {
@@ -7451,6 +7527,43 @@ pub(crate) fn inline_review_navigate(
     } else {
         false
     }
+}
+
+/// Opens Settings directly to the Usage & Workspace Statistics section and
+/// kicks off a fresh background workspace scan.
+pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &str, _tx: &mut Tx) {
+    state.app.usage_tracker.tick_activity(Instant::now(), true);
+    let Some(window) = state.windows.get_mut(window_key) else {
+        return;
+    };
+    window.sub.notifications.set_open(false);
+    window.sub.tasks.set_open(false);
+    window.sub.workspace_stats.refresh();
+    let active_id = window.pane.tabs().active();
+    let active_doc_name = active_id
+        .and_then(|id| state.workspace.document_path(id))
+        .map(|p| p.file_name().to_owned());
+    let active_doc_stats = active_id.and_then(|id| {
+        let doc = state.workspace.document(id)?;
+        Some(
+            window
+                .sub
+                .doc_word_stats
+                .get_or_compute(id, doc.revision(), || doc.text().to_string()),
+        )
+    });
+    let snap = state.app.usage_tracker.snapshot(
+        window.sub.workspace_stats.latest().cloned(),
+        window.sub.workspace_stats.is_scanning(),
+        active_doc_name,
+        active_doc_stats,
+    );
+    window.settings_panel.set_usage_insights(snap);
+    window
+        .settings_panel
+        .set_active_section(Some(crate::settings_sections::SettingsSection::Statistics));
+    window.settings_panel.set_open(true);
+    window.sub.active_surface = ActiveSurface::Settings;
 }
 
 /// Opens the Local History Timeline & Three-View Editorial Diff modal for the active document.

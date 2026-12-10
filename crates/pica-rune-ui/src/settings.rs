@@ -528,6 +528,8 @@ pub(crate) struct SettingsPanel {
     feishu_probe: FeishuProbeState,
     feishu_probe_cancel: Option<LarkCancelToken>,
     last_publish_summary: Option<String>,
+    usage_insights: crate::usage_stats::UsageInsightsSnapshot,
+    stats_refresh_requested: bool,
     async_tx: Sender<SettingsAsyncMessage>,
     async_rx: Receiver<SettingsAsyncMessage>,
     waker: Option<Waker>,
@@ -607,6 +609,8 @@ impl SettingsPanel {
             feishu_probe: FeishuProbeState::Idle,
             feishu_probe_cancel: None,
             last_publish_summary: None,
+            usage_insights: crate::usage_stats::UsageInsightsSnapshot::default(),
+            stats_refresh_requested: false,
             async_tx,
             async_rx,
             waker: None,
@@ -614,6 +618,34 @@ impl SettingsPanel {
             error: None,
             status: None,
         }
+    }
+
+    /// Latest read-only usage & workspace statistics snapshot for the Statistics section.
+    pub(crate) fn usage_insights(&self) -> &crate::usage_stats::UsageInsightsSnapshot {
+        &self.usage_insights
+    }
+
+    /// Replaces the displayed usage & workspace statistics snapshot, returning
+    /// `true` only when visible content changed.
+    pub(crate) fn set_usage_insights(
+        &mut self,
+        snapshot: crate::usage_stats::UsageInsightsSnapshot,
+    ) -> bool {
+        if self.usage_insights == snapshot {
+            return false;
+        }
+        self.usage_insights = snapshot;
+        true
+    }
+
+    /// Flags that the user clicked Refresh inside Settings → Statistics.
+    pub(crate) fn request_stats_refresh(&mut self) {
+        self.stats_refresh_requested = true;
+    }
+
+    /// Consumes a pending Statistics refresh request, if any.
+    pub(crate) fn take_stats_refresh_requested(&mut self) -> bool {
+        std::mem::take(&mut self.stats_refresh_requested)
     }
 
     /// Installs the Rune waker for background health, update, and Feishu probes.
@@ -1771,6 +1803,14 @@ pub(crate) fn view<S: 'static>(
             crate::settings_sections::plugins_section(panel, theme, Rc::clone(&lens))
                 .key("settings-card-plugins"),
         );
+    }
+    if show(SettingsSection::Statistics) {
+        let stats_lens = Rc::clone(&lens);
+        body = body.child(crate::usage_stats::statistics_section_view(
+            panel.usage_insights(),
+            theme,
+            move |host| stats_lens(host).request_stats_refresh(),
+        ));
     }
     if show(SettingsSection::About) {
         body = body.child(

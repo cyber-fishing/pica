@@ -936,6 +936,18 @@ status:
   position:
     en: "Ln %{line}, Col %{column}"
     zh-CN: "第 %{line} 行，第 %{column} 列"
+  word_count_short:
+    en: "%{count} words"
+    zh-CN: "%{count} 字"
+  word_count_with_read:
+    en: "%{count} words · %{read}"
+    zh-CN: "%{count} 字 · 约 %{read}"
+  word_count_selected:
+    en: "%{selected} / %{total} words"
+    zh-CN: "已选 %{selected} / %{total} 字"
+  word_count_tooltip:
+    en: "%{words} words · %{chars} chars · %{lines} lines · ~%{read} read (click for Statistics)"
+    zh-CN: "%{words} 字 · %{chars} 字符 · %{lines} 行 · 预计阅读 %{read}（点击查看详细统计）"
   workspace_problems:
     en: "Workspace Problems"
     zh-CN: "工作区问题"
@@ -4680,3 +4692,125 @@ definitions:
   missing_body:
     en: "No definition body found."
     zh-CN: "未找到定义正文。"
+
+stats:
+  nav_label:
+    en: "Statistics"
+    zh-CN: "数据统计"
+  section_title:
+    en: "Usage & Workspace Statistics"
+    zh-CN: "使用时间与工作区统计"
+  section_description:
+    en: "Local-only summary of lines processed, word volume, reading time, active usage frequency, media assets, and workspace size."
+    zh-CN: "纯本地统计：累计处理行数、全库字数与阅读时长、软件使用时长与每日打开频率、媒体资产及工作区大小。"
+  refresh:
+    en: "Refresh"
+    zh-CN: "刷新"
+  scanning:
+    en: "Scanning workspace…"
+    zh-CN: "正在扫描工作区…"
+  kpi_lines_title:
+    en: "Lines Processed"
+    zh-CN: "处理数据量"
+  lines_value:
+    en: "%{n} lines"
+    zh-CN: "%{n} 行"
+  kpi_lines_sub:
+    en: "Current workspace: %{ws_lines} Markdown lines across %{files} notes"
+    zh-CN: "当前工作区 Markdown 共 %{ws_lines} 行 · %{files} 篇笔记"
+  kpi_words_title:
+    en: "Words & Reading Time"
+    zh-CN: "阅读与字数统计"
+  words_wan:
+    en: "%{n}k words"
+    zh-CN: "%{n} 万字"
+  words_exact:
+    en: "%{n} words"
+    zh-CN: "%{n} 字"
+  kpi_words_sub:
+    en: "Est. %{read} to read · Lifetime %{lifetime}"
+    zh-CN: "全库预计阅读 %{read} · 累计经手 %{lifetime}"
+  kpi_usage_title:
+    en: "Usage Time & Frequency"
+    zh-CN: "使用时长与频率"
+  kpi_usage_sub:
+    en: "%{freq}/day · %{opens} opens across %{days} active days"
+    zh-CN: "日均打开 %{freq} 次 · 累计 %{opens} 次 · 活跃 %{days} 天"
+  kpi_size_title:
+    en: "Workspace Size"
+    zh-CN: "工作区仓库大小"
+  kpi_size_sub:
+    en: "Notes %{md} · Media %{media} · .git %{git}"
+    zh-CN: "笔记 %{md} · 媒体 %{media} · .git %{git}"
+  active_doc_title:
+    en: "Current Document"
+    zh-CN: "当前文档统计"
+  doc_words:
+    en: "Words"
+    zh-CN: "字数"
+  doc_chars:
+    en: "Characters"
+    zh-CN: "非空字符"
+  doc_lines:
+    en: "Lines"
+    zh-CN: "行数"
+  doc_reading:
+    en: "Reading Time"
+    zh-CN: "预计阅读"
+  daily_frequency_title:
+    en: "Daily Open Frequency (Last 7 Days)"
+    zh-CN: "近 7 天打开频率"
+  today_summary:
+    en: "Today: %{opens} opens · %{duration}"
+    zh-CN: "今日打开 %{opens} 次 · 已使用 %{duration}"
+  media_title:
+    en: "Media Assets & Storage"
+    zh-CN: "媒体资源与存储分布"
+  media_summary:
+    en: "%{count} media files · %{size}"
+    zh-CN: "共 %{count} 个媒体文件 · %{size}"
+  media_images:
+    en: "Images"
+    zh-CN: "图片"
+  media_videos:
+    en: "Videos"
+    zh-CN: "视频"
+  media_audio:
+    en: "Audio"
+    zh-CN: "音频"
+  media_pdfs:
+    en: "PDFs"
+    zh-CN: "PDF"
+  workspace_storage_title:
+    en: "Workspace Breakdown"
+    zh-CN: "工作区体积构成"
+  total_files_size:
+    en: "%{files} files · %{size}"
+    zh-CN: "共 %{files} 个文件 · %{size}"
+  storage_markdown:
+    en: "Markdown"
+    zh-CN: "Markdown"
+  storage_media:
+    en: "Media"
+    zh-CN: "媒体"
+  storage_other:
+    en: "Other"
+    zh-CN: "其他"
+  storage_git:
+    en: ".git"
+    zh-CN: ".git"
+  duration_zero:
+    en: "0 min"
+    zh-CN: "0 分钟"
+  duration_under_min:
+    en: "< 1 min"
+    zh-CN: "不足 1 分钟"
+  duration_mins:
+    en: "%{m} min"
+    zh-CN: "%{m} 分钟"
+  duration_hours:
+    en: "%{h}h"
+    zh-CN: "%{h} 小时"
+  duration_hours_mins:
+    en: "%{h}h %{m}m"
+    zh-CN: "%{h} 小时 %{m} 分钟"

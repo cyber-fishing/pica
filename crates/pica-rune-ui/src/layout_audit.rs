@@ -3089,3 +3089,113 @@ fn local_history_timeline_three_view_diff_and_hunk_restore_pass_audit() {
         v2
     );
 }
+
+#[test]
+fn status_word_count_and_statistics_dashboard_pass_audit() {
+    let md = "# 数据统计验收\n\n这是一段用于验证底部状态栏字数统计和阅读时间估算的中文与 English 混排正文。\n\n第二段包含更多内容，让工作区统计与当前文档统计都清晰可见。\n";
+    let (tmp, state) = make_audit_workspace(&[("notes.md", md)], "notes.md", |_| {});
+    let ws_root = tmp.path().join("workspace");
+    fs::create_dir_all(ws_root.join("assets")).unwrap();
+    fs::write(ws_root.join("assets/photo.png"), vec![1_u8; 4096]).unwrap();
+    fs::write(ws_root.join("assets/clip.mp4"), vec![2_u8; 8192]).unwrap();
+    fs::write(ws_root.join("assets/voice.mp3"), vec![3_u8; 2048]).unwrap();
+    fs::write(ws_root.join("assets/doc.pdf"), vec![4_u8; 6144]).unwrap();
+
+    let mut rt = boot_strict(state, (1280.0, 900.0), true);
+    rt.frame(1.0 / 60.0);
+
+    // 1. Bottom status bar renders clickable live word count chip.
+    let wc_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("status-word-count"))
+        .expect("status-word-count must mount in bottom status bar");
+    assert!(
+        wc_el.rect[2] > 30.0 && wc_el.rect[3] >= 16.0,
+        "status-word-count must have visible dimensions: {:?}",
+        wc_el.rect
+    );
+    audit_runtime(&rt).assert_clean("status-bar-word-count-dark");
+
+    // 2. Active text selection updates the status bar chip to selected/total.
+    let start = pica_buffer::BufferOffset::new(0);
+    let end = pica_buffer::BufferOffset::new("# 数据统计验收".len());
+    rt.update(|s, _| {
+        s.select_buffer_range(start..end, false);
+    });
+    rt.frame(1.0 / 60.0);
+    let has_selected_ratio = rt.elements().iter().any(|e| {
+        !e.exiting
+            && e.path.contains("status-word-count")
+            && e.text.as_deref().is_some_and(|t| t.contains('/'))
+    });
+    assert!(
+        has_selected_ratio,
+        "selecting text must update status-word-count to show selected / total"
+    );
+
+    // 3. Clicking status-word-count opens Settings -> Statistics dashboard.
+    rt.click("status-word-count");
+    for _ in 0..25 {
+        rt.frame(1.0 / 60.0);
+        if rt
+            .state
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .and_then(|w| w.sub.workspace_stats.latest())
+            .is_some()
+        {
+            rt.frame(1.0 / 60.0);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let elems = rt.elements();
+    for required_key in [
+        "settings-card-statistics",
+        "stats-kpi-lines",
+        "stats-kpi-words",
+        "stats-kpi-usage",
+        "stats-kpi-size",
+        "stats-active-doc-card",
+        "stats-frequency-card",
+        "stats-media-storage-card",
+        "stats-media-images",
+        "stats-media-videos",
+    ] {
+        assert!(
+            elems
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(required_key)),
+            "Statistics dashboard missing expected element `{required_key}`"
+        );
+    }
+    let ws = rt
+        .state
+        .windows
+        .get(MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .workspace_stats
+        .latest()
+        .expect("background workspace scan must complete");
+    assert_eq!(ws.markdown_files, 1);
+    assert_eq!(ws.images.count, 1);
+    assert_eq!(ws.videos.count, 1);
+    assert_eq!(ws.audio.count, 1);
+    assert_eq!(ws.pdfs.count, 1);
+    assert!(ws.total_bytes > 20_000);
+    audit_runtime(&rt).assert_clean("statistics-dashboard-dark");
+
+    // 4. Verify Light mode layout audit on the Statistics dashboard too.
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .set_theme(pica_settings::ThemeSetting::Light);
+    });
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("statistics-dashboard-light");
+}

@@ -46,6 +46,8 @@ pub(crate) enum SettingsSection {
     Keybindings,
     /// Official bundled plugins and plugin-specific settings.
     Plugins,
+    /// Usage duration, daily frequency, corpus volume, media, and workspace size insights.
+    Statistics,
     /// App version, control-plane status, and manual release update check.
     About,
 }
@@ -53,7 +55,7 @@ pub(crate) enum SettingsSection {
 impl SettingsSection {
     /// Display order (Appearance & Typography first so above-the-fold controls
     /// remain immediately reachable when viewing all sections).
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Appearance,
         Self::Typography,
         Self::General,
@@ -63,6 +65,7 @@ impl SettingsSection {
         Self::Export,
         Self::Keybindings,
         Self::Plugins,
+        Self::Statistics,
         Self::About,
     ];
 
@@ -79,6 +82,7 @@ impl SettingsSection {
             Self::Export => "settings.section_export",
             Self::Keybindings => "keybindings.section_title",
             Self::Plugins => "settings.section_plugins",
+            Self::Statistics => "stats.nav_label",
             Self::About => "settings.section_about",
         })
     }
@@ -96,6 +100,7 @@ impl SettingsSection {
             Self::Export => "settings-nav-export",
             Self::Keybindings => "settings-nav-keybindings",
             Self::Plugins => "settings-nav-plugins",
+            Self::Statistics => "settings-nav-statistics",
             Self::About => "settings-nav-about",
         }
     }
@@ -118,6 +123,9 @@ impl SettingsSection {
             Self::Keybindings => "keybindings shortcut hotkey rebind 快捷键 绑定",
             Self::Plugins => {
                 "plugins extensions feishu lark mermaid math pdf media git github publish review 插件 扩展 飞书 审阅"
+            }
+            Self::Statistics => {
+                "statistics stats usage words lines reading time frequency media images videos audio pdf size workspace repository 统计 字数 行数 阅读时间 使用时长 频率 媒体 图片 视频 音频 仓库大小 工作区大小"
             }
             Self::About => "about version update release github cli skill 关于 版本 更新 命令行",
         }

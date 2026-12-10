@@ -43,6 +43,8 @@ pub(crate) const STATUS_REVIEW_KEY: &str = "status-review";
 pub(crate) const STATUS_FEISHU_KEY: &str = "status-feishu";
 /// Element key of the editor cursor position readout.
 pub(crate) const STATUS_POSITION_KEY: &str = "status-position";
+/// Element key of the clickable live document word count chip.
+pub(crate) const STATUS_WORD_COUNT_KEY: &str = "status-word-count";
 /// Element key of the clickable PDF page button.
 pub(crate) const STATUS_PDF_KEY: &str = "status-pdf";
 /// Element key of the clickable PDF zoom-cycle button.
@@ -1104,6 +1106,8 @@ pub(crate) enum ActiveTargetStatus {
     Editor {
         /// 1-based scalar line and column via [`pica_workbench::line_column`].
         position: LineColumn,
+        /// Live cached word/character/reading-time count for the active document.
+        word_count: Option<crate::usage_stats::ActiveDocWordCount>,
     },
     /// Read-only PDF tab (`pdf_reader` plugin).
     Pdf(PdfStatusInfo),
@@ -1117,7 +1121,17 @@ impl ActiveTargetStatus {
     pub(crate) fn from_editor_rope(rope: &Rope, caret: BufferOffset) -> Self {
         Self::Editor {
             position: line_column(rope, caret),
+            word_count: None,
         }
+    }
+
+    /// Attaches live document word count statistics to an editor status readout.
+    #[must_use]
+    pub(crate) fn with_word_count(mut self, wc: crate::usage_stats::ActiveDocWordCount) -> Self {
+        if let Self::Editor { word_count, .. } = &mut self {
+            *word_count = Some(wc);
+        }
+        self
     }
 }
 
@@ -1160,6 +1174,8 @@ pub(crate) enum StatusAction {
     ShowProblems,
     /// Open or focus the Agent Review Center page.
     ShowReview,
+    /// Open Settings directly to the Usage & Workspace Statistics section.
+    OpenStatistics,
     /// Trigger Feishu sync for the active linked note.
     SyncFeishu,
     /// Open the PDF Go-to-Page dialog.
@@ -1244,7 +1260,7 @@ pub(crate) fn status_bar_view<S: 'static>(
     bar = bar.child(notice_summary_slot(notices, theme, &kit, on_action.clone()));
 
     if let Some(target) = props.target {
-        bar = append_target_controls(bar, target, theme, &kit, on_action.clone());
+        bar = append_target_controls(bar, target, compact, theme, &kit, on_action.clone());
     }
 
     if props.plugins.enabled(MARKDOWN_CHECKS) {
@@ -1445,12 +1461,25 @@ fn notice_summary_slot<S: 'static>(
 fn append_target_controls<S: 'static>(
     mut bar: El,
     target: ActiveTargetStatus,
+    compact: bool,
     theme: WorkbenchTheme,
     kit: &Kit,
     on_action: impl Fn(&mut S, StatusAction, &mut Tx) + 'static,
 ) -> El {
     match target {
-        ActiveTargetStatus::Editor { position } => {
+        ActiveTargetStatus::Editor {
+            position,
+            word_count,
+        } => {
+            if let Some(wc) = word_count {
+                bar = bar.child(crate::usage_stats::status_word_count_chip(
+                    STATUS_WORD_COUNT_KEY,
+                    wc,
+                    compact,
+                    theme,
+                    move |s: &mut S, tx| on_action(s, StatusAction::OpenStatistics, tx),
+                ));
+            }
             let pos_label = i18n_text(
                 "status.position",
                 &[

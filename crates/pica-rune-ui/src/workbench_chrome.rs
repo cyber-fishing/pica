@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use pica_buffer::TextSource as _;
 use pica_settings::PluginSettings;
 use pica_workbench::actions::ActionTarget;
 use pica_workbench::plugins::ids as plugin_ids;
@@ -1420,8 +1421,25 @@ pub(crate) fn status_bar_section(
     let target = match &surface {
         ActiveSurface::Document => active.and_then(|id| {
             let (doc, pane) = window_view.document_and_pane(id)?;
-            let caret = pane.selections().primary().head;
-            Some(ActiveTargetStatus::from_editor_rope(doc.text(), caret))
+            let primary = pane.selections().primary();
+            let caret = primary.head;
+            let total = window
+                .sub
+                .doc_word_stats
+                .peek(id, doc.revision())
+                .unwrap_or_else(|| crate::usage_stats::count_text_stats(&doc.text().to_string()));
+            let selected_words = (!primary.is_empty()).then(|| {
+                let slice = doc.text().slice(primary.range());
+                crate::usage_stats::count_text_stats(slice.as_ref()).words
+            });
+            Some(
+                ActiveTargetStatus::from_editor_rope(doc.text(), caret).with_word_count(
+                    crate::usage_stats::ActiveDocWordCount {
+                        total,
+                        selected_words,
+                    },
+                ),
+            )
         }),
         ActiveSurface::Pdf(path) => window.sub.pdf_tabs.get(path).map(|pdf| {
             let zoom = match pdf.zoom() {
