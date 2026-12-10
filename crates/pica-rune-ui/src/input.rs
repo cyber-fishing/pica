@@ -265,11 +265,11 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     } else {
         match &event.key {
             Key::Text(text) if !has_shortcut_modifier && !text.is_empty() => {
-                state.insert_text(text)
+                state.smart_insert_text(text)
             }
             Key::Enter | Key::Backspace | Key::Delete if has_shortcut_modifier => false,
-            Key::Enter => state.enter(),
-            Key::Backspace => state.backspace(),
+            Key::Enter => state.enter_interactive(event.mods.shift),
+            Key::Backspace => state.smart_backspace(),
             Key::Delete => state.delete_forward(),
             Key::Left | Key::Right
                 if event.mods.cmd || event.mods.alt || event.mods.ctrl || event.mods.logo =>

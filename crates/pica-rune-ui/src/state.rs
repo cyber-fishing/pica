@@ -1404,12 +1404,73 @@ impl WindowViewMut<'_> {
         self.edit(|document, pane| commands::insert_text(document, pane, text))
     }
 
+    /// Interactive typing with selection wrapping, closing-delimiter skip-over,
+    /// and smart auto-pairing (freezes automatically during IME composition).
+    pub fn smart_insert_text(&mut self, text: &str) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
+        self.ime_cancel();
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        let Some(pane_id) = self.window.active_pane_id(id) else {
+            return false;
+        };
+        let decision = self.workspace.document(id).and_then(|doc| {
+            doc.pane(pane_id)
+                .and_then(|p| commands::smart_insert_text(doc, p, text))
+        });
+        match decision {
+            Some(commands::SmartInput::Edit(tx)) => self.edit(|_, _| Some(tx)),
+            Some(commands::SmartInput::MoveCaret(at)) => {
+                if let Some(doc) = self.workspace.document_mut(id)
+                    && let Some(pane) = doc.pane_mut(pane_id)
+                {
+                    pane.set_selections(SelectionSet::caret(at));
+                    self.sync_table_menu(id);
+                    return true;
+                }
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Applies Pica's Enter command (with tactile 2D table row advance / append
+    /// when pressing plain Enter inside a rendered table cell).
+    pub fn enter_interactive(&mut self, shift: bool) -> bool {
+        if self.is_read_only() {
+            return false;
+        }
+        if !shift
+            && self.projection().is_some_and(ProjectionPolicy::is_rendered)
+            && let Some(id) = self.active_document()
+            && let Some(pane_id) = self.window.active_pane_id(id)
+            && let Some(doc) = self.workspace.document_mut(id)
+            && matches!(
+                crate::rich_islands::table::table_enter_row(doc, pane_id),
+                Ok(true)
+            )
+        {
+            self.note_document_mutated(id);
+            return true;
+        }
+        self.enter()
+    }
+
     /// Applies Pica's Enter command to the active pane.
     pub fn enter(&mut self) -> bool {
         self.edit(commands::enter)
     }
 
+    /// Applies Pica's pair-aware structure-aware Backspace command.
+    pub fn smart_backspace(&mut self) -> bool {
+        self.edit(commands::smart_backspace)
+    }
+
     /// Applies Pica's structure-aware Backspace command to the active pane.
+    #[cfg(test)]
     pub fn backspace(&mut self) -> bool {
         self.edit(commands::backspace)
     }
@@ -1492,16 +1553,19 @@ impl WindowViewMut<'_> {
         let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
+        let is_live_table = self.projection().is_some_and(ProjectionPolicy::is_rendered);
         if let Some(document) = self.workspace.document_mut(id) {
-            let dir = if shift {
-                pica_editor::TableNavigation::Previous
+            let nav_result = if is_live_table {
+                crate::rich_islands::table::table_tab_or_append_row(document, pane_id, shift)
             } else {
-                pica_editor::TableNavigation::Next
+                let dir = if shift {
+                    pica_editor::TableNavigation::Previous
+                } else {
+                    pica_editor::TableNavigation::Next
+                };
+                crate::rich_islands::table::navigate_table(document, pane_id, dir)
             };
-            if matches!(
-                crate::rich_islands::table::navigate_table(document, pane_id, dir),
-                Ok(true)
-            ) {
+            if matches!(nav_result, Ok(true)) {
                 self.note_document_mutated(id);
                 return true;
             }

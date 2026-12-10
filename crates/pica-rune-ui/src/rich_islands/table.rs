@@ -574,6 +574,103 @@ pub(crate) fn navigate_table(
     Ok(true)
 }
 
+/// Tactile `Tab` / `Shift+Tab` inside a Live 2D table: pressing `Tab` in the
+/// bottom-right cell appends a fresh blank row and lands the caret in its first
+/// cell; every other cell delegates to [`navigate_table`].
+pub(crate) fn table_tab_or_append_row(
+    document: &mut DocumentSession,
+    pane: PaneId,
+    shift: bool,
+) -> Result<bool, SessionError> {
+    if !shift
+        && let Some(pane_state) = document.pane(pane)
+        && pane_state.selections().selections().len() == 1
+        && pane_state.selections().primary().is_empty()
+    {
+        let head = pane_state.selections().primary().head;
+        if let Some(table) = TableView::at(document.syntax(), head)
+            && let Some((row, col)) = table.cell_at(head)
+        {
+            let total_rows = table.body_row_count() + 1;
+            let cols = table.display_column_count();
+            if cols > 0 && row + 1 == total_rows && col + 1 == cols {
+                let table_start = table.range().start;
+                if apply_table_op_at(
+                    document,
+                    pane,
+                    table_start,
+                    &TableOp::InsertRow { at: total_rows },
+                )
+                .is_ok()
+                {
+                    let _ = enter_table_cell(document, pane, table_start, total_rows, 0);
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    let dir = if shift {
+        TableNavigation::Previous
+    } else {
+        TableNavigation::Next
+    };
+    navigate_table(document, pane, dir)
+}
+
+/// Tactile `Enter` inside a Live 2D table cell: moves to the cell directly below,
+/// appends a new blank row when pressing `Enter` on a non-empty last row, or exits
+/// cleanly after the table when the last body row is already blank.
+pub(crate) fn table_enter_row(
+    document: &mut DocumentSession,
+    pane: PaneId,
+) -> Result<bool, SessionError> {
+    let Some(pane_state) = document.pane(pane) else {
+        return Err(SessionError::UnknownPane(pane));
+    };
+    let primary = pane_state.selections().primary();
+    if pane_state.selections().selections().len() != 1 || !primary.is_empty() {
+        return Ok(false);
+    }
+    let head = primary.head;
+    let Some(table) = TableView::at(document.syntax(), head) else {
+        return Ok(false);
+    };
+    let Some((row, col)) = table.cell_at(head) else {
+        return Ok(false);
+    };
+    let total_rows = table.body_row_count() + 1;
+    let table_start = table.range().start;
+    if row + 1 < total_rows {
+        return enter_table_cell(document, pane, table_start, row + 1, col);
+    }
+    let cols = table.display_column_count();
+    let last_row_empty = row > 0
+        && (0..cols).all(|c| {
+            table
+                .cell_range(row, c)
+                .is_none_or(|r| document.text().slice(r).trim().is_empty())
+        });
+    if last_row_empty {
+        let after_table = table.range().end;
+        if let Some(state) = document.pane_mut(pane) {
+            state.set_selections(SelectionSet::caret(after_table));
+        }
+        return Ok(true);
+    }
+    if apply_table_op_at(
+        document,
+        pane,
+        table_start,
+        &TableOp::InsertRow { at: total_rows },
+    )
+    .is_ok()
+    {
+        let _ = enter_table_cell(document, pane, table_start, total_rows, 0);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn apply_table_move(
     document: &mut DocumentSession,
     pane: PaneId,
@@ -1817,5 +1914,37 @@ mod tests {
                 "table cell formula `{expected}` must render as inline img widget; got {imgs:?}"
             );
         }
+    }
+
+    #[test]
+    fn table_tab_appends_row_and_enter_navigates_appends_or_exits() {
+        let md = "| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+        let mut doc = DocumentSession::new(
+            Rope::from(md),
+            BufferMetadata::default(),
+            DialectFlags::pica(),
+        );
+        let pane = doc.attach_pane();
+        let table_start = BufferOffset::ZERO;
+
+        // Place caret in bottom-right cell (row 1, col 1) -> Tab appends row 2 & enters (2, 0).
+        assert!(enter_table_cell(&mut doc, pane, table_start, 1, 1).unwrap());
+        assert!(table_tab_or_append_row(&mut doc, pane, false).unwrap());
+        let table = TableView::at(doc.syntax(), table_start).expect("table");
+        assert_eq!(table.body_row_count(), 2);
+        let head = doc.pane(pane).unwrap().selections().primary().head;
+        assert_eq!(table.cell_at(head), Some((2, 0)));
+
+        // Row 2 is blank -> Enter exits cleanly past the table!
+        assert!(table_enter_row(&mut doc, pane).unwrap());
+        let after_exit = doc.pane(pane).unwrap().selections().primary().head;
+        assert_eq!(after_exit, table.range().end);
+
+        // From header (0, 1) -> Enter moves down to (1, 1).
+        assert!(enter_table_cell(&mut doc, pane, table_start, 0, 1).unwrap());
+        assert!(table_enter_row(&mut doc, pane).unwrap());
+        let table2 = TableView::at(doc.syntax(), table_start).expect("table");
+        let head2 = doc.pane(pane).unwrap().selections().primary().head;
+        assert_eq!(table2.cell_at(head2), Some((1, 1)));
     }
 }
