@@ -496,6 +496,9 @@ pub(crate) fn dispatch_result_action(
             ResultAction::OpenDocument(path) => {
                 let _ = open_workspace_path(state, window_key, &path, false, tx);
             }
+            ResultAction::OpenReview => {
+                dispatch_status_action(state, window_key, StatusAction::ShowReview, tx);
+            }
             ResultAction::RetryTask(TaskKind::Export) => open_export_for_active(state, window_key),
             ResultAction::RetryTask(TaskKind::SiteExport) => {
                 start_site_export(state, window_key, tx)

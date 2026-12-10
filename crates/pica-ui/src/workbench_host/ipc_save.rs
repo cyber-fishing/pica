@@ -30,6 +30,7 @@ pub(crate) fn save_active_document_with_feedback(
         if let Some(window) = state.windows.get_mut(window_key) {
             if !is_dirty_or_err {
                 let flash_until = tx.clock() + DOC_FLASH_SECS;
+                window.sub.toasts.dismiss_top_center(tx.clock(), Some(tx));
                 window.sub.doc_flash = Some(DocActionFlash {
                     doc_id,
                     kind: DocFlashKind::Saved,
@@ -54,6 +55,7 @@ pub(crate) fn save_active_document_with_feedback(
                 window.sub.autosave.clear_failure(doc_id);
                 window.sub.save_errors.remove(&doc_id);
                 let flash_until = tx.clock() + DOC_FLASH_SECS;
+                window.sub.toasts.dismiss_top_center(tx.clock(), Some(tx));
                 window.sub.doc_flash = Some(DocActionFlash {
                     doc_id,
                     kind: DocFlashKind::Saved,
@@ -190,6 +192,47 @@ pub(crate) fn drain_live_workspace_effects(
                         detail: msg.clone(),
                     });
                 window.sub.toasts.push_error(msg, now_clock, Some(tx));
+            } else if let pica_buffer::TransactionOrigin::Agent { client } = &change.origin
+                && let Some(window) = state.windows.get_mut(window_key)
+            {
+                let actor = pica_workbench::tasks::TaskActor::Agent(
+                    (!client.trim().is_empty()).then(|| client.trim().to_owned()),
+                );
+                let file_name = change.path.file_name().to_owned();
+                let title = crate::i18n::text(
+                    "tasks.agent_edit_title",
+                    &[("file".to_owned(), file_name.clone())],
+                    &format!("Edited {file_name}"),
+                );
+                let edit_count = change.edits.len().max(1);
+                let detail = crate::i18n::text(
+                    "tasks.agent_edit_detail",
+                    &[("count".to_owned(), edit_count.to_string())],
+                    &format!("{edit_count} change(s)"),
+                );
+                let actions = if change.in_memory_only {
+                    vec![TaskActionPayload::open_review()]
+                } else {
+                    vec![TaskActionPayload::open_document(change.path.as_str())]
+                };
+                window.sub.tasks.record_completed_with_actor(
+                    TaskKind::Agent,
+                    TaskScope::Document(change.document),
+                    actor.clone(),
+                    title.clone(),
+                    Completion::Succeeded,
+                    detail,
+                    Vec::new(),
+                    actions,
+                    true,
+                );
+                let actor_label = crate::status_chrome::task_actor_label(&actor);
+                window.sub.doc_flash = None;
+                window.sub.toasts.push_info(
+                    format!("{actor_label} · {title}"),
+                    now_clock,
+                    Some(tx),
+                );
             }
         }
         tx.wake_at(now_clock + 5.05);

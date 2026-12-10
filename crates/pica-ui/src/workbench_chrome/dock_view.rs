@@ -763,7 +763,7 @@ pub(super) fn render_surface(
             );
             let conflict_banner =
                 disk_conflict_banner_view(state, window_view, window_key, doc_id, theme);
-            let mut surface_col = col()
+            col()
                 .key("document-surface-col")
                 .w_full()
                 .grow(1.0)
@@ -779,14 +779,7 @@ pub(super) fn render_surface(
                     theme,
                     window.display_scale.max(1.0),
                     overlays,
-                ));
-            if let Some(flash) = window.sub.doc_flash.filter(|f| f.doc_id == doc_id)
-                && pane_slot.is_none_or(|s| s == window.sub.dock.active_pane)
-            {
-                surface_col =
-                    surface_col.child(doc_action_toast_view(window_key, flash.kind, theme));
-            }
-            surface_col
+                ))
         }
     }
 }
@@ -811,11 +804,12 @@ pub(super) fn doc_action_toast_view(
             .role("status")
             .label(label.clone())
             .cursor(Cursor::Pointer)
-            .h(28.0)
-            .max_w(280.0)
+            .min_h(30.0)
+            .max_w(320.0)
             .min_w(0.0)
             .px(12.0)
-            .gap(6.0)
+            .py(4.0)
+            .gap(7.0)
             .items_center()
             .hover_fill(theme.raised.alpha(if theme.dark { 0.96 } else { 0.98 }))
             .on_press(move |s: &mut WorkbenchState| {
@@ -824,7 +818,7 @@ pub(super) fn doc_action_toast_view(
             .child(icon(glyph, 13.0).color(tone).shrink_by(0.0))
             .child(
                 text(label)
-                    .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                    .font(TextStyle::new(12.0, 520.0).lh(16.0))
                     .color(theme.ink)
                     .truncate()
                     .min_w(0.0)
@@ -841,7 +835,12 @@ pub(super) fn doc_action_toast_view(
 
     row()
         .key("doc-action-toast-anchor")
-        .pin(Some(0.0), Some(42.0), Some(0.0), None)
+        .pin(
+            Some(0.0),
+            Some(crate::window::TITLEBAR_HEIGHT + 10.0),
+            Some(0.0),
+            None,
+        )
         .justify_center()
         .wheel_passes_below()
         .child(pill)

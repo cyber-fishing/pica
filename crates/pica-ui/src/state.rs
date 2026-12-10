@@ -1745,6 +1745,8 @@ impl WindowViewMut<'_> {
             return Err(error.into());
         }
         self.window.status = Some(format!("Saved {}", self.path_text(id)));
+        let now = self.window.sub.toasts.last_clock();
+        self.window.sub.toasts.dismiss_top_center(now, None);
         self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
             doc_id: id,
             kind: crate::workbench_host::DocFlashKind::Saved,
@@ -1999,6 +2001,8 @@ impl WindowViewMut<'_> {
             return false;
         };
         if self.is_read_only() {
+            let now = self.window.sub.toasts.last_clock();
+            self.window.sub.toasts.dismiss_top_center(now, None);
             self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
                 doc_id,
                 kind: crate::workbench_host::DocFlashKind::ReadOnly,
@@ -2008,6 +2012,8 @@ impl WindowViewMut<'_> {
         }
         self.ime_cancel();
         let changed = self.edit(pica_editor::format::format_document);
+        let now = self.window.sub.toasts.last_clock();
+        self.window.sub.toasts.dismiss_top_center(now, None);
         self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
             doc_id,
             kind: if changed {
@@ -2017,6 +2023,28 @@ impl WindowViewMut<'_> {
             },
             expires_at: None,
         });
+        if changed {
+            let file_name = self
+                .workspace
+                .document_path(doc_id)
+                .map_or_else(|| "Markdown".to_owned(), |p| p.file_name().to_owned());
+            let title = crate::i18n::text(
+                "tasks.format_task_title",
+                &[("file".to_owned(), file_name.clone())],
+                &format!("Format {file_name}"),
+            );
+            self.window.sub.tasks.record_completed_with_actor(
+                pica_workbench::tasks::TaskKind::Format,
+                pica_workbench::tasks::Scope::Document(doc_id),
+                pica_workbench::tasks::TaskActor::Formatter,
+                title,
+                pica_workbench::tasks::Completion::Succeeded,
+                String::new(),
+                Vec::new(),
+                Vec::new(),
+                false,
+            );
+        }
         changed
     }
 

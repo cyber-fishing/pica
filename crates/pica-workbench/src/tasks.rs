@@ -34,7 +34,7 @@ pub enum TaskKind {
     SiteExport,
     /// Publish a document site.
     Publish,
-    /// Import external content.
+    /// Import or reorganize external/media content.
     Import,
     /// Search workspace content.
     Search,
@@ -48,6 +48,75 @@ pub enum TaskKind {
     Open,
     /// Save one or more resources.
     Save,
+    /// Format one or more Markdown documents.
+    Format,
+    /// External AI Agent edit or batch operation.
+    Agent,
+}
+
+impl TaskKind {
+    /// Whether this task category represents a potentially long-running background
+    /// operation that warrants a live bottom-right progress card while active
+    /// (as opposed to an instant single-step action surfaced at top-center).
+    #[must_use]
+    pub const fn is_long_running(self) -> bool {
+        matches!(
+            self,
+            Self::Export
+                | Self::SiteExport
+                | Self::Publish
+                | Self::Import
+                | Self::Sync
+                | Self::Check
+                | Self::Index
+                | Self::Search
+                | Self::Agent
+        )
+    }
+}
+
+/// Who initiated or executes a tracked task (surfaced as a compact origin badge
+/// in the Task Center and live progress cards).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum TaskActor {
+    /// Core Pica workbench runtime (open, save, search, workspace checks/indexing).
+    #[default]
+    Core,
+    /// Built-in Markdown formatter.
+    Formatter,
+    /// Document or static-site export pipeline (Pandoc / Typst / HTML).
+    Exporter,
+    /// Static-site publisher (GitHub Pages / Git remote).
+    Publisher,
+    /// Built-in local backup & sync engine.
+    Backup,
+    /// Unified media vault (import, collect, deduplicate, GC).
+    Media,
+    /// Official Feishu / Lark sync integration.
+    Feishu,
+    /// External AI Agent (CLI / daemon / MCP), with optional client display name.
+    Agent(Option<String>),
+}
+
+impl TaskActor {
+    /// Returns the default actor associated with a [`TaskKind`] when the caller
+    /// does not supply a more specific origin.
+    #[must_use]
+    pub fn default_for_kind(kind: TaskKind) -> Self {
+        match kind {
+            TaskKind::Format => Self::Formatter,
+            TaskKind::Export | TaskKind::SiteExport => Self::Exporter,
+            TaskKind::Publish => Self::Publisher,
+            TaskKind::Sync => Self::Backup,
+            TaskKind::Import => Self::Media,
+            TaskKind::Agent => Self::Agent(None),
+            TaskKind::Open
+            | TaskKind::Save
+            | TaskKind::Search
+            | TaskKind::Check
+            | TaskKind::Index => Self::Core,
+        }
+    }
 }
 
 /// Resource or feature that owns a task.
@@ -143,6 +212,8 @@ pub struct Task<O, S> {
     pub token: TaskToken,
     /// Product-level category of work.
     pub kind: TaskKind,
+    /// Who initiated or executes this task (Core, Formatter, Exporter, Agent, etc.).
+    pub actor: TaskActor,
     /// Resource or feature that owns the task.
     pub scope: Scope,
     /// User-visible task title.
@@ -187,8 +258,19 @@ impl<O, S> Registry<O, S> {
         &self.historical
     }
 
-    /// Registers a queued task and returns its initial token.
+    /// Registers a queued task with the default actor for `kind` and returns its initial token.
     pub fn begin(&mut self, kind: TaskKind, scope: Scope, title: String) -> TaskToken {
+        self.begin_with_actor(kind, scope, TaskActor::default_for_kind(kind), title)
+    }
+
+    /// Registers a queued task with an explicit [`TaskActor`] and returns its initial token.
+    pub fn begin_with_actor(
+        &mut self,
+        kind: TaskKind,
+        scope: Scope,
+        actor: TaskActor,
+        title: String,
+    ) -> TaskToken {
         let token = TaskToken {
             id: TaskId(self.next),
             generation: 0,
@@ -197,6 +279,7 @@ impl<O, S> Registry<O, S> {
         self.active.push(Task {
             token,
             kind,
+            actor,
             scope,
             title,
             phase: Phase::Queued,
@@ -205,6 +288,40 @@ impl<O, S> Registry<O, S> {
             message: String::new(),
             warnings: Vec::new(),
         });
+        token
+    }
+
+    /// Records an already-completed short task directly into newest-first history
+    /// with explicit [`TaskActor`] provenance, returning its [`TaskToken`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_finished_with_actor(
+        &mut self,
+        kind: TaskKind,
+        scope: Scope,
+        actor: TaskActor,
+        title: String,
+        outcome: Completion,
+        message: String,
+        warnings: Vec<String>,
+    ) -> TaskToken {
+        let token = TaskToken {
+            id: TaskId(self.next),
+            generation: 1,
+        };
+        self.next += 1;
+        self.historical.push_front(Task {
+            token,
+            kind,
+            actor,
+            scope,
+            title,
+            phase: Phase::Finished(outcome),
+            progress: Progress::Indeterminate,
+            cancellable: false,
+            message,
+            warnings,
+        });
+        self.historical.truncate(HISTORY_LIMIT);
         token
     }
 
@@ -502,5 +619,69 @@ mod tests {
         assert_eq!(tasks.clear_history(), 1);
         assert!(tasks.history().is_empty());
         assert_eq!(tasks.active().len(), 1);
+    }
+
+    #[test]
+    fn task_actor_defaults_granularity_and_explicit_provenance_work() {
+        assert_eq!(
+            TaskActor::default_for_kind(TaskKind::Format),
+            TaskActor::Formatter
+        );
+        assert_eq!(
+            TaskActor::default_for_kind(TaskKind::Export),
+            TaskActor::Exporter
+        );
+        assert_eq!(
+            TaskActor::default_for_kind(TaskKind::Publish),
+            TaskActor::Publisher
+        );
+        assert_eq!(
+            TaskActor::default_for_kind(TaskKind::Sync),
+            TaskActor::Backup
+        );
+        assert_eq!(
+            TaskActor::default_for_kind(TaskKind::Import),
+            TaskActor::Media
+        );
+        assert_eq!(
+            TaskActor::default_for_kind(TaskKind::Agent),
+            TaskActor::Agent(None)
+        );
+        assert_eq!(
+            TaskActor::default_for_kind(TaskKind::Check),
+            TaskActor::Core
+        );
+
+        assert!(TaskKind::Export.is_long_running());
+        assert!(TaskKind::Sync.is_long_running());
+        assert!(TaskKind::Import.is_long_running());
+        assert!(TaskKind::Agent.is_long_running());
+        assert!(!TaskKind::Save.is_long_running());
+        assert!(!TaskKind::Format.is_long_running());
+        assert!(!TaskKind::Open.is_long_running());
+
+        let mut tasks = TestRegistry::default();
+        let active = tasks.begin_with_actor(
+            TaskKind::Agent,
+            Scope::Workspace,
+            TaskActor::Agent(Some("antigravity".to_owned())),
+            "Refactor chapter".into(),
+        );
+        assert_eq!(
+            tasks.active()[0].actor,
+            TaskActor::Agent(Some("antigravity".to_owned()))
+        );
+        let done = tasks.record_finished_with_actor(
+            TaskKind::Format,
+            Scope::Workspace,
+            TaskActor::Formatter,
+            "Format intro.md".into(),
+            Completion::Succeeded,
+            "Formatted".into(),
+            vec![],
+        );
+        assert_eq!(tasks.history()[0].token.id, done.id);
+        assert_eq!(tasks.history()[0].actor, TaskActor::Formatter);
+        assert_eq!(tasks.active()[0].token.id, active.id);
     }
 }

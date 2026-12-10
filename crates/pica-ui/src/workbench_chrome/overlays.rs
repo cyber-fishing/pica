@@ -605,9 +605,17 @@ pub(crate) fn mount_overlays(
     }
 
     // 10f. Compact dismissible floating pill for non-save window status notices
-    // (when no modal prompt or toast stack is already presenting feedback).
+    // (when no modal prompt, bottom-right alert toast, or live progress card occupies bottom-right).
+    let has_live_bottom_right_task = !window.sub.tasks.is_open()
+        && window
+            .sub
+            .tasks
+            .active()
+            .iter()
+            .any(|t| t.kind.is_long_running());
     if window.sub.unsaved_prompt.is_none()
-        && window.sub.toasts.is_empty()
+        && !window.sub.toasts.has_bottom_right()
+        && !has_live_bottom_right_task
         && let Some(raw_status) = window.notice.as_deref().or_else(|| window_view.status())
         && !raw_status.starts_with("Saved ")
     {
@@ -673,10 +681,35 @@ pub(crate) fn mount_overlays(
         ));
     }
 
-    // 11. Toast Stack (always mounted last so toasts float cleanly on top)
+    // 11. Unified Top-Center Micro-Toast (instant confirmations: Save, Format, Export done, Copy...)
+    let k_top_toast = window_key.to_owned();
+    let k_top_res_act = window_key.to_owned();
+    if let Some(top_pill) = window.sub.toasts.top_center_view::<WorkbenchState>(
+        theme,
+        move |s| {
+            &mut s
+                .windows
+                .get_mut(&k_top_toast)
+                .unwrap_or_else(|| unreachable!("window exists"))
+                .sub
+                .toasts
+        },
+        move |s, action, tx| dispatch_result_action(s, &k_top_res_act, action, tx),
+    ) {
+        overlays.push(top_pill);
+    } else if let Some(flash) = window.sub.doc_flash {
+        overlays.push(doc_action_toast_view(window_key, flash.kind, theme));
+    }
+
+    // 12. Bottom-Right Live Progress Cards (long-running active tasks) + Actionable Warnings/Errors
     let k_toast = window_key.to_owned();
     let k_res_act = window_key.to_owned();
-    overlays.push(window.sub.toasts.view::<WorkbenchState>(
+    let k_status_act = window_key.to_owned();
+    overlays.push(crate::status_chrome::bottom_right_status_stack_view::<
+        WorkbenchState,
+    >(
+        &window.sub.toasts,
+        &window.sub.tasks,
         theme,
         window.sub.toasts.last_clock(),
         move |s| {
@@ -688,6 +721,7 @@ pub(crate) fn mount_overlays(
                 .toasts
         },
         move |s, action, tx| dispatch_result_action(s, &k_res_act, action, tx),
+        move |s, action, tx| dispatch_status_action(s, &k_status_act, action, tx),
     ));
 }
 

@@ -1263,24 +1263,24 @@ pub(super) fn take_tracked_task(
 
 /// Keeps one subsystem's active background job synchronized with [`TaskCenterHost`],
 /// starting a cancellable running entry when `active` flips true and finishing it when idle.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn sync_tracked_task(
     tasks: &mut TaskCenterHost,
     tracked: &mut Vec<(TaskKind, TaskToken)>,
     kind: TaskKind,
     scope: TaskScope,
+    actor: pica_workbench::tasks::TaskActor,
     active: bool,
     title: String,
+    progress: crate::status_chrome::TaskProgress,
 ) {
     if active {
-        if !tracked.iter().any(|(k, _)| *k == kind) {
-            let tok = tasks.begin(kind, scope, title);
+        if let Some((_, existing)) = tracked.iter().find(|(k, _)| *k == kind).copied() {
+            let _ = tasks.report(existing, progress);
+        } else {
+            let tok = tasks.begin_with_actor(kind, scope, actor, title);
             let live = tasks
-                .enter(
-                    tok,
-                    TaskPhase::Running,
-                    TaskProgress::Indeterminate,
-                    Some(Box::new(|| {})),
-                )
+                .enter(tok, TaskPhase::Running, progress, Some(Box::new(|| {})))
                 .unwrap_or(tok);
             tracked.push((kind, live));
         }
@@ -1288,7 +1288,7 @@ pub(super) fn sync_tracked_task(
         tasks.finish(
             tok,
             Completion::Succeeded,
-            crate::i18n::tr("tasks.succeeded"),
+            String::new(),
             Vec::new(),
             Vec::new(),
         );

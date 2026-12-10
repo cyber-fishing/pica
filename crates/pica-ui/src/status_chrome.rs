@@ -14,7 +14,8 @@ use pica_media::MediaKind;
 use pica_settings::PluginSettings;
 use pica_workbench::plugins::ids::{AGENT_REVIEW, FEISHU, MARKDOWN_CHECKS};
 use pica_workbench::tasks::{
-    Completion, Phase, Progress as CoreProgress, Registry, Scope, Task, TaskId, TaskKind, TaskToken,
+    Completion, Phase, Progress as CoreProgress, Registry, Scope, Task, TaskActor, TaskId,
+    TaskKind, TaskToken,
 };
 use pica_workbench::{
     LineColumn, NoticeCollection, NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity, line_column,
@@ -26,8 +27,8 @@ use rune::{
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Progress, Spinner, Toast, ToastEffect, ToastEntry, ToastEvent, ToastPage, ToastRegion,
-    ToastStack, glyphs, scrim_tx,
+    Spinner, Toast, ToastEffect, ToastEntry, ToastEvent, ToastPage, ToastRegion, ToastStack,
+    glyphs, scrim_tx,
 };
 
 use crate::i18n::{text as i18n_text, tr};
@@ -69,12 +70,14 @@ pub(crate) const STATUS_COMPACT_WIDTH: f32 = 720.0;
 pub(crate) const STATUS_BAR_HEIGHT: f32 = 24.0;
 /// Maximum displayed numeric count before switching to `"99+"`.
 pub(crate) const BADGE_COUNT_CAP: usize = 99;
-/// Default auto-dismiss duration for informational and success toasts (seconds).
-pub(crate) const DEFAULT_TOAST_SECS: f64 = 4.5;
-/// Auto-dismiss duration for toasts with a clickable primary action (seconds).
-pub(crate) const ACTION_TOAST_SECS: f64 = 7.0;
-/// Auto-dismiss duration for error toasts (seconds).
+/// Default auto-dismiss duration for instant top-center informational/success toasts (seconds).
+pub(crate) const DEFAULT_TOAST_SECS: f64 = 3.0;
+/// Auto-dismiss duration for toasts carrying a clickable primary action (seconds).
+pub(crate) const ACTION_TOAST_SECS: f64 = 5.5;
+/// Auto-dismiss duration for bottom-right error alert toasts (seconds).
 pub(crate) const ERROR_TOAST_SECS: f64 = 8.0;
+/// Element key of the single-slot screen top-center micro-toast pill.
+pub(crate) const TOP_CENTER_TOAST_KEY: &str = "toast-top-center";
 
 static ICON_BOT: Icon = Icon {
     name: "pica-bot",
@@ -127,6 +130,8 @@ pub(crate) enum ResultAction {
     OpenUrl(String),
     /// Open a workspace-relative document path in the workbench.
     OpenDocument(String),
+    /// Open the Agent Review Center to inspect pending external Agent edits.
+    OpenReview,
     /// Retry a task of the specified [`TaskKind`].
     RetryTask(TaskKind),
 }
@@ -139,6 +144,7 @@ impl ResultAction {
             Self::RevealPath(_) => tr("export.reveal"),
             Self::OpenUrl(_) => tr("github.docs_open_site"),
             Self::OpenDocument(_) => tr("status.notice_open_document"),
+            Self::OpenReview => tr("status.review_short"),
             Self::RetryTask(_) => tr("tasks.retry"),
         }
     }
@@ -150,6 +156,7 @@ impl ResultAction {
             Self::RevealPath(_) => &glyphs::FOLDER,
             Self::OpenUrl(_) => &ICON_EXTERNAL_LINK,
             Self::OpenDocument(_) => &glyphs::FILE_TEXT,
+            Self::OpenReview => &ICON_BOT,
             Self::RetryTask(_) => &ICON_REFRESH,
         }
     }
@@ -180,7 +187,7 @@ impl ResultAction {
                     .map(|()| true)
                     .map_err(|e| e.to_string())
             }
-            Self::OpenDocument(_) | Self::RetryTask(_) => Ok(false),
+            Self::OpenDocument(_) | Self::OpenReview | Self::RetryTask(_) => Ok(false),
         }
     }
 }
@@ -233,6 +240,12 @@ impl TaskActionPayload {
     #[must_use]
     pub(crate) fn open_document(path: impl Into<String>) -> Self {
         Self::new(ResultAction::OpenDocument(path.into()))
+    }
+
+    /// Convenience payload for opening the Agent Review Center.
+    #[must_use]
+    pub(crate) fn open_review() -> Self {
+        Self::new(ResultAction::OpenReview)
     }
 
     /// Convenience payload for retrying a failed task kind.
@@ -306,7 +319,7 @@ impl TaskCenterHost {
         }
     }
 
-    /// Registers a queued task and returns its generation-0 [`TaskToken`].
+    /// Registers a queued task with the default actor for `kind` and returns its generation-0 [`TaskToken`].
     pub(crate) fn begin(
         &mut self,
         kind: TaskKind,
@@ -314,6 +327,58 @@ impl TaskCenterHost {
         title: impl Into<String>,
     ) -> TaskToken {
         self.registry.begin(kind, scope, title.into())
+    }
+
+    /// Registers a queued task with an explicit [`TaskActor`] and returns its generation-0 [`TaskToken`].
+    pub(crate) fn begin_with_actor(
+        &mut self,
+        kind: TaskKind,
+        scope: Scope,
+        actor: TaskActor,
+        title: impl Into<String>,
+    ) -> TaskToken {
+        self.registry
+            .begin_with_actor(kind, scope, actor, title.into())
+    }
+
+    /// Records an already-finished task with explicit [`TaskActor`] provenance into
+    /// Task Center history. When `notable` is `true` and the popover is closed, marks
+    /// it unread and lights the attention dot; when `false`, records quiet provenance
+    /// without nagging the status bar.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_completed_with_actor(
+        &mut self,
+        kind: TaskKind,
+        scope: Scope,
+        actor: TaskActor,
+        title: impl Into<String>,
+        outcome: Completion,
+        message: impl Into<String>,
+        warnings: Vec<String>,
+        actions: impl IntoIterator<Item = TaskActionPayload>,
+        notable: bool,
+    ) -> TaskToken {
+        let tok = self.registry.record_finished_with_actor(
+            kind,
+            scope,
+            actor,
+            title.into(),
+            outcome,
+            message.into(),
+            warnings,
+        );
+        if self.open {
+            self.reviewed_in_session.insert(tok.id.0);
+        } else if notable || outcome == Completion::Failed {
+            self.unread.insert(tok.id.0);
+            self.attention = true;
+        }
+        let actions: Vec<_> = actions.into_iter().collect();
+        if !actions.is_empty() {
+            self.results.insert(tok.id.0, actions);
+        }
+        self.prune_auxiliary_maps();
+        tok
     }
 
     /// Advances `token` to a new [`Phase`] and replaces its cancellation hook.
@@ -367,6 +432,7 @@ impl TaskCenterHost {
                         | TaskKind::Publish
                         | TaskKind::Import
                         | TaskKind::Sync
+                        | TaskKind::Agent
                 )
         });
         if self.open {
@@ -655,6 +721,17 @@ pub(crate) enum ToastSeverity {
     Error,
 }
 
+/// Screen surface determined strictly by task granularity and urgency.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToastPlacement {
+    /// **Top-Center Micro-Toast**: instant or completed single-step confirmations
+    /// (Save, Format, Export complete, Copy, Cleanup, Moved to workspace, Quit-again).
+    TopCenter,
+    /// **Bottom-Right Alert / Progress Region**: actionable Errors & Warnings
+    /// (and active long-running task progress cards rendered beside them).
+    BottomRight,
+}
+
 /// Content stored inside each entry of [`ToastHost`]'s [`rune_kit::ToastStack`].
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ToastItem {
@@ -668,6 +745,19 @@ pub(crate) struct ToastItem {
     pub action: Option<TaskActionPayload>,
     /// Auto-dismiss duration in seconds (`None` = persistent until dismissed).
     pub duration_secs: Option<f64>,
+}
+
+impl ToastItem {
+    /// Resolves screen placement from severity/granularity:
+    /// - `Success` / `Info` -> compact top-center micro-toast pill.
+    /// - `Warning` / `Error` -> bottom-right actionable alert stack.
+    #[must_use]
+    pub(crate) const fn placement(&self) -> ToastPlacement {
+        match self.severity {
+            ToastSeverity::Info | ToastSeverity::Success => ToastPlacement::TopCenter,
+            ToastSeverity::Warning | ToastSeverity::Error => ToastPlacement::BottomRight,
+        }
+    }
 }
 
 /// Per-window transient toast queue backed by [`rune_kit::ToastStack`].
@@ -809,18 +899,72 @@ impl ToastHost {
         self.push(None, item, now, tx)
     }
 
+    /// Whether a top-center micro-toast is currently active in this host.
+    #[must_use]
+    pub(crate) fn has_top_center(&self) -> bool {
+        self.stack
+            .entries()
+            .iter()
+            .any(|e| e.options.placement() == ToastPlacement::TopCenter)
+    }
+
+    /// Whether any bottom-right warning/error toast is currently active in this host.
+    #[must_use]
+    pub(crate) fn has_bottom_right(&self) -> bool {
+        self.stack
+            .entries()
+            .iter()
+            .any(|e| e.options.placement() == ToastPlacement::BottomRight)
+    }
+
+    /// Dismisses any currently visible top-center micro-toast (leaving bottom-right alerts intact).
+    pub(crate) fn dismiss_top_center(&mut self, now: f64, tx: Option<&mut Tx>) {
+        let ids: Vec<u64> = self
+            .stack
+            .entries()
+            .iter()
+            .filter(|e| e.options.placement() == ToastPlacement::TopCenter)
+            .map(|e| e.id)
+            .collect();
+        let mut tx = tx;
+        for id in ids {
+            self.dismiss(id, now, tx.as_deref_mut());
+        }
+    }
+
     /// Pushes a custom [`ToastItem`] with an optional coalescing key.
+    ///
+    /// Instant / completed `TopCenter` confirmations always coalesce into the
+    /// single [`TOP_CENTER_TOAST_KEY`] slot and auto-dismiss cleanly.
     pub(crate) fn push(
         &mut self,
         key: Option<String>,
-        item: ToastItem,
+        mut item: ToastItem,
         now: f64,
         tx: Option<&mut Tx>,
     ) -> u64 {
+        let is_top = item.placement() == ToastPlacement::TopCenter;
+        if is_top && item.duration_secs.is_none() {
+            item.duration_secs = Some(if item.action.is_some() {
+                ACTION_TOAST_SECS
+            } else {
+                DEFAULT_TOAST_SECS
+            });
+        } else if !is_top && item.duration_secs.is_none() {
+            item.duration_secs = Some(if item.severity == ToastSeverity::Error {
+                ERROR_TOAST_SECS
+            } else {
+                ACTION_TOAST_SECS
+            });
+        }
         let key = key.unwrap_or_else(|| {
-            let seq = self.next_key;
-            self.next_key = self.next_key.saturating_add(1);
-            format!("toast-{seq}")
+            if is_top {
+                TOP_CENTER_TOAST_KEY.to_owned()
+            } else {
+                let seq = self.next_key;
+                self.next_key = self.next_key.saturating_add(1);
+                format!("toast-{seq}")
+            }
         });
         let secs = item.duration_secs;
         self.step(
@@ -894,8 +1038,152 @@ impl ToastHost {
         closed
     }
 
-    /// Renders the overlay [`ToastRegion`] pinned above the bottom-right status bar.
+    /// Renders both the top-center micro-toast (instant `Info`/`Success`) and the
+    /// bottom-right alert stack (`Warning`/`Error`) inside a pass-through container.
+    ///
+    /// Workbench overlays prefer calling [`Self::top_center_view`] and
+    /// [`bottom_right_status_stack_view`] separately so active long-running task
+    /// progress cards share the bottom-right stack cleanly.
     pub(crate) fn view<S: 'static>(
+        &self,
+        theme: WorkbenchTheme,
+        now: f64,
+        lens: impl Fn(&mut S) -> &mut ToastHost + Clone + 'static,
+        on_action: impl Fn(&mut S, ResultAction, &mut Tx) + Clone + 'static,
+    ) -> El {
+        let mut container = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        if let Some(top) = self.top_center_view(theme, lens.clone(), on_action.clone()) {
+            container = container.child(top);
+        }
+        container.child(self.bottom_right_view(theme, now, lens, on_action))
+    }
+
+    /// Renders the single-slot screen upper-center micro-toast pill for instant /
+    /// completed single-step confirmations (`Success` & `Info`), optionally carrying
+    /// one compact inline action button (e.g. `"Reveal in file manager"` on export).
+    pub(crate) fn top_center_view<S: 'static>(
+        &self,
+        theme: WorkbenchTheme,
+        lens: impl Fn(&mut S) -> &mut ToastHost + Clone + 'static,
+        on_action: impl Fn(&mut S, ResultAction, &mut Tx) + Clone + 'static,
+    ) -> Option<El> {
+        let entry = self
+            .stack
+            .entries()
+            .iter()
+            .rev()
+            .find(|e| e.options.placement() == ToastPlacement::TopCenter)?;
+        let id = entry.id;
+        let item = &entry.options;
+        let (lead_icon, tone, role) = toast_style(item.severity, theme);
+        let pill_icon = if item.severity == ToastSeverity::Success {
+            &glyphs::CHECK
+        } else {
+            lead_icon
+        };
+        let hover_lens = lens.clone();
+        let focus_lens = lens.clone();
+        let dismiss_lens = lens.clone();
+
+        let label = match &item.description {
+            Some(desc) if !desc.is_empty() => format!("{} · {desc}", item.title),
+            _ => item.title.clone(),
+        };
+
+        let mut pill_row = row()
+            .key(entry.key.clone())
+            .role(role)
+            .label(label.clone())
+            .live_region(LiveRegion::Polite)
+            .cursor(rune::Cursor::Pointer)
+            .min_h(30.0)
+            .max_w(460.0)
+            .min_w(0.0)
+            .pl(12.0)
+            .pr(if item.action.is_some() { 6.0 } else { 12.0 })
+            .py(4.0)
+            .gap(8.0)
+            .items_center()
+            .hover_fill(theme.raised.alpha(if theme.dark { 0.96 } else { 0.98 }))
+            .on_hover_change(move |s: &mut S, over, tx| {
+                hover_lens(s).set_hovered(over, tx.clock(), Some(tx));
+                tx.live_only();
+            })
+            .on_focus_within_change(move |s: &mut S, focused, tx| {
+                focus_lens(s).set_hovered(focused, tx.clock(), Some(tx));
+                tx.live_only();
+            })
+            .on_press_tx(move |s: &mut S, tx| {
+                let clock = tx.clock();
+                dismiss_lens(s).dismiss(id, clock, Some(tx));
+            })
+            .child(icon(pill_icon, 13.0).color(tone).shrink_by(0.0))
+            .child(
+                text(label)
+                    .key("title")
+                    .font(TextStyle::new(12.0, 520.0).lh(16.0))
+                    .color(theme.ink)
+                    .truncate()
+                    .min_w(0.0)
+                    .shrink(),
+            );
+
+        if let Some(payload) = &item.action {
+            let action_lens = lens;
+            let cb = on_action;
+            let action = payload.action.clone();
+            let btn_label = payload.display_label();
+            pill_row = pill_row.child(
+                row()
+                    .key("toast-inline-action")
+                    .role("button")
+                    .label(btn_label.clone())
+                    .focusable(true)
+                    .shrink_by(0.0)
+                    .h(22.0)
+                    .px(8.0)
+                    .items_center()
+                    .radius(999.0)
+                    .cursor(rune::Cursor::Pointer)
+                    .fill(theme.accent.alpha(if theme.dark { 0.20 } else { 0.12 }))
+                    .hover(theme.accent.alpha(if theme.dark { 0.30 } else { 0.20 }))
+                    .on_press_tx(move |s: &mut S, tx| {
+                        let clock = tx.clock();
+                        action_lens(s).dismiss(id, clock, Some(tx));
+                        cb(s, action.clone(), tx);
+                    })
+                    .child(
+                        text(btn_label)
+                            .font(TextStyle::new(11.0, 580.0).lh(14.0))
+                            .color(theme.accent)
+                            .shrink_by(0.0),
+                    ),
+            );
+        }
+
+        let pill = frosted_surface(pill_row, theme, 999.0).transition(
+            Transition::move_edge(Edge::Top)
+                .combined(Transition::opacity())
+                .springs(SpringPair::new(Spring::SNAPPY, Spring::SMOOTH)),
+        );
+
+        Some(
+            row()
+                .key("top-center-toast-anchor")
+                .pin(
+                    Some(0.0),
+                    Some(crate::window::TITLEBAR_HEIGHT + 10.0),
+                    Some(0.0),
+                    None,
+                )
+                .justify_center()
+                .wheel_passes_below()
+                .child(pill),
+        )
+    }
+
+    /// Renders only the bottom-right alert toasts (`Warning` & `Error`).
+    pub(crate) fn bottom_right_view<S: 'static>(
         &self,
         theme: WorkbenchTheme,
         now: f64,
@@ -906,11 +1194,31 @@ impl ToastHost {
         let mut region = ToastRegion::new()
             .pin(None, None, Some(16.0), Some(STATUS_BAR_HEIGHT + 12.0))
             .gap(8.0);
-        const TOAST_WIDTH: f32 = 340.0;
-        const TOAST_RADIUS: f32 = 8.0;
-        const TOAST_PROGRESS_H: f32 = 3.0;
+        for toast_el in self.build_bottom_right_alert_cards(theme, &kit, now, lens, on_action) {
+            region = region.toast(toast_el);
+        }
+        region.build(&kit)
+    }
 
-        for entry in self.stack.entries() {
+    fn build_bottom_right_alert_cards<S: 'static>(
+        &self,
+        theme: WorkbenchTheme,
+        kit: &Kit,
+        now: f64,
+        lens: impl Fn(&mut S) -> &mut ToastHost + Clone + 'static,
+        on_action: impl Fn(&mut S, ResultAction, &mut Tx) + Clone + 'static,
+    ) -> Vec<El> {
+        const TOAST_WIDTH: f32 = 316.0;
+        const TOAST_RADIUS: f32 = 8.0;
+        const TOAST_PROGRESS_H: f32 = 2.5;
+
+        let mut cards = Vec::new();
+        for entry in self
+            .stack
+            .entries()
+            .iter()
+            .filter(|e| e.options.placement() == ToastPlacement::BottomRight)
+        {
             let id = entry.id;
             let item = &entry.options;
             let (lead_icon, tone, role) = toast_style(item.severity, theme);
@@ -926,15 +1234,12 @@ impl ToastHost {
             let mut content = col()
                 .key("content")
                 .contain_flex()
-                .gap(4.0)
+                .gap(3.0)
                 .a11y_hidden()
                 .child(
                     text(item.title.clone())
                         .key("title")
-                        .font(TextStyle {
-                            line_height: kit.text_size(20.0),
-                            ..kit.ty.ui_medium
-                        })
+                        .font(TextStyle::new(12.5, 540.0).lh(17.0))
                         .color(kit.c.text_base)
                         .wrap_in_box(),
                 );
@@ -942,7 +1247,7 @@ impl ToastHost {
                 content = content.child(
                     text(description.clone())
                         .key("description")
-                        .font(kit.ty.ui)
+                        .font(TextStyle::new(11.5, 400.0).lh(15.5))
                         .color(kit.c.text_muted)
                         .wrap_in_box(),
                 );
@@ -957,7 +1262,7 @@ impl ToastHost {
                     let clock = host.last_clock();
                     host.dismiss(id, clock, None);
                 })
-                .build(&kit)
+                .build(kit)
                 .key("close")
                 .shrink_by(0.0);
 
@@ -965,15 +1270,15 @@ impl ToastHost {
                 .key("top")
                 .w_full()
                 .min_w(0.0)
-                .gap(12.0)
+                .gap(9.0)
                 .items_start()
                 .child(
                     el().key("icon")
-                        .size(kit.text_size(16.0), kit.text_size(20.0))
+                        .size(16.0, 18.0)
                         .shrink_by(0.0)
                         .center()
                         .a11y_hidden()
-                        .child(icon(lead_icon, 16.0).color(tone)),
+                        .child(icon(lead_icon, 14.5).color(tone)),
                 )
                 .child(content)
                 .child(close_btn);
@@ -982,8 +1287,9 @@ impl ToastHost {
                 .key("toast-inner")
                 .w_full()
                 .min_w(0.0)
-                .padding(12.0)
-                .gap(12.0)
+                .px(10.0)
+                .py(9.0)
+                .gap(8.0)
                 .clip_rounded(TOAST_RADIUS)
                 .child(top);
 
@@ -993,20 +1299,20 @@ impl ToastHost {
                 let action = payload.action.clone();
                 let btn = Button::new(payload.display_label())
                     .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Regular)
+                    .control_size(ControlSize::Small)
                     .on_press_tx(move |s: &mut S, tx| {
                         let clock = tx.clock();
                         action_lens(s).dismiss(id, clock, Some(tx));
                         cb(s, action.clone(), tx);
                     })
-                    .build(&kit);
+                    .build(kit);
                 inner = inner.child(
                     row()
                         .key("actions")
                         .w_full()
                         .min_w(0.0)
-                        .pl(28.0)
-                        .gap(8.0)
+                        .pl(25.0)
+                        .gap(6.0)
                         .flex_wrap()
                         .child(btn),
                 );
@@ -1055,10 +1361,12 @@ impl ToastHost {
                 .label(item.title.clone())
                 .live_region(live)
                 .on_hover_change(move |s: &mut S, over, tx| {
-                    hover_lens(s).set_hovered(over, tx.clock(), Some(tx))
+                    hover_lens(s).set_hovered(over, tx.clock(), Some(tx));
+                    tx.live_only();
                 })
                 .on_focus_within_change(move |s: &mut S, focused, tx| {
-                    focus_lens(s).set_hovered(focused, tx.clock(), Some(tx))
+                    focus_lens(s).set_hovered(focused, tx.clock(), Some(tx));
+                    tx.live_only();
                 })
                 .child(surface)
                 .transition(Transition::move_edge(Edge::Bottom))
@@ -1066,9 +1374,9 @@ impl ToastHost {
             if let Some(description) = &item.description {
                 toast_el = toast_el.description(description.clone());
             }
-            region = region.toast(toast_el);
+            cards.push(toast_el);
         }
-        region.build(&kit)
+        cards
     }
 }
 
@@ -1929,8 +2237,272 @@ fn task_center_trigger<S: 'static>(
     }
 }
 
-/// Renders the floating frosted Task Center popover anchored above `anchor_key`
-/// via [`El::anchored_fit`].
+/// Renders the unified bottom-right region:
+/// 1. Live progress cards for currently active long-running tasks (hidden whenever
+///    the Task Center popover is open to maintain Single Source of Truth), and
+/// 2. Actionable Warning / Error alerts from [`ToastHost`].
+pub(crate) fn bottom_right_status_stack_view<S: 'static>(
+    toasts: &ToastHost,
+    tasks: &TaskCenterHost,
+    theme: WorkbenchTheme,
+    now: f64,
+    toast_lens: impl Fn(&mut S) -> &mut ToastHost + Clone + 'static,
+    on_result_action: impl Fn(&mut S, ResultAction, &mut Tx) + Clone + 'static,
+    on_status_action: impl Fn(&mut S, StatusAction, &mut Tx) + Clone + 'static,
+) -> El {
+    let kit = theme.kit();
+    let mut region = ToastRegion::new()
+        .pin(None, None, Some(16.0), Some(STATUS_BAR_HEIGHT + 12.0))
+        .gap(7.0);
+
+    // 1. Active long-running tasks with live progress bars (only while Task Center is closed).
+    if !tasks.is_open() {
+        let active_long: Vec<&TaskEntry> = tasks
+            .active()
+            .iter()
+            .filter(|t| t.kind.is_long_running())
+            .collect();
+        const MAX_LIVE_CARDS: usize = 2;
+        for task in active_long.iter().take(MAX_LIVE_CARDS) {
+            region = region.toast(live_task_progress_card_view(
+                task,
+                theme,
+                on_status_action.clone(),
+            ));
+        }
+        if active_long.len() > MAX_LIVE_CARDS {
+            let extra = active_long.len() - MAX_LIVE_CARDS;
+            let open_cb = on_status_action;
+            let more_label = i18n_text(
+                "tasks.running_background_more",
+                &[("count".to_owned(), extra.to_string())],
+                &format!("+{extra} more running"),
+            );
+            let chip = frosted_surface(
+                row()
+                    .key("live-task-more")
+                    .role("button")
+                    .label(more_label.clone())
+                    .focusable(true)
+                    .px(10.0)
+                    .py(5.0)
+                    .gap(6.0)
+                    .items_center()
+                    .cursor(rune::Cursor::Pointer)
+                    .hover(theme.hover)
+                    .on_press_tx(move |s: &mut S, tx| {
+                        open_cb(s, StatusAction::ToggleTaskCenter, tx);
+                    })
+                    .child(el().size(6.0, 6.0).radius(3.0).fill(theme.accent))
+                    .child(
+                        text(more_label)
+                            .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                            .color(theme.muted),
+                    ),
+                theme,
+                8.0,
+            );
+            region = region.toast(chip);
+        }
+    }
+
+    // 2. Bottom-right Warning / Error alerts.
+    for alert_el in
+        toasts.build_bottom_right_alert_cards(theme, &kit, now, toast_lens, on_result_action)
+    {
+        region = region.toast(alert_el);
+    }
+
+    region.build(&kit)
+}
+
+fn live_task_progress_card_view<S: 'static>(
+    task: &TaskEntry,
+    theme: WorkbenchTheme,
+    on_action: impl Fn(&mut S, StatusAction, &mut Tx) + Clone + 'static,
+) -> El {
+    let id = task.token.id;
+    let frac = task_progress_fraction(task);
+    let summary = task_activity_summary(task);
+    let open_cb = on_action.clone();
+
+    let mut header = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(6.0)
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .items_center()
+                .gap(5.0)
+                .child(task_actor_badge(&task.actor, theme, None))
+                .child(
+                    text(task.title.as_str())
+                        .font(TextStyle::new(12.0, 540.0).lh(15.5))
+                        .color(theme.ink)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
+        );
+
+    if task.cancellable {
+        let cancel_cb = on_action;
+        header = header.child(
+            row()
+                .key(format!("live-task-cancel-{}", id.0))
+                .role("button")
+                .label(tr("tasks.cancel"))
+                .focusable(true)
+                .shrink_by(0.0)
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .cursor(rune::Cursor::Pointer)
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut S, tx| cancel_cb(s, StatusAction::CancelTask(id), tx))
+                .child(
+                    text(tr("tasks.cancel"))
+                        .font(TextStyle::new(10.5, 500.0).lh(13.0))
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                ),
+        );
+    }
+
+    let pct_text = frac.map(|f| format!("{}%", (f.clamp(0.0, 1.0) * 100.0).round() as u32));
+    let bar_fill_frac = frac.unwrap_or(0.35).clamp(0.06, 1.0);
+    let bar_track = row()
+        .w_full()
+        .h(3.5)
+        .radius(999.0)
+        .clip_rounded(999.0)
+        .fill(theme.hover)
+        .child(el().h_full().w_frac(bar_fill_frac).radius(999.0).fill(
+            if task.phase == Phase::Cancelling {
+                theme.warning
+            } else {
+                theme.accent
+            },
+        ));
+
+    let mut meta_row = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(6.0)
+        .child(
+            text(summary)
+                .font(TextStyle::new(10.5, 450.0).lh(13.5))
+                .color(theme.muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    if let Some(pct) = pct_text {
+        meta_row = meta_row.child(
+            text(pct)
+                .font(TextStyle::new(10.5, 560.0).lh(13.5))
+                .color(theme.muted)
+                .shrink_by(0.0),
+        );
+    }
+
+    let card_inner = col()
+        .key(format!("live-task-card-{}", id.0))
+        .role("status")
+        .label(task.title.clone())
+        .live_region(LiveRegion::Polite)
+        .w(316.0)
+        .max_w(316.0)
+        .min_w(0.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(5.0)
+        .cursor(rune::Cursor::Pointer)
+        .on_press_tx(move |s: &mut S, tx| {
+            open_cb(s, StatusAction::ToggleTaskCenter, tx);
+        })
+        .child(header)
+        .child(bar_track)
+        .child(meta_row);
+
+    frosted_surface(card_inner, theme, 9.0)
+        .transition(Transition::move_edge(Edge::Bottom).combined(Transition::opacity()))
+        .motion(Spring::new(0.26, 0.0))
+}
+
+fn task_progress_fraction(task: &TaskEntry) -> Option<f32> {
+    match &task.progress {
+        CoreProgress::Count { done, total, .. } if *total > 0 => {
+            Some(((*done).min(*total) as f32) / (*total as f32))
+        }
+        CoreProgress::Stage { step, total, .. } if *total > 0 => {
+            Some(f32::from((*step).min(*total)) / f32::from(*total))
+        }
+        CoreProgress::Import {
+            bytes_done,
+            bytes_total,
+            ..
+        } => import_percent(*bytes_done, *bytes_total).map(|p| f32::from(p) / 100.0),
+        _ => None,
+    }
+}
+
+/// Formats the concise localized actor/origin label for a task.
+pub(crate) fn task_actor_label(actor: &TaskActor) -> String {
+    match actor {
+        TaskActor::Core => tr("tasks.actor_core"),
+        TaskActor::Formatter => tr("tasks.actor_formatter"),
+        TaskActor::Exporter => tr("tasks.actor_exporter"),
+        TaskActor::Publisher => tr("tasks.actor_publisher"),
+        TaskActor::Backup => tr("tasks.actor_backup"),
+        TaskActor::Media => tr("tasks.actor_media"),
+        TaskActor::Feishu => tr("tasks.actor_feishu"),
+        TaskActor::Agent(Some(name)) if !name.trim().is_empty() => {
+            let clean = name.trim();
+            let short: String = clean.chars().take(14).collect();
+            format!("{} · {short}", tr("tasks.actor_agent"))
+        }
+        TaskActor::Agent(_) => tr("tasks.actor_agent"),
+    }
+}
+
+fn task_actor_badge(actor: &TaskActor, theme: WorkbenchTheme, key: Option<String>) -> El {
+    let label = task_actor_label(actor);
+    let is_agent = matches!(actor, TaskActor::Agent(_));
+    let (bg, fg) = if is_agent {
+        (
+            theme.accent.alpha(if theme.dark { 0.18 } else { 0.11 }),
+            theme.accent,
+        )
+    } else {
+        (theme.hover, theme.muted)
+    };
+    let mut badge = row()
+        .shrink_by(0.0)
+        .px(5.0)
+        .py(1.0)
+        .radius(4.0)
+        .items_center()
+        .fill(bg)
+        .child(
+            text(label)
+                .font(TextStyle::new(10.0, 580.0).lh(13.0))
+                .color(fg),
+        );
+    if let Some(k) = key {
+        badge = badge.key(k);
+    }
+    badge
+}
+
+/// Renders the compact, actor-attributed floating Task Center popover anchored above
+/// `anchor_key` via [`El::anchored_fit`].
 pub(crate) fn task_center_popover_view<S: 'static>(
     tasks: &TaskCenterHost,
     anchor_key: &str,
@@ -1946,12 +2518,25 @@ pub(crate) fn task_center_popover_view<S: 'static>(
     if !history.is_empty() {
         let clear_cb = on_action.clone();
         header_actions = header_actions.child(
-            small_ghost_button(tr("tasks.clear_completed"))
+            row()
+                .key("task-center-clear-completed")
+                .role("button")
+                .label(tr("tasks.clear_completed"))
+                .focusable(true)
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .cursor(rune::Cursor::Pointer)
+                .hover(theme.hover)
                 .on_press_tx(move |s: &mut S, tx| {
                     clear_cb(s, StatusAction::ClearCompletedTasks, tx)
                 })
-                .build(&kit)
-                .key("task-center-clear-completed"),
+                .child(
+                    text(tr("tasks.clear_completed"))
+                        .font(TextStyle::new(11.0, 480.0).lh(14.0))
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                ),
         );
     }
     header_actions = header_actions.child(
@@ -1970,7 +2555,7 @@ pub(crate) fn task_center_popover_view<S: 'static>(
         .gap(8.0)
         .child(
             text(tr("tasks.title"))
-                .font(theme.ui)
+                .font(TextStyle::new(12.5, 600.0).lh(16.0))
                 .color(theme.ink)
                 .truncate()
                 .min_w(0.0)
@@ -1984,9 +2569,9 @@ pub(crate) fn task_center_popover_view<S: 'static>(
         .min_w(0.0)
         .shrink()
         .min_h(0.0)
-        .max_h(380.0)
+        .max_h(360.0)
         .pr(10.0)
-        .gap(10.0)
+        .gap(6.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         });
@@ -1996,13 +2581,13 @@ pub(crate) fn task_center_popover_view<S: 'static>(
             row()
                 .key("task-center-empty")
                 .w_full()
-                .py(18.0)
+                .py(14.0)
                 .center()
-                .gap(8.0)
-                .child(icon(&ICON_INBOX, 15.0).color(theme.muted))
+                .gap(6.0)
+                .child(icon(&ICON_INBOX, 13.5).color(theme.muted))
                 .child(
                     text(tr("tasks.empty"))
-                        .font(theme.detail)
+                        .font(TextStyle::new(11.5, 450.0).lh(15.0))
                         .color(theme.muted),
                 ),
         );
@@ -2011,7 +2596,7 @@ pub(crate) fn task_center_popover_view<S: 'static>(
             let rows = active
                 .iter()
                 .enumerate()
-                .map(|(i, t)| task_row_view(t, tasks, &[], i != 0, theme, &kit, on_action.clone()));
+                .map(|(i, t)| task_row_view(t, tasks, &[], i != 0, theme, on_action.clone()));
             list = list.child(task_section(
                 "task-center-active",
                 "tasks.active",
@@ -2029,7 +2614,6 @@ pub(crate) fn task_center_popover_view<S: 'static>(
                     tasks.actions_for(t.token.id),
                     i != 0,
                     theme,
-                    &kit,
                     on_action.clone(),
                 )
             });
@@ -2047,8 +2631,8 @@ pub(crate) fn task_center_popover_view<S: 'static>(
             list = list.child(
                 text(tr("tasks.auto_clean_hint"))
                     .key("task-center-auto-clean-hint")
-                    .font(rune::TextStyle::new(11.0, 400.0).lh(15.0))
-                    .color(theme.muted.alpha(0.75))
+                    .font(TextStyle::new(10.5, 400.0).lh(14.0))
+                    .color(theme.muted.alpha(0.7))
                     .px(2.0)
                     .wrap_in_box(),
             );
@@ -2059,10 +2643,10 @@ pub(crate) fn task_center_popover_view<S: 'static>(
         .key(TASK_POPOVER_KEY)
         .role("dialog")
         .label(tr("tasks.title"))
-        .w(380.0)
+        .w(360.0)
         .min_h(0.0)
-        .padding(12.0)
-        .gap(10.0)
+        .padding(9.0)
+        .gap(6.0)
         .focus_return(anchor_key)
         .on_escape(move |s: &mut S, tx| esc_cb(s, StatusAction::CloseTaskCenter, tx))
         .child(header)
@@ -2083,14 +2667,55 @@ fn task_section(
 ) -> El {
     let mut body = col().w_full().children(rows);
     if boxed {
-        body = body.radius(8.0).fill(theme.sunken).border(1.0, theme.rule);
+        body = body.radius(7.0).fill(theme.sunken);
     }
     col()
         .key(key)
         .w_full()
-        .gap(6.0)
-        .child(text(tr(title_key)).font(theme.detail).color(theme.muted))
+        .gap(3.0)
+        .child(
+            text(tr(title_key))
+                .font(TextStyle::new(10.5, 600.0).lh(14.0))
+                .color(theme.muted)
+                .px(2.0),
+        )
         .child(body)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compact_task_chip_button<S: 'static>(
+    key: String,
+    label: String,
+    glyph: Option<&'static Icon>,
+    tone: Color,
+    bg: Color,
+    hover: Color,
+    on_press: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let mut btn = row()
+        .key(key)
+        .role("button")
+        .label(label.clone())
+        .focusable(true)
+        .shrink_by(0.0)
+        .h(20.0)
+        .px(6.0)
+        .gap(4.0)
+        .items_center()
+        .radius(4.0)
+        .cursor(rune::Cursor::Pointer)
+        .fill(bg)
+        .hover(hover)
+        .on_press_tx(on_press);
+    if let Some(g) = glyph {
+        btn = btn.child(icon(g, 10.5).color(tone).shrink_by(0.0).a11y_hidden());
+    }
+    btn.child(
+        text(label)
+            .font(TextStyle::new(10.5, 500.0).lh(13.0))
+            .color(tone)
+            .a11y_hidden(),
+    )
 }
 
 fn task_row_view<S: 'static>(
@@ -2099,7 +2724,6 @@ fn task_row_view<S: 'static>(
     actions: &[TaskActionPayload],
     divider: bool,
     theme: WorkbenchTheme,
-    kit: &Kit,
     on_action: impl Fn(&mut S, StatusAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let id = task.token.id;
@@ -2110,28 +2734,48 @@ fn task_row_view<S: 'static>(
     let can_expand = (failed && !task.message.is_empty()) || !task.warnings.is_empty();
     let (phase_key, tone) = task_phase_style(task.phase, theme);
 
-    let mut right_meta = row().items_center().gap(5.0).shrink_by(0.0);
+    let mut right_meta = row().items_center().gap(4.0).shrink_by(0.0);
     if is_unread {
-        right_meta = right_meta.child(
-            Badge::new(tr("tasks.unread_badge"))
-                .variant(if failed {
-                    BadgeVariant::Danger
-                } else {
-                    BadgeVariant::Accent
-                })
-                .build(kit),
-        );
+        right_meta = right_meta.child(el().size(5.0, 5.0).radius(2.5).fill(if failed {
+            theme.error
+        } else {
+            theme.accent
+        }));
+    } else {
+        right_meta = right_meta.child(el().size(5.0, 5.0).radius(2.5).fill(tone));
     }
-    right_meta = right_meta
-        .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
-        .child(text(tr(phase_key)).font(theme.detail).color(theme.muted));
+    right_meta = right_meta.child(
+        text(tr(phase_key))
+            .font(TextStyle::new(10.5, 480.0).lh(13.5))
+            .color(if failed { theme.error } else { theme.muted }),
+    );
+    if task.cancellable {
+        let cb = on_action.clone();
+        right_meta = right_meta.child(compact_task_chip_button(
+            format!("task-cancel-{}", id.0),
+            tr("tasks.cancel"),
+            None,
+            theme.muted,
+            theme.hover,
+            theme.rule,
+            move |s: &mut S, tx| cb(s, StatusAction::CancelTask(id), tx),
+        ));
+    }
     if is_finished {
         let dismiss_cb = on_action.clone();
         right_meta = right_meta.child(
-            small_icon_button(&glyphs::CLOSE, tr("tasks.dismiss"))
+            row()
+                .key(format!("task-dismiss-{}", id.0))
+                .role("button")
+                .label(tr("tasks.dismiss"))
+                .focusable(true)
+                .size(18.0, 18.0)
+                .center()
+                .radius(4.0)
+                .cursor(rune::Cursor::Pointer)
+                .hover(theme.hover)
                 .on_press_tx(move |s: &mut S, tx| dismiss_cb(s, StatusAction::DismissTask(id), tx))
-                .build(kit)
-                .key(format!("task-dismiss-{}", id.0)),
+                .child(icon(&glyphs::CLOSE, 10.0).color(theme.muted).a11y_hidden()),
         );
     }
 
@@ -2140,15 +2784,27 @@ fn task_row_view<S: 'static>(
         .min_w(0.0)
         .items_center()
         .justify_between()
-        .gap(8.0)
+        .gap(6.0)
         .child(
-            text(task.title.as_str())
-                .key(format!("task-title-{}", id.0))
-                .font(theme.ui)
-                .color(theme.ink)
-                .truncate()
+            row()
+                .grow(1.0)
                 .min_w(0.0)
-                .shrink(),
+                .items_center()
+                .gap(5.0)
+                .child(task_actor_badge(
+                    &task.actor,
+                    theme,
+                    Some(format!("task-actor-{}", id.0)),
+                ))
+                .child(
+                    text(task.title.as_str())
+                        .key(format!("task-title-{}", id.0))
+                        .font(TextStyle::new(12.0, 520.0).lh(15.5))
+                        .color(theme.ink)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                ),
         )
         .child(right_meta);
 
@@ -2156,71 +2812,63 @@ fn task_row_view<S: 'static>(
         .grow(1.0)
         .min_w(0.0)
         .shrink()
-        .gap(5.0)
+        .gap(3.0)
         .child(headline)
-        .children(task_progress_view(task, theme, kit))
+        .children(task_progress_view(task, theme))
         .children(task_details_view(task, expanded, failed, theme));
 
-    if task.cancellable || !actions.is_empty() || can_expand {
-        let mut bar = row().w_full().flex_wrap().items_center().gap(6.0).pt(2.0);
-        if task.cancellable {
-            let cb = on_action.clone();
-            bar = bar.child(
-                Button::new(tr("tasks.cancel"))
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx| cb(s, StatusAction::CancelTask(id), tx))
-                    .build(kit)
-                    .key(format!("task-cancel-{}", id.0)),
-            );
-        }
+    if !actions.is_empty() || can_expand {
+        let mut bar = row().w_full().flex_wrap().items_center().gap(4.0).pt(1.0);
         for (idx, payload) in actions.iter().enumerate() {
             let cb = on_action.clone();
             let action = payload.action.clone();
             let should_close = action.closes_task_center();
-            bar = bar.child(
-                Button::new(payload.display_label())
-                    .icon(action.icon())
-                    .variant(ButtonVariant::Neutral)
-                    .control_size(ControlSize::Small)
-                    .on_press_tx(move |s: &mut S, tx| {
-                        if should_close {
-                            cb(s, StatusAction::CloseTaskCenter, tx);
-                        }
-                        cb(s, StatusAction::RunResultAction(action.clone()), tx);
-                    })
-                    .build(kit)
-                    .key(format!("task-result-{}-{idx}", id.0)),
-            );
+            bar = bar.child(compact_task_chip_button(
+                format!("task-result-{}-{idx}", id.0),
+                payload.display_label(),
+                Some(action.icon()),
+                theme.ink,
+                theme.hover,
+                theme.rule,
+                move |s: &mut S, tx| {
+                    if should_close {
+                        cb(s, StatusAction::CloseTaskCenter, tx);
+                    }
+                    cb(s, StatusAction::RunResultAction(action.clone()), tx);
+                },
+            ));
         }
         if can_expand {
             let cb = on_action.clone();
-            bar = bar.child(
-                small_ghost_button(tr(if expanded {
+            bar = bar.child(compact_task_chip_button(
+                format!("task-details-toggle-{}", id.0),
+                tr(if expanded {
                     "tasks.hide_details"
                 } else {
                     "tasks.show_details"
-                }))
-                .icon(if expanded {
+                }),
+                Some(if expanded {
                     &glyphs::CHEVRON_DOWN
                 } else {
                     &glyphs::CHEVRON_RIGHT
-                })
-                .pressed(expanded)
-                .on_press_tx(move |s: &mut S, tx| cb(s, StatusAction::ToggleTaskDetails(id), tx))
-                .build(kit)
-                .key(format!("task-details-toggle-{}", id.0)),
-            );
+                }),
+                theme.muted,
+                Color::TRANSPARENT,
+                theme.hover,
+                move |s: &mut S, tx| cb(s, StatusAction::ToggleTaskDetails(id), tx),
+            ));
         }
         if can_expand && expanded {
             let copied = TaskCenterHost::details_clipboard_text(task);
-            bar = bar.child(
-                small_ghost_button(tr("tasks.copy_details"))
-                    .icon(&glyphs::COPY)
-                    .on_press_tx(move |_s: &mut S, tx| tx.copy(copied.clone()))
-                    .build(kit)
-                    .key(format!("task-copy-details-{}", id.0)),
-            );
+            bar = bar.child(compact_task_chip_button(
+                format!("task-copy-details-{}", id.0),
+                tr("tasks.copy_details"),
+                Some(&glyphs::COPY),
+                theme.muted,
+                Color::TRANSPARENT,
+                theme.hover,
+                move |_s: &mut S, tx| tx.copy(copied.clone()),
+            ));
         }
         body = body.child(bar);
     }
@@ -2230,45 +2878,97 @@ fn task_row_view<S: 'static>(
         .w_full()
         .min_w(0.0)
         .items_start()
-        .gap(10.0)
-        .px(10.0)
-        .py(8.0);
+        .gap(7.0)
+        .px(7.0)
+        .py(5.0);
     if divider {
-        item = item.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule);
+        item = item.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55));
     }
     item.child(
-        el().size(24.0, 24.0)
+        el().size(18.0, 18.0)
             .center()
-            .radius(6.0)
+            .radius(5.0)
+            .shrink_by(0.0)
             .fill(theme.hover)
-            .child(icon(task_kind_icon(task.kind, task.scope), 14.0).color(theme.muted)),
+            .child(icon(task_kind_icon(task.kind, task.scope), 11.5).color(theme.muted)),
     )
     .child(body)
 }
 
-fn task_progress_view(task: &TaskEntry, theme: WorkbenchTheme, kit: &Kit) -> Option<El> {
+fn compact_progress_row(
+    key: String,
+    label: String,
+    frac: Option<f32>,
+    theme: WorkbenchTheme,
+) -> El {
+    let pct = frac.map(|f| format!("{}%", (f.clamp(0.0, 1.0) * 100.0).round() as u32));
+    let fill_frac = frac.unwrap_or(0.32).clamp(0.06, 1.0);
+    let mut meta = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .justify_between()
+        .gap(6.0)
+        .child(
+            text(label)
+                .font(TextStyle::new(10.5, 450.0).lh(13.5))
+                .color(theme.muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    if let Some(p) = pct {
+        meta = meta.child(
+            text(p)
+                .font(TextStyle::new(10.5, 560.0).lh(13.5))
+                .color(theme.muted)
+                .shrink_by(0.0),
+        );
+    }
+    col()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .gap(2.5)
+        .child(
+            row()
+                .w_full()
+                .h(3.5)
+                .radius(999.0)
+                .clip_rounded(999.0)
+                .fill(theme.hover)
+                .child(
+                    el().h_full()
+                        .w_frac(fill_frac)
+                        .radius(999.0)
+                        .fill(theme.accent),
+                ),
+        )
+        .child(meta)
+}
+
+fn task_progress_view(task: &TaskEntry, theme: WorkbenchTheme) -> Option<El> {
     match &task.progress {
         CoreProgress::Label(key) if task.phase == Phase::Running => Some(
             text(tr(key))
-                .font(theme.detail)
+                .font(TextStyle::new(10.5, 450.0).lh(13.5))
                 .color(theme.muted)
-                .wrap_in_box(),
+                .truncate(),
         ),
         CoreProgress::Operation(action) if task.phase == Phase::Running => Some(
             text(action.label())
-                .font(theme.detail)
+                .font(TextStyle::new(10.5, 450.0).lh(13.5))
                 .color(theme.muted)
-                .wrap_in_box(),
+                .truncate(),
         ),
         CoreProgress::Count { label, done, total } if task.phase == Phase::Running => {
             let frac = (*total > 0).then(|| ((*done).min(*total) as f32) / (*total as f32));
-            Some(
-                Progress::new(frac)
-                    .label(format_count(label, *done, *total))
-                    .show_value()
-                    .build(kit)
-                    .key(format!("task-progress-{}", task.token.id.0)),
-            )
+            Some(compact_progress_row(
+                format!("task-progress-{}", task.token.id.0),
+                format_count(label, *done, *total),
+                frac,
+                theme,
+            ))
         }
         CoreProgress::Stage {
             label,
@@ -2277,19 +2977,22 @@ fn task_progress_view(task: &TaskEntry, theme: WorkbenchTheme, kit: &Kit) -> Opt
             status,
         } if task.phase != Phase::Finished(Completion::Succeeded) => {
             let frac = (*total > 0).then(|| f32::from((*step).min(*total)) / f32::from(*total));
-            let mut block = col().w_full().gap(4.0).child(
-                Progress::new(frac)
-                    .label(format_stage(label, *step, *total))
-                    .show_value()
-                    .build(kit)
-                    .key(format!("task-stage-{}", task.token.id.0)),
-            );
+            let mut block = col()
+                .w_full()
+                .min_w(0.0)
+                .gap(2.0)
+                .child(compact_progress_row(
+                    format!("task-stage-{}", task.token.id.0),
+                    format_stage(label, *step, *total),
+                    frac,
+                    theme,
+                ));
             if task.phase != Phase::WaitingForConfirmation && !status.is_empty() {
                 block = block.child(
                     text(status.as_str())
-                        .font(theme.detail)
+                        .font(TextStyle::new(10.5, 400.0).lh(13.5))
                         .color(theme.muted)
-                        .wrap_in_box(),
+                        .truncate(),
                 );
             }
             Some(block)
@@ -2302,14 +3005,19 @@ fn task_progress_view(task: &TaskEntry, theme: WorkbenchTheme, kit: &Kit) -> Opt
             bytes_total,
         } if task.phase == Phase::Running => {
             let frac = import_percent(*bytes_done, *bytes_total).map(|p| f32::from(p) / 100.0);
-            Some(
-                Progress::new(frac)
-                    .label(format_import_file(*files_done, *files_total, file))
-                    .show_value()
-                    .build(kit)
-                    .key(format!("task-import-progress-{}", task.token.id.0)),
-            )
+            Some(compact_progress_row(
+                format!("task-import-progress-{}", task.token.id.0),
+                format_import_file(*files_done, *files_total, file),
+                frac,
+                theme,
+            ))
         }
+        CoreProgress::Indeterminate if task.phase == Phase::Running => Some(compact_progress_row(
+            format!("task-progress-{}", task.token.id.0),
+            tr("tasks.running"),
+            None,
+            theme,
+        )),
         _ => None,
     }
 }
@@ -2320,26 +3028,30 @@ fn task_details_view(
     failed: bool,
     theme: WorkbenchTheme,
 ) -> Option<El> {
-    if task.message.is_empty() && task.warnings.is_empty() {
+    let trimmed_msg = task.message.trim();
+    let redundant_ok = task.phase == Phase::Finished(Completion::Succeeded)
+        && (trimmed_msg.is_empty() || trimmed_msg == tr("tasks.succeeded"));
+    let show_message = !trimmed_msg.is_empty() && !redundant_ok;
+    if !show_message && task.warnings.is_empty() {
         return None;
     }
-    let mut box_el = col().w_full().min_w(0.0).gap(4.0);
+    let mut box_el = col().w_full().min_w(0.0).gap(3.0);
     if failed {
         box_el = box_el
-            .px(8.0)
-            .py(6.0)
-            .radius(6.0)
+            .px(6.0)
+            .py(4.0)
+            .radius(5.0)
             .fill(theme.error.alpha(if theme.dark { 0.14 } else { 0.08 }))
-            .clip_rounded(6.0);
+            .clip_rounded(5.0);
     }
-    if !task.message.is_empty() {
-        let mut msg = text(task.message.as_str())
+    if show_message {
+        let mut msg = text(trimmed_msg)
             .key(format!("task-message-{}", task.token.id.0))
-            .font(theme.detail)
+            .font(TextStyle::new(10.5, 420.0).lh(14.0))
             .color(if failed { theme.ink } else { theme.muted })
             .wrap_in_box();
         if !expanded {
-            msg = msg.max_lines(2);
+            msg = msg.max_lines(1);
         }
         box_el = box_el.child(msg);
     }
@@ -2354,11 +3066,11 @@ fn task_details_view(
                 .w_full()
                 .min_w(0.0)
                 .items_center()
-                .gap(5.0)
-                .child(icon(&glyphs::WARNING, 13.0).color(theme.warning))
+                .gap(4.0)
+                .child(icon(&glyphs::WARNING, 11.5).color(theme.warning))
                 .child(
                     text(count_label)
-                        .font(theme.detail)
+                        .font(TextStyle::new(10.5, 450.0).lh(13.5))
                         .color(theme.muted)
                         .truncate()
                         .min_w(0.0)
@@ -2367,12 +3079,12 @@ fn task_details_view(
         );
     }
     if expanded && !task.warnings.is_empty() {
-        let mut warn_list = col().w_full().min_w(0.0).gap(3.0);
+        let mut warn_list = col().w_full().min_w(0.0).gap(2.0);
         for (idx, warning) in task.warnings.iter().enumerate() {
             warn_list = warn_list.child(
                 text(warning.as_str())
                     .key(format!("task-warning-{}-{idx}", task.token.id.0))
-                    .font(theme.detail)
+                    .font(TextStyle::new(10.5, 400.0).lh(13.5))
                     .color(theme.muted)
                     .wrap_in_box(),
             );
@@ -2611,6 +3323,8 @@ fn task_kind_icon(kind: TaskKind, scope: Scope) -> &'static Icon {
         (TaskKind::Export, Scope::Document(_)) | (TaskKind::Open | TaskKind::Save, _) => {
             &glyphs::FILE_TEXT
         }
+        (TaskKind::Format, _) => &ICON_PENCIL,
+        (TaskKind::Agent, _) => &ICON_BOT,
         (TaskKind::Publish, _) => &ICON_EXTERNAL_LINK,
         (TaskKind::Import, _) => &glyphs::PLUS,
         (TaskKind::Search, _) => &glyphs::SEARCH,

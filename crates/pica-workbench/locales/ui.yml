@@ -4119,6 +4119,45 @@ publish_progress:
     zh-CN: "推送已取消，远端可能已接收提交。请先重新比较远端分支，再次确认发布。"
 
 tasks:
+  actor_core:
+    en: "Core"
+    zh-CN: "核心"
+  actor_formatter:
+    en: "Formatter"
+    zh-CN: "格式化"
+  actor_exporter:
+    en: "Exporter"
+    zh-CN: "导出"
+  actor_publisher:
+    en: "Publisher"
+    zh-CN: "发布"
+  actor_backup:
+    en: "Backup"
+    zh-CN: "备份"
+  actor_media:
+    en: "Media"
+    zh-CN: "媒体库"
+  actor_feishu:
+    en: "Feishu"
+    zh-CN: "飞书"
+  actor_agent:
+    en: "Agent"
+    zh-CN: "Agent"
+  running_background_more:
+    en: "+%{count} more running"
+    zh-CN: "另有 %{count} 项任务进行中"
+  agent_edit_title:
+    en: "Edited %{file}"
+    zh-CN: "修改 %{file}"
+  agent_edit_detail:
+    en: "%{count} change(s)"
+    zh-CN: "共 %{count} 处变更"
+  format_task_title:
+    en: "Format %{file}"
+    zh-CN: "格式化 %{file}"
+  media_collect_title:
+    en: "Collect & deduplicate media"
+    zh-CN: "媒体收纳与去重"
   save_all:
     en: "Save documents"
     zh-CN: "保存文档"

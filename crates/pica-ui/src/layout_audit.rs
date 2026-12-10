@@ -1309,6 +1309,7 @@ fn audit_universal_text_box_containment(
         let k = key_of(el);
         matches!(el.role, "dialog" | "alertdialog" | "menu" | "tooltip")
             || k.starts_with("toast-")
+            || k.starts_with("live-task-")
             || k == "status-notice-pill"
             || k == "doc-action-toast"
             || k == crate::export_panel::EXPORT_PANEL_KEY
@@ -4577,4 +4578,229 @@ fn audit_compact_keyboard_launcher_dark_light_and_narrow() {
     rt_narrow.invalidate();
     rt_narrow.frame(1.0 / 60.0);
     audit_runtime(&rt_narrow).assert_clean("compact-launcher-460x360-no-matches");
+}
+
+#[test]
+fn audit_notification_granularity_top_center_bottom_right_and_compact_task_center() {
+    let dir = TempDir::new().unwrap();
+    fs::write(
+        dir.path().join("article.md"),
+        "# 排版与通知层级验证\n\n正文内容。\n",
+    )
+    .unwrap();
+    let mut state = WorkbenchState::open_for_tests(dir.path()).unwrap();
+    state.open_markdown("article.md").unwrap();
+    let mut rt = boot_strict(state, (1280.0, 820.0), true);
+
+    // 1. Export completion (instant/completed result) MUST mount at screen Top-Center
+    //    (with inline Reveal action), NOT cluttering the bottom-right corner.
+    rt.update(|s, tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub.toasts.push_with_action(
+            crate::status_chrome::ToastSeverity::Success,
+            "已导出 article.html",
+            None,
+            crate::status_chrome::TaskActionPayload::reveal(std::path::PathBuf::from(
+                "/tmp/article.html",
+            )),
+            tx.clock(),
+            Some(tx),
+        );
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("top-center-export-toast-dark");
+
+    let top_toast_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting && e.key.as_deref() == Some(crate::status_chrome::TOP_CENTER_TOAST_KEY)
+        })
+        .expect("export completion toast must render in top-center slot");
+    assert!(
+        top_toast_el.rect[1] < 100.0,
+        "export completion toast must be pinned near top of window, got y={}",
+        top_toast_el.rect[1]
+    );
+    let center_x = top_toast_el.rect[0] + top_toast_el.rect[2] * 0.5;
+    assert!(
+        (center_x - 640.0).abs() < 40.0,
+        "export completion toast must be horizontally centered around x=640, got center_x={center_x}"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("toast-inline-action")),
+        "top-center export toast must include compact inline Reveal action"
+    );
+
+    // 2. Active long-running tasks appear in Bottom-Right with live progress bar + Actor pill,
+    //    and disappear the instant Task Center popover opens (Single Source of Truth).
+    let mut ids = None;
+    rt.update(|s, tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub.toasts.dismiss_all(tx.clock(), Some(tx));
+        let t_media = w.sub.tasks.begin_with_actor(
+            pica_workbench::tasks::TaskKind::Import,
+            pica_workbench::tasks::Scope::Workspace,
+            pica_workbench::tasks::TaskActor::Media,
+            "媒体收纳与去重",
+        );
+        let t_media = w
+            .sub
+            .tasks
+            .enter(
+                t_media,
+                pica_workbench::tasks::Phase::Running,
+                crate::status_chrome::TaskProgress::Count {
+                    label: "tasks.import_files",
+                    done: 18,
+                    total: 42,
+                },
+                Some(Box::new(|| {})),
+            )
+            .unwrap();
+        let t_export = w.sub.tasks.begin_with_actor(
+            pica_workbench::tasks::TaskKind::Export,
+            pica_workbench::tasks::Scope::Workspace,
+            pica_workbench::tasks::TaskActor::Exporter,
+            "导出 article.pdf",
+        );
+        let t_export = w
+            .sub
+            .tasks
+            .enter(
+                t_export,
+                pica_workbench::tasks::Phase::Running,
+                crate::status_chrome::TaskProgress::Stage {
+                    label: "menu.export",
+                    step: 2,
+                    total: 4,
+                    status: "Typst 编译中".to_owned(),
+                },
+                Some(Box::new(|| {})),
+            )
+            .unwrap();
+        let t_agent = w.sub.tasks.record_completed_with_actor(
+            pica_workbench::tasks::TaskKind::Agent,
+            pica_workbench::tasks::Scope::Workspace,
+            pica_workbench::tasks::TaskActor::Agent(Some("antigravity".to_owned())),
+            "修改 article.md",
+            pica_workbench::tasks::Completion::Succeeded,
+            "共 3 处变更",
+            Vec::new(),
+            [crate::status_chrome::TaskActionPayload::open_review()],
+            true,
+        );
+        let t_fmt = w.sub.tasks.record_completed_with_actor(
+            pica_workbench::tasks::TaskKind::Format,
+            pica_workbench::tasks::Scope::Workspace,
+            pica_workbench::tasks::TaskActor::Formatter,
+            "格式化 article.md",
+            pica_workbench::tasks::Completion::Succeeded,
+            "",
+            Vec::new(),
+            Vec::new(),
+            false,
+        );
+        let t_core = w.sub.tasks.record_completed_with_actor(
+            pica_workbench::tasks::TaskKind::Check,
+            pica_workbench::tasks::Scope::Workspace,
+            pica_workbench::tasks::TaskActor::Core,
+            "工作区健康检查",
+            pica_workbench::tasks::Completion::Succeeded,
+            "",
+            Vec::new(),
+            Vec::new(),
+            false,
+        );
+        ids = Some((t_media.id, t_export.id, t_agent.id, t_fmt.id, t_core.id));
+    });
+    let (media_id, export_id, agent_id, fmt_id, core_id) = ids.unwrap();
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("bottom-right-live-long-tasks-dark");
+
+    let live_card = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key.as_deref() == Some(format!("live-task-card-{}", media_id.0).as_str())
+        })
+        .expect("running long task must render bottom-right live progress card");
+    assert!(
+        live_card.rect[1] > 500.0 && live_card.rect[0] > 800.0,
+        "live task card must sit in bottom-right corner, got rect={:?}",
+        live_card.rect
+    );
+
+    // 3. Open Task Center -> bottom-right live progress cards hide (Single Source of Truth),
+    //    all 5 compact rows display explicit actor badges and stay tight in height.
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .tasks
+            .set_open(true);
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("compact-actor-task-center-dark");
+
+    assert!(
+        !rt.elements().iter().any(|e| !e.exiting
+            && e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("live-task-card-"))),
+        "bottom-right floating progress cards must hide while Task Center popover is open"
+    );
+    for id in [media_id, export_id, agent_id, fmt_id, core_id] {
+        let actor_key = format!("task-actor-{}", id.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(actor_key.as_str())),
+            "Task Center row {} must display explicit actor pill ({actor_key})",
+            id.0
+        );
+    }
+    let fmt_row = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(format!("task-row-{}", fmt_id.0).as_str()))
+        .expect("formatter task row present");
+    assert!(
+        fmt_row.rect[3] <= 42.0,
+        "compact completed task row must stay tight (<= 42px), got height={:.1}px",
+        fmt_row.rect[3]
+    );
+
+    // 4. Bottom-right error alert stays at bottom-right even while top-center shows Save flash.
+    rt.update(|s, tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub.tasks.set_open(false);
+        w.sub
+            .toasts
+            .push_error("导出失败：未检测到 Typst", tx.clock(), Some(tx));
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("bottom-right-error-plus-live-progress-dark");
+    let err_toast = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.role == "alert"
+                && e.key.as_deref().is_some_and(|k| k.starts_with("toast-"))
+        })
+        .expect("error alert toast must render in bottom-right region");
+    assert!(
+        err_toast.rect[1] > 400.0 && err_toast.rect[0] > 800.0,
+        "error alert toast must sit in bottom-right region, got rect={:?}",
+        err_toast.rect
+    );
 }
