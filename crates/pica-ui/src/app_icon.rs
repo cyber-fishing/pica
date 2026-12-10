@@ -3,22 +3,74 @@
 //!
 //! Renders the canonical `> #` Pica mark directly from pure SVG via `resvg`:
 //! - **Dark**: matte `#141416` tile, vermilion `#FF4D2E` chevron `>`, crisp `#FAFAFA` `#`.
-//! - **Light**: porcelain `#FAFAFC` tile with subtle `#E4E4E8` edge, vermilion `#F04426` chevron `>`, obsidian `#18181B` `#`.
+//! - **Light**: porcelain `#F4F4F6` tile, vermilion `#F04426` chevron `>`, obsidian `#18181B` `#`.
+//! - **macOS HIG Grid (`macos_inset`)**: uses Apple's standard `824×824` squircle inside a
+//!   `1024×1024` canvas (`103×103` inside `128×128`, leaving `12.5px` / `~9.8%` transparent
+//!   margin on all 4 sides + soft grounded shadow + subtle hairline rim) so Pica's Dock icon
+//!   matches native macOS icons (Terminal, Finder, etc.) pixel-for-pixel instead of appearing
+//!   ~24% oversized.
 //! - **Pending attention**: a clean red notification dot in the top-right corner
 //!   when Agent Review proposals or inline Agent edits await review.
 
-/// Runtime Dock/taskbar icon resolution in physical pixels.
-const RUNTIME_ICON_PX: u32 = 256;
+/// Runtime Dock/taskbar icon resolution in physical pixels (512px keeps Retina Dock
+/// magnification and `Cmd+Tab` application switcher razor-sharp).
+const RUNTIME_ICON_PX: u32 = 512;
 
-/// Builds the canonical minimal `> #` SVG source for Dark or Light mode with an
-/// optional red notification dot.
+/// Builds the full-bleed minimal `> #` SVG source (used on Linux/Windows taskbars and trays).
 #[must_use]
 pub(crate) fn build_icon_svg(dark: bool, pending_attention: bool) -> String {
-    let (bg_fill, chevron, hash) = if dark {
-        ("#141416", "#FF4D2E", "#FAFAFA")
+    build_icon_svg_for_platform(dark, pending_attention, false)
+}
+
+/// Builds the canonical minimal `> #` SVG source for Dark or Light mode, optionally
+/// inset to Apple's macOS 11+ Human Interface Guidelines `824/1024` (`103/128`) squircle grid.
+#[must_use]
+pub(crate) fn build_icon_svg_for_platform(
+    dark: bool,
+    pending_attention: bool,
+    macos_inset: bool,
+) -> String {
+    let (bg_fill, rim_stroke, rim_opacity, chevron, hash) = if dark {
+        ("#141416", "#FFFFFF", "0.11", "#FF4D2E", "#FAFAFA")
     } else {
-        ("#F4F4F6", "#F04426", "#18181B")
+        ("#F4F4F6", "#000000", "0.08", "#F04426", "#18181B")
     };
+
+    if macos_inset {
+        let badge_svg = if pending_attention {
+            format!(
+                "\n      <circle cx=\"106\" cy=\"22\" r=\"13.5\" fill=\"{bg_fill}\"/>\n      <circle cx=\"106\" cy=\"22\" r=\"10\" fill=\"#FF3B30\"/>"
+            )
+        } else {
+            String::new()
+        };
+
+        return format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <filter id="pica-shadow" x="0" y="0" width="128" height="128" filterUnits="userSpaceOnUse">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.8"/>
+    </filter>
+    <clipPath id="pica-squircle">
+      <rect x="12.5" y="12.5" width="103" height="103" rx="23"/>
+    </clipPath>
+  </defs>
+  <rect x="12.5" y="14.0" width="103" height="103" rx="23" fill="#000000" fill-opacity="0.22" filter="url(#pica-shadow)"/>
+  <g clip-path="url(#pica-squircle)">
+    <rect x="12.5" y="12.5" width="103" height="103" rx="23" fill="{bg_fill}"/>
+    <g transform="translate(12.5 12.5) scale(0.8046875)">
+      <path d="M28 42 L46 64 L28 86" fill="none" stroke="{chevron}" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <line x1="71" y1="40" x2="63" y2="88" stroke="{hash}" stroke-width="8.5" stroke-linecap="round"/>
+      <line x1="91" y1="40" x2="83" y2="88" stroke="{hash}" stroke-width="8.5" stroke-linecap="round"/>
+      <line x1="57" y1="55" x2="99" y2="55" stroke="{hash}" stroke-width="8.5" stroke-linecap="round"/>
+      <line x1="53" y1="73" x2="95" y2="73" stroke="{hash}" stroke-width="8.5" stroke-linecap="round"/>{badge_svg}
+    </g>
+  </g>
+  <rect x="13" y="13" width="102" height="102" rx="22.5" fill="none" stroke="{rim_stroke}" stroke-opacity="{rim_opacity}" stroke-width="1"/>
+</svg>
+"##
+        );
+    }
 
     let badge_svg = if pending_attention {
         format!(
@@ -85,12 +137,24 @@ pub(crate) fn render_tray_icon_png(
 }
 
 /// Renders Pica's icon into an RGBA PNG byte buffer at `size × size` pixels.
+#[cfg(test)]
 pub(crate) fn render_icon_png(
     dark: bool,
     pending_attention: bool,
     size: u32,
 ) -> Result<Vec<u8>, String> {
-    let svg = build_icon_svg(dark, pending_attention);
+    render_icon_png_for_platform(dark, pending_attention, false, size)
+}
+
+/// Renders Pica's icon into an RGBA PNG byte buffer at `size × size` pixels,
+/// optionally applying Apple's macOS HIG `824/1024` outer transparent margin.
+pub(crate) fn render_icon_png_for_platform(
+    dark: bool,
+    pending_attention: bool,
+    macos_inset: bool,
+    size: u32,
+) -> Result<Vec<u8>, String> {
+    let svg = build_icon_svg_for_platform(dark, pending_attention, macos_inset);
     let opt = resvg::usvg::Options::default();
     let tree = resvg::usvg::Tree::from_str(&svg, &opt)
         .map_err(|err| format!("parse pica app icon svg: {err}"))?;
@@ -107,8 +171,10 @@ pub(crate) fn render_icon_png(
 
 /// Builds a live Light/Dark adaptive [`rune::AppIcon::Pair`].
 pub(crate) fn build_runtime_app_icon(pending_attention: bool) -> Result<rune::AppIcon, String> {
-    let light = render_icon_png(false, pending_attention, RUNTIME_ICON_PX)?;
-    let dark = render_icon_png(true, pending_attention, RUNTIME_ICON_PX)?;
+    let macos_inset = cfg!(target_os = "macos");
+    let light =
+        render_icon_png_for_platform(false, pending_attention, macos_inset, RUNTIME_ICON_PX)?;
+    let dark = render_icon_png_for_platform(true, pending_attention, macos_inset, RUNTIME_ICON_PX)?;
     Ok(rune::AppIcon::Pair { light, dark })
 }
 
@@ -163,17 +229,90 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "writes preview PNGs to /tmp/pica-icon-preview on demand"]
+    fn macos_inset_icon_respects_apple_hig_transparent_margin() {
+        for (dark, dot) in [(true, false), (false, false), (true, true), (false, true)] {
+            let png = render_icon_png_for_platform(dark, dot, true, 256).unwrap();
+            let pixmap = resvg::tiny_skia::Pixmap::decode_png(&png).expect("valid png");
+            // Outer 8px border around all 4 edges must remain 100% transparent (`824/1024` HIG grid
+            // leaves ~25px padding at 256x256, with soft shadow & badge well inside the outer 8px).
+            for (x, y) in [
+                (4, 4),
+                (128, 4),
+                (251, 4),
+                (4, 128),
+                (251, 128),
+                (4, 251),
+                (128, 251),
+            ] {
+                let px = pixmap.pixel(x, y).expect("in bounds");
+                assert_eq!(
+                    px.alpha(),
+                    0,
+                    "expected transparent outer macOS HIG gutter at ({x},{y}) for dark={dark} dot={dot}"
+                );
+            }
+            // Center of the squircle must be 100% opaque.
+            assert_eq!(pixmap.pixel(128, 128).unwrap().alpha(), 255);
+        }
+    }
+
+    fn encode_icns(entries: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+        let body_len: usize = entries.iter().map(|(_, png)| 8 + png.len()).sum();
+        let total = 8 + body_len;
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"icns");
+        out.extend_from_slice(&(total as u32).to_be_bytes());
+        for (tag, png) in entries {
+            out.extend_from_slice(*tag);
+            out.extend_from_slice(&((8 + png.len()) as u32).to_be_bytes());
+            out.extend_from_slice(png);
+        }
+        out
+    }
+
+    #[test]
+    #[ignore = "regenerates docs/assets/pica.icns and writes preview PNGs on demand"]
     fn write_icon_previews() {
-        let dir = std::path::Path::new("/tmp/pica-icon-preview");
-        let _ = std::fs::create_dir_all(dir);
-        for (name, dark, dot) in [
-            ("dark.png", true, false),
-            ("light.png", false, false),
-            ("dark-dot.png", true, true),
-            ("light-dot.png", false, true),
-        ] {
-            std::fs::write(dir.join(name), render_icon_png(dark, dot, 256).unwrap()).unwrap();
+        let icns_specs: [(&[u8; 4], u32); 10] = [
+            (b"icp4", 16),
+            (b"icp5", 32),
+            (b"ic11", 32),
+            (b"ic12", 64),
+            (b"ic07", 128),
+            (b"ic08", 256),
+            (b"ic13", 256),
+            (b"ic09", 512),
+            (b"ic14", 512),
+            (b"ic10", 1024),
+        ];
+        let mut entries = Vec::with_capacity(icns_specs.len());
+        for (tag, px) in icns_specs {
+            let png = render_icon_png_for_platform(true, false, true, px).unwrap();
+            entries.push((tag, png));
+        }
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let icns_path = repo_root.join("docs/assets/pica.icns");
+        std::fs::write(&icns_path, encode_icns(&entries)).unwrap();
+
+        if let Ok(dir) = std::env::var("PICA_ICON_PREVIEW_DIR") {
+            let dir = std::path::Path::new(&dir);
+            let _ = std::fs::create_dir_all(dir);
+            for (name, dark, dot) in [
+                ("macos-dark.png", true, false),
+                ("macos-light.png", false, false),
+                ("macos-dark-dot.png", true, true),
+                ("macos-light-dot.png", false, true),
+            ] {
+                std::fs::write(
+                    dir.join(name),
+                    render_icon_png_for_platform(dark, dot, true, 512).unwrap(),
+                )
+                .unwrap();
+            }
         }
     }
 }
