@@ -54,7 +54,7 @@ pub(crate) const EXPORT_RECHECK_BUTTON_KEY: &str = "export-runtime-recheck";
 pub(crate) const EXPORT_OVERWRITE_CONFIRM_KEY: &str = "export-overwrite-confirm";
 
 const EXPORT_TIMEOUT: Duration = Duration::from_secs(60);
-const PANEL_WIDTH: f32 = 380.0;
+const PANEL_WIDTH: f32 = 408.0;
 
 /// Identifies the active Markdown document targeted by the Export panel.
 ///
@@ -1023,11 +1023,14 @@ pub(crate) fn view<S: 'static>(
     let mut body = col()
         .key("export-body")
         .w_full()
+        .min_w(0.0)
         .shrink()
         .min_h(0.0)
+        .pr(14.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
+        .scroll_edge_fade(10.0)
         .gap(12.0);
 
     match &panel.target {
@@ -1169,14 +1172,31 @@ pub(crate) fn view<S: 'static>(
     )
 }
 
+fn wrappable_path_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 16);
+    for ch in raw.chars() {
+        out.push(ch);
+        if matches!(ch, '/' | '\\') {
+            out.push('\u{200B}');
+        }
+    }
+    out
+}
+
 fn detail_wrap(label: String, color: Color, theme: WorkbenchTheme) -> El {
-    text(label).font(theme.detail).color(color).wrap().w_full()
+    text(wrappable_path_text(&label))
+        .font(theme.detail)
+        .color(color)
+        .wrap()
+        .w_full()
+        .min_w(0.0)
 }
 
 fn card_box(key: &'static str, fill: Color, border: Color) -> El {
     col()
         .key(key)
         .w_full()
+        .min_w(0.0)
         .px(10.0)
         .py(8.0)
         .gap(6.0)

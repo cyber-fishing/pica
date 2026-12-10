@@ -833,7 +833,7 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
     window_key: &str,
     tx: &mut rune::Tx,
 ) {
-    let target = state
+    let vrow = state
         .route(window_key, |w| {
             let doc_id = w.active_document()?;
             let doc = w.workspace.document(doc_id)?;
@@ -844,19 +844,74 @@ pub(crate) fn scroll_to_caret_smooth<S: WindowHost>(
                     .syntax()
                     .top_level_index_at(caret)
                     .unwrap_or_else(|| doc.syntax().top_level_count().saturating_sub(1));
-                Some(format!(
-                    "vrow-{}-{blk}/{EDITOR_CARET}",
-                    document_key(doc_id)
-                ))
+                Some(format!("vrow-{}-{blk}", document_key(doc_id)))
             } else {
-                Some(EDITOR_CARET.to_owned())
+                None
             }
         })
         .flatten();
-    if let Some(target) = target {
-        tx.scroll_center_unless_visible_in("document-scroll", target);
+    if let Some(vrow_key) = vrow {
+        // First ensure the offscreen virtual row is mounted, then center the
+        // exact live `EDITOR_CARET` element inside it (ignoring intermediate keyed wrappers).
+        tx.scroll_center_unless_visible_in("document-scroll", vrow_key);
+    }
+    tx.scroll_center_unless_visible_in("document-scroll", EDITOR_CARET);
+}
+
+/// Unconditionally centers the active caret (mounting its virtual row first on
+/// virtualized documents) in the vertical middle of `"document-scroll"`.
+pub(crate) fn scroll_to_caret_center_always<S: WindowHost>(
+    state: &mut S,
+    window_key: &str,
+    tx: &mut rune::Tx,
+) {
+    scroll_to_hunk_center(state, window_key, None, tx);
+}
+
+/// Unconditionally centers an inline review change (or the active caret) in the
+/// vertical middle of `"document-scroll"`, ensuring every `↑` / `↓` jump and diff
+/// mode switch places the changed text right in the center of the viewport.
+pub(crate) fn scroll_to_hunk_center<S: WindowHost>(
+    state: &mut S,
+    window_key: &str,
+    hunk_id: Option<u64>,
+    tx: &mut rune::Tx,
+) {
+    let target = state
+        .route(window_key, |w| {
+            let doc_id = w.active_document()?;
+            let doc = w.workspace.document(doc_id)?;
+            let pane_id = w.window.active_pane_id(doc_id)?;
+            let pane = doc.pane(pane_id)?;
+            let caret = pane.selections().primary().head;
+            let leaf_key = if pane.projection().is_read_only() {
+                hunk_id
+                    .map(|id| format!("agent-hunk-card-{id}"))
+                    .unwrap_or_else(|| EDITOR_CARET.to_owned())
+            } else {
+                EDITOR_CARET.to_owned()
+            };
+            let vrow_key =
+                (doc.syntax().top_level_count() > VIRTUALIZE_BLOCK_THRESHOLD).then(|| {
+                    let blk = doc
+                        .syntax()
+                        .top_level_index_at(caret)
+                        .unwrap_or_else(|| doc.syntax().top_level_count().saturating_sub(1));
+                    format!("vrow-{}-{blk}", document_key(doc_id))
+                });
+            Some((vrow_key, leaf_key))
+        })
+        .flatten();
+    if let Some((vrow_key, leaf_key)) = target {
+        if let Some(vrow) = vrow_key {
+            // Mount the offscreen virtual row instantly first so the second reveal
+            // resolves the exact live `EDITOR_CARET` (or hunk card) across nested
+            // keyed wrappers and glides it cleanly to vertical viewport center.
+            tx.scroll_center_in_instant("document-scroll", vrow);
+        }
+        tx.scroll_center_in("document-scroll", leaf_key);
     } else {
-        tx.scroll_into_view(EDITOR_CARET);
+        tx.scroll_center_in("document-scroll", EDITOR_CARET);
     }
 }
 
@@ -1806,6 +1861,7 @@ fn build_inline_review_bar(
     ] {
         let selected = active_mode == mode;
         let label = crate::i18n::tr(label_key);
+        let mode_wkey = window_key.to_owned();
         mode_switcher = mode_switcher.child(
             row()
                 .key(format!("agent-inline-mode-{slug}"))
@@ -1824,8 +1880,10 @@ fn build_inline_review_bar(
                     Color::TRANSPARENT
                 })
                 .hover(if selected { theme.raised } else { theme.hover })
-                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
-                    s.app.inline_review.set_view_mode(mode);
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    crate::workbench_host::inline_review_set_mode_and_center(
+                        s, &mode_wkey, mode, tx,
+                    );
                 })
                 .child(
                     text(label)
@@ -3172,6 +3230,41 @@ fn render_semantic_block(
     let mut prev_buf_end = initial_prev_buf_end;
     let leaf_count = block.leaves.len();
 
+    // Partition inline Agent review hunks anchored to THIS block:
+    // - Each hunk anchors to exactly ONE non-blank top-level block (eliminating
+    //   duplicate cards across multi-block section edits & BlankLines!).
+    // - Inside multi-leaf containers (e.g. a 7-item bullet list where only item #7
+    //   changed), attach single-leaf hunks directly to that changed leaf so the
+    //   diff comparison sits right next to the edited line instead of 6 items above.
+    let active_hunk_id = ctx.host.app.inline_review.active_hunk_id();
+    let inline_diff_mode = ctx.host.app.inline_review.view_mode();
+    let mut leaf_hunks_map: Vec<Vec<&crate::agent_inline_review::InlineHunkSnapshot>> =
+        vec![Vec::new(); leaf_count];
+    let mut block_level_hunks: Vec<&crate::agent_inline_review::InlineHunkSnapshot> = Vec::new();
+    if !ctx.inline_hunks.is_empty() {
+        for h in ctx.inline_hunks {
+            if hunk_anchor_block(ctx.document, h) != block.index {
+                continue;
+            }
+            if leaf_count > 1
+                && let Some(leaf_pos) = block.leaves.iter().position(|leaf| {
+                    matches!(
+                        leaf.kind,
+                        LeafKind::Paragraph | LeafKind::Heading { .. } | LeafKind::HtmlBlock
+                    ) && if h.range.is_empty() {
+                        h.range.start >= leaf.range.start && h.range.start <= leaf.range.end
+                    } else {
+                        h.range.start >= leaf.range.start && h.range.end <= leaf.range.end
+                    }
+                })
+            {
+                leaf_hunks_map[leaf_pos].push(h);
+                continue;
+            }
+            block_level_hunks.push(h);
+        }
+    }
+
     for (leaf_idx, leaf) in block.leaves.iter().enumerate() {
         let leaf_upper = if leaf_idx + 1 == leaf_count {
             leaf.range.end.max(block.range.end)
@@ -3824,7 +3917,7 @@ fn render_semantic_block(
                 .child(el().grow(1.0).min_w(0.0).child(title_content));
         }
 
-        block_element = block_element.child(wrap_containers(
+        let mut leaf_node = wrap_containers(
             block.index,
             block.range.start,
             leaf,
@@ -3832,7 +3925,14 @@ fn render_semantic_block(
             theme,
             is_live,
             skip_block_container,
-        ));
+        );
+        if !leaf_hunks_map[leaf_idx].is_empty() {
+            let lh = &leaf_hunks_map[leaf_idx];
+            let is_active = active_hunk_id.is_some_and(|aid| lh.iter().any(|h| h.id == aid));
+            leaf_node =
+                wrap_block_with_inline_review(leaf_node, lh, is_active, inline_diff_mode, theme);
+        }
+        block_element = block_element.child(leaf_node);
         prev_buf_end = leaf_upper;
     }
 
@@ -3875,28 +3975,16 @@ fn render_semantic_block(
         }
         block_element = q.child(block_element);
     }
-    if !ctx.inline_hunks.is_empty() {
-        let is_last_block = block.index + 1 >= ctx.document.syntax().top_level_count();
-        let block_hunks: Vec<&crate::agent_inline_review::InlineHunkSnapshot> = ctx
-            .inline_hunks
-            .iter()
-            .filter(|h| {
-                if h.range.is_empty() {
-                    h.range.start >= block.range.start
-                        && (h.range.start < block.range.end
-                            || (is_last_block && h.range.start == block.range.end))
-                } else {
-                    h.range.start < block.range.end && h.range.end > block.range.start
-                }
-            })
-            .collect();
-        if !block_hunks.is_empty() {
-            let active_id = ctx.host.app.inline_review.active_hunk_id();
-            let is_active = active_id.is_some_and(|aid| block_hunks.iter().any(|h| h.id == aid));
-            let mode = ctx.host.app.inline_review.view_mode();
-            block_element =
-                wrap_block_with_inline_review(block_element, &block_hunks, is_active, mode, theme);
-        }
+    if !block_level_hunks.is_empty() {
+        let is_active =
+            active_hunk_id.is_some_and(|aid| block_level_hunks.iter().any(|h| h.id == aid));
+        block_element = wrap_block_with_inline_review(
+            block_element,
+            &block_level_hunks,
+            is_active,
+            inline_diff_mode,
+            theme,
+        );
     }
     let mt = if is_live && !collapsed_blank_only {
         outer_box.effective_margin_top(block.index == 0)
@@ -3916,6 +4004,32 @@ fn render_semantic_block(
         block_element = col().w_full().pt(mt).pb(mb).child(block_element);
     }
     block_element
+}
+
+/// Resolves the single canonical top-level block index that owns an inline
+/// Agent review card, skipping leading `BlankLines` so multi-block edits never
+/// duplicate cards across headings, blank separators, and following paragraphs.
+fn hunk_anchor_block(
+    doc: &pica_editor::DocumentSession,
+    hunk: &crate::agent_inline_review::InlineHunkSnapshot,
+) -> usize {
+    let syntax = doc.syntax();
+    let count = syntax.top_level_count();
+    if count == 0 {
+        return 0;
+    }
+    let mut idx = syntax
+        .top_level_index_at(hunk.range.start)
+        .unwrap_or_else(|| count.saturating_sub(1));
+    while idx + 1 < count
+        && syntax.top_level_kind(idx) == Some(pica_markdown::SyntaxKind::BlankLines)
+        && syntax
+            .top_level_range(idx)
+            .is_some_and(|r| r.end < hunk.range.end)
+    {
+        idx += 1;
+    }
+    idx
 }
 
 fn clamp_diff_preview(raw: &str, max_chars: usize) -> String {
@@ -3972,8 +4086,8 @@ fn build_editorial_unified_diff(
     let mut text_buf = String::new();
     let mut spans = Vec::new();
     let mut strikes = Vec::new();
-    let del_bg = theme.error.alpha(if theme.dark { 0.18 } else { 0.12 });
-    let ins_bg = theme.accent.alpha(if theme.dark { 0.22 } else { 0.15 });
+    let del_bg = theme.error.alpha(if theme.dark { 0.14 } else { 0.10 });
+    let ins_bg = theme.saved.alpha(if theme.dark { 0.16 } else { 0.12 });
     for op in ops {
         match op {
             DiffOp::Equal(s) => {
@@ -3988,10 +4102,10 @@ fn build_editorial_unified_diff(
                 let end = text_buf.len();
                 spans.push(
                     Span::new(start, end)
-                        .color(theme.error.alpha(0.92))
+                        .color(theme.error.alpha(0.88))
                         .bg(del_bg, 3.0),
                 );
-                strikes.push((start, end, Some(theme.error.alpha(0.75))));
+                strikes.push((start, end, Some(theme.error.alpha(0.65))));
             }
             DiffOp::Insert(s) => {
                 let start = text_buf.len();
@@ -4000,7 +4114,7 @@ fn build_editorial_unified_diff(
                 spans.push(
                     Span::new(start, end)
                         .color(theme.ink)
-                        .weight(560.0)
+                        .weight(520.0)
                         .bg(ins_bg, 3.0),
                 );
             }
@@ -4011,14 +4125,14 @@ fn build_editorial_unified_diff(
         col()
             .key(format!("agent-hunk-diff-{first_id}"))
             .w_full()
-            .px(9.0)
-            .py(6.0)
-            .radius(5.0)
-            .fill(theme.canvas.alpha(if theme.dark { 0.72 } else { 0.85 }))
-            .border(1.0, theme.rule.alpha(0.55))
+            .px(10.0)
+            .py(8.0)
+            .radius(6.0)
+            .fill(theme.canvas.alpha(if theme.dark { 0.72 } else { 0.88 }))
+            .border(1.0, theme.rule.alpha(0.45))
             .child(
                 text(text_buf)
-                    .font(TextStyle::new(13.0, 420.0).lh(20.0))
+                    .font(TextStyle::new(13.0, 420.0).lh(22.0))
                     .color(theme.muted)
                     .spans(spans)
                     .strikes(strikes)
@@ -4058,8 +4172,8 @@ fn build_editorial_split_diff(
     let mut left_strikes = Vec::new();
     let mut right_text = String::new();
     let mut right_spans = Vec::new();
-    let del_bg = theme.error.alpha(if theme.dark { 0.20 } else { 0.13 });
-    let ins_bg = theme.accent.alpha(if theme.dark { 0.22 } else { 0.15 });
+    let del_bg = theme.error.alpha(if theme.dark { 0.14 } else { 0.10 });
+    let ins_bg = theme.saved.alpha(if theme.dark { 0.16 } else { 0.12 });
 
     for op in ops {
         match op {
@@ -4078,10 +4192,10 @@ fn build_editorial_split_diff(
                 let le = left_text.len();
                 left_spans.push(
                     Span::new(ls, le)
-                        .color(theme.error.alpha(0.95))
+                        .color(theme.error.alpha(0.90))
                         .bg(del_bg, 3.0),
                 );
-                left_strikes.push((ls, le, Some(theme.error.alpha(0.75))));
+                left_strikes.push((ls, le, Some(theme.error.alpha(0.65))));
             }
             DiffOp::Insert(s) => {
                 let rs = right_text.len();
@@ -4090,7 +4204,7 @@ fn build_editorial_split_diff(
                 right_spans.push(
                     Span::new(rs, re)
                         .color(theme.ink)
-                        .weight(560.0)
+                        .weight(520.0)
                         .bg(ins_bg, 3.0),
                 );
             }
@@ -4106,20 +4220,17 @@ fn build_editorial_split_diff(
     let before_col = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(3.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(5.0)
-        .fill(theme.error.alpha(if theme.dark { 0.08 } else { 0.05 }))
-        .border(1.0, theme.error.alpha(0.22))
+        .gap(4.0)
+        .px(10.0)
+        .py(8.0)
         .child(
             text(crate::i18n::tr("review.inline_before_label"))
-                .font(TextStyle::new(10.5, 560.0).lh(14.0))
-                .color(theme.error.alpha(0.85)),
+                .font(TextStyle::new(10.5, 520.0).lh(14.0))
+                .color(theme.muted.alpha(0.75)),
         )
         .child(
             text(left_text)
-                .font(TextStyle::new(12.5, 420.0).lh(19.0))
+                .font(TextStyle::new(12.5, 420.0).lh(21.0))
                 .color(theme.muted)
                 .spans(left_spans)
                 .strikes(left_strikes)
@@ -4129,20 +4240,18 @@ fn build_editorial_split_diff(
     let after_col = col()
         .grow(1.0)
         .min_w(0.0)
-        .gap(3.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(5.0)
-        .fill(theme.accent.alpha(if theme.dark { 0.09 } else { 0.06 }))
-        .border(1.0, theme.accent.alpha(0.24))
+        .gap(4.0)
+        .px(10.0)
+        .py(8.0)
+        .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule.alpha(0.45))
         .child(
             text(crate::i18n::tr("review.inline_after_label"))
-                .font(TextStyle::new(10.5, 560.0).lh(14.0))
-                .color(theme.accent),
+                .font(TextStyle::new(10.5, 520.0).lh(14.0))
+                .color(theme.muted.alpha(0.75)),
         )
         .child(
             text(right_text)
-                .font(TextStyle::new(12.5, 420.0).lh(19.0))
+                .font(TextStyle::new(12.5, 420.0).lh(21.0))
                 .color(theme.ink)
                 .spans(right_spans)
                 .wrap(),
@@ -4152,7 +4261,9 @@ fn build_editorial_split_diff(
         row()
             .key(format!("agent-hunk-split-{first_id}"))
             .w_full()
-            .gap(8.0)
+            .radius(6.0)
+            .fill(theme.canvas.alpha(if theme.dark { 0.78 } else { 0.92 }))
+            .border(1.0, theme.rule.alpha(0.48))
             .items_start()
             .child(before_col)
             .child(after_col),
@@ -4190,14 +4301,24 @@ fn wrap_block_with_inline_review(
         .justify_between()
         .gap(8.0)
         .child(
-            text(badge_text)
-                .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                .color(theme.muted),
+            row()
+                .items_center()
+                .gap(6.0)
+                .child(el().size(5.0, 5.0).radius(2.5).fill(if is_active {
+                    theme.accent
+                } else {
+                    theme.muted.alpha(0.45)
+                }))
+                .child(
+                    text(badge_text)
+                        .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                        .color(theme.muted),
+                ),
         )
         .child(
             row()
                 .items_center()
-                .gap(5.0)
+                .gap(6.0)
                 .child(
                     row()
                         .key(format!("agent-hunk-revert-{first_id}"))
@@ -4209,8 +4330,8 @@ fn wrap_block_with_inline_review(
                         .center()
                         .radius(4.0)
                         .cursor(Cursor::Pointer)
-                        .fill(theme.error.alpha(if theme.dark { 0.14 } else { 0.10 }))
-                        .hover(theme.error.alpha(if theme.dark { 0.22 } else { 0.16 }))
+                        .fill(Color::TRANSPARENT)
+                        .hover(theme.error.alpha(if theme.dark { 0.16 } else { 0.10 }))
                         .on_press_tx(move |s: &mut WorkbenchState, _tx| {
                             let _ =
                                 crate::workbench_host::inline_review_revert_hunks(s, &ids_revert);
@@ -4218,7 +4339,7 @@ fn wrap_block_with_inline_review(
                         .child(
                             text(undo_label)
                                 .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                                .color(theme.error)
+                                .color(theme.muted)
                                 .a11y_hidden(),
                         ),
                 )
@@ -4233,37 +4354,51 @@ fn wrap_block_with_inline_review(
                         .center()
                         .radius(4.0)
                         .cursor(Cursor::Pointer)
-                        .fill(theme.accent.alpha(if theme.dark { 0.22 } else { 0.15 }))
-                        .hover(theme.accent.alpha(if theme.dark { 0.32 } else { 0.24 }))
+                        .fill(theme.hover)
+                        .hover(theme.active_tab)
                         .on_press_tx(move |s: &mut WorkbenchState, _tx| {
                             crate::workbench_host::inline_review_keep_hunks(s, &ids_keep);
                         })
                         .child(
                             text(keep_label)
-                                .font(TextStyle::new(11.0, 540.0).lh(14.0))
-                                .color(theme.accent)
+                                .font(TextStyle::new(11.0, 520.0).lh(14.0))
+                                .color(theme.ink)
                                 .a11y_hidden(),
                         ),
                 ),
         );
 
+    if matches!(mode, crate::agent_inline_review::InlineDiffViewMode::Clean) {
+        return col()
+            .key(format!("agent-hunk-card-{first_id}"))
+            .w_full()
+            .gap(6.0)
+            .py(4.0)
+            .child(
+                row()
+                    .w_full()
+                    .pb(4.0)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.35))
+                    .child(header),
+            )
+            .child(block_el);
+    }
+
     let mut card = col()
         .key(format!("agent-hunk-card-{first_id}"))
         .w_full()
-        .gap(6.0)
-        .px(10.0)
-        .py(7.0)
-        .radius(6.0)
-        .fill(theme.accent.alpha(if is_active {
-            if theme.dark { 0.10 } else { 0.07 }
-        } else if theme.dark {
-            0.05
-        } else {
-            0.035
-        }))
-        .border_sides(
-            [0.0, 0.0, 0.0, if is_active { 3.0 } else { 2.5 }],
-            theme.accent.alpha(if is_active { 0.95 } else { 0.65 }),
+        .gap(8.0)
+        .px(12.0)
+        .py(9.0)
+        .radius(8.0)
+        .fill(theme.sunken.alpha(if theme.dark { 0.58 } else { 0.65 }))
+        .border(
+            1.0,
+            if is_active {
+                theme.ink.alpha(if theme.dark { 0.22 } else { 0.16 })
+            } else {
+                theme.rule.alpha(0.55)
+            },
         )
         .child(header);
 

@@ -2503,6 +2503,178 @@ fn plan_a_inline_agent_review_20_changes_three_diff_modes_and_batch_actions_pass
 }
 
 #[test]
+fn inline_review_dedups_multiblock_anchors_list_leaf_and_centers_viewport_on_jump() {
+    let mut md = String::from("# 顶部说明\n\n");
+    for i in 1..=14 {
+        md.push_str(&format!(
+            "前置填充段落 {i}：用于让目标改动远离顶部，验证跳转居中定位。\n\n"
+        ));
+    }
+    md.push_str("## 目录速览\n\n");
+    md.push_str("- 一、计算机（核心课程）\n");
+    md.push_str("- 二、人工智能（专业课程）\n");
+    md.push_str("- 三、心理学（神经解剖）\n");
+    md.push_str("- 四、数学（基础与进阶）\n");
+    md.push_str("- 五、经济学（理论与实证）\n");
+    md.push_str("- 六、通用方法（写作与工具）\n");
+    let item7_before = "- 七、本地工具与 Git 范围";
+    let item7_after = "- 七、本地工具与 Pica 工作区";
+    md.push_str(item7_before);
+    md.push_str("\n\n");
+
+    let section_before = "## 七、本地工具与 Git 范围\n\n旧版本由 Git 单独管理。";
+    let section_after = "## 七、本地工具与 Pica 工作区\n\n新版本已统一迁入 Pica 工作区。";
+    md.push_str(section_before);
+    md.push_str("\n\n");
+    for i in 1..=14 {
+        md.push_str(&format!(
+            "尾部填充段落 {i}：确保下方还有充足滚动空间以便居中定位。\n\n"
+        ));
+    }
+
+    let temp = TempDir::new().unwrap();
+    fs::write(temp.path().join("README.md"), &md).unwrap();
+    let mut state = WorkbenchState::open_for_tests(temp.path()).unwrap();
+    let _doc_id = state.open_markdown("README.md").unwrap();
+    let mut rt = crate::window::app(state).headless_runtime((1280.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // Commit two realistic Agent edits through the real live control plane:
+    // 1. Single list item #7 inside a 7-item bullet list.
+    // 2. Multi-block section edit spanning Heading + BlankLines + Paragraph.
+    rt.update(|s, tx| {
+        for (old_str, new_str) in [(item7_before, item7_after), (section_before, section_after)] {
+            let read = s
+                .workspace
+                .mcp_mut()
+                .execute_command(
+                    "antigravity",
+                    "doc_read",
+                    serde_json::json!({ "path": "README.md" }),
+                    None,
+                )
+                .unwrap();
+            let rev = read["revision"].as_u64().unwrap();
+            let text = read["text"].as_str().unwrap();
+            let start = text.find(old_str).unwrap();
+            let end = start + old_str.len();
+            let out = s
+                .workspace
+                .mcp_mut()
+                .execute_command(
+                    "antigravity",
+                    "doc_apply_edits",
+                    serde_json::json!({
+                        "path": "README.md",
+                        "expected_revision": rev,
+                        "edits": [{"range": {"start": start, "end": end}, "replacement": new_str}]
+                    }),
+                    Some(pica_mcp::WriteMode::InlineReview),
+                )
+                .unwrap();
+            assert_eq!(out["inline_review"], true);
+        }
+        crate::workbench_host::drain_live_workspace_effects(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+
+    // 1. Exactly 2 pending hunks -> must mount AT MOST 2 `agent-hunk-card-*` elements
+    //    (multi-block section edit must NOT duplicate across Heading + BlankLines + Paragraph!).
+    let cards: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("agent-hunk-card-"))
+        })
+        .collect();
+    assert_eq!(
+        cards.len(),
+        2,
+        "2 hunks (including 1 multi-block section edit) must produce exactly 2 cards, got {}: {:?}",
+        cards.len(),
+        cards
+            .iter()
+            .filter_map(|c| c.key.clone())
+            .collect::<Vec<_>>()
+    );
+
+    // 2. Switch to Split mode (`左右对照`) and navigate to hunk #1 (item #7 in 7-item list).
+    rt.click("agent-inline-mode-split");
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    // Navigate forward then let the smooth scroll glide settle to verify exact on-screen centering.
+    rt.click("agent-inline-next");
+    for _ in 0..120 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
+
+    let scroll_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("document-scroll"))
+        .expect("document-scroll");
+    let caret_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(crate::view::EDITOR_CARET))
+        .expect("editor caret");
+    let viewport_mid = scroll_el.rect[1] + scroll_el.rect[3] * 0.5;
+    let caret_mid = caret_el.rect[1] + caret_el.rect[3] * 0.5;
+    let delta = (caret_mid - viewport_mid).abs();
+    assert!(
+        delta < scroll_el.rect[3] * 0.15,
+        "jumping to a change must center the changed text near viewport middle \
+         (caret_mid={caret_mid:.1}, viewport_mid={viewport_mid:.1}, viewport_h={:.1}, scroll_y={:.1})",
+        scroll_el.rect[3],
+        rt.state.windows[MAIN_WINDOW_KEY].editor_scroll_y.get()
+    );
+
+    // Navigate back to list item #7 and verify BOTH on-screen centering AND that its
+    // split card sits directly adjacent to item #7 (NOT 300px+ away at list item #1!).
+    rt.click("agent-inline-prev");
+    for _ in 0..120 {
+        if !rt.frame(1.0 / 60.0) {
+            break;
+        }
+    }
+    let caret_item7 = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(crate::view::EDITOR_CARET))
+        .expect("editor caret on item #7");
+    let item7_mid = caret_item7.rect[1] + caret_item7.rect[3] * 0.5;
+    assert!(
+        (item7_mid - viewport_mid).abs() < scroll_el.rect[3] * 0.15,
+        "jumping back to list item #7 must center it on screen (item7_mid={item7_mid:.1}, viewport_mid={viewport_mid:.1})"
+    );
+    let split_item7 = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("agent-hunk-split-"))
+                && (e.rect[1] - caret_item7.rect[1]).abs() < 200.0
+        })
+        .expect("split diff card must sit directly adjacent to list item #7");
+    assert!(
+        (caret_item7.rect[1] - (split_item7.rect[1] + split_item7.rect[3])).abs() < 40.0,
+        "split diff card must sit immediately above the changed list item (split bottom={:.1}, caret y={:.1})",
+        split_item7.rect[1] + split_item7.rect[3],
+        caret_item7.rect[1]
+    );
+
+    audit_runtime(&rt).assert_clean("inline-review-centered-split-no-dups");
+}
+
+#[test]
 fn three_modes_locked_reading_and_highlight_syntax_pass_audit() {
     let md = "\
 # 三模态与高亮语法回归

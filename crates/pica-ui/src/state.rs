@@ -1368,6 +1368,7 @@ impl WindowViewMut<'_> {
             return Err(error.into());
         }
         self.window.status = Some(format!("Saved {}", self.path_text(id)));
+        self.window.sub.save_flash_pending = Some(id);
         if let (Some(rel), Some(doc)) = (
             self.workspace.document_path(id),
             self.workspace.document(id),

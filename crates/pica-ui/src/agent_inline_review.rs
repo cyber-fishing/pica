@@ -729,13 +729,13 @@ impl InlineReviewStore {
     }
 
     /// Advances (`forward = true`) or rewinds (`forward = false`) across all pending
-    /// hunks across open documents, returning `(document, path, offset)` to reveal.
+    /// hunks across open documents, returning `(hunk_id, document, path, offset)` to reveal.
     pub(crate) fn navigate(
         &mut self,
         workspace: &WorkspaceSession,
         active_doc: Option<DocumentId>,
         forward: bool,
-    ) -> Option<(DocumentId, WorkspacePath, BufferOffset)> {
+    ) -> Option<(u64, DocumentId, WorkspacePath, BufferOffset)> {
         let mut all = self.all_snapshots(workspace);
         if all.is_empty() {
             self.active_hunk_id = None;
@@ -764,7 +764,32 @@ impl InlineReviewStore {
         let target = &all[next_idx];
         self.active_hunk_id = Some(target.id);
         self.generation = self.generation.saturating_add(1);
-        Some((target.document, target.path.clone(), target.range.start))
+        Some((
+            target.id,
+            target.document,
+            target.path.clone(),
+            target.range.start,
+        ))
+    }
+
+    /// Resolves the currently active hunk inside `active_doc` (falling back to the
+    /// first pending hunk in `active_doc`), returning `(hunk_id, range)`.
+    #[must_use]
+    pub(crate) fn active_hunk_in_doc(
+        &self,
+        workspace: &WorkspaceSession,
+        doc_id: DocumentId,
+    ) -> Option<(u64, Range<BufferOffset>)> {
+        let doc = workspace.document(doc_id)?;
+        let snaps = self.snapshots_for_doc(doc_id, doc);
+        if snaps.is_empty() {
+            return None;
+        }
+        let target = self
+            .active_hunk_id
+            .and_then(|aid| snaps.iter().find(|s| s.id == aid))
+            .unwrap_or(&snaps[0]);
+        Some((target.id, target.range.clone()))
     }
 
     fn flush_saved_if_resolved(&mut self, workspace: &mut WorkspaceSession, doc_id: DocumentId) {

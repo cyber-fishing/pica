@@ -818,6 +818,7 @@ pub fn view<S: WindowHost>(
         .label(crate::i18n::tr("shell.commands_btn"))
         .w_full()
         .max_h(320.0)
+        .pr(12.0)
         .gap(2.0)
         .scroll(ScrollSpec::default())
         .scroll_anchor();

@@ -2040,3 +2040,59 @@ fn m4_save_failure_retry_notification_files_dirty_and_pdf_zoom_cycle() {
         assert_eq!(actual, expected);
     }
 }
+
+#[test]
+fn save_uses_compact_corner_badge_without_bottom_bar_and_non_save_pill_is_dismissible() {
+    let temp = TempDir::new().unwrap();
+    fs::write(temp.path().join("note.md"), "# Hello\n\nBody.\n").unwrap();
+    let mut state = WorkbenchState::open_for_tests(temp.path()).unwrap();
+    let _id = state.open_markdown("note.md").unwrap();
+    let mut rt = boot(state, (1200.0, 800.0));
+
+    // Edit and save -> compact top-right `✓ Saved` corner badge appears,
+    // bottom `document-status` remains a slim 24px bar (never a giant horizontal banner),
+    // and no bottom floating notice pill is emitted for save confirmations.
+    rt.state.insert_text("updated ");
+    rt.update(|s, tx| {
+        crate::workbench_host::save_active_document_with_feedback(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        has_key(&rt, "location-saved-badge"),
+        "saving must show compact top-right checkmark badge"
+    );
+    assert!(
+        !has_key(&rt, "status-notice-pill"),
+        "saving must not render a bottom status pill"
+    );
+    let doc_status = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("document-status"))
+        .expect("document-status");
+    assert!(
+        doc_status.target[3] <= crate::status_chrome::STATUS_BAR_HEIGHT + 2.0,
+        "document-status must remain a slim single-row bar, got height={}",
+        doc_status.target[3]
+    );
+
+    // Clicking the compact corner badge dismisses it immediately.
+    rt.click("location-saved-badge");
+    rt.frame(1.0 / 60.0);
+    assert!(!has_key(&rt, "location-saved-badge"));
+    assert_eq!(rt.state.status(), None);
+
+    // Non-save status notice appears as a compact dismissible floating pill with a close button.
+    rt.update(|s, _| {
+        s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().status =
+            Some("not a Markdown document: demo.bin".to_owned());
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has_key(&rt, "status-notice-pill"));
+    assert!(has_key(&rt, "status-notice-dismiss"));
+    rt.click("status-notice-dismiss");
+    rt.frame(1.0 / 60.0);
+    assert!(!has_key(&rt, "status-notice-pill"));
+    assert_eq!(rt.state.status(), None);
+}

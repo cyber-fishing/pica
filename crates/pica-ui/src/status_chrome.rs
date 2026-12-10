@@ -248,6 +248,14 @@ impl TaskActionPayload {
 }
 
 /// Per-window Task Center controller wrapping [`pica_workbench::tasks::Registry`].
+///
+/// Implements a clean 3-state task lifecycle:
+/// 1. **Running** (`registry.active()`) — live spinner + progress + cancel.
+/// 2. **Completed · Unread** (`registry.history()` + `unread`) — finished while
+///    closed; surfaces a subtle unread badge/dot until the user opens the center.
+/// 3. **Reviewed → Auto-Cleaned** — opening the Task Center marks visible
+///    completed tasks as reviewed for that session; closing the center (or
+///    clicking a row's `×` / header Clear) automatically removes them.
 pub(crate) struct TaskCenterHost {
     registry: TaskRegistry,
     cancellations: BTreeMap<u64, Box<dyn FnOnce()>>,
@@ -255,6 +263,14 @@ pub(crate) struct TaskCenterHost {
     /// Whether the floating Task Center popover is currently visible.
     pub open: bool,
     attention: bool,
+    /// Completed task IDs not yet seen by the user (popover was closed on finish).
+    unread: BTreeSet<u64>,
+    /// Completed task IDs displayed during the currently-open review session,
+    /// queued for automatic cleanup as soon as the popover closes.
+    reviewed_in_session: BTreeSet<u64>,
+    /// Snapshot of IDs that were unread when the current open session started,
+    /// used to highlight newly completed rows while reviewing.
+    session_unread_badges: BTreeSet<u64>,
     expanded: BTreeSet<u64>,
 }
 
@@ -282,6 +298,9 @@ impl TaskCenterHost {
             results: BTreeMap::new(),
             open: false,
             attention: false,
+            unread: BTreeSet::new(),
+            reviewed_in_session: BTreeSet::new(),
+            session_unread_badges: BTreeSet::new(),
             expanded: BTreeSet::new(),
         }
     }
@@ -342,23 +361,47 @@ impl TaskCenterHost {
             outcome == Completion::Failed
                 || matches!(
                     done.kind,
-                    TaskKind::Export | TaskKind::SiteExport | TaskKind::Publish | TaskKind::Import
+                    TaskKind::Export
+                        | TaskKind::SiteExport
+                        | TaskKind::Publish
+                        | TaskKind::Import
+                        | TaskKind::Sync
                 )
         });
-        if !self.open && notable {
-            self.attention = true;
+        if self.open {
+            // User is actively viewing the Task Center right now: keep the newly
+            // finished row visible during this session and clean it on close.
+            self.reviewed_in_session.insert(token.id.0);
+        } else {
+            self.unread.insert(token.id.0);
+            if notable {
+                self.attention = true;
+            }
         }
         let actions: Vec<_> = actions.into_iter().collect();
         if !actions.is_empty() {
             self.results.insert(token.id.0, actions);
         }
+        self.prune_auxiliary_maps();
+        true
+    }
+
+    fn prune_auxiliary_maps(&mut self) {
         self.results
             .retain(|id, _| self.registry.history().iter().any(|t| t.token.id.0 == *id));
+        self.unread
+            .retain(|id| self.registry.history().iter().any(|t| t.token.id.0 == *id));
+        self.reviewed_in_session
+            .retain(|id| self.registry.history().iter().any(|t| t.token.id.0 == *id));
+        self.session_unread_badges
+            .retain(|id| self.registry.history().iter().any(|t| t.token.id.0 == *id));
         self.expanded.retain(|id| {
             self.registry.active().iter().any(|t| t.token.id.0 == *id)
                 || self.registry.history().iter().any(|t| t.token.id.0 == *id)
         });
-        true
+        if self.unread.is_empty() {
+            self.attention = false;
+        }
     }
 
     /// Returns the [`TaskKind`] of an active task, if still running.
@@ -463,17 +506,80 @@ impl TaskCenterHost {
         self.attention
     }
 
+    /// Number of completed tasks that have not yet been viewed by the user.
+    #[must_use]
+    pub(crate) fn unread_count(&self) -> usize {
+        self.unread.len()
+    }
+
+    /// Whether any completed-unread task failed.
+    #[must_use]
+    pub(crate) fn has_unread_failed(&self) -> bool {
+        self.registry.history().iter().any(|t| {
+            self.unread.contains(&t.token.id.0) && t.phase == Phase::Finished(Completion::Failed)
+        })
+    }
+
+    /// Whether completed task `id` is highlighted as unread in the current view.
+    #[must_use]
+    pub(crate) fn is_unread_in_view(&self, id: TaskId) -> bool {
+        self.unread.contains(&id.0) || self.session_unread_badges.contains(&id.0)
+    }
+
+    /// Dismisses one completed task immediately (active tasks are unaffected).
+    pub(crate) fn dismiss_task(&mut self, id: TaskId) -> bool {
+        if !self.registry.dismiss(id) {
+            return false;
+        }
+        self.prune_auxiliary_maps();
+        true
+    }
+
+    /// Clears all completed tasks immediately (active tasks remain running).
+    pub(crate) fn clear_completed(&mut self) -> usize {
+        let removed = self.registry.clear_history();
+        self.unread.clear();
+        self.reviewed_in_session.clear();
+        self.session_unread_badges.clear();
+        self.attention = false;
+        self.prune_auxiliary_maps();
+        removed
+    }
+
     /// Whether the floating Task Center popover is open.
     #[must_use]
     pub(crate) fn is_open(&self) -> bool {
         self.open
     }
 
-    /// Sets popover visibility; opening always clears the attention dot.
+    /// Sets popover visibility:
+    /// - Opening clears the attention/unread indicator and marks every visible
+    ///   completed task as being reviewed in this session.
+    /// - Closing automatically cleans up every completed task reviewed during
+    ///   that session, leaving only running tasks (if any).
     pub(crate) fn set_open(&mut self, open: bool) {
+        if open == self.open {
+            if open {
+                self.attention = false;
+            }
+            return;
+        }
         self.open = open;
         if open {
             self.attention = false;
+            self.session_unread_badges = std::mem::take(&mut self.unread);
+            self.reviewed_in_session.clear();
+            for task in self.registry.history() {
+                self.reviewed_in_session.insert(task.token.id.0);
+            }
+        } else {
+            let reviewed = std::mem::take(&mut self.reviewed_in_session);
+            self.session_unread_badges.clear();
+            if !reviewed.is_empty() {
+                self.registry
+                    .remove_history_matching(|t| reviewed.contains(&t.token.id.0));
+                self.prune_auxiliary_maps();
+            }
         }
     }
 
@@ -1198,6 +1304,10 @@ pub(crate) enum StatusAction {
     CloseTaskCenter,
     /// Request cancellation of an active task.
     CancelTask(TaskId),
+    /// Dismiss one completed task from the Task Center.
+    DismissTask(TaskId),
+    /// Clear all completed tasks from the Task Center.
+    ClearCompletedTasks,
     /// Expand or collapse error/warning details for a task row.
     ToggleTaskDetails(TaskId),
     /// Execute a completed task's or toast's [`ResultAction`].
@@ -1604,13 +1714,20 @@ fn task_center_trigger<S: 'static>(
 ) -> El {
     let active = tasks.active();
     let count = active.len();
+    let unread = tasks.unread_count();
     let tip = active.last().map_or_else(
         || {
-            tr(if tasks.attention() {
-                "tasks.new_results"
+            if unread > 0 {
+                i18n_text(
+                    "tasks.unread_label",
+                    &[("count".to_owned(), unread.to_string())],
+                    &format!("Task Center · {unread} completed"),
+                )
+            } else if tasks.attention() {
+                tr("tasks.new_results")
             } else {
-                "tasks.title"
-            })
+                tr("tasks.title")
+            }
         },
         |task| {
             i18n_text(
@@ -1625,6 +1742,7 @@ fn task_center_trigger<S: 'static>(
     );
 
     if count > 0 {
+        // State 1: Running tasks — live spinner + count.
         let count_text = format_badge_count(count);
         let spinner = Spinner::new().size(13.0).color(theme.accent).build(kit);
         small_ghost_button(format!("{} {count_text}", tr("tasks.title")))
@@ -1635,18 +1753,53 @@ fn task_center_trigger<S: 'static>(
             .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleTaskCenter, tx))
             .build(kit)
             .key(STATUS_TASKS_KEY)
-    } else {
+    } else if unread > 0 || tasks.attention() {
+        // State 2: Completed & Unread — inbox icon + attention dot + unread count.
+        let dot_color = if tasks.has_unread_failed() {
+            theme.error
+        } else if tasks.attention() {
+            theme.accent
+        } else {
+            theme.saved
+        };
         let glyph_el = el()
             .size(16.0, 16.0)
             .center()
-            .child(icon(&ICON_INBOX, 14.0).color(theme.muted))
-            .children(tasks.attention().then(|| {
+            .child(icon(&ICON_INBOX, 14.0).color(theme.ink))
+            .child(
                 el().key(STATUS_TASKS_ATTENTION_KEY)
                     .pin(None, Some(0.0), Some(0.0), None)
                     .size(6.0, 6.0)
                     .radius(3.0)
-                    .fill(theme.accent)
-            }));
+                    .fill(dot_color),
+            );
+        if unread > 0 {
+            let count_text = format_badge_count(unread);
+            small_ghost_button(format!("{} {count_text}", tr("tasks.title")))
+                .expanded(tasks.is_open())
+                .leading(glyph_el)
+                .label_with(move |font, _| text(count_text).font(font).color(dot_color))
+                .help(tip)
+                .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleTaskCenter, tx))
+                .build(kit)
+                .key(STATUS_TASKS_KEY)
+        } else {
+            IconButton::from_el(glyph_el)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .expanded(tasks.is_open())
+                .label(tip.clone())
+                .help(tip)
+                .on_press_tx(move |s: &mut S, tx| on_action(s, StatusAction::ToggleTaskCenter, tx))
+                .build(kit)
+                .key(STATUS_TASKS_KEY)
+        }
+    } else {
+        // State 3 / Idle: Quiet muted inbox icon.
+        let glyph_el = el()
+            .size(16.0, 16.0)
+            .center()
+            .child(icon(&ICON_INBOX, 14.0).color(theme.muted));
         IconButton::from_el(glyph_el)
             .variant(IconButtonVariant::GhostMuted)
             .control_size(ControlSize::Small)
@@ -1670,26 +1823,42 @@ pub(crate) fn task_center_popover_view<S: 'static>(
     let kit = theme.kit();
     let close_cb = on_action.clone();
     let esc_cb = on_action.clone();
+    let (active, history) = (tasks.active(), tasks.history());
+
+    let mut header_actions = row().items_center().gap(4.0);
+    if !history.is_empty() {
+        let clear_cb = on_action.clone();
+        header_actions = header_actions.child(
+            small_ghost_button(tr("tasks.clear_completed"))
+                .on_press_tx(move |s: &mut S, tx| {
+                    clear_cb(s, StatusAction::ClearCompletedTasks, tx)
+                })
+                .build(&kit)
+                .key("task-center-clear-completed"),
+        );
+    }
+    header_actions = header_actions.child(
+        small_icon_button(&glyphs::CLOSE, tr("tasks.close"))
+            .on_press_tx(move |s: &mut S, tx| close_cb(s, StatusAction::CloseTaskCenter, tx))
+            .build(&kit)
+            .key("task-center-close"),
+    );
+
     let header = row()
         .key("task-center-header")
         .w_full()
         .items_center()
         .justify_between()
         .child(text(tr("tasks.title")).font(theme.ui).color(theme.ink))
-        .child(
-            small_icon_button(&glyphs::CLOSE, tr("tasks.close"))
-                .on_press_tx(move |s: &mut S, tx| close_cb(s, StatusAction::CloseTaskCenter, tx))
-                .build(&kit)
-                .key("task-center-close"),
-        );
+        .child(header_actions);
 
-    let (active, history) = (tasks.active(), tasks.history());
     let mut list = col()
         .key("task-center-entries")
         .w_full()
         .shrink()
         .min_h(0.0)
         .max_h(380.0)
+        .pr(10.0)
         .gap(10.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
@@ -1725,6 +1894,7 @@ pub(crate) fn task_center_popover_view<S: 'static>(
             ));
         }
         if !history.is_empty() {
+            let any_unread = history.iter().any(|t| tasks.is_unread_in_view(t.token.id));
             let rows = history.iter().enumerate().map(|(i, t)| {
                 task_row_view(
                     t,
@@ -1738,11 +1908,22 @@ pub(crate) fn task_center_popover_view<S: 'static>(
             });
             list = list.child(task_section(
                 "task-center-recent",
-                "tasks.recent",
+                if any_unread {
+                    "tasks.completed_unread"
+                } else {
+                    "tasks.recent"
+                },
                 false,
                 theme,
                 rows,
             ));
+            list = list.child(
+                text(tr("tasks.auto_clean_hint"))
+                    .key("task-center-auto-clean-hint")
+                    .font(rune::TextStyle::new(11.0, 400.0).lh(15.0))
+                    .color(theme.muted.alpha(0.75))
+                    .px(2.0),
+            );
         }
     }
 
@@ -1795,9 +1976,36 @@ fn task_row_view<S: 'static>(
 ) -> El {
     let id = task.token.id;
     let expanded = host.is_expanded(id);
+    let is_finished = matches!(task.phase, Phase::Finished(_));
+    let is_unread = is_finished && host.is_unread_in_view(id);
     let failed = task.phase == Phase::Finished(Completion::Failed);
     let can_expand = (failed && !task.message.is_empty()) || !task.warnings.is_empty();
     let (phase_key, tone) = task_phase_style(task.phase, theme);
+
+    let mut right_meta = row().items_center().gap(5.0);
+    if is_unread {
+        right_meta = right_meta.child(
+            Badge::new(tr("tasks.unread_badge"))
+                .variant(if failed {
+                    BadgeVariant::Danger
+                } else {
+                    BadgeVariant::Accent
+                })
+                .build(kit),
+        );
+    }
+    right_meta = right_meta
+        .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
+        .child(text(tr(phase_key)).font(theme.detail).color(theme.muted));
+    if is_finished {
+        let dismiss_cb = on_action.clone();
+        right_meta = right_meta.child(
+            small_icon_button(&glyphs::CLOSE, tr("tasks.dismiss"))
+                .on_press_tx(move |s: &mut S, tx| dismiss_cb(s, StatusAction::DismissTask(id), tx))
+                .build(kit)
+                .key(format!("task-dismiss-{}", id.0)),
+        );
+    }
 
     let headline = row()
         .w_full()
@@ -1813,13 +2021,7 @@ fn task_row_view<S: 'static>(
                 .min_w(0.0)
                 .shrink(),
         )
-        .child(
-            row()
-                .items_center()
-                .gap(5.0)
-                .child(el().size(6.0, 6.0).radius(3.0).fill(tone))
-                .child(text(tr(phase_key)).font(theme.detail).color(theme.muted)),
-        );
+        .child(right_meta);
 
     let mut body = col()
         .grow(1.0)
@@ -2088,6 +2290,7 @@ pub(crate) fn notification_center_popover_view<S: 'static>(
         .shrink()
         .min_h(0.0)
         .max_h(380.0)
+        .pr(10.0)
         .gap(8.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
@@ -2793,6 +2996,12 @@ mod tests {
                         StatusAction::ToggleTaskDetails(id) => {
                             app.tasks.toggle_expanded(*id);
                         }
+                        StatusAction::DismissTask(id) => {
+                            app.tasks.dismiss_task(*id);
+                        }
+                        StatusAction::ClearCompletedTasks => {
+                            app.tasks.clear_completed();
+                        }
                         StatusAction::DismissNotice(gen_id) => {
                             app.notices.dismiss(*gen_id);
                         }
@@ -2944,5 +3153,167 @@ mod tests {
         rt.update(|s, _| s.props.target = Some(ActiveTargetStatus::Media(MediaKind::Audio)));
         settle(&mut rt);
         assert!(rt.find(STATUS_MEDIA_KEY).is_some());
+    }
+
+    #[test]
+    fn task_center_three_state_lifecycle_dismiss_clear_and_auto_clean_on_close() {
+        let mut host = TaskCenterHost::new();
+
+        // State 1: Running task.
+        let running = host.begin(TaskKind::Export, Scope::Workspace, "Exporting PDF");
+        let running = host
+            .enter(
+                running,
+                Phase::Running,
+                TaskProgress::Indeterminate,
+                Some(Box::new(|| {})),
+            )
+            .expect("enter running");
+        assert_eq!(host.active_count(), 1);
+        assert_eq!(host.unread_count(), 0);
+        // Active task cannot be dismissed as completed.
+        assert!(!host.dismiss_task(running.id));
+
+        // State 2: Task completes while Task Center is closed -> Completed · Unread.
+        let backup = host.begin(TaskKind::Sync, Scope::Workspace, "Local backup");
+        assert!(host.finish(backup, Completion::Succeeded, "Done", vec![], []));
+        let pub_task = host.begin(TaskKind::Publish, Scope::Workspace, "Publish site");
+        assert!(host.finish(pub_task, Completion::Failed, "Network error", vec![], []));
+        assert_eq!(host.unread_count(), 2);
+        assert!(host.attention());
+        assert!(host.has_unread_failed());
+        assert_eq!(host.history().len(), 2);
+
+        // Opening Task Center transitions unread items into the active review session:
+        // status bar indicator clears, items remain visible & flagged unread during review.
+        host.set_open(true);
+        assert!(!host.attention());
+        assert_eq!(host.unread_count(), 0);
+        assert_eq!(host.history().len(), 2);
+        assert!(host.is_unread_in_view(backup.id));
+        assert!(host.is_unread_in_view(pub_task.id));
+
+        // Individual dismiss removes only that single completed task immediately.
+        assert!(host.dismiss_task(backup.id));
+        assert_eq!(host.history().len(), 1);
+        assert_eq!(host.history()[0].token.id, pub_task.id);
+
+        // State 3: Closing Task Center auto-cleans reviewed completed tasks while
+        // preserving active running tasks.
+        host.set_open(false);
+        assert!(
+            host.history().is_empty(),
+            "reviewed completed task must be auto-cleaned when popover closes"
+        );
+        assert_eq!(
+            host.active_count(),
+            1,
+            "running task must remain active when popover closes"
+        );
+
+        // Task completing while popover is ALREADY open stays visible during that
+        // session and auto-cleans upon closing.
+        host.set_open(true);
+        assert!(host.finish(running, Completion::Succeeded, "PDF ready", vec![], []));
+        assert_eq!(host.history().len(), 1);
+        assert_eq!(host.unread_count(), 0);
+        host.set_open(false);
+        assert!(host.history().is_empty());
+
+        // Header Clear immediately removes all completed tasks while leaving running tasks intact.
+        let still_running = host.begin(TaskKind::SiteExport, Scope::Workspace, "Build site");
+        let done_a = host.begin(TaskKind::Export, Scope::Workspace, "A.pdf");
+        let done_b = host.begin(TaskKind::Import, Scope::Workspace, "B.png");
+        assert!(host.finish(done_a, Completion::Succeeded, "", vec![], []));
+        assert!(host.finish(done_b, Completion::Succeeded, "", vec![], []));
+        assert_eq!(host.clear_completed(), 2);
+        assert!(host.history().is_empty());
+        assert_eq!(host.unread_count(), 0);
+        assert!(!host.attention());
+        assert_eq!(host.active_count(), 1);
+        assert_eq!(host.active()[0].token.id, still_running.id);
+    }
+
+    #[test]
+    fn task_center_popover_dismiss_and_clear_buttons_work_in_headless_runtime() {
+        struct App {
+            props: StatusBarProps,
+            tasks: TaskCenterHost,
+            notices: NotificationCenterHost,
+        }
+
+        fn view(s: &App, _: &mut Cx<App>) -> El {
+            let theme = WorkbenchTheme::new(true);
+            let mut overlays = Vec::new();
+            let bar = status_bar_view(
+                &s.props,
+                &s.tasks,
+                &s.notices,
+                theme,
+                &mut overlays,
+                |app: &mut App, action, _tx| match action {
+                    StatusAction::ToggleTaskCenter => {
+                        app.tasks.toggle_open();
+                    }
+                    StatusAction::CloseTaskCenter => {
+                        app.tasks.set_open(false);
+                    }
+                    StatusAction::DismissTask(id) => {
+                        app.tasks.dismiss_task(id);
+                    }
+                    StatusAction::ClearCompletedTasks => {
+                        app.tasks.clear_completed();
+                    }
+                    _ => {}
+                },
+            );
+            root(
+                col().w_full().h_full().child(el().grow(1.0)).child(bar),
+                overlays,
+            )
+        }
+
+        let mut tasks = TaskCenterHost::new();
+        let t1 = tasks.begin(TaskKind::Sync, Scope::Workspace, "Backup #1");
+        let t2 = tasks.begin(TaskKind::Export, Scope::Workspace, "Export #2");
+        assert!(tasks.finish(t1, Completion::Succeeded, "OK", vec![], []));
+        assert!(tasks.finish(t2, Completion::Succeeded, "OK", vec![], []));
+
+        let mut rt = Runtime::new(
+            App {
+                props: StatusBarProps::default(),
+                tasks,
+                notices: NotificationCenterHost::new(),
+            },
+            view,
+            (900.0, 500.0),
+            Env::new(true, 1.0),
+        );
+        settle(&mut rt);
+
+        // Unread indicator is lit before opening.
+        assert!(rt.find(STATUS_TASKS_ATTENTION_KEY).is_some());
+        assert_eq!(rt.state.tasks.unread_count(), 2);
+
+        // Open Task Center -> both completed tasks visible with dismiss buttons + Clear button.
+        rt.click(STATUS_TASKS_KEY);
+        settle(&mut rt);
+        assert!(rt.find(&format!("task-dismiss-{}", t1.id.0)).is_some());
+        assert!(rt.find(&format!("task-dismiss-{}", t2.id.0)).is_some());
+        assert!(rt.find("task-center-clear-completed").is_some());
+
+        // Dismiss one task via its × button.
+        rt.click(&format!("task-dismiss-{}", t1.id.0));
+        settle(&mut rt);
+        assert_eq!(rt.state.tasks.history().len(), 1);
+        assert!(rt.find(&format!("task-dismiss-{}", t1.id.0)).is_none());
+        assert!(rt.find(&format!("task-dismiss-{}", t2.id.0)).is_some());
+
+        // Close popover via Close button -> remaining reviewed task auto-cleans.
+        rt.click("task-center-close");
+        settle(&mut rt);
+        assert!(!rt.state.tasks.is_open());
+        assert!(rt.state.tasks.history().is_empty());
+        assert!(rt.find(STATUS_TASKS_ATTENTION_KEY).is_none());
     }
 }

@@ -280,6 +280,18 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 dispatch_menu_command(state, &key, MenuCommand::OpenFile, tx);
                 return true;
             }
+            ('s', false) => {
+                if state.windows.get(&key).is_some_and(|w| {
+                    !w.settings_panel.is_open()
+                        && !w.palette.is_open()
+                        && !w.sub.quick_open.is_open()
+                        && !w.sub.export_panel.is_open()
+                        && !w.sub.files_panel.has_active_dialog()
+                }) {
+                    dispatch_menu_command(state, &key, MenuCommand::Save, tx);
+                    return true;
+                }
+            }
             ('s', true) => {
                 dispatch_menu_command(state, &key, MenuCommand::SaveAs, tx);
                 return true;

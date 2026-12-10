@@ -290,6 +290,32 @@ impl<O, S> Registry<O, S> {
         self.historical.truncate(HISTORY_LIMIT);
         true
     }
+
+    /// Removes one completed task from completion history; never affects active tasks.
+    pub fn dismiss(&mut self, id: TaskId) -> bool {
+        let Some(index) = self.historical.iter().position(|task| task.token.id == id) else {
+            return false;
+        };
+        self.historical.remove(index);
+        true
+    }
+
+    /// Removes every completed task matching `predicate` from completion history.
+    pub fn remove_history_matching(
+        &mut self,
+        mut predicate: impl FnMut(&Task<O, S>) -> bool,
+    ) -> usize {
+        let before = self.historical.len();
+        self.historical.retain(|task| !predicate(task));
+        before - self.historical.len()
+    }
+
+    /// Clears all completed tasks from history without affecting active tasks.
+    pub fn clear_history(&mut self) -> usize {
+        let count = self.historical.len();
+        self.historical.clear();
+        count
+    }
 }
 
 #[cfg(test)]
@@ -451,5 +477,30 @@ mod tests {
         assert_eq!(tasks.history().back().expect("oldest").title, "finished 1");
         assert_eq!(tasks.active().len(), 1);
         assert_eq!(tasks.active()[0].token, waiting);
+    }
+
+    #[test]
+    fn dismiss_and_clear_only_remove_completed_history() {
+        let mut tasks = TestRegistry::default();
+        let active = tasks.begin(TaskKind::Export, Scope::Workspace, "active".into());
+        let first = tasks.begin(TaskKind::Sync, Scope::Workspace, "first".into());
+        let second = tasks.begin(TaskKind::Publish, Scope::Workspace, "second".into());
+        assert!(tasks.finish(first, Completion::Succeeded, String::new(), vec![]));
+        assert!(tasks.finish(second, Completion::Failed, "err".into(), vec![]));
+
+        // Active task cannot be dismissed via history removal.
+        assert!(!tasks.dismiss(active.id));
+        assert_eq!(tasks.active().len(), 1);
+
+        // Dismiss single completed task.
+        assert!(tasks.dismiss(first.id));
+        assert!(!tasks.dismiss(first.id));
+        assert_eq!(tasks.history().len(), 1);
+        assert_eq!(tasks.history()[0].token.id, second.id);
+
+        // Clear remaining history leaves active task intact.
+        assert_eq!(tasks.clear_history(), 1);
+        assert!(tasks.history().is_empty());
+        assert_eq!(tasks.active().len(), 1);
     }
 }

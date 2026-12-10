@@ -1176,6 +1176,10 @@ fn render_surface(
                 Some(DocumentSaveState::Failed(err.clone()))
             } else if window_view.document_is_dirty(doc_id).unwrap_or(false) {
                 Some(DocumentSaveState::Unsaved)
+            } else if window.sub.save_flash.is_some_and(|(id, _)| id == doc_id)
+                || window.sub.save_flash_pending == Some(doc_id)
+            {
+                Some(DocumentSaveState::JustSaved)
             } else {
                 Some(DocumentSaveState::Saved)
             };
@@ -1428,9 +1432,10 @@ pub(crate) fn status_bar_section(
         move |s, action, tx| dispatch_status_action(s, &k_act, action, tx),
     );
 
-    // Preserve the exact `document-status` / `status-message` surface for
-    // window-level notices (e.g. dirty close / quit refusal) right beside the
-    // rich status bar.
+    // Keep the semantic `document-status` / `status-message` ARIA surface at
+    // zero height (no giant full-width bottom bar). Save feedback renders as a
+    // compact top-right corner checkmark badge (`✓ Saved`), and non-save notices
+    // render as a compact dismissible floating pill in `mount_overlays`.
     let status_text = window.notice.as_deref().or_else(|| window_view.status());
     let save_state = match active {
         Some(_) if dirty => tr("shell.unsaved_changes"),
@@ -1438,56 +1443,19 @@ pub(crate) fn status_bar_section(
         None => tr("outline.no_document"),
     };
     let display_msg = status_text.map_or(save_state, str::to_owned);
-    let is_error = status_text.is_some_and(|s| {
-        s.starts_with("could not")
-            || s.starts_with("save changes before closing")
-            || s.starts_with("Save unsaved changes")
-            || s.starts_with("not a Markdown document")
-            || s.contains("outside the workspace")
-    });
 
     col()
         .key("document-status")
         .role("status")
         .label(display_msg.clone())
         .w_full()
-        .child(if status_text.is_some() {
-            row()
-                .w_full()
-                .px(12.0)
-                .py(4.0)
-                .gap(8.0)
-                .items_center()
-                .fill(if is_error {
-                    theme.error.alpha(if theme.dark { 0.16 } else { 0.09 })
-                } else {
-                    theme.canvas
-                })
-                .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule)
-                .child(
-                    icon(
-                        if is_error {
-                            &glyphs::WARNING
-                        } else {
-                            &glyphs::INFO
-                        },
-                        13.0,
-                    )
-                    .color(if is_error { theme.error } else { theme.muted }),
-                )
-                .child(
-                    text(display_msg)
-                        .key("status-message")
-                        .font(theme.detail)
-                        .color(if is_error { theme.error } else { theme.muted }),
-                )
-        } else {
+        .child(
             row()
                 .w_full()
                 .h(0.0)
                 .opacity(0.0)
-                .child(text(display_msg).key("status-message").font(theme.detail))
-        })
+                .child(text(display_msg).key("status-message").font(theme.detail)),
+        )
         .child(rich_bar)
 }
 
@@ -2062,6 +2030,72 @@ pub(crate) fn mount_overlays(
     // 10e. Open Tabs Overflow Dropdown (`shell.tab_overflow`)
     if let Some(ov_slot) = window.sub.tab_overflow_open {
         mount_tab_overflow_overlay(window_view, window_key, ov_slot, theme, overlays);
+    }
+
+    // 10f. Compact dismissible floating pill for non-save window status notices
+    // (when no modal prompt or toast stack is already presenting feedback).
+    if window.sub.unsaved_prompt.is_none()
+        && window.sub.toasts.is_empty()
+        && let Some(raw_status) = window.notice.as_deref().or_else(|| window_view.status())
+        && !raw_status.starts_with("Saved ")
+    {
+        let is_error = raw_status.starts_with("could not")
+            || raw_status.starts_with("save changes before closing")
+            || raw_status.starts_with("Save unsaved changes")
+            || raw_status.starts_with("not a Markdown document")
+            || raw_status.contains("outside the workspace");
+        let kit = theme.kit();
+        let tone = if is_error { theme.error } else { theme.muted };
+        let k_dismiss = window_key.to_owned();
+        let pill = row()
+            .key("status-notice-pill")
+            .role("status")
+            .max_w(380.0)
+            .px(10.0)
+            .py(6.0)
+            .gap(8.0)
+            .items_center()
+            .child(
+                icon(
+                    if is_error {
+                        &glyphs::WARNING
+                    } else {
+                        &glyphs::INFO
+                    },
+                    13.0,
+                )
+                .color(tone),
+            )
+            .child(
+                text(raw_status)
+                    .font(theme.detail)
+                    .color(if is_error { theme.error } else { theme.ink })
+                    .wrap()
+                    .max_lines(2)
+                    .shrink()
+                    .min_w(0.0),
+            )
+            .child(
+                rune_kit::IconButton::new(&glyphs::CLOSE)
+                    .variant(rune_kit::IconButtonVariant::GhostMuted)
+                    .control_size(rune_kit::ControlSize::Small)
+                    .label(tr("components.close"))
+                    .help(tr("components.close"))
+                    .on_press(move |s: &mut WorkbenchState| {
+                        if let Some(w) = s.windows.get_mut(&k_dismiss) {
+                            w.status = None;
+                            w.notice = None;
+                        }
+                    })
+                    .build(&kit)
+                    .key("status-notice-dismiss"),
+            );
+        overlays.push(crate::theme::frosted_surface(pill, theme, 8.0).pin(
+            None,
+            None,
+            Some(16.0),
+            Some(crate::status_chrome::STATUS_BAR_HEIGHT + 12.0),
+        ));
     }
 
     // 11. Toast Stack (always mounted last so toasts float cleanly on top)

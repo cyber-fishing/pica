@@ -77,6 +77,9 @@ use crate::status_chrome::{
 };
 use crate::sync_panel::{SyncHostAction, SyncPanelState};
 
+/// Auto-dismiss duration for the compact top-right `✓ Saved` corner badge (seconds).
+const SAVE_FLASH_SECS: f64 = 2.2;
+
 /// Active left-sidebar tab controlled by the Activity Bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(crate) enum SidebarTab {
@@ -406,6 +409,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) tracked_tasks: Vec<(TaskKind, TaskToken)>,
     /// Last per-document save failure message shown in Document Location bar with Retry.
     pub(crate) save_errors: BTreeMap<DocumentId, String>,
+    /// Brief corner checkmark confirmation (`(doc_id, expires_at_clock)`) shown after saving.
+    pub(crate) save_flash: Option<(DocumentId, f64)>,
+    /// Document saved without direct `Tx` clock access; promoted to `save_flash` on next poll.
+    pub(crate) save_flash_pending: Option<DocumentId>,
     /// Non-Markdown file passed on the CLI to open once the app is ready.
     pub(crate) pending_initial_file: Option<String>,
     /// Active Save / Don't Save / Cancel modal prompt.
@@ -543,6 +550,8 @@ impl WindowSubsystems {
             staged_open_token: None,
             tracked_tasks: Vec::new(),
             save_errors: BTreeMap::new(),
+            save_flash: None,
+            save_flash_pending: None,
             pending_initial_file: None,
             unsaved_prompt: None,
             discard_recovery_confirm: None,
@@ -1735,6 +1744,10 @@ pub(crate) fn poll_all(
                     window.sub.autosave.clear_conflict(doc_id);
                     window.sub.autosave.clear_failure(doc_id);
                     window.sub.save_errors.remove(&doc_id);
+                    window.sub.save_flash_pending = None;
+                    let flash_until = now + SAVE_FLASH_SECS;
+                    window.sub.save_flash = Some((doc_id, flash_until));
+                    tx.wake_at(flash_until);
                     let notice_gen = window
                         .sub
                         .notifications
@@ -1907,6 +1920,28 @@ pub(crate) fn poll_all(
         if let Some(expiry) = window.sub.agent_decorations.next_expiry() {
             let remaining = expiry.saturating_duration_since(now_inst).as_secs_f64();
             tx.wake_at(now + remaining.max(0.01));
+        }
+
+        // Promote pending save confirmation flash & expire elapsed save confirmation badges.
+        if let Some(doc_id) = window.sub.save_flash_pending.take() {
+            let until = now + SAVE_FLASH_SECS;
+            window.sub.save_flash = Some((doc_id, until));
+            tx.wake_at(until);
+        }
+        if let Some((_, until)) = window.sub.save_flash {
+            if now >= until {
+                window.sub.save_flash = None;
+                if window
+                    .status
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("Saved "))
+                {
+                    window.status = None;
+                }
+                changed = true;
+            } else {
+                tx.wake_at(until);
+            }
         }
 
         // Drain Toast timers.
@@ -3864,6 +3899,16 @@ pub(crate) fn dispatch_status_action(
                 window.sub.tasks.cancel(task_id);
             }
         }
+        StatusAction::DismissTask(task_id) => {
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.tasks.dismiss_task(task_id);
+            }
+        }
+        StatusAction::ClearCompletedTasks => {
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.tasks.clear_completed();
+            }
+        }
         StatusAction::ToggleTaskDetails(task_id) => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.tasks.toggle_expanded(task_id);
@@ -3956,6 +4001,19 @@ pub(crate) fn dispatch_location_action(
             save_active_document_with_feedback(state, window_key, tx);
         }
         LocationAction::CompareConflict => open_disk_comparison_for_active(state, window_key),
+        LocationAction::DismissSaveFlash => {
+            if let Some(window) = state.windows.get_mut(window_key) {
+                window.sub.save_flash = None;
+                window.sub.save_flash_pending = None;
+                if window
+                    .status
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("Saved "))
+                {
+                    window.status = None;
+                }
+            }
+        }
     }
 }
 
@@ -6655,6 +6713,10 @@ pub(crate) fn save_active_document_with_feedback(
                 window.sub.autosave.clear_conflict(doc_id);
                 window.sub.autosave.clear_failure(doc_id);
                 window.sub.save_errors.remove(&doc_id);
+                window.sub.save_flash_pending = None;
+                let flash_until = tx.clock() + SAVE_FLASH_SECS;
+                window.sub.save_flash = Some((doc_id, flash_until));
+                tx.wake_at(flash_until);
                 window.sub.hidden_conflict_docs.remove(&doc_id);
                 let notice_gen = window
                     .sub
@@ -6802,7 +6864,7 @@ pub(crate) fn drain_live_workspace_effects(
             });
             tx.focus(crate::view::EDITOR_KEY, false);
             tx.focus_window(window_key);
-            tx.scroll_into_view(crate::view::EDITOR_CARET);
+            crate::view::scroll_to_caret_center_always(state, window_key, tx);
         }
     }
 
@@ -7841,7 +7903,7 @@ pub(crate) fn inline_review_navigate(
         .windows
         .get(window_key)
         .and_then(|w| w.pane.tabs().active());
-    let Some((_, path, offset)) =
+    let Some((hunk_id, _, path, offset)) =
         state
             .app
             .inline_review
@@ -7853,10 +7915,49 @@ pub(crate) fn inline_review_navigate(
         state.route(window_key, |w| {
             w.select_buffer_range(offset..offset, false);
         });
-        tx.scroll_into_view(crate::view::EDITOR_CARET);
+        crate::view::scroll_to_hunk_center(state, window_key, Some(hunk_id), tx);
         true
     } else {
         false
+    }
+}
+
+/// Switches the inline diff presentation mode (`Inline` / `Split` / `Clean`) and
+/// centers the active changed hunk in the middle of the viewport so the user never
+/// loses their place when toggling comparison layouts.
+pub(crate) fn inline_review_set_mode_and_center(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    mode: crate::agent_inline_review::InlineDiffViewMode,
+    tx: &mut Tx,
+) {
+    state.app.inline_review.set_view_mode(mode);
+    let active_doc = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.pane.tabs().active());
+    let Some(doc_id) = active_doc else {
+        return;
+    };
+    if let Some((hunk_id, range)) = state
+        .app
+        .inline_review
+        .active_hunk_in_doc(&state.workspace, doc_id)
+    {
+        state.route(window_key, |w| {
+            let caret_in_hunk = w
+                .workspace
+                .document(doc_id)
+                .and_then(|d| w.window.active_pane_id(doc_id).and_then(|pid| d.pane(pid)))
+                .is_some_and(|p| {
+                    let head = p.selections().primary().head;
+                    head >= range.start && head <= range.end
+                });
+            if !caret_in_hunk {
+                w.select_buffer_range(range.start..range.start, false);
+            }
+        });
+        crate::view::scroll_to_hunk_center(state, window_key, Some(hunk_id), tx);
     }
 }
 

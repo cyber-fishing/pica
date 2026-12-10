@@ -1137,7 +1137,9 @@ fn render_confirm_dialog<S: 'static>(
     let mut body = col()
         .key("site-export-confirm-body")
         .w_full()
+        .min_w(0.0)
         .max_h(360.0)
+        .pr(12.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })

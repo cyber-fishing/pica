@@ -7,7 +7,8 @@
 //!   `Conflict` with Compare Versions)
 //! - Responsive compact mode when pane width `< 440px`
 
-use rune::{Cursor, El, TextStyle, Tx, el, row, text};
+use rune::{Cursor, El, TextStyle, Tx, el, icon, row, text};
+use rune_kit::glyphs;
 
 use crate::dock::ReturnOrigin;
 use crate::i18n::tr;
@@ -19,8 +20,10 @@ pub(crate) const COMPACT_WIDTH: f32 = 440.0;
 /// Save status displayed in the Document Location bar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DocumentSaveState {
-    /// Clean and synchronized with disk.
+    /// Clean and synchronized with disk (quiet resting state).
     Saved,
+    /// Brief post-save confirmation pill (`✓ Saved`) that auto-clears or dismisses on click.
+    JustSaved,
     /// Local edits pending save.
     Unsaved,
     /// Non-blocking atomic save in flight.
@@ -44,6 +47,8 @@ pub(crate) enum LocationAction {
     RetrySave,
     /// Open the read-only Disk Conflict comparison dialog.
     CompareConflict,
+    /// Immediately dismiss the brief post-save confirmation chip.
+    DismissSaveFlash,
 }
 
 /// Read-only view data for one pane's Document Location header bar.
@@ -232,11 +237,37 @@ fn save_indicator_view<S: 'static>(
     match state {
         // Quiet default: Saved is normal resting state, and Unsaved is uniquely
         // signaled by the active tab's dirty indicator.
-        DocumentSaveState::Saved | DocumentSaveState::Unsaved => el(),
+        DocumentSaveState::Saved | DocumentSaveState::Unsaved => {
+            el().key(format!("{pfx}location-save-idle"))
+        }
+        DocumentSaveState::JustSaved => row()
+            .key(format!("{pfx}location-saved-badge"))
+            .role("button")
+            .label(tr("save_state.saved"))
+            .help(tr("save_state.saved"))
+            .cursor(Cursor::Pointer)
+            .h(20.0)
+            .px(7.0)
+            .gap(4.0)
+            .items_center()
+            .radius(999.0)
+            .fill(theme.saved.alpha(if theme.dark { 0.14 } else { 0.11 }))
+            .hover_fill(theme.saved.alpha(if theme.dark { 0.22 } else { 0.17 }))
+            .on_press_tx(move |s: &mut S, tx| {
+                on_action(s, LocationAction::DismissSaveFlash, tx);
+            })
+            .child(icon(&glyphs::CHECK, 11.5).color(theme.saved))
+            .child(
+                text(tr("save_state.saved"))
+                    .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                    .color(theme.saved),
+            ),
         DocumentSaveState::Saving => text(tr("save_state.saving"))
+            .key(format!("{pfx}location-saving"))
             .font(theme.detail)
             .color(theme.muted),
         DocumentSaveState::Failed(reason) => row()
+            .key(format!("{pfx}location-save-failed"))
             .items_center()
             .gap(6.0)
             .child(
@@ -261,21 +292,25 @@ fn save_indicator_view<S: 'static>(
                             .color(theme.error),
                     ),
             ),
-        DocumentSaveState::Conflict => row().items_center().gap(6.0).child(
-            el().key(format!("{pfx}location-compare-conflict"))
-                .role("button")
-                .px(8.0)
-                .py(2.0)
-                .radius(4.0)
-                .fill(theme.warning.alpha(0.18))
-                .on_press_tx(move |s: &mut S, tx| {
-                    on_action(s, LocationAction::CompareConflict, tx);
-                })
-                .child(
-                    text(tr("save_state.compare_versions"))
-                        .font(theme.detail)
-                        .color(theme.warning),
-                ),
-        ),
+        DocumentSaveState::Conflict => row()
+            .key(format!("{pfx}location-save-conflict"))
+            .items_center()
+            .gap(6.0)
+            .child(
+                el().key(format!("{pfx}location-compare-conflict"))
+                    .role("button")
+                    .px(8.0)
+                    .py(2.0)
+                    .radius(4.0)
+                    .fill(theme.warning.alpha(0.18))
+                    .on_press_tx(move |s: &mut S, tx| {
+                        on_action(s, LocationAction::CompareConflict, tx);
+                    })
+                    .child(
+                        text(tr("save_state.compare_versions"))
+                            .font(theme.detail)
+                            .color(theme.warning),
+                    ),
+            ),
     }
 }

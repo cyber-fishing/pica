@@ -349,6 +349,7 @@ pub(crate) fn view<S: 'static>(
         .key("quick-open-list")
         .w_full()
         .max_h(340.0)
+        .pr(12.0)
         .scroll(ScrollSpec {
             stick_bottom: false,
         })
