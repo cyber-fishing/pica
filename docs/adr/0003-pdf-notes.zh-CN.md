@@ -1,8 +1,8 @@
 # ADR 0003：PDF 作为工作区只读资源，与 Markdown 分屏并使用标准页码链接
 
-- **状态**：已接受（2026-11-25）
-- **关联**：Issue #83；遵循 ADR 0001（chrome 组件门面）与 ADR 0002（界面文案）
-- **影响范围**：新增 `pica-pdf`；`pica-ui` 的窗格、标签页、链接与状态栏；不改变 `Rope`、`DocumentSession` 或 `pica-markdown` 的契约
+- **状态**：已接受（2026-11-25；2026-12-11 同步更新至 Rune 宿主）
+- **关联**：Issue #83；遵循 ADR 0002（界面文案）、ADR 0011 与 ADR 0012
+- **影响范围**：`pica-pdf`；`pica-ui`（`pdf_viewer.rs`、窗格、标签页、链接与状态栏）；不改变 `Rope`、`DocumentSession` 或 `pica-markdown` 契约
 
 ## 1. 背景
 
@@ -16,12 +16,12 @@
 - PDF 没有选区、revision、dirty、保存、崩溃草稿或 MCP 写权限，不进入 `DocumentRegistry`。活动标签为 PDF 时，查找、保存、投影切换等 Markdown 命令不执行。
 - 路径沿用工作区沙箱：词法解析后重新 canonicalize，拒绝站外链接、隐藏或被忽略的文件；后台读取前再次检查真实路径。PDF 页面上的嵌入脚本、附件和远程链接不由本功能执行。
 
-### 2.2 新增无 GPUI 的 `pica-pdf`
+### 2.2 无 UI 依赖的 `pica-pdf`
 
-- `pica-pdf` 负责有界读取、解析、页面几何和 CPU 光栅化，输出带白色不透明背景的 RGBA8 位图。它不依赖 GPUI、组件库、`pica-markdown` 或另一套 Markdown parser，可完全无头测试。
-- 使用 hayro 0.9：纯 Rust、`forbid(unsafe_code)`、MIT/Apache-2.0，避免随应用分发 Pdfium C++ 二进制，也不引入 MuPDF 的 AGPL 许可。该版本及其渲染依赖要求 Rust 1.92，因此 workspace 的 `rust-version` 从 1.85 升至 1.92；`rust-toolchain.toml` 的 stable 会解析到满足此要求的工具链。
-- 单文件编码字节、单页像素和单页边长均有上限；损坏文件或需要密码的加密文件返回结构化错误，不允许 panic。hayro 可自动读取空密码加密的文件，本期不提供密码输入界面。解析后的文档可跨线程共享，具体页的光栅化只在后台 executor 上执行。
-- `pica-ui` 只把 RGBA8 转为 GPUI 需要的 premultiplied BGRA，并管理位图缓存。缓存按解码字节数和页数双向限制，旧文件版本、旧宽度或旧缩放倍率的完成结果不得覆盖新请求。
+- `pica-pdf` 负责有界读取、解析、页面几何、文本提取和 CPU 光栅化，输出带白色不透明背景的 RGBA8 位图。它不依赖任何 UI 框架或第三方 Markdown 解析器，可完全无头测试。
+- 使用 `hayro`：纯 Rust、`forbid(unsafe_code)`、MIT/Apache-2.0，避免随应用分发 Pdfium C++ 二进制，也不引入 MuPDF 的 AGPL 许可。
+- 单文件编码字节、单页像素和单页边长均有上限；损坏文件或加密文件返回结构化错误，不允许 panic。解析后的文档可跨线程共享，具体页光栅化在后台线程执行。
+- `pica-ui`（`crates/pica-ui/src/pdf_viewer.rs`）直接以 `rune::Pixels` 托管 RGBA8 位图并配合 `El::virtual_rows` / `virtual_row_heights` 做有界缓存（64 MiB / 32 页上限），旧版本或旧缩放倍率的完成结果不得覆盖新请求。
 
 ### 2.3 连续滚动与稳定锚点
 
@@ -39,19 +39,14 @@
 
 ### 2.5 外围组件与文案
 
-- 标签页、菜单和状态栏继续使用 `ShellTheme` 与 `pica_ui::components`；PDF 页面本身不是 gpui-component 的富文本视图。
-- 所有新文案加入 `crates/pica-ui/locales/ui.yml` 的 `en` 与 `zh-CN`，由 ADR 0002 的扫描测试守护。底层 I/O 与 hayro 的错误细节保持英文，外层说明翻译。
+- 标签页、菜单和状态栏统一经 `pica-ui` 与 `rune-kit` 呈现；所有文案归入 `crates/pica-workbench/locales/ui.yml`（由 ADR 0002 的 `i18n_keys` 测试守护）。
 
-## 3. 明确不做
+## 3. 当前范围与演进
 
-- 笔记光标与 PDF 页码的双向自动跟随；先验证显式链接和跳转。
-- PDF 文本选择、全文搜索、批注、目录和表单。
-- 直接解析 `.pptx`；课件先导出为 PDF。
-- 分栏拖拽属于 Issue #62，本 ADR 不顺带引入新的面板尺寸系统。
+- 已实现：多页连续滚动、缩放、页码跳转、`#page=N` 双向链接、文本提取与页内搜索（在 Rune 宿主接入 `rune::positioned_text` 实现直接鼠标拖选复制文字见 [#421](https://github.com/shihuaidexianyu/pica/issues/421)）。
+- 明确不做：直接解析 `.pptx`（课件应先导出 PDF）、PDF 表单填写与加密密码破解。
 
 ## 4. 后果与验收
 
-- 新增核心 crate 必须加入 `scripts/check-boundaries.sh` 和架构 crate 清单；`pica-pdf` 的依赖树不得出现 GPUI 或 Markdown parser。
-- `pica-pdf` 测试使用代码生成的最小 PDF，覆盖多页、异尺寸、旋转、位图内容、损坏/加密输入和资源上限。
-- 链接测试覆盖中文与空格路径、percent-encoding、页码错误、额外参数、隐藏文件和站外路径；布局测试覆盖可见范围、页码钳制和宽度变化锚点。
-- GPUI 集成测试覆盖文件树打开、分屏复用、点击跳页、插入链接、PDF 关闭不触发 dirty 问题；另以 Xvfb 验证浅色和深色实际渲染。
+- `pica-pdf` 的依赖边界由 `scripts/check-boundaries.sh` 守护，不得引入 UI 框架或 Markdown 解析器。
+- `pica-pdf` 单元测试覆盖多页、异尺寸、旋转、位图、损坏/加密输入与资源上限；`pica-ui` 单元测试与无头 Runtime 回归覆盖文件树打开、分屏复用、点击跳页、插入链接与关闭释放。

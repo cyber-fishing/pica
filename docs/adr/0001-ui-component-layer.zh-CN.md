@@ -1,8 +1,8 @@
-# ADR 0001：外围 UI 组件层采用 gpui-component 0.11（经 gpui-kit）
+# ADR 0001：外围 UI 组件层采用 gpui-component 0.11（历史决策）
 
-- **状态**：已接受（2026-11-25）
-- **关联**：Issue #32（组件层），后续迁移 #33（新建文件/文件夹对话框与右键菜单）、#34（重命名）、#35（设置页重做）、#36（外围视觉统一）
-- **影响范围**：仅 `pica-ui` 的外围窗口壳（chrome）；不改变任何架构铁律
+- **状态**：**已由 [ADR 0012](0012-rune-experimental-host.zh-CN.md) 接替**（2026-12-10 全面迁移至 Rune 桌面宿主并彻底移除 GPUI，旧版归档于分支 `archive/main-gpui`）
+- **延续原则**：本文确定的「外围组件库仅用于窗口壳，严禁替代 Pica 文档正文与单一 Markdown 解析器」原则在 Rune + `rune-kit`（`default-features = false`）下继续有效。以下正文作为早期 GPUI 阶段决策记录保留。
+- **原关联**：Issue #32（组件层），后续迁移 #33–#36
 
 ## 1. 背景
 

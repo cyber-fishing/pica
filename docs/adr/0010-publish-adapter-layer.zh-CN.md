@@ -8,7 +8,7 @@
 
 ## 决策
 
-### 新增无 GPUI 的 `pica-publish`
+### 无 UI 框架依赖的 `pica-publish`
 
 允许的 Cargo 边：`pica-export`、`pica-git`、`pica-settings`、`pica-workspace`（登记在 `scripts/check-workspace-dependencies.py`；`pica-ui` 依赖它）。它封装已有实现，不重写：站点构建仍是 `SiteJob`（`SiteRequest` 由 `pica-ui` 迁入本 crate），暂存与推送仍是 `pica_git::Publisher`。
 
@@ -47,12 +47,12 @@ sign_in_command(values)  可选：目标需要登录时给用户复制的终端�
 ### 首批适配器
 
 - `git-remote`（`GitRemoteTarget`）：迁自桌面“发布网站…”的 `Source/Destination/Comparison`，行为与安全属性不变——私有克隆、一次一个提交、默认仅 fast-forward、`replace_history` 需两次确认、带凭据的地址被拒、推送命令跟随设置页（#222）。目标本身不再写任何记录，结果只由服务记入发布状态。
-- `github-pages`（`GithubPagesTarget`）：GitHub 文档站（#216）是注册目标，能力声明 `guided_flow`；其步骤（登录、查找或创建仓库、构建、计划、确认、推送、开启 Pages、Pages 补救）与账号对话框交织，仍由 `pica-ui` 的 `github/docs_site` 引导流程执行，成功后记入发布状态。通用 `plan/publish` 对它返回 `GuidedFlowOnly`。
+- `github-pages`（`GithubPagesTarget`）：GitHub 文档站（#216）是注册目标，能力声明 `guided_flow`；其步骤（登录、查找或创建仓库、构建、计划、确认、推送、开启 Pages、Pages 补救）与账号对话框交织，由 `pica-ui/src/github_panel.rs` 引导流程执行，成功后记入发布状态。通用 `plan/publish` 对它返回 `GuidedFlowOnly`。
 
 ### 界面
 
-- 活动栏新增“发布”面板：列出已配置目标（标题由恢复后的设置计算）、上次结果/时间/网址，提供“发布”“预览”按钮（后者仅对支持离线预览的目标）、“移除”（确认后调用 `StateStore::remove`，只忘记设置与结果，不动已发布内容）和“添加发布目标”。
-- 统一向导：选择目标 → 按 schema 生成的设置表单 → 离线预览 → 读取差异并确认（替换历史再确认一次）。进度、取消沿用既有对话框与 `work::observe`。文件菜单、命令面板、Git 面板的“发布网站…”打开同一个向导，预选 Git 远端并填入发布状态里最近一次成功的 Git 远端目标（`PublishState::latest`）。Git 面板与设置页显示的“上次发布”也来自它；设置页“清除”移除该目标（连同旧版记录），之后“发布网站…”和发布面板都不再预填；选 GitHub 文档站（向导里或面板上）则直接交给其引导流程（任务中心），不打开向导。发布成功后刷新 Git 面板与发布面板；发布面板只在从隐藏变为显示时重新读取状态。
+- 活动栏「发布」面板（`pica-ui/src/publish_panel.rs`）：列出已配置目标（标题由恢复后的设置计算）、上次结果/时间/网址，提供「发布」「预览」「移除」与「添加发布目标」。
+- 统一向导：选择目标 → 按 schema 生成的设置表单 → 离线预览 → 读取差异并确认（替换历史再确认一次），进度同步至紧凑任务中心（执行方标注为 `发布`）。文件菜单、命令面板与发布面板的「发布网站…」共用同一个向导。
 
 ## 未包含（后续）
 

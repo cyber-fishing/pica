@@ -5,13 +5,13 @@ description: Control the running Pica Markdown workbench or edit Markdown worksp
 
 # Pica CLI Control Skill
 
-Use the `pica` CLI as the single interface for reading, linting, searching, editing, exporting, and controlling a Pica Markdown workspace.
+Use the `pica` CLI as the single interface for reading, linting, searching, editing, styling, backing up, managing media, exporting, and controlling a Pica Markdown workspace.
 
 ## Core Model
 
 1. **Live-first, inline review by default, headless fallback**:
    - When **Pica desktop** is running on the target workspace, `pica doc ...`, `pica ui ...`, `pica proposal ...`, and `pica call ...` talk directly to the desktop's local current-user Unix socket (`pica-ipc`) and operate on the **exact live in-memory `Rope` and lossless CST** (including unsaved edits, undo history, and inline Keep/Undo change tracking).
-   - Default desktop write mode is **`inline-review`**: routine edits apply directly into live memory (zero stale chains across 20+ sequential edits!), stay off disk until kept, and appear in the editor's compact Inline Review Bar (`Keep all` / `Revert all` + per-block `Keep` / `Undo`). Destructive renames and export overwrites still confirm before applying.
+   - Default desktop write mode is **`inline-review`**: routine edits apply directly into live memory (zero stale chains across sequential edits), stay off disk until kept, and appear in the editor's compact Inline Review Bar (`Keep all` / `Revert all` + per-block `Keep` / `Undo`). Destructive renames and export overwrites still confirm before applying.
    - When Pica desktop is not running (or open on a different folder), `pica doc ...` and `pica call ...` automatically fall back to headless disk mode using the same CST engine.
    - Pass `--live` to require a live desktop connection (never fall back), or `--headless` to force disk-only mode.
 2. **Always use `--json` for structured agent workflows** so revision tokens, heading slugs, byte spans, and proposal IDs are exact.
@@ -26,7 +26,7 @@ Use the `pica` CLI as the single interface for reading, linting, searching, edit
 # Check if Pica desktop is running, active workspace, open tabs, write mode, pending proposals
 pica status --json
 
-# Open a workspace folder or document in the running desktop
+# Open a workspace folder or standalone document in the running desktop
 pica open /path/to/workspace/or/note.md --json
 ```
 
@@ -53,7 +53,7 @@ pica ui keep --workspace . --json               # keep all inline changes (or --
 pica ui revert --workspace . --json             # revert all inline changes (or --file <PATH> / --id <ID>)
 ```
 
-### 2b. Inspect & Customize Styles, Fonts, and Presets (`pica style`)
+### 3. Inspect & Customize Styles, Fonts, and Presets (`pica style`)
 Edits persist atomically to `settings.toml` (`PICA_CONFIG_DIR` honored) and immediately reload the running Pica desktop over local Unix IPC (`ui_reload_settings`).
 
 ```bash
@@ -77,8 +77,8 @@ pica style reset h1 --json
 pica style reset --json
 ```
 
-### 3. Semantic Document Operations (`pica doc`)
-All `pica doc` commands accept `--workspace <DIR>`, `--json`, `--live | --headless`, `--mode <read-only|inline-review|review-required|auto-apply>`, and `--client <NAME>` (shown in the desktop's inline diff badge and Review Center).
+### 4. Semantic Document Operations (`pica doc`)
+All `pica doc` commands accept `--workspace <DIR>`, `--json`, `--live | --headless`, `--mode <read-only|inline-review|review-required|auto-apply>`, and `--client <NAME>` (shown in the desktop's inline diff badge, Task Center `Agent · <name>`, and Review Center).
 
 ```bash
 # List workspace entries
@@ -130,7 +130,7 @@ pica doc fix notes/guide.md --revision 3 --workspace . --json
 pica doc rename notes/old.md notes/new.md --workspace . --json
 ```
 
-### 4. Review Queue (`pica proposal`)
+### 5. Review Queue (`pica proposal`)
 When the desktop is in `review-required` mode, write commands queue an exact diff proposal in the Agent Review Center instead of mutating immediately.
 
 ```bash
@@ -140,7 +140,7 @@ pica proposal accept 1 --workspace . --json
 pica proposal reject 1 --workspace . --json
 ```
 
-### 5. Universal Control-Plane Escape Hatch (`pica call`)
+### 6. Universal Control-Plane Escape Hatch (`pica call`)
 Use `pica call <COMMAND> --args-json '<JSON>'` for fine-grained CST operations such as byte/line-range edits (`doc_apply_edits`), 2D table edits (`doc_edit_table`), single diagnostic quick fixes (`doc_apply_quickfix`), batch workspace fixes (`workspace_apply_safe_fixes`), or `doc_export`.
 
 ```bash
@@ -153,11 +153,43 @@ pica call doc_edit_table --workspace . --json --args-json '{
 }'
 ```
 
-### 6. Fast Workspace Batch Tools
+### 7. Unified Media Vault, Backup & Workspace Maintenance (`pica media`, `pica backup`, `pica clean`)
+```bash
+# Inspect `.pica-assets/{images,audio,video}/` vault health, orphan count, and total size
+pica media status --workspace . --json
+
+# Consolidate scattered local media into `.pica-assets/` and rewrite Markdown/HTML links losslessly
+pica media collect --workspace . --json
+
+# Remove unreferenced orphaned assets from `.pica-assets/`
+pica media gc --workspace . --json
+
+# Attach a published CDN/public URL mapping to a media entry's SHA-256 provenance record
+pica media set-url --workspace . --hash sha256:... --profile default --url https://cdn.example.com/a.png --json
+
+# Embedded content-addressed deduplicated backup & sync (Local / S3 / R2 / OSS / MinIO / WebDAV)
+pica backup status --workspace . --json
+pica backup run --workspace . --json
+pica backup sync --workspace . --json
+pica backup list --workspace . --json
+pica backup gc --workspace . --json
+
+# Safely remove empty directories (protecting `.git`, `.pica-*`, hidden dotdirs, symlinks)
+pica clean --workspace . --dry-run --format json
+pica clean --workspace . --format json
+```
+
+### 8. Fast Workspace Batch & Export Tools
 ```bash
 pica search "query" --workspace . --format json
 pica check --workspace . --format json
 pica format --workspace . --write notes/guide.md
+
+# Pure-Rust lossless portable Markdown export with custom media directory (zero Pandoc required)
+pica export notes/guide.md --to markdown --portable --assets-dir ./media -o out/guide.md
+pica export notes/guide.md --to markdown --portable --assets-dir ./media --split-media-by-kind -o out/guide.md
+
+# Multi-format export (HTML/PDF/DOCX/EPUB/Typst/LaTeX/PPTX) & static site publishing
 pica export notes/guide.md --to pdf -o out/guide.pdf
 pica export-site --workspace . -o out/site
 pica publish-site --workspace . --branch gh-pages
@@ -166,7 +198,7 @@ pica publish-site --workspace . --branch gh-pages
 ## Recommended Agent Editing Loop
 
 1. Run `pica status --json` to see if the desktop is open and what document is active.
-2. Run `pica doc outline <path> --json` and `pica doc read <path> --json` to get heading slugs and `revision`.
+2. Run `pica ui context --workspace . --json` or `pica doc outline <path> --json` + `pica doc read <path> --multimodal --json` to read text and images in exact document order and capture `revision`.
 3. Prefer semantic edits (`pica doc edit-section`, `pica doc set-frontmatter`, `pica call doc_edit_table`, `pica doc rename`) over rewriting whole files so CST formatting, links, and undo history stay intact.
-4. Pass `--client "<your-name>"` so the desktop highlights your exact changed ranges for 5 seconds and attributes them in the Review Center.
+4. Pass `--client "<your-name>"` so Pica attributes the edits in the Inline Review Bar, Task Center (`Agent · <name>`), and Review Center.
 5. Verify with `pica doc diagnostics <path> --json` (or `pica check --workspace . --format json`).

@@ -47,7 +47,7 @@ scripts/fetch-export-runtime.py --seal <target> <dir>   # 签名后按磁盘文�
 
 - `--ignore-system-fonts` **不会**屏蔽 Typst 内嵌字体：实测 `typst fonts --ignore-system-fonts` 仍列出 DejaVu Sans Mono、Libertinus Serif、New Computer Modern、New Computer Modern Math。因此等宽字体与数学字体使用 Typst 内嵌的 DejaVu Sans Mono 与 New Computer Modern Math；不在包里重复分发（这两者的许可证随 Typst 二进制，见 `licenses/THIRD-PARTY.md`）。
 - 随包字体仅 Noto Sans SC Regular + Bold（共约 16 MB），覆盖拉丁与简体中文正文、粗体；斜体由 Typst 合成。CJK 代码字符回落到 Noto Sans SC。不含繁体/日文/韩文专用字形集（Noto Sans SC 对常用汉字仍可回落显示）。
-- **Emoji：不随包。** notofonts 官方仓库没有可用的 emoji 字体发行，而依赖不在允许来源内的字体会破坏“只用官方发行页”的约束，因此 PDF 中的 emoji 显示为缺字方框（验收夹具中的 😀🚀 即如此；✅ 这类 BMP 符号可被 Noto Sans SC 覆盖）。Typst 对缺字只静默回落，不报错，所以需要 UI 层给出可见提示——此项在 E-A 的 UI 范围。
+- **Emoji：不随包。** notofonts 官方仓库没有可用的 emoji 字体发行，而依赖不在允许来源内的字体会破坏“只用官方发行页”的约束，因此 PDF 中的 emoji 显示为缺字方框（验收夹具中的 😀🚀 即如此；✅ 这类 BMP 符号可被 Noto Sans SC 覆盖）。Typst 对缺字只静默回落，不报错，因此由桌面导出面板在导出含 emoji 文档为 PDF 时给出明确可见提示。
 - 模板的字体链固定为 `Noto Sans SC` / `DejaVu Sans Mono` + `Noto Sans SC` / `New Computer Modern Math` + `Noto Sans SC`，A4、2.5 cm 页边距。
 
 ## 5. Typst 的联网行为（重要发现）

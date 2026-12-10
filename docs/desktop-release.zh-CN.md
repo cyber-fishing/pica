@@ -37,7 +37,7 @@ Linux 安装脚本只复制到用户明确选择的绝对路径前缀（默认 `
 
 ## 更新检查
 
-`pica-release` 是不依赖 GPUI 的纯 Rust crate。About 页的“检查更新”由用户显式触发，在后台执行：
+`pica-release` 是无 UI 框架依赖的纯 Rust crate。About 页的“检查更新”由用户显式触发，在后台执行：
 
 1. 仅访问固定的 `https://api.github.com/repos/shihuaidexianyu/pica/releases/latest`，使用 HTTPS、Pica User-Agent、5 秒超时、不跟随重定向、不携带 Cookie 或凭据。
 2. 响应最多读取 64 KiB，解析 `tag_name` / `html_url` / `draft` / `prerelease`；草稿和预发布不进入 stable 更新通道。
@@ -69,7 +69,7 @@ cd Pica-<version>-linux-<arch>
 
 打开 DMG，将 `Pica.app` 拖入 Applications。未公证的 ad-hoc 签名构建首次可能被 Gatekeeper 阻止；只有确认 SHA-256 来自可信发布后才按系统提示显式打开，不应绕过来源不明的包。CLI 在 `Pica.app/Contents/MacOS/pica`，用户可另行创建指向它的 PATH 链接。macOS 的应用内更新检查同样只打开发布页，不替换应用。
 
-bundle 以 `Alternate` 声明 Markdown、普通文本、音频、视频和普通文件夹：`.md` / `.markdown` 使用 `net.daringfireball.markdown`，普通文本仅使用 `public.plain-text` / `public.utf8-plain-text`（不注册过宽的 `public.text`），音频/视频分别使用 `public.audio` / `public.movie`，目录使用独立 `public.folder`。文本和目录角色为 `Editor`，音视频为 `Viewer`。Finder 的“打开方式 → Pica”对文件使用“父目录作为工作区、目标文件经统一资源分类后作为活动标签”，对目录直接打开该工作区；冷启动事件先排队，已运行实例复用同一窗口和未保存修改确认。关联声明不会自行执行“全部更改”，也不会改变 Finder 默认打开目录的方式；是否把 Pica 设为默认编辑器或播放器完全由用户在 Finder 中选择。独立顶层“用 Pica 打开”Finder Sync / Quick Action 尚未交付，不能把“打开方式”子菜单宣称为该能力。
+bundle 以 `Alternate` 声明 Markdown、普通文本、音频、视频和普通文件夹：`.md` / `.markdown` 使用 `net.daringfireball.markdown`，普通文本仅使用 `public.plain-text` / `public.utf8-plain-text`（不注册过宽的 `public.text`），音频/视频分别使用 `public.audio` / `public.movie`，目录使用独立 `public.folder`。文本和目录角色为 `Editor`，音视频为 `Viewer`。Finder 的“打开方式 → Pica”对文件按单文件模式（工作区外）或活动标签（工作区内）经统一资源路由打开，对目录直接打开该工作区；冷启动事件先排队，已运行实例复用同一窗口和未保存修改确认。关联声明不会自行执行“全部更改”，也不会改变 Finder 默认打开目录的方式；是否把 Pica 设为默认编辑器或播放器完全由用户在 Finder 中选择。独立顶层“用 Pica 打开”Finder Sync / Quick Action 尚未交付，不能把“打开方式”子菜单宣称为该能力。
 
 当前 DMG 仍是非 App Sandbox 应用。Desktop、Documents、Downloads、可移动卷和网络卷用途说明明确告知会打开父目录、监听变化并保存编辑；拒绝目录授权会沿用工作区错误提示，不要求 Full Disk Access。打包脚本对实际 `Info.plist` 执行 `plutil` 和关联声明校验，CI 对挂载后的 DMG 再校验一次。
 

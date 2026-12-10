@@ -120,7 +120,7 @@ pica publish-site --workspace <DIR> [--remote <URL>] [--branch gh-pages] [--subd
 - **快照一致。** 计划把站点暂存进私有克隆并记录树 id；`push` 只提交该树，克隆已变（再次 plan）则 `StalePlan`。
 - **不删除非 Pica 文件。** 已发布文件清单保存在分支内的 `.pica-published`（`--subdir` 时在该文件夹内）；只有清单里列出而新站点已没有的文件会被删除，`CNAME`、README 等外部文件保留。清单是不受信输入：非规范相对路径、`..`、`.git` 一律忽略；克隆工作树中的符号链接（包括 `docs` 本身是链接）使发布失败（`UnsafePublishPath`），写入与删除都不会越出克隆。
 - **推送默认普通 fast-forward。** 目标分支在计划之后被外部更新则 `PushRejected`，重新计划即可。`--replace-history` 才会生成无父提交并 `--force-with-lease=refs/heads/<分支>:<计划时的提交>`（远端再移动仍会拒绝）；默认关闭，计划里显著标出。
-- **推送命令跟随设置（#222）。** `pica publish-site` 读取已保存的设置（`settings.toml` 的 `[git] push_command`，即桌面端设置页的 Git 分类；没有设置文件时为 `push`）：`git push` 或 `git send-pack`。`send-pack` 模式下，SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端走 `git remote-https` / `git remote-http`（均不调用 `git push`），`Publisher::plan` 先按 git 规则解析真实地址，对 FTP 或第三方 remote helper 在 fetch 之前以 `PushTransportUnsupported` 失败，**不退回 `git push`**。
+- **推送命令跟随设置（#222）。** `pica publish-site` 读取已保存的设置（`settings.toml` 的 `[git] push_command`，没有设置文件时默认 `push`）：`git push` 或 `git send-pack`。`send-pack` 模式下，SSH、`git://` 与本地远端走 `git send-pack`，HTTP(S) 远端走 `git remote-https` / `git remote-http`（均不调用 `git push`），`Publisher::plan` 先按 git 规则解析真实地址，对 FTP 或第三方 remote helper 在 fetch 之前以 `PushTransportUnsupported` 失败，**不退回 `git push`**。
 - **`.nojekyll`** 作为站点文件发布（`--no-nojekyll` 关闭）；`/docs` 发布时位于 `docs/.nojekyll`。
 - **认证交给系统 git。** 带密码/令牌的 URL 被拒绝（`CredentialsInUrl`）；子进程环境为白名单，`GITHUB_TOKEN`、`GIT_ASKPASS` 等不传入；认证失败的错误文本是“请先在终端里用 git 登录，再重试”。测试断言缓存与 HOME 内没有任何令牌字样。
 - **测试**：`crates/pica-git/tests/publish.rs`（首次发布、增量与删除页面、无变化、非快进被拒与重新计划、替换历史、`/docs`、过期计划、恶意符号链接、凭据、非法目标、不可达远端）、`crates/pica-git/tests/send_pack.rs`（`send-pack` 模式下的首次发布、替换历史、地址改写、HTTPS 目标在 fetch 之前被拒）与 `crates/pica-cli/tests/publish_site.rs` 只用本地裸仓库；后者的 `send-pack` 用例在默认测试门禁里运行真实的 `git send-pack`（本地裸仓库），并以 PATH 上拒绝 `push` 的 git 替身证明没有运行 `git push`。
@@ -143,20 +143,20 @@ pica publish-site --workspace <DIR> [--remote <URL>] [--branch gh-pages] [--subd
 
 **凭据。** GitHub 令牌只存在于内存（凭据库里保存的是账号会话），并且只经 askpass 桥交给这一个 git 子进程的环境变量（见 ADR 0007）。`pica` 命令行只在 git 询问时回答，找不到它时不会提供凭据，推送会要求用户改用 git 登录。
 
-**推送命令。** 推送同样跟随设置页 Git 分类（§6）。文档站仓库的地址是 HTTPS，`git send-pack` 无法连接：除非用户配置把 `https://github.com/` 改写成 SSH（例如 `url."git@github.com:".insteadOf`），否则 `send-pack` 模式下该流程在查找仓库之后、构建站点与创建 `<login>/docs` 之前停下，并说明原因；此时没有推送任何内容。改写后令牌用不上，认证交给用户的 SSH agent。
+**推送命令。** 推送同样跟随 `settings.toml` 的 `[git] push_command`（§6）。在 `send-pack` 模式下，HTTP(S) 远端通过 `git remote-https` / `git remote-http` 推送（若用户配置了 `url."git@github.com:".insteadOf`，则直接经 SSH `git send-pack` 推送并由 SSH agent 认证）。
 
-**测试。** 步骤顺序、地址编码、取消、各步失败的类别由 `crates/pica-ui/src/github/docs_site/tests.rs` 用假服务、假构建与假 git 验证，其中断言 Pages 只在推送之后发生，推送只在计划之后发生。`tests/github_account.rs` 用 GPUI 验证创建仓库对话框（含 CJK、emoji、空格的文件夹名、origin 被设置、失败时对话框保持打开）。
+**测试。** 步骤顺序、地址编码、取消、各步失败的类别与创建仓库对话框逻辑由 `crates/pica-ui/src/github_panel.rs` 内的单元测试用假服务、假构建与假 git 验证，其中断言 Pages 只在推送之后发生，推送只在计划之后发生。
 
-**缺口。** 没有对真实 GitHub 与 Pages 的验收；登录后继续、各步取消与确认对话尚无 GPUI 级自动化测试；`gh-pages` 分支的 `.pica-published` 清单与 §6 相同，不删除非 Pica 文件。
+**缺口。** 尚缺真实 GitHub 与 Pages 环境的端到端手工验收；`gh-pages` 分支的 `.pica-published` 清单与 §6 相同，不删除非 Pica 文件。
 ### 从桌面发布（#211）
 
-在文件树右键菜单、工作区「⋯」菜单、命令面板或 Git 面板选择「发布网站…」。导出网站完成后的通知也可以打开同一对话框。留空远端地址时使用 `origin`，GitHub Pages 的默认网址可以按需覆盖。
+在文件树右键菜单、工作区「⋯」菜单、命令面板或活动栏「发布」面板选择「发布网站…」。导出网站完成后的通知也可以打开同一对话框。留空远端地址时使用 `origin`，GitHub Pages 的默认网址可以按需覆盖。
 
 1. 选择分支、分支内目录、站点标题与主题。预览读取已保存的 Markdown，显示页面数、资源数和可展开的提示。
 2. 选择「读取远端差异」后，Pica 在临时目录构建站点，读取远端分支，列出新增、修改及删除的文件。
 3. 确认后推送，结果显示提交 ID 和网站链接。如果需要替换远端分支历史，在高级选项启用对应开关，并在看到差异后再次确认。
 
-Git 面板显示上次成功发布的时间、目标和网址。「再次发布」带入已保存的设置，从预览重新开始。记录保存在工作区发布状态 `.pica-publish/state.json`（旧版的 `.pica-publish.toml` 第一次读取时迁入并删除），可以在「设置 → Git」清除或在发布面板移除。认证由系统 Git 处理，记录不会写入凭据、替换历史或其他高级选项；带入设置前一律按目标 schema 重新校验。
+活动栏「发布」面板显示上次成功发布的时间、目标和网址。「再次发布」带入已保存的设置，从预览重新开始。记录保存在工作区发布状态 `.pica-publish/state.json`（旧版的 `.pica-publish.toml` 第一次读取时迁入并删除），可在发布面板中移除。认证由系统 Git 处理，记录不会写入凭据、替换历史或其他高级选项；带入设置前一律按目标 schema 重新校验。
 
 ### 发布进度与中断恢复（#312）
 
@@ -182,4 +182,4 @@ Git 面板显示上次成功发布的时间、目标和网址。「再次发布�
 
 ## 8. 发布适配层（#212 第二期）
 
-桌面“发布网站…”不再是独立对话框：它是发布适配层（ADR 0010，`crates/pica-publish`）里 `git-remote` 目标的向导，步骤为目标、设置、本地预览、读取差异并确认。构建、暂存、推送、安全属性与 §6 相同；每次结果只记入工作区 `.pica-publish/state.json`（不再写 `.pica-publish.toml`），由活动栏“发布”面板、Git 面板和设置页共同读取。GitHub 文档站（§7）是注册目标 `github-pages`，成功后记入同一状态。
+桌面“发布网站…”不再是独立对话框：它是发布适配层（ADR 0010，`crates/pica-publish`）里 `git-remote` 目标的向导，步骤为目标、设置、本地预览、读取差异并确认。构建、暂存、推送、安全属性与 §6 相同；每次结果只记入工作区 `.pica-publish/state.json`（不再写 `.pica-publish.toml`），由活动栏“发布”面板与设置页共同读取。GitHub 文档站（§7）是注册目标 `github-pages`，成功后记入同一状态。

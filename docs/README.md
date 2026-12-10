@@ -1,115 +1,97 @@
 # Pica 技术设计文档
 
-本目录定义 **Pica 原生 Markdown 工作台的架构设计与核心规范**，所有代码实现与评审均以本目录为唯一技术蓝图。
+本目录定义 **Pica 原生 Markdown 知识工作台的架构设计、核心契约与决策记录**，所有实现与代码评审均以本目录为准。
 
-文档中的“必须”“不得”为强架构约束，“可以”表示允许替换的实现策略。
+文档中「必须 / 不得」表示强架构约束，「可以」表示允许替换的实现方式。
 
 ## 核心架构一览
 
-Pica 定位为 **轻量原生 Markdown 笔记工作台 + AI-Native 编辑内核**，采用 **Buffer-First + 增量无损 Green/Red CST + 无 UI 依赖的 `pica-workbench` 核心 + 纯 Rune 桌面宿主（`pica-rune-ui`）+ CLI-First 本地 IPC 控制面（`pica-cli` / `pica-ipc` / `pica-mcp`）** 架构：
+Pica 定位为 **纯本地、高性能原生 Markdown 工作台 + CLI-First AI 协作内核**，整个 Workspace 包含 **20 个严格单向分层的 Rust Crate**：
 
 ```text
-User Input / Key / Pointer / IME / Chrome      AI Agents & Scripts (CLI / Skill)
-        │                                               │
-        ▼                                               ▼
-Pure Command Layer (pica-editor)           pica-cli → pica-ipc (Unix Socket)
-  → atomic Transaction(origin: User)         → pica-mcp Live / Headless Engine
-        │                                    → atomic Transaction(origin: Agent)
-        └───────────────────────┬───────────────────────┘
-                                ▼
-WorkspaceSession & DocumentRegistry (pica-workspace, 单实例共享)
-  ├─ 文件夹工作区 / .gitignore 文件树 / 全局跨文件搜索 / 反向链接索引
-  └─ DocumentSession (文档级共享真相，CoW 结构共享，支持多分屏共享)
-       ├─ Rope + BufferMetadata (UTF-8 / UTF-16 / Line / Anchor / CRLF)
-       ├─ UndoHistory (O(1) CoW Rope 快照 + saved_revision 精确脏态)
-       ├─ Incremental Green/Red CST + Heading Slug + ReferenceIndex + Outline
-       └─ Layered Diagnostics + QuickFix (全部锚定 BufferOffset)
-                                │
-        ├───────────────────────┴───────┬────────────────────┐
-        ▼                               ▼                    ▼
-pica-workbench (无 UI 依赖应用状态) Export Pipeline      CLI / Live Control Plane
-  ├─ PaneState / Projection        CST → Pandoc JSON    status / open / ui / doc /
-  ├─ Tabs / Splits / Find / Review AST (stdin) →        proposal / call / check /
-  └─ Plugin Gating & Persistence   随包 Pandoc / Typst  format / search / export
+用户键盘 / 鼠标 / IME / 触控板                AI Agent / 终端脚本（pica CLI + Skill）
+            │                                                │
+            ▼                                                ▼
+  pica-editor 纯命令层                           pica-cli → pica-ipc（本地 IPC / 无头回退）
+    → 原子 Transaction(User)                       → pica-mcp 语义内核 → Transaction(Agent)
+            │                                                │
+            └───────────────────────┬────────────────────────┘
+                                    ▼
+      pica-workspace（WorkspaceSession & 单实例 DocumentRegistry）
+        ├─ 文件夹工作区 / .gitignore 感知文件树 / 全文与结构化搜索 / 反向链接索引
+        ├─ 统一分类隐藏媒体库 .pica-assets/{images,audio,video}/ + ledger.json 溯源
+        └─ DocumentSession（跨分屏、跨窗口共享唯一文档真相）
+             ├─ Rope + BufferMetadata（UTF-8 / UTF-16 / 行号 / CRLF / BOM）
+             ├─ UndoHistory（O(1) CoW 快照 + saved_revision 精确脏态）
+             ├─ Incremental Green/Red CST + Slug + ReferenceIndex + GlossaryIndex
+             └─ 分层诊断 + QuickFix（全部锚定 BufferOffset）
+                                    │
+        ┌───────────────────────────┼───────────────────────────┐
+        ▼                           ▼                           ▼
+pica-workbench               pica-export / pica-publish     pica-sync / pica-lark
+  (零 UI 依赖应用核心)          - CST → Pandoc JSON AST        - 内容寻址本地/S3/WebDAV
+  - 标签/分屏/历史/审阅           → 随包 Pandoc / Typst          自动与手动去重备份
+  - 16 个官方插件门控           - 免 Pandoc 便携 Markdown      - 飞书原生 .md / Docx
+  - 任务注册表与 TaskActor      - 静态站构建与内部 Git 发布       三方合并同步
+  - ActionRegistry & i18n
         │
         ▼
-pica-rune-ui (唯一桌面宿主：Rune + rune-kit 外围控件 + 滚动合并异步 Islands)
-  ├─ 文档视图：精确 BufferOffset run 渲染、El::virtual_rows 虚拟化、无拖尾光标定位
-  ├─ 异步 Islands：RaTeX 数学 / rune-mermaid / 本地图片与 SVG / Tree-sitter / 2D 表格 / hayro PDF
-  └─ OpenCode 风格三层壳层：统一标题栏 / 分组 Activity Bar / 全高文件树 / 独立可调宽大纲栏 / 圆角文档舞台
+pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
+  ├─ 键盘优先紧凑启动器（随手记 / 工作区 / 最近项目 / 单文件模式）与系统菜单栏常驻入口
+  ├─ 三层壳层：统一标题栏标签 / 侧边栏文件树 / 独立大纲栏 / 圆角文档舞台 / 样式工坊
+  ├─ 排版引擎 DocumentStyleSheet + 直接块渲染 + El::virtual_rows + 异步富媒体 Islands
+  └─ 三层粒度通知体系（中上方微提示 / 右下角实时进度与告警 / 紧凑带执行方任务中心）
 ```
 
 ## 架构铁律
 
-1. **单一文本真相**：不可变 `Rope` 是编辑器唯一的持久化与运行时真相，系统不维护第二份独立可变文档树；`DocumentSession` 与窗格级 `PaneState` 分离，单实例 `DocumentRegistry` 保证同文件全局共享且多窗格选区实时偏移同步。
-2. **单一语法事实**：全系统只有 `pica-markdown` 一套统一前端，同时驱动渲染编辑、源码高亮、块级与文档级诊断、工作区知识索引、统一 Pandoc 导出及 CLI/Agent 语义工具，禁止多套解析器并存（禁止启用 `rune-kit/markdown`、`pulldown-cmark` 等）。
-3. **极简两套坐标**：核心层只存在 `BufferOffset`（UTF-8 字节偏移）与 `DisplayOffset` / `DisplayPoint`（视觉投影坐标）；不得跨层传递裸 `usize` 坐标；UTF-16 仅在平台 IME 边界经由 `Rope` 摘要 `O(log N)` 换算。
-4. **全程无损与安全持久化**：一切合法 Markdown 都按 CST 规则原生渲染或原样展示，完整保留原始换行、空白与定界符；通过原子写入落盘 `Rope` 并结合外部变更监听、三方冲突对比与崩溃恢复保障文件安全。
-5. **高性能虚拟化渲染与滚动期零冗余提交**：文档正文由 `pica-rune-ui` 直接基于 `DocumentSession` 与 CST run 构建（严禁使用 `rune::TextEdit` 正文镜像），大文档自动切换 `El::virtual_rows` 虚拟化；点击与选区直接按 block 的 `BufferOffset` run O(1) 命中并关闭光标跨行弹簧动画；LaTeX、Mermaid、本地图片/SVG 解码、Tree-sitter 高亮与 PDF 光栅化全部异步执行并在滚动窗口期合并提交，避免滚动掉帧与空闲帧自旋。
-6. **诊断不污染语义、未闭合不级联炸屏**：采用“输入期容器感知自动配对（IME 组合态冻结）”与“损坏态严格规范 CST + 单点非级联诊断 + 多策略 QuickFix”的组合契约。
-7. **AI 原生与安全受控**：`pica-cli` 通过当前用户本地 Unix IPC（`pica-ipc`）优先连接运行中的桌面工作台（桌面未运行时自动回退到同一 CST 的无头模式），配合 [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) 暴露结构化语义操作与审阅队列；所有写操作强制 `expected_revision` 乐观锁、工作区路径沙箱与 `read_only` / `review_required` / `auto_apply` 三级权限。
-8. **编译期强隔离**：整个 workspace 零 GPUI 依赖，仅 `pica-rune-ui` 与 `pica-desktop` 允许链接 Rune；核心应用状态归属无 UI 依赖的 `pica-workbench`。所有依赖边由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md)、[ADR 0011](adr/0011-headless-workbench.zh-CN.md)、[ADR 0012](adr/0012-rune-experimental-host.zh-CN.md) 与 `scripts/check-boundaries.sh` 机械强制执行。PDF 是工作区只读资源，所有权见 [ADR 0003](adr/0003-pdf-notes.zh-CN.md)。
+1. **单一文本真相**：不可变 Copy-on-Write `Rope` 是唯一的运行时与落盘文本真相。同路径文件通过 `DocumentRegistry` 全局共享一个 `DocumentSession`，任何入口的修改都以原子 `Transaction` 广播到全部附加窗格。
+2. **单一语法前端**：全产品共用 `pica-markdown` 一套无损增量 Green/Red CST，同时驱动三模态编辑、源码行号、诊断与 QuickFix、搜索/大纲/双链/词条、统一导出及 CLI 语义工具；严禁引入第二套 Markdown 解析器或正则预处理。
+3. **清晰的两套坐标**：核心层只使用强类型 `BufferOffset`（UTF-8 字节偏移）与 `DisplayOffset` / `DisplayPoint`（投影显示坐标），禁止跨层传递裸 `usize`；UTF-16 仅在系统 IME 边界按 `O(log N)` 摘要换算。
+4. **全程无损与文件安全**：完整保留原始换行、BOM、空白与定界符；通过原子写盘、外部变更监听与三方冲突对比、用户数据目录隔离的本地历史快照与默认开启的 `pica-sync` 本地备份保障文档安全。
+5. **高性能直接渲染与零自旋**：`pica-ui` 直接从 `DocumentSession` 与 CST run 构建 Rune 视图（严禁用 `rune::TextEdit` 镜像文档正文），大文档自动切换 `El::virtual_rows`；富媒体解码、公式与高亮异步执行并在滚动期合并提交；严禁在 `poll()` 中同步调用 `Waker` 引发主线程自旋。
+6. **唯一信息源与按粒度分层**：瞬时单步反馈归屏幕中上方磨砂胶囊，长时间进度与告警归右下角，完整任务溯源归紧凑任务中心（带 `TaskActor` 标注与阅后自动清理）；同一状态不在多处重复堆叠。
+7. **CLI-First 与受控 Agent 写入**：外部 AI 通过单一 `pica` CLI + [`skills/pica/SKILL.md`](../skills/pica/SKILL.md) 控制工作区（桌面在线优先直连本地 IPC，离线自动回退无头 CST）；默认 `inline-review` 行内审阅，强制 `--revision` 乐观锁与路径沙箱。
+8. **严格编译期依赖隔离**：整个 Workspace 零 GPUI、强制 `unsafe_code = "forbid"`，仅 `pica-ui` 与 `pica-desktop` 可链接 Rune，`rune-kit` 禁用 `markdown` feature，核心与 `pica-workbench` 保持零 UI 依赖。以上由 [ADR 0009](adr/0009-workspace-dependency-policy.zh-CN.md)、[ADR 0011](adr/0011-headless-workbench.zh-CN.md)、[ADR 0012](adr/0012-rune-experimental-host.zh-CN.md) 与 `scripts/check-boundaries.sh` 自动强制守护。
 
 ## 阅读顺序
 
-0. [Pica 核心契约](core-contract.zh-CN.md)
-   定义核心范围与核心不变量、全插件关闭后的回归要求、性能预算的当前实测值、插件接缝，以及按优先级排列的缺口清单与关闭标准。核心相关的改动先读本文。
-1. [Rune 工作台架构与验收状态](rune-ui-wip.zh-CN.md)
-   记录当前纯 Rune 桌面宿主（`pica-rune-ui` + `pica-desktop`）的模块分层、OpenCode 风格三层壳层、精确光标/点击定位、本地媒体与异步 Islands、CLI 控制面以及自动化视觉检查与真机验收项。
-2. [原生 Markdown 编辑器目标架构](architecture.zh-CN.md)
-   定义 Buffer-First 范式、`DocumentSession`/`PaneState` 与多窗格同步、`Rope`/`Transaction`/CoW Undo、`DisplayMap` 投影、WYSIWYG/IME/剪贴板/链接安全、分层诊断与 QuickFix、查找大纲、原子保存与统一 Pandoc 导出、可观测性及里程碑规划（文中早期 GPUI 视图细节现由 `pica-rune-ui` 实现承载）。
-3. [Markdown 统一增量语法前端技术设计](markdown-frontend.zh-CN.md)
-   定义 Span-based 无损 Lexer、Open-Container Stack 增量块解析、懒加载行内解析、Heading Slug、Frontmatter、`ReferenceIndex`、Green/Red CST 数据模型、分层诊断引擎与 Property Fuzz 验收矩阵。
-4. [工作区与 AI-Native 语义控制面技术设计](mcp-server.zh-CN.md)
-   定义轻量笔记工作台（`pica-workspace`、`DocumentRegistry`、文件树、全局搜索、双链索引）与 `pica-mcp` 语义工具内核（Live-Attached / Headless 双模式、乐观锁、人机审阅流与安全沙箱）。面向 CLI / Agent 的日常操作见 [`skills/pica/SKILL.md`](../skills/pica/SKILL.md)。
-5. [可共享配置的 Markdown linter](markdown-lint.zh-CN.md)
-   定义 `.pica-lint.toml`、默认 lint 规则及误报边界、统一诊断结果和 revision 保护的单项/批量修复。
-6. [M1 诊断与性能验收记录](m1-acceptance.zh-CN.md)
-   记录三层诊断的宿主边界、revision 回写、诊断缓存、持久根 `SumTree`、固定基准与尚未达到的 CST 内存预算。
-7. [#129 全链路内存基线与派生缓存验收记录](memory-baseline.zh-CN.md)
-   记录独立进程 RSS/VmHWM 与 Green 指标、根持久索引遍历、精确引用依赖、byte-weighted LRU 的真实对照，以及尚未达到的内存和超大块性能目标。
-8. [M2 工作区索引与高度缓存验收记录](m2-acceptance.zh-CN.md)
-   记录不可变工作区快照、全库 Outline/Frontmatter/Backlinks、CST 引用重命名、后台搜索过期保护、O(1) 宽度失效与固定合成基准。
-9. [M3 统一导出与 Headless 语义内核验收记录](m3-acceptance.zh-CN.md)
-   记录共享 Frontmatter/AST/Backlinks 接口、完整重命名审阅计划、Mermaid/主题/本地图片资源策略，以及真实 Pandoc 全格式、PDF 和语义工具导出验收。
-10. [随包导出运行时：获取、固定、打包与验收](export-runtime.zh-CN.md)
-    记录 Pandoc / Typst / Noto Sans SC 的清单固定、获取脚本、macOS 打包签名、体积与真实产物验收（#200）。
-11. [M4 多 Pane 与工作台验收记录（历史 GPUI 基线）](m4-acceptance.zh-CN.md)
-    记录 M4 阶段的共享 session / 独立 PaneState、投影缓存、诊断波浪线与 100k 行历史基线测量（UI 宿主现已全面迁移至 `pica-rune-ui`）。
-12. [桌面发布、打包与更新检查](desktop-release.zh-CN.md)
-    定义三平台产物布局、CLI 相对位置、校验和、可选签名/公证和用户主动触发的安全更新检查。
-13. [Pica 能力状态](feature-status.zh-CN.md)
-    面向用户的能力清单：已实装 / 部分实装 / 未实装 / Proposed / 未达性能目标 / 已知缺陷，带核对基线与维护规则；设置页 About 链接到此处。
-14. [飞书云空间原生 Markdown 同步](lark-sync.zh-CN.md)
-    定义无 UI 依赖的 `pica-lark`、官方 CLI 安全适配、可验证远端版本快照、Base/Local/Remote 三方合并、私有 Base/恢复存储与单事务 Rope 集成。
-15. [架构治理记录](architecture-governance.zh-CN.md)
-    记录代码职责、状态所有权、依赖图生成入口与治理任务池。
-16. [协作与开发指南](../CONTRIBUTING.md)
-    定义开发流程、Workspace 边界约束、验证门禁与 PR 检查矩阵。
+0. [核心契约与性能基线](core-contract.zh-CN.md) — 核心范围、核心不变量、当前性能实测与开放缺口（改动核心前必读）。
+1. [系统架构设计](architecture.zh-CN.md) — 完整端到端架构：内核、工作区、Rune 桌面宿主、媒体库、备份、导出与 CLI 控制面。
+2. [能力状态清单](feature-status.zh-CN.md) — 面向用户的真实能力总表（设置页「关于」直接链接至此）。
+3. [Markdown 增量语法前端](markdown-frontend.zh-CN.md) — 无损 Lexer、`DialectFlags`、增量 Green/Red CST、诊断与 Fuzz 规范。
+4. [工作区、CLI 控制面与 AI 语义内核](mcp-server.zh-CN.md) — `pica-workspace`、`pica-cli`、`pica-ipc` 与 `pica-mcp` 语义内核设计。
+5. [Agent 审阅与多角色审批协议](mcp-reviewer-protocol.zh-CN.md) — `inline-review`、提案队列与多角色审批契约。
+6. [统一媒体库与嵌入式备份设计](managed-assets.zh-CN.md) — `.pica-assets` 分类收纳、`ledger.json` 溯源、孤立清理与 `pica-sync` 备份同步。
+7. [独立媒体与资源查看器设计](media-resources.zh-CN.md) — 非 Markdown 文本、图片、音视频与二进制资源的统一打开路由。
+8. [官方插件与第三方插件体系设计](plugin-system.zh-CN.md) — 16 个内置官方插件机制与下一代三层沙箱插件规划（`#422`）。
+9. [可共享配置的 Markdown Linter](markdown-lint.zh-CN.md) — `.pica-lint.toml`、`VML001–VML003` 规则与安全修复。
+10. [静态站点导出与发布](static-site-export.zh-CN.md) — `pica export-site`、渲染缓存、隐藏范围与内部 Git / GitHub Pages 发布。
+11. [随包导出运行时](export-runtime.zh-CN.md) — 随包 Pandoc / Typst / Noto Sans SC 的清单固定、打包与验收。
+12. [飞书云空间原生 Markdown 同步](lark-sync.zh-CN.md) — `pica-lark` 的安全 CLI 适配、Docx 转换与三方合并。
+13. [桌面发布、打包与更新检查](desktop-release.zh-CN.md) — 三平台安装包布局、校验和与安全更新检查（随 Linux/Windows 安装包附带）。
+14. [编辑器交互偏好说明](editor-preferences.zh-CN.md) — 三模态、启动模式与编辑交互的设计取舍。
+15. [全链路内存基线与优化记录](memory-baseline.zh-CN.md) — 无头核心内存实测、CST 按节点分解与 `#419` 优化目标。
+16. [架构治理记录](architecture-governance.zh-CN.md) — 模块状态所有权、改动入口速查表与治理任务池。
+17. [协作与开发指南](../CONTRIBUTING.md) — Workspace 红线、改动检查矩阵与 PR 规范。
 
 ## 架构决策记录（ADR）
 
-- [ADR 0001：外围 UI 组件层（历史 GPUI 决策）](adr/0001-ui-component-layer.zh-CN.md) — **已由 ADR 0012 接替**：原用于约束 GPUI 阶段的组件门面边界；当前桌面端已全面迁移为 Rune + `rune-kit`（禁用 `markdown` feature），仍坚持“外围控件不得替代 Pica 正文内核”的核心原则。
-- [ADR 0002：界面语言采用 rust-i18n 单一语言包](adr/0002-i18n.zh-CN.md) — **已接受**：语言包唯一存在于 `crates/pica-workbench/locales/ui.yml`；核心层只产出 `DiagnosticCode` + 结构化 `args` + 英文回退，译文在 UI 边界组装；`crates/pica-rune-ui/tests/i18n_keys.rs` 机械校验所有使用到的翻译键完整存在。
-- [ADR 0003：PDF 作为工作区只读资源，与 Markdown 分屏并使用标准页码链接](adr/0003-pdf-notes.zh-CN.md) — **已接受**：无 UI 依赖的 `pica-pdf`（基于纯 Rust `hayro`），PDF 不进入 `Rope`；按需后台光栅化并保持宽度变化时的页内锚点；`[笔记](slides.pdf#page=3)` 是标准 Markdown 链接，可复用或自动创建相邻 PDF 窗格。
-- [ADR 0004：音视频嵌入与本地播放器 Island](adr/0004-media-embeds.zh-CN.md) — **已接受**：`![说明](路径)` 为 embed，种类由内容探测决定，冲突降级为链接并给出 `VMD203`；在 Rune 宿主中由本地媒体解码与 `rune::Player` / `AudioClipPlayer` 承载；导出按格式 lowering。
-- [ADR 0005：统一产品 ActionRegistry 与渐进迁移](adr/0005-action-registry.zh-CN.md) — **已接受**：封闭的产品动作元数据统一菜单、图标、右键、默认/用户键位和命令面板。
-- [ADR 0007：工作区 Git（状态、diff、提交、拉取、推送）](adr/0007-workspace-git.zh-CN.md) — **已接受**：无 UI 依赖的 `pica-git`，调用系统 `git`（参数数组、环境白名单、超时与取消、单写者）；不保存或询问凭据；拉取仅 `--ff-only`，推送只执行已确认计划；Agent 无 Git 写工具。
-- [ADR 0008：GitHub 账号（设备码登录、令牌存储、REST 客户端、askpass 桥）](adr/0008-github-account.zh-CN.md) — **已接受（#216）**：无 UI 依赖的 `pica-github`：设备码登录；令牌只存系统凭据库（不可用时仅内存）；REST 只访问 `github.com` 与 `api.github.com`，HTTPS、30 秒超时、1 MiB 上限，不跟随重定向、不保存 cookie。
-- [ADR 0009：Cargo Workspace 依赖边界](adr/0009-workspace-dependency-policy.zh-CN.md) — **已接受**：Cargo 解析图用于检查生产、构建、测试依赖及所有目标平台的 UI 框架与 Markdown parser 隔离，由 `scripts/check-boundaries.sh` 机械校验。
-- [ADR 0010：发布适配层（`pica-publish`）](adr/0010-publish-adapter-layer.zh-CN.md) — **已接受（#212 第二期）**：无 UI 依赖的 `pica-publish`，支持离线预览 → 只读计划 → 发布 → 回执、`.pica-publish/state.json` 状态映射与系统钥匙串凭据存储。
-- [ADR 0011：无 UI 框架的 Workbench 应用核心](adr/0011-headless-workbench.zh-CN.md) — **已接受**：`pica-workbench` 持有应用状态、插件门控与纯状态转换，Rune 宿主只负责平台事件、副作用执行和呈现，禁止复制产品规则或引入第二正文真相。
-- [ADR 0012：Rune 桌面宿主与固定上游](adr/0012-rune-experimental-host.zh-CN.md) — **已接受（现为唯一桌面宿主）**：Rune 与九项上游 patch 固定同一 revision；整个 workspace 禁止 GPUI，仅 `pica-rune-ui` 与 `pica-desktop` 可链接 Rune，正文继续使用 `DocumentSession`，禁止用 Rune `TextEdit` 或外部 Markdown parser 替代 Pica 内核。
+| ADR | 状态 | 摘要 |
+| --- | --- | --- |
+| [ADR 0001：外围 UI 组件层](adr/0001-ui-component-layer.zh-CN.md) | 历史（由 ADR 0012 接替） | 早期 GPUI 阶段的组件边界决策；“外围控件不得替代正文内核”的原则在 Rune 下继续有效 |
+| [ADR 0002：界面多语言单一语言包](adr/0002-i18n.zh-CN.md) | 已接受 | 唯一语言包位于 `crates/pica-workbench/locales/ui.yml`；核心只发结构化诊断码与参数，`crates/pica-ui/tests/i18n_keys.rs` 强制校验 |
+| [ADR 0003：PDF 作为工作区只读资源](adr/0003-pdf-notes.zh-CN.md) | 已接受 | `pica-pdf`（纯 Rust `hayro`）独立于 `Rope`，支持分屏、缩放、页码链接 `#page=N`、文本选择与搜索 |
+| [ADR 0004：音视频嵌入与本地媒体播放](adr/0004-media-embeds.zh-CN.md) | 已接受 | `![说明](路径)` 由 `pica-media` 内容探测分类，冲突报 `VMD203`；Rune 宿主用跨平台 `rune::Player` / `AudioClipPlayer` 播放，全仓库零 `unsafe` |
+| [ADR 0005：统一 ActionRegistry](adr/0005-action-registry.zh-CN.md) | 已接受 | 封闭动作注册表统一菜单、右键、快捷键与命令面板 |
+| [ADR 0006：随包导出运行时](adr/0006-bundled-export-runtime.zh-CN.md) | 已接受 | 随包固定 Pandoc / Typst / Noto Sans SC，不提供运行期下载；便携 Markdown 导出走纯 Rust CST |
+| [ADR 0007：工作区 Git 能力边界](adr/0007-workspace-git.zh-CN.md) | 部分接替 | 面向用户的 Git 面板已移除并由 `pica-sync` 取代；`pica-git` 保留为站点发布专用内部引擎，安全规则不变 |
+| [ADR 0008：GitHub 账号与凭据边界](adr/0008-github-account.zh-CN.md) | 已接受 | 设备码登录、系统钥匙串存储、严格域名白名单（`github.com` / `api.github.com`）与 `PICA_GIT_ASKPASS` 桥 |
+| [ADR 0009：Cargo Workspace 依赖边界](adr/0009-workspace-dependency-policy.zh-CN.md) | 已接受 | 20-Crate 单向依赖图、零 GPUI、零外部 Markdown 解析器与 Rune 隔离策略，由 `scripts/check-boundaries.sh` 守护 |
+| [ADR 0010：发布适配层（`pica-publish`）](adr/0010-publish-adapter-layer.zh-CN.md) | 已接受 | 离线预览 → 只读计划 → 发布 → `.pica-publish/state.json` 映射的统一发布接口 |
+| [ADR 0011：无 UI 框架的应用核心](adr/0011-headless-workbench.zh-CN.md) | 已接受 | `pica-workbench` 承载纯应用状态、16 插件门控、任务注册表与动作元数据，完全隔离 UI 框架 |
+| [ADR 0012：Rune 桌面宿主与固定上游](adr/0012-rune-experimental-host.zh-CN.md) | 已接受（唯一桌面宿主） | Rune 及 9 项上游 patch 固定单一 revision，成为正式 `pica-ui`；全仓库彻底移除 GPUI |
 
-## 设计提案（未验收）
+## 历史文档说明
 
-- [RUNEUI 迁移设计记录](rune-ui-experiment.zh-CN.md) — **已完成主干切换**：记录从 GPUI 解耦 `pica-workbench` 到独立 Rune 宿主的演进路线；当前实现细节与验收状态见 [rune-ui-wip.zh-CN.md](rune-ui-wip.zh-CN.md)。
-- [Pica 托管资源、统一链接与优雅降级设计提案](managed-assets.zh-CN.md) — **Proposed / 待验证**：候选的内容寻址 `AssetStore`、`pica://asset`、可选公网 HTTPS Provider 与自包含交换包方案。
-- [Pica 独立媒体资源打开与播放技术设计](media-resources.zh-CN.md) — **Proposed / 待验证**：统一 Resource Open Router 与独立音视频/二进制回退方案（Rune 宿主已落地首版资源查看器）。
-- [Pica 插件系统技术设计](plugin-system.zh-CN.md) — **Proposed / 待验证**（#157）：核心闭源、第三方 Wasm 插件生态的分层规划（当前 17 个内置官方插件已在 `pica-workbench` 中支持运行时启停门控）。
-
-## 文档维护
-
-- 调整数据流、模块所有权、坐标映射、增量边界或诊断策略时，必须先更新本目录设计文档，再落地代码。
-- 严禁将临时妥协或过渡黑盒写回核心架构契约。
-- 私有文档、截图、凭据和个人配置不得进入文档或测试 fixture。
+旧 GPUI 版本的源码与历史验收记录完整归档于分支 `archive/main-gpui`（标签 `archive-gpui-main`），`main` 分支文档仅保留当前有效的设计契约与演进记录。

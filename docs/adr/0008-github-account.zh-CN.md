@@ -5,13 +5,13 @@
 
 ## 背景
 
-Pica 要让用户不离开应用就能用 GitHub 账号：新建远端仓库、通过 Git 面板推送与拉取，并把工作区发布为 GitHub Pages 文档站（#212 的 GitHub 适配器）。这要求应用持有 GitHub 令牌，而令牌是最敏感的数据：它不能进入工作区、设置文件、git 配置、命令行参数、日志或错误信息，也不能被 Agent 或 MCP 拿到。同时，这一切必须满足既有边界：核心 crate 不含 GPUI（不变量 8），网络请求只能在后台执行（不变量 6），并遵守 #184 的网络约束（白名单域名、仅 HTTPS、超时与大小上限、不带 Cookie）。
+Pica 要让用户不离开应用就能使用 GitHub 账号创建远端仓库并把工作区发布为 GitHub Pages 文档站（`pica-publish` 的 GitHub 适配器）。这要求应用持有 GitHub 令牌，而令牌是最敏感的数据：它不能进入工作区、设置文件、git 配置、命令行参数、日志或错误信息，也不能被 Agent 或 CLI 语义引擎拿到。同时，这一切必须满足既有边界：核心 crate 零 UI 框架依赖，网络请求只能在后台执行，并遵守白名单域名、仅 HTTPS、超时与大小上限、不带 Cookie 的安全约束。
 
 ## 决策
 
-### 新 crate `pica-github`（无 GPUI）
+### 无 UI 框架依赖的 `pica-github`
 
-`crates/pica-github` 只依赖 workspace 统一声明的 `ureq` 3（仅 `rustls`，关闭默认的 `gzip`，不启用 `cookies`、`native-tls`、`json`）、`keyring` 3（`apple-native`、`windows-native`、`sync-secret-service`、`crypto-rust`）、`secrecy` 0.10、`serde`、`serde_json` 与 `thiserror`，并加入 `scripts/check-boundaries.sh` 的无 GPUI 列表。发布检查 crate `pica-release` 复用同一 `ureq` 配置，避免两个阻塞 HTTP 客户端版本并存。`keyring` 3 在本机可以构建，因此没有改用 `security-framework` 的备选实现。Linux 构建需要 libdbus-1 开发包（`sync-secret-service` 依赖 `libdbus-sys`）。
+`crates/pica-github` 只依赖 workspace 统一声明的 `ureq` 3（仅 `rustls`，关闭默认的 `gzip`，不启用 `cookies`、`native-tls`、`json`）、`keyring` 3（`apple-native`、`windows-native`、`sync-secret-service`、`crypto-rust`）、`secrecy` 0.10、`serde`、`serde_json` 与 `thiserror`，登记在 `scripts/check-boundaries.sh` 的无 UI 叶子 crate 列表中。发布检查 crate `pica-release` 复用同一 `ureq` 配置，避免两个阻塞 HTTP 客户端版本并存。Linux 构建需要 libdbus-1 开发包（`sync-secret-service` 依赖 `libdbus-sys`）。
 
 公开 API（`pica_github`）：
 
@@ -90,7 +90,7 @@ Pica 要让用户不离开应用就能用 GitHub 账号：新建远端仓库、�
 - 唯一入口是窗口左下角的账户按钮（活动栏底部）。未登录时打开登录对话框（显示短码、复制、打开 GitHub、进度、取消）；已登录时打开账户菜单（用户名、创建仓库、发布 GitHub 文档站、退出、在 GitHub 上撤销授权）。
 - 头像不下载（host 白名单只有 github.com 与 api.github.com）；显示登录名的首字母。
 - “在 GitHub 上撤销授权”只是一个链接（`https://github.com/settings/connections/applications/Ov23liocQcpH3o674ptR`）。撤销 API 需要 client secret，Pica 不调用它。
-- 所有文字走 `ui.yml` 的 `github:` 命名空间，中英文都要有。所有动作注册到 `ActionRegistry`。
+- 所有文字走 `crates/pica-workbench/locales/ui.yml` 的 `github:` 命名空间，中英文同步维护。所有动作注册到 `ActionRegistry`。
 
 ### Agent 与 MCP
 

@@ -1,7 +1,7 @@
-# ADR 0007：工作区 Git（状态、diff、提交、拉取、推送）
+# ADR 0007：工作区 Git 能力边界（现为站点发布专用内部引擎）
 
-- 状态：已接受（#141）
-- 日期：2026-11-28
+- **状态**：**部分接替（2026-12-10）** — 面向用户的侧栏 Git 面板、`git` 插件与「设置 → Git」界面已移除，由内置内容寻址备份引擎 `pica-sync`（`backup_sync` 插件，见 [统一媒体库与嵌入式备份设计](../managed-assets.zh-CN.md)）取代；**`pica-git` 及其进程安全契约保留，专门服务于静态站点发布（`pica publish-site` / `pica-publish`）与 GitHub 文档站发布**。
+- 原日期：2026-11-28（#141）
 
 ## 背景
 
@@ -9,9 +9,9 @@
 
 ## 决策
 
-### 新 crate `pica-git`（GPUI-free）
+### 核心 crate `pica-git`（无 UI 框架依赖）
 
-`crates/pica-git` 只依赖 `thiserror`（unix 上另加 `rustix` 终止进程组），归入 `scripts/check-boundaries.sh` 的无 GPUI 核心 crate 列表。它调用系统 `git`：
+`crates/pica-git` 只依赖 `thiserror`（unix 上另加 `rustix` 终止进程组），归入 `scripts/check-boundaries.sh` 的无 UI 叶子 crate 列表。它调用系统 `git`：
 
 - **参数数组，不经 shell。** 路径与提交信息都作为独立 argv 传递；全局固定 `--literal-pathspecs`（`*`、`[` 等只表示自身）、`-c core.fsmonitor=false`、`-c core.hooksPath=/dev/null`（仓库里的任何 hook 都不运行）、`-c commit.gpgSign=false`、`-c protocol.ext.allow=never`；提交与推送另加 `--no-verify`；远端名与引用放在 `--` 之后，远端名含前导 `-`、空白或控制字符时拒绝；diff 一律 `--no-ext-diff --no-textconv`。只读命令加 `--no-optional-locks`。
 - **清空并放行白名单环境。** 只传 `PATH`、`HOME`、`USER`、`TMPDIR`、`XDG_CONFIG_HOME`、`SSH_AUTH_SOCK`/`SSH_AGENT_PID`、`GIT_SSH`/`GIT_SSH_COMMAND`、`GIT_CONFIG_*`、证书与代理变量；`GIT_DIR`、`GIT_WORK_TREE`、`GIT_ASKPASS`、`SSH_ASKPASS`、各类 token 变量一律不传。强制 `LC_ALL=C`（stderr 可分类）、`GIT_TERMINAL_PROMPT=0`、`GCM_INTERACTIVE=never`；用户未指定 ssh 时默认 `ssh -o BatchMode=yes`，口令或主机密钥提问变成失败而不是挂起。
@@ -42,15 +42,9 @@
 - **冲突。** 状态按文件列出冲突类型；提交在仍有冲突时被拒绝。每个冲突文件提供三种处理：保留本地、采用远端（对一方已删除的情况用 `git rm`，rebase 中自动交换 ours/theirs 的含义）、手动编辑磁盘上的冲突标记后暂存。前两种会覆盖工作区文件，因此：只在 merge/rebase/cherry-pick/revert 进行中提供（stash pop 的冲突没有两侧，只能编辑后“标记为已解决”，`resolve` 返回 `NoOperationInProgress`）；UI 先二次确认，再走与提交相同的“先保存打开的文档”路径；覆盖前用 `git hash-object -w --no-filters` 把当前文件原样存为 Git 对象，结果提示显示其 id（`git cat-file -p <id>` 取回）。没有三方合并 UI。
 - **身份。** git 没有配置 `user.name`/`user.email` 时返回 `IdentityMissing`，Pica 不伪造作者。
 
-### UI（`pica-ui/src/git/**`）
+### 历史说明：已移除的桌面 Git 面板（`pica-ui/src/git/**`）
 
-侧栏新增 Git 面板（活动栏末位图标，经 `components` 门面绘制）。面板只持有一个 `GitPanel` 实体，把动作以事件交给 `WorkbenchView`：
-
-- **提交与拉取前先保存**：`WorkbenchView` 先走现有 `save_all`（原子保存、冲突检查）。任何保存失败则整个动作中止，不提交、不拉取。
-- **拉取后走现有外部变更流程**：对每个被拉取改动的文件调用既有 `refresh_from_disk`；干净文档在原位重载，有未保存修改的文档进入既有 dirty-conflict 与 recovery 路径，缓冲区从不被静默覆盖。
-- **推送需要人工确认**：面板显示“远端 URL / 本地分支 → 远端分支 / 提交数”，点击确认后才执行。无自动提交、自动同步或定时推送。
-- **刷新合并**：任一时刻最多一次仓库读取在飞；读取期间再次请求会终止在飞的读取（其结果已过时）并只排队一次重读，文件变更风暴不会产生进程风暴。
-- 所有 Git 调用在后台线程运行，面板在运行时禁用写按钮并提供取消。
+早期版本曾在侧栏提供面向用户的 Git 面板用于手动提交与拉推，但对于含大量图片/音视频的知识库体验笨重。2026-12-10 起已移除桌面 Git 面板，日常笔记备份与多端同步由 `pica-sync` 承担；`pica-git` 的全部进程安全规则（参数数组、环境白名单、拒绝危险仓库配置、超时/取消、单写者、凭据脱敏与不落盘、HTTP(S) `git remote-https`/`remote-http` 支持）继续保护静态站点与 GitHub 文档站的内部推送流程。
 
 ### Agent / MCP
 

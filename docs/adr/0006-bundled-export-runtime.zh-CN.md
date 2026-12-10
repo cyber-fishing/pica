@@ -55,11 +55,11 @@ Rope → pica-markdown CST → Pandoc JSON AST
 
 ### 设置与界面
 
-- `export.pandoc_path` 随设置 schema v7 移除：旧文件仍可加载，该键被丢弃（其余字段无损），旧路径不会进入任何 argv；`[export]` 表不再存在，Settings 的 Export 分类连同搜索与 guidance 一并删除。
-- 导出面板只读显示随包 Pandoc/Typst 版本与健康状态，只有“重新检查”，不可用时提示“重新安装 Pica”；没有选择路径、更新或下载入口。
-- `pica export` 使用同一解析器（相对于 `pica` 可执行文件），`--pandoc` 与 `--pdf-engine` 已删除；转换格式与桌面、MCP 共用 `prepare_export`，因此 `--allow-remote-images` 只对 `--to json` 有效。MCP 的 `doc_export` 同样使用随包运行时。
+- `export.pandoc_path` 已随 schema v7 移除：不允许用户指向任意外部 Pandoc 可执行文件。
+- 「设置 → 导出」（`SettingsSection::Export`）只读展示随包 Pandoc / Typst 版本、健康状态与「重新检查」按钮，不提供路径选择或运行期下载入口。
+- `pica export` 使用同一运行时解析器；另提供免 Pandoc 的纯 Rust CST 便携 Markdown 导出（`pica export --to markdown --portable --assets-dir <DIR>`，可按需复制引用媒体并改写链接，不依赖外部二进制）。
 
 ## 后果
 
-- Linux / Windows 尚无安装包（#90），其运行时布局与解析逻辑有单元测试但没有包级验收。
-- 升级 Pandoc / Typst / 字体只能改 `export-runtime/manifest.toml` 与代码内固定版本，并重跑兼容性矩阵。
+- macOS、Linux、Windows 三平台打包脚本均按统一相对布局随包分发导出运行时。
+- 升级 Pandoc / Typst / 字体只需更新 `export-runtime/manifest.toml` 与代码内固定版本，并重跑兼容性验收。

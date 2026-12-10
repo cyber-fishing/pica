@@ -13,7 +13,7 @@ Pica 将当前本地 Markdown 与飞书云空间中作为普通文件保存的�
 
 ## 2. 模块所有权
 
-新增无 GPUI 的 `pica-lark`：
+无 UI 框架依赖的 `pica-lark`：
 
 | 模块 | 责任 | 明确禁止 |
 | --- | --- | --- |
@@ -24,7 +24,7 @@ Pica 将当前本地 Markdown 与飞书云空间中作为普通文件保存的�
 | `store` | 用户级私有链接、Base 正文和竞态恢复记录；权限、原子替换、有界读取/清理 | 写入工作区/Git、保存 CLI 凭证、记录日志正文 |
 | `session` | 将批准的拉取/合并结果作为一个 `DocumentSession::commit` 提交 | 后台直接覆盖 Rope 或本地文件、静默 `mark_saved` |
 
-`pica-lark` 可以依赖 `pica-buffer`、`pica-editor` 与 `pica-markdown`，不得依赖 GPUI。桌面通过 `pica-ui` 调用 `pica-lark`。`pica-markdown` 仍是唯一 Markdown parser：在线文档需要定位图片、代码与 HTML 时只读取它的 CST；diff 和合并只处理文本及编辑区间，不重新解释 Markdown 语法。
+`pica-lark` 可以依赖 `pica-buffer`、`pica-editor` 与 `pica-markdown`，不得依赖任何 UI 框架。桌面通过 `pica-ui`（`feishu_panel.rs`）调用 `pica-lark`。`pica-markdown` 仍是唯一 Markdown parser：在线文档需要定位图片、代码与 HTML 时只读取它的 CST；diff 和合并只处理文本及编辑区间，不重新解释 Markdown 语法。
 
 在「设置 → 官方插件」打开「飞书同步」并保存设置，即可使用飞书导入和同步。官方 `lark-cli` 可填写绝对路径，留空时使用 PATH。点击「检查连接」会在后台检查版本，并调用 `lark-cli auth status --json --verify` 核验当前账号。检查可以取消，结果只显示在当前设置窗口。`[plugins]` 保存启用状态，`[feishu]` 保存 `cli_path`。
 
@@ -163,12 +163,12 @@ Base 是额外私人正文副本。设置/UI 后续必须说明位置、生命�
 
 同一 OS 用户、同一 `file_token` 的任务必须通过共享单写者串行；双击、多个窗口和多个本地链接都不能并发覆盖。任务只由显式“立即同步”启动，MCP/Agent 没有同步 tool。
 
-后续 GPUI 接入必须复用 ActionRegistry、后台 executor、文档通知和 SettingsManager，提供创建链接、链接已有、立即同步、Base/Local/Remote/Result diff、冲突操作和解除链接。覆盖远端与解除链接前显示影响；冲突不能只提供“覆盖”。中英文、长 CJK、长 diff、720×480、慢网络、只读权限及键盘可达性需要真实渲染验收。
+桌面端接入（`crates/pica-ui/src/feishu_panel.rs`）复用 `ActionRegistry`、后台线程、三层通知与 `SettingsPanel`，提供创建链接、链接已有、立即同步、Base/Local/Remote/Result diff、冲突操作和解除链接。覆盖远端与解除链接前显示影响；冲突不能只提供“覆盖”。
 
 ## 11. 验证层级
 
 1. **普通单元/集成测试**：fake transport、临时 fake CLI 可执行文件和合成文本；无真实网络。覆盖 argv/stdin/env/cwd、结构化错误、损坏/超大输出、超时/取消、孤儿管道写端有界返回、history 分页与直接版本链竞态、lone-CR/CRLF/LF 与连续两轮三方合并、CJK/emoji/长行、计划 stale、canonical rename/delete、完整 record 身份变化、单事务/Undo/dirty、多 Pane、写后 Base 保存失败恢复、并发私有存储与全局恢复上限。
-2. **GPUI 集成测试**：所有文档状态和冲突操作、跨窗口串行、窄窗口和 i18n。当前尚未实现。
+2. **Rune 桌面集成测试**：`crates/pica-ui/src/feishu_panel.rs` 覆盖文档状态、冲突操作与窄窗口。
 3. **真实 CLI/账户验收**：独立 opt-in，核实 v1.0.100+ 的版本、账户探测、version-get/diff、scope、原生 `.md` 类型、双客户端竞态和重启恢复。当前未运行，不得以 fake 结果代替。
 
 ## 12. 在线文档（Docx / 知识库，#325）
@@ -177,7 +177,7 @@ Base 是额外私人正文副本。设置/UI 后续必须说明位置、生命�
 
 **Base 的定义**：在线文档链接的 Base 永远是“飞书对某个 revision 的渲染”，即把该 revision 取回、规范化、下载媒体后得到的本地文本，而不是本地发送出去的源文本。推送、新建和首次链接之后都会重新取回文档，用它的渲染作 Base；本地与渲染不同时，界面单独请用户确认是否把笔记更新成飞书的写法（可撤销）。这样下一次同步比较的是同一种写法，不会出现凭空的冲突。
 
-### 12.1 模块（`pica-lark::docx`，全部无 GPUI）
+### 12.1 模块（`pica-lark::docx`，全部无 UI 框架依赖）
 
 | 模块 | 责任 |
 | --- | --- |
@@ -224,7 +224,7 @@ title: 项目 进度 🙂
 
 ### 12.4 验证
 
-全部测试只用 `pica_lark::testing::FakeLark`。假 CLI 会按 `--revision-id` 读取历史版本，并拒绝锁定到过期 revision 的 `+update`，所以乐观锁有测试覆盖；`--token=` 形式、`reference_map` 计数、下载中途超限、CST 下的代码区域、`\- x` 往返保持字面、逐块冲突与恢复副本、首次链接、渲染作为 Base 都有回归测试；桌面部分有对应的 GPUI 测试。
+全部测试只用 `pica_lark::testing::FakeLark`。假 CLI 会按 `--revision-id` 读取历史版本，并拒绝锁定到过期 revision 的 `+update`，所以乐观锁有测试覆盖；`--token=` 形式、`reference_map` 计数、下载中途超限、CST 下的代码区域、`\- x` 往返保持字面、逐块冲突与恢复副本、首次链接、渲染作为 Base 都有回归测试；桌面部分由 `feishu_panel.rs` 单元测试覆盖。
 
 ### 12.5 只能用真实账户手动验收的步骤
 
