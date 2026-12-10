@@ -21,6 +21,10 @@ pub mod links;
 pub mod notices;
 /// Deferred derived-work gate for hidden sidebar panels.
 pub mod panel_gate;
+/// Layer 1 isolated background sandbox plugin host, native UI protocol, and examples.
+pub mod plugin_host;
+/// Layer 0 declarative TOML extension pack loader and registry.
+pub mod plugin_packs;
 /// Official bundled plugin catalog and activation gating.
 pub mod plugins;
 /// 1-based scalar line and column position calculation.

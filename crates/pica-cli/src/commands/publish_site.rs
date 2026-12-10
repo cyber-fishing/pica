@@ -33,6 +33,7 @@ pub fn run(
     input: &mut dyn BufRead,
     out: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
+    super::plugins::ensure_plugin_allowed("site_publishing")?;
     let config = GitConfig::system().with_push(saved_push_command());
     let cancel = CancelToken::new();
     let remote = match &args.remote {

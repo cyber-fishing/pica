@@ -17,6 +17,7 @@ use crate::error::CliError;
 
 /// Runs `pica backup <action>`.
 pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
+    super::plugins::ensure_plugin_allowed("backup_sync")?;
     let workspace = &args.workspace;
     match &args.action {
         BackupAction::Init {

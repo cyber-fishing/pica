@@ -7,6 +7,8 @@ mod frame;
 mod keybindings;
 mod mcp_credentials;
 mod model;
+/// Layer 0 declarative TOML extension pack schema and validation.
+pub mod packs;
 mod prompts;
 mod session;
 mod site_publish;
@@ -30,6 +32,11 @@ pub use model::{
     PARAGRAPH_SPACING_MIN, PluginSettings, PushCommand, SETTINGS_VERSION, SIDEBAR_WIDTH_DEFAULT,
     SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel, ThemeSetting,
     TypographySettings,
+};
+pub use packs::{
+    LAYER0_ALLOWED_PERMISSIONS, PACK_ALLOWED_EXPORT_FORMATS, PACK_MANIFEST_FILE,
+    PACK_MAX_FILE_BYTES, PackError, PackExportPreset, PackManifest, PackSnippet, PackTemplate,
+    PackThemeOverride, ensure_contained_pack_path, user_packs_dir, workspace_packs_dir,
 };
 pub use prompts::{
     AiPromptsSettings, PROMPT_TEMPLATE_BODY_MAX_BYTES, PROMPT_TEMPLATE_DESC_MAX_BYTES,

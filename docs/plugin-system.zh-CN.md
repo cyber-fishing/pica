@@ -41,6 +41,8 @@
 
 ## 第二部分：下一代第三方插件体系设计（[#422](https://github.com/shihuaidexianyu/pica/issues/422)）
 
+> 完整选型对比、WIT/原生 UI 协议规范、实测微基准与三层架构实现细节请见 [plugin-architecture-design.zh-CN.md](./plugin-architecture-design.zh-CN.md)。
+
 调研 VS Code、Obsidian、Zed、Lapce、Typora 2.0 与 `opencode-rune` 的实践后，Pica 第三方插件体系明确以**「可量化、低内存、绝不卡死主线程、绝不引入 WebView」**为核心红线。
 
 ### 1. 插件的 4 项公开衡量指标

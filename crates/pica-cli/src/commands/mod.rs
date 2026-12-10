@@ -12,6 +12,7 @@ pub mod export;
 pub mod export_site;
 pub mod format;
 pub mod media;
+pub mod plugins;
 pub mod prompt;
 pub mod publish_site;
 pub mod search;

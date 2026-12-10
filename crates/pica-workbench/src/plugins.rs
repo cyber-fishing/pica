@@ -97,6 +97,26 @@ pub mod ids {
     pub const WORKSPACE_TOOLS: &str = "workspace_tools";
 }
 
+/// Unified contribution point slots shared by all 16 official built-in plugins
+/// and future Layer 1 third-party sandbox plugins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ContributionPoint {
+    /// Menu bar or context menu entries.
+    Menu,
+    /// Command palette / keyboard-invokable actions.
+    CommandPalette,
+    /// Sidebar / workbench dock panel.
+    SidebarPanel,
+    /// Custom fenced code block or inline syntax renderer.
+    FencedBlockRenderer,
+    /// Dedicated Settings section or inline configuration card.
+    SettingsSection,
+    /// Background read-only document analyzer / diagnostics provider.
+    DocumentAnalyzer,
+    /// External CLI / export / publish adapter (Layer 2 bridge).
+    ExternalAdapter,
+}
+
 /// Immutable descriptor for one official bundled plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PluginDescriptor {
@@ -114,6 +134,8 @@ pub struct PluginDescriptor {
     pub panels: &'static [WorkbenchPanel],
     /// Action IDs owned by this plugin.
     pub actions: &'static [&'static str],
+    /// Unified contribution points this plugin attaches to.
+    pub contributions: &'static [ContributionPoint],
 }
 
 impl PluginDescriptor {
@@ -134,6 +156,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_formatter_use",
         panels: &[],
         actions: &[crate::actions::FORMAT_DOCUMENT_ID],
+        contributions: &[ContributionPoint::CommandPalette, ContributionPoint::Menu],
     },
     PluginDescriptor {
         id: ids::CODE_HIGHLIGHTING,
@@ -143,6 +166,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_code_highlighting_use",
         panels: &[],
         actions: &[],
+        contributions: &[ContributionPoint::FencedBlockRenderer],
     },
     PluginDescriptor {
         id: ids::MERMAID,
@@ -152,6 +176,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_mermaid_use",
         panels: &[],
         actions: &[],
+        contributions: &[ContributionPoint::FencedBlockRenderer],
     },
     PluginDescriptor {
         id: ids::MATH_PREVIEW,
@@ -161,6 +186,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_math_preview_use",
         panels: &[],
         actions: &[],
+        contributions: &[ContributionPoint::FencedBlockRenderer],
     },
     PluginDescriptor {
         id: ids::TABLE_OPERATIONS,
@@ -170,6 +196,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_table_operations_use",
         panels: &[],
         actions: &[crate::actions::TABLE_OPERATIONS_ID],
+        contributions: &[ContributionPoint::Menu, ContributionPoint::CommandPalette],
     },
     PluginDescriptor {
         id: ids::MARKDOWN_CHECKS,
@@ -179,6 +206,10 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_markdown_checks_use",
         panels: &[WorkbenchPanel::Problems],
         actions: &[],
+        contributions: &[
+            ContributionPoint::DocumentAnalyzer,
+            ContributionPoint::SidebarPanel,
+        ],
     },
     PluginDescriptor {
         id: ids::PDF_READER,
@@ -188,6 +219,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_pdf_reader_use",
         panels: &[],
         actions: &[crate::actions::INSERT_PDF_PAGE_LINK_ID],
+        contributions: &[ContributionPoint::Menu, ContributionPoint::CommandPalette],
     },
     PluginDescriptor {
         id: ids::MEDIA_PREVIEW,
@@ -197,6 +229,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_media_preview_use",
         panels: &[],
         actions: &[],
+        contributions: &[ContributionPoint::Menu],
     },
     PluginDescriptor {
         id: ids::NOTE_MEDIA,
@@ -206,6 +239,11 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_note_media_use",
         panels: &[],
         actions: &[crate::actions::INSERT_MEDIA_ID],
+        contributions: &[
+            ContributionPoint::Menu,
+            ContributionPoint::CommandPalette,
+            ContributionPoint::SettingsSection,
+        ],
     },
     PluginDescriptor {
         id: ids::WORKSPACE_TOOLS,
@@ -218,6 +256,10 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
             crate::actions::WORKSPACE_SEARCH_ID,
             crate::actions::TOGGLE_DRAFT_ID,
         ],
+        contributions: &[
+            ContributionPoint::SidebarPanel,
+            ContributionPoint::CommandPalette,
+        ],
     },
     PluginDescriptor {
         id: ids::DOCUMENT_EXPORT,
@@ -227,6 +269,10 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_document_export_use",
         panels: &[],
         actions: &[crate::actions::EXPORT_DOCUMENT_ID],
+        contributions: &[
+            ContributionPoint::CommandPalette,
+            ContributionPoint::ExternalAdapter,
+        ],
     },
     PluginDescriptor {
         id: ids::SITE_PUBLISHING,
@@ -240,6 +286,11 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
             crate::actions::SITE_PUBLISH_GITHUB_DOCS_ID,
             crate::actions::SITE_TOGGLE_VISIBILITY_ID,
         ],
+        contributions: &[
+            ContributionPoint::SidebarPanel,
+            ContributionPoint::CommandPalette,
+            ContributionPoint::ExternalAdapter,
+        ],
     },
     PluginDescriptor {
         id: ids::BACKUP_SYNC,
@@ -249,6 +300,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_backup_sync_use",
         panels: &[],
         actions: &[],
+        contributions: &[ContributionPoint::SettingsSection],
     },
     PluginDescriptor {
         id: ids::GITHUB,
@@ -261,6 +313,10 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
             crate::actions::GITHUB_SIGN_IN_ID,
             crate::actions::GITHUB_SIGN_OUT_ID,
             crate::actions::GITHUB_CREATE_REPOSITORY_ID,
+        ],
+        contributions: &[
+            ContributionPoint::CommandPalette,
+            ContributionPoint::ExternalAdapter,
         ],
     },
     PluginDescriptor {
@@ -278,6 +334,11 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
             crate::actions::FEISHU_DIFF_ID,
             crate::actions::FEISHU_CREATE_ID,
         ],
+        contributions: &[
+            ContributionPoint::CommandPalette,
+            ContributionPoint::SettingsSection,
+            ContributionPoint::ExternalAdapter,
+        ],
     },
     PluginDescriptor {
         id: ids::AGENT_REVIEW,
@@ -287,6 +348,7 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         use_hint_key: "settings.plugin_agent_review_use",
         panels: &[WorkbenchPanel::Review],
         actions: &[],
+        contributions: &[ContributionPoint::SidebarPanel],
     },
 ];
 
@@ -335,6 +397,11 @@ mod tests {
         let mut ids = std::collections::BTreeSet::new();
         for plugin in OFFICIAL_PLUGINS {
             assert!(ids.insert(plugin.id), "duplicate plugin id {}", plugin.id);
+            assert!(
+                !plugin.contributions.is_empty(),
+                "plugin {} must declare at least one unified contribution point",
+                plugin.id
+            );
             for key in [
                 plugin.title_key,
                 plugin.description_key,
@@ -349,6 +416,32 @@ mod tests {
                     "missing zh-CN key {key}"
                 );
             }
+        }
+        for key in [
+            "settings.plugins_layer0_title",
+            "settings.plugins_layer0_description",
+            "settings.plugins_layer0_empty",
+            "settings.plugins_layer0_reload",
+            "settings.plugins_layer1_title",
+            "settings.plugins_layer1_description",
+            "settings.plugins_status_paused",
+            "settings.plugins_status_slow",
+            "settings.plugins_status_healthy",
+            "settings.plugins_status_disabled",
+            "settings.plugins_resume",
+            "settings.plugins_metrics_line",
+            "settings.plugins_pack_metrics_line",
+            "settings.plugins_pack_source_user",
+            "settings.plugins_pack_source_workspace",
+        ] {
+            assert!(
+                crate::i18n::try_translate(crate::i18n::ENGLISH, key).is_some(),
+                "missing en key {key}"
+            );
+            assert!(
+                crate::i18n::try_translate(crate::i18n::SIMPLIFIED_CHINESE, key).is_some(),
+                "missing zh-CN key {key}"
+            );
         }
     }
 

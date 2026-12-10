@@ -38,6 +38,11 @@ pub enum TransactionOrigin {
         /// A label identifying the agent client, for review and attribution.
         client: String,
     },
+    /// A sandboxed Layer 1 plugin proposing structured edits against a snapshot revision.
+    Plugin {
+        /// Stable plugin identifier (e.g. `pica.sample.doc-stats`).
+        plugin_id: String,
+    },
 }
 
 /// An atomic text change plus the selection and history metadata that go
