@@ -169,6 +169,28 @@ impl SyntaxColors {
     }
 }
 
+/// Visual color tokens for titlebar and split-pane tabs (both active and inactive).
+///
+/// Guarantees unmistakable figure-ground separation from `theme.canvas` as well as
+/// clear active-vs-inactive contrast across all 6 accent palettes in both Dark and Light modes.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct TabChromeColors {
+    /// Tab pill background fill.
+    pub fill: Color,
+    /// Tab pill hover fill.
+    pub hover: Color,
+    /// 1px perimeter hairline framing the tab pill.
+    pub border: Color,
+    /// 2px bottom accent bar (`theme.accent` when active, transparent when inactive).
+    pub accent_bar: Color,
+    /// Tab title text color.
+    pub label: Color,
+    /// Close `×` glyph color.
+    pub close_icon: Color,
+    /// Subtle drop-shadow `(offset_y, blur, color)` for elevated active Light tabs.
+    pub shadow: Option<(f32, f32, Color)>,
+}
+
 /// Colours and type used by the Rune workbench.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct WorkbenchTheme {
@@ -351,6 +373,66 @@ impl WorkbenchTheme {
             CalloutFamily::Danger => self.error,
         };
         (accent, accent.alpha(if self.dark { 0.13 } else { 0.08 }))
+    }
+
+    /// High-contrast, accent-tinted chrome tokens for titlebar and split-pane tabs
+    /// across Dark and Light themes.
+    ///
+    /// - Active tabs carry a clearly elevated accent-washed pill, accent hairline border,
+    ///   2px bottom accent indicator, and crisp dark/light title ink.
+    /// - Inactive tabs carry a subtle recessed pill + hairline border (never invisible
+    ///   floating text) so every tab boundary reads cleanly against `theme.canvas`.
+    #[must_use]
+    pub(crate) fn tab_chrome(self, active: bool) -> TabChromeColors {
+        let mix = |a: Color, b: Color, t: f32| Color {
+            r: a.r * (1.0 - t) + b.r * t,
+            g: a.g * (1.0 - t) + b.g * t,
+            b: a.b * (1.0 - t) + b.b * t,
+            a: 1.0,
+        };
+        if self.dark {
+            if active {
+                TabChromeColors {
+                    fill: mix(oklch(0.205, 0.008, 255.0), self.accent, 0.24),
+                    hover: mix(oklch(0.235, 0.008, 255.0), self.accent, 0.29),
+                    border: self.accent.alpha(0.68),
+                    accent_bar: self.accent,
+                    label: oklch(0.978, 0.004, 250.0),
+                    close_icon: oklch(0.825, 0.008, 255.0),
+                    shadow: None,
+                }
+            } else {
+                TabChromeColors {
+                    fill: oklch(0.242, 0.006, 255.0),
+                    hover: oklch(0.275, 0.008, 255.0),
+                    border: oklch(0.328, 0.008, 255.0),
+                    accent_bar: Color::TRANSPARENT,
+                    label: oklch(0.735, 0.008, 255.0),
+                    close_icon: oklch(0.595, 0.008, 255.0),
+                    shadow: None,
+                }
+            }
+        } else if active {
+            TabChromeColors {
+                fill: mix(oklch(0.992, 0.002, 255.0), self.accent, 0.36),
+                hover: mix(oklch(0.992, 0.002, 255.0), self.accent, 0.42),
+                border: self.accent.alpha(0.68),
+                accent_bar: self.accent,
+                label: mix(oklch(0.180, 0.012, 255.0), self.accent, 0.22),
+                close_icon: oklch(0.320, 0.014, 255.0),
+                shadow: Some((1.0, 2.5, self.accent.alpha(0.16))),
+            }
+        } else {
+            TabChromeColors {
+                fill: oklch(0.994, 0.001, 255.0),
+                hover: oklch(0.972, 0.003, 255.0),
+                border: oklch(0.840, 0.006, 255.0),
+                accent_bar: Color::TRANSPARENT,
+                label: oklch(0.380, 0.010, 255.0),
+                close_icon: oklch(0.490, 0.009, 255.0),
+                shadow: None,
+            }
+        }
     }
 
     /// High-contrast `(fill, border, ink)` tokens for `H1`–`H6` heading-level
@@ -708,6 +790,69 @@ mod tests {
                         "muted ink (dark={dark}, palette={palette:?}) contrast {muted_ratio:.2} < 4.2"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn tab_chrome_meets_wcag_and_surface_separation_across_all_palettes() {
+        let palettes = [
+            AccentPalette::Indigo,
+            AccentPalette::Amber,
+            AccentPalette::Coral,
+            AccentPalette::Violet,
+            AccentPalette::Cyan,
+            AccentPalette::Graphite,
+        ];
+        let to_srgb = |x: f32| {
+            let c = x.clamp(0.0, 1.0);
+            if c <= 0.003_130_8 {
+                12.92 * c
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            }
+        };
+        let srgb_dist = |a: Color, b: Color| {
+            let dr = to_srgb(a.r) - to_srgb(b.r);
+            let dg = to_srgb(a.g) - to_srgb(b.g);
+            let db = to_srgb(a.b) - to_srgb(b.b);
+            (dr * dr + dg * dg + db * db).sqrt()
+        };
+        for dark in [false, true] {
+            for palette in palettes {
+                let theme = WorkbenchTheme::with_accent(dark, palette);
+                let active = theme.tab_chrome(true);
+                let inactive = theme.tab_chrome(false);
+
+                let active_bg = composite_over(active.fill, theme.canvas);
+                let inactive_bg = composite_over(inactive.fill, theme.canvas);
+                let active_fg = composite_over(active.label, active_bg);
+                let inactive_fg = composite_over(inactive.label, inactive_bg);
+
+                let active_ratio = wcag_contrast(active_fg, active_bg);
+                let inactive_ratio = wcag_contrast(inactive_fg, inactive_bg);
+                assert!(
+                    active_ratio >= 5.5,
+                    "active tab contrast (dark={dark}, {palette:?}) {active_ratio:.2} < 5.5"
+                );
+                assert!(
+                    inactive_ratio >= 4.5,
+                    "inactive tab contrast (dark={dark}, {palette:?}) {inactive_ratio:.2} < 4.5"
+                );
+                assert!(
+                    srgb_dist(active_bg, theme.canvas) >= 0.08,
+                    "active tab fill must visibly separate from titlebar canvas (dark={dark}, {palette:?})"
+                );
+                assert!(
+                    srgb_dist(inactive_bg, theme.canvas) >= 0.04,
+                    "inactive tab fill must visibly separate from titlebar canvas (dark={dark}, {palette:?})"
+                );
+                assert!(
+                    srgb_dist(active_bg, inactive_bg) >= 0.08,
+                    "active tab must clearly distinguish from inactive tab (dark={dark}, {palette:?})"
+                );
+                assert!(active.accent_bar.a > 0.9);
+                assert_eq!(inactive.accent_bar, Color::TRANSPARENT);
             }
         }
     }

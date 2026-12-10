@@ -6,6 +6,7 @@
 //! headless tooling arguments, for example `-- --snap /tmp/pica.png --settle`.
 
 mod agent_inline_review;
+mod app_icon;
 #[doc(hidden)]
 pub mod bench_support;
 mod clipboard;

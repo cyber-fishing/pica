@@ -747,13 +747,17 @@ fn render_dock_pane(
     if let Some(p) = pane {
         for (_handle, tab) in p.ordered_tabs() {
             let is_tab_active = active_tab.as_ref() == Some(tab);
+            let tc = theme.tab_chrome(is_tab_active);
             let is_preview = p.is_preview(tab);
             let dirty = matches!(tab, crate::dock::PaneTab::Document(id) if window_view.document_is_dirty(*id).unwrap_or(false));
             let title = pane_tab_title(window_view, tab);
-            let title_font = if is_preview {
-                theme.detail.italic()
-            } else {
-                theme.detail
+            let title_font = {
+                let base = rune::TextStyle::new(
+                    theme.detail.size,
+                    if is_tab_active { 560.0 } else { 440.0 },
+                )
+                .lh(theme.detail.line_px());
+                if is_preview { base.italic() } else { base }
             };
             let tab_click = tab.clone();
             let tab_close = tab.clone();
@@ -819,59 +823,58 @@ fn render_dock_pane(
                         [pos.x, pos.y],
                     );
                 })
-                .child(
-                    text(title)
-                        .font(title_font)
-                        .color(if is_tab_active {
-                            theme.ink
-                        } else {
-                            theme.muted
-                        })
-                        .truncate(),
-                );
+                .child(text(title).font(title_font).color(tc.label).truncate());
             if dirty {
                 label_row = label_row.child(el().size(5.0, 5.0).radius(3.0).fill(theme.accent));
             }
-            header_tabs = header_tabs.child(
-                row()
-                    .key(format!("{}-tab-{}", slot.key(), tab.tab_key()))
-                    .shrink()
-                    .max_w(200.0)
-                    .h(26.0)
-                    .pl(8.0)
-                    .pr(4.0)
-                    .gap(4.0)
-                    .items_center()
-                    .radius(4.0)
-                    .fill(if is_tab_active {
-                        theme.active_tab
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover(theme.hover)
-                    .child(label_row)
-                    .child(
-                        row()
-                            .key(format!("{}-close-{}", slot.key(), tab.tab_key()))
-                            .role("button")
-                            .label(tr("tabs.close"))
-                            .size(18.0, 18.0)
-                            .center()
-                            .radius(3.0)
-                            .hover(theme.hover)
-                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                                crate::workbench_host::close_pane_tab_guarded(
-                                    s, &k_cls, slot, &tab_close, tx,
-                                );
-                            })
-                            .child(
-                                text("×")
-                                    .font(theme.detail)
-                                    .color(theme.muted)
-                                    .a11y_hidden(),
-                            ),
-                    ),
-            );
+            let mut split_pill = col()
+                .key(format!("{}-tab-{}", slot.key(), tab.tab_key()))
+                .shrink()
+                .max_w(200.0)
+                .h(26.0)
+                .radius(5.5)
+                .clip_rounded(5.5)
+                .cursor(rune::Cursor::Pointer)
+                .fill(tc.fill)
+                .border(1.0, tc.border)
+                .hover(tc.hover)
+                .child(
+                    row()
+                        .w_full()
+                        .grow(1.0)
+                        .min_h(0.0)
+                        .pl(4.0)
+                        .pr(8.0)
+                        .gap(4.0)
+                        .items_center()
+                        .child(
+                            row()
+                                .key(format!("{}-close-{}", slot.key(), tab.tab_key()))
+                                .role("button")
+                                .label(tr("tabs.close"))
+                                .size(18.0, 18.0)
+                                .shrink_by(0.0)
+                                .center()
+                                .radius(3.5)
+                                .hover(theme.hover)
+                                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                                    crate::workbench_host::close_pane_tab_guarded(
+                                        s, &k_cls, slot, &tab_close, tx,
+                                    );
+                                })
+                                .child(
+                                    rune::icon(&glyphs::CLOSE, 10.5)
+                                        .color(tc.close_icon)
+                                        .a11y_hidden(),
+                                ),
+                        )
+                        .child(label_row),
+                )
+                .child(el().w_full().h(2.0).shrink_by(0.0).fill(tc.accent_bar));
+            if let Some((oy, blur, color)) = tc.shadow {
+                split_pill = split_pill.shadow(oy, blur, color);
+            }
+            header_tabs = header_tabs.child(split_pill);
         }
     }
 

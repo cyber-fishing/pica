@@ -80,6 +80,8 @@ pub(crate) enum MenuCommand {
     PrevTab,
     /// Activate next tab.
     NextTab,
+    /// Open Settings → Statistics.
+    OpenStatistics,
     /// Open Settings → About.
     About,
     /// Request guarded workspace quit.
@@ -911,6 +913,37 @@ pub(crate) fn native_menu_items<S: 'static>(
         parse_fixed(&format!("{primary_prefix}+Shift+]")),
         true,
         MenuCommand::NextTab,
+    ));
+
+    // macOS Dock right-click quick actions (ignored gracefully on non-macOS).
+    let make_dock = |id: &str, title: String, cmd: MenuCommand| -> rune::MenuItem<S> {
+        let cb = dispatch.clone();
+        rune::MenuItem::with_action(title, move |s: &mut S, tx: &mut Tx| {
+            cb(s, cmd.clone(), tx);
+        })
+        .id(id)
+        .dock()
+    };
+    items.push(make_dock(
+        "native-dock-new-window",
+        tr("menu.new_window"),
+        MenuCommand::Action(actions::NEW_WINDOW_ID),
+    ));
+    items.push(make_dock(
+        "native-dock-open-folder",
+        tr("menu.open_folder"),
+        MenuCommand::OpenFolder,
+    ));
+    items.push(rune::MenuItem::separator().dock());
+    items.push(make_dock(
+        "native-dock-statistics",
+        tr("stats.nav_label"),
+        MenuCommand::OpenStatistics,
+    ));
+    items.push(make_dock(
+        "native-dock-settings",
+        tr("menu.settings"),
+        MenuCommand::Action(actions::OPEN_SETTINGS_ID),
     ));
 
     items

@@ -295,12 +295,6 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 .shrink_by(0.0)
                 .items_center()
                 .gap(8.0)
-                .child(
-                    text("Pica")
-                        .key("app-header")
-                        .font(TextStyle::new(13.5, 620.0).lh(18.0))
-                        .color(theme.ink),
-                )
                 .child(crate::window::sidebar_toggle_button(sidebar_open, theme))
                 .child(el().w(1.0).h(15.0).fill(theme.rule.alpha(0.75))),
         )
@@ -453,12 +447,6 @@ fn welcome_window_view(
         })
         .gap(10.0)
         .fill(theme.canvas)
-        .leading(
-            text("Pica")
-                .key("app-header")
-                .font(TextStyle::new(14.0, 620.0).lh(18.0))
-                .color(theme.ink),
-        )
         .build(&kit);
 
     let k_folder = window_key.to_owned();
@@ -1138,10 +1126,11 @@ fn tab_view(
         .document_path(id)
         .map_or("Unknown document", |path| path.file_name());
     let dirty = state.document_is_dirty(id).unwrap_or(false);
-    let title_font = if is_preview {
-        theme.ui.italic()
-    } else {
-        theme.ui
+    let tc = theme.tab_chrome(active);
+    let title_font = {
+        let base = TextStyle::new(theme.ui.size, if active { 560.0 } else { 440.0 })
+            .lh(theme.ui.line_px());
+        if is_preview { base.italic() } else { base }
     };
     let k_ctx = window_key.to_owned();
     let close_btn = row()
@@ -1167,11 +1156,7 @@ fn tab_view(
         })
         .child(
             rune::icon(&rune_kit::glyphs::CLOSE, 11.0)
-                .color(if active {
-                    theme.muted
-                } else {
-                    theme.muted.alpha(0.72)
-                })
+                .color(tc.close_icon)
                 .a11y_hidden(),
         );
     let tab = row()
@@ -1224,7 +1209,7 @@ fn tab_view(
         .child(
             text(title)
                 .font(title_font)
-                .color(if active { theme.ink } else { theme.muted })
+                .color(tc.label)
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate()
@@ -1242,24 +1227,18 @@ fn tab_view(
                 })
                 .label(if dirty { "Unsaved" } else { "Saved" }),
         );
-    row()
+    let mut pill = col()
         .key(tab_item_key(id))
         .w(TAB_ITEM_WIDTH)
         .shrink_by(0.0)
         .h(28.0)
-        .pl(4.0)
-        .gap(2.0)
-        .items_center()
         .radius(6.5)
         .clip_rounded(6.5)
         .motion(rune::Spring::NONE)
         .cursor(Cursor::Pointer)
-        .fill(if active {
-            theme.paper
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(theme.hover)
+        .fill(tc.fill)
+        .border(1.0, tc.border)
+        .hover(tc.hover)
         .on_middle_press(move |state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
             let _ = crate::workbench_host::request_dirty_guarded_action(
@@ -1269,8 +1248,22 @@ fn tab_view(
                 tx,
             );
         })
-        .child(close_btn)
-        .child(tab)
+        .child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .pl(4.0)
+                .gap(2.0)
+                .items_center()
+                .child(close_btn)
+                .child(tab),
+        )
+        .child(el().w_full().h(2.0).shrink_by(0.0).fill(tc.accent_bar));
+    if let Some((oy, blur, color)) = tc.shadow {
+        pill = pill.shadow(oy, blur, color);
+    }
+    pill
 }
 
 fn surface_tab_view(
@@ -1283,10 +1276,11 @@ fn surface_tab_view(
     theme: WorkbenchTheme,
 ) -> El {
     let title = pane_tab_title(state, tab);
-    let title_font = if is_preview {
-        theme.ui.italic()
-    } else {
-        theme.ui
+    let tc = theme.tab_chrome(active);
+    let title_font = {
+        let base = TextStyle::new(theme.ui.size, if active { 560.0 } else { 440.0 })
+            .lh(theme.ui.line_px());
+        if is_preview { base.italic() } else { base }
     };
     let tab_act = tab.clone();
     let tab_cls = tab.clone();
@@ -1296,89 +1290,95 @@ fn surface_tab_view(
     let k_cls = window_key.to_owned();
     let k_mid = window_key.to_owned();
     let k_ctx = window_key.to_owned();
-    row()
+    let mut pill = col()
         .key(format!("surface-tab-{}", tab.tab_key()))
         .w(TAB_ITEM_WIDTH)
         .shrink_by(0.0)
         .h(28.0)
-        .pl(4.0)
-        .gap(2.0)
-        .items_center()
         .radius(6.5)
         .clip_rounded(6.5)
         .motion(rune::Spring::NONE)
         .cursor(Cursor::Pointer)
-        .fill(if active {
-            theme.paper
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(theme.hover)
+        .fill(tc.fill)
+        .border(1.0, tc.border)
+        .hover(tc.hover)
         .on_middle_press(move |s: &mut WorkbenchState, tx| {
             crate::workbench_host::close_pane_tab_guarded(s, &k_mid, slot, &tab_mid, tx);
         })
         .child(
             row()
-                .role("button")
-                .label("Close tab")
-                .focusable(true)
-                .size(20.0, 20.0)
-                .shrink_by(0.0)
-                .center()
-                .radius(4.0)
-                .hover(theme.hover)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                    crate::workbench_host::close_pane_tab_guarded(s, &k_cls, slot, &tab_cls, tx);
-                })
-                .child(
-                    rune::icon(&rune_kit::glyphs::CLOSE, 11.0)
-                        .color(if active {
-                            theme.muted
-                        } else {
-                            theme.muted.alpha(0.72)
-                        })
-                        .a11y_hidden(),
-                ),
-        )
-        .child(
-            row()
-                .role("tab")
-                .label(title.clone())
-                .checked(active)
-                .focusable(true)
+                .w_full()
                 .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .pl(2.0)
-                .pr(8.0)
+                .min_h(0.0)
+                .pl(4.0)
+                .gap(2.0)
                 .items_center()
-                .clip_rounded(0.0)
-                .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                    if active && is_preview {
-                        crate::workbench_host::keep_preview_tab(s, &k_act, slot, &tab_act);
-                    }
-                    crate::workbench_host::activate_pane_tab(s, &k_act, slot, &tab_act, tx);
-                })
-                .on_secondary_press(move |s: &mut WorkbenchState, pos, _tx| {
-                    crate::workbench_host::open_tab_context_menu(
-                        s,
-                        &k_ctx,
-                        slot,
-                        tab_ctx.clone(),
-                        [pos.x, pos.y],
-                    );
-                })
                 .child(
-                    text(title)
-                        .font(title_font)
-                        .color(if active { theme.ink } else { theme.muted })
+                    row()
+                        .role("button")
+                        .label("Close tab")
+                        .focusable(true)
+                        .size(20.0, 20.0)
+                        .shrink_by(0.0)
+                        .center()
+                        .radius(4.0)
+                        .hover(theme.hover)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            crate::workbench_host::close_pane_tab_guarded(
+                                s, &k_cls, slot, &tab_cls, tx,
+                            );
+                        })
+                        .child(
+                            rune::icon(&rune_kit::glyphs::CLOSE, 11.0)
+                                .color(tc.close_icon)
+                                .a11y_hidden(),
+                        ),
+                )
+                .child(
+                    row()
+                        .role("tab")
+                        .label(title.clone())
+                        .checked(active)
+                        .focusable(true)
                         .grow(1.0)
                         .min_w(0.0)
-                        .truncate()
-                        .a11y_hidden(),
+                        .h_full()
+                        .pl(2.0)
+                        .pr(8.0)
+                        .items_center()
+                        .clip_rounded(0.0)
+                        .focus_ring(1.5, 1.0, focus_color(theme))
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            if active && is_preview {
+                                crate::workbench_host::keep_preview_tab(s, &k_act, slot, &tab_act);
+                            }
+                            crate::workbench_host::activate_pane_tab(s, &k_act, slot, &tab_act, tx);
+                        })
+                        .on_secondary_press(move |s: &mut WorkbenchState, pos, _tx| {
+                            crate::workbench_host::open_tab_context_menu(
+                                s,
+                                &k_ctx,
+                                slot,
+                                tab_ctx.clone(),
+                                [pos.x, pos.y],
+                            );
+                        })
+                        .child(
+                            text(title)
+                                .font(title_font)
+                                .color(tc.label)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .truncate()
+                                .a11y_hidden(),
+                        ),
                 ),
         )
+        .child(el().w_full().h(2.0).shrink_by(0.0).fill(tc.accent_bar));
+    if let Some((oy, blur, color)) = tc.shadow {
+        pill = pill.shadow(oy, blur, color);
+    }
+    pill
 }
 
 pub(crate) fn empty_state(theme: WorkbenchTheme) -> El {
@@ -5878,10 +5878,11 @@ mod tests {
     fn empty_workspace_invites_writing() {
         let (_temp, state) = workspace();
         let runtime = runtime(state);
-        assert_eq!(
-            element(&runtime, "app-header").text.as_deref(),
-            Some("Pica")
+        assert!(
+            !has_key(&runtime, "app-header"),
+            "titlebar should not display redundant brand text"
         );
+        assert!(has_key(&runtime, crate::window::TITLEBAR_SIDEBAR_KEY));
         assert_eq!(
             element(&runtime, "empty-title").text.as_deref(),
             Some("A clear page, when you’re ready")
@@ -6518,20 +6519,20 @@ mod tests {
         runtime.frame(1.0 / 60.0);
         runtime.settle_all();
         runtime.frame(1.0 / 60.0);
-        let windowed_x = element(&runtime, "app-header").rect[0];
+        let windowed_x = element(&runtime, crate::window::TITLEBAR_SIDEBAR_KEY).rect[0];
         assert!(
             windowed_x >= 78.0,
-            "app-header must clear macOS traffic-light inset (got x={windowed_x})"
+            "sidebar toggle must clear macOS traffic-light inset (got x={windowed_x})"
         );
 
         runtime.set_chrome_insets(rune::ChromeInsets::default());
         runtime.frame(1.0 / 60.0);
         runtime.settle_all();
         runtime.frame(1.0 / 60.0);
-        let fullscreen_x = element(&runtime, "app-header").rect[0];
+        let fullscreen_x = element(&runtime, crate::window::TITLEBAR_SIDEBAR_KEY).rect[0];
         assert!(
             fullscreen_x < 24.0,
-            "app-header returns to leading edge when traffic lights hide in fullscreen (got x={fullscreen_x})"
+            "sidebar toggle returns to leading edge when traffic lights hide in fullscreen (got x={fullscreen_x})"
         );
     }
 

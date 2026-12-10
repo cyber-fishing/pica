@@ -206,6 +206,10 @@ pub(crate) struct AppSubsystems {
     pub(crate) inline_review: crate::agent_inline_review::InlineReviewStore,
     /// Local-only persistent usage duration, daily open frequency, and lifetime line/word tracker.
     pub(crate) usage_tracker: crate::usage_stats::AppUsageTracker,
+    /// Last `(accent_palette, pending_review_attention)` rendered to the macOS Dock / taskbar icon.
+    pub(crate) last_app_icon_state: Option<(pica_settings::AccentPalette, bool)>,
+    /// Last OS color scheme pushed via [`rune::AppHandle::set_color_scheme`].
+    pub(crate) last_color_scheme: Option<pica_settings::ThemeSetting>,
 }
 
 impl AppSubsystems {
@@ -257,6 +261,8 @@ impl AppSubsystems {
             last_font_families: None,
             inline_review: crate::agent_inline_review::InlineReviewStore::default(),
             usage_tracker: crate::usage_stats::AppUsageTracker::load(isolated),
+            last_app_icon_state: None,
+            last_color_scheme: None,
         }
     }
 
@@ -983,6 +989,26 @@ pub(crate) fn poll_all(
             changed = true;
         }
         let applied = window.settings_panel.applied_settings();
+        if !state.isolated {
+            let pending_attention =
+                state.app.inline_review.total_count() > 0 || window.sub.review.pending_count() > 0;
+            let icon_state = (applied.appearance.accent, pending_attention);
+            if state.app.last_app_icon_state != Some(icon_state) {
+                state.app.last_app_icon_state = Some(icon_state);
+                crate::app_icon::apply_runtime_app_icon_async(icon_state.0, icon_state.1);
+            }
+            if state.app.last_color_scheme != Some(applied.appearance.theme) {
+                state.app.last_color_scheme = Some(applied.appearance.theme);
+                if let Some(handle) = state.app.app_handle.borrow().as_ref() {
+                    let scheme = match applied.appearance.theme {
+                        pica_settings::ThemeSetting::System => rune::ColorScheme::System,
+                        pica_settings::ThemeSetting::Light => rune::ColorScheme::Light,
+                        pica_settings::ThemeSetting::Dark => rune::ColorScheme::Dark,
+                    };
+                    handle.set_color_scheme(scheme);
+                }
+            }
+        }
         window
             .sub
             .git_panel
@@ -2418,6 +2444,9 @@ pub(crate) fn dispatch_menu_command(
     match command {
         MenuCommand::Action(action_id) => {
             dispatch_action_id(state, window_key, action_id, tx);
+        }
+        MenuCommand::OpenStatistics => {
+            open_statistics_section(state, window_key, tx);
         }
         MenuCommand::About => {
             if let Some(window) = state.windows.get_mut(window_key) {
@@ -7564,6 +7593,10 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
         .set_active_section(Some(crate::settings_sections::SettingsSection::Statistics));
     window.settings_panel.set_open(true);
     window.sub.active_surface = ActiveSurface::Settings;
+    window
+        .sub
+        .dock
+        .open_singleton(crate::dock::PaneTab::Settings);
 }
 
 /// Opens the Local History Timeline & Three-View Editorial Diff modal for the active document.
