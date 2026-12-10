@@ -117,19 +117,19 @@ impl SyntaxColors {
     pub fn new(dark: bool) -> Self {
         if dark {
             Self {
-                syntax_delimiter: oklch(0.60, 0.015, 255.0),
-                heading: oklch(0.93, 0.008, 252.0),
-                link: oklch(0.74, 0.115, 252.0),
-                code: oklch(0.79, 0.095, 26.0),
-                frontmatter: oklch(0.75, 0.075, 288.0),
-                comment: oklch(0.60, 0.014, 255.0),
-                keyword: oklch(0.75, 0.125, 298.0),
-                string: oklch(0.81, 0.095, 76.0),
-                number: oklch(0.80, 0.115, 48.0),
-                ty: oklch(0.78, 0.105, 212.0),
-                function: oklch(0.77, 0.110, 252.0),
-                property: oklch(0.79, 0.095, 24.0),
-                operator: oklch(0.74, 0.055, 232.0),
+                syntax_delimiter: oklch(0.58, 0.014, 255.0),
+                heading: oklch(0.855, 0.007, 252.0),
+                link: oklch(0.73, 0.105, 252.0),
+                code: oklch(0.76, 0.082, 26.0),
+                frontmatter: oklch(0.72, 0.068, 288.0),
+                comment: oklch(0.59, 0.012, 255.0),
+                keyword: oklch(0.74, 0.105, 298.0),
+                string: oklch(0.76, 0.082, 76.0),
+                number: oklch(0.76, 0.095, 48.0),
+                ty: oklch(0.75, 0.088, 212.0),
+                function: oklch(0.75, 0.095, 252.0),
+                property: oklch(0.76, 0.082, 24.0),
+                operator: oklch(0.72, 0.048, 232.0),
             }
         } else {
             Self {
@@ -243,27 +243,29 @@ impl WorkbenchTheme {
         if dark {
             Self {
                 dark: true,
-                canvas: oklch(0.172, 0.004, 255.0),
-                paper: oklch(0.205, 0.004, 255.0),
-                raised: oklch(0.246, 0.005, 255.0),
-                sunken: oklch(0.184, 0.004, 255.0),
-                ink: oklch(0.892, 0.005, 250.0),
-                strong: oklch(0.855, 0.082, 72.0),
-                muted: oklch(0.618, 0.007, 255.0),
+                // Velvety warm-neutral charcoal surfaces & glare-free pearl ink
+                // (~9.3:1 body contrast, eliminating OLED halation on long sessions).
+                canvas: oklch(0.192, 0.006, 255.0),
+                paper: oklch(0.222, 0.006, 255.0),
+                raised: oklch(0.262, 0.007, 255.0),
+                sunken: oklch(0.196, 0.006, 255.0),
+                ink: oklch(0.812, 0.008, 250.0),
+                strong: oklch(0.812, 0.062, 72.0),
+                muted: oklch(0.642, 0.009, 255.0),
                 // Opaque low-contrast hairline: avoids linear-light sRGB alpha blowup on dark GPU surfaces.
-                rule: oklch(0.258, 0.005, 255.0),
-                hover: oklcha(0.62, 0.006, 255.0, 0.055),
-                active_tab: oklcha(0.65, 0.008, 255.0, 0.088),
+                rule: oklch(0.285, 0.006, 255.0),
+                hover: oklcha(0.64, 0.007, 255.0, 0.055),
+                active_tab: oklcha(0.66, 0.008, 255.0, 0.088),
                 accent,
-                selection: accent.alpha(0.32),
-                find_match: oklch(0.68, 0.12, 78.0).alpha(0.30),
-                find_active: oklch(0.74, 0.14, 62.0).alpha(0.54),
-                agent_highlight: oklch(0.68, 0.11, 275.0).alpha(0.22),
-                preedit: oklch(0.78, 0.095, 212.0),
-                error: oklch(0.73, 0.125, 24.0),
-                warning: oklch(0.79, 0.115, 76.0),
-                info: oklch(0.74, 0.105, 246.0),
-                saved: oklch(0.73, 0.095, 222.0),
+                selection: accent.alpha(0.30),
+                find_match: oklch(0.68, 0.105, 78.0).alpha(0.28),
+                find_active: oklch(0.74, 0.125, 62.0).alpha(0.50),
+                agent_highlight: oklch(0.68, 0.10, 275.0).alpha(0.20),
+                preedit: oklch(0.76, 0.088, 212.0),
+                error: oklch(0.72, 0.115, 24.0),
+                warning: oklch(0.77, 0.102, 76.0),
+                info: oklch(0.73, 0.095, 246.0),
+                saved: oklch(0.72, 0.088, 222.0),
                 syntax,
                 title: TextStyle::new(23.0, 520.0).lh(31.0),
                 ui: TextStyle::new(13.0, 460.0).lh(19.0),
@@ -366,34 +368,47 @@ impl WorkbenchTheme {
             a: 1.0,
         };
         let clamped = level.clamp(1, 6);
+        let lift_target = if self.dark {
+            oklch(0.905, 0.006, 250.0)
+        } else {
+            self.ink
+        };
         if revealed {
-            let accent_ink = mix(self.accent, self.ink, if self.dark { 0.54 } else { 0.44 });
+            let accent_ink = mix(
+                self.accent,
+                lift_target,
+                if self.dark { 0.56 } else { 0.44 },
+            );
             (
-                self.accent.alpha(if self.dark { 0.16 } else { 0.11 }),
-                self.accent.alpha(if self.dark { 0.40 } else { 0.30 }),
+                self.accent.alpha(if self.dark { 0.14 } else { 0.11 }),
+                self.accent.alpha(if self.dark { 0.36 } else { 0.30 }),
                 accent_ink,
             )
         } else if clamped <= 2 {
-            let accent_ink = mix(self.accent, self.ink, if self.dark { 0.42 } else { 0.38 });
+            let accent_ink = mix(
+                self.accent,
+                lift_target,
+                if self.dark { 0.48 } else { 0.38 },
+            );
             (
-                self.accent.alpha(if self.dark { 0.13 } else { 0.09 }),
-                self.accent.alpha(if self.dark { 0.32 } else { 0.24 }),
+                self.accent.alpha(if self.dark { 0.12 } else { 0.09 }),
+                self.accent.alpha(if self.dark { 0.30 } else { 0.24 }),
                 accent_ink,
             )
         } else {
             (
                 if self.dark {
-                    oklch(0.242, 0.005, 255.0)
+                    oklch(0.268, 0.006, 255.0)
                 } else {
                     oklch(0.924, 0.004, 255.0)
                 },
                 if self.dark {
-                    oklch(0.326, 0.006, 255.0)
+                    oklch(0.352, 0.007, 255.0)
                 } else {
                     oklch(0.842, 0.006, 255.0)
                 },
                 if self.dark {
-                    oklch(0.820, 0.006, 255.0)
+                    oklch(0.825, 0.006, 255.0)
                 } else {
                     oklch(0.340, 0.010, 255.0)
                 },
@@ -421,12 +436,12 @@ impl WorkbenchTheme {
         kit.c.text_muted = self.muted;
         kit.c.border_base = self.rule;
         kit.c.border_muted = if self.dark {
-            oklch(0.236, 0.004, 255.0)
+            oklch(0.256, 0.005, 255.0)
         } else {
             oklch(0.918, 0.003, 255.0)
         };
         kit.c.border_strong = if self.dark {
-            oklch(0.320, 0.006, 255.0)
+            oklch(0.342, 0.006, 255.0)
         } else {
             oklch(0.820, 0.006, 255.0)
         };

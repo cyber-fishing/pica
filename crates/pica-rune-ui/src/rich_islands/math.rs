@@ -1827,32 +1827,91 @@ pub(crate) fn block_math_element_styled(
     sheet: &crate::layout_engine::DocumentStyleSheet,
     scale: f32,
 ) -> El {
+    block_math_element_styled_numbered(store, source, theme, sheet, scale, None, None)
+}
+
+/// Renders a display (`$$ ... $$`) math block with an optional right-aligned
+/// automatic equation number such as `(1)`, `(2)`, or explicit `\tag{...}`.
+#[must_use]
+pub(crate) fn block_math_element_styled_numbered(
+    store: &MathStore,
+    source: &str,
+    theme: WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
+    scale: f32,
+    eq_label: Option<&str>,
+    eq_key: Option<String>,
+) -> El {
     let trimmed = source.trim();
     let mb = sheet.math_block;
     let font_size = mb.font.size;
     let key = MathKey::new(trimmed, true, font_size, mb.color, scale);
     let bg = mb
         .background
-        .unwrap_or_else(|| theme.sunken.alpha(if theme.dark { 0.45 } else { 0.35 }));
+        .unwrap_or_else(|| theme.sunken.alpha(if theme.dark { 0.52 } else { 0.38 }));
+    let tag_slot_w = if eq_label.is_some() { 48.0 } else { 0.0 };
+    let build_numbered_row = |center_child: El| -> El {
+        if let Some(tag) = eq_label {
+            let mut tag_el = row()
+                .w(tag_slot_w)
+                .shrink_by(0.0)
+                .justify_end()
+                .items_center()
+                .child(
+                    text(tag.to_owned())
+                        .font(rune::TextStyle::new(12.5, 440.0).lh(16.0).mono())
+                        .color(theme.muted.alpha(0.88))
+                        .a11y_hidden(),
+                );
+            if let Some(k) = eq_key {
+                tag_el = tag_el.key(k);
+            }
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .gap(6.0)
+                .child(el().w(tag_slot_w).shrink_by(0.0))
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .justify_center()
+                        .items_center()
+                        .scroll_x()
+                        .child(center_child),
+                )
+                .child(tag_el)
+        } else {
+            row()
+                .w_full()
+                .min_w(0.0)
+                .justify_center()
+                .items_center()
+                .scroll_x()
+                .child(center_child)
+        }
+    };
     match store.lookup(&key) {
         Slot::Ready(raster) => row()
             .role("img")
-            .label(format!("Math formula: {trimmed}"))
+            .label(match eq_label {
+                Some(tag) => format!("Math formula {tag}: {trimmed}"),
+                None => format!("Math formula: {trimmed}"),
+            })
             .w_full()
             .px(mb.padding_x)
             .py(mb.padding_y)
-            .justify_center()
             .items_center()
             .fill(bg)
             .border(1.0, mb.accent_color)
             .radius(mb.radius)
-            .scroll_x()
-            .child(
+            .child(build_numbered_row(
                 el().w(raster.width)
                     .h(raster.height)
                     .pixels(&raster.pixels)
                     .a11y_hidden(),
-            ),
+            )),
         Slot::Pending => row()
             .role("img")
             .label(format!("Typesetting math formula: {trimmed}"))
@@ -1861,15 +1920,16 @@ pub(crate) fn block_math_element_styled(
             .min_h((font_size * 1.8).max(32.0))
             .px(mb.padding_x)
             .py(mb.padding_y.min(10.0))
-            .center()
+            .items_center()
             .fill(bg)
+            .border(1.0, mb.accent_color)
             .radius(mb.radius)
-            .child(
+            .child(build_numbered_row(
                 text(trimmed)
                     .font(theme.source)
                     .color(theme.muted)
                     .a11y_hidden(),
-            ),
+            )),
         Slot::Failed(err) => {
             let kit = theme.kit();
             let badge = Badge::new("LaTeX")
@@ -2375,13 +2435,31 @@ mod tests {
         let h1_body_sz = sheet.inline_math_size(&LeafKind::Heading { level: 1 });
         let h3_body_sz = sheet.inline_math_size(&LeafKind::Heading { level: 3 });
         let expected = [
-            MathKey::new("y'' + y = 0", false, h1_body_sz, theme.ink, 2.0),
+            MathKey::new("y'' + y = 0", false, h1_body_sz, sheet.h1.color, 2.0),
             MathKey::new("y'' + y = 0", false, h1_sz, h1_col, 2.0),
-            MathKey::new("f'(c)", false, h3_body_sz, theme.ink, 2.0),
+            MathKey::new("f'(c)", false, h3_body_sz, sheet.h3.color, 2.0),
             MathKey::new("f'(c)", false, h3_sz, h3_col, 2.0),
-            MathKey::new("f(x)", false, sheet.table_header_font.size, theme.ink, 2.0),
-            MathKey::new("x^2", false, sheet.table_body_font.size, theme.ink, 2.0),
-            MathKey::new("2x", false, sheet.table_body_font.size, theme.ink, 2.0),
+            MathKey::new(
+                "f(x)",
+                false,
+                sheet.table_header_font.size,
+                sheet.table.color,
+                2.0,
+            ),
+            MathKey::new(
+                "x^2",
+                false,
+                sheet.table_body_font.size,
+                sheet.table.color,
+                2.0,
+            ),
+            MathKey::new(
+                "2x",
+                false,
+                sheet.table_body_font.size,
+                sheet.table.color,
+                2.0,
+            ),
         ];
         for key in expected {
             assert!(

@@ -67,8 +67,13 @@ pub(crate) const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
 /// larger audio files fall back to streaming [`rune::Player::audio`].
 const MAX_AUDIO_CLIP_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Default maximum image box side in logical points without upscaling.
-pub(crate) const IMAGE_BOX_POINTS: f32 = 560.0;
+/// Default maximum image width in logical points (fills the full reading column
+/// cleanly without upscaling small rasters).
+pub(crate) const IMAGE_BOX_POINTS: f32 = 760.0;
+
+/// Maximum vertical height for an inline document image in logical points so tall
+/// screenshots remain comfortably readable without swallowing multiple screens.
+const IMAGE_MAX_HEIGHT_POINTS: f32 = 640.0;
 
 /// Maximum height for an inline embedded video surface in logical points.
 const MAX_VIDEO_HEIGHT: f32 = 420.0;
@@ -1883,18 +1888,40 @@ pub(crate) fn media_island_view<S: 'static>(
 
     match slot {
         Some(MediaSlot::ImageReady { pixels, size, .. }) => {
-            let max_box = available_width.clamp(120.0, IMAGE_BOX_POINTS);
-            let (width, height) = fit_image_box(*size, max_box);
-            row().key(key.clone()).w_full().justify_center().child(
-                el().key(format!("{key}-image"))
-                    .role("img")
-                    .label(format!("Image: {display_name}"))
-                    .help(embed.destination.clone())
-                    .w(width)
-                    .h(height)
-                    .radius(6.0)
-                    .pixels(pixels),
-            )
+            let max_w = available_width.clamp(160.0, IMAGE_BOX_POINTS);
+            let (width, height) = fit_image_box(*size, max_w, IMAGE_MAX_HEIGHT_POINTS);
+            let show_caption =
+                !embed.alt.trim().is_empty() && embed.alt.trim() != embed.destination;
+            let framed = el()
+                .key(format!("{key}-image"))
+                .role("img")
+                .label(format!("Image: {display_name}"))
+                .help(embed.destination.clone())
+                .w(width)
+                .h(height)
+                .radius(7.0)
+                .clip_rounded(7.0)
+                .border(1.0, theme.rule.alpha(if theme.dark { 0.55 } else { 0.72 }))
+                .pixels(pixels);
+            let mut figure = col()
+                .key(key.clone())
+                .w_full()
+                .min_w(0.0)
+                .py(4.0)
+                .gap(6.0)
+                .items_center()
+                .child(framed);
+            if show_caption {
+                figure = figure.child(
+                    text(embed.alt.trim().to_owned())
+                        .key(format!("{key}-caption"))
+                        .font(TextStyle::new(12.0, 420.0).lh(17.0))
+                        .color(theme.muted)
+                        .wrap()
+                        .a11y_hidden(),
+                );
+            }
+            figure
         }
         Some(MediaSlot::PlayerReady { player, .. }) => {
             if let Some(error) = player.failure() {
@@ -2202,13 +2229,13 @@ fn media_error_card<S: 'static>(
         )
 }
 
-fn fit_image_box(size: [u32; 2], max_box: f32) -> (f32, f32) {
+fn fit_image_box(size: [u32; 2], max_width: f32, max_height: f32) -> (f32, f32) {
     let w = size[0] as f32;
     let h = size[1] as f32;
     if w <= 0.0 || h <= 0.0 {
-        return (max_box, max_box * 0.5625);
+        return (max_width, (max_width * 0.5625).min(max_height));
     }
-    let scale = (max_box / w).min(max_box / h).min(1.0);
+    let scale = (max_width / w).min(max_height / h).min(1.0);
     (w * scale, h * scale)
 }
 

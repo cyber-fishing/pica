@@ -287,6 +287,9 @@ enum LeafHit {
 fn is_opaque_above_leaf(key: &str) -> bool {
     key.starts_with("inline-math-")
         || key.starts_with("heading-level-")
+        || key.starts_with("source-line-gutter-")
+        || key.starts_with("code-line-gutter-")
+        || key.starts_with("math-eq-num-")
         || key.starts_with("footnote-ref-")
         || key.starts_with("glossary-term-")
         || key.starts_with("glossary-card-")

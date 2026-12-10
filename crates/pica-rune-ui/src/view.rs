@@ -35,7 +35,7 @@ use crate::layout_engine::DocumentStyleSheet;
 use crate::rich_islands::frontmatter::{frontmatter_island_view, set_frontmatter_draft};
 use crate::rich_islands::highlight::{CodeSource, HighlightSlot};
 use crate::rich_islands::math::{
-    block_math_element_styled, inline_math_box_sized, inline_math_spans,
+    block_math_element_styled_numbered, inline_math_box_sized, inline_math_spans,
 };
 use crate::rich_islands::media::{
     IMAGE_BOX_POINTS, MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view,
@@ -389,13 +389,21 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                                 .clip_rounded(8.0)
                                 .fill(theme.paper)
                                 .border(
-                                    if theme.dark { 0.0 } else { 1.0 },
+                                    1.0,
                                     if theme.dark {
-                                        Color::TRANSPARENT
+                                        theme.rule.alpha(0.42)
                                     } else {
                                         theme.rule.alpha(0.55)
                                     },
                                 )
+                                .box_shadow(Shadow {
+                                    x: 0.0,
+                                    y: 1.0,
+                                    blur: if theme.dark { 6.0 } else { 10.0 },
+                                    spread: 0.0,
+                                    color: Color::BLACK.alpha(if theme.dark { 0.16 } else { 0.05 }),
+                                    inset: false,
+                                })
                                 .child(recovery_banner)
                                 .child(find_bar)
                                 .child(
@@ -880,7 +888,7 @@ fn estimate_virtual_block_height(
     // Latin (~0.54*font_size) prose is ~0.46 * font_size.
     let px_per_byte = (sheet.paragraph.font.size * 0.46).max(5.5);
     match kind {
-        Some(SyntaxKind::BlankLines) => (para_gap * 0.5).max(8.0),
+        Some(SyntaxKind::BlankLines) => 1.0,
         Some(SyntaxKind::Heading) => {
             let hb = sheet.h2;
             let lines = ((bytes as f32 * (hb.font.size * 0.46)) / measure)
@@ -2157,6 +2165,7 @@ struct BlockRenderCtx<'a> {
     agent_ranges: &'a [Range<BufferOffset>],
     inline_hunks: &'a [crate::agent_inline_review::InlineHunkSnapshot],
     glossary: &'a pica_markdown::GlossaryIndex,
+    math_block_numbers: &'a std::collections::BTreeMap<usize, String>,
     active_diags: &'a [crate::problems::ProblemRow],
     doc_path: Option<&'a pica_workspace::WorkspacePath>,
     doc_rel: &'a str,
@@ -2182,6 +2191,8 @@ struct SharedDocMeta {
     inline_hunks: Vec<crate::agent_inline_review::InlineHunkSnapshot>,
     glossary: pica_markdown::GlossaryIndex,
     glossary_sig: usize,
+    math_block_numbers: std::collections::BTreeMap<usize, String>,
+    math_num_sig: u64,
     doc_path: Option<pica_workspace::WorkspacePath>,
     doc_rel: String,
     note_media_enabled: bool,
@@ -2285,6 +2296,18 @@ impl SharedDocMeta {
         } else {
             0.0
         };
+        let math_block_numbers = if is_live && plugins.enabled(plugin_ids::MATH_PREVIEW) {
+            collect_math_block_numbers(document.text(), document.syntax())
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        let mut math_num_sig = math_block_numbers.len() as u64;
+        for (k, v) in &math_block_numbers {
+            math_num_sig = math_num_sig
+                .wrapping_mul(0x0100_0000_01b3)
+                .wrapping_add(*k as u64);
+            math_num_sig ^= fast_hash_bytes(v.as_bytes());
+        }
         Self {
             typography,
             sheet,
@@ -2295,6 +2318,8 @@ impl SharedDocMeta {
             inline_hunks,
             glossary,
             glossary_sig,
+            math_block_numbers,
+            math_num_sig,
             doc_path,
             doc_rel,
             note_media_enabled: is_live && plugins.enabled(plugin_ids::NOTE_MEDIA),
@@ -2303,8 +2328,8 @@ impl SharedDocMeta {
             mermaid_enabled: is_live && plugins.enabled(plugin_ids::MERMAID),
             highlight_enabled: crate::plugins::syntax_highlighting_active(plugins),
             table_ops_enabled: !is_read_only && plugins.enabled(plugin_ids::TABLE_OPERATIONS),
-            avail_width: (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w - 104.0)
-                .clamp(280.0, 720.0),
+            avail_width: (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w - 84.0)
+                .clamp(280.0, 760.0),
             theme_epoch: state.window.sub.theme_epoch,
             math_epoch: host.app.islands.math.ready_epoch(),
             highlight_epoch: host.app.islands.highlight.ready_epoch(),
@@ -2375,6 +2400,7 @@ impl<'a> BlockRenderCtx<'a> {
             agent_ranges: &shared.agent_ranges,
             inline_hunks: &shared.inline_hunks,
             glossary: &shared.glossary,
+            math_block_numbers: &shared.math_block_numbers,
             active_diags,
             doc_path: shared.doc_path.as_ref(),
             doc_rel: &shared.doc_rel,
@@ -2712,9 +2738,9 @@ fn virtualized_document(
             .w_full()
             .growth(rune::GrowthSpec::default())
             .whole_rows()
-            // Generous 2.25-viewport overscan + 1.25-viewport edge threshold eliminates
-            // mid-glide remount pauses during fast continuous scrolling.
-            .virtual_overscan(2.25, 1.25)
+            // 1.5-viewport overscan + 0.85-viewport edge threshold balances silky
+            // continuous scrolling with low layout-node footprint on tight typography.
+            .virtual_overscan(1.5, 0.85)
             .virtual_rows_version(rows_version)
             .virtual_row_estimates_version(est_version)
             .virtual_row_estimates(move |s: &WorkbenchState, index: usize| {
@@ -2882,7 +2908,16 @@ fn virtualized_document(
                             &shared_for_build,
                         );
                         let mut dummy_caret = false;
-                        render_semantic_block(&ctx, &block, prev_buf_end, &mut dummy_caret, None)
+                        // Keep a dedicated outer wrapper so `El::virtual_rows` stamps `vrow-*`
+                        // onto the wrapper without overwriting the inner `block-*` element key
+                        // when `mt == 0.0 && mb == 0.0` (e.g. Source mode or collapsed blanks).
+                        col().w_full().child(render_semantic_block(
+                            &ctx,
+                            &block,
+                            prev_buf_end,
+                            &mut dummy_caret,
+                            None,
+                        ))
                     };
 
                     let is_glossary_block =
@@ -2961,7 +2996,10 @@ fn virtualized_document(
                         doc.syntax().reference_epoch(),
                         (is_live, is_copied_code),
                         shared_for_build.theme_epoch,
-                        has_math.then_some(shared_for_build.math_epoch),
+                        has_math.then_some((
+                            shared_for_build.math_epoch,
+                            shared_for_build.math_num_sig,
+                        )),
                         has_code.then_some(shared_for_build.highlight_epoch),
                         shared_for_build.glossary_sig,
                         diag_count,
@@ -3111,7 +3149,12 @@ fn render_semantic_block(
             block_key(ctx.id, block.index)
         ))
         .w_full()
-        .gap(ctx.typography.leaf_spacing.max(0.0));
+        .gap(if is_live {
+            ctx.typography.leaf_spacing.max(0.0)
+        } else {
+            0.0
+        });
+    let mut collapsed_blank_only = is_live && !block.leaves.is_empty();
     if let Some(total_bytes) = block.oversized_bytes {
         let kb = total_bytes.div_ceil(1024);
         let notice = crate::i18n::text(
@@ -3121,7 +3164,10 @@ fn render_semantic_block(
         );
         block_element = block_element.child(
             row()
-                .key(format!("{}oversized-notice-{}", ctx.key_prefix, block.index))
+                .key(format!(
+                    "{}oversized-notice-{}",
+                    ctx.key_prefix, block.index
+                ))
                 .w_full()
                 .min_w(0.0)
                 .px(10.0)
@@ -3208,6 +3254,27 @@ fn render_semantic_block(
             continue;
         }
 
+        // Collapse unrevealed single BlankLines separators in Live/Reading mode so
+        // `paragraph.margin_bottom` sets a crisp, book-like rhythm instead of adding
+        // a 26px+ empty paragraph chasm between every pair of paragraphs.
+        if is_live && !leaf_revealed && matches!(leaf.kind, LeafKind::Blank) {
+            let raw_blank = ctx.document.text().slice(leaf.range.clone());
+            let newline_count = raw_blank.as_bytes().iter().filter(|&&b| b == b'\n').count();
+            let extra_blank_lines = newline_count.saturating_sub(1);
+            let spacer_h = (extra_blank_lines as f32) * 14.0;
+            block_element = block_element.child(
+                el().key(format!(
+                    "{}blank-sep-b{}-{}",
+                    ctx.key_prefix, block.index, leaf.index
+                ))
+                .w_full()
+                .h(spacer_h),
+            );
+            prev_buf_end = leaf_upper;
+            continue;
+        }
+        collapsed_blank_only = false;
+
         // Live Thematic Break hairline.
         if is_live && matches!(leaf.kind, LeafKind::ThematicBreak) && !leaf_revealed {
             let hr = ctx.sheet.thematic_break;
@@ -3248,12 +3315,26 @@ fn render_semantic_block(
                 .start
                 .get()
                 .saturating_sub(block.range.start.get());
-            let math_el = block_math_element_styled(
+            let eq_label = ctx
+                .math_block_numbers
+                .get(&leaf.content_range.start.get())
+                .or_else(|| ctx.math_block_numbers.get(&leaf.range.start.get()))
+                .or_else(|| ctx.math_block_numbers.get(&block.range.start.get()))
+                .map(String::as_str);
+            let eq_key = eq_label.map(|_| {
+                format!(
+                    "{}math-eq-num-b{}-{}",
+                    ctx.key_prefix, block.index, leaf.index
+                )
+            });
+            let math_el = block_math_element_styled_numbered(
                 &ctx.host.app.islands.math,
                 body,
                 theme,
                 &ctx.sheet,
                 ctx.scale,
+                eq_label,
+                eq_key,
             )
             .key(format!(
                 "{}{}",
@@ -3658,6 +3739,8 @@ fn render_semantic_block(
             } else {
                 None
             };
+            let source_start_line = (!is_live)
+                .then(|| ctx.document.text().offset_to_point(leaf.range.start).row as usize + 1);
             let mut base = leaf_element(
                 ctx.key_prefix,
                 block.index,
@@ -3672,6 +3755,7 @@ fn render_semantic_block(
                 &leaf_diags,
                 Some(ctx.window_key),
                 code_copy_info,
+                source_start_line,
             );
             // Live formula preview card right below a revealed math block or math-bearing
             // leaf so users see real-time RaTeX rendering while editing LaTeX source.
@@ -3833,15 +3917,19 @@ fn render_semantic_block(
                 wrap_block_with_inline_review(block_element, &block_hunks, is_active, mode, theme);
         }
     }
-    let mt = if is_live {
+    let mt = if is_live && !collapsed_blank_only {
         outer_box.effective_margin_top(block.index == 0)
     } else {
         0.0
     };
     let mb = if is_live {
-        outer_box.margin_bottom
+        if collapsed_blank_only {
+            0.0
+        } else {
+            outer_box.margin_bottom
+        }
     } else {
-        ctx.typography.paragraph_spacing.max(0.0)
+        0.0
     };
     if mt > 0.0 || mb > 0.0 {
         block_element = col().w_full().pt(mt).pb(mb).child(block_element);
@@ -4494,12 +4582,19 @@ fn build_live_math_edit_preview(
         if body.is_empty() {
             return None;
         }
-        let rendered = block_math_element_styled(
+        let eq_label = ctx
+            .math_block_numbers
+            .get(&leaf.content_range.start.get())
+            .or_else(|| ctx.math_block_numbers.get(&leaf.range.start.get()))
+            .map(String::as_str);
+        let rendered = block_math_element_styled_numbered(
             &ctx.host.app.islands.math,
             body,
             theme,
             &ctx.sheet,
             ctx.scale,
+            eq_label,
+            None,
         );
         return Some(
             col()
@@ -5008,7 +5103,98 @@ fn leaf_display(
     }
 }
 
+/// Scans all CST `SyntaxKind::MathBlock` nodes in document order to compute
+/// automatic equation numbers `(1)`, `(2)`, `(3)`..., honoring explicit
+/// `\tag{...}` / `\tag*{...}` commands when present.
+fn collect_math_block_numbers(
+    rope: &pica_buffer::Rope,
+    syntax: &pica_markdown::SyntaxTree,
+) -> std::collections::BTreeMap<usize, String> {
+    let mut map = std::collections::BTreeMap::new();
+    let mut next_num: usize = 1;
+    let mut stack = vec![syntax.root()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == pica_markdown::SyntaxKind::MathBlock {
+            let raw = rope.slice(node.range());
+            let label = if let Some(explicit) = extract_latex_tag(raw.as_ref()) {
+                explicit
+            } else {
+                let num = format!("({next_num})");
+                next_num += 1;
+                num
+            };
+            map.insert(node.range().start.get(), label);
+            continue;
+        }
+        let children: Vec<_> = node.children().collect();
+        for child in children.into_iter().rev() {
+            if let pica_markdown::RedElement::Node(child_node) = child {
+                stack.push(child_node);
+            }
+        }
+    }
+    map
+}
+
+fn extract_latex_tag(raw: &str) -> Option<String> {
+    let (starred, idx) = if let Some(i) = raw.find("\\tag*{") {
+        (true, i + "\\tag*{".len())
+    } else {
+        (false, raw.find("\\tag{")? + "\\tag{".len())
+    };
+    let rest = raw.get(idx..)?;
+    let close = rest.find('}')?;
+    let inner = rest[..close].trim();
+    if inner.is_empty() {
+        return None;
+    }
+    if starred {
+        Some(inner.to_owned())
+    } else {
+        Some(format!("({inner})"))
+    }
+}
+
+/// Formats right-aligned tabular line numbers for a code block or Source leaf.
 #[allow(clippy::too_many_arguments)]
+fn build_line_numbers_column(
+    key: String,
+    lines: &[String],
+    font: TextStyle,
+    color: Color,
+    border_color: Color,
+    bg_color: Color,
+    min_width: f32,
+    pad_y: f32,
+) -> El {
+    let max_chars = lines
+        .iter()
+        .map(|s| s.chars().count())
+        .max()
+        .unwrap_or(1)
+        .max(2);
+    let gutter_w = ((max_chars as f32) * (font.size * 0.62) + 18.0).max(min_width);
+    let joined = lines
+        .iter()
+        .map(|s| format!("{s:>max_chars$}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut col_el = col()
+        .key(key)
+        .w(gutter_w)
+        .shrink_by(0.0)
+        .pr(10.0)
+        .pl(6.0)
+        .py(pad_y)
+        .items_end()
+        .border_sides([0.0, 1.0, 0.0, 0.0], border_color);
+    if bg_color.a > 0.0 {
+        col_el = col_el.fill(bg_color);
+    }
+    col_el.child(text(joined).font(font).color(color).a11y_hidden())
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn leaf_element(
     key_prefix: &str,
     block_index: usize,
@@ -5028,6 +5214,7 @@ fn leaf_element(
     )],
     window_key: Option<&str>,
     code_copy: Option<(DocumentId, String, bool)>,
+    source_start_line: Option<usize>,
 ) -> El {
     let LeafDisplay {
         text: content,
@@ -5037,6 +5224,35 @@ fn leaf_element(
         highlights,
         inline_widgets,
     } = display;
+    let content_line_count = content.bytes().filter(|&b| b == b'\n').count() + 1;
+    let revealed_fence_lines: Vec<String> =
+        if is_live && leaf_revealed && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
+            let raw_lines: Vec<&str> = content.split('\n').collect();
+            let last_idx = raw_lines.len().saturating_sub(1);
+            let starts_fence = raw_lines.first().is_some_and(|l| {
+                l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~")
+            });
+            let ends_fence = last_idx > 0
+                && raw_lines.last().is_some_and(|l| {
+                    l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~")
+                });
+            let mut line_num = 1_usize;
+            raw_lines
+                .iter()
+                .enumerate()
+                .map(|(i, _)| {
+                    if (i == 0 && starts_fence) || (i == last_idx && ends_fence) {
+                        "·".to_owned()
+                    } else {
+                        let s = line_num.to_string();
+                        line_num += 1;
+                        s
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     let block_box = if is_live && in_quote && matches!(leaf.kind, LeafKind::Paragraph) {
         sheet.quote
     } else {
@@ -5146,21 +5362,43 @@ fn leaf_element(
             header = header.child(copy_btn);
         }
         card = card.child(header);
-        let body = if leaf_revealed {
+        let code_line_labels: Vec<String> = if leaf_revealed && !revealed_fence_lines.is_empty() {
+            revealed_fence_lines
+        } else {
+            (1..=content_line_count).map(|n| n.to_string()).collect()
+        };
+        let gutter = build_line_numbers_column(
+            format!("{key_prefix}code-line-gutter-b{block_index}-{}", leaf.index),
+            &code_line_labels,
+            font,
+            theme.muted.alpha(0.60),
+            theme.rule.alpha(0.38),
+            theme.ink.alpha(0.015),
+            34.0,
+            cb.padding_y,
+        );
+        let code_body = if leaf_revealed {
             col()
-                .w_full()
+                .grow(1.0)
                 .min_w(0.0)
                 .px(cb.padding_x)
                 .py(cb.padding_y)
                 .child(element)
         } else {
             el().key(format!("code-scroll-x-{leaf_k}"))
-                .w_full()
+                .grow(1.0)
+                .min_w(0.0)
                 .px(cb.padding_x)
                 .py(cb.padding_y)
                 .scroll_x()
                 .child(element)
         };
+        let body = row()
+            .w_full()
+            .min_w(0.0)
+            .items_start()
+            .child(gutter)
+            .child(code_body);
         card.child(body)
     } else if is_live && let LeafKind::Heading { level } = leaf.kind {
         let hb = sheet.heading(level);
@@ -5252,6 +5490,35 @@ fn leaf_element(
             );
         }
         p.child(element)
+    } else if let Some(start_line) = source_start_line {
+        let line_labels: Vec<String> = (start_line..start_line + content_line_count)
+            .map(|n| n.to_string())
+            .collect();
+        let gutter_color = if caret_at.is_some() {
+            theme.ink.alpha(0.82)
+        } else {
+            theme.muted.alpha(0.62)
+        };
+        let gutter = build_line_numbers_column(
+            format!(
+                "{key_prefix}source-line-gutter-b{block_index}-{}",
+                leaf.index
+            ),
+            &line_labels,
+            font,
+            gutter_color,
+            theme.rule.alpha(0.42),
+            Color::TRANSPARENT,
+            40.0,
+            0.0,
+        );
+        row()
+            .w_full()
+            .min_w(0.0)
+            .items_start()
+            .gap(12.0)
+            .child(gutter)
+            .child(col().grow(1.0).min_w(0.0).child(element))
     } else {
         element
     };

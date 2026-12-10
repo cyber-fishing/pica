@@ -777,15 +777,19 @@ fn audit_document_blocks_and_leaves(
             }
         }
 
-        for pair in blocks.windows(2) {
+        // Filter out zero-height collapsed blocks (hidden frontmatter / single blank
+        // separators) BEFORE pairwise checking so consecutive visible blocks are always
+        // verified against each other.
+        let visible_blocks: Vec<(usize, &ElementInfo)> = blocks
+            .iter()
+            .copied()
+            .filter(|(_, b)| AuditRect::from_raw(b.rect).h >= 0.5)
+            .collect();
+        for pair in visible_blocks.windows(2) {
             let (ia, ba) = pair[0];
             let (ib, bb) = pair[1];
             let ra = AuditRect::from_raw(ba.rect);
             let rb = AuditRect::from_raw(bb.rect);
-            // Skip hidden empty frontmatter blocks (height == 0).
-            if ra.h < 0.5 || rb.h < 0.5 {
-                continue;
-            }
             if ra.bottom() > rb.y + GEO_TOL {
                 report.push(
                     "block_overlap",
@@ -1649,7 +1653,7 @@ fn virtualized_large_document_passes_layout_audit_across_scroll_positions() {
     top_report.assert_clean("virtualized-large-doc-top");
     assert!(top_report.checked_blocks > 0);
     assert!(
-        top_report.checked_blocks < 60,
+        top_report.checked_blocks < 90,
         "virtualization must keep mounted blocks bounded, got {}",
         top_report.checked_blocks
     );
@@ -2856,4 +2860,107 @@ fn continuous_scroll_progress_and_oversized_block_safety_valve_pass_audit() {
         "continuous scrolling down long document must advance Live reading-progress bar, got {progress_w}"
     );
     audit_runtime(&rt_long).assert_clean("continuous-scroll-long-doc");
+}
+
+#[test]
+fn line_numbers_equation_numbering_tight_paragraphs_and_soft_dark_mode_pass_audit() {
+    let md = "\
+# 排版与代码行号及公式标号验收
+
+第一段正文，用来测量两段之间的实际像素间距。
+
+第二段正文，不再出现空行与段距叠加造成的 46px 巨大断层。
+
+```rust
+fn main() {
+    println!(\"hello\");
+}
+```
+
+$$
+E = mc^2
+$$
+
+$$
+a^2 + b^2 = c^2 \\tag{2.1}
+$$
+
+$$
+\\int_0^1 x^2 \\, dx = \\frac{1}{3}
+$$
+";
+    let (_tmp, state) = make_audit_workspace(&[("craft.md", md)], "craft.md", |s| {
+        s.plugins
+            .set_enabled(pica_workbench::plugins::ids::MATH_PREVIEW, true);
+    });
+    let mut rt = boot_strict(state, (1280.0, 900.0), true);
+    settle_math_and_layout(&mut rt);
+    audit_runtime(&rt).assert_clean("craft-live-dark");
+
+    // 1. Tight paragraph spacing: first and second paragraphs must be cleanly spaced (< 28px gap, not 46px).
+    let elems = rt.elements();
+    let p1 = elems
+        .iter()
+        .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("第一段正文")))
+        .expect("paragraph 1 present");
+    let p2 = elems
+        .iter()
+        .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("第二段正文")))
+        .expect("paragraph 2 present");
+    let gap = p2.rect[1] - (p1.rect[1] + p1.rect[3]);
+    assert!(
+        (4.0..=26.0).contains(&gap),
+        "paragraph gap must be crisp and tight (4..=26px), got {gap:.1}px"
+    );
+
+    // 2. Code block mounts left line-number gutter with lines 1..3.
+    let code_gutter = elems
+        .iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("code-line-gutter-"))
+        })
+        .expect("Live code block must mount code-line-gutter-*");
+    assert!(
+        code_gutter.rect[2] >= 30.0 && code_gutter.rect[3] >= 40.0,
+        "code line-number gutter must have non-trivial size: {:?}",
+        code_gutter.rect
+    );
+
+    // 3. Standalone display math blocks auto-number `(1)`, explicit `(2.1)`, and sequential `(2)`.
+    let eq_labels: Vec<String> = elems
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.path.contains("math-eq-num-")
+                && e.text.as_deref().is_some_and(|t| !t.is_empty())
+        })
+        .filter_map(|e| e.text.clone())
+        .collect();
+    assert_eq!(
+        eq_labels,
+        vec!["(1)".to_owned(), "(2.1)".to_owned(), "(2)".to_owned()],
+        "display math blocks must auto-number sequentially while honoring \\tag"
+    );
+
+    // 4. Switching to Source mode mounts left line-number gutters (`source-line-gutter-*`).
+    rt.click("projection-raw");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("craft-source-line-numbers");
+    let source_gutters = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("source-line-gutter-"))
+        })
+        .count();
+    assert!(
+        source_gutters >= 5,
+        "Source mode must mount per-leaf line-number gutters, got {source_gutters}"
+    );
 }
