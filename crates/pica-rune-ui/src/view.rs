@@ -5266,6 +5266,7 @@ fn leaf_element(
         crate::document::indexed_leaf_key(block_index, leaf.index)
     );
     let is_live_code_block = is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. });
+    let is_multiline_source = source_start_line.is_some() && content_line_count > 1;
     let mut element = text(content)
         .key(leaf_k.clone())
         .label(label)
@@ -5274,9 +5275,11 @@ fn leaf_element(
         .w_full()
         .spans(spans)
         .strikes(strikes);
-    // Preserve horizontal alignment for ASCII diagrams & wide code in Live code blocks;
-    // wrap everywhere else (and when actively editing a code block).
-    if !is_live_code_block || leaf_revealed {
+    // Preserve 1:1 visual alignment with line-number gutters for Live code blocks
+    // and multi-line Source leaves (fenced code, display math, frontmatter) by
+    // scrolling horizontally instead of soft-wrapping mid-block; single-line prose
+    // paragraphs wrap naturally with their gutter number anchored on line 1.
+    if !is_live_code_block && !is_multiline_source {
         element = element.wrap();
     }
     for (at, w, h, baseline, widget) in inline_widgets {
@@ -5377,22 +5380,14 @@ fn leaf_element(
             34.0,
             cb.padding_y,
         );
-        let code_body = if leaf_revealed {
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .px(cb.padding_x)
-                .py(cb.padding_y)
-                .child(element)
-        } else {
-            el().key(format!("code-scroll-x-{leaf_k}"))
-                .grow(1.0)
-                .min_w(0.0)
-                .px(cb.padding_x)
-                .py(cb.padding_y)
-                .scroll_x()
-                .child(element)
-        };
+        let code_body = el()
+            .key(format!("code-scroll-x-{leaf_k}"))
+            .grow(1.0)
+            .min_w(0.0)
+            .px(cb.padding_x)
+            .py(cb.padding_y)
+            .scroll_x()
+            .child(element);
         let body = row()
             .w_full()
             .min_w(0.0)
@@ -5512,13 +5507,22 @@ fn leaf_element(
             40.0,
             0.0,
         );
+        let source_body = if is_multiline_source {
+            el().key(format!("source-scroll-x-{leaf_k}"))
+                .grow(1.0)
+                .min_w(0.0)
+                .scroll_x()
+                .child(element)
+        } else {
+            col().grow(1.0).min_w(0.0).child(element)
+        };
         row()
             .w_full()
             .min_w(0.0)
             .items_start()
             .gap(12.0)
             .child(gutter)
-            .child(col().grow(1.0).min_w(0.0).child(element))
+            .child(source_body)
     } else {
         element
     };

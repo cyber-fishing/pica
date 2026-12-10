@@ -1900,6 +1900,7 @@ pub(crate) fn mount_overlays(
             .pane(doc_id)
             .and_then(|pid| doc.pane(pid))
             .is_some_and(|p| p.projection() == pica_editor::ProjectionPolicy::Reading);
+        let k_dismiss = window_key.to_owned();
         let k_hist = window_key.to_owned();
         overlays.push(crate::local_history::local_history_overlay_view::<
             WorkbenchState,
@@ -1910,6 +1911,11 @@ pub(crate) fn mount_overlays(
             &window.sub.history_ui,
             read_only,
             theme,
+            move |s| {
+                if let Some(w) = s.windows.get_mut(&k_dismiss) {
+                    w.sub.history_ui.open = false;
+                }
+            },
             move |s, action, tx| {
                 crate::workbench_host::handle_history_action(s, &k_hist, action, tx);
             },

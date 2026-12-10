@@ -479,7 +479,7 @@ pub(crate) enum HistoryAction {
 }
 
 /// Renders the Local History Timeline & Three-View Editorial Diff modal overlay.
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 pub(crate) fn local_history_overlay_view<S: 'static>(
     doc_title: &str,
     live_text: &str,
@@ -487,6 +487,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
     ui: &LocalHistoryUiState,
     read_only: bool,
     theme: WorkbenchTheme,
+    on_dismiss: impl Fn(&mut S) + 'static,
     on_action: impl Fn(&mut S, HistoryAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let kit = theme.kit();
@@ -496,7 +497,6 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
         .and_then(|id| snapshots.iter().find(|s| s.id == id))
         .or_else(|| snapshots.first());
 
-    let act_close_bg = on_action.clone();
     let act_close_btn = on_action.clone();
     let act_esc = on_action.clone();
     let act_manual = on_action.clone();
@@ -889,16 +889,15 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
 
     row()
         .key("local-history-overlay")
+        .role("dialog")
+        .label(tr("history.title"))
         .w_full()
         .h_full()
         .absolute(0.0, 0.0)
         .fill(theme.kit().c.scrim)
         .center()
-        .on_press_tx(move |s: &mut S, tx| act_close_bg(s, HistoryAction::Close, tx))
-        .child(
-            // Stop backdrop click from propagating through the dialog surface.
-            col().on_press(|_: &mut S| {}).child(card),
-        )
+        .modal(true, on_dismiss)
+        .child(card)
 }
 
 fn build_history_hunk_card<S: 'static>(

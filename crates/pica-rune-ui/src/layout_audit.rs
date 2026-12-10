@@ -652,6 +652,7 @@ fn audit_document_blocks_and_leaves(
                     let k = key_of(e);
                     is_descendant_of(&e.path, &blk.path)
                         && !k.starts_with("code-scroll-x-")
+                        && !k.starts_with("source-scroll-x-")
                         && (k.starts_with("leaf-") || k.contains("-leaf-"))
                 })
                 .collect();
@@ -676,7 +677,10 @@ fn audit_document_blocks_and_leaves(
                 }
                 let parent_is_scroll_x = parent_path(&leaf.path)
                     .and_then(|pp| by_path.get(pp))
-                    .is_some_and(|p| key_of(p).starts_with("code-scroll-x-"));
+                    .is_some_and(|p| {
+                        let pk = key_of(p);
+                        pk.starts_with("code-scroll-x-") || pk.starts_with("source-scroll-x-")
+                    });
                 if parent_is_scroll_x {
                     // Horizontally scrollable code block: the scroll-x viewport itself must
                     // stay strictly inside `block`, and the inner code leaf must stay inside

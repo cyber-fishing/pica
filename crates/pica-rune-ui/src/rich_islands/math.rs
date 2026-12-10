@@ -1166,10 +1166,11 @@ pub(crate) fn extract_math_keys_with_sheet(
             }
             if matches!(leaf.kind, LeafKind::MathBlock) {
                 if let Some(body) = block_math_body(&leaf.runs) {
-                    let src = rope.slice(body);
+                    let raw_src = rope.slice(body);
+                    let src = strip_latex_tag(raw_src.as_ref());
                     if !src.trim().is_empty() {
                         let key = MathKey::new(
-                            &src,
+                            src.as_ref(),
                             true,
                             sheet.math_block.font.size,
                             sheet.math_block.color,
@@ -1830,6 +1831,35 @@ pub(crate) fn block_math_element_styled(
     block_math_element_styled_numbered(store, source, theme, sheet, scale, None, None)
 }
 
+/// Strips an explicit `\tag{...}` or `\tag*{...}` directive from display-math
+/// TeX before sending it to RaTeX when Pica renders the right-aligned equation
+/// tag slot itself (prevents RaTeX from printing a duplicate inline tag).
+#[must_use]
+pub(crate) fn strip_latex_tag(source: &str) -> std::borrow::Cow<'_, str> {
+    let (prefix_len, start) = if let Some(i) = source.find("\\tag*{") {
+        ("\\tag*{".len(), i)
+    } else if let Some(i) = source.find("\\tag{") {
+        ("\\tag{".len(), i)
+    } else {
+        return std::borrow::Cow::Borrowed(source);
+    };
+    let rest = &source[start + prefix_len..];
+    let Some(close) = rest.find('}') else {
+        return std::borrow::Cow::Borrowed(source);
+    };
+    let end = start + prefix_len + close + 1;
+    let mut out = String::with_capacity(source.len());
+    out.push_str(source[..start].trim_end());
+    let tail = source[end..].trim_start();
+    if !tail.is_empty() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(tail);
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 /// Renders a display (`$$ ... $$`) math block with an optional right-aligned
 /// automatic equation number such as `(1)`, `(2)`, or explicit `\tag{...}`.
 #[must_use]
@@ -1842,7 +1872,12 @@ pub(crate) fn block_math_element_styled_numbered(
     eq_label: Option<&str>,
     eq_key: Option<String>,
 ) -> El {
-    let trimmed = source.trim();
+    let render_source = if eq_label.is_some() {
+        strip_latex_tag(source)
+    } else {
+        std::borrow::Cow::Borrowed(source)
+    };
+    let trimmed = render_source.trim();
     let mb = sheet.math_block;
     let font_size = mb.font.size;
     let key = MathKey::new(trimmed, true, font_size, mb.color, scale);

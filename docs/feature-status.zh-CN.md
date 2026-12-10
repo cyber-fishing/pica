@@ -2,6 +2,7 @@
 
 本页回答“现在能做什么、哪些做了一半、哪些还没做”。设置页 About 中的“打开能力状态页”链接指向本文件在 `main` 分支上的版本（https://github.com/shihuaidexianyu/pica/blob/main/docs/feature-status.zh-CN.md）。
 
+- 2026-12-10，**手感、排版与视觉打磨里程碑（`cf46bf9` / `fc1424a` / `df20c63` / `0a33613` / `266d350`）**：落地无极连续滚动（`WheelCurve::FastStart` 连续动量、`El::virtual_row_estimates` 精准高度估算、`scroll_anchor`/`scroll_margin`/`scroll_edge_fade`、零重建 GPU 顶部阅读进度发丝条与 64 KiB 超长单块安全阀）；新增源码模式与代码块左侧等宽行号、独立行间公式自动编号 `(1)/(2)`（支持 `\tag{...}`）、760px 全宽响应式图片与题注、紧凑书籍级段间距、丝绒低眩光暗色模式与 288 组 `H1`–`H6` 徽章 WCAG AA 对比度永久校验；实现选中包裹/自动配对/成对退格（含中英文成对符号、IME 冻结）与 2D 表格 `Tab`/`Enter` 连续续行流；新增面向创作者的本地历史版本时间线与三视图词/CJK 级编辑对比（行内 / 左右分栏 / 历史全文、逐段恢复与整篇恢复，100% `Mod+Z` 可撤销）。见 §1、§5、§8。
 - 2026-12-10，**精雕细琢里程碑（`451bc2c` / `6cf192c` / `df36233` / `37554df`）**：新增三模态文档视图（`源码` / `实时预览` / `只读` 锁定）、`==高亮==` 全链路语法、`H1`–`H6` 静默层级徽章与永久卡片边界防溢出审计（`layout_audit` 第 11 条）；补齐多模态按原序阅读（`doc_read_multimodal` / `pica doc read --multimodal`）、实时上下文增强与结构化 CST 检索（`workspace_search_structured` / `pica doc search`）；落地无损优雅降级的脚注（`[^id]`，含 2D 表格单元格内脚注）与术语表（`*[Term]: Definition` + 工作区 `.pica-glossary.md`）悬停展开卡片及 `<abbr>` / Pandoc `DefinitionList` / 纯 CSS tooltip 导出降级。见 §1、§5、§6、§8。
 - 2026-12-10，**Rune 桌面宿主转正为 `main` 唯一桌面实现**（旧 GPUI 版本归档于分支 `archive/main-gpui` / 标签 `archive-gpui-main`），完成统一 `DocumentStyleSheet` 排版引擎、语法块样式工坊（5 套非绿色预设、自定义 `#RRGGBB` HEX、TOML 导入/导出与自定义字体族）、4 万字文档 `< 4 ms` 增量打字优化（120fps 预算内）、代码块一键复制、公式编辑实时预览、URL 粘贴自动成链与 `Mod+Shift+K` 链接模板、自动化几何零重叠审计（`layout_audit`）+ 性能回归/Criterion 基准测试 + 8 场景 GPU 视觉验收，以及 `pica` CLI 控制平面（含 `pica style` 实时热重载与 `pica ui audit`）。见 §5、§6、§8。
 - 2026-12-08，`feat/rune-ui-rewrite` 试验宿主与 R0 首批 UI/应用状态解耦基于 `70df1ce`（R0 固定提交；后续 Rune 检查点未开 PR）。见 §8 的 RUNEUI 行。
@@ -42,7 +43,10 @@
 | --- | --- | --- |
 | Live / Source / 只读三模态编辑、增量 CST、诊断与 QuickFix | 已实装 | M1–M4 + `6cf192c`：顶栏三段切换（`源码` / `实时预览` / `只读`）及 `pica ui projection raw|live|reading`；只读模式全程不暴露语法定界符、隐藏插入光标、拦截一切编辑/粘贴/表格与复选框修改，同时保留文本选区、复制与脚注/术语查看。见 `m1-acceptance.zh-CN.md`、`m4-acceptance.zh-CN.md` |
 | `==高亮==` 语法、`H1`–`H6` 标题层级徽章与卡片边界防溢出审计 | 已实装 | `451bc2c`、`6cf192c`：Pica 方言原生解析 `==highlight==`（`DialectFlags::highlight`，CommonMark/GFM 严格模式关闭），贯通 `RunStyle::HIGHLIGHT`、`Mod+Shift+H`、样式工坊、2D 表格单元格、HTML `<mark>` 与 Pandoc `.mark` span；正文、样式预览与大纲统一展示静默 `H1`–`H6` 等宽层级徽章；`layout_audit` 第 11 条永久校验卡片与窄窗边界零溢出 |
-| 无损脚注（`[^id]`）与术语表（`*[Term]: Definition`）悬停展开及导出优雅降级 | 已实装 | `37554df`：由唯一 `pica_markdown::GlossaryIndex`（零正则）解析文档内 `*[Term]: Definition`（自动合并可选工作区根目录 `.pica-glossary.md` 并随文件监听热重载）与 `[^id]` 脚注；Live/只读模式下正文与 2D GFM 表格单元格内的脚注渲染为可点击上标胶囊，术语渲染虚下划线与微触发图标，点击弹出磨砂 `El::anchored_fit` 卡片（支持行内 Markdown 与原生 RaTeX `$math$` 及「跳转至定义 →」），文末术语定义区默认折叠为摘要卡片；导出时 HTML 生成 `<abbr class="pica-term" title="...">`，Pandoc/PDF/DOCX/Typst/站点生成 `.pica-term` span、纯 CSS 悬停提示及文末 `DefinitionList` 术语附录且移除原始定义行 |
+| 无损脚注（`[^id]`）与术语表（`*[Term]: Definition`）悬停展开及导出优雅降级 | 已实装 | `37554df`、`cf46bf9`：由唯一 `pica_markdown::GlossaryIndex`（零正则）解析文档内 `*[Term]: Definition`（自动合并可选工作区根目录 `.pica-glossary.md` 并随文件监听热重载）与 `[^id]` 脚注；Live/只读模式下正文与 2D GFM 表格单元格内的脚注渲染为可点击上标胶囊，术语渲染虚下划线与微触发图标，点击弹出磨砂 `El::anchored_fit` 卡片（支持行内 Markdown 与原生 RaTeX `$math$` 及「跳转至定义 →」），文末术语定义区默认折叠为摘要卡片；导出时 HTML 生成 `<abbr class="pica-term" title="...">`，Pandoc/PDF/DOCX/Typst/站点生成 `.pica-term` span、纯 CSS 悬停提示及文末 `DefinitionList` 术语附录且移除原始定义行 |
+| 源码与代码块左侧行号、行间公式自动编号、大图排版与低眩光暗色模式 | 已实装 | `df20c63`、`cf46bf9`：源码模式按 `Rope::offset_to_point` 渲染左侧等宽行号沟槽，Live/只读代码块同步提供行号沟槽（围栏行以静默标记区分）；独立行间公式块自动右对齐顺序编号 `(1)/(2)/(3)` 并兼容显式 `\tag{...}`；本地图片放宽至 760×640 响应式全宽卡片并附带 `alt` 题注；折叠段落间单空行断层实现紧凑书籍级段距；暗色模式调整为丝绒炭灰与低眩光珍珠墨色（~9.3:1 对比度），全 288 组 `H1`–`H6` 徽章组合通过 WCAG AA >= 4.5:1 自动测试 |
+| 智能成对输入、选区包裹、成对退格与 2D 表格连续流 | 已实装 | `0a33613`：选中文本按 `*` / `` ` `` / `$` / `=` / `_` / `~` 及中英文括号引号书名号自动成对包裹并保持内文选中；无选区自动配对、跳过已有闭合符与空配对一键退格（`don't` 与 ` ``` ` 围栏不误触发，IME 组合期自动冻结）；2D 表格末格 `Tab` 自动追加新行并聚焦首列，`Enter` 顺行下移/末行非空续行/末行全空优雅退出 |
+| 本地历史版本时间线与三视图编辑差异（行内 / 分栏 / 全文） | 已实装 | `266d350`：打开与保存文档时自动去重记录本地历史快照（工作区 `.pica-cache/history/`，上限 40 份/文件）并支持手动记录快照；文档位置栏「历史」按钮打开时间线抽屉，提供行内词/CJK 级追踪差异、左右分栏对比与历史全文三种视图，支持逐段「恢复此段」与整篇「恢复此版本」，还原前自动留存备份且 100% 经 `DocumentSession` 事务支持 `Mod+Z` 撤销 |
 | 中文文本旁的强调（`这是**内容（括号）**后面`） | 已实装（Pica 默认开启；无独立偏好参数） | `DialectFlags::cjk_friendly_emphasis` 实现 markdown-cjk-friendly 修订；`pica()` 与 `WorkspaceConfig::default()` 默认开启，`commonmark()` / `gfm()` 保持严格 flanking，调用方仍可通过 `WorkspaceConfig.dialect` 按工作区关闭。编辑器、CLI/MCP 与站点导出使用同一方言，生成普通 Emphasis / Strong / Strikethrough CST，Live 折叠、样式和 Pandoc AST 不需要第二套解析器。严格模式下 `VMD006` 诊断被拦住的分隔符，`PadEmphasisDelimiter` 加一个空格，并重新验证行内读法与实际源码 clean-restart 验证跨度的块结构；单个动作最多 64 个插入点，超限降级为仅诊断。官方 CommonMark 652 例、参考实现快照、工作区默认/严格覆盖及桌面导出均有回归（#411 后续，基于 main `f8dadc8`）。 |
 | 公式预览、表格操作、Markdown 检查与修复插件 | 已实装 | #380。在「设置 → 官方插件」分别启停。停用公式时显示源文本。基础表格可继续编辑，结构菜单按需启用。停用检查会关闭问题页并取消在途桌面检查。 |
 | Live 水平分割线 | 已实装 | `---` / `***` / `___`（含 CommonMark 允许的空格形式）在非编辑时由同一 `ThematicBreak` CST 折叠并直绘为横线，光标/选区触碰时恢复源码；保留 LF/CRLF 与坐标映射。Setext 标题、frontmatter、表格分隔行不受影响；DisplayMap reveal 和真实画布布局均有回归 |
@@ -61,7 +65,7 @@
 | macOS 退出防误触 | 已实装（#367） | 两秒内按两次 `Cmd+Q` 启动退出。第一次显示提示，按住产生的重复按键不计数。菜单退出和快捷键都沿用未保存检查。 |
 | 工作区位置栏和目录往返 | 已实装（#365） | 侧栏工作区按钮打开目录页。文件标签和目录页共享可操作的祖先路径，深层目录可从菜单访问。画廊与列表默认单击进入临时预览，编辑自动保留。可通过位置栏返回原目录并保留浏览位置。 |
 | 从临时预览、目录或搜索返回并查看文档保存状态 | 已实装（#388、#391） | 文档位置栏可返回当前窗格的原标签、目录选择或正文搜索结果。保存失败可重试。收起磁盘冲突提示后，位置栏仍可打开比较并另存副本，原文件保留外部修改。 |
-| 阅读工作台与平滑滚动 | 已实装（#363） | 浅色和深色的文件树与标签采用更柔和的表面及选中状态。普通滚轮逐帧滚动，触控板跟随系统惯性。滚动沿用可见范围渲染，启用减少动效时滚轮直接移动。 |
+| 阅读工作台与无极连续滚动 | 已实装（#363、`fc1424a`） | 浅色和深色的文件树、正文舞台与标签采用低眩光表面与柔和选中态；`WheelCurve::FastStart` 连续滚轮动量、`El::virtual_row_estimates` 虚拟高度估算、`scroll_anchor`/`scroll_margin`/`scroll_edge_fade`、底部 240px 打字机留白与零重建 GPU 顶部阅读进度发丝条，大纲/搜索/脚注跳转均平滑居中定位；启用减少动效时滚轮直接移动 |
 | 工作区文件夹的画廊、列表与分栏 | 部分实装（#299，随 #305 合入） | 点击侧栏目录名称进入主窗格，三种视图共享目录和选中项，可按名称或修改时间排序。画廊卡片和分栏小窗从笔记开头渲染标题、正文、列表、引用和行内格式（#399）。可见预览异步读取前 8 KiB，保留至多四段短内容，略过图片。视图切换使用分段按钮，排序使用下拉菜单。目录页按工作区根目录的 `.picaignore` 筛选，默认隐藏规则文件。可用 `@include .gitignore` 导入根目录的 Git 规则，用 `@disable *.pdf` 等指令停用其中指定的规则。三种视图和目录计数使用相同的规则（#359、#361）。浏览位置与各目录视图保留到当前窗口关闭。万条目录的 release 数据见 [#295 验收记录](workbench-ui-acceptance.zh-CN.md)。[初版原生截图](assets/folder-browser.png) |
 | 重新打开工作区时恢复 Pane、标签和位置 | 已实装 | `471b5af` |
 | 自动保存：关闭（Off）/ 停顿后（After delay）/ 切换焦点时（On focus change） | 已实装 | 设置页 Files；磁盘上已被外部修改的文件不会被覆盖；本轮合并（feat/round4） |
@@ -176,7 +180,7 @@
 | 首屏 `<100 ms` | 未达性能目标 | `m4-acceptance.zh-CN.md` §5、§6 |
 | 全部离屏行 lazy shaping | 未达性能目标 | `m4-acceptance.zh-CN.md` §2；目前只完成可见行 paint 虚拟化 |
 | 全链路内存基线、CST 根遍历与派生缓存常驻 | 未达性能目标 | #129；已有独立进程 RSS/VmHWM/Green 基线、精确引用依赖失效、byte-weighted LRU 与根 `children_iter()`，但富 Markdown Green 仍远高于 4 B/source-byte（10 MiB 当前 7.718，见 `core-contract.zh-CN.md` §5.3）。2026-12-07 按节点种类分解（§5.4）：开销集中在每个顶层块的固定成本（索引每块 64.7 字节、节点自身 48 字节），不在 token 表示；三个优化方向的上限合计只到 4.813，仍高于 4，记为 G-17 待单独决策。GPUI 数据来自固定测试字体栈，不是生产 GPU/font-stack 验收。实测与剩余项见 `memory-baseline.zh-CN.md` |
-| 连续编辑同一超大 inline block | 未达性能目标 | `core-contract.zh-CN.md` G-1；2026-12-07 修复了 `pica-markdown` 行内强调解析在“链接 + 强调”组合上的二次遍历：2.4 MB 单块 32 次编辑 58.2 s → 8.22 s，桌面路径单次按键 1,791 ms → 约 228 ms（另加 reparse 约 33 ms）。单块内一次按键仍要整块重解析行内内容并整块重算折叠，离 1 ms 预算仍差两个数量级 |
+| 连续编辑同一超大 inline block | 未达性能目标（桌面已加 64 KiB 安全阀） | `core-contract.zh-CN.md` G-1；2026-12-07 修复了 `pica-markdown` 行内强调解析在“链接 + 强调”组合上的二次遍历：2.4 MB 单块 32 次编辑 58.2 s → 8.22 s，桌面路径单次按键 1,791 ms → 约 228 ms（另加 reparse 约 33 ms）。`fc1424a` 已在 Rune UI 侧新增 64 KiB 超长单块快速源码安全阀（渲染 8 KiB 有界视窗且完整保留无损 `Rope`），避免极端大块拖垮帧率；核心单块重解析离 1 ms 预算仍差两个数量级 |
 
 ## 更新本页的步骤
 
