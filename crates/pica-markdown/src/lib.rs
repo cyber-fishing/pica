@@ -9,6 +9,7 @@
 
 mod block;
 pub mod cst;
+pub mod custom_syntax;
 mod debug;
 mod diagnostics;
 mod dialect;
@@ -28,6 +29,13 @@ mod text;
 mod tree;
 mod uri;
 
+pub use custom_syntax::{
+    BlockAttributeOverrides, BlockExportStrategy, CompiledSyntaxRules, ConflictKind,
+    ConflictSeverity, CustomBlockKind, CustomBlockMatch, CustomBlockRule, CustomInlineRule,
+    CustomSyntaxRuleSet, ExportDegradeTarget, InlineExportStrategy, InlineRuleMatch,
+    SyntaxCheckReport, SyntaxConflict, WORKSPACE_SYNTAX_FILE, check_syntax_rules,
+    collect_protected_ranges, degrade_markdown_for_export,
+};
 pub use debug::debug_tree;
 pub use diagnostics::{
     CodeAction, CodeActionKind, Diagnostic, DiagnosticCacheStats, DiagnosticCode, DiagnosticSet,

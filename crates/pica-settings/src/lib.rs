@@ -3,6 +3,7 @@
 //! This crate is deliberately free of GPUI. `pica-ui` owns the shared entity
 //! and change events; this crate owns values, parsing and durable storage.
 
+mod custom_syntax;
 mod frame;
 mod keybindings;
 mod mcp_credentials;
@@ -18,6 +19,15 @@ mod styles;
 mod versioned;
 mod zoom;
 
+pub use custom_syntax::{
+    BlockExportStrategySetting, CUSTOM_BLOCK_MARGIN_Y_MAX, CUSTOM_BLOCK_MAX_WIDTH_MAX,
+    CUSTOM_BLOCK_MAX_WIDTH_MIN, CUSTOM_BLOCK_PADDING_X_MAX, CUSTOM_BLOCK_PADDING_Y_MAX,
+    CUSTOM_BLOCK_RADIUS_MAX, CUSTOM_INLINE_FONT_SCALE_MAX, CUSTOM_INLINE_FONT_SCALE_MIN,
+    CUSTOM_INLINE_RADIUS_MAX, CUSTOM_RULE_ICON_MAX_BYTES, CUSTOM_RULE_ID_MAX_BYTES,
+    CUSTOM_RULE_NAME_MAX_BYTES, CUSTOM_RULE_PATTERN_MAX_BYTES, CustomBlockKindSetting,
+    CustomBlockRuleSetting, CustomInlineRuleSetting, CustomSyntaxSettings,
+    InlineExportStrategySetting,
+};
 pub use frame::{Rect, WindowFrame, WindowMode};
 pub use keybindings::{KeybindingsIssue, KeybindingsStore, user_keybindings_path};
 pub use mcp_credentials::{AgentRole, CredentialError, McpCredentials, RegisteredAgent};

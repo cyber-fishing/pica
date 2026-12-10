@@ -520,6 +520,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) expanded_glossary_blocks: BTreeSet<(DocumentId, usize)>,
     /// Cached workspace-level glossary entries parsed from `.pica-glossary.md`.
     pub(crate) workspace_glossary: Vec<pica_markdown::GlossaryEntry>,
+    /// Cached workspace-local custom syntax rules parsed from `.pica-syntax.toml`.
+    pub(crate) workspace_custom_syntax: pica_markdown::CustomSyntaxRuleSet,
+    /// Custom collapsible blocks (`(DocumentId, start_block_index)`) whose fold state was toggled by the user.
+    pub(crate) toggled_custom_blocks: BTreeSet<(DocumentId, usize)>,
     /// Floating interactive 2D table menu state.
     pub(crate) table_menu: TableMenuState,
     /// Per-diagram Mermaid zoom/pan state map.
@@ -626,6 +630,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) glossary_root: PathBuf,
     /// Background channel delivering `.pica-glossary.md` entries off-thread.
     pub(crate) glossary_rx: Option<std::sync::mpsc::Receiver<Vec<pica_markdown::GlossaryEntry>>>,
+    pub(crate) custom_syntax_rx:
+        Option<std::sync::mpsc::Receiver<pica_markdown::CustomSyntaxRuleSet>>,
 }
 
 impl WindowSubsystems {
@@ -763,6 +769,14 @@ impl WindowSubsystems {
             } else {
                 Vec::new()
             },
+            workspace_custom_syntax: if is_workspace
+                && (isolated || cfg!(test) || rune::is_headless())
+            {
+                crate::custom_syntax::load_workspace_custom_syntax(&root)
+            } else {
+                pica_markdown::CustomSyntaxRuleSet::default()
+            },
+            toggled_custom_blocks: BTreeSet::new(),
             table_menu: TableMenuState::new(),
             mermaid_zoom: MermaidZoomMap::new(),
             open_menu: None,
@@ -814,6 +828,7 @@ impl WindowSubsystems {
             last_tray_sig: 0,
             glossary_root: root,
             glossary_rx: None,
+            custom_syntax_rx: None,
         }
     }
 
@@ -838,14 +853,20 @@ impl WindowSubsystems {
         self.glossary_root = root.clone();
         if cfg!(test) || rune::is_headless() || self.waker.is_none() {
             self.workspace_glossary = crate::definitions::load_workspace_glossary(&root);
+            self.workspace_custom_syntax =
+                crate::custom_syntax::load_workspace_custom_syntax(&root);
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
         self.glossary_rx = Some(rx);
+        let (stx, srx) = std::sync::mpsc::channel();
+        self.custom_syntax_rx = Some(srx);
         let waker = self.waker.clone();
         let _ = rune::task::spawn("pica-glossary-load", move || {
             let entries = crate::definitions::load_workspace_glossary(&root);
+            let syntax = crate::custom_syntax::load_workspace_custom_syntax(&root);
             let _ = tx.send(entries);
+            let _ = stx.send(syntax);
             if let Some(w) = waker {
                 w();
             }

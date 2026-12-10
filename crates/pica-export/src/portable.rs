@@ -340,6 +340,8 @@ pub(crate) struct PortableInput<'a> {
     /// Files that are never copied into the output.
     pub deny: Option<crate::materialize::Deny>,
     pub shared_assets: Option<&'a SharedAssets>,
+    /// Optional custom syntax rules to degrade before AST generation.
+    pub custom_syntax: Option<&'a pica_markdown::CustomSyntaxRuleSet>,
 }
 
 /// The AST of a portable export with its resources already in the stage.
@@ -370,7 +372,24 @@ pub(crate) fn prepare_portable(
     stage: Option<&Path>,
 ) -> Result<PreparedPortable, ExportError> {
     budget.check()?;
-    let (tree, source) = (input.tree, input.source);
+    let degraded_storage: Option<(Rope, SyntaxTree)> = input
+        .custom_syntax
+        .filter(|rules| rules.has_enabled_rules())
+        .map(|rules| {
+            let degraded = pica_markdown::degrade_markdown_for_export(
+                input.tree,
+                input.source,
+                rules,
+                crate::assets::degrade_target_for_format(input.format),
+            );
+            let rope = Rope::from(degraded.as_str());
+            let tree = SyntaxTree::parse(&rope, input.tree.dialect());
+            (rope, tree)
+        });
+    let (tree, source) = match &degraded_storage {
+        Some((rope, tree)) => (tree, rope),
+        None => (input.tree, input.source),
+    };
     let format = input.format;
     if !supports_portable_directory(format) {
         return Err(ExportError::invalid_argument(
@@ -503,6 +522,7 @@ impl ExportJob {
                 asset_prefix: "",
                 deny: None,
                 shared_assets: None,
+                custom_syntax: Some(&self.custom_syntax),
             },
             budget,
             Some(stage.path()),

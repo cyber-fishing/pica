@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 
 use mermaid_rs_renderer::Theme as MermaidTheme;
 use pica_buffer::TextSource;
-use pica_markdown::SyntaxTree;
+use pica_markdown::{
+    CustomSyntaxRuleSet, ExportDegradeTarget, SyntaxTree, degrade_markdown_for_export,
+};
 use tempfile::TempDir;
 
 use crate::ast::{AstOptions, MermaidPolicy, PandocDocument, to_pandoc};
@@ -92,6 +94,22 @@ impl PreparedExport {
     }
 }
 
+/// Maps an [`ExportFormat`] to the corresponding custom-syntax export degradation target.
+#[must_use]
+pub(crate) fn degrade_target_for_format(format: ExportFormat) -> ExportDegradeTarget {
+    match format {
+        ExportFormat::Html | ExportFormat::Epub => ExportDegradeTarget::Html,
+        ExportFormat::Markdown | ExportFormat::Plain => ExportDegradeTarget::Markdown,
+        ExportFormat::Pdf
+        | ExportFormat::Latex
+        | ExportFormat::Typst
+        | ExportFormat::Docx
+        | ExportFormat::Odt
+        | ExportFormat::Rtf
+        | ExportFormat::Pptx => ExportDegradeTarget::Pdf,
+    }
+}
+
 /// Converts one CST and materializes all resources Pandoc may read.
 ///
 /// Mermaid uses SVG for HTML and EPUB, and a 2× PNG for DOCX, ODT, RTF,
@@ -120,6 +138,33 @@ pub fn prepare_export(
         document_dir,
         format,
         theme,
+        &CustomSyntaxRuleSet::default(),
+        &Budget::unbounded(),
+    )
+}
+
+/// Like [`prepare_export`], applying readable degradation for any active
+/// [`CustomSyntaxRuleSet`] rules before constructing the Pandoc JSON AST.
+///
+/// # Errors
+///
+/// Returns a structured Mermaid rendering error, or an I/O error for temporary
+/// assets and readable local images.
+pub fn prepare_export_with_custom_syntax(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    document_dir: &Path,
+    format: ExportFormat,
+    theme: ExportTheme,
+    custom_syntax: &CustomSyntaxRuleSet,
+) -> Result<PreparedExport, ExportError> {
+    prepare_export_within(
+        tree,
+        source,
+        document_dir,
+        format,
+        theme,
+        custom_syntax,
         &Budget::unbounded(),
     )
 }
@@ -129,6 +174,36 @@ pub fn prepare_export(
 /// and during each Mermaid diagram and before each image. The AST conversion
 /// itself is one uninterruptible call.
 pub(crate) fn prepare_export_within(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    document_dir: &Path,
+    format: ExportFormat,
+    theme: ExportTheme,
+    custom_syntax: &CustomSyntaxRuleSet,
+    budget: &Budget,
+) -> Result<PreparedExport, ExportError> {
+    if custom_syntax.has_enabled_rules() {
+        let degraded = degrade_markdown_for_export(
+            tree,
+            source,
+            custom_syntax,
+            degrade_target_for_format(format),
+        );
+        let degraded_rope = pica_buffer::Rope::from(degraded.as_str());
+        let degraded_tree = SyntaxTree::parse(&degraded_rope, tree.dialect());
+        return prepare_export_within_resolved(
+            &degraded_tree,
+            &degraded_rope,
+            document_dir,
+            format,
+            theme,
+            budget,
+        );
+    }
+    prepare_export_within_resolved(tree, source, document_dir, format, theme, budget)
+}
+
+fn prepare_export_within_resolved(
     tree: &SyntaxTree,
     source: &(impl TextSource + ?Sized),
     document_dir: &Path,

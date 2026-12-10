@@ -10,6 +10,7 @@ repository.workspace = true
 [dependencies]
 bitflags.workspace = true
 pica-buffer.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true

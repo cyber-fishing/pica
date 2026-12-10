@@ -12,6 +12,7 @@ pub mod bench_support;
 mod clipboard;
 mod commands;
 mod comparison;
+mod custom_syntax;
 mod definitions;
 #[allow(dead_code)] // Complete dock/pane API surface exercised by unit tests.
 mod dock;

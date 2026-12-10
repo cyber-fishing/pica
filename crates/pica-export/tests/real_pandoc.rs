@@ -359,6 +359,7 @@ fn export_job_through_the_system_environment() {
         output: output.clone(),
         layout: pica_export::OutputLayout::SingleFile,
         timeout: Duration::from_secs(60),
+        custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
     };
     let report = job
         .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
@@ -410,6 +411,7 @@ fn portable_directory_through_real_pandoc() {
                 resource_root: root.path().to_path_buf(),
             },
             timeout: Duration::from_secs(60),
+            custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
         };
         let report = job
             .run(&environment, &ready, &CancelToken::new(), &mut |_| {})
@@ -497,6 +499,7 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
             output: output.clone(),
             layout: OutputLayout::SingleFile,
             timeout: Duration::from_secs(60),
+            custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
         };
         // Single-file output only resolves targets inside the document's own
         // directory, so give it a copy of the media next to the document.
@@ -548,6 +551,7 @@ fn mixed_media_degradation_matrix_through_real_pandoc() {
                 resource_root: root.path().to_path_buf(),
             },
             timeout: Duration::from_secs(60),
+            custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
         };
         let report = job
             .run(&environment, &ready, &CancelToken::new(), &mut |_| {})

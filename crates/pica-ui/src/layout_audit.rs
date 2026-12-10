@@ -4818,3 +4818,236 @@ fn audit_notification_granularity_top_center_bottom_right_and_compact_task_cente
         err_toast.rect
     );
 }
+
+#[test]
+fn audit_custom_syntax_inline_and_blocks_light_dark_and_narrow() {
+    let syntax_toml = r##"
+[[inline]]
+id = "focus-tag"
+name = "重点标记"
+start = "@@"
+end = "@@"
+color = "#B45309"
+background = "#FEF3C7"
+border_radius = 4.0
+font_scale = 1.25
+icon_prefix = "★ "
+bold = true
+export = "bold"
+
+[[block]]
+id = "fold-block"
+name = "折叠详情"
+kind = "fenced"
+fence_type = "fold"
+background = "amber"
+border_color = "amber"
+border_radius = 8.0
+accent_bar_color = "amber"
+margin_y = 10.0
+padding_x = 16.0
+padding_y = 10.0
+collapsible = true
+default_collapsed = true
+export = "html_details"
+
+[[block]]
+id = "card-block"
+name = "信息卡片"
+kind = "fenced"
+fence_type = "card"
+background = "indigo"
+border_color = "indigo"
+border_radius = 8.0
+accent_bar_color = "indigo"
+top_bar = true
+margin_y = 10.0
+padding_x = 16.0
+padding_y = 12.0
+max_width = 680.0
+export = "titled_section"
+
+[[block]]
+id = "columns-block"
+name = "双栏对照"
+kind = "fenced"
+fence_type = "columns"
+background = "cyan"
+border_color = "cyan"
+border_radius = 8.0
+top_bar = true
+margin_y = 12.0
+padding_x = 14.0
+padding_y = 12.0
+columns = 2
+export = "plain_body"
+"##;
+
+    let note = r#"# 自定义语法排版验证
+
+段落包含 @@重点标记@@、正常中文混排 @@另一处重点@@，以及受保护的行内代码 `@@代码内不匹配@@` 和公式 $a^2 + b^2 = c^2$。
+
+:::fold 展开详情
+折叠块内部正文，包含 @@折叠内重点@@ 与多行说明文本，用于验证展开后零重叠。
+:::
+
+:::card 核心架构卡片
+自定义排版块带顶部与左侧强调条，保证在浅色、深色和窄窗宽度下零截断、零越界。
+:::
+
+:::columns 双栏布局
+左侧栏内容包含 @@左栏重点@@，测试多栏宽度平分与自动换行。
+---
+右侧栏内容测试窄窗自动回落单栏以避免文本裁切。
+:::
+
+```markdown
+:::fold 代码块内不渲染
+@@代码块内不匹配@@
+:::
+```
+"#;
+
+    for (label, size, dark) in [
+        ("custom-syntax-light-wide", (1280.0, 860.0), false),
+        ("custom-syntax-dark-wide", (1280.0, 860.0), true),
+        ("custom-syntax-narrow-light", (640.0, 820.0), false),
+        ("custom-syntax-narrow-dark", (640.0, 820.0), true),
+    ] {
+        let (_tmp, state) = make_audit_workspace(
+            &[(".pica-syntax.toml", syntax_toml), ("custom.md", note)],
+            "custom.md",
+            |_| {},
+        );
+        let mut rt = boot_strict(state, size, dark);
+        // Move caret to heading so all custom inline/block constructs render in Live mode.
+        rt.update(|s, _| {
+            use crate::state::WindowHost as _;
+            let _ = s.route(MAIN_WINDOW_KEY, |w| {
+                w.select_buffer_range(
+                    pica_buffer::BufferOffset::ZERO..pica_buffer::BufferOffset::ZERO,
+                    false,
+                );
+            });
+        });
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        audit_runtime(&rt).assert_clean(label);
+
+        let custom_block_count = rt
+            .elements()
+            .iter()
+            .filter(|e| {
+                !e.exiting
+                    && e.key.as_deref().is_some_and(|k| {
+                        k.starts_with("custom-syntax-card-")
+                            && !k.contains("-header-")
+                            && !k.contains("-edit-")
+                            && !k.contains("-col")
+                    })
+            })
+            .count();
+        assert!(
+            custom_block_count >= 3,
+            "{label}: expected >= 3 rendered custom block cards, found {custom_block_count}"
+        );
+
+        // Toggle the collapsible fold block open and re-audit.
+        rt.update(|s, _| {
+            let doc_id = s
+                .windows
+                .get(MAIN_WINDOW_KEY)
+                .and_then(|w| w.active_document_id())
+                .unwrap();
+            let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+            w.sub.toggled_custom_blocks.insert((doc_id, 4));
+        });
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        audit_runtime(&rt).assert_clean(&format!("{label}-fold-expanded"));
+
+        // Switch to Raw Source mode and verify lossless source preservation + clean layout.
+        rt.update(|s, _| {
+            use crate::state::WindowHost as _;
+            let _ = s.route(MAIN_WINDOW_KEY, |w| {
+                w.set_projection(pica_editor::ProjectionPolicy::RawSource);
+            });
+        });
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        audit_runtime(&rt).assert_clean(&format!("{label}-raw-source"));
+
+        let source_text = rt
+            .state
+            .workspace
+            .document(
+                rt.state
+                    .windows
+                    .get(MAIN_WINDOW_KEY)
+                    .and_then(|w| w.active_document_id())
+                    .unwrap(),
+            )
+            .unwrap()
+            .text()
+            .to_string();
+        assert!(source_text.contains("@@重点标记@@"));
+        assert!(source_text.contains(":::fold 展开详情"));
+    }
+}
+
+#[test]
+fn audit_settings_custom_syntax_panel_and_conflict_blocking() {
+    let (_tmp, state) = make_audit_workspace(&[("note.md", "# Hello\n")], "note.md", |_| {});
+    let mut rt = boot_strict(state, (1280.0, 860.0), false);
+    rt.update(|s, _| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel.set_open(true);
+        w.settings_panel.set_active_section(Some(
+            crate::settings_sections::SettingsSection::CustomSyntax,
+        ));
+        w.settings_panel.add_custom_inline_preset();
+        w.settings_panel.add_custom_block_preset("fold");
+        w.settings_panel.select_custom_rule(true, 0);
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("settings-custom-syntax-safe-light");
+
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("settings-custom-syntax-checker-safe")),
+        "safe checker badge must render"
+    );
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("settings-custom-syntax-live-preview")),
+        "live test preview card must render"
+    );
+
+    // Introduce a conflicting `$$...$$` delimiter rule -> checker must flag and block Save!
+    let mut saved_conflicting = true;
+    rt.update(|s, _| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel.select_custom_rule(true, 0);
+        w.settings_panel.cs_start_edit().text = "$$".to_owned();
+        w.settings_panel.cs_end_edit().text = "$$".to_owned();
+        w.settings_panel.apply_selected_custom_rule_edits();
+        assert!(!w.settings_panel.custom_syntax_check_report().is_safe());
+        saved_conflicting = w.settings_panel.save();
+    });
+    assert!(
+        !saved_conflicting,
+        "conflicting rule $$...$$ must be blocked from saving"
+    );
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("settings-custom-syntax-conflict-light");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("settings-custom-syntax-conflict-0")),
+        "conflict diagnostic must be highlighted in Settings UI"
+    );
+}

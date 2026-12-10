@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use pica_buffer::{Revision, Rope};
-use pica_markdown::SyntaxTree;
+use pica_markdown::{CustomSyntaxRuleSet, SyntaxTree};
 
 use crate::assets::{ExportTheme, prepare_export_within};
 use crate::budget::Budget;
@@ -44,6 +44,9 @@ pub struct ExportJob {
     /// counted from the start of [`ExportJob::run`]. The converters get what the
     /// preparation left over and are killed at the deadline.
     pub timeout: Duration,
+    /// Active custom syntax rules whose matches are degraded into readable
+    /// standard Markdown / HTML / PDF output during export.
+    pub custom_syntax: CustomSyntaxRuleSet,
 }
 
 /// Where a running [`ExportJob`] is.
@@ -133,6 +136,7 @@ impl ExportJob {
                         split_by_kind: *split_by_kind,
                         media_base_url: media_base_url.as_deref(),
                         public_url_profile: public_url_profile.as_deref(),
+                        custom_syntax: Some(&self.custom_syntax),
                     },
                 );
             }
@@ -145,6 +149,7 @@ impl ExportJob {
             &self.document_dir,
             self.format,
             self.theme,
+            &self.custom_syntax,
             &budget,
         )?;
         let timeout = budget.remaining()?;

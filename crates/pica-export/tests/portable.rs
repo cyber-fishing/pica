@@ -137,6 +137,7 @@ impl Workspace {
                 resource_root: self.root(),
             },
             timeout: Duration::from_secs(60),
+            custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
         }
     }
 }

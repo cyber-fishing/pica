@@ -610,6 +610,9 @@ struct BlockRenderCtx<'a> {
     inline_hunks: &'a [crate::agent_inline_review::InlineHunkSnapshot],
     glossary: &'a pica_markdown::GlossaryIndex,
     math_block_numbers: &'a std::collections::BTreeMap<usize, String>,
+    compiled_custom_syntax: &'a pica_markdown::CompiledSyntaxRules,
+    custom_blocks: &'a [pica_markdown::CustomBlockMatch],
+    protected_ranges: &'a [Range<usize>],
     active_diags: &'a [crate::problems::ProblemRow],
     doc_path: Option<&'a pica_workspace::WorkspacePath>,
     doc_rel: &'a str,
@@ -637,6 +640,10 @@ struct SharedDocMeta {
     glossary_sig: u64,
     math_block_numbers: std::rc::Rc<std::collections::BTreeMap<usize, String>>,
     math_num_sig: u64,
+    compiled_custom_syntax: std::rc::Rc<pica_markdown::CompiledSyntaxRules>,
+    custom_blocks: std::rc::Rc<Vec<pica_markdown::CustomBlockMatch>>,
+    protected_ranges: std::rc::Rc<Vec<Range<usize>>>,
+    custom_syntax_sig: u64,
     doc_path: Option<pica_workspace::WorkspacePath>,
     doc_rel: String,
     note_media_enabled: bool,
@@ -693,6 +700,11 @@ impl SharedDocMeta {
         let inline_hunks = host.app.inline_review.snapshots_for_doc(id, document);
         let inline_review_gen = host.app.inline_review.generation();
         let ws_glossary = &state.window.sub.workspace_glossary;
+        let effective_custom_rules = crate::custom_syntax::effective_custom_syntax(
+            &applied.custom_syntax,
+            &state.window.sub.workspace_custom_syntax,
+        );
+        let custom_rules_sig = effective_custom_rules.signature();
         let pane_id_opt = state.window.pane_id_for_slot(pane_slot, id);
         let rev_u64 = document.revision().get();
         let cached_meta = pane_id_opt.and_then(|pid| {
@@ -704,7 +716,10 @@ impl SharedDocMeta {
                 .doc_meta
                 .borrow()
                 .as_ref()
-                .filter(|m| m.ws_glossary_len == ws_glossary.len())
+                .filter(|m| {
+                    m.ws_glossary_len == ws_glossary.len()
+                        && m.custom_syntax_sig == custom_rules_sig
+                })
                 .cloned();
             if existing.is_some() {
                 return existing;
@@ -736,24 +751,58 @@ impl SharedDocMeta {
                 m_sig = m_sig.wrapping_mul(0x0100_0000_01b3).wrapping_add(*k as u64);
                 m_sig ^= fast_hash_bytes(v.as_bytes());
             }
+            let compiled_custom =
+                pica_markdown::CompiledSyntaxRules::compile(&effective_custom_rules);
+            let custom_blocks = if compiled_custom.block_rules().is_empty() {
+                Vec::new()
+            } else {
+                compiled_custom.scan_blocks(document.syntax(), document.text())
+            };
+            let protected_ranges = if compiled_custom.inline_rules().is_empty() {
+                Vec::new()
+            } else {
+                pica_markdown::collect_protected_ranges(document.syntax(), document.text())
+            };
             let built = crate::state::CachedDocMetadata {
                 ws_glossary_len: ws_glossary.len(),
                 glossary: std::rc::Rc::new(glossary),
                 glossary_base_sig: g_sig,
                 math_block_numbers: std::rc::Rc::new(math_nums),
                 math_num_sig: m_sig,
+                custom_syntax_sig: custom_rules_sig,
+                compiled_custom_syntax: std::rc::Rc::new(compiled_custom),
+                custom_blocks: std::rc::Rc::new(custom_blocks),
+                protected_ranges: std::rc::Rc::new(protected_ranges),
             };
             *entry.doc_meta.borrow_mut() = Some(built.clone());
             Some(built)
         });
-        let (glossary, mut glossary_sig, math_block_numbers, math_num_sig) = if is_live {
+        let (
+            glossary,
+            mut glossary_sig,
+            math_block_numbers,
+            math_num_sig,
+            compiled_custom_syntax,
+            custom_blocks,
+            protected_ranges,
+            mut custom_syntax_sig,
+        ) = if is_live {
             if let Some(m) = cached_meta {
                 let (mb, ms) = if plugins.enabled(plugin_ids::MATH_PREVIEW) {
                     (m.math_block_numbers, m.math_num_sig)
                 } else {
                     (std::rc::Rc::new(std::collections::BTreeMap::new()), 0)
                 };
-                (m.glossary, m.glossary_base_sig, mb, ms)
+                (
+                    m.glossary,
+                    m.glossary_base_sig,
+                    mb,
+                    ms,
+                    m.compiled_custom_syntax,
+                    m.custom_blocks,
+                    m.protected_ranges,
+                    m.custom_syntax_sig,
+                )
             } else {
                 let g = pica_markdown::GlossaryIndex::extract(
                     document.syntax(),
@@ -771,7 +820,28 @@ impl SharedDocMeta {
                     m_sig = m_sig.wrapping_mul(0x0100_0000_01b3).wrapping_add(*k as u64);
                     m_sig ^= fast_hash_bytes(v.as_bytes());
                 }
-                (std::rc::Rc::new(g), g_sig, std::rc::Rc::new(mb), m_sig)
+                let compiled_custom =
+                    pica_markdown::CompiledSyntaxRules::compile(&effective_custom_rules);
+                let custom_blocks = if compiled_custom.block_rules().is_empty() {
+                    Vec::new()
+                } else {
+                    compiled_custom.scan_blocks(document.syntax(), document.text())
+                };
+                let protected_ranges = if compiled_custom.inline_rules().is_empty() {
+                    Vec::new()
+                } else {
+                    pica_markdown::collect_protected_ranges(document.syntax(), document.text())
+                };
+                (
+                    std::rc::Rc::new(g),
+                    g_sig,
+                    std::rc::Rc::new(mb),
+                    m_sig,
+                    std::rc::Rc::new(compiled_custom),
+                    std::rc::Rc::new(custom_blocks),
+                    std::rc::Rc::new(protected_ranges),
+                    custom_rules_sig,
+                )
             }
         } else {
             (
@@ -779,8 +849,18 @@ impl SharedDocMeta {
                 0,
                 std::rc::Rc::new(std::collections::BTreeMap::new()),
                 0,
+                std::rc::Rc::new(pica_markdown::CompiledSyntaxRules::default()),
+                std::rc::Rc::new(Vec::new()),
+                std::rc::Rc::new(Vec::new()),
+                0,
             )
         };
+        for &(doc_id, blk_idx) in &state.window.sub.toggled_custom_blocks {
+            if doc_id == id {
+                custom_syntax_sig ^= (blk_idx as u64).wrapping_add(1);
+                custom_syntax_sig = custom_syntax_sig.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
         for &(doc_id, blk_idx) in &state.window.sub.expanded_glossary_blocks {
             if doc_id == id {
                 glossary_sig ^= (blk_idx as u64).wrapping_add(1);
@@ -849,6 +929,10 @@ impl SharedDocMeta {
             glossary_sig,
             math_block_numbers,
             math_num_sig,
+            compiled_custom_syntax,
+            custom_blocks,
+            protected_ranges,
+            custom_syntax_sig,
             doc_path,
             doc_rel,
             note_media_enabled: is_live && plugins.enabled(plugin_ids::NOTE_MEDIA),
@@ -954,6 +1038,9 @@ impl<'a> BlockRenderCtx<'a> {
             inline_hunks: &shared.inline_hunks,
             glossary: &shared.glossary,
             math_block_numbers: &shared.math_block_numbers,
+            compiled_custom_syntax: &shared.compiled_custom_syntax,
+            custom_blocks: &shared.custom_blocks,
+            protected_ranges: &shared.protected_ranges,
             active_diags,
             doc_path: shared.doc_path.as_ref(),
             doc_rel: &shared.doc_rel,

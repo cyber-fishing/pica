@@ -35,6 +35,8 @@ pub(crate) enum SettingsSection {
     Appearance,
     /// Document typography metrics and live preview.
     Typography,
+    /// User-defined custom syntax rules, conflict checker, and block layout attributes.
+    CustomSyntax,
     /// General preferences (interface language).
     General,
     /// Default Markdown view mode.
@@ -60,9 +62,10 @@ pub(crate) enum SettingsSection {
 impl SettingsSection {
     /// Display order (Appearance & Typography first so above-the-fold controls
     /// remain immediately reachable when viewing all sections).
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Appearance,
         Self::Typography,
+        Self::CustomSyntax,
         Self::General,
         Self::Editor,
         Self::Files,
@@ -91,6 +94,7 @@ impl SettingsSection {
         tr(match self {
             Self::Appearance => "settings.section_appearance",
             Self::Typography => "settings.section_typography",
+            Self::CustomSyntax => "settings.section_custom_syntax",
             Self::General => "settings.section_general",
             Self::Editor => "settings.section_editor",
             Self::Files => "settings.section_files",
@@ -110,6 +114,7 @@ impl SettingsSection {
         match self {
             Self::Appearance => "settings-nav-appearance",
             Self::Typography => "settings-nav-typography",
+            Self::CustomSyntax => "settings-nav-custom-syntax",
             Self::General => "settings-nav-general",
             Self::Editor => "settings-nav-editor",
             Self::Files => "settings-nav-files",
@@ -130,6 +135,9 @@ impl SettingsSection {
             Self::Appearance => "appearance theme dark light system 外观 主题 深色 浅色",
             Self::Typography => {
                 "typography font size line height spacing letter 字体 字号 行高 段落 间距 排版"
+            }
+            Self::CustomSyntax => {
+                "custom syntax rules inline block delimiter regex conflict checker fold card columns export 自定义语法 规则 冲突检查 折叠 卡片 多栏 排版块"
             }
             Self::General => {
                 "general language locale english chinese launch startup launcher quick note inbox tray menu bar 通用 语言 简体中文 启动 启动台 随手记 收件箱 菜单栏 托盘"
@@ -2104,6 +2112,816 @@ fn styled_input<S: 'static>(
         .focus_ring(1.5, 1.0, focus_color(theme))
         .on_edit(on_edit)
         .on_input_change(move |host, _tx| on_change(host))
+}
+
+/// Custom Syntax Rules section: inline/block rule CRUD, live built-in Syntax
+/// Conflict & Safety Checker diagnostics, and an interactive live test preview box.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn custom_syntax_section<S: 'static>(
+    panel: &SettingsPanel,
+    theme: WorkbenchTheme,
+    lens: PanelLens<S>,
+) -> El {
+    let custom_settings = &panel.draft().custom_syntax;
+    let selected = panel.selected_custom_rule();
+    let check_report = panel.custom_syntax_check_report();
+
+    let add_inline_l = Rc::clone(&lens);
+    let add_fold_l = Rc::clone(&lens);
+    let add_card_l = Rc::clone(&lens);
+    let add_cols_l = Rc::clone(&lens);
+
+    let toolbar = row()
+        .key("settings-custom-syntax-toolbar")
+        .w_full()
+        .min_w(0.0)
+        .flex_wrap()
+        .items_center()
+        .gap(8.0)
+        .child(small_button(
+            "settings-custom-syntax-add-inline",
+            tr("custom_syntax.add_inline"),
+            theme,
+            move |host, _tx| add_inline_l(host).add_custom_inline_preset(),
+        ))
+        .child(small_button(
+            "settings-custom-syntax-add-fold",
+            tr("custom_syntax.add_fold"),
+            theme,
+            move |host, _tx| add_fold_l(host).add_custom_block_preset("fold"),
+        ))
+        .child(small_button(
+            "settings-custom-syntax-add-card",
+            tr("custom_syntax.add_card"),
+            theme,
+            move |host, _tx| add_card_l(host).add_custom_block_preset("card"),
+        ))
+        .child(small_button(
+            "settings-custom-syntax-add-columns",
+            tr("custom_syntax.add_columns"),
+            theme,
+            move |host, _tx| add_cols_l(host).add_custom_block_preset("columns"),
+        ));
+
+    let mut root = section_block(
+        tr("settings.section_custom_syntax"),
+        tr("settings.section_custom_syntax_description"),
+        theme,
+    )
+    .child(toolbar);
+
+    // 1. Live Syntax Conflict & Safety Checker card.
+    let error_count = check_report.errors().count();
+    let ms_str = format!("{:.2}", check_report.estimated_ms_per_100k_chars);
+    let checker_accent = if error_count == 0 {
+        theme.accent
+    } else {
+        theme.error
+    };
+    let mut checker_card = col()
+        .key("settings-custom-syntax-checker")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(6.0)
+        .radius(8.0)
+        .fill(checker_accent.alpha(if theme.dark { 0.12 } else { 0.08 }))
+        .border(
+            1.0,
+            checker_accent.alpha(if theme.dark { 0.34 } else { 0.28 }),
+        )
+        .child(
+            text(tr("custom_syntax.checker_title"))
+                .w_full()
+                .min_w(0.0)
+                .font(TextStyle::new(12.5, 620.0).lh(17.0))
+                .color(checker_accent)
+                .wrap_anywhere(),
+        );
+    if error_count == 0 {
+        checker_card = checker_card.child(
+            text(tr_text(
+                "custom_syntax.checker_safe",
+                &[("ms".to_owned(), ms_str.clone())],
+                &format!("All rules safe (~{ms_str} ms / 100k chars)"),
+            ))
+            .key("settings-custom-syntax-checker-safe")
+            .w_full()
+            .min_w(0.0)
+            .font(theme.detail)
+            .color(theme.ink)
+            .wrap_anywhere(),
+        );
+    } else {
+        checker_card = checker_card.child(
+            text(tr_text(
+                "custom_syntax.checker_blocked",
+                &[("count".to_owned(), error_count.to_string())],
+                &format!("Blocked {error_count} issue(s)"),
+            ))
+            .key("settings-custom-syntax-checker-blocked")
+            .w_full()
+            .min_w(0.0)
+            .font(theme.detail)
+            .color(theme.error)
+            .wrap_anywhere(),
+        );
+        for (idx, conflict) in check_report.conflicts.iter().take(6).enumerate() {
+            let line = if conflict.sample_snippet.is_empty() {
+                format!("[{}] {}", conflict.rule_id, conflict.reason)
+            } else {
+                format!(
+                    "[{}] {} — `{}`",
+                    conflict.rule_id, conflict.reason, conflict.sample_snippet
+                )
+            };
+            checker_card = checker_card.child(
+                text(line)
+                    .key(format!("settings-custom-syntax-conflict-{idx}"))
+                    .w_full()
+                    .min_w(0.0)
+                    .font(TextStyle::new(11.5, 500.0).lh(16.0))
+                    .color(theme.error)
+                    .wrap_anywhere(),
+            );
+        }
+    }
+    root = root.child(checker_card);
+
+    // 2. Configured rules list (Inline + Block).
+    if custom_settings.is_empty() {
+        root = root.child(
+            text(tr("custom_syntax.empty_rules"))
+                .key("settings-custom-syntax-empty")
+                .w_full()
+                .min_w(0.0)
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_anywhere(),
+        );
+    } else {
+        let mut rules_list = col()
+            .key("settings-custom-syntax-list")
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0);
+        for (idx, rule) in custom_settings.inline.iter().enumerate() {
+            let is_sel = selected == Some((true, idx));
+            let syntax_hint = match (
+                rule.start.as_deref(),
+                rule.end.as_deref(),
+                rule.pattern.as_deref(),
+            ) {
+                (Some(s), Some(e), _) if !s.is_empty() && !e.is_empty() => format!("{s}...{e}"),
+                (_, _, Some(p)) if !p.is_empty() => format!("/{p}/"),
+                _ => rule.id.clone(),
+            };
+            let sel_l = Rc::clone(&lens);
+            let tog_l = Rc::clone(&lens);
+            let del_l = Rc::clone(&lens);
+            rules_list = rules_list.child(custom_rule_list_row(
+                format!("settings-custom-rule-inline-{idx}"),
+                tr("custom_syntax.badge_inline"),
+                format!("{} ({syntax_hint})", rule.name),
+                rule.enabled,
+                is_sel,
+                theme,
+                move |host| sel_l(host).select_custom_rule(true, idx),
+                move |host| tog_l(host).toggle_custom_rule(true, idx),
+                move |host| del_l(host).delete_custom_rule(true, idx),
+            ));
+        }
+        for (idx, rule) in custom_settings.block.iter().enumerate() {
+            let is_sel = selected == Some((false, idx));
+            let sel_l = Rc::clone(&lens);
+            let tog_l = Rc::clone(&lens);
+            let del_l = Rc::clone(&lens);
+            rules_list = rules_list.child(custom_rule_list_row(
+                format!("settings-custom-rule-block-{idx}"),
+                tr("custom_syntax.badge_block"),
+                format!("{} (:::{})", rule.name, rule.fence_type),
+                rule.enabled,
+                is_sel,
+                theme,
+                move |host| sel_l(host).select_custom_rule(false, idx),
+                move |host| tog_l(host).toggle_custom_rule(false, idx),
+                move |host| del_l(host).delete_custom_rule(false, idx),
+            ));
+        }
+        root = root.child(rules_list);
+    }
+
+    // 3. Selected rule property editor.
+    if let Some((is_inline, idx)) = selected {
+        let field_col = |label_str: String, input_el: El| {
+            col()
+                .grow(1.0)
+                .min_w(180.0)
+                .gap(4.0)
+                .child(
+                    text(label_str)
+                        .w_full()
+                        .min_w(0.0)
+                        .font(theme.detail)
+                        .color(theme.ink)
+                        .wrap_anywhere(),
+                )
+                .child(input_el)
+        };
+        let id_e = Rc::clone(&lens);
+        let id_c = Rc::clone(&lens);
+        let name_e = Rc::clone(&lens);
+        let name_c = Rc::clone(&lens);
+        let bg_e = Rc::clone(&lens);
+        let bg_c = Rc::clone(&lens);
+        let exp_l = Rc::clone(&lens);
+
+        let mut editor_box = col()
+            .key("settings-custom-syntax-editor")
+            .w_full()
+            .min_w(0.0)
+            .px(12.0)
+            .py(12.0)
+            .gap(10.0)
+            .radius(8.0)
+            .fill(theme.sunken)
+            .border(1.0, theme.rule)
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .flex_wrap()
+                    .gap(10.0)
+                    .child(field_col(
+                        tr("custom_syntax.field_id"),
+                        styled_input_full(
+                            "settings-cs-id",
+                            tr("custom_syntax.field_id"),
+                            panel.cs_id_text(),
+                            theme,
+                            move |h| id_e(h).cs_id_edit(),
+                            move |h| id_c(h).apply_selected_custom_rule_edits(),
+                        ),
+                    ))
+                    .child(field_col(
+                        tr("custom_syntax.field_name"),
+                        styled_input_full(
+                            "settings-cs-name",
+                            tr("custom_syntax.field_name"),
+                            panel.cs_name_text(),
+                            theme,
+                            move |h| name_e(h).cs_name_edit(),
+                            move |h| name_c(h).apply_selected_custom_rule_edits(),
+                        ),
+                    )),
+            );
+
+        if is_inline && let Some(rule) = custom_settings.inline.get(idx) {
+            let st_e = Rc::clone(&lens);
+            let st_c = Rc::clone(&lens);
+            let en_e = Rc::clone(&lens);
+            let en_c = Rc::clone(&lens);
+            let pat_e = Rc::clone(&lens);
+            let pat_c = Rc::clone(&lens);
+            let col_e = Rc::clone(&lens);
+            let col_c = Rc::clone(&lens);
+            let ic_e = Rc::clone(&lens);
+            let ic_c = Rc::clone(&lens);
+            let bold_l = Rc::clone(&lens);
+            let italic_l = Rc::clone(&lens);
+
+            editor_box = editor_box
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .gap(10.0)
+                        .child(field_col(
+                            tr("custom_syntax.field_start"),
+                            styled_input_full(
+                                "settings-cs-start",
+                                tr("custom_syntax.field_start"),
+                                panel.cs_start_text(),
+                                theme,
+                                move |h| st_e(h).cs_start_edit(),
+                                move |h| st_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        ))
+                        .child(field_col(
+                            tr("custom_syntax.field_end"),
+                            styled_input_full(
+                                "settings-cs-end",
+                                tr("custom_syntax.field_end"),
+                                panel.cs_end_text(),
+                                theme,
+                                move |h| en_e(h).cs_end_edit(),
+                                move |h| en_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        )),
+                )
+                .child(field_col(
+                    tr("custom_syntax.field_pattern"),
+                    styled_input_full(
+                        "settings-cs-pattern",
+                        tr("custom_syntax.field_pattern"),
+                        panel.cs_pattern_text(),
+                        theme,
+                        move |h| pat_e(h).cs_pattern_edit(),
+                        move |h| pat_c(h).apply_selected_custom_rule_edits(),
+                    ),
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .gap(10.0)
+                        .child(field_col(
+                            tr("custom_syntax.field_color"),
+                            styled_input_full(
+                                "settings-cs-color",
+                                tr("custom_syntax.field_color"),
+                                panel.cs_color_text(),
+                                theme,
+                                move |h| col_e(h).cs_color_edit(),
+                                move |h| col_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        ))
+                        .child(field_col(
+                            tr("custom_syntax.field_background"),
+                            styled_input_full(
+                                "settings-cs-bg",
+                                tr("custom_syntax.field_background"),
+                                panel.cs_bg_text(),
+                                theme,
+                                move |h| bg_e(h).cs_bg_edit(),
+                                move |h| bg_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        ))
+                        .child(field_col(
+                            tr("custom_syntax.field_icon_prefix"),
+                            styled_input_full(
+                                "settings-cs-icon",
+                                tr("custom_syntax.field_icon_prefix"),
+                                panel.cs_icon_text(),
+                                theme,
+                                move |h| ic_e(h).cs_icon_edit(),
+                                move |h| ic_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        )),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .items_center()
+                        .gap(8.0)
+                        .child(small_button(
+                            "settings-cs-flag-bold",
+                            format!(
+                                "{}: {}",
+                                tr("custom_syntax.flag_bold"),
+                                if rule.bold.unwrap_or(false) {
+                                    tr("custom_syntax.enabled")
+                                } else {
+                                    tr("custom_syntax.disabled")
+                                }
+                            ),
+                            theme,
+                            move |h, _| bold_l(h).toggle_selected_custom_flag("bold"),
+                        ))
+                        .child(small_button(
+                            "settings-cs-flag-italic",
+                            format!(
+                                "{}: {}",
+                                tr("custom_syntax.flag_italic"),
+                                if rule.italic.unwrap_or(false) {
+                                    tr("custom_syntax.enabled")
+                                } else {
+                                    tr("custom_syntax.disabled")
+                                }
+                            ),
+                            theme,
+                            move |h, _| italic_l(h).toggle_selected_custom_flag("italic"),
+                        ))
+                        .child(small_button(
+                            "settings-cs-export",
+                            tr_text(
+                                "custom_syntax.export_strategy",
+                                &[("strategy".to_owned(), format!("{:?}", rule.export))],
+                                &format!("Export: {:?}", rule.export),
+                            ),
+                            theme,
+                            move |h, _| exp_l(h).cycle_selected_custom_export(),
+                        )),
+                );
+        } else if !is_inline && let Some(rule) = custom_settings.block.get(idx) {
+            let ft_e = Rc::clone(&lens);
+            let ft_c = Rc::clone(&lens);
+            let bc_e = Rc::clone(&lens);
+            let bc_c = Rc::clone(&lens);
+            let my_e = Rc::clone(&lens);
+            let my_c = Rc::clone(&lens);
+            let px_e = Rc::clone(&lens);
+            let px_c = Rc::clone(&lens);
+            let py_e = Rc::clone(&lens);
+            let py_c = Rc::clone(&lens);
+            let mw_e = Rc::clone(&lens);
+            let mw_c = Rc::clone(&lens);
+            let cols_e = Rc::clone(&lens);
+            let cols_c = Rc::clone(&lens);
+            let fold_l = Rc::clone(&lens);
+            let def_fold_l = Rc::clone(&lens);
+            let top_l = Rc::clone(&lens);
+
+            editor_box = editor_box
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .gap(10.0)
+                        .child(field_col(
+                            tr("custom_syntax.field_fence_type"),
+                            styled_input_full(
+                                "settings-cs-fence-type",
+                                tr("custom_syntax.field_fence_type"),
+                                panel.cs_fence_type_text(),
+                                theme,
+                                move |h| ft_e(h).cs_fence_type_edit(),
+                                move |h| ft_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        ))
+                        .child(field_col(
+                            tr("custom_syntax.field_background"),
+                            styled_input_full(
+                                "settings-cs-block-bg",
+                                tr("custom_syntax.field_background"),
+                                panel.cs_bg_text(),
+                                theme,
+                                move |h| bg_e(h).cs_bg_edit(),
+                                move |h| bg_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        ))
+                        .child(field_col(
+                            tr("custom_syntax.field_border_color"),
+                            styled_input_full(
+                                "settings-cs-border-color",
+                                tr("custom_syntax.field_border_color"),
+                                panel.cs_border_color_text(),
+                                theme,
+                                move |h| bc_e(h).cs_border_color_edit(),
+                                move |h| bc_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        )),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .gap(10.0)
+                        .child(field_col(
+                            tr("custom_syntax.field_margin_y"),
+                            styled_input_full(
+                                "settings-cs-margin-y",
+                                tr("custom_syntax.field_margin_y"),
+                                panel.cs_margin_y_text(),
+                                theme,
+                                move |h| my_e(h).cs_margin_y_edit(),
+                                move |h| my_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        ))
+                        .child(field_col(
+                            tr("custom_syntax.field_padding_x"),
+                            styled_input_full(
+                                "settings-cs-padding-x",
+                                tr("custom_syntax.field_padding_x"),
+                                panel.cs_padding_x_text(),
+                                theme,
+                                move |h| px_e(h).cs_padding_x_edit(),
+                                move |h| px_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        ))
+                        .child(field_col(
+                            tr("custom_syntax.field_padding_y"),
+                            styled_input_full(
+                                "settings-cs-padding-y",
+                                tr("custom_syntax.field_padding_y"),
+                                panel.cs_padding_y_text(),
+                                theme,
+                                move |h| py_e(h).cs_padding_y_edit(),
+                                move |h| py_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        ))
+                        .child(field_col(
+                            tr("custom_syntax.field_max_width"),
+                            styled_input_full(
+                                "settings-cs-max-width",
+                                tr("custom_syntax.field_max_width"),
+                                panel.cs_max_width_text(),
+                                theme,
+                                move |h| mw_e(h).cs_max_width_edit(),
+                                move |h| mw_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        ))
+                        .child(field_col(
+                            tr("custom_syntax.field_columns"),
+                            styled_input_full(
+                                "settings-cs-columns",
+                                tr("custom_syntax.field_columns"),
+                                panel.cs_columns_text(),
+                                theme,
+                                move |h| cols_e(h).cs_columns_edit(),
+                                move |h| cols_c(h).apply_selected_custom_rule_edits(),
+                            ),
+                        )),
+                )
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .items_center()
+                        .gap(8.0)
+                        .child(small_button(
+                            "settings-cs-flag-collapsible",
+                            format!(
+                                "{}: {}",
+                                tr("custom_syntax.flag_collapsible"),
+                                if rule.collapsible.unwrap_or(false) {
+                                    tr("custom_syntax.enabled")
+                                } else {
+                                    tr("custom_syntax.disabled")
+                                }
+                            ),
+                            theme,
+                            move |h, _| fold_l(h).toggle_selected_custom_flag("collapsible"),
+                        ))
+                        .child(small_button(
+                            "settings-cs-flag-default-collapsed",
+                            format!(
+                                "{}: {}",
+                                tr("custom_syntax.flag_default_collapsed"),
+                                if rule.default_collapsed.unwrap_or(false) {
+                                    tr("custom_syntax.enabled")
+                                } else {
+                                    tr("custom_syntax.disabled")
+                                }
+                            ),
+                            theme,
+                            move |h, _| {
+                                def_fold_l(h).toggle_selected_custom_flag("default_collapsed")
+                            },
+                        ))
+                        .child(small_button(
+                            "settings-cs-flag-top-bar",
+                            format!(
+                                "{}: {}",
+                                tr("custom_syntax.flag_top_bar"),
+                                if rule.top_bar.unwrap_or(false) {
+                                    tr("custom_syntax.enabled")
+                                } else {
+                                    tr("custom_syntax.disabled")
+                                }
+                            ),
+                            theme,
+                            move |h, _| top_l(h).toggle_selected_custom_flag("top_bar"),
+                        ))
+                        .child(small_button(
+                            "settings-cs-block-export",
+                            tr_text(
+                                "custom_syntax.export_strategy",
+                                &[("strategy".to_owned(), format!("{:?}", rule.export))],
+                                &format!("Export: {:?}", rule.export),
+                            ),
+                            theme,
+                            move |h, _| exp_l(h).cycle_selected_custom_export(),
+                        )),
+                );
+        }
+        root = root.child(editor_box);
+    }
+
+    // 4. Interactive Live Test Preview & Conflict Highlight box.
+    let preview_edit_l = Rc::clone(&lens);
+    let test_text = &panel.cs_test_preview_text().text;
+    let draft_rules = crate::custom_syntax::settings_to_rule_set(custom_settings);
+    let safe_rules = draft_rules.active_safe_subset();
+    let compiled = pica_markdown::CompiledSyntaxRules::compile(&safe_rules);
+    let sample_rope = pica_buffer::Rope::from(test_text.as_str());
+    let sample_tree =
+        pica_markdown::SyntaxTree::parse(&sample_rope, pica_markdown::DialectFlags::pica());
+    let sample_protected = pica_markdown::collect_protected_ranges(&sample_tree, &sample_rope);
+    let sample_inline_hits = compiled.scan_inline(test_text, 0, &sample_protected);
+    let sample_block_hits = compiled.scan_blocks(&sample_tree, &sample_rope);
+    let preview_sheet = crate::layout_engine::DocumentStyleSheet::resolve_with_custom_syntax(
+        theme,
+        &panel.draft().typography,
+        &panel.draft().styles,
+        &safe_rules,
+    );
+
+    let mut preview_render = col()
+        .key("settings-custom-syntax-live-preview")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(12.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(theme.paper)
+        .border(1.0, theme.rule)
+        .child(
+            text(tr_text(
+                "custom_syntax.preview_summary",
+                &[
+                    ("inline".to_owned(), sample_inline_hits.len().to_string()),
+                    ("blocks".to_owned(), sample_block_hits.len().to_string()),
+                    ("ms".to_owned(), ms_str),
+                ],
+                &format!(
+                    "Matched {} inline, {} block",
+                    sample_inline_hits.len(),
+                    sample_block_hits.len()
+                ),
+            ))
+            .w_full()
+            .min_w(0.0)
+            .font(TextStyle::new(11.5, 550.0).lh(16.0))
+            .color(theme.muted)
+            .wrap_anywhere(),
+        );
+
+    if sample_block_hits.is_empty() {
+        preview_render = preview_render.child(crate::custom_syntax::render_custom_inline_text(
+            test_text,
+            &compiled,
+            preview_sheet.paragraph.font,
+            theme.ink,
+            theme,
+        ));
+    } else {
+        // Render first non-block prose line (if any) + every matched custom block card.
+        let mut cursor = 0_usize;
+        for (bidx, bm) in sample_block_hits.iter().enumerate() {
+            if bm.byte_range.start > cursor {
+                let prose = test_text[cursor..bm.byte_range.start].trim();
+                if !prose.is_empty() {
+                    preview_render =
+                        preview_render.child(crate::custom_syntax::render_custom_inline_text(
+                            prose,
+                            &compiled,
+                            preview_sheet.paragraph.font,
+                            theme.ink,
+                            theme,
+                        ));
+                }
+            }
+            preview_render =
+                preview_render.child(crate::custom_syntax::render_custom_block_card::<S>(
+                    format!("settings-cs-preview-card-{bidx}"),
+                    bm,
+                    &compiled,
+                    false,
+                    true,
+                    600.0,
+                    theme,
+                    &preview_sheet,
+                    |_, _, _| {},
+                    |_, _, _| {},
+                ));
+            cursor = bm.byte_range.end;
+        }
+        if cursor < test_text.len() {
+            let tail = test_text[cursor..].trim();
+            if !tail.is_empty() {
+                preview_render =
+                    preview_render.child(crate::custom_syntax::render_custom_inline_text(
+                        tail,
+                        &compiled,
+                        preview_sheet.paragraph.font,
+                        theme.ink,
+                        theme,
+                    ));
+            }
+        }
+    }
+
+    let preview_box = col()
+        .key("settings-custom-syntax-preview-section")
+        .w_full()
+        .min_w(0.0)
+        .gap(8.0)
+        .child(
+            text(tr("custom_syntax.preview_title"))
+                .w_full()
+                .min_w(0.0)
+                .font(TextStyle::new(13.0, 620.0).lh(18.0))
+                .color(theme.ink)
+                .wrap_anywhere(),
+        )
+        .child(
+            text_input(panel.cs_test_preview_text(), theme.source)
+                .key("settings-custom-syntax-test-input")
+                .role("textbox")
+                .label(tr("custom_syntax.preview_input_label"))
+                .color(theme.ink)
+                .caret(theme.accent, theme.selection)
+                .w_full()
+                .min_w(0.0)
+                .min_h(92.0)
+                .px(10.0)
+                .py(8.0)
+                .fill(theme.sunken)
+                .outline(1.0, 0.0, theme.rule)
+                .radius(6.0)
+                .focus_ring(1.5, 1.0, focus_color(theme))
+                .on_edit(move |host| preview_edit_l(host).cs_test_preview_edit()),
+        )
+        .child(preview_render);
+
+    root.child(preview_box)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn custom_rule_list_row<S: 'static>(
+    key: String,
+    badge: String,
+    title: String,
+    enabled: bool,
+    selected: bool,
+    theme: WorkbenchTheme,
+    on_select: impl Fn(&mut S) + 'static,
+    on_toggle: impl Fn(&mut S) + 'static,
+    on_delete: impl Fn(&mut S) + 'static,
+) -> El {
+    let toggle_label = if enabled {
+        tr("custom_syntax.enabled")
+    } else {
+        tr("custom_syntax.disabled")
+    };
+    row()
+        .key(key.clone())
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(8.0)
+        .px(10.0)
+        .py(6.0)
+        .radius(6.0)
+        .fill(if selected {
+            theme.active_tab
+        } else {
+            theme.sunken
+        })
+        .border(1.0, if selected { theme.accent } else { theme.rule })
+        .child(
+            row()
+                .role("button")
+                .label(title.clone())
+                .grow(1.0)
+                .min_w(0.0)
+                .items_center()
+                .gap(8.0)
+                .on_press_tx(move |host, _| on_select(host))
+                .child(
+                    row()
+                        .shrink_by(0.0)
+                        .px(6.0)
+                        .py(2.0)
+                        .radius(4.0)
+                        .fill(theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 }))
+                        .child(
+                            text(badge)
+                                .font(TextStyle::new(10.0, 620.0).lh(13.0).mono())
+                                .color(theme.accent),
+                        ),
+                )
+                .child(
+                    text(title)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(theme.detail)
+                        .color(if enabled { theme.ink } else { theme.muted })
+                        .wrap_anywhere(),
+                ),
+        )
+        .child(small_button(
+            format!("{key}-toggle"),
+            toggle_label,
+            theme,
+            move |host, _| on_toggle(host),
+        ))
+        .child(small_button(
+            format!("{key}-delete"),
+            tr("custom_syntax.delete"),
+            theme,
+            move |host, _| on_delete(host),
+        ))
 }
 
 fn small_button<S: 'static>(

@@ -89,6 +89,7 @@ fn job(source: &str, format: ExportFormat, output: PathBuf) -> ExportJob {
         output,
         layout: OutputLayout::SingleFile,
         timeout: TIMEOUT,
+        custom_syntax: pica_markdown::CustomSyntaxRuleSet::default(),
     }
 }
 

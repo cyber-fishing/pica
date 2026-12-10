@@ -199,6 +199,7 @@ impl Build<'_> {
                 asset_prefix: &prefix,
                 deny: Some(Arc::new(move |relative| hidden.is_hidden(relative))),
                 shared_assets: Some(shared_assets),
+                custom_syntax: None,
             },
             self.budget,
             self.writer.as_ref().map(|writer| writer.directory),
