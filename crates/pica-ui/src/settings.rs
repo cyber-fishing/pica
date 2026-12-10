@@ -423,9 +423,10 @@ pub(crate) fn workbench_theme(settings: &Settings, system_dark: bool) -> Workben
     let mut theme = WorkbenchTheme::with_accent(dark, settings.appearance.accent);
     let typography = &settings.typography;
     let scale = typography.font_size / FONT_SIZE_DEFAULT;
-    theme.title = TextStyle::new(23.0 * scale, 520.0).lh(31.0 * scale);
-    theme.ui = TextStyle::new(13.0 * scale, 480.0).lh(19.0 * scale);
-    theme.detail = TextStyle::new(12.0 * scale, 400.0).lh(18.0 * scale);
+    let chrome_scale = scale.clamp(0.85, 1.25);
+    theme.title = TextStyle::new(23.0 * chrome_scale, 520.0).lh(31.0 * chrome_scale);
+    theme.ui = TextStyle::new(13.0 * chrome_scale, 480.0).lh(19.0 * chrome_scale);
+    theme.detail = TextStyle::new(12.0 * chrome_scale, 400.0).lh(18.0 * chrome_scale);
     theme.body = TextStyle::new(typography.font_size, 400.0)
         .lh((typography.font_size * typography.line_height).round())
         .tracking(typography.letter_spacing);
@@ -749,10 +750,23 @@ impl SettingsPanel {
         self.open
     }
 
-    /// Shows or hides the settings page. Closing keeps the draft so a reopen
-    /// neither discards edits nor drops this window's preview.
+    /// Shows or hides the settings page. Closing auto-persists a valid dirty draft
+    /// so previewed choices are never silently lost on app exit, while keeping
+    /// invalid drafts in memory for correction on reopen.
     pub(crate) fn set_open(&mut self, open: bool) {
+        let was_open = self.open;
         self.open = open;
+        if was_open && !open && self.dirty() && self.error.is_none() {
+            let _ = self.save();
+        }
+    }
+
+    /// Returns `true` while any keybinding recorder box is actively capturing a chord.
+    #[must_use]
+    pub(crate) fn is_recording_shortcut(&self) -> bool {
+        self.recorders
+            .values()
+            .any(ShortcutRecorderState::is_recording)
     }
 
     /// The committed settings as the shared session holds them now, so a save
@@ -1910,8 +1924,12 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
     }
     if show(SettingsSection::About) {
         body = body.child(
-            crate::settings_sections::about_section(panel, theme, Rc::clone(&lens))
-                .key("settings-card-about"),
+            card(crate::settings_sections::about_section(
+                panel,
+                theme,
+                Rc::clone(&lens),
+            ))
+            .key("settings-card-about"),
         );
     }
     if let Some(notice) = panel.notice() {

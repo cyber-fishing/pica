@@ -142,6 +142,12 @@ pub(crate) fn panel_view_with_backup<S: WindowHost>(
         .on_key_preview(|state: &mut S, event: &KeyEvent, tx| {
             if matches!(event.key, rune::Key::Escape) {
                 let key = S::event_key(tx).to_owned();
+                let recording = state
+                    .view(Some(key.as_str()))
+                    .is_some_and(|v| v.window.settings_panel.is_recording_shortcut());
+                if recording {
+                    return false;
+                }
                 state.route(&key, |window| {
                     window.window.settings_panel.set_open(false);
                     if window.window.sub.active_surface

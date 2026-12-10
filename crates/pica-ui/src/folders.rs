@@ -1703,7 +1703,7 @@ fn gallery_card<S: 'static>(
         if theme.dark {
             oklch(0.268, 0.008, 255.0)
         } else {
-            theme.paper
+            theme.active_tab
         }
     } else if theme.dark {
         oklch(0.228, 0.006, 255.0)

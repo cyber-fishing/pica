@@ -180,6 +180,99 @@ fn shared_window(key: String) -> SharedWindowSpec<WorkbenchState> {
 
 fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx) -> bool {
     let key = WorkbenchState::event_key(tx).to_owned();
+
+    // Never intercept chords or Escape while a ShortcutRecorder in Settings is recording.
+    if state
+        .windows
+        .get(&key)
+        .is_some_and(|w| w.settings_panel.is_open() && w.settings_panel.is_recording_shortcut())
+    {
+        return false;
+    }
+
+    // 0. Keyboard navigation & Escape dismissal for lightweight popovers / modals.
+    if !event.mods.cmd && !event.mods.ctrl && !event.mods.alt && !event.mods.logo {
+        if matches!(event.key, Key::Escape)
+            && let Some(w) = state.windows.get_mut(&key)
+        {
+            if w.sub.tab_context_menu.take().is_some()
+                || w.sub.tab_overflow_open.take().is_some()
+                || w.sub.location_siblings.take().is_some()
+                || w.sub.quickfix_popover.take().is_some()
+                || w.sub.definition_popover.take().is_some()
+                || w.sub.move_to_workspace_modal.take().is_some()
+            {
+                return true;
+            }
+        }
+        if state
+            .windows
+            .get(&key)
+            .is_some_and(|w| w.sub.location_siblings.is_some())
+        {
+            match event.key {
+                Key::Down | Key::Up => {
+                    if let Some(w) = state.windows.get_mut(&key)
+                        && let Some(pop) = w.sub.location_siblings.as_mut()
+                        && !pop.entries.is_empty()
+                    {
+                        let len = pop.entries.len();
+                        pop.selected = if matches!(event.key, Key::Down) {
+                            (pop.selected + 1) % len
+                        } else {
+                            (pop.selected + len - 1) % len
+                        };
+                        tx.scroll_into_view(format!("location-sibling-{}", pop.selected));
+                    }
+                    return true;
+                }
+                Key::Enter | Key::Right => {
+                    let chosen = state.windows.get(&key).and_then(|w| {
+                        let pop = w.sub.location_siblings.as_ref()?;
+                        pop.entries
+                            .get(pop.selected)
+                            .map(|e| (e.rel_path.clone(), e.is_dir))
+                    });
+                    if let Some((rel, is_dir)) = chosen {
+                        if is_dir {
+                            crate::workbench_host::open_location_siblings_popover(
+                                state, &key, &rel, None,
+                            );
+                        } else if matches!(event.key, Key::Enter) {
+                            if let Some(w) = state.windows.get_mut(&key) {
+                                w.sub.location_siblings = None;
+                            }
+                            let _ = crate::workbench_host::open_workspace_path_interactive(
+                                state, &key, &rel, false, tx,
+                            );
+                        }
+                    }
+                    return true;
+                }
+                Key::Backspace | Key::Left => {
+                    let parent = state.windows.get(&key).and_then(|w| {
+                        let pop = w.sub.location_siblings.as_ref()?;
+                        (!pop.dir.is_empty()).then(|| {
+                            pop.dir
+                                .rsplit_once('/')
+                                .map_or_else(String::new, |(p, _)| p.to_owned())
+                        })
+                    });
+                    if let Some(parent_dir) = parent {
+                        crate::workbench_host::open_location_siblings_popover(
+                            state,
+                            &key,
+                            &parent_dir,
+                            None,
+                        );
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+
     let primary = if cfg!(any(target_os = "macos", target_os = "ios")) {
         event.mods.cmd && !event.mods.ctrl
     } else {

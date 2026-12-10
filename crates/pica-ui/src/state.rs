@@ -125,6 +125,8 @@ pub(crate) struct WindowState {
     composition: Option<Composition>,
     pub(crate) status: Option<String>,
     pub(crate) notice: Option<String>,
+    /// Explicit error severity flag for `status` / `notice` (replacing fragile prefix heuristics).
+    pub(crate) status_is_error: bool,
     pub(crate) next_window: u64,
     /// Whether the workspace search section is visible in this window's sidebar.
     pub(crate) search_open: bool,
@@ -238,6 +240,7 @@ impl WindowState {
             composition: None,
             status: None,
             notice: None,
+            status_is_error: false,
             next_window: 1,
             search_open: false,
             search_host: SearchHost::new(),
@@ -284,6 +287,17 @@ impl WindowState {
     /// Document currently holding an active IME preedit, if any.
     pub(crate) fn composition_doc(&self) -> Option<DocumentId> {
         self.composition.as_ref().map(|c| c.document)
+    }
+
+    /// Resolves the active [`DocumentId`] in the focused split pane, falling back
+    /// to `self.pane.tabs().active()` for single-pane callers.
+    #[must_use]
+    pub(crate) fn active_document_id(&self) -> Option<DocumentId> {
+        match self.sub.dock.active_tab() {
+            Some(crate::dock::PaneTab::Document(id)) => Some(*id),
+            Some(_) => None,
+            None => self.pane.tabs().active(),
+        }
     }
 
     /// Resolves the independent [`PaneId`] for `id` in the focused split pane,

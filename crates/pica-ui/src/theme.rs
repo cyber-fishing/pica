@@ -648,7 +648,7 @@ impl WorkbenchTheme {
         style.line = self.ink.alpha(0.55);
         style.cluster_fill = self.sunken;
         style.font = TextStyle::new(13.0, 420.0).lh(18.0);
-        style.max_width = max_width.max(240.0);
+        style.max_width = max_width.max(160.0);
         style
     }
 
@@ -664,9 +664,9 @@ impl WorkbenchTheme {
 /// quick open, popovers, dialogs).
 #[must_use]
 pub(crate) fn frosted_surface(element: El, theme: WorkbenchTheme, radius: f32) -> El {
-    let tint = theme.raised.alpha(if theme.dark { 0.88 } else { 0.92 });
+    let tint = theme.raised.alpha(if theme.dark { 0.95 } else { 0.97 });
     element
-        .backdrop_blur(14.0)
+        .backdrop_blur(20.0)
         .fill(tint)
         .radius(radius)
         .border(1.0, theme.rule.alpha(0.85))

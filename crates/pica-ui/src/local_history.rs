@@ -765,6 +765,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
+                .pr(14.0)
                 .scroll(ScrollSpec::default())
                 .scroll_edge_fade(10.0)
                 .child(rail_rows)
@@ -896,10 +897,10 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
             .key("local-history-dialog")
             .role("dialog")
             .label(tr("history.title"))
-            .w(920.0)
-            .max_w(960.0)
-            .h(580.0)
-            .max_h(620.0)
+            .w_full()
+            .max_w(920.0)
+            .h_full()
+            .max_h(580.0)
             .clip_rounded(10.0)
             .transition(modal_transition)
             .on_key(move |s: &mut S, ev: &KeyEvent, tx| {
@@ -929,6 +930,8 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
         .label(tr("history.title"))
         .w_full()
         .h_full()
+        .px(20.0)
+        .py(20.0)
         .absolute(0.0, 0.0)
         .fill(theme.kit().c.scrim)
         .center()
@@ -946,9 +949,9 @@ fn build_history_hunk_card<S: 'static>(
 ) -> El {
     let ops = diff_editorial_tokens(hunk.before.trim_end(), hunk.after.trim_end());
     let del_color = theme.error;
-    let ins_color = theme.accent;
+    let ins_color = theme.saved;
     let del_bg = theme.error.alpha(if theme.dark { 0.16 } else { 0.11 });
-    let ins_bg = theme.accent.alpha(if theme.dark { 0.15 } else { 0.10 });
+    let ins_bg = theme.saved.alpha(if theme.dark { 0.16 } else { 0.11 });
     let diff_font = TextStyle::new(13.0, 400.0).lh(21.0);
 
     let mut header = row()

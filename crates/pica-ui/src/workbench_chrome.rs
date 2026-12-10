@@ -742,7 +742,8 @@ fn render_dock_pane(
             let mut label_row = row()
                 .role("tab")
                 .checked(is_tab_active)
-                .shrink()
+                .grow(1.0)
+                .min_w(0.0)
                 .gap(5.0)
                 .items_center()
                 .on_press_tx(move |s: &mut WorkbenchState, tx| {
@@ -796,12 +797,19 @@ fn render_dock_pane(
                 })
                 .child(text(title).font(title_font).color(tc.label).truncate());
             if dirty {
-                label_row = label_row.child(el().size(5.0, 5.0).radius(3.0).fill(theme.accent));
+                label_row = label_row.child(
+                    el().size(5.0, 5.0)
+                        .shrink_by(0.0)
+                        .radius(3.0)
+                        .fill(theme.accent),
+                );
             }
             let mut split_pill = row()
                 .key(format!("{}-tab-{}", slot.key(), tab.tab_key()))
+                .w(148.0)
+                .min_w(72.0)
+                .max_w(180.0)
                 .shrink()
-                .max_w(200.0)
                 .h(25.0)
                 .pl(4.0)
                 .pr(8.0)
@@ -863,6 +871,7 @@ fn render_dock_pane(
                 .role("button")
                 .label(tr("shell.tab_overflow"))
                 .size(22.0, 22.0)
+                .shrink_by(0.0)
                 .center()
                 .radius(4.0)
                 .hover(theme.hover)
@@ -889,6 +898,7 @@ fn render_dock_pane(
                 .role("button")
                 .label(tr("menu.close_pane"))
                 .size(22.0, 22.0)
+                .shrink_by(0.0)
                 .center()
                 .radius(4.0)
                 .hover(theme.hover)
@@ -977,12 +987,28 @@ fn render_dock_pane(
         None => crate::view::workspace_empty_stage_view(state, window_view, window_key, theme),
     };
 
+    let k_layout_pane = window_key.to_owned();
     col()
         .key(format!("{}-content", slot.key()))
         .w_full()
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
+        .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
+            let mut changed = false;
+            if let Some(w) = s.windows.get_mut(&k_layout_pane) {
+                let prev = w
+                    .sub
+                    .dock
+                    .measured_pane_widths
+                    .insert(slot, rect[2])
+                    .unwrap_or(0.0);
+                changed = (prev - rect[2]).abs() > 1.0;
+            }
+            if !changed {
+                tx.live_only();
+            }
+        })
         .on_any_press(move |s: &mut WorkbenchState, _btn, ev, tx| {
             if ev.x >= 0.0
                 && ev.y >= 0.0
@@ -1189,17 +1215,22 @@ fn render_surface(
                 return empty_with_drop();
             };
             let rel_path = window_view.document_path(doc_id).map_or("", |p| p.as_str());
-            let save_state = if window.sub.autosave.is_conflicted(doc_id) {
-                Some(DocumentSaveState::Conflict)
-            } else if window.sub.save_flow.is_saving(doc_id) {
-                Some(DocumentSaveState::Saving)
-            } else if let Some(err) = window.sub.save_errors.get(&doc_id) {
-                Some(DocumentSaveState::Failed(err.clone()))
-            } else if window_view.document_is_dirty(doc_id).unwrap_or(false) {
-                Some(DocumentSaveState::Unsaved)
-            } else {
-                Some(DocumentSaveState::Saved)
-            };
+            let is_focused = pane_slot.is_none_or(|s| s == window.sub.dock.active_pane);
+            let conflict_banner_visible = is_focused
+                && window.sub.autosave.is_conflicted(doc_id)
+                && !window.sub.hidden_conflict_docs.contains(&doc_id);
+            let save_state =
+                if window.sub.autosave.is_conflicted(doc_id) && !conflict_banner_visible {
+                    Some(DocumentSaveState::Conflict)
+                } else if window.sub.save_flow.is_saving(doc_id) {
+                    Some(DocumentSaveState::Saving)
+                } else if let Some(err) = window.sub.save_errors.get(&doc_id) {
+                    Some(DocumentSaveState::Failed(err.clone()))
+                } else if window_view.document_is_dirty(doc_id).unwrap_or(false) {
+                    Some(DocumentSaveState::Unsaved)
+                } else {
+                    Some(DocumentSaveState::Saved)
+                };
             let is_md = window_view
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
@@ -1217,7 +1248,7 @@ fn render_surface(
                 let proj_ctrl =
                     crate::view::projection_control(window_key, pane_slot, &pfx, proj, theme);
                 if is_focused {
-                    let compact_actions = estimated_pane_width(window) < 560.0;
+                    let compact_actions = estimated_pane_width(window, pane_slot) < 560.0;
                     let formatter_enabled = window
                         .settings_panel
                         .applied_settings()
@@ -1387,18 +1418,22 @@ fn doc_action_toast_view(window_key: &str, kind: DocFlashKind, theme: WorkbenchT
         .child(pill)
 }
 
-fn estimated_pane_width(window: &crate::state::WindowState) -> f32 {
+fn estimated_pane_width(
+    window: &crate::state::WindowState,
+    pane_slot: Option<crate::dock::PaneSlotId>,
+) -> f32 {
     let inspector_w = if outline_inspector_visible(window) {
         window.outline_inspector_width
     } else {
         0.0
     };
-    let sidebar_w = if window.sub.sidebar_collapsed {
+    let sidebar_w = if window.sub.sidebar_collapsed && !window.search_open {
         0.0
     } else {
         window.sub.sidebar_width
     };
-    (window.sub.viewport_width - 42.0 - inspector_w - sidebar_w).max(240.0)
+    let total_main_w = (window.sub.viewport_width - 42.0 - inspector_w - sidebar_w).max(240.0);
+    window.sub.dock.slot_width(pane_slot, total_main_w)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1422,7 +1457,7 @@ fn location_bar_for_path(
         .and_then(|n| n.to_str())
         .unwrap_or("Workspace")
         .to_owned();
-    let pane_width = estimated_pane_width(window);
+    let pane_width = estimated_pane_width(window, pane_slot);
     let is_focused = pane_slot.is_none_or(|s| s == window.sub.dock.active_pane);
     let key_prefix = match pane_slot {
         Some(slot) if !is_focused => format!("{}-", slot.key()),
@@ -1601,10 +1636,11 @@ pub(crate) fn mount_overlays(
         let k_lens = window_key.to_owned();
         let k_act = window_key.to_owned();
         let k_close = window_key.to_owned();
-        if let Some(el) = crate::quick_open::view::<WorkbenchState>(
+        if let Some(el) = crate::quick_open::view_with_width::<WorkbenchState>(
             &window.sub.quick_open,
             theme,
             true,
+            window.sub.viewport_width,
             move |s| {
                 &mut s
                     .windows
@@ -1940,7 +1976,7 @@ pub(crate) fn mount_overlays(
 
     // 10a2. Local History Timeline & Three-View Editorial Diff
     if window.sub.history_ui.open
-        && let Some(doc_id) = window.pane.tabs().active()
+        && let Some(doc_id) = window.active_document_id()
         && let Some(rel_path) = state.workspace.document_path(doc_id)
         && let Some(doc) = state.workspace.document(doc_id)
     {
@@ -1948,8 +1984,7 @@ pub(crate) fn mount_overlays(
         let live_text = doc.text().to_string();
         let snapshots = window.sub.local_history.snapshots(rel_path.as_str());
         let read_only = window
-            .pane
-            .pane(doc_id)
+            .active_pane_id(doc_id)
             .and_then(|pid| doc.pane(pid))
             .is_some_and(|p| p.projection() == pica_editor::ProjectionPolicy::Reading);
         let k_dismiss = window_key.to_owned();
@@ -1983,7 +2018,7 @@ pub(crate) fn mount_overlays(
 
     // 10b2. Document Location Breadcrumb Sibling Switcher Popover
     if let Some(popover) = window.sub.location_siblings.as_ref() {
-        overlays.push(location_siblings_popover_view(popover, window_key, theme));
+        mount_location_siblings_popover(popover, window_key, theme, overlays);
     }
 
     // 10c. Discard Recovery Draft Confirmation Dialog
@@ -2190,7 +2225,8 @@ pub(crate) fn mount_overlays(
         && let Some(raw_status) = window.notice.as_deref().or_else(|| window_view.status())
         && !raw_status.starts_with("Saved ")
     {
-        let is_error = raw_status.starts_with("could not")
+        let is_error = window.status_is_error
+            || raw_status.starts_with("could not")
             || raw_status.starts_with("save changes before closing")
             || raw_status.starts_with("Save unsaved changes")
             || raw_status.starts_with("not a Markdown document")
@@ -2237,6 +2273,7 @@ pub(crate) fn mount_overlays(
                         if let Some(w) = s.windows.get_mut(&k_dismiss) {
                             w.status = None;
                             w.notice = None;
+                            w.status_is_error = false;
                         }
                     })
                     .build(&kit)
@@ -2420,7 +2457,7 @@ pub(crate) fn recovery_banner_view(
         return el().key("crash-recovery-banner-empty");
     }
     let kit = theme.kit();
-    let mut rows = col()
+    let rows = col()
         .key("crash-recovery-banner")
         .role("region")
         .label(tr("status.notice_kind_recovery"))
@@ -2442,6 +2479,13 @@ pub(crate) fn recovery_banner_view(
                         .color(theme.ink),
                 ),
         );
+
+    let mut draft_list = col()
+        .w_full()
+        .min_w(0.0)
+        .max_h(168.0)
+        .gap(6.0)
+        .scroll(rune::ScrollSpec::default());
 
     for (idx, draft) in drafts.into_iter().enumerate() {
         let rel = draft.path.as_str().to_owned();
@@ -2465,7 +2509,7 @@ pub(crate) fn recovery_banner_view(
         let rel_res = rel.clone();
         let draft_dis = draft.clone();
 
-        rows = rows.child(
+        draft_list = draft_list.child(
             row()
                 .key(format!("recovery-draft-row-{idx}"))
                 .w_full()
@@ -2524,14 +2568,15 @@ pub(crate) fn recovery_banner_view(
         );
     }
 
-    rows
+    rows.child(draft_list)
 }
 
-fn location_siblings_popover_view(
+fn mount_location_siblings_popover(
     popover: &crate::workbench_host::LocationSiblingPopover,
     window_key: &str,
     theme: WorkbenchTheme,
-) -> El {
+    overlays: &mut Vec<El>,
+) {
     let k_close = window_key.to_owned();
     let k_gallery = window_key.to_owned();
     let dir_gallery = popover.dir.clone();
@@ -2565,7 +2610,12 @@ fn location_siblings_popover_view(
                 .cursor(Cursor::Pointer)
                 .hover_fill(theme.hover)
                 .on_press(move |s: &mut WorkbenchState| {
-                    crate::workbench_host::open_location_siblings_popover(s, &k_up, &parent_dir);
+                    crate::workbench_host::open_location_siblings_popover(
+                        s,
+                        &k_up,
+                        &parent_dir,
+                        None,
+                    );
                 })
                 .child(
                     text("←")
@@ -2636,6 +2686,7 @@ fn location_siblings_popover_view(
     } else {
         for (idx, entry) in popover.entries.iter().enumerate() {
             let is_current = !entry.is_dir && entry.rel_path == popover.active_rel;
+            let is_selected = idx == popover.selected;
             let k_pick = window_key.to_owned();
             let rel = entry.rel_path.clone();
             let is_dir = entry.is_dir;
@@ -2685,15 +2736,19 @@ fn location_siblings_popover_view(
                     .items_center()
                     .radius(6.0)
                     .cursor(Cursor::Pointer)
-                    .fill(if is_current {
+                    .fill(if is_selected {
                         theme.active_tab
+                    } else if is_current {
+                        theme.hover
                     } else {
                         Color::TRANSPARENT
                     })
                     .hover_fill(theme.hover)
                     .on_press_tx(move |s: &mut WorkbenchState, tx| {
                         if is_dir {
-                            crate::workbench_host::open_location_siblings_popover(s, &k_pick, &rel);
+                            crate::workbench_host::open_location_siblings_popover(
+                                s, &k_pick, &rel, None,
+                            );
                         } else {
                             if let Some(w) = s.windows.get_mut(&k_pick) {
                                 w.sub.location_siblings = None;
@@ -2747,8 +2802,8 @@ fn location_siblings_popover_view(
             .key("location-sibling-popover")
             .role("dialog")
             .label(popover.heading.clone())
-            .w(340.0)
-            .max_w(380.0)
+            .w(320.0)
+            .max_w(360.0)
             .clip_rounded(10.0)
             .on_press_tx(|_s: &mut WorkbenchState, tx| {
                 tx.live_only();
@@ -2766,19 +2821,26 @@ fn location_siblings_popover_view(
             ),
         theme,
         10.0,
-    );
+    )
+    .anchored_fit(
+        &popover.anchor_key,
+        rune::Side::Bottom,
+        rune::Align::Start,
+        4.0,
+    )
+    .anchored_margin(8.0);
 
-    col()
-        .key("location-sibling-backdrop")
-        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .items_center()
-        .pt(78.0)
-        .on_press(move |s: &mut WorkbenchState| {
-            if let Some(w) = s.windows.get_mut(&k_close) {
-                w.sub.location_siblings = None;
-            }
-        })
-        .child(card)
+    overlays.push(
+        col()
+            .key("location-sibling-backdrop")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .on_press(move |s: &mut WorkbenchState| {
+                if let Some(w) = s.windows.get_mut(&k_close) {
+                    w.sub.location_siblings = None;
+                }
+            }),
+    );
+    overlays.push(card);
 }
 
 fn move_to_workspace_modal_view(
@@ -2976,8 +3038,8 @@ fn move_to_workspace_modal_view(
         .key("move-to-workspace-modal")
         .role("dialog")
         .label(tr("shell.move_modal_title"))
-        .w(480.0)
-        .max_w(540.0)
+        .w_full()
+        .max_w(480.0)
         .padding(22.0)
         .gap(14.0)
         .radius(12.0)
@@ -3545,8 +3607,10 @@ fn mount_tab_context_menu_overlay(
         ));
     }
 
+    let viewport_h = window.last_window_size.map_or(760.0, |sz| sz[1]);
+    let max_y = (viewport_h - 290.0).max(40.0);
     let x = ctx.pos[0].clamp(8.0, (window.sub.viewport_width - 220.0).max(8.0));
-    let y = ctx.pos[1].clamp(40.0, 520.0);
+    let y = ctx.pos[1].clamp(40.0, max_y);
     let k_bg = window_key.to_owned();
     overlays.push(
         col()
@@ -3577,17 +3641,19 @@ fn mount_tab_overflow_overlay(
         return;
     };
     let active_tab = pane.active_tab();
-    let mut list = col()
-        .key("tab-overflow-menu")
-        .role("menu")
-        .label(tr("shell.tab_overflow"))
-        .w(240.0)
+    let anchor_key = if window.sub.dock.pane_count() > 1 {
+        format!("{}-tab-overflow", slot.key())
+    } else {
+        "tab-overflow-btn".to_owned()
+    };
+    let mut rows = col()
+        .w_full()
+        .min_w(0.0)
+        .max_h(320.0)
         .padding(4.0)
+        .pr(10.0)
         .gap(2.0)
-        .radius(8.0)
-        .fill(theme.raised)
-        .border(1.0, theme.rule)
-        .shadow(6.0, 20.0, Color::BLACK.alpha(0.24));
+        .scroll(rune::ScrollSpec::default());
 
     for (idx, (_h, tab)) in pane.ordered_tabs().into_iter().enumerate() {
         let is_active = active_tab == Some(tab);
@@ -3630,10 +3696,38 @@ fn mount_tab_overflow_overlay(
                     .truncate(),
             );
         if dirty {
-            item = item.child(el().size(5.0, 5.0).radius(3.0).fill(theme.accent));
+            item = item.child(
+                el().size(5.0, 5.0)
+                    .shrink_by(0.0)
+                    .radius(3.0)
+                    .fill(theme.accent),
+            );
         }
-        list = list.child(item);
+        rows = rows.child(item);
     }
+
+    let list = crate::theme::frosted_surface(
+        col()
+            .key("tab-overflow-menu")
+            .role("menu")
+            .label(tr("shell.tab_overflow"))
+            .w(240.0)
+            .clip_rounded(8.0)
+            .child(
+                rune_kit::scroll_bar(
+                    &theme.kit(),
+                    "tab-overflow-scroll",
+                    "tab-overflow-scrollbar",
+                    rows,
+                )
+                .w_full()
+                .max_h(320.0),
+            ),
+        theme,
+        8.0,
+    )
+    .anchored_fit(anchor_key, rune::Side::Bottom, rune::Align::End, 4.0)
+    .anchored_margin(8.0);
 
     let k_bg = window_key.to_owned();
     overlays.push(
@@ -3642,15 +3736,11 @@ fn mount_tab_overflow_overlay(
             .absolute(0.0, 0.0)
             .w_full()
             .h_full()
-            .items_start()
-            .justify_end()
-            .pr(16.0)
-            .pt(44.0)
             .on_press(move |s: &mut WorkbenchState| {
                 if let Some(w) = s.windows.get_mut(&k_bg) {
                     w.sub.tab_overflow_open = None;
                 }
-            })
-            .child(list),
+            }),
     );
+    overlays.push(list);
 }

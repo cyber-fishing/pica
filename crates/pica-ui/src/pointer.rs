@@ -285,33 +285,40 @@ enum LeafHit {
 /// Returns `true` when `key` belongs to an interactive widget or floating
 /// overlay sitting above a document leaf that owns its own pointer clicks.
 fn is_opaque_above_leaf(key: &str) -> bool {
-    key.starts_with("inline-math-")
-        || key.starts_with("heading-level-")
-        || key.starts_with("source-line-gutter-")
-        || key.starts_with("code-line-gutter-")
-        || key.starts_with("math-eq-num-")
-        || key.starts_with("footnote-ref-")
-        || key.starts_with("glossary-term-")
-        || key.starts_with("glossary-card-")
-        || key.starts_with("glossary-toggle-")
-        || key.starts_with("glossary-edit-")
-        || key.starts_with("definition-popover")
-        || key.starts_with("code-copy-btn-")
-        || key.starts_with("math-live-preview-")
-        || key.starts_with("agent-hunk-")
-        || key.starts_with("agent-inline-")
-        || key.starts_with("task-checkbox-")
-        || key.starts_with("rich-table-")
-        || key.starts_with("table-")
-        || key.starts_with("diag-squiggle-")
-        || key.starts_with("media-")
-        || key.starts_with("command-palette")
-        || key.starts_with("quick-open")
-        || key.contains("-scrim")
-        || key.contains("-popover")
-        || key.contains("-menu")
-        || key.contains("-dialog")
-        || key.contains("-modal")
+    let base = key
+        .strip_prefix("pane-")
+        .and_then(|rest| {
+            let (digits, tail) = rest.split_once('-')?;
+            (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(tail)
+        })
+        .unwrap_or(key);
+    base.starts_with("inline-math-")
+        || base.starts_with("heading-level-")
+        || base.starts_with("source-line-gutter-")
+        || base.starts_with("code-line-gutter-")
+        || base.starts_with("math-eq-num-")
+        || base.starts_with("footnote-ref-")
+        || base.starts_with("glossary-term-")
+        || base.starts_with("glossary-card-")
+        || base.starts_with("glossary-toggle-")
+        || base.starts_with("glossary-edit-")
+        || base.starts_with("definition-popover")
+        || base.starts_with("code-copy-btn-")
+        || base.starts_with("math-live-preview-")
+        || base.starts_with("agent-hunk-")
+        || base.starts_with("agent-inline-")
+        || base.starts_with("task-checkbox-")
+        || base.starts_with("rich-table-")
+        || base.starts_with("table-")
+        || base.starts_with("diag-squiggle-")
+        || base.starts_with("media-")
+        || base.starts_with("command-palette")
+        || base.starts_with("quick-open")
+        || base.contains("-scrim")
+        || base.contains("-popover")
+        || base.contains("-menu")
+        || base.contains("-dialog")
+        || base.contains("-modal")
 }
 
 /// Walks `picks` topmost-first and returns the first document `leaf-*` unless
@@ -388,15 +395,15 @@ fn resolve_ready_inline_math<S: WindowHost>(
     let Some(leaf) = find_matching_leaf(&block, leaf_hit) else {
         return Vec::new();
     };
-    if reveal.iter().any(|r| {
-        if r.start == r.end {
-            r.start >= leaf.range.start && r.start <= leaf.range.end
-        } else {
-            r.start < leaf.range.end && r.end > leaf.range.start
-        }
-    }) {
-        return Vec::new();
-    }
+    let span_revealed = |span: &Range<BufferOffset>| -> bool {
+        reveal.iter().any(|r| {
+            if r.start == r.end {
+                r.start >= span.start && r.start <= span.end
+            } else {
+                r.start < span.end && r.end > span.start
+            }
+        })
+    };
     let theme = crate::settings_host::applied_theme(&view, view.window.last_system_dark.get());
     let sheet = crate::settings_host::applied_stylesheet(&view, view.window.last_system_dark.get());
     let scale = view.window.display_scale.max(1.0);
@@ -414,6 +421,9 @@ fn resolve_ready_inline_math<S: WindowHost>(
     let mut replaced: Vec<Range<BufferOffset>> = inline_math_spans(document.text(), &raw_runs)
         .into_iter()
         .filter_map(|sp| {
+            if !policy.is_read_only() && span_revealed(&sp.range) {
+                return None;
+            }
             let body_src = document.text().slice(sp.body).to_string();
             state
                 .math_inline_ready(&body_src, math_size, theme, scale)
@@ -421,23 +431,29 @@ fn resolve_ready_inline_math<S: WindowHost>(
         })
         .collect();
     // Footnote references (`[^id]`) are also replaced inline by superscript pills in
-    // unrevealed rendered leaves; skip those exact buffer spans so pointer offsets match.
+    // unrevealed rendered spans; skip those exact buffer spans so pointer offsets match.
     let mut fn_run: Option<Range<BufferOffset>> = None;
     for r in &leaf.runs {
         if r.style.contains(pica_editor::RunStyle::FOOTNOTE_REF) {
             match &mut fn_run {
                 Some(cur) if cur.end == r.range.start => cur.end = r.range.end,
                 Some(cur) => {
-                    replaced.push(cur.clone());
+                    if policy.is_read_only() || !span_revealed(cur) {
+                        replaced.push(cur.clone());
+                    }
                     *cur = r.range.clone();
                 }
                 None => fn_run = Some(r.range.clone()),
             }
-        } else if let Some(cur) = fn_run.take() {
+        } else if let Some(cur) = fn_run.take()
+            && (policy.is_read_only() || !span_revealed(&cur))
+        {
             replaced.push(cur);
         }
     }
-    if let Some(cur) = fn_run {
+    if let Some(cur) = fn_run
+        && (policy.is_read_only() || !span_revealed(&cur))
+    {
         replaced.push(cur);
     }
     replaced.sort_by_key(|r| r.start.get());

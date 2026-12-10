@@ -1884,11 +1884,20 @@ pub(crate) fn block_math_element_styled_numbered(
     let bg = mb
         .background
         .unwrap_or_else(|| theme.sunken.alpha(if theme.dark { 0.52 } else { 0.38 }));
-    let tag_slot_w = if eq_label.is_some() { 48.0 } else { 0.0 };
     let build_numbered_row = |center_child: El| -> El {
+        let scroll_lane = row()
+            .grow(1.0)
+            .min_w(0.0)
+            .items_center()
+            .scroll_x()
+            .child(el().grow(1.0).min_w(0.0))
+            .child(center_child)
+            .child(el().grow(1.0).min_w(0.0));
         if let Some(tag) = eq_label {
+            let approx_tag_w = ((tag.chars().count() as f32) * 7.6 + 8.0).clamp(44.0, 128.0);
             let mut tag_el = row()
-                .w(tag_slot_w)
+                .min_w(44.0)
+                .max_w(128.0)
                 .shrink_by(0.0)
                 .justify_end()
                 .items_center()
@@ -1896,6 +1905,7 @@ pub(crate) fn block_math_element_styled_numbered(
                     text(tag.to_owned())
                         .font(rune::TextStyle::new(12.5, 440.0).lh(16.0).mono())
                         .color(theme.muted.alpha(0.88))
+                        .truncate()
                         .a11y_hidden(),
                 );
             if let Some(k) = eq_key {
@@ -1906,25 +1916,11 @@ pub(crate) fn block_math_element_styled_numbered(
                 .min_w(0.0)
                 .items_center()
                 .gap(6.0)
-                .child(el().w(tag_slot_w).shrink_by(0.0))
-                .child(
-                    row()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .justify_center()
-                        .items_center()
-                        .scroll_x()
-                        .child(center_child),
-                )
+                .child(el().w(approx_tag_w).shrink())
+                .child(scroll_lane)
                 .child(tag_el)
         } else {
-            row()
-                .w_full()
-                .min_w(0.0)
-                .justify_center()
-                .items_center()
-                .scroll_x()
-                .child(center_child)
+            scroll_lane
         }
     };
     match store.lookup(&key) {
@@ -2039,8 +2035,8 @@ pub(crate) fn inline_math_box_sized(
     let key = MathKey::new(trimmed, false, font_size, color, scale);
     match store.lookup(&key) {
         Slot::Ready(raster) => {
-            let w = raster.width.max(4.0);
-            let h = raster.height.max(10.0);
+            let w = raster.width.max(1.0);
+            let h = raster.height.max(1.0);
             let baseline = raster.baseline.clamp(0.0, h);
             let element = el()
                 .role("img")

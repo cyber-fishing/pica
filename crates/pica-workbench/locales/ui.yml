@@ -5411,3 +5411,34 @@ workspace_clean:
   toast_none:
     en: "Workspace is already clean — no empty folders found."
     zh-CN: "没有发现空文件夹，目录结构已整洁。"
+
+callout:
+  note:
+    en: "Note"
+    zh-CN: "提示"
+  tip:
+    en: "Tip"
+    zh-CN: "技巧"
+  important:
+    en: "Important"
+    zh-CN: "重要"
+  warning:
+    en: "Warning"
+    zh-CN: "警告"
+  caution:
+    en: "Caution"
+    zh-CN: "注意"
+
+comparison:
+  mode_unified:
+    en: "Unified"
+    zh-CN: "合并对比"
+  mode_split:
+    en: "Split"
+    zh-CN: "左右对比"
+  prev_page:
+    en: "Prev"
+    zh-CN: "上一页"
+  next_page:
+    en: "Next"
+    zh-CN: "下一页"

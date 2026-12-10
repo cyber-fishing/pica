@@ -940,11 +940,7 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         .radius(sheet.table.radius)
         .clip_rounded(sheet.table.radius);
 
-    if total_min_w > 680.0 {
-        table = table.child(el().w_full().scroll_x().child(grid));
-    } else {
-        table = table.child(grid);
-    }
+    table = table.child(el().w_full().min_w(0.0).scroll_x().child(grid));
 
     // Mount floating anchored trigger (`El::anchored_fit`) and `rune_kit::Menu` in `overlay_layer`.
     if show_ops_menu && let Some(layer) = overlay_layer {
@@ -1227,7 +1223,7 @@ fn build_cell<S: 'static>(
     } else if insert_right {
         cell = cell.border_sides([0.0, INSERT_PREVIEW_BAR_PT, 0.0, 0.0], theme.accent);
     } else if is_active {
-        cell = cell.border(1.5, focus_color(theme));
+        cell = cell.outline(1.5, -1.5, focus_color(theme));
     }
 
     if let Some(edit) = cell_edit {

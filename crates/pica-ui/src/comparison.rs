@@ -54,8 +54,7 @@ pub(crate) struct ComparisonDialog {
     open: bool,
     kind: Option<ComparisonKind>,
     path_label: String,
-    disk_chunks: Vec<String>,
-    mine_chunks: Vec<String>,
+    pages: Vec<FileDiff>,
     page: usize,
     diff_state: DiffState,
 }
@@ -74,8 +73,7 @@ impl ComparisonDialog {
             open: false,
             kind: None,
             path_label: String::new(),
-            disk_chunks: Vec::new(),
-            mine_chunks: Vec::new(),
+            pages: Vec::new(),
             page: 0,
             diff_state: DiffState::new(Vec::new()),
         }
@@ -87,7 +85,9 @@ impl ComparisonDialog {
         self.open
     }
 
-    /// Opens the comparison dialog comparing `disk_text` (Old) vs `mine_text` (New).
+    /// Opens the comparison dialog comparing `disk_text` (Old) vs `mine_text` (New),
+    /// computing an aligned full-document diff first and paginating aligned hunks/lines
+    /// so line insertions on Page 1 never desynchronize Page 2+.
     pub(crate) fn open(
         &mut self,
         kind: ComparisonKind,
@@ -98,8 +98,7 @@ impl ComparisonDialog {
         self.open = true;
         self.kind = Some(kind);
         self.path_label = path_label;
-        self.disk_chunks = chunk_chars(disk_text, PAGE_CHAR_LIMIT);
-        self.mine_chunks = chunk_chars(mine_text, PAGE_CHAR_LIMIT);
+        self.pages = build_aligned_diff_pages(&self.path_label, disk_text, mine_text);
         self.page = 0;
         self.rebuild_page_diff();
     }
@@ -108,12 +107,13 @@ impl ComparisonDialog {
     pub(crate) fn close(&mut self) {
         self.open = false;
         self.kind = None;
+        self.pages.clear();
     }
 
     /// Number of comparison pages.
     #[must_use]
     pub(crate) fn page_count(&self) -> usize {
-        self.disk_chunks.len().max(self.mine_chunks.len()).max(1)
+        self.pages.len().max(1)
     }
 
     /// Navigates to page `index` (0-based, clamped).
@@ -131,12 +131,105 @@ impl ComparisonDialog {
     }
 
     fn rebuild_page_diff(&mut self) {
-        let old = self.disk_chunks.get(self.page).map_or("", String::as_str);
-        let new = self.mine_chunks.get(self.page).map_or("", String::as_str);
         let mode = self.diff_state.mode();
-        let file = FileDiff::from_texts(&self.path_label, old, new);
-        self.diff_state = DiffState::new(vec![file]);
+        let files = self
+            .pages
+            .get(self.page)
+            .cloned()
+            .into_iter()
+            .collect::<Vec<_>>();
+        self.diff_state = DiffState::new(files);
         self.diff_state.set_mode(mode);
+    }
+}
+
+fn has_pathological_single_line(text: &str) -> bool {
+    text.lines().any(|line| line.len() > 32_768)
+}
+
+fn build_aligned_diff_pages(path_label: &str, disk_text: &str, mine_text: &str) -> Vec<FileDiff> {
+    if has_pathological_single_line(disk_text) || has_pathological_single_line(mine_text) {
+        let disk_chunks = chunk_chars(disk_text, PAGE_CHAR_LIMIT);
+        let mine_chunks = chunk_chars(mine_text, PAGE_CHAR_LIMIT);
+        let count = disk_chunks.len().max(mine_chunks.len()).max(1);
+        return (0..count)
+            .map(|i| {
+                let old = disk_chunks.get(i).map_or("", String::as_str);
+                let new = mine_chunks.get(i).map_or("", String::as_str);
+                FileDiff::from_texts(path_label, old, new)
+            })
+            .collect();
+    }
+
+    let full = FileDiff::from_texts(path_label, disk_text, mine_text);
+    if full.hunks.is_empty() {
+        return vec![full];
+    }
+
+    let mut pages: Vec<FileDiff> = Vec::new();
+    let mut cur_hunks = Vec::new();
+    let mut cur_chars = 0usize;
+
+    for hunk in &full.hunks {
+        let hunk_chars: usize = hunk.lines.iter().map(|l| l.text.chars().count() + 1).sum();
+        if !cur_hunks.is_empty() && cur_chars + hunk_chars > PAGE_CHAR_LIMIT {
+            let mut page_diff = full.clone();
+            page_diff.hunks = std::mem::take(&mut cur_hunks);
+            pages.push(page_diff);
+            cur_chars = 0;
+        }
+        if hunk_chars <= PAGE_CHAR_LIMIT * 2 || hunk.lines.len() <= 24 {
+            cur_chars += hunk_chars;
+            cur_hunks.push(hunk.clone());
+        } else {
+            // Split oversized multi-line hunk into aligned sub-hunks preserving exact line numbers.
+            let mut slice_start = 0usize;
+            while slice_start < hunk.lines.len() {
+                let mut acc = 0usize;
+                let mut end = slice_start;
+                while end < hunk.lines.len() && (end == slice_start || acc < PAGE_CHAR_LIMIT) {
+                    acc += hunk.lines[end].text.chars().count() + 1;
+                    end += 1;
+                }
+                let sub_lines = hunk.lines[slice_start..end].to_vec();
+                let old_start = sub_lines
+                    .iter()
+                    .find_map(|l| l.old)
+                    .unwrap_or(hunk.old_start);
+                let new_start = sub_lines
+                    .iter()
+                    .find_map(|l| l.new)
+                    .unwrap_or(hunk.new_start);
+                let old_count = sub_lines.iter().filter(|l| l.old.is_some()).count() as u32;
+                let new_count = sub_lines.iter().filter(|l| l.new.is_some()).count() as u32;
+                let mut sub = hunk.clone();
+                sub.old_start = old_start;
+                sub.old_count = old_count;
+                sub.new_start = new_start;
+                sub.new_count = new_count;
+                sub.lines = sub_lines;
+
+                if !cur_hunks.is_empty() && cur_chars + acc > PAGE_CHAR_LIMIT {
+                    let mut page_diff = full.clone();
+                    page_diff.hunks = std::mem::take(&mut cur_hunks);
+                    pages.push(page_diff);
+                    cur_chars = 0;
+                }
+                cur_chars += acc;
+                cur_hunks.push(sub);
+                slice_start = end;
+            }
+        }
+    }
+    if !cur_hunks.is_empty() {
+        let mut page_diff = full;
+        page_diff.hunks = cur_hunks;
+        pages.push(page_diff);
+    }
+    if pages.is_empty() {
+        vec![FileDiff::from_texts(path_label, "", "")]
+    } else {
+        pages
     }
 }
 
@@ -214,16 +307,19 @@ pub(crate) fn view<S: 'static>(
                 .truncate(),
         )
         .child(
-            SegmentedControl::new(&["Unified", "Split"], Some(mode_idx))
-                .fit()
-                .on_pick(move |s: &mut S, pick, _tx| {
-                    mode_mut(s).set_mode(if pick == 1 {
-                        DiffMode::Split
-                    } else {
-                        DiffMode::Unified
-                    });
-                })
-                .build(&kit),
+            SegmentedControl::new(
+                &[tr("comparison.mode_unified"), tr("comparison.mode_split")],
+                Some(mode_idx),
+            )
+            .fit()
+            .on_pick(move |s: &mut S, pick, _tx| {
+                mode_mut(s).set_mode(if pick == 1 {
+                    DiffMode::Split
+                } else {
+                    DiffMode::Unified
+                });
+            })
+            .build(&kit),
         );
 
     if total_pages > 1 {
@@ -232,7 +328,7 @@ pub(crate) fn view<S: 'static>(
                 .items_center()
                 .gap(6.0)
                 .child(
-                    Button::new("Prev")
+                    Button::new(tr("comparison.prev_page"))
                         .variant(ButtonVariant::Ghost)
                         .disabled(page == 0)
                         .on_press(move |s: &mut S| {
@@ -246,7 +342,7 @@ pub(crate) fn view<S: 'static>(
                         .color(theme.muted),
                 )
                 .child(
-                    Button::new("Next")
+                    Button::new(tr("comparison.next_page"))
                         .variant(ButtonVariant::Ghost)
                         .disabled(page + 1 >= total_pages)
                         .on_press(move |s: &mut S| {
@@ -367,5 +463,36 @@ mod tests {
         assert_eq!(dlg.page_count(), 1);
         dlg.set_mode(DiffMode::Split);
         assert_eq!(dlg.diff_state.mode(), DiffMode::Split);
+
+        // Multi-page aligned diff: inserting 40 lines at the top of a large file
+        // must keep tail edits aligned instead of fabricating bogus diffs on page 2.
+        let shared_middle: String = (0..250)
+            .map(|i| format!("unchanged shared paragraph line number {i:04}\n"))
+            .collect();
+        let disk_large = format!("header\n{shared_middle}tail: old value\n");
+        let inserted_top: String = (0..40)
+            .map(|i| format!("inserted top line {i:02}\n"))
+            .collect();
+        let mine_large = format!("header\n{inserted_top}{shared_middle}tail: new value\n");
+        dlg.open(
+            ComparisonKind::CrashRecovery {
+                path: "large.md".to_owned(),
+            },
+            "large.md".to_owned(),
+            &disk_large,
+            &mine_large,
+        );
+        let last_hunk = dlg
+            .pages
+            .last()
+            .and_then(|p| p.hunks.last())
+            .expect("tail hunk");
+        assert!(
+            last_hunk
+                .lines
+                .iter()
+                .any(|l| l.text.contains("tail: new value")),
+            "last aligned hunk must isolate the true tail edit"
+        );
     }
 }

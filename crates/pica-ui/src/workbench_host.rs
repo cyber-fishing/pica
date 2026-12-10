@@ -217,12 +217,16 @@ pub(crate) struct LocationSiblingEntry {
 pub(crate) struct LocationSiblingPopover {
     /// Target workspace-relative directory (`""` = workspace root).
     pub(crate) dir: String,
+    /// Rune element key of the breadcrumb trigger that anchored this popover.
+    pub(crate) anchor_key: String,
     /// Human-readable directory heading.
     pub(crate) heading: String,
     /// Cached direct children of `dir` (folders first, then notes).
     pub(crate) entries: Vec<LocationSiblingEntry>,
     /// Currently active workspace-relative path (highlighted with checkmark).
     pub(crate) active_rel: String,
+    /// Keyboard-highlighted row index (`Up` / `Down` / `Enter`).
+    pub(crate) selected: usize,
 }
 
 /// Recently modified Markdown note entry displayed on the Empty Workspace Stage.
@@ -1210,7 +1214,7 @@ pub(crate) fn poll_all(
                         tray_workspaces.push((entry.path.clone(), false));
                     }
                 }
-                let locale_tag = format!("{:?}", applied.general.language);
+                let locale_tag = state.app.locale.tag().to_owned();
                 state.app.tray.sync(
                     applied.general.show_tray_icon,
                     state.isolated,
@@ -1375,7 +1379,7 @@ pub(crate) fn poll_all(
                             .map(|(id, _)| id);
                         let mut applied = false;
                         if let Some(id) = doc_id {
-                            let pane_id = window.pane.pane(id);
+                            let pane_id = window.active_pane_id(id);
                             let was_dirty = state
                                 .workspace
                                 .document(id)
@@ -1626,7 +1630,7 @@ pub(crate) fn poll_all(
         {
             let rev_u64 = rev.get();
             if let Some(doc) = state.workspace.document(id)
-                && let Some(pane_id) = window.pane.pane(id)
+                && let Some(pane_id) = window.active_pane_id(id)
                 && let Some(pane) = doc.pane(pane_id)
             {
                 if note_media_enabled && let Some(path) = active_path.as_ref() {
@@ -1703,7 +1707,10 @@ pub(crate) fn poll_all(
         if window.sub.active_surface == ActiveSurface::Document
             && window.sub.files_panel.active_path() != active_path.as_ref()
         {
-            window.sub.files_panel.set_active(active_path.clone());
+            window
+                .sub
+                .files_panel
+                .set_active_in_session(active_path.clone(), &state.workspace);
             changed = true;
         }
 
@@ -2114,46 +2121,52 @@ pub(crate) fn poll_all(
             changed = true;
         }
 
-        // Background media import completions.
+        // Background media import completions (deferred cleanly while IME preedit is active).
+        let mut ready_batches = Vec::new();
+        if window.composition_doc().is_none() {
+            ready_batches.extend(window.sub.media_import.take_deferred());
+        }
         for event in window.sub.media_import.drain() {
             changed = true;
             if let ImportEvent::Finished(batch) = event {
-                let ts = crate::state::monotonic_now_timestamp();
-                if let Some(doc) = state.workspace.document_mut(batch.document) {
-                    match commit_imported_references(
-                        doc,
-                        batch.pane,
-                        batch.track,
-                        &batch.stored,
-                        ts,
-                    ) {
-                        Ok(_) => {
-                            window
-                                .sub
-                                .problems
-                                .notify_document_changed(Some(batch.document), &state.workspace);
-                            window.sub.files_panel.sync_open_documents(&state.workspace);
-                        }
-                        Err(err) => {
-                            deferred_toasts.push(ToastItem {
-                                severity: ToastSeverity::Warning,
-                                title: err,
-                                description: None,
-                                action: None,
-                                duration_secs: None,
-                            });
-                        }
+                if window.composition_doc() == Some(batch.document) {
+                    window.sub.media_import.defer_insertion(batch);
+                } else {
+                    ready_batches.push(batch);
+                }
+            }
+        }
+        for batch in ready_batches {
+            changed = true;
+            let ts = crate::state::monotonic_now_timestamp();
+            if let Some(doc) = state.workspace.document_mut(batch.document) {
+                match commit_imported_references(doc, batch.pane, batch.track, &batch.stored, ts) {
+                    Ok(_) => {
+                        window
+                            .sub
+                            .problems
+                            .notify_document_changed(Some(batch.document), &state.workspace);
+                        window.sub.files_panel.sync_open_documents(&state.workspace);
+                    }
+                    Err(err) => {
+                        deferred_toasts.push(ToastItem {
+                            severity: ToastSeverity::Warning,
+                            title: err,
+                            description: None,
+                            action: None,
+                            duration_secs: None,
+                        });
                     }
                 }
-                for err in batch.errors {
-                    deferred_toasts.push(ToastItem {
-                        severity: ToastSeverity::Error,
-                        title: err,
-                        description: None,
-                        action: None,
-                        duration_secs: None,
-                    });
-                }
+            }
+            for err in batch.errors {
+                deferred_toasts.push(ToastItem {
+                    severity: ToastSeverity::Error,
+                    title: err,
+                    description: None,
+                    action: None,
+                    duration_secs: None,
+                });
             }
         }
 
@@ -3473,8 +3486,8 @@ pub(crate) fn dispatch_action_id(
         actions::TABLE_OPERATIONS_ID => {
             let mut inside_table = false;
             if let Some(window) = state.windows.get_mut(window_key) {
-                if let Some(id) = window.pane.tabs().active()
-                    && let Some(pane_id) = window.pane.pane(id)
+                if let Some(id) = window.active_document_id()
+                    && let Some(pane_id) = window.active_pane_id(id)
                     && let Some(doc) = state.workspace.document(id)
                     && let Some(pane) = doc.pane(pane_id)
                 {
@@ -4197,7 +4210,7 @@ pub(crate) fn dispatch_feishu_action(
             if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
                 state.route(window_key, |w| {
                     if let Some(doc_id) = w.active_document()
-                        && let Some(pane_id) = w.window.pane.pane(doc_id)
+                        && let Some(pane_id) = w.window.active_pane_id(doc_id)
                         && let Some(doc) = w.workspace.document_mut(doc_id)
                     {
                         let end = doc.text().end();
@@ -4446,8 +4459,8 @@ pub(crate) fn dispatch_location_action(
             }
             open_folder_browser(state, window_key, Some(&folder));
         }
-        LocationAction::ToggleSiblings(folder) => {
-            toggle_location_siblings_popover(state, window_key, &folder);
+        LocationAction::ToggleSiblings { dir, anchor_key } => {
+            toggle_location_siblings_popover(state, window_key, &dir, &anchor_key);
         }
         LocationAction::RetrySave => {
             save_active_document_with_feedback(state, window_key, tx);
@@ -4467,12 +4480,13 @@ pub(crate) fn toggle_location_siblings_popover(
     state: &mut WorkbenchState,
     window_key: &str,
     dir: &str,
+    anchor_key: &str,
 ) {
     let already_same = state.windows.get(window_key).is_some_and(|w| {
         w.sub
             .location_siblings
             .as_ref()
-            .is_some_and(|p| p.dir == dir)
+            .is_some_and(|p| p.dir == dir && p.anchor_key == anchor_key)
     });
     if already_same {
         if let Some(w) = state.windows.get_mut(window_key) {
@@ -4480,7 +4494,7 @@ pub(crate) fn toggle_location_siblings_popover(
         }
         return;
     }
-    open_location_siblings_popover(state, window_key, dir);
+    open_location_siblings_popover(state, window_key, dir, Some(anchor_key));
 }
 
 /// Populates and opens the breadcrumb sibling-switcher popover for `dir` (`""` = root).
@@ -4488,11 +4502,12 @@ pub(crate) fn open_location_siblings_popover(
     state: &mut WorkbenchState,
     window_key: &str,
     dir: &str,
+    anchor_key: Option<&str>,
 ) {
     let active_rel = state
         .windows
         .get(window_key)
-        .and_then(|w| w.pane.tabs().active())
+        .and_then(|w| w.active_document_id())
         .and_then(|id| state.workspace.document_path(id))
         .map(|p| p.as_str().to_owned())
         .unwrap_or_default();
@@ -4543,12 +4558,27 @@ pub(crate) fn open_location_siblings_popover(
     } else {
         dir.rsplit('/').next().unwrap_or(dir).to_owned()
     };
+    let selected = entries
+        .iter()
+        .position(|e| !e.is_dir && e.rel_path == active_rel)
+        .unwrap_or(0);
     if let Some(w) = state.windows.get_mut(window_key) {
+        let resolved_anchor = anchor_key
+            .map(str::to_owned)
+            .or_else(|| {
+                w.sub
+                    .location_siblings
+                    .as_ref()
+                    .map(|p| p.anchor_key.clone())
+            })
+            .unwrap_or_else(|| "location-siblings-trigger".to_owned());
         w.sub.location_siblings = Some(LocationSiblingPopover {
             dir: dir.to_owned(),
+            anchor_key: resolved_anchor,
             heading,
             entries,
             active_rel,
+            selected,
         });
     }
 }
@@ -5269,13 +5299,13 @@ pub(crate) fn cycle_embedded_media_player(
     let Some(window) = state.windows.get(window_key) else {
         return false;
     };
-    let Some(id) = window.pane.tabs().active() else {
+    let Some(id) = window.active_document_id() else {
         return false;
     };
     let Some(path) = state.workspace.document_path(id) else {
         return false;
     };
-    let Some(pane_id) = window.pane.pane(id) else {
+    let Some(pane_id) = window.active_pane_id(id) else {
         return false;
     };
     let Some(doc) = state.workspace.document(id) else {
@@ -5326,6 +5356,12 @@ pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowSta
             window.settings_panel.set_open(false);
             window.sub.active_surface = ActiveSurface::Document;
             let _ = window.pane.activate(id);
+            if let Some(p) = window.sub.dock.active() {
+                window.editor_scroll_y.set(p.scroll_y.get());
+                if let Some(rect) = p.scroll_rect.get() {
+                    window.editor_scroll_rect = Some(rect);
+                }
+            }
         }
         PaneTab::Pdf(path) => {
             window.settings_panel.set_open(false);
@@ -5823,7 +5859,7 @@ pub(crate) fn restore_session_state(
                             let anchor =
                                 pica_buffer::BufferOffset::new((pos.anchor as usize).min(len));
                             let head = pica_buffer::BufferOffset::new((pos.head as usize).min(len));
-                            if let Some(pane_id) = w.window.pane.pane(id)
+                            if let Some(pane_id) = w.window.active_pane_id(id)
                                 && let Some(doc_mut) = w.workspace.document_mut(id)
                                 && let Some(pane) = doc_mut.pane_mut(pane_id)
                             {
@@ -6099,7 +6135,7 @@ pub(crate) fn restore_recovery_draft(
     };
 
     let applied = state.route(window_key, |w| {
-        let pane_id = w.window.pane.pane(doc_id);
+        let pane_id = w.window.active_pane_id(doc_id);
         if let Some(doc) = w.workspace.document_mut(doc_id) {
             let end = doc.text().end();
             let rev = doc.revision();
@@ -9489,8 +9525,8 @@ pub(crate) fn handle_history_action(
         }
         HistoryAction::RestoreHunk { live_range, before } => {
             let Some((doc_id, pane_id, read_only)) = state.windows.get(window_key).and_then(|w| {
-                let doc_id = w.pane.tabs().active()?;
-                let pane_id = w.pane.pane(doc_id);
+                let doc_id = w.active_document_id()?;
+                let pane_id = w.active_pane_id(doc_id);
                 let ro = state
                     .workspace
                     .document(doc_id)
@@ -9530,8 +9566,8 @@ pub(crate) fn handle_history_action(
         }
         HistoryAction::RestoreFull(snap_id) => {
             let Some((doc_id, pane_id, read_only)) = state.windows.get(window_key).and_then(|w| {
-                let doc_id = w.pane.tabs().active()?;
-                let pane_id = w.pane.pane(doc_id);
+                let doc_id = w.active_document_id()?;
+                let pane_id = w.active_pane_id(doc_id);
                 let ro = state
                     .workspace
                     .document(doc_id)

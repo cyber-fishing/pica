@@ -40,7 +40,7 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
                     }
                     window.touch_caret(tx.clock());
                     let id = window.active_document()?;
-                    let pane_id = window.window.pane.pane(id)?;
+                    let pane_id = window.window.active_pane_id(id)?;
                     let document = window.workspace.document_mut(id)?;
                     let dir = if up {
                         pica_editor::TableNavigation::Above

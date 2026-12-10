@@ -344,7 +344,7 @@ pub(crate) fn general_section<S: 'static>(
     .placeholder(tr("settings.inbox_directory_placeholder"), theme.muted);
     let inbox_browse = small_button(
         "settings-inbox-browse",
-        tr("shell.open_folder_title"),
+        tr("export.choose"),
         theme,
         move |_host: &mut S, tx| {
             let l = Rc::clone(&inbox_browse_lens);

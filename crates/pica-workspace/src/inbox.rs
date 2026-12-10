@@ -271,7 +271,8 @@ pub fn extract_markdown_headings(content: &str, limit: usize) -> Vec<(u8, String
 }
 
 /// Extracts a concise plain-text preview snippet (up to `max_lines` non-empty
-/// lines after optional frontmatter) for Quick Open's preview pane.
+/// body lines after optional frontmatter, skipping ATX headings and fenced code
+/// delimiters so Quick Open's preview never triple-duplicates titles).
 #[must_use]
 pub fn extract_markdown_preview(content: &str, max_lines: usize) -> String {
     let slice = prefix_at_char_boundary(content, 4096);
@@ -286,10 +287,27 @@ pub fn extract_markdown_preview(content: &str, max_lines: usize) -> String {
         }
     }
     let mut collected = Vec::new();
+    let mut in_fence = false;
     for line in lines {
         let trimmed = line.trim();
+        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+        if (1..=6).contains(&hashes)
+            && trimmed
+                .as_bytes()
+                .get(hashes)
+                .is_some_and(|&b| b == b' ' || b == b'\t')
+        {
+            continue;
+        }
         if trimmed.is_empty() {
-            if !collected.is_empty() {
+            if !collected.is_empty() && collected.last().is_some_and(|s: &String| !s.is_empty()) {
                 collected.push(String::new());
             }
             continue;
@@ -304,13 +322,48 @@ pub fn extract_markdown_preview(content: &str, max_lines: usize) -> String {
 
 fn clean_heading_text(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('#').trim();
-    // Strip common inline Markdown wrappers so titles read cleanly in navigation.
-    trimmed
-        .replace("**", "")
-        .replace("__", "")
-        .replace('`', "")
-        .trim()
-        .to_owned()
+    // Strip common inline Markdown & balanced inline-LaTeX wrappers so titles read cleanly in navigation.
+    let cleaned = trimmed.replace("**", "").replace("__", "").replace('`', "");
+    strip_inline_math_delimiters(&cleaned).trim().to_owned()
+}
+
+fn strip_inline_math_delimiters(input: &str) -> String {
+    if !input.contains('$') {
+        return input.to_owned();
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'$' && (i == 0 || bytes[i - 1] != b'\\') {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'$' {
+                // Skip `$$...$$` delimiter tokens while keeping inner formula readable.
+                if let Some(rel_end) = input[i + 2..].find("$$") {
+                    let inner = input[i + 2..i + 2 + rel_end].trim();
+                    out.push_str(inner);
+                    i += 2 + rel_end + 2;
+                    continue;
+                }
+            } else if let Some(rel_end) = input[i + 1..].find('$') {
+                let inner = &input[i + 1..i + 1 + rel_end];
+                if !inner.is_empty()
+                    && !inner.starts_with(char::is_whitespace)
+                    && !inner.ends_with(char::is_whitespace)
+                {
+                    out.push_str(inner);
+                    i += 1 + rel_end + 1;
+                    continue;
+                }
+            }
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 fn prefix_at_char_boundary(s: &str, max_bytes: usize) -> &str {
@@ -600,6 +653,16 @@ mod tests {
                 (2, "二级".to_owned()),
                 (3, "三级".to_owned()),
             ]
+        );
+
+        let math_title = "# 02 — $x86-64$ 汇编 ($O(1)$) 与 $100 预算\n\n## 第一节\n\n```rust\nlet x = 1;\n```\n\n这里是真正的正文导语。\n";
+        assert_eq!(
+            extract_markdown_title(math_title).as_deref(),
+            Some("02 — x86-64 汇编 (O(1)) 与 $100 预算")
+        );
+        assert_eq!(
+            extract_markdown_preview(math_title, 4),
+            "这里是真正的正文导语。"
         );
     }
 

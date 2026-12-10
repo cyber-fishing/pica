@@ -913,6 +913,7 @@ pub fn view<S: WindowHost>(
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
+        .px(16.0)
         .center()
         .fill(kit.c.scrim)
         .modal(true, {
@@ -944,7 +945,8 @@ pub fn view<S: WindowHost>(
             frosted_surface(
                 col()
                     .key("command-palette-panel")
-                    .w(560.0)
+                    .w_full()
+                    .max_w(560.0)
                     .max_h(460.0)
                     .px(10.0)
                     .py(10.0)
@@ -1039,7 +1041,7 @@ fn command_row<S: WindowHost>(
         .items_center()
         .radius(5.0)
         .fill(if selected {
-            theme.hover
+            theme.active_tab
         } else {
             Color::TRANSPARENT
         })
@@ -1058,7 +1060,11 @@ fn command_row<S: WindowHost>(
         .child(
             text(trailing)
                 .font(theme.detail)
-                .color(if enabled { theme.muted } else { theme.error })
+                .color(if enabled {
+                    theme.muted
+                } else {
+                    theme.muted.alpha(0.72)
+                })
                 .truncate()
                 .a11y_hidden(),
         )

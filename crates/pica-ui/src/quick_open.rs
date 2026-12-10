@@ -571,10 +571,32 @@ fn make_row(
 }
 
 /// Builds the frosted, spring-animated Quick Open overlay when open.
+#[allow(dead_code)]
 pub(crate) fn view<S: 'static>(
     panel: &QuickOpen,
     theme: WorkbenchTheme,
     allow_workspace_search: bool,
+    lens: impl Fn(&mut S) -> &mut QuickOpen + Clone + 'static,
+    on_action: impl Fn(&mut S, QuickOpenAction, &mut Tx) + Clone + 'static,
+    on_close: impl Fn(&mut S, &mut Tx) + Clone + 'static,
+) -> Option<El> {
+    view_with_width(
+        panel,
+        theme,
+        allow_workspace_search,
+        1200.0,
+        lens,
+        on_action,
+        on_close,
+    )
+}
+
+/// Builds the frosted, spring-animated Quick Open overlay adapted to `viewport_width`.
+pub(crate) fn view_with_width<S: 'static>(
+    panel: &QuickOpen,
+    theme: WorkbenchTheme,
+    allow_workspace_search: bool,
+    viewport_width: f32,
     lens: impl Fn(&mut S) -> &mut QuickOpen + Clone + 'static,
     on_action: impl Fn(&mut S, QuickOpenAction, &mut Tx) + Clone + 'static,
     on_close: impl Fn(&mut S, &mut Tx) + Clone + 'static,
@@ -753,17 +775,33 @@ pub(crate) fn view<S: 'static>(
         }
     }
 
-    let preview_pane = build_preview_pane(panel, theme);
+    let show_preview = viewport_width >= 640.0;
+    let preview_pane = show_preview.then(|| build_preview_pane(panel, theme));
 
     let modal_transition = Transition::scale(0.97)
         .combined(Transition::opacity())
         .springs(SpringPair::new(Spring::SNAPPY, Spring::SMOOTH));
 
+    let mut content_row = row().w_full().min_w(0.0).gap(10.0).child(
+        rune_kit::scroll_bar(
+            &theme.kit(),
+            "quick-open-list",
+            "quick-open-scrollbar",
+            list,
+        )
+        .grow(1.0)
+        .min_w(0.0)
+        .max_h(360.0),
+    );
+    if let Some(preview_el) = preview_pane {
+        content_row = content_row.child(preview_el);
+    }
+
     let card = frosted_surface(
         col()
             .key("quick-open-card")
-            .w(760.0)
-            .max_w(840.0)
+            .w_full()
+            .max_w(if show_preview { 760.0 } else { 520.0 })
             .px(12.0)
             .py(12.0)
             .gap(10.0)
@@ -828,24 +866,7 @@ pub(crate) fn view<S: 'static>(
                         panel.schedule_rank();
                     }),
             )
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .gap(10.0)
-                    .child(
-                        rune_kit::scroll_bar(
-                            &theme.kit(),
-                            "quick-open-list",
-                            "quick-open-scrollbar",
-                            list,
-                        )
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .max_h(360.0),
-                    )
-                    .child(preview_pane),
-            ),
+            .child(content_row),
         theme,
         12.0,
     );
@@ -858,6 +879,7 @@ pub(crate) fn view<S: 'static>(
             .absolute(0.0, 0.0)
             .fill(theme.kit().c.scrim)
             .items_center()
+            .px(16.0)
             .pt(72.0)
             .on_press_tx(move |state: &mut S, tx| backdrop_close(state, tx))
             .child(card),

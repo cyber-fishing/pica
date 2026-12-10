@@ -53,7 +53,12 @@ pub(crate) enum LocationAction {
     /// Open the Folder Browser at the clicked ancestor directory (`""` = root).
     OpenFolder(String),
     /// Toggle the frosted sibling-switcher dropdown anchored to a folder path (`""` = root).
-    ToggleSiblings(String),
+    ToggleSiblings {
+        /// Target workspace-relative directory (`""` = root).
+        dir: String,
+        /// Rune element key of the clicked breadcrumb trigger.
+        anchor_key: String,
+    },
     /// Retry saving the active document.
     RetrySave,
     /// Open the read-only Disk Conflict comparison dialog.
@@ -176,11 +181,13 @@ pub(crate) fn view_with_projection<S: 'static>(
                     }
                     accum.push_str(segment);
                     let folder_path = accum.clone();
+                    let crumb_key = format!("{pfx}location-crumb-{idx}");
+                    let crumb_anchor = crumb_key.clone();
                     let cb = on_action.clone();
                     left = left
                         .child(text("/").font(theme.detail).color(slash_color))
                         .child(
-                            el().key(format!("{pfx}location-crumb-{idx}"))
+                            el().key(crumb_key)
                                 .role("button")
                                 .px(5.0)
                                 .py(2.0)
@@ -190,7 +197,10 @@ pub(crate) fn view_with_projection<S: 'static>(
                                 .on_press_tx(move |state: &mut S, tx| {
                                     cb(
                                         state,
-                                        LocationAction::ToggleSiblings(folder_path.clone()),
+                                        LocationAction::ToggleSiblings {
+                                            dir: folder_path.clone(),
+                                            anchor_key: crumb_anchor.clone(),
+                                        },
                                         tx,
                                     );
                                 })
@@ -236,10 +246,12 @@ pub(crate) fn view_with_projection<S: 'static>(
 
     if props.mode == LocationBarMode::Workspace {
         let parent_dir = dirs.join("/");
+        let trig_key = format!("{pfx}location-siblings-trigger");
+        let trig_anchor = trig_key.clone();
         let cb_sib = on_action.clone();
         left = left.child(
             row()
-                .key(format!("{pfx}location-siblings-trigger"))
+                .key(trig_key)
                 .role("button")
                 .label(filename.to_owned())
                 .items_center()
@@ -254,7 +266,10 @@ pub(crate) fn view_with_projection<S: 'static>(
                 .on_press_tx(move |state: &mut S, tx| {
                     cb_sib(
                         state,
-                        LocationAction::ToggleSiblings(parent_dir.clone()),
+                        LocationAction::ToggleSiblings {
+                            dir: parent_dir.clone(),
+                            anchor_key: trig_anchor.clone(),
+                        },
                         tx,
                     );
                 })

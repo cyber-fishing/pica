@@ -1627,7 +1627,6 @@ fn daily_frequency_card(snap: &UsageInsightsSnapshot, theme: WorkbenchTheme) -> 
         .gap(10.0)
         .radius(8.0)
         .fill(theme.sunken)
-        .border(1.0, theme.rule.alpha(0.75))
         .child(
             row()
                 .w_full()
@@ -1754,7 +1753,6 @@ fn media_and_storage_card(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
         .gap(10.0)
         .radius(8.0)
         .fill(theme.sunken)
-        .border(1.0, theme.rule.alpha(0.75))
         .child(
             row()
                 .w_full()
@@ -1951,7 +1949,6 @@ fn media_vault_card<S: 'static>(
         .gap(10.0)
         .radius(8.0)
         .fill(theme.sunken)
-        .border(1.0, theme.rule.alpha(0.75))
         .child(
             row()
                 .w_full()
@@ -2241,7 +2238,6 @@ fn empty_dirs_card<S: 'static>(
         .gap(10.0)
         .radius(8.0)
         .fill(theme.sunken)
-        .border(1.0, theme.rule.alpha(0.75))
         .child(
             row()
                 .w_full()

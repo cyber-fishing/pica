@@ -1236,6 +1236,27 @@ impl FilesPanel {
         self.active = path;
     }
 
+    /// Highlights the active workspace file and, in [`FilesNavMode::DrillDown`],
+    /// automatically scopes `focused_dir` to its parent folder so nested files
+    /// opened via Quick Open, Breadcrumbs, or Search are immediately visible.
+    pub(crate) fn set_active_in_session(
+        &mut self,
+        path: Option<WorkspacePath>,
+        session: &WorkspaceSession,
+    ) {
+        if self.nav_mode == FilesNavMode::DrillDown
+            && let Some(p) = path.as_ref()
+        {
+            let target_dir = p.parent();
+            if self.focused_dir != target_dir {
+                self.focused_dir = target_dir;
+                self.reload_scoped_entries(session);
+            }
+        }
+        self.set_active(path);
+        self.rebuild_row_hidden(session);
+    }
+
     /// Follows the active file: expands collapsed ancestors, selects it, and
     /// returns its visible row index so the host can scroll it into view.
     pub(crate) fn follow_active(
@@ -1271,6 +1292,9 @@ impl FilesPanel {
     ) -> bool {
         let changed = self.tree.set_show_gitignored(show, session);
         if changed {
+            if self.nav_mode == FilesNavMode::DrillDown {
+                self.reload_scoped_entries(session);
+            }
             self.rebuild_row_hidden(session);
         }
         changed
@@ -1283,6 +1307,9 @@ impl FilesPanel {
     ) -> Option<FilesAction> {
         let next = !self.tree.show_gitignored();
         if self.tree.set_show_gitignored(next, session) {
+            if self.nav_mode == FilesNavMode::DrillDown {
+                self.reload_scoped_entries(session);
+            }
             self.rebuild_row_hidden(session);
             Some(FilesAction::GitIgnoreVisibilityChanged(next))
         } else {
@@ -1409,8 +1436,13 @@ impl FilesPanel {
         });
     }
 
-    /// Opens the right-click context menu on blank space (workspace root).
+    /// Opens the right-click context menu on blank space (focused directory or workspace root).
     pub(crate) fn open_root_context_menu(&mut self, point: PointerPress) {
+        let dir = if self.nav_mode == FilesNavMode::DrillDown {
+            self.focused_dir.clone()
+        } else {
+            None
+        };
         self.selected = None;
         self.selected_kind = None;
         self.workspace_menu_open = false;
@@ -1418,7 +1450,7 @@ impl FilesPanel {
             point,
             entry: None,
             entry_kind: None,
-            directory: None,
+            directory: dir,
         });
     }
 
@@ -1452,6 +1484,10 @@ impl FilesPanel {
             && (event.mods.cmd || event.mods.ctrl)
             && !event.mods.alt
             && !event.mods.shift;
+
+        if self.nav_mode == FilesNavMode::DrillDown {
+            return self.handle_key_drill_down(event, plain, mod_backspace, gesture, session);
+        }
 
         match &event.key {
             Key::Up if plain => self.step_nav(
@@ -1501,6 +1537,150 @@ impl FilesPanel {
             {
                 if let Some(path) = self.selected_visible_path() {
                     self.start_delete(path);
+                    (true, Vec::new(), None)
+                } else {
+                    (false, Vec::new(), None)
+                }
+            }
+            Key::Escape if plain => {
+                if self.context_menu.is_some() || self.workspace_menu_open || self.error.is_some() {
+                    self.close_menus();
+                    self.error = None;
+                    (true, Vec::new(), None)
+                } else {
+                    (false, Vec::new(), None)
+                }
+            }
+            _ => (false, Vec::new(), None),
+        }
+    }
+
+    fn handle_key_drill_down(
+        &mut self,
+        event: &KeyEvent,
+        plain: bool,
+        mod_backspace: bool,
+        gesture: FileOpenGesture,
+        session: &WorkspaceSession,
+    ) -> (bool, Vec<FilesAction>, Option<String>) {
+        let cur_idx = self.selected.as_ref().and_then(|sel| {
+            self.scoped_entries
+                .iter()
+                .position(|entry| &entry.path == sel)
+        });
+        let select_scoped =
+            |this: &mut Self, idx: usize| -> (bool, Vec<FilesAction>, Option<String>) {
+                let Some(entry) = this.scoped_entries.get(idx).cloned() else {
+                    return (false, Vec::new(), None);
+                };
+                this.selected = Some(entry.path.clone());
+                this.selected_kind = Some(entry.kind);
+                this.close_menus();
+                let rk = row_key(&entry.path);
+                let mut actions = Vec::new();
+                if gesture == FileOpenGesture::Preview && entry.kind != EntryKind::Directory {
+                    actions.push(FilesAction::PreviewFile(entry.path.as_str().to_owned()));
+                }
+                (true, actions, Some(rk))
+            };
+
+        match &event.key {
+            Key::Up if plain => {
+                if self.scoped_entries.is_empty() {
+                    return (false, Vec::new(), None);
+                }
+                let next = match cur_idx {
+                    Some(i) => i.saturating_sub(1),
+                    None => self.scoped_entries.len() - 1,
+                };
+                select_scoped(self, next)
+            }
+            Key::Down if plain => {
+                if self.scoped_entries.is_empty() {
+                    return (false, Vec::new(), None);
+                }
+                let next = match cur_idx {
+                    Some(i) => (i + 1).min(self.scoped_entries.len() - 1),
+                    None => 0,
+                };
+                select_scoped(self, next)
+            }
+            Key::Home if plain => {
+                if self.scoped_entries.is_empty() {
+                    (false, Vec::new(), None)
+                } else {
+                    select_scoped(self, 0)
+                }
+            }
+            Key::End if plain => {
+                if self.scoped_entries.is_empty() {
+                    (false, Vec::new(), None)
+                } else {
+                    select_scoped(self, self.scoped_entries.len() - 1)
+                }
+            }
+            Key::Right if plain => {
+                if let Some(idx) = cur_idx
+                    && let Some(entry) = self.scoped_entries.get(idx).cloned()
+                    && entry.kind == EntryKind::Directory
+                {
+                    self.drill_into(Some(entry.path), session);
+                    if let Some(first) = self.scoped_entries.first().cloned() {
+                        self.selected = Some(first.path.clone());
+                        self.selected_kind = Some(first.kind);
+                        return (true, Vec::new(), Some(row_key(&first.path)));
+                    }
+                    return (true, Vec::new(), None);
+                }
+                (false, Vec::new(), None)
+            }
+            Key::Left | Key::Backspace if plain && !mod_backspace => {
+                if let Some(prev_dir) = self.focused_dir.clone() {
+                    self.drill_up(session);
+                    self.selected = Some(prev_dir.clone());
+                    self.selected_kind = Some(EntryKind::Directory);
+                    (true, Vec::new(), Some(row_key(&prev_dir)))
+                } else {
+                    (false, Vec::new(), None)
+                }
+            }
+            Key::Enter if plain => {
+                if let Some(idx) = cur_idx
+                    && let Some(entry) = self.scoped_entries.get(idx).cloned()
+                {
+                    if entry.kind == EntryKind::Directory {
+                        self.drill_into(Some(entry.path), session);
+                        if let Some(first) = self.scoped_entries.first().cloned() {
+                            self.selected = Some(first.path.clone());
+                            self.selected_kind = Some(first.kind);
+                        }
+                        (true, Vec::new(), None)
+                    } else {
+                        (
+                            true,
+                            vec![FilesAction::OpenFile(entry.path.as_str().to_owned())],
+                            None,
+                        )
+                    }
+                } else {
+                    (false, Vec::new(), None)
+                }
+            }
+            Key::Function(2) if plain => {
+                if self.selected.is_some() || self.active.is_some() {
+                    self.start_rename_selected();
+                    (true, Vec::new(), None)
+                } else {
+                    (false, Vec::new(), None)
+                }
+            }
+            Key::Delete | Key::Backspace
+                if (event.key == Key::Delete && plain) || mod_backspace =>
+            {
+                if let Some(idx) = cur_idx
+                    && let Some(entry) = self.scoped_entries.get(idx).cloned()
+                {
+                    self.start_delete(entry.path);
                     (true, Vec::new(), None)
                 } else {
                     (false, Vec::new(), None)
@@ -1583,6 +1763,9 @@ impl FilesPanel {
             self.tree.expand(path.clone());
         }
         self.tree.refresh(session);
+        if self.nav_mode == FilesNavMode::DrillDown {
+            self.reload_scoped_entries(session);
+        }
         self.selected = Some(path.clone());
         self.selected_kind = Some(match create.kind {
             CreateKind::Directory => EntryKind::Directory,
@@ -1695,6 +1878,9 @@ impl FilesPanel {
             Ok(actions) => actions,
             Err(error) => {
                 self.tree.refresh(session);
+                if self.nav_mode == FilesNavMode::DrillDown {
+                    self.reload_scoped_entries(session);
+                }
                 self.rebuild_row_hidden(session);
                 let msg = path_error("files.move_failed", "move", &pending.from, &error);
                 self.error = Some(msg.clone());
@@ -1805,6 +1991,9 @@ impl FilesPanel {
             Ok(actions) => actions,
             Err(error) => {
                 self.tree.refresh(session);
+                if self.nav_mode == FilesNavMode::DrillDown {
+                    self.reload_scoped_entries(session);
+                }
                 self.rebuild_row_hidden(session);
                 let msg = path_error("files.move_failed", "move", from, &error);
                 self.error = Some(msg.clone());
@@ -1832,6 +2021,9 @@ impl FilesPanel {
             self.tree.expand_with_ancestors(dir);
         }
         self.tree.refresh(session);
+        if self.nav_mode == FilesNavMode::DrillDown {
+            self.reload_scoped_entries(session);
+        }
         self.rebuild_row_hidden(session);
         match outcome {
             Ok(outcome) => {
@@ -1883,6 +2075,10 @@ impl FilesPanel {
                 }
                 self.close_dialog();
                 self.tree.refresh(session);
+                self.note_titles.remove(delete.path.as_str());
+                if self.nav_mode == FilesNavMode::DrillDown {
+                    self.reload_scoped_entries(session);
+                }
                 self.reload_site_marks(session);
                 self.sync_open_documents(session);
                 self.rebuild_row_hidden(session);
@@ -2011,6 +2207,14 @@ impl FilesPanel {
         match session.apply_rename_references(plan) {
             Ok(changed_documents) => {
                 self.tree.path_renamed(from, &to, session);
+                self.note_titles.remove(from.as_str());
+                self.note_titles.remove(to.as_str());
+                if self.nav_mode == FilesNavMode::DrillDown {
+                    if let Some(fd) = self.focused_dir.take() {
+                        self.focused_dir = Some(fd.rebase(from, &to).unwrap_or(fd));
+                    }
+                    self.reload_scoped_entries(session);
+                }
                 self.selected = self
                     .selected
                     .take()
@@ -2208,12 +2412,17 @@ impl FilesPanel {
                 ))
             })
             .collect();
-        let entries: Vec<(WorkspacePath, EntryKind)> = self
+        let mut entries: Vec<(WorkspacePath, EntryKind)> = self
             .tree
             .rows()
             .iter()
             .map(|r| (r.entry.path.clone(), r.entry.kind))
             .collect();
+        for entry in &self.scoped_entries {
+            if !entries.iter().any(|(p, _)| p == &entry.path) {
+                entries.push((entry.path.clone(), entry.kind));
+            }
+        }
         for (path, kind) in entries {
             let front_matter = if kind == EntryKind::Markdown {
                 open_fm.get(&path).copied().unwrap_or_else(|| {
@@ -2857,23 +3066,38 @@ fn build_tree_region<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         })
         .on_payload_drop(move |s: &mut S, payload: &DragPayload, _pt, tx| {
             if let Some(dragged) = payload.downcast_ref::<DraggedEntry>().cloned() {
-                drop_hooks.run_actions(s, tx, |p, ws| p.move_entry(ws, &dragged.path, None));
+                drop_hooks.run_actions(s, tx, |p, ws| {
+                    let target = if p.nav_mode == FilesNavMode::DrillDown {
+                        p.focused_dir.clone()
+                    } else {
+                        None
+                    };
+                    p.move_entry(ws, &dragged.path, target.as_ref())
+                });
             }
         })
         .on_drop_hover(move |s: &mut S, over: bool, _tx| {
             let p = ed_ext_hover(s).0;
             if over {
-                p.drag_destination = Some((None, true));
-            } else if p
-                .drag_destination
-                .as_ref()
-                .is_some_and(|(t, _)| t.is_none())
-            {
+                let target = if p.nav_mode == FilesNavMode::DrillDown {
+                    p.focused_dir.clone()
+                } else {
+                    None
+                };
+                p.drag_destination = Some((target, true));
+            } else {
                 p.drag_destination = None;
             }
         })
         .on_drop_files(move |s: &mut S, files: &[PathBuf], tx| {
-            ext_drop_hooks.run_actions(s, tx, |p, ws| p.import_external(ws, files, None));
+            ext_drop_hooks.run_actions(s, tx, |p, ws| {
+                let target = if p.nav_mode == FilesNavMode::DrillDown {
+                    p.focused_dir.clone()
+                } else {
+                    None
+                };
+                p.import_external(ws, files, target.as_ref())
+            });
         })
         .child(quick_access)
         .child(list_el)
@@ -3068,7 +3292,7 @@ fn build_drill_down_list<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                 .gap(6.0)
                 .items_center()
                 .radius(6.0)
-                .fill(theme.hover.alpha(0.65))
+                .fill(theme.sunken)
                 .child(
                     row()
                         .key(FILES_DRILL_UP_KEY)
@@ -3334,6 +3558,7 @@ fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
 
     row_el
         .on_press_tx(move |s: &mut S, tx| {
+            tx.focus(FILES_TREE_SCROLL_KEY, false);
             if is_dir {
                 let (p, ws) = ed_click(s);
                 p.drill_into(Some(p_click.clone()), ws);

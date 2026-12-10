@@ -190,6 +190,8 @@ pub(crate) struct DockPane {
     pub projections: BTreeMap<DocumentId, ProjectionPolicy>,
     /// Per-pane vertical scroll offset (independent across split panes).
     pub scroll_y: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Per-pane last measured scroll viewport `[x, y, w, h]`.
+    pub scroll_rect: std::rc::Rc<std::cell::Cell<Option<[f32; 4]>>>,
 }
 
 impl Default for DockPane {
@@ -211,6 +213,7 @@ impl DockPane {
             return_origin: None,
             projections: BTreeMap::new(),
             scroll_y: std::rc::Rc::new(std::cell::Cell::new(0.0)),
+            scroll_rect: std::rc::Rc::new(std::cell::Cell::new(None)),
         }
     }
 
@@ -424,6 +427,8 @@ pub(crate) struct WindowDock {
     pub history: History<NavPlace>,
     /// Recently closed tabs stack (`Mod+Shift+T`).
     pub closed: ClosedStack<ClosedTab>,
+    /// Last measured pixel width of each open pane slot (`{slot.key()}-content`).
+    pub measured_pane_widths: BTreeMap<PaneSlotId, f32>,
 }
 
 impl Default for WindowDock {
@@ -446,6 +451,7 @@ impl WindowDock {
             active_pane: root,
             history: History::new(HISTORY_CAP),
             closed: ClosedStack::new(CLOSED_CAP),
+            measured_pane_widths: BTreeMap::new(),
         }
     }
 
@@ -459,6 +465,25 @@ impl WindowDock {
     #[must_use]
     pub(crate) fn pane_count(&self) -> usize {
         self.panes.len()
+    }
+
+    /// Resolves the logical pixel width of `slot`, preferring Rune's live measured
+    /// slot width and falling back cleanly to `total_main_w / pane_count` on Frame 0.
+    #[must_use]
+    pub(crate) fn slot_width(&self, slot: Option<PaneSlotId>, total_main_w: f32) -> f32 {
+        if let Some(measured) = slot
+            .and_then(|s| self.measured_pane_widths.get(&s).copied())
+            .filter(|w| w.is_finite() && *w >= 120.0)
+        {
+            return measured;
+        }
+        let count = self.pane_count().max(1);
+        if count > 1 {
+            let split_gutters = (count.saturating_sub(1) as f32) * 6.0;
+            ((total_main_w - split_gutters) / count as f32).max(180.0)
+        } else {
+            total_main_w
+        }
     }
 
     /// Whether splitting into an additional pane is allowed (`< MAX_PANES`).
@@ -505,6 +530,7 @@ impl WindowDock {
             return None;
         }
         let removed = self.panes.remove(&target)?;
+        self.measured_pane_widths.remove(&target);
         let _ = self.layout.remove(&target);
         if self.active_pane == target
             && let Some(&next) = self.layout.panes().first()

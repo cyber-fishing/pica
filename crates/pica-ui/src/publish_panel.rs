@@ -490,7 +490,7 @@ impl PublishSidebarState {
             .py(8.0)
             .center_y()
             .gap(8.0)
-            .border(1.0, theme.rule)
+            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
             .child(
                 text(i18n::tr("publish_center.panel"))
                     .font(theme.ui)

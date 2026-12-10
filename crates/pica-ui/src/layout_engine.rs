@@ -447,7 +447,7 @@ impl DocumentStyleSheet {
             has_prose_pill,
             BlockDefaults {
                 color: theme.ink,
-                background: Some(theme.sunken),
+                background: None,
                 accent_color: theme.accent,
                 font_scale: 0.98,
                 line_height: base_lh,

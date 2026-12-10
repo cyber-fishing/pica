@@ -1060,7 +1060,29 @@ where
     S: 'static,
     E: fmt::Display + 'static,
 {
-    let palette = SearchPalette::new(dark);
+    search_view_with_palette(
+        search,
+        SearchPalette::new(dark),
+        search_lens,
+        schedule,
+        open,
+        report,
+    )
+}
+
+/// Builds the workspace search panel styled with an explicit [`SearchPalette`].
+pub fn search_view_with_palette<S, E>(
+    search: &WorkspaceSearch,
+    palette: SearchPalette,
+    search_lens: impl for<'a> Fn(&'a mut S) -> &'a mut WorkspaceSearch + 'static,
+    schedule: impl Fn(&mut S, &mut Tx) + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    report: impl Fn(&mut S, String, &mut Tx) + 'static,
+) -> El
+where
+    S: 'static,
+    E: fmt::Display + 'static,
+{
     let lens: SearchLens<S> = Rc::new(search_lens);
     let schedule: ScheduleAny<S> = Rc::new(schedule);
     let open: OpenAny<S> = Rc::new(move |state, request, tx| {
@@ -1332,9 +1354,34 @@ where
     S: 'static,
     E: fmt::Display + 'static,
 {
-    outline_view_inner(
+    outline_view_with_palette_dynamic(
         outline,
-        dark,
+        SearchPalette::new(dark),
+        math_ctx,
+        refresh,
+        open,
+        report,
+        resolve_entry,
+    )
+}
+
+/// Like [`outline_view_with_math_dynamic`], styled with an explicit [`SearchPalette`].
+pub fn outline_view_with_palette_dynamic<S, E>(
+    outline: &Outline,
+    palette: SearchPalette,
+    math_ctx: Option<OutlineMathContext<'_>>,
+    refresh: impl Fn(&mut S, &mut Tx) + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    report: impl Fn(&mut S, String, &mut Tx) + 'static,
+    resolve_entry: impl Fn(&S, usize, &Tx) -> Option<OpenRequest> + 'static,
+) -> El
+where
+    S: 'static,
+    E: fmt::Display + 'static,
+{
+    outline_view_inner_palette(
+        outline,
+        palette,
         math_ctx,
         refresh,
         open,
@@ -1359,9 +1406,32 @@ where
     S: 'static,
     E: fmt::Display + 'static,
 {
-    let theme = crate::theme::WorkbenchTheme::new(dark);
-    let kit = theme.kit();
-    let palette = SearchPalette::from_theme(theme);
+    outline_view_inner_palette(
+        outline,
+        SearchPalette::new(dark),
+        math_ctx,
+        refresh,
+        open,
+        report,
+        resolve_entry,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn outline_view_inner_palette<S, E>(
+    outline: &Outline,
+    palette: SearchPalette,
+    math_ctx: Option<OutlineMathContext<'_>>,
+    refresh: impl Fn(&mut S, &mut Tx) + 'static,
+    open: impl Fn(&mut S, OpenRequest, &mut Tx) -> Result<DocumentId, E> + 'static,
+    report: impl Fn(&mut S, String, &mut Tx) + 'static,
+    resolve_entry: Option<OutlineResolveAny<S>>,
+) -> El
+where
+    S: 'static,
+    E: fmt::Display + 'static,
+{
+    let kit = crate::theme::WorkbenchTheme::new(palette.dark).kit();
     let refresh: ScheduleAny<S> = Rc::new(refresh);
     let open: OpenAny<S> = Rc::new(move |state, request, tx| {
         open(state, request, tx).map_err(|error| error.to_string())
@@ -1484,7 +1554,8 @@ where
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(8.0)
+        .pl(8.0)
+        .pr(14.0)
         .pt(4.0)
         .pb(14.0)
         .scroll(ScrollSpec::default())

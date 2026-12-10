@@ -1068,7 +1068,7 @@ impl WindowViewMut<'_> {
 
     /// Installs `selections` in the active pane and reports a real change.
     fn replace_selections(&mut self, id: DocumentId, selections: SelectionSet) -> bool {
-        let Some(pane_id) = self.window.pane.pane(id) else {
+        let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
         let Some(document) = self.workspace.document_mut(id) else {
