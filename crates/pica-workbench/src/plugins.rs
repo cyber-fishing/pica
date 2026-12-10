@@ -15,7 +15,7 @@ pub enum PluginCategory {
     Browse,
     /// Single-document export and static site publishing.
     Publishing,
-    /// Git, GitHub, and Feishu sync.
+    /// GitHub account and Feishu online document sync.
     Connections,
     /// Live MCP server and Agent Review Center.
     Agents,
@@ -57,8 +57,6 @@ pub enum WorkbenchPanel {
     Problems,
     /// Agent Review Center (`agent_review`).
     Review,
-    /// Git source control sidebar (`git`).
-    Git,
     /// Static site publish targets sidebar (`site_publishing`).
     Publish,
 }
@@ -89,8 +87,6 @@ pub mod ids {
     pub const MARKDOWN_CHECKS: &str = "markdown_checks";
     /// Note-embedded media import and playback.
     pub const NOTE_MEDIA: &str = "note_media";
-    /// Workspace Git panel.
-    pub const GIT: &str = "git";
     /// GitHub account, repository creation, and HTTPS auth.
     pub const GITHUB: &str = "github";
     /// Agent Review Center and live edit highlights.
@@ -126,7 +122,7 @@ impl PluginDescriptor {
     }
 }
 
-/// Complete catalog of all 17 bundled official plugins.
+/// Complete catalog of all 15 bundled official plugins.
 pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
     PluginDescriptor {
         id: ids::FORMATTER,
@@ -244,15 +240,6 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         ],
     },
     PluginDescriptor {
-        id: ids::GIT,
-        title_key: "settings.plugin_git",
-        description_key: "settings.plugin_git_description",
-        category: PluginCategory::Connections,
-        use_hint_key: "settings.plugin_git_use",
-        panels: &[WorkbenchPanel::Git],
-        actions: &[],
-    },
-    PluginDescriptor {
         id: ids::GITHUB,
         title_key: "settings.plugin_github",
         description_key: "settings.plugin_github_description",
@@ -332,8 +319,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_sixteen_official_plugins_have_valid_unique_ids_and_keys() {
-        assert_eq!(OFFICIAL_PLUGINS.len(), 16);
+    fn all_fifteen_official_plugins_have_valid_unique_ids_and_keys() {
+        assert_eq!(OFFICIAL_PLUGINS.len(), 15);
         let mut ids = std::collections::BTreeSet::new();
         for plugin in OFFICIAL_PLUGINS {
             assert!(ids.insert(plugin.id), "duplicate plugin id {}", plugin.id);
@@ -359,12 +346,13 @@ mod tests {
         let off = PluginSettings::new();
         assert!(panel_available(WorkbenchPanel::Files, &off));
         assert!(!panel_available(WorkbenchPanel::Search, &off));
-        assert!(!panel_available(WorkbenchPanel::Git, &off));
+        assert!(!panel_available(WorkbenchPanel::Publish, &off));
         assert!(action_available(crate::actions::OPEN_SETTINGS_ID, &off));
         assert!(!action_available(crate::actions::EXPORT_DOCUMENT_ID, &off));
 
         let on = all_plugins_enabled();
         assert!(panel_available(WorkbenchPanel::Search, &on));
+        assert!(panel_available(WorkbenchPanel::Publish, &on));
         assert!(action_available(crate::actions::EXPORT_DOCUMENT_ID, &on));
     }
 }

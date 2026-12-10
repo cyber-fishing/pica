@@ -30,8 +30,6 @@ mod find;
 mod folders;
 #[cfg(test)]
 mod full_parity_tests;
-#[allow(dead_code)] // Complete Git panel API surface exercised by unit tests.
-mod git_panel;
 mod github_panel;
 mod i18n;
 mod input;
@@ -74,6 +72,7 @@ mod state;
 #[allow(dead_code)] // Complete status bar, task center, and toast API exercised by unit tests.
 mod status_chrome;
 mod style_customizer;
+mod sync_panel;
 mod theme;
 mod usage_stats;
 mod view;

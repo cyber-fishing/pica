@@ -1,5 +1,5 @@
 //! Full-parity workbench chrome: cross-platform in-window menubar, Activity Bar,
-//! collapsible Sidebar (Files / Outline / Search / Git / Publish), all 7 main
+//! collapsible Sidebar (Files / Outline / Search / Backup & Sync / Publish), all 7 main
 //! surfaces, Status Bar (with Task Center + Notification Center), and unified
 //! root overlay mounting for `rune_kit::root`.
 
@@ -27,15 +27,15 @@ use crate::status_chrome::{
 use crate::theme::{WorkbenchTheme, focus_color};
 use crate::workbench_host::{
     ActiveSurface, SidebarTab, dispatch_comparison_resolution, dispatch_feishu_action,
-    dispatch_files_action, dispatch_folder_action, dispatch_git_action, dispatch_location_action,
-    dispatch_menu_command, dispatch_pdf_action, dispatch_problems_command,
-    dispatch_quick_open_action, dispatch_resource_action, dispatch_result_action,
-    dispatch_review_command, dispatch_status_action, select_sidebar_tab,
+    dispatch_files_action, dispatch_folder_action, dispatch_location_action, dispatch_menu_command,
+    dispatch_pdf_action, dispatch_problems_command, dispatch_quick_open_action,
+    dispatch_resource_action, dispatch_result_action, dispatch_review_command,
+    dispatch_status_action, select_sidebar_tab,
 };
 
 pub(crate) const ACTIVITY_FILES_KEY: &str = "activity-files";
 pub(crate) const ACTIVITY_SEARCH_KEY: &str = "activity-search";
-pub(crate) const ACTIVITY_GIT_KEY: &str = "activity-git";
+pub(crate) const ACTIVITY_SYNC_KEY: &str = "activity-sync";
 pub(crate) const ACTIVITY_PUBLISH_KEY: &str = "activity-publish";
 pub(crate) const ACTIVITY_SETTINGS_KEY: &str = "activity-settings";
 
@@ -49,10 +49,10 @@ static ICON_SEARCH: Icon = Icon {
     view: 16.0,
     body: r#"<circle cx="7" cy="7" r="4.2" stroke="currentColor"/><path d="M10.2 10.2L13.5 13.5" stroke="currentColor" stroke-linecap="round"/>"#,
 };
-static ICON_GIT: Icon = Icon {
-    name: "pica-act-git",
+static ICON_SYNC: Icon = Icon {
+    name: "pica-act-sync",
     view: 16.0,
-    body: r#"<circle cx="5" cy="4" r="1.5" stroke="currentColor"/><circle cx="5" cy="12" r="1.5" stroke="currentColor"/><circle cx="11" cy="6" r="1.5" stroke="currentColor"/><path d="M5 5.5V10.5M11 7.5C11 9.5 8.5 10.5 5 10.5" stroke="currentColor" stroke-linecap="round"/>"#,
+    body: r#"<path d="M4.2 12.2H11.6A2.6 2.6 0 0 0 11.9 7.05A3.9 3.9 0 0 0 4.4 6.1A2.9 2.9 0 0 0 4.2 12.2Z" stroke="currentColor" stroke-linejoin="round"/><path d="M6.4 9.6L8 8L9.6 9.6M8 8V11.2" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 static ICON_PUBLISH: Icon = Icon {
     name: "pica-act-publish",
@@ -176,7 +176,6 @@ pub(crate) fn activity_bar_view(
     let collapsed = window.sub.sidebar_collapsed && !window.search_open;
     let active_tab = window.sub.sidebar_tab;
     let settings_open = window.settings_panel.is_open();
-    let has_git = plugins.enabled(plugin_ids::GIT);
     let has_publish = plugins.enabled(plugin_ids::SITE_PUBLISHING);
 
     let mut top = col().w_full().items_center().gap(4.0).pt(6.0);
@@ -200,21 +199,17 @@ pub(crate) fn activity_bar_view(
         |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Search, tx),
     ));
 
-    if has_git || has_publish {
-        top = top.child(el().w(16.0).h(1.0).my(4.0).fill(theme.rule.alpha(0.6)));
-    }
+    top = top.child(el().w(16.0).h(1.0).my(4.0).fill(theme.rule.alpha(0.6)));
 
-    if has_git {
-        top = top.child(activity_btn(
-            ACTIVITY_GIT_KEY,
-            &ICON_GIT,
-            tr("git.panel"),
-            !collapsed && active_tab == SidebarTab::Git,
-            theme,
-            window_key,
-            |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Git, tx),
-        ));
-    }
+    top = top.child(activity_btn(
+        ACTIVITY_SYNC_KEY,
+        &ICON_SYNC,
+        tr("sync.panel"),
+        !collapsed && active_tab == SidebarTab::Sync,
+        theme,
+        window_key,
+        |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Sync, tx),
+    ));
 
     if has_publish {
         top = top.child(activity_btn(
@@ -420,32 +415,16 @@ pub(crate) fn sidebar_view(
         }
         SidebarTab::Outline => crate::view::outline_section(state, window_view, cx, window_key),
         SidebarTab::Search => crate::view::search_section(window_view, cx, window_key),
-        SidebarTab::Git => {
-            let k_get = window_key.to_owned();
-            let k_mut = window_key.to_owned();
-            let k_act = window_key.to_owned();
-            let (panel, mut git_overlays) = crate::git_panel::view_with_overlays::<WorkbenchState>(
-                state,
-                theme,
-                move |s| {
-                    &s.windows
-                        .get(&k_get)
-                        .unwrap_or_else(|| unreachable!("window exists"))
-                        .sub
-                        .git_panel
-                },
-                move |s| {
-                    &mut s
-                        .windows
-                        .get_mut(&k_mut)
-                        .unwrap_or_else(|| unreachable!("window exists"))
-                        .sub
-                        .git_panel
-                },
-                move |s, action, tx| dispatch_git_action(s, &k_act, action, tx),
-            );
-            overlays.append(&mut git_overlays);
-            panel
+        SidebarTab::Sync => {
+            let k_sync = window_key.to_owned();
+            crate::sync_panel::view::<WorkbenchState>(&window.sub.sync_panel, theme, move |s| {
+                &mut s
+                    .windows
+                    .get_mut(&k_sync)
+                    .unwrap_or_else(|| unreachable!("window exists"))
+                    .sub
+                    .sync_panel
+            })
         }
         SidebarTab::Publish => {
             let k_pub = window_key.to_owned();
@@ -827,50 +806,42 @@ fn render_dock_pane(
             if dirty {
                 label_row = label_row.child(el().size(5.0, 5.0).radius(3.0).fill(theme.accent));
             }
-            let mut split_pill = col()
+            let mut split_pill = row()
                 .key(format!("{}-tab-{}", slot.key(), tab.tab_key()))
                 .shrink()
                 .max_w(200.0)
-                .h(26.0)
+                .h(25.0)
+                .pl(4.0)
+                .pr(8.0)
+                .gap(4.0)
+                .items_center()
                 .radius(5.5)
                 .clip_rounded(5.5)
                 .cursor(rune::Cursor::Pointer)
                 .fill(tc.fill)
-                .border(1.0, tc.border)
                 .hover(tc.hover)
                 .child(
                     row()
-                        .w_full()
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .pl(4.0)
-                        .pr(8.0)
-                        .gap(4.0)
-                        .items_center()
+                        .key(format!("{}-close-{}", slot.key(), tab.tab_key()))
+                        .role("button")
+                        .label(tr("tabs.close"))
+                        .size(18.0, 18.0)
+                        .shrink_by(0.0)
+                        .center()
+                        .radius(3.5)
+                        .hover(theme.hover)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            crate::workbench_host::close_pane_tab_guarded(
+                                s, &k_cls, slot, &tab_close, tx,
+                            );
+                        })
                         .child(
-                            row()
-                                .key(format!("{}-close-{}", slot.key(), tab.tab_key()))
-                                .role("button")
-                                .label(tr("tabs.close"))
-                                .size(18.0, 18.0)
-                                .shrink_by(0.0)
-                                .center()
-                                .radius(3.5)
-                                .hover(theme.hover)
-                                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                                    crate::workbench_host::close_pane_tab_guarded(
-                                        s, &k_cls, slot, &tab_close, tx,
-                                    );
-                                })
-                                .child(
-                                    rune::icon(&glyphs::CLOSE, 10.5)
-                                        .color(tc.close_icon)
-                                        .a11y_hidden(),
-                                ),
-                        )
-                        .child(label_row),
+                            rune::icon(&glyphs::CLOSE, 10.5)
+                                .color(tc.close_icon)
+                                .a11y_hidden(),
+                        ),
                 )
-                .child(el().w_full().h(2.0).shrink_by(0.0).fill(tc.accent_bar));
+                .child(label_row);
             if let Some((oy, blur, color)) = tc.shadow {
                 split_pill = split_pill.shadow(oy, blur, color);
             }
@@ -888,14 +859,10 @@ fn render_dock_pane(
         .px(8.0)
         .gap(4.0)
         .items_center()
-        .fill(theme.canvas)
+        .fill(theme.titlebar_bg())
         .border_sides(
-            [if is_focused { 1.5 } else { 0.0 }, 0.0, 1.0, 0.0],
-            if is_focused {
-                theme.accent.alpha(0.65)
-            } else {
-                theme.rule
-            },
+            [0.0, 0.0, 1.0, 0.0],
+            theme.rule.alpha(if is_focused { 0.55 } else { 0.30 }),
         )
         .child(header_tabs)
         .child(

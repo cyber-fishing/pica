@@ -3199,3 +3199,57 @@ fn status_word_count_and_statistics_dashboard_pass_audit() {
     rt.frame(1.0 / 60.0);
     audit_runtime(&rt).assert_clean("statistics-dashboard-light");
 }
+
+#[test]
+fn audit_backup_and_sync_sidebar_dark_and_light() {
+    let (_tmp, state) = make_audit_workspace(
+        &[
+            ("notes.md", "# 备份与同步测试\n\n内容寻址去重快照。\n"),
+            ("second.md", "# 第二篇文档\n\n多标签对比度验收。\n"),
+        ],
+        "notes.md",
+        |_| {},
+    );
+    let mut rt = boot_strict(state, (1280.0, 820.0), true);
+    rt.frame(1.0 / 60.0);
+
+    // Open Backup & Sync sidebar via Activity Bar (zero Git sidebar exists).
+    rt.click(crate::workbench_chrome::ACTIVITY_SYNC_KEY);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+        if rt
+            .elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-config-form"))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-config-form")),
+        "unconfigured workspace must show Backup & Sync setup form"
+    );
+    audit_runtime(&rt).assert_clean("sync-panel-setup-dark");
+
+    // Switch through WebDAV & LocalDir tabs + toggle E2EE and audit Light mode too.
+    rt.click("sync-tab-webdav");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("sync-panel-webdav-dark");
+
+    rt.click("sync-tab-local");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("sync-panel-local-dark");
+
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .set_theme(pica_settings::ThemeSetting::Light);
+    });
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("sync-panel-local-light");
+}

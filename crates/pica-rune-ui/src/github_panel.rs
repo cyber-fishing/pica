@@ -1900,6 +1900,7 @@ impl GitHubHostState {
     }
 
     /// Provides Git HTTPS askpass credentials when signed in (may refresh an expiring token).
+    #[cfg(test)]
     pub(crate) fn https_auth(&mut self) -> Result<Option<HttpsAuth>, AccountError> {
         let result = self.service.git_auth();
         if let Err(ref err) = result {

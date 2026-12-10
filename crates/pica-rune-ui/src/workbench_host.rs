@@ -36,7 +36,6 @@ use crate::export_panel::{ExportPanel, ExportTarget, ExportTerminalEvent, Export
 use crate::feishu_panel::{FeishuCommand, FeishuHostAction, FeishuHostState};
 use crate::files_panel::{FilesAction, FilesPanel};
 use crate::folders::{FolderAction, FolderBrowserState};
-use crate::git_panel::{GitHostAction, GitPanelState};
 use crate::github_panel::{
     DocsPublishContext, GitHubHostAction, GitHubHostState, GitHubNoticeKind,
 };
@@ -76,6 +75,7 @@ use crate::status_chrome::{
     NotificationCenterHost, ResultAction, StatusAction, TaskActionPayload, TaskCenterHost,
     ToastHost, ToastItem, ToastSeverity,
 };
+use crate::sync_panel::{SyncHostAction, SyncPanelState};
 
 /// Active left-sidebar tab controlled by the Activity Bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -87,8 +87,8 @@ pub(crate) enum SidebarTab {
     Outline,
     /// Full-text workspace search (`workspace_search::search_view`).
     Search,
-    /// Git source control (`git_panel`).
-    Git,
+    /// Content-addressed Backup & Sync (`sync_panel`).
+    Sync,
     /// Static site publish targets (`publish_panel`).
     Publish,
 }
@@ -305,8 +305,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) problems: ProblemsState,
     /// Agent Review Center page.
     pub(crate) review: ReviewState,
-    /// Git Source Control sidebar panel.
-    pub(crate) git_panel: GitPanelState,
+    /// Content-addressed Backup & Sync sidebar panel (`pica-sync`).
+    pub(crate) sync_panel: SyncPanelState,
     /// Static Site Publish sidebar panel.
     pub(crate) publish_sidebar: PublishSidebarState,
     /// 5-step Schema-Driven Publish Website wizard.
@@ -471,10 +471,7 @@ impl WindowSubsystems {
         let mut review = ReviewState::new();
         review.set_enabled(settings.plugins.enabled(plugin_ids::AGENT_REVIEW));
 
-        let mut git_panel = GitPanelState::new(&root);
-        git_panel.set_enabled(settings.plugins.enabled(plugin_ids::GIT));
-        git_panel.set_push_command(settings.git.push_command);
-        git_panel.set_site_publish_enabled(site_enabled);
+        let sync_panel = SyncPanelState::new(&root, isolated);
 
         let publish_registry = Arc::new(PublishRegistry::builtin());
         let publish_sidebar = PublishSidebarState::new(root.clone(), config, publish_registry);
@@ -498,7 +495,7 @@ impl WindowSubsystems {
             resource_tabs: BTreeMap::new(),
             problems,
             review,
-            git_panel,
+            sync_panel,
             publish_sidebar,
             publish_wizard: PublishWizardState::new(),
             export_panel: ExportPanel::new(),
@@ -565,7 +562,7 @@ impl WindowSubsystems {
         self.folder_browser.install_waker(waker.clone());
         self.problems.install_waker(waker.clone());
         self.review.install_waker(waker.clone());
-        self.git_panel.install_waker(waker.clone());
+        self.sync_panel.install_waker(waker.clone());
         self.publish_sidebar.set_waker(waker.clone());
         self.publish_wizard.set_waker(waker.clone());
         self.export_panel.install_waker(waker.clone());
@@ -592,8 +589,8 @@ impl WindowSubsystems {
         self.problems.set_visible(problems_visible, workspace);
         let review_visible = self.active_surface == ActiveSurface::Review;
         self.review.set_visible(review_visible, workspace.mcp_mut());
-        let git_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Git;
-        self.git_panel.set_visible(git_visible);
+        let sync_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Sync;
+        self.sync_panel.set_visible(sync_visible);
         let pub_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Publish;
         self.publish_sidebar.set_visible(pub_visible);
         for (path, pdf) in &mut self.pdf_tabs {
@@ -650,14 +647,6 @@ impl WindowSubsystems {
         } else if transition.is_enabled(plugin_ids::AGENT_REVIEW) {
             self.review.set_enabled(true);
         }
-        if transition.is_disabled(plugin_ids::GIT) {
-            self.git_panel.set_enabled(false);
-            if self.sidebar_tab == SidebarTab::Git {
-                self.sidebar_tab = SidebarTab::Files;
-            }
-        } else if transition.is_enabled(plugin_ids::GIT) {
-            self.git_panel.set_enabled(true);
-        }
         if transition.is_disabled(plugin_ids::DOCUMENT_EXPORT) {
             self.export_panel.retire();
         }
@@ -665,13 +654,11 @@ impl WindowSubsystems {
             self.site_export.retire();
             self.site_visibility.close();
             self.publish_wizard.cancel_and_close();
-            self.git_panel.set_site_publish_enabled(false);
             if self.sidebar_tab == SidebarTab::Publish {
                 self.sidebar_tab = SidebarTab::Files;
             }
         } else if transition.is_enabled(plugin_ids::SITE_PUBLISHING) {
             self.site_export.activate();
-            self.git_panel.set_site_publish_enabled(true);
         }
         if transition.is_disabled(plugin_ids::FEISHU) {
             self.feishu.disable_plugin();
@@ -769,7 +756,6 @@ pub(crate) fn poll_all(
     changed |= state.app.github.poll(now, Some(tx));
     let gh_notices = state.app.github.take_notices();
     let gh_actions = state.app.github.take_actions();
-    let gh_signed_in = state.app.github.is_signed_in();
 
     // Poll workspace filesystem watcher once per frame.
     let fs_update = state.workspace.poll_file_events();
@@ -817,7 +803,6 @@ pub(crate) fn poll_all(
                 .sub
                 .folder_browser
                 .on_file_changes(&state.workspace, &fs_update.changes);
-            window.sub.git_panel.refresh();
             if let Some(ref glossary) = refreshed_glossary {
                 window.sub.workspace_glossary = glossary.clone();
             }
@@ -949,7 +934,7 @@ pub(crate) fn poll_all(
     }
 
     // 2. Poll window-scoped hosts.
-    let mut deferred_git_actions = Vec::new();
+    let mut deferred_sync_actions = Vec::new();
     let mut deferred_feishu_actions = Vec::new();
     let mut deferred_publish_actions = Vec::new();
     let mut deferred_res_actions = Vec::new();
@@ -1009,14 +994,6 @@ pub(crate) fn poll_all(
                 }
             }
         }
-        window
-            .sub
-            .git_panel
-            .set_github_context(applied.plugins.enabled(plugin_ids::GITHUB), gh_signed_in);
-        window
-            .sub
-            .git_panel
-            .set_push_command(applied.git.push_command);
         window
             .sub
             .folder_browser
@@ -1250,11 +1227,11 @@ pub(crate) fn poll_all(
             }
         }
 
-        // Git, Publish, Export, Site Export, Feishu.
-        let git_actions = window.sub.git_panel.poll();
-        if !git_actions.is_empty() {
+        // Backup & Sync, Publish, Export, Site Export, Feishu.
+        let sync_actions = window.sub.sync_panel.poll();
+        if !sync_actions.is_empty() {
             changed = true;
-            deferred_git_actions.extend(git_actions);
+            deferred_sync_actions.extend(sync_actions);
         }
         changed |= window.sub.publish_sidebar.poll();
         deferred_publish_actions.extend(window.sub.publish_sidebar.take_actions());
@@ -1398,10 +1375,10 @@ pub(crate) fn poll_all(
         sync_tracked_task(
             &mut window.sub.tasks,
             &mut window.sub.tracked_tasks,
-            TaskKind::Git,
-            TaskScope::Plugin(plugin_ids::GIT),
-            window.sub.git_panel.is_running(),
-            crate::i18n::tr("git.panel"),
+            TaskKind::Sync,
+            TaskScope::Workspace,
+            window.sub.sync_panel.is_running(),
+            crate::i18n::tr("sync.panel"),
         );
         sync_tracked_task(
             &mut window.sub.tasks,
@@ -1812,8 +1789,8 @@ pub(crate) fn poll_all(
     for action in gh_actions {
         dispatch_github_action(state, window_key, action, tx);
     }
-    for action in deferred_git_actions {
-        dispatch_git_action(state, window_key, action, tx);
+    for action in deferred_sync_actions {
+        dispatch_sync_action(state, window_key, action, tx);
     }
     for action in deferred_feishu_actions {
         dispatch_feishu_action(state, window_key, action, tx);
@@ -2402,7 +2379,7 @@ pub(crate) fn dispatch_command_effect(
                 window.sub.sync_visibility(&mut state.workspace);
             }
         }
-        CommandEffect::OpenGit => select_sidebar_tab(state, window_key, SidebarTab::Git, tx),
+        CommandEffect::OpenSync => select_sidebar_tab(state, window_key, SidebarTab::Sync, tx),
         CommandEffect::OpenPublish => {
             select_sidebar_tab(state, window_key, SidebarTab::Publish, tx)
         }
@@ -2863,7 +2840,6 @@ pub(crate) fn dispatch_files_action(
         FilesAction::ToggleSiteVisibility(_) | FilesAction::FilesMutated => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.folder_browser.refresh(&state.workspace);
-                window.sub.git_panel.refresh();
             }
         }
         FilesAction::FeishuAction(action_id, target) => {
@@ -3257,53 +3233,41 @@ pub(crate) fn dispatch_review_command(
     }
 }
 
-/// Dispatches an action emitted by [`GitPanelState`].
-pub(crate) fn dispatch_git_action(
+/// Dispatches an action emitted by [`SyncPanelState`].
+pub(crate) fn dispatch_sync_action(
     state: &mut WorkbenchState,
     window_key: &str,
-    action: GitHostAction,
+    action: SyncHostAction,
     tx: &mut Tx,
 ) {
     match action {
-        GitHostAction::SaveAllThen(op) => {
-            let auth = state.app.github.https_auth().ok().flatten();
+        SyncHostAction::SaveAllThen(op) => {
             let saved_ok = SaveFlow::save_all_sync(&mut state.workspace).is_ok();
             if let Some(window) = state.windows.get_mut(window_key) {
                 if saved_ok {
-                    window.sub.git_panel.proceed(op, auth);
+                    window.sub.sync_panel.proceed(op);
                 } else {
-                    window.sub.git_panel.save_failed();
+                    window.sub.sync_panel.save_failed();
                 }
             }
         }
-        GitHostAction::ReconcileOpenDocs => {
+        SyncHostAction::ReconcileOpenDocs => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.files_panel.refresh(&state.workspace);
                 window.sub.folder_browser.refresh(&state.workspace);
+                window.sub.workspace_stats.refresh();
             }
             reconcile_open_documents(state, window_key, tx);
         }
-        GitHostAction::OpenFile(rel) => {
-            if let Some(s) = rel.to_str() {
-                let _ = open_workspace_path(state, window_key, s, false, tx);
-            }
-        }
-        GitHostAction::OpenGitHubSignIn => state.app.github.start_sign_in(None),
-        GitHostAction::OpenCreateGitHubRepo => {
-            let root = state.workspace.root().to_path_buf();
-            let folder = crate::github_panel::folder_name(&root);
-            state.app.github.open_create_repo(root, folder);
-        }
-        GitHostAction::OpenPublishWizard => open_publish_wizard(state, window_key, None),
-        GitHostAction::OpenExternalUrl(url) => {
-            let _ = tx.open_url(&url);
-        }
-        GitHostAction::Toast(msg) => {
+        SyncHostAction::Toast { is_error, message } => {
             if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
+                if is_error {
+                    window.sub.toasts.push_error(message, tx.clock(), Some(tx));
+                } else {
+                    window.sub.toasts.push_info(message, tx.clock(), Some(tx));
+                }
             }
         }
-        GitHostAction::TaskStarted { .. } | GitHostAction::TaskFinished { .. } => {}
     }
 }
 
@@ -3321,11 +3285,7 @@ pub(crate) fn dispatch_github_action(
             state.app.github.open_create_repo(root, folder);
         }
         GitHubHostAction::OpenPublishDocsRequested => start_github_docs_publish(state, window_key),
-        GitHubHostAction::RepositoryCreated(_) => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.git_panel.refresh();
-            }
-        }
+        GitHubHostAction::RepositoryCreated(_) => {}
         GitHubHostAction::DocsSitePublished { url, .. } => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.publish_sidebar.refresh();
@@ -3377,7 +3337,6 @@ pub(crate) fn dispatch_publish_action(
         PublishHostAction::TargetPublished { kind, url } => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.publish_sidebar.refresh();
-                window.sub.git_panel.refresh();
                 let summary = match &url {
                     Some(u) => format!("{kind} · {u}"),
                     None => kind,
@@ -3580,7 +3539,7 @@ pub(crate) fn dispatch_status_action(
                     Some(TaskKind::Export) => window.sub.export_panel.cancel_export(),
                     Some(TaskKind::SiteExport) => window.sub.site_export.cancel_and_queue(),
                     Some(TaskKind::Publish) => window.sub.publish_wizard.cancel_work(),
-                    Some(TaskKind::Git) => window.sub.git_panel.cancel_running(),
+                    Some(TaskKind::Sync) => window.sub.sync_panel.cancel_running(),
                     Some(TaskKind::Check) => window.sub.problems.cancel_workspace_scan(),
                     Some(TaskKind::Search) => window.search_host.cancel_search(),
                     Some(TaskKind::Import) => {
@@ -6464,7 +6423,6 @@ pub(crate) fn drain_live_workspace_effects(
                     .sub
                     .problems
                     .notify_document_changed(Some(change.document), &state.workspace);
-                window.sub.git_panel.refresh();
             }
             if let Some(err) = &change.save_error
                 && let Some(window) = state.windows.get_mut(window_key)
@@ -7410,7 +7368,6 @@ fn sync_windows_after_inline_review(state: &mut WorkbenchState, touched: &[Docum
                 .problems
                 .notify_document_changed(Some(doc_id), &state.workspace);
         }
-        window.sub.git_panel.refresh();
     }
 }
 

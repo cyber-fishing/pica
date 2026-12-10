@@ -40,6 +40,7 @@ pica-pdf.workspace = true
 pica-publish.workspace = true
 pica-release.workspace = true
 pica-settings.workspace = true
+pica-sync.workspace = true
 pica-workbench.workspace = true
 pica-workspace.workspace = true
 ratex-font.workspace = true

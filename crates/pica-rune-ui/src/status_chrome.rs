@@ -100,10 +100,10 @@ static ICON_PENCIL: Icon = Icon {
     view: 16.0,
     body: r#"<path d="M11 2.5L13.5 5L5.5 13H3V10.5L11 2.5Z" stroke="currentColor" stroke-linejoin="round"/>"#,
 };
-static ICON_GIT_BRANCH: Icon = Icon {
-    name: "pica-git-branch",
+static ICON_CLOUD_SYNC: Icon = Icon {
+    name: "pica-cloud-sync",
     view: 16.0,
-    body: r#"<circle cx="5" cy="4" r="1.5" stroke="currentColor"/><circle cx="5" cy="12" r="1.5" stroke="currentColor"/><circle cx="11" cy="6" r="1.5" stroke="currentColor"/><path d="M5 5.5V10.5M11 7.5C11 9.5 8.5 10.5 5 10.5" stroke="currentColor" stroke-linecap="round"/>"#,
+    body: r#"<path d="M4.2 12.2H11.6A2.6 2.6 0 0 0 11.9 7.05A3.9 3.9 0 0 0 4.4 6.1A2.9 2.9 0 0 0 4.2 12.2Z" stroke="currentColor" stroke-linejoin="round"/><path d="M6.4 9.6L8 8L9.6 9.6M8 8V11.2" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 /// Task progress snapshot parameterized with [`ResultAction`] and stage status text.
@@ -2249,7 +2249,7 @@ fn task_kind_icon(kind: TaskKind, scope: Scope) -> &'static Icon {
         (TaskKind::Import, _) => &glyphs::PLUS,
         (TaskKind::Search, _) => &glyphs::SEARCH,
         (TaskKind::Check, _) => &glyphs::WARNING,
-        (TaskKind::Git, _) => &ICON_GIT_BRANCH,
+        (TaskKind::Sync, _) => &ICON_CLOUD_SYNC,
     }
 }
 

@@ -46,6 +46,8 @@ pub enum Command {
     /// Search every Markdown file of a workspace (exit code 3 when incomplete).
     #[command(after_help = SEARCH_EXIT_CODES)]
     Search(SearchArgs),
+    /// Content-addressed incremental backup and multi-device sync (Local, S3/R2/OSS, WebDAV).
+    Backup(BackupArgs),
 }
 
 /// Exit codes of `pica search`, shown by `pica search --help`.
@@ -779,6 +781,106 @@ pub struct SearchArgs {
     /// is 1-based.
     #[arg(long, value_enum, default_value_t)]
     pub format: OutputFormat,
+}
+
+/// Arguments for `pica backup`.
+#[derive(Debug, Args)]
+pub struct BackupArgs {
+    /// Workspace directory (defaults to current working directory).
+    #[arg(long, global = true, default_value = ".")]
+    pub workspace: PathBuf,
+    /// Output format (`text` or `json`).
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    pub format: OutputFormat,
+    /// Backup subcommand.
+    #[command(subcommand)]
+    pub action: BackupAction,
+}
+
+/// Conflict policy CLI flag for `pica backup sync`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum ConflictPolicyArg {
+    /// Preserve local file and save remote copy beside it (`*.sync-conflict-*`).
+    #[default]
+    KeepBoth,
+    /// Keep local version and overwrite remote in merged snapshot.
+    KeepLocal,
+    /// Replace local file with remote version.
+    TakeRemote,
+}
+
+/// Subcommands under `pica backup`.
+#[derive(Debug, Subcommand)]
+pub enum BackupAction {
+    /// Initialize `.pica-sync.toml` for Local, S3/R2/OSS, or WebDAV storage.
+    Init {
+        /// Storage backend type (`local`, `s3`, or `webdav`).
+        #[arg(long)]
+        backend: String,
+        /// Target folder path (when `--backend local`).
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// S3 endpoint URL (e.g. `https://<acct>.r2.cloudflarestorage.com`).
+        #[arg(long)]
+        endpoint: Option<String>,
+        /// S3 region (e.g. `auto`, `cn-hangzhou`, `us-east-1`).
+        #[arg(long, default_value = "auto")]
+        region: String,
+        /// S3 bucket name.
+        #[arg(long)]
+        bucket: Option<String>,
+        /// Optional S3 key prefix inside bucket.
+        #[arg(long, default_value = "")]
+        prefix: String,
+        /// S3 Access Key ID (Secret Access Key comes from `PICA_SYNC_SECRET_KEY` or OS Keychain).
+        #[arg(long)]
+        access_key: Option<String>,
+        /// WebDAV server base URL (e.g. `https://dav.jianguoyun.com/dav/`).
+        #[arg(long)]
+        url: Option<String>,
+        /// WebDAV username (password comes from `PICA_SYNC_WEBDAV_PASSWORD` or OS Keychain).
+        #[arg(long)]
+        username: Option<String>,
+        /// WebDAV folder path under `--url`.
+        #[arg(long, default_value = "PicaBackup")]
+        root_path: String,
+        /// Enable client-side ChaCha20-Poly1305 end-to-end encryption.
+        #[arg(long)]
+        encrypted: bool,
+    },
+    /// Show pending local and remote changes without mutating anything.
+    Status,
+    /// Run a deduplicated incremental backup snapshot.
+    Run {
+        /// Optional human-readable snapshot note.
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// Run a 3-way bidirectional sync between this workspace and the remote repository.
+    Sync {
+        /// How to resolve files modified on both devices.
+        #[arg(long, value_enum, default_value_t = ConflictPolicyArg::KeepBoth)]
+        conflicts: ConflictPolicyArg,
+        /// Optional snapshot note if local changes are published.
+        #[arg(long, default_value = "Sync")]
+        note: String,
+    },
+    /// List historical backup snapshots newest-first.
+    List,
+    /// Restore a single file or an entire historical snapshot into the workspace.
+    Restore {
+        /// Snapshot ID from `pica backup list`.
+        snapshot_id: String,
+        /// Optional workspace-relative path to restore only one file.
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Prune old snapshots and delete unreferenced media/document blobs.
+    Gc {
+        /// Number of newest snapshots to keep.
+        #[arg(long)]
+        keep: Option<usize>,
+    },
 }
 
 /// Parses a whole number of at least 1.

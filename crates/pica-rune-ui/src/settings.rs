@@ -28,9 +28,9 @@ use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv, Lark
 use pica_release::UpdateCheck;
 use pica_settings::{
     AccentPalette, AutoSaveMode, FONT_SIZE_DEFAULT, FileOpenGesture, FileOpenLocation, Language,
-    MarkdownViewMode, PushCommand, Settings, SettingsChange, SettingsError, SettingsNotice,
-    SettingsStore, StylePresetId, StyleSnippet, SyntaxStylesSettings, ThemeSetting,
-    TypographySettings, is_valid_color_spec,
+    MarkdownViewMode, Settings, SettingsChange, SettingsError, SettingsNotice, SettingsStore,
+    StylePresetId, StyleSnippet, SyntaxStylesSettings, ThemeSetting, TypographySettings,
+    is_valid_color_spec,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
@@ -1384,12 +1384,6 @@ impl SettingsPanel {
         self.preview_draft()
     }
 
-    /// Selects the Git push command and previews the draft.
-    pub(crate) fn set_push_command(&mut self, command: PushCommand) -> bool {
-        self.draft.git.push_command = command;
-        self.preview_draft()
-    }
-
     /// Toggles an official plugin in the draft and previews it.
     pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) -> bool {
         self.draft.plugins.set_enabled(id, enabled);
@@ -1766,16 +1760,6 @@ pub(crate) fn view<S: 'static>(
                 Rc::clone(&lens),
             ))
             .key("settings-card-files"),
-        );
-    }
-    if show(SettingsSection::Git) {
-        body = body.child(
-            card(crate::settings_sections::git_section(
-                panel,
-                theme,
-                Rc::clone(&lens),
-            ))
-            .key("settings-card-git"),
         );
     }
     if show(SettingsSection::Export) {

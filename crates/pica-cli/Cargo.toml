@@ -24,6 +24,7 @@ pica-ipc.workspace = true
 pica-markdown.workspace = true
 pica-mcp.workspace = true
 pica-settings.workspace = true
+pica-sync.workspace = true
 pica-workspace.workspace = true
 clap.workspace = true
 secrecy.workspace = true

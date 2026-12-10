@@ -8,9 +8,7 @@
 use std::rc::Rc;
 
 use pica_export::RuntimeStatus;
-use pica_settings::{
-    AutoSaveMode, FileOpenGesture, FileOpenLocation, Language, MarkdownViewMode, PushCommand,
-};
+use pica_settings::{AutoSaveMode, FileOpenGesture, FileOpenLocation, Language, MarkdownViewMode};
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::plugins::{OFFICIAL_PLUGINS, PluginCategory, ids as plugin_ids};
 use rune::{
@@ -38,9 +36,7 @@ pub(crate) enum SettingsSection {
     Editor,
     /// File opening, autosave, and asset directory.
     Files,
-    /// Git push command preferences and last publish summary.
-    Git,
-    /// Bundled Pandoc / Typst export runtime health.
+    /// Bundled Pandoc / Typst export runtime health and publish status.
     Export,
     /// Customizable action keybindings (`rune_kit::ShortcutRecorder`).
     Keybindings,
@@ -55,13 +51,12 @@ pub(crate) enum SettingsSection {
 impl SettingsSection {
     /// Display order (Appearance & Typography first so above-the-fold controls
     /// remain immediately reachable when viewing all sections).
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Appearance,
         Self::Typography,
         Self::General,
         Self::Editor,
         Self::Files,
-        Self::Git,
         Self::Export,
         Self::Keybindings,
         Self::Plugins,
@@ -78,7 +73,6 @@ impl SettingsSection {
             Self::General => "settings.section_general",
             Self::Editor => "settings.section_editor",
             Self::Files => "settings.section_files",
-            Self::Git => "settings.section_git",
             Self::Export => "settings.section_export",
             Self::Keybindings => "keybindings.section_title",
             Self::Plugins => "settings.section_plugins",
@@ -96,7 +90,6 @@ impl SettingsSection {
             Self::General => "settings-nav-general",
             Self::Editor => "settings-nav-editor",
             Self::Files => "settings-nav-files",
-            Self::Git => "settings-nav-git",
             Self::Export => "settings-nav-export",
             Self::Keybindings => "settings-nav-keybindings",
             Self::Plugins => "settings-nav-plugins",
@@ -118,11 +111,12 @@ impl SettingsSection {
             Self::Files => {
                 "files open click preview autosave delay assets folder 文件 自动保存 延迟 资源目录"
             }
-            Self::Git => "git push send-pack remote publish 推送 版本控制 发布",
-            Self::Export => "export pandoc typst pdf docx html runtime 导出 运行时 健康检查",
+            Self::Export => {
+                "export publish pandoc typst pdf docx html runtime 导出 发布 网页 运行时 健康检查"
+            }
             Self::Keybindings => "keybindings shortcut hotkey rebind 快捷键 绑定",
             Self::Plugins => {
-                "plugins extensions feishu lark mermaid math pdf media git github publish review 插件 扩展 飞书 审阅"
+                "plugins extensions feishu lark mermaid math pdf media github publish review 插件 扩展 飞书 审阅"
             }
             Self::Statistics => {
                 "statistics stats usage words lines reading time frequency media images videos audio pdf size workspace repository 统计 字数 行数 阅读时间 使用时长 频率 媒体 图片 视频 音频 仓库大小 工作区大小"
@@ -504,64 +498,7 @@ pub(crate) fn files_section<S: 'static>(
     block
 }
 
-/// Builds the Git section (push command selector + last workspace publish record).
-pub(crate) fn git_section<S: 'static>(
-    panel: &SettingsPanel,
-    theme: WorkbenchTheme,
-    lens: PanelLens<S>,
-) -> El {
-    let current = panel.draft().git.push_command;
-    let choices = [
-        (
-            PushCommand::Push,
-            "settings-git-push",
-            tr("settings.push_command_push"),
-        ),
-        (
-            PushCommand::SendPack,
-            "settings-git-send-pack",
-            tr("settings.push_command_send_pack"),
-        ),
-    ];
-    let mut group = radio_group("settings-git-push-group", tr("settings.push_command"));
-    for (idx, (cmd, key, label)) in choices.into_iter().enumerate() {
-        let l = Rc::clone(&lens);
-        group = group.child(radio_chip(
-            key,
-            label,
-            idx,
-            2,
-            current == cmd,
-            theme,
-            move |host| {
-                l(host).set_push_command(cmd);
-            },
-        ));
-    }
-    let publish_note = match panel.last_publish_summary() {
-        Some(summary) => tr_text(
-            "settings.last_publish_record",
-            &[("summary".to_owned(), summary.to_owned())],
-            &format!("Last publish: {summary}"),
-        ),
-        None => tr("settings.no_publish_record"),
-    };
-    section_block(
-        tr("settings.section_git"),
-        tr("settings.push_command_description"),
-        theme,
-    )
-    .child(labeled_row(tr("settings.push_command"), group, theme))
-    .child(
-        text(publish_note)
-            .key("settings-git-last-publish")
-            .font(theme.detail)
-            .color(theme.muted)
-            .wrap(),
-    )
-}
-
-/// Builds the Export section (bundled Pandoc/Typst health check + recheck button).
+/// Builds the Export section (bundled Pandoc/Typst health check + last publish status).
 pub(crate) fn export_section<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
@@ -607,6 +544,15 @@ pub(crate) fn export_section<S: 'static>(
         },
     );
 
+    let publish_note = match panel.last_publish_summary() {
+        Some(summary) => tr_text(
+            "settings.last_publish_record",
+            &[("summary".to_owned(), summary.to_owned())],
+            &format!("Last publish: {summary}"),
+        ),
+        None => tr("settings.no_publish_record"),
+    };
+
     section_block(
         tr("settings.section_export"),
         tr("settings.section_export_description"),
@@ -627,6 +573,13 @@ pub(crate) fn export_section<S: 'static>(
                     .grow(1.0),
             )
             .child(recheck),
+    )
+    .child(
+        text(publish_note)
+            .key("settings-export-last-publish")
+            .font(theme.detail)
+            .color(theme.muted)
+            .wrap(),
     )
 }
 

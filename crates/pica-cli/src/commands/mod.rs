@@ -2,6 +2,7 @@
 
 use std::process::ExitCode;
 
+pub mod backup;
 pub mod check;
 pub mod control;
 pub mod export;

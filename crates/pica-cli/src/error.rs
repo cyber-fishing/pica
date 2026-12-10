@@ -20,6 +20,9 @@ pub enum CliError {
     /// Git failed while publishing; the message says what to do.
     #[error("{0}")]
     Git(#[from] pica_git::GitError),
+    /// Content-addressed backup / sync operation failed.
+    #[error("{0}")]
+    Sync(#[from] pica_sync::SyncError),
     /// Live desktop IPC failed.
     #[error("live desktop IPC: {0}")]
     Ipc(#[from] pica_ipc::IpcError),

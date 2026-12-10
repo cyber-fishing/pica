@@ -11,10 +11,11 @@ mod output;
 use std::io::{BufRead, Write};
 
 pub use cli::{
-    CallArgs, CheckArgs, Cli, Command, ControlConnArgs, DocAction, DocArgs, ExportArgs,
-    ExportSiteArgs, FormatArgs, ModeArg, OpenArgs, OutputFormat, ProjectionArg, ProposalAction,
-    ProposalArgs, PublishSiteArgs, SearchArgs, SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs,
-    StyleAction, StyleArgs, TargetFormat, UiAction, UiArgs,
+    BackupAction, BackupArgs, CallArgs, CheckArgs, Cli, Command, ConflictPolicyArg,
+    ControlConnArgs, DocAction, DocArgs, ExportArgs, ExportSiteArgs, FormatArgs, ModeArg, OpenArgs,
+    OutputFormat, ProjectionArg, ProposalAction, ProposalArgs, PublishSiteArgs, SearchArgs,
+    SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction, StyleArgs, TargetFormat,
+    UiAction, UiArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -45,5 +46,6 @@ pub fn run(
         Command::ExportSite(args) => commands::export_site::run(args, output),
         Command::PublishSite(args) => commands::publish_site::run(args, input, output),
         Command::Search(args) => commands::search::run(args, output),
+        Command::Backup(args) => commands::backup::run(args, output),
     }
 }

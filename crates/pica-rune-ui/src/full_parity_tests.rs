@@ -15,8 +15,8 @@ use crate::state::{MAIN_WINDOW_KEY, WorkbenchState};
 use crate::status_chrome::{STATUS_PROBLEMS_KEY, STATUS_REVIEW_KEY};
 use crate::window::INSPECTOR_TOGGLE_KEY;
 use crate::workbench_chrome::{
-    ACTIVITY_FILES_KEY, ACTIVITY_GIT_KEY, ACTIVITY_PUBLISH_KEY, ACTIVITY_SEARCH_KEY,
-    ACTIVITY_SETTINGS_KEY,
+    ACTIVITY_FILES_KEY, ACTIVITY_PUBLISH_KEY, ACTIVITY_SEARCH_KEY, ACTIVITY_SETTINGS_KEY,
+    ACTIVITY_SYNC_KEY,
 };
 use crate::workbench_host::{ActiveSurface, SidebarTab};
 
@@ -71,7 +71,7 @@ fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
     for key in [
         ACTIVITY_FILES_KEY,
         ACTIVITY_SEARCH_KEY,
-        ACTIVITY_GIT_KEY,
+        ACTIVITY_SYNC_KEY,
         ACTIVITY_PUBLISH_KEY,
         ACTIVITY_SETTINGS_KEY,
     ] {
@@ -96,7 +96,7 @@ fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
         initial_inspector
     );
 
-    // Sidebar switches: Search -> Git -> Publish -> Files.
+    // Sidebar switches: Search -> Backup & Sync -> Publish -> Files.
     rt.click(ACTIVITY_SEARCH_KEY);
     rt.frame(1.0 / 60.0);
     assert_eq!(
@@ -105,12 +105,13 @@ fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
     );
     assert!(has_key(&rt, crate::workspace_search::SEARCH_FIELD_KEY));
 
-    rt.click(ACTIVITY_GIT_KEY);
+    rt.click(ACTIVITY_SYNC_KEY);
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.windows[MAIN_WINDOW_KEY].sub.sidebar_tab,
-        SidebarTab::Git
+        SidebarTab::Sync
     );
+    assert!(has_key(&rt, crate::sync_panel::SYNC_SIDEBAR_KEY));
 
     rt.click(ACTIVITY_PUBLISH_KEY);
     rt.frame(1.0 / 60.0);
@@ -304,12 +305,13 @@ fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
         ActiveSurface::Problems
     );
 
-    // Disable markdown_checks & git plugins live without restart.
+    // Disable markdown_checks & site_publishing plugins live without restart.
     {
         let w = rt.state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
         w.settings_panel
             .set_plugin_enabled(plugin_ids::MARKDOWN_CHECKS, false);
-        w.settings_panel.set_plugin_enabled(plugin_ids::GIT, false);
+        w.settings_panel
+            .set_plugin_enabled(plugin_ids::SITE_PUBLISHING, false);
         assert!(w.settings_panel.save());
     }
     rt.invalidate();
@@ -323,7 +325,9 @@ fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
         "disabling markdown_checks must close the Problems page"
     );
     assert!(!has_key(&rt, STATUS_PROBLEMS_KEY));
-    assert!(!has_key(&rt, ACTIVITY_GIT_KEY));
+    assert!(!has_key(&rt, ACTIVITY_PUBLISH_KEY));
+    // Core Backup & Sync stays available regardless of optional plugins.
+    assert!(has_key(&rt, ACTIVITY_SYNC_KEY));
 }
 
 #[test]

@@ -88,8 +88,8 @@ pub enum CommandId {
     OpenProblems,
     /// Open the Agent Review Center page.
     OpenReview,
-    /// Focus the Git Source Control sidebar.
-    OpenGit,
+    /// Focus the Backup & Sync sidebar (`pica-sync`).
+    OpenSync,
     /// Focus the Static Site Publish sidebar.
     OpenPublish,
     /// Format the active Markdown document (`Alt+Shift+F`).
@@ -163,7 +163,7 @@ impl CommandId {
         Self::OpenFolders,
         Self::OpenProblems,
         Self::OpenReview,
-        Self::OpenGit,
+        Self::OpenSync,
         Self::OpenPublish,
         Self::FormatDocument,
         Self::ToggleDraft,
@@ -215,7 +215,7 @@ impl CommandId {
             Self::OpenFolders => "workbench.folders",
             Self::OpenProblems => "workbench.problems",
             Self::OpenReview => "workbench.review",
-            Self::OpenGit => "workbench.git",
+            Self::OpenSync => "workbench.sync",
             Self::OpenPublish => "workbench.publish",
             Self::FormatDocument => pica_workbench::actions::FORMAT_DOCUMENT_ID,
             Self::ToggleDraft => pica_workbench::actions::TOGGLE_DRAFT_ID,
@@ -312,7 +312,7 @@ impl CommandSpec {
             CommandId::OpenFolders => Some("activity.folders"),
             CommandId::OpenProblems => Some("problems.title"),
             CommandId::OpenReview => Some("review.title"),
-            CommandId::OpenGit => Some("activity.git"),
+            CommandId::OpenSync => Some("activity.sync"),
             CommandId::OpenPublish => Some("activity.publish"),
             _ => None,
         };
@@ -378,7 +378,7 @@ pub static COMMANDS: [CommandSpec; 47] = registry![
     OpenFolders: "Browse folders", "目录画廊 browse gallery", "", "";
     OpenProblems: "Problems", "问题 诊断 lints problems", "", "";
     OpenReview: "Agent review", "代理审查 review proposals", "", "";
-    OpenGit: "Source control (Git)", "版本控制 提交 git", "", "";
+    OpenSync: "Backup & Sync", "备份 同步 快照 backup sync snapshot", "", "";
     OpenPublish: "Publish panel", "发布面板 publish targets", "", "";
     FormatDocument: "Format document", "格式化 排版 format", "⌥⇧F", "Alt+Shift+F";
     ToggleDraft: "Toggle draft status", "草稿 状态 draft frontmatter", "", "";
@@ -438,8 +438,8 @@ pub enum CommandEffect {
     OpenProblems,
     /// Open the Agent Review Center page.
     OpenReview,
-    /// Focus the Git Source Control sidebar.
-    OpenGit,
+    /// Focus the Backup & Sync sidebar (`pica-sync`).
+    OpenSync,
     /// Focus the Static Site Publish sidebar.
     OpenPublish,
     /// Open OS file picker to import and insert media into the active Markdown note.
@@ -472,7 +472,6 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
         CommandId::ToggleDraft | CommandId::WorkspaceSearch => Some(plugin_ids::WORKSPACE_TOOLS),
         CommandId::OpenProblems => Some(plugin_ids::MARKDOWN_CHECKS),
         CommandId::OpenReview => Some(plugin_ids::AGENT_REVIEW),
-        CommandId::OpenGit => Some(plugin_ids::GIT),
         CommandId::ExportDocument => Some(plugin_ids::DOCUMENT_EXPORT),
         CommandId::OpenPublish
         | CommandId::ExportSite
@@ -514,7 +513,7 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
             | CommandId::OpenFolders
             | CommandId::OpenProblems
             | CommandId::OpenReview
-            | CommandId::OpenGit
+            | CommandId::OpenSync
             | CommandId::OpenPublish
             | CommandId::ExportSite
             | CommandId::ManageSiteVisibility
@@ -595,7 +594,7 @@ pub fn execute<S: WindowHost>(
                 CommandId::OpenFolders => return Some(CommandEffect::OpenFolders),
                 CommandId::OpenProblems => return Some(CommandEffect::OpenProblems),
                 CommandId::OpenReview => return Some(CommandEffect::OpenReview),
-                CommandId::OpenGit => return Some(CommandEffect::OpenGit),
+                CommandId::OpenSync => return Some(CommandEffect::OpenSync),
                 CommandId::OpenPublish => return Some(CommandEffect::OpenPublish),
                 CommandId::InsertMedia => return Some(CommandEffect::InsertMedia),
                 CommandId::ExportDocument => return Some(CommandEffect::ExportDocument),

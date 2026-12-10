@@ -42,8 +42,8 @@ pub enum TaskKind {
     Check,
     /// Index workspace content.
     Index,
-    /// Run a Git operation.
-    Git,
+    /// Run a content-addressed backup or sync operation.
+    Sync,
     /// Open a resource.
     Open,
     /// Save one or more resources.

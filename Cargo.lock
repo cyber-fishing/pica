@@ -3758,6 +3758,7 @@ dependencies = [
  "pica-markdown",
  "pica-mcp",
  "pica-settings",
+ "pica-sync",
  "pica-workspace",
  "secrecy",
  "serde",
@@ -3973,6 +3974,7 @@ dependencies = [
  "pica-publish",
  "pica-release",
  "pica-settings",
+ "pica-sync",
  "pica-workbench",
  "pica-workspace",
  "ratex-font",
@@ -4013,6 +4015,24 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "pica-sync"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "keyring",
+ "ring",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "ureq",
+ "url",
 ]
 
 [[package]]

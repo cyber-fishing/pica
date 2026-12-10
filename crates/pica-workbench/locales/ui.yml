@@ -338,6 +338,9 @@ panels:
   problems:
     en: "Problems"
     zh-CN: "问题"
+  sync:
+    en: "Backup & Sync"
+    zh-CN: "备份与同步"
 
 activity:
   files:
@@ -349,6 +352,9 @@ activity:
   search:
     en: "Search (%{mod}+Shift+F)"
     zh-CN: "搜索 (%{mod}+Shift+F)"
+  sync:
+    en: "Backup & Sync"
+    zh-CN: "备份与同步"
 files:
   move_to_folder:
     en: "Move to Folder…"
@@ -4814,3 +4820,161 @@ stats:
   duration_hours_mins:
     en: "%{h}h %{m}m"
     zh-CN: "%{h} 小时 %{m} 分钟"
+
+sync:
+  panel:
+    en: "Backup & Sync"
+    zh-CN: "备份与同步"
+  subtitle:
+    en: "Content-addressed deduplicated snapshots for notes & media."
+    zh-CN: "内容寻址去重备份，大图片零冗余存储，支持可选端到端加密。"
+  backend_label:
+    en: "Storage Target"
+    zh-CN: "存储目标"
+  backend_s3:
+    en: "S3 / R2"
+    zh-CN: "S3 / R2"
+  backend_webdav:
+    en: "WebDAV"
+    zh-CN: "WebDAV"
+  backend_local:
+    en: "Local Folder"
+    zh-CN: "本地目录"
+  s3_endpoint:
+    en: "Endpoint URL"
+    zh-CN: "Endpoint 地址"
+  s3_bucket:
+    en: "Bucket"
+    zh-CN: "Bucket 名称"
+  s3_region:
+    en: "Region"
+    zh-CN: "Region 区域"
+  s3_prefix:
+    en: "Prefix (optional)"
+    zh-CN: "路径前缀（可选）"
+  s3_access_key:
+    en: "Access Key ID"
+    zh-CN: "Access Key ID"
+  s3_secret_key:
+    en: "Secret Access Key"
+    zh-CN: "Secret Access Key"
+  s3_path_style:
+    en: "Path-style URLs (R2 / MinIO)"
+    zh-CN: "路径风格地址（R2 / MinIO）"
+  webdav_url:
+    en: "WebDAV Server URL"
+    zh-CN: "WebDAV 服务地址"
+  webdav_user:
+    en: "Username"
+    zh-CN: "用户名"
+  webdav_password:
+    en: "App Password"
+    zh-CN: "应用密码"
+  local_path:
+    en: "Target Folder Path"
+    zh-CN: "备份目标目录"
+  browse_folder:
+    en: "Choose…"
+    zh-CN: "选择…"
+  e2ee_toggle:
+    en: "End-to-End Encryption (ChaCha20-Poly1305)"
+    zh-CN: "端到端加密（ChaCha20-Poly1305）"
+  e2ee_passphrase:
+    en: "Encryption Passphrase"
+    zh-CN: "加密口令"
+  keychain_hint:
+    en: "Credentials and passphrase stay in your OS Keychain — never written to the workspace."
+    zh-CN: "密钥与加密口令仅保存在系统钥匙串中，不会写入工作区文件。"
+  save_config:
+    en: "Save Target"
+    zh-CN: "保存配置"
+  test_connection:
+    en: "Test Connection"
+    zh-CN: "测试连接"
+  cancel:
+    en: "Cancel"
+    zh-CN: "取消"
+  configure:
+    en: "Configure"
+    zh-CN: "修改配置"
+  refresh:
+    en: "Refresh"
+    zh-CN: "刷新"
+  backup_now:
+    en: "Backup Now"
+    zh-CN: "立即备份"
+  sync_now:
+    en: "Sync"
+    zh-CN: "双向同步"
+  gc_now:
+    en: "Prune Blobs"
+    zh-CN: "清理孤立块"
+  badge_encrypted:
+    en: "E2EE"
+    zh-CN: "已加密"
+  badge_dedup:
+    en: "SHA-256 Dedup"
+    zh-CN: "SHA-256 去重"
+  snapshots_title:
+    en: "Snapshots"
+    zh-CN: "历史快照"
+  snapshots_empty:
+    en: "No snapshots yet. Click Backup Now to create your first deduplicated snapshot."
+    zh-CN: "还没有快照。点击「立即备份」即可创建首个去重快照。"
+  snapshot_meta:
+    en: "%{files} files · %{size}"
+    zh-CN: "%{files} 个文件 · %{size}"
+  restore:
+    en: "Restore"
+    zh-CN: "恢复"
+  confirm_restore_prompt:
+    en: "Restore this snapshot into the workspace?"
+    zh-CN: "确认将此快照恢复到当前工作区？"
+  confirm_restore_btn:
+    en: "Confirm Restore"
+    zh-CN: "确认恢复"
+  busy_refresh:
+    en: "Loading snapshots…"
+    zh-CN: "正在刷新快照列表…"
+  busy_test:
+    en: "Testing connection…"
+    zh-CN: "正在测试存储连接…"
+  busy_backup:
+    en: "Backing up workspace…"
+    zh-CN: "正在去重并上传备份…"
+  busy_sync:
+    en: "Syncing with remote…"
+    zh-CN: "正在执行双向同步…"
+  busy_restore:
+    en: "Restoring snapshot…"
+    zh-CN: "正在恢复快照…"
+  busy_gc:
+    en: "Pruning unreferenced blobs…"
+    zh-CN: "正在清理未引用数据块…"
+  msg_config_saved:
+    en: "Backup target saved."
+    zh-CN: "备份配置已保存。"
+  msg_test_ok:
+    en: "Connection verified (%{count} snapshots found)."
+    zh-CN: "连接测试通过（远端已有 %{count} 个快照）。"
+  msg_backup_done:
+    en: "Backed up %{files} files · %{uploaded} new blobs · saved %{deduped}."
+    zh-CN: "已备份 %{files} 个文件 · 新上传 %{uploaded} 块 · 去重节省 %{deduped}。"
+  msg_sync_done:
+    en: "Synced: %{pulled} pulled, %{pushed} pushed, %{conflicts} conflicts."
+    zh-CN: "同步完成：拉取 %{pulled} 个，推送 %{pushed} 个，冲突副本 %{conflicts} 个。"
+  msg_restore_done:
+    en: "Restored %{files} files from snapshot."
+    zh-CN: "已从快照恢复 %{files} 个文件。"
+  msg_gc_done:
+    en: "Removed %{removed} unreferenced blobs (%{kept} kept)."
+    zh-CN: "已清理 %{removed} 个未引用块（保留 %{kept} 个）。"
+  err_missing_fields:
+    en: "Please fill in the required target fields."
+    zh-CN: "请填写必填的存储目标信息。"
+  err_missing_passphrase:
+    en: "Enter an encryption passphrase or turn off E2EE."
+    zh-CN: "请输入加密口令，或关闭端到端加密。"
+  err_save_dirty:
+    en: "Could not save open documents before running sync."
+    zh-CN: "执行前保存已打开文档失败，已取消操作。"

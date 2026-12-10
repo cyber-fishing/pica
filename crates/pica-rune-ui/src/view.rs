@@ -289,7 +289,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
             12.0
         })
         .gap(8.0)
-        .fill(theme.canvas)
+        .fill(theme.titlebar_bg())
         .leading(
             row()
                 .shrink_by(0.0)
@@ -446,7 +446,7 @@ fn welcome_window_view(
             12.0
         })
         .gap(10.0)
-        .fill(theme.canvas)
+        .fill(theme.titlebar_bg())
         .build(&kit);
 
     let k_folder = window_key.to_owned();
@@ -1227,17 +1227,19 @@ fn tab_view(
                 })
                 .label(if dirty { "Unsaved" } else { "Saved" }),
         );
-    let mut pill = col()
+    let mut pill = row()
         .key(tab_item_key(id))
         .w(TAB_ITEM_WIDTH)
         .shrink_by(0.0)
-        .h(28.0)
+        .h(27.0)
+        .pl(4.0)
+        .gap(2.0)
+        .items_center()
         .radius(6.5)
         .clip_rounded(6.5)
         .motion(rune::Spring::NONE)
         .cursor(Cursor::Pointer)
         .fill(tc.fill)
-        .border(1.0, tc.border)
         .hover(tc.hover)
         .on_middle_press(move |state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
@@ -1248,18 +1250,8 @@ fn tab_view(
                 tx,
             );
         })
-        .child(
-            row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .pl(4.0)
-                .gap(2.0)
-                .items_center()
-                .child(close_btn)
-                .child(tab),
-        )
-        .child(el().w_full().h(2.0).shrink_by(0.0).fill(tc.accent_bar));
+        .child(close_btn)
+        .child(tab);
     if let Some((oy, blur, color)) = tc.shadow {
         pill = pill.shadow(oy, blur, color);
     }
@@ -1290,91 +1282,81 @@ fn surface_tab_view(
     let k_cls = window_key.to_owned();
     let k_mid = window_key.to_owned();
     let k_ctx = window_key.to_owned();
-    let mut pill = col()
+    let mut pill = row()
         .key(format!("surface-tab-{}", tab.tab_key()))
         .w(TAB_ITEM_WIDTH)
         .shrink_by(0.0)
-        .h(28.0)
+        .h(27.0)
+        .pl(4.0)
+        .gap(2.0)
+        .items_center()
         .radius(6.5)
         .clip_rounded(6.5)
         .motion(rune::Spring::NONE)
         .cursor(Cursor::Pointer)
         .fill(tc.fill)
-        .border(1.0, tc.border)
         .hover(tc.hover)
         .on_middle_press(move |s: &mut WorkbenchState, tx| {
             crate::workbench_host::close_pane_tab_guarded(s, &k_mid, slot, &tab_mid, tx);
         })
         .child(
             row()
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .pl(4.0)
-                .gap(2.0)
-                .items_center()
+                .role("button")
+                .label("Close tab")
+                .focusable(true)
+                .size(20.0, 20.0)
+                .shrink_by(0.0)
+                .center()
+                .radius(4.0)
+                .hover(theme.hover)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    crate::workbench_host::close_pane_tab_guarded(s, &k_cls, slot, &tab_cls, tx);
+                })
                 .child(
-                    row()
-                        .role("button")
-                        .label("Close tab")
-                        .focusable(true)
-                        .size(20.0, 20.0)
-                        .shrink_by(0.0)
-                        .center()
-                        .radius(4.0)
-                        .hover(theme.hover)
-                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                            crate::workbench_host::close_pane_tab_guarded(
-                                s, &k_cls, slot, &tab_cls, tx,
-                            );
-                        })
-                        .child(
-                            rune::icon(&rune_kit::glyphs::CLOSE, 11.0)
-                                .color(tc.close_icon)
-                                .a11y_hidden(),
-                        ),
-                )
-                .child(
-                    row()
-                        .role("tab")
-                        .label(title.clone())
-                        .checked(active)
-                        .focusable(true)
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .h_full()
-                        .pl(2.0)
-                        .pr(8.0)
-                        .items_center()
-                        .clip_rounded(0.0)
-                        .focus_ring(1.5, 1.0, focus_color(theme))
-                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                            if active && is_preview {
-                                crate::workbench_host::keep_preview_tab(s, &k_act, slot, &tab_act);
-                            }
-                            crate::workbench_host::activate_pane_tab(s, &k_act, slot, &tab_act, tx);
-                        })
-                        .on_secondary_press(move |s: &mut WorkbenchState, pos, _tx| {
-                            crate::workbench_host::open_tab_context_menu(
-                                s,
-                                &k_ctx,
-                                slot,
-                                tab_ctx.clone(),
-                                [pos.x, pos.y],
-                            );
-                        })
-                        .child(
-                            text(title)
-                                .font(title_font)
-                                .color(tc.label)
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate()
-                                .a11y_hidden(),
-                        ),
+                    rune::icon(&rune_kit::glyphs::CLOSE, 11.0)
+                        .color(tc.close_icon)
+                        .a11y_hidden(),
                 ),
         )
-        .child(el().w_full().h(2.0).shrink_by(0.0).fill(tc.accent_bar));
+        .child(
+            row()
+                .role("tab")
+                .label(title.clone())
+                .checked(active)
+                .focusable(true)
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .pl(2.0)
+                .pr(8.0)
+                .items_center()
+                .clip_rounded(0.0)
+                .focus_ring(1.5, 1.0, focus_color(theme))
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    if active && is_preview {
+                        crate::workbench_host::keep_preview_tab(s, &k_act, slot, &tab_act);
+                    }
+                    crate::workbench_host::activate_pane_tab(s, &k_act, slot, &tab_act, tx);
+                })
+                .on_secondary_press(move |s: &mut WorkbenchState, pos, _tx| {
+                    crate::workbench_host::open_tab_context_menu(
+                        s,
+                        &k_ctx,
+                        slot,
+                        tab_ctx.clone(),
+                        [pos.x, pos.y],
+                    );
+                })
+                .child(
+                    text(title)
+                        .font(title_font)
+                        .color(tc.label)
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .truncate()
+                        .a11y_hidden(),
+                ),
+        );
     if let Some((oy, blur, color)) = tc.shadow {
         pill = pill.shadow(oy, blur, color);
     }
