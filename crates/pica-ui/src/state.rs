@@ -108,6 +108,15 @@ pub(crate) struct CachedDocMetadata {
     pub(crate) math_num_sig: u64,
 }
 
+/// Maximum projected `BlockSnapshot` entries retained inside one virtualized
+/// [`CachedSnapshot::block_cache`]; scrolling past this bound evicts the blocks
+/// farthest from the active viewport so large documents stay memory-bounded.
+pub(crate) const MAX_BLOCK_CACHE_ENTRIES: usize = 256;
+
+/// Target size after trimming [`CachedSnapshot::block_cache`] to keep eviction
+/// amortized across continuous scrolling.
+const BLOCK_CACHE_TRIM_TARGET: usize = 192;
+
 /// Cached semantic document projection keyed by `(document, revision, policy, reveal)`
 /// so chrome repaints and unrelated state updates skip redundant CST projection.
 /// For large virtualized documents (> 64 blocks), `snapshot` stays `None` and
@@ -123,6 +132,28 @@ pub(crate) struct CachedSnapshot {
         std::collections::HashMap<usize, std::sync::Arc<crate::document::BlockSnapshot>>,
     >,
     pub(crate) doc_meta: std::cell::RefCell<Option<CachedDocMetadata>>,
+}
+
+impl CachedSnapshot {
+    /// Inserts a projected virtual block snapshot, evicting the blocks farthest from
+    /// `index` whenever the cache reaches [`MAX_BLOCK_CACHE_ENTRIES`].
+    pub(crate) fn insert_block(
+        &self,
+        index: usize,
+        block: std::sync::Arc<crate::document::BlockSnapshot>,
+    ) {
+        let mut cache = self.block_cache.borrow_mut();
+        if cache.len() >= MAX_BLOCK_CACHE_ENTRIES && !cache.contains_key(&index) {
+            let evict_count = cache.len().saturating_sub(BLOCK_CACHE_TRIM_TARGET) + 1;
+            let mut by_distance: Vec<(usize, usize)> =
+                cache.keys().map(|&k| (k.abs_diff(index), k)).collect();
+            by_distance.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+            for (_, key) in by_distance.into_iter().take(evict_count) {
+                cache.remove(&key);
+            }
+        }
+        cache.insert(index, block);
+    }
 }
 
 /// UI-local state for one native window over the shared workspace.
@@ -3208,5 +3239,43 @@ mod tests {
             Some("123 alpha\n\nbeta\nfirst "),
             "typing bursts separated by > 1s must form distinct undo steps"
         );
+    }
+
+    #[test]
+    fn block_cache_bounds_entries_and_retains_nearest_blocks() {
+        let (temp, mut state) = workspace();
+        let source = "paragraph\n\n".repeat(MAX_BLOCK_CACHE_ENTRIES + 80);
+        write(&temp, "big.md", &source);
+        let id = state.open_markdown("big.md").unwrap();
+        let doc = state.workspace().document(id).unwrap();
+        let viewport = pica_editor::ViewportProjection::new(
+            doc.text(),
+            doc.syntax(),
+            ProjectionPolicy::LiveWysiwyg,
+            &[],
+            None,
+        );
+        let cached = CachedSnapshot {
+            id,
+            revision: doc.revision().get(),
+            policy: ProjectionPolicy::LiveWysiwyg,
+            reveal: Vec::new(),
+            snapshot: None,
+            viewport,
+            block_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            doc_meta: std::cell::RefCell::new(None),
+        };
+
+        let total = MAX_BLOCK_CACHE_ENTRIES + 60;
+        for index in 0..total {
+            let block = crate::document::block_snapshot_projected(doc, &cached.viewport, index)
+                .expect("block snapshot");
+            cached.insert_block(index, std::sync::Arc::new(block));
+            assert!(cached.block_cache.borrow().len() <= MAX_BLOCK_CACHE_ENTRIES);
+        }
+
+        let map = cached.block_cache.borrow();
+        assert!(map.contains_key(&(total - 1)));
+        assert!(!map.contains_key(&0));
     }
 }

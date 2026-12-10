@@ -825,64 +825,143 @@ pub(crate) fn poll_all(
             changed |= window.settings_panel.set_usage_insights(snap);
         }
 
-        // Synchronize active document media embeds, off-thread math CST pre-warming,
-        // and Feishu link badge off-view so `view()` performs zero filesystem or scan I/O.
+        // Synchronize visible document media embeds, prune hidden-tab snapshot caches,
+        // schedule off-thread math CST pre-warming, and update Feishu link badge off-view
+        // so `view()` performs zero filesystem or scan I/O.
         let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
         let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
-        if !note_media_enabled {
-            window.sub.last_media_sync = None;
+        let doc_surface_visible =
+            crate::workbench_chrome::effective_surface(window) == ActiveSurface::Document;
+        let mut visible_doc_panes: Vec<(DocumentId, pica_editor::PaneId)> = Vec::new();
+        if doc_surface_visible {
+            for dock_pane in window.sub.dock.panes.values() {
+                if let Some(PaneTab::Document(doc_id)) = dock_pane.active_tab()
+                    && let Some(pane_id) = dock_pane
+                        .editor_panes
+                        .get(doc_id)
+                        .copied()
+                        .or_else(|| window.active_pane_id(*doc_id))
+                    && !visible_doc_panes
+                        .iter()
+                        .any(|&(d, p)| d == *doc_id && p == pane_id)
+                {
+                    visible_doc_panes.push((*doc_id, pane_id));
+                }
+            }
+            if let Some(id) = active_id
+                && let Some(pane_id) = window.active_pane_id(id)
+                && !visible_doc_panes
+                    .iter()
+                    .any(|&(d, p)| d == id && p == pane_id)
+            {
+                visible_doc_panes.push((id, pane_id));
+            }
+            // Drop cached derived snapshots for hidden background tabs while keeping
+            // every visible split pane hot.
+            let visible_pane_ids: BTreeSet<pica_editor::PaneId> =
+                visible_doc_panes.iter().map(|&(_, pid)| pid).collect();
+            if window.snapshot_cache.borrow().len() > visible_pane_ids.len() {
+                window
+                    .snapshot_cache
+                    .borrow_mut()
+                    .retain(|pid, _| visible_pane_ids.contains(pid));
+            }
+        }
+        if note_media_enabled && doc_surface_visible {
+            let decode_box_pt =
+                crate::rich_islands::decode_box_for_column(applied.typography.max_line_width);
+            let decode_box_bits = decode_box_pt.to_bits();
+            let mut sync_entries: Vec<(DocumentId, u64, pica_editor::ProjectionPolicy, u32)> =
+                Vec::new();
+            let mut visible_paths: BTreeSet<String> = BTreeSet::new();
+            for &(doc_id, pane_id) in &visible_doc_panes {
+                if let Some(doc) = state.workspace.document(doc_id)
+                    && let Some(pane) = doc.pane(pane_id)
+                    && let Some(path) = state.workspace.document_path(doc_id)
+                {
+                    sync_entries.push((
+                        doc_id,
+                        doc.revision().get(),
+                        pane.projection(),
+                        decode_box_bits,
+                    ));
+                    visible_paths.insert(path.as_str().to_owned());
+                }
+            }
+            if window.sub.last_media_sync.as_ref() != Some(&sync_entries) {
+                window.sub.last_media_sync = Some(sync_entries);
+                changed |= state
+                    .app
+                    .islands
+                    .media
+                    .retain_window_documents(window_key, &visible_paths);
+                let mut embeds_by_doc: BTreeMap<DocumentId, Vec<crate::rich_islands::MediaEmbed>> =
+                    BTreeMap::new();
+                for &(doc_id, pane_id) in &visible_doc_panes {
+                    if let Some(doc) = state.workspace.document(doc_id)
+                        && let Some(pane) = doc.pane(pane_id)
+                    {
+                        let detected = crate::rich_islands::media::detect_media_embeds(doc, pane);
+                        embeds_by_doc.entry(doc_id).or_default().extend(detected);
+                    }
+                }
+                for (doc_id, embeds) in embeds_by_doc {
+                    if let Some(doc) = state.workspace.document(doc_id)
+                        && let Some(path) = state.workspace.document_path(doc_id)
+                    {
+                        changed |= state.app.islands.media.sync_media(
+                            window_key,
+                            path.as_str(),
+                            doc.revision(),
+                            &state.workspace.media_files(path),
+                            &embeds,
+                            decode_box_pt,
+                        );
+                    }
+                }
+            }
+        } else if window.sub.last_media_sync.take().is_some() {
+            changed |= state
+                .app
+                .islands
+                .media
+                .retain_window_documents(window_key, &BTreeSet::new());
         }
         if !math_enabled {
             window.sub.last_math_warmup = None;
             window.sub.last_math_prefetch = None;
         }
         if let Some(id) = active_id
-            && let Some(rev) = active_rev
+            && active_rev.is_some()
         {
-            let rev_u64 = rev.get();
             if let Some(doc) = state.workspace.document(id)
                 && let Some(pane_id) = window.active_pane_id(id)
                 && let Some(pane) = doc.pane(pane_id)
+                && math_enabled
+                && pane.projection().is_rendered()
             {
-                if note_media_enabled && let Some(path) = active_path.as_ref() {
-                    let sync_key = (id, rev_u64, pane.projection());
-                    if window.sub.last_media_sync != Some(sync_key) {
-                        window.sub.last_media_sync = Some(sync_key);
-                        let embeds = crate::rich_islands::media::detect_media_embeds(doc, pane);
-                        changed |= state.app.islands.media.sync_media(
-                            window_key,
-                            path.as_str(),
-                            rev,
-                            &state.workspace.media_files(path),
-                            &embeds,
-                            crate::rich_islands::media::IMAGE_BOX_POINTS,
+                let warmup_key = (id, window.sub.theme_epoch, scale.to_bits());
+                if window.sub.last_math_warmup != Some(warmup_key) {
+                    window.sub.last_math_warmup = Some(warmup_key);
+                    window.sub.last_math_prefetch = None;
+                    let block_count = doc.syntax().top_level_count();
+                    if block_count > 0 {
+                        let sys_dark = window.last_system_dark.get();
+                        let math_theme =
+                            crate::settings_host::theme_for_settings(&applied, sys_dark);
+                        let math_sheet =
+                            crate::settings_host::stylesheet_for_settings(&applied, sys_dark);
+                        state.app.islands.math.schedule_cst_prefetch(
+                            doc.text().clone(),
+                            doc.syntax().clone(),
+                            0..block_count,
+                            math_theme,
+                            math_sheet,
+                            scale,
+                            crate::rich_islands::MathPriority::Warmup,
+                            crate::rich_islands::MAX_WARMUP_SCAN_KEYS,
+                            false,
                         );
-                    }
-                }
-                if math_enabled && pane.projection().is_rendered() {
-                    let warmup_key = (id, window.sub.theme_epoch, scale.to_bits());
-                    if window.sub.last_math_warmup != Some(warmup_key) {
-                        window.sub.last_math_warmup = Some(warmup_key);
-                        window.sub.last_math_prefetch = None;
-                        let block_count = doc.syntax().top_level_count();
-                        if block_count > 0 {
-                            let sys_dark = window.last_system_dark.get();
-                            let math_theme =
-                                crate::settings_host::theme_for_settings(&applied, sys_dark);
-                            let math_sheet =
-                                crate::settings_host::stylesheet_for_settings(&applied, sys_dark);
-                            state.app.islands.math.schedule_cst_prefetch(
-                                doc.text().clone(),
-                                doc.syntax().clone(),
-                                0..block_count,
-                                math_theme,
-                                math_sheet,
-                                scale,
-                                crate::rich_islands::MathPriority::Warmup,
-                                crate::rich_islands::MAX_WARMUP_SCAN_KEYS,
-                                false,
-                            );
-                        }
                     }
                 }
             }

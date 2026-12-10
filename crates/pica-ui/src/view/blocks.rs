@@ -1377,12 +1377,28 @@ pub(super) fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<W
         }),
         on_retry: Rc::new(move |s, doc, dest, _| {
             if let Some(path) = &retry_path {
+                let decode_box = s
+                    .windows
+                    .values()
+                    .next()
+                    .map(|w| {
+                        w.settings_panel
+                            .applied_settings()
+                            .typography
+                            .max_line_width
+                    })
+                    .map_or(
+                        crate::rich_islands::decode_box_for_column(
+                            pica_settings::MAX_LINE_WIDTH_DEFAULT,
+                        ),
+                        crate::rich_islands::decode_box_for_column,
+                    );
                 s.app.islands.media.retry(
                     &doc,
                     &dest,
                     doc_rev,
                     &s.workspace.media_files(path),
-                    IMAGE_BOX_POINTS,
+                    decode_box,
                 );
             }
         }),
