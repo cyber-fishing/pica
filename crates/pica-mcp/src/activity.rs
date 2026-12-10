@@ -9,7 +9,8 @@ use pica_buffer::{BufferOffset, Revision, TextEdit, TransactionOrigin};
 use pica_editor::DocumentChange;
 use pica_workspace::{DocumentId, WorkspacePath};
 
-/// The before and after coordinates of one edit in a committed transaction.
+/// The before and after coordinates (and exact mutated slice text) of one edit
+/// in a committed Agent transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentEditRange {
     /// The replaced range in the transaction's pre-edit coordinates.
@@ -17,6 +18,10 @@ pub struct AgentEditRange {
     /// The inserted range after every edit in the same transaction was applied.
     /// This is empty for a deletion and marks the deletion's position.
     pub after: Range<BufferOffset>,
+    /// Exact pre-edit UTF-8 text replaced by this edit (empty for pure insertions).
+    pub before_text: String,
+    /// Exact post-edit UTF-8 text inserted by this edit (empty for pure deletions).
+    pub after_text: String,
 }
 
 /// One open-document transaction committed by an Agent.
@@ -30,10 +35,12 @@ pub struct AgentChange {
     pub revision: Revision,
     /// The actual transaction origin, including the client display name.
     pub origin: TransactionOrigin,
-    /// Exact range metadata for every non-noop edit, in transaction order.
+    /// Exact range & diff slice metadata for every non-noop edit, in transaction order.
     pub edits: Vec<AgentEditRange>,
-    /// Whether the committed revision was saved successfully.
+    /// Whether the committed revision was saved to disk immediately.
     pub saved: bool,
+    /// Whether this edit was applied in-memory-only awaiting inline Keep/Revert confirmation.
+    pub in_memory_only: bool,
     /// A visible post-commit save failure. The transaction remains in memory.
     pub save_error: Option<String>,
 }
@@ -44,6 +51,8 @@ impl AgentChange {
         path: WorkspacePath,
         change: &DocumentChange,
         edits: &[TextEdit],
+        before_slices: Vec<String>,
+        in_memory_only: bool,
         save_error: Option<String>,
     ) -> Self {
         Self {
@@ -51,8 +60,9 @@ impl AgentChange {
             path,
             revision: change.revision,
             origin: change.origin.clone(),
-            edits: edit_ranges(edits),
-            saved: save_error.is_none(),
+            edits: edit_ranges(edits, before_slices),
+            saved: !in_memory_only && save_error.is_none(),
+            in_memory_only,
             save_error,
         }
     }
@@ -63,6 +73,7 @@ impl AgentChange {
         revision: Revision,
         origin: TransactionOrigin,
         edits: &[TextEdit],
+        before_slices: Vec<String>,
         save_error: Option<String>,
     ) -> Self {
         Self {
@@ -70,8 +81,9 @@ impl AgentChange {
             path,
             revision,
             origin,
-            edits: edit_ranges(edits),
+            edits: edit_ranges(edits, before_slices),
             saved: save_error.is_none(),
+            in_memory_only: false,
             save_error,
         }
     }
@@ -86,23 +98,29 @@ impl AgentChange {
     }
 }
 
-/// Converts sorted pre-edit coordinates to exact post-transaction coordinates
-/// without retaining any replacement text.
-pub(crate) fn edit_ranges(edits: &[TextEdit]) -> Vec<AgentEditRange> {
+/// Converts sorted pre-edit coordinates to exact post-transaction coordinates,
+/// attaching each non-noop edit's pre-edit and inserted slice for inline review.
+pub(crate) fn edit_ranges(edits: &[TextEdit], before_slices: Vec<String>) -> Vec<AgentEditRange> {
     let mut removed = 0usize;
     let mut inserted = 0usize;
+    let mut slices = before_slices.into_iter();
     edits
         .iter()
-        .filter(|edit| !edit.is_noop())
-        .map(|edit| {
+        .filter_map(|edit| {
+            let before_text = slices.next().unwrap_or_default();
+            if edit.is_noop() {
+                return None;
+            }
             let after_start = edit.range.start.saturating_sub(removed) + inserted;
             let after = after_start..after_start + edit.inserted_len();
             removed = removed.saturating_add(edit.removed_len());
             inserted = inserted.saturating_add(edit.inserted_len());
-            AgentEditRange {
+            Some(AgentEditRange {
                 before: edit.range.clone(),
                 after,
-            }
+                before_text,
+                after_text: edit.replacement.clone(),
+            })
         })
         .collect()
 }
@@ -122,17 +140,26 @@ mod tests {
             TextEdit::insert(BufferOffset::new(8), "好"),
             TextEdit::delete(BufferOffset::new(12)..BufferOffset::new(15)),
         ];
-        let ranges = edit_ranges(&edits);
+        let ranges = edit_ranges(
+            &edits,
+            vec!["abc".to_owned(), String::new(), "xyz".to_owned()],
+        );
         assert_eq!(ranges[0].before, BufferOffset::new(1)..BufferOffset::new(4));
         assert_eq!(ranges[0].after, BufferOffset::new(1)..BufferOffset::new(8));
+        assert_eq!(ranges[0].before_text, "abc");
+        assert_eq!(ranges[0].after_text, "你🙂");
         assert_eq!(
             ranges[1].after,
             BufferOffset::new(12)..BufferOffset::new(15)
         );
+        assert_eq!(ranges[1].before_text, "");
+        assert_eq!(ranges[1].after_text, "好");
         assert_eq!(
             ranges[2].after,
             BufferOffset::new(19)..BufferOffset::new(19)
         );
+        assert_eq!(ranges[2].before_text, "xyz");
+        assert_eq!(ranges[2].after_text, "");
     }
 
     #[test]
@@ -141,7 +168,7 @@ mod tests {
             TextEdit::insert(BufferOffset::ZERO, ""),
             TextEdit::insert(BufferOffset::new(2), "x"),
         ];
-        let ranges = edit_ranges(&edits);
+        let ranges = edit_ranges(&edits, vec![String::new(), String::new()]);
         assert_eq!(ranges.len(), 1);
         assert_eq!(ranges[0].after, BufferOffset::new(2)..BufferOffset::new(3));
     }

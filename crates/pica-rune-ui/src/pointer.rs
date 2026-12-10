@@ -288,6 +288,8 @@ fn is_opaque_above_leaf(key: &str) -> bool {
     key.starts_with("inline-math-")
         || key.starts_with("code-copy-btn-")
         || key.starts_with("math-live-preview-")
+        || key.starts_with("agent-hunk-")
+        || key.starts_with("agent-inline-")
         || key.starts_with("task-checkbox-")
         || key.starts_with("rich-table-")
         || key.starts_with("table-")

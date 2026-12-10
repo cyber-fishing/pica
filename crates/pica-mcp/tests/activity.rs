@@ -188,3 +188,56 @@ fn rename_reports_each_open_referencing_document_with_its_own_ranges() {
     assert_eq!(f.text("a.md"), "你[t](新.md)🙂\n");
     assert_eq!(f.text("b.md"), "[t](新.md)\n");
 }
+
+#[test]
+fn inline_review_applies_20_sequential_edits_in_memory_without_stale_and_gates_rename() {
+    let mut initial = String::from("# Batch Test\n\n");
+    for i in 1..=20 {
+        initial.push_str(&format!("Paragraph {i} old text.\n\n"));
+    }
+    let mut f = fixture(WriteMode::InlineReview, &[("batch.md", initial.as_bytes())]);
+    f.server.enable_live();
+
+    let mut rev = f.revision("batch.md");
+    for i in 1..=20 {
+        let needle = format!("Paragraph {i} old text.");
+        let replacement = format!("Paragraph {i} refined text.");
+        let cur = f.text("batch.md");
+        let start = cur.find(&needle).unwrap();
+        let end = start + needle.len();
+        let out = apply(
+            &mut f,
+            "batch.md",
+            rev,
+            json!([{"range":{"start":start,"end":end},"replacement":replacement}]),
+        );
+        assert_eq!(out["status"], "applied");
+        assert_eq!(out["inline_review"], true);
+        assert_eq!(out["saved"], false);
+        rev = out["revision"].as_u64().unwrap();
+    }
+
+    // All 20 edits landed cleanly in live memory without touching disk yet!
+    let live_text = f.text("batch.md");
+    assert!(live_text.contains("Paragraph 1 refined text."));
+    assert!(live_text.contains("Paragraph 20 refined text."));
+    assert!(!live_text.contains("old text."));
+    let disk_text = std::fs::read_to_string(f.root.join("batch.md")).unwrap();
+    assert_eq!(
+        disk_text, initial,
+        "InlineReview must keep edits in memory until human keeps or saves"
+    );
+
+    let changes = f.server.take_agent_changes();
+    assert_eq!(changes.len(), 20);
+    assert!(changes.iter().all(|c| c.in_memory_only && !c.saved));
+    assert_eq!(changes[0].edits[0].before_text, "Paragraph 1 old text.");
+    assert_eq!(changes[0].edits[0].after_text, "Paragraph 1 refined text.");
+
+    // Destructive rename still gates through pre-commit proposal confirmation.
+    let rename = f.ok(
+        "doc_rename",
+        json!({"from_path":"batch.md","to_path":"moved.md","update_links":true}),
+    );
+    assert_eq!(rename["status"], "pending_review");
+}

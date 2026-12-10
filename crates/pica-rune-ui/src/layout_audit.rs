@@ -2127,3 +2127,169 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
         assert_eq!(applied.typography.mono_font_family, None);
     }
 }
+
+#[test]
+fn plan_a_inline_agent_review_20_changes_three_diff_modes_and_batch_actions_pass_audit() {
+    let mut doc_a = String::from("# 第一篇笔记\n\n");
+    for i in 1..=12 {
+        doc_a.push_str(&format!("第 {i} 段原始正文，包含技术细节与中文排版。\n\n"));
+    }
+    let mut doc_b = String::from("# 第二篇笔记\n\n");
+    for i in 1..=8 {
+        doc_b.push_str(&format!("章节 {i} 原始内容说明。\n\n"));
+    }
+    let (_tmp, state) = make_audit_workspace(
+        &[("doc_a.md", &doc_a), ("doc_b.md", &doc_b)],
+        "doc_a.md",
+        |_| {},
+    );
+    let mut rt = boot_strict(state, (1440.0, 900.0), true);
+
+    // Apply 20 sequential edits across 2 files in default InlineReview mode — zero stale errors!
+    rt.update(|s, tx| {
+        for (rel, count, old_tpl, new_tpl) in [
+            ("doc_a.md", 12_usize, "原始正文", "精修后的正文"),
+            ("doc_b.md", 8_usize, "原始内容", "润色后的内容"),
+        ] {
+            let read = s
+                .workspace
+                .mcp_mut()
+                .execute_command(
+                    "claude",
+                    "doc_read",
+                    serde_json::json!({ "path": rel }),
+                    None,
+                )
+                .unwrap();
+            let mut rev = read["revision"].as_u64().unwrap();
+            for _ in 0..count {
+                let text = s
+                    .workspace
+                    .mcp_mut()
+                    .execute_command(
+                        "claude",
+                        "doc_read",
+                        serde_json::json!({ "path": rel }),
+                        None,
+                    )
+                    .unwrap()["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned();
+                let start = text.find(old_tpl).unwrap();
+                let end = start + old_tpl.len();
+                let out = s
+                    .workspace
+                    .mcp_mut()
+                    .execute_command(
+                        "claude",
+                        "doc_apply_edits",
+                        serde_json::json!({
+                            "path": rel,
+                            "expected_revision": rev,
+                            "edits": [{"range": {"start": start, "end": end}, "replacement": new_tpl}]
+                        }),
+                        Some(pica_mcp::WriteMode::InlineReview),
+                    )
+                    .unwrap();
+                assert_eq!(out["inline_review"], true);
+                assert_eq!(out["saved"], false);
+                rev = out["revision"].as_u64().unwrap();
+            }
+        }
+        crate::workbench_host::drain_live_workspace_effects(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.frame(1.0 / 60.0);
+
+    assert_eq!(rt.state.app.inline_review.total_count(), 20);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("agent-inline-review-bar")),
+        "Inline Review Bar must mount when pending changes exist"
+    );
+
+    // Audit all 3 editorial comparison modes: Inline Diff, Side-by-Side Split, and Clean Result!
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting
+            && e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("agent-hunk-diff-"))),
+        "Inline diff mode must mount editorial word/CJK diff cards"
+    );
+    audit_runtime(&rt).assert_clean("inline-agent-review-mode-inline-dark");
+
+    rt.click("agent-inline-mode-split");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements().iter().any(|e| !e.exiting
+            && e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("agent-hunk-split-"))),
+        "Split mode must mount two-column Before/After cards"
+    );
+    audit_runtime(&rt).assert_clean("inline-agent-review-mode-split-dark");
+
+    rt.click("agent-inline-mode-clean");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("inline-agent-review-mode-clean-dark");
+
+    rt.click("agent-inline-mode-inline");
+    rt.frame(1.0 / 60.0);
+
+    // Per-hunk Keep on hunk #1, per-hunk Undo on hunk #2, navigate next, then 1-click Revert All!
+    let first_keep = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("agent-hunk-keep-"))
+        })
+        .and_then(|e| e.key)
+        .expect("first hunk Keep button must exist");
+    rt.click(&first_keep);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.app.inline_review.total_count(), 19);
+
+    let next_revert = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("agent-hunk-revert-"))
+        })
+        .and_then(|e| e.key)
+        .expect("second hunk Undo button must exist");
+    rt.click(&next_revert);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.app.inline_review.total_count(), 18);
+
+    rt.click("agent-inline-next");
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("inline-agent-review-after-nav");
+
+    rt.click("agent-inline-revert-all");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.app.inline_review.total_count(), 0);
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("agent-inline-review-bar")),
+        "Inline Review Bar must vanish cleanly once all changes are resolved"
+    );
+    let doc_a_id = rt.state.active_document().unwrap();
+    let final_a = rt.state.document_text(doc_a_id).unwrap();
+    assert!(
+        final_a.contains("第 1 段精修后的正文"),
+        "hunk #1 kept before Revert All must survive"
+    );
+    assert!(
+        final_a.contains("第 2 段原始正文") && final_a.contains("第 12 段原始正文"),
+        "reverted hunks must restore exact original text"
+    );
+    audit_runtime(&rt).assert_clean("inline-agent-review-resolved");
+}

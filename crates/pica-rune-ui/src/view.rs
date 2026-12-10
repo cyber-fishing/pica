@@ -1573,19 +1573,299 @@ pub(crate) fn document_view(
             .on_pointer_move_local(crate::pointer::drag::<WorkbenchState>);
     }
     let scroll_viewport = scroll_viewport.child(editor);
-    col()
+    let mut doc_col = col()
         .key(doc_key)
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .fill(theme.paper)
-        .child(
-            scroll_viewport
-                .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(&kit))
-                .key(scrollbar_key)
-                .grow(1.0)
-                .min_h(0.0),
+        .fill(theme.paper);
+    if is_focused_pane && !host.app.inline_review.is_empty() {
+        doc_col = doc_col.child(build_inline_review_bar(host, window_key, id, theme));
+    }
+    doc_col.child(
+        scroll_viewport
+            .scroll_bar_styled(rune_kit::ScrollBarStyle::scroll_view(&kit))
+            .key(scrollbar_key)
+            .grow(1.0)
+            .min_h(0.0),
+    )
+}
+
+fn build_inline_review_bar(
+    host: &WorkbenchState,
+    window_key: &str,
+    active_doc: DocumentId,
+    theme: WorkbenchTheme,
+) -> El {
+    let summary = host
+        .app
+        .inline_review
+        .summary(&host.workspace, Some(active_doc));
+    let client_label = if summary.clients.is_empty() {
+        "Agent".to_owned()
+    } else if summary.clients.len() == 1 {
+        summary.clients[0].clone()
+    } else {
+        format!("{} +{}", summary.clients[0], summary.clients.len() - 1)
+    };
+    let summary_text = if summary.total_files <= 1 {
+        crate::i18n::text(
+            "review.inline_summary_one_file",
+            &[
+                ("client".to_owned(), client_label),
+                ("count".to_owned(), summary.total_hunks.to_string()),
+            ],
+            &format!("{} changes", summary.total_hunks),
         )
+    } else {
+        crate::i18n::text(
+            "review.inline_summary_multi_file",
+            &[
+                ("client".to_owned(), client_label),
+                ("files".to_owned(), summary.total_files.to_string()),
+                ("count".to_owned(), summary.total_hunks.to_string()),
+            ],
+            &format!(
+                "{} files · {} changes",
+                summary.total_files, summary.total_hunks
+            ),
+        )
+    };
+
+    let mut left = row()
+        .items_center()
+        .gap(8.0)
+        .child(el().size(6.0, 6.0).radius(3.0).fill(theme.accent))
+        .child(
+            text(summary_text)
+                .font(TextStyle::new(12.0, 540.0).lh(16.0))
+                .color(theme.ink),
+        );
+    if summary.total_files > 1 && summary.active_doc_hunks > 0 {
+        let this_file = crate::i18n::text(
+            "review.inline_this_file",
+            &[("count".to_owned(), summary.active_doc_hunks.to_string())],
+            &format!("This file: {}", summary.active_doc_hunks),
+        );
+        left = left.child(
+            row()
+                .h(20.0)
+                .px(7.0)
+                .center()
+                .radius(4.0)
+                .fill(theme.accent.alpha(if theme.dark { 0.16 } else { 0.12 }))
+                .child(
+                    text(this_file)
+                        .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                        .color(theme.accent),
+                ),
+        );
+    }
+
+    let prev_wkey = window_key.to_owned();
+    let next_wkey = window_key.to_owned();
+    let active_mode = host.app.inline_review.view_mode();
+    let mut mode_switcher = row()
+        .key("agent-inline-mode-group")
+        .role("radiogroup")
+        .label("Diff view mode")
+        .items_center()
+        .padding(2.0)
+        .gap(2.0)
+        .radius(5.0)
+        .fill(theme.canvas);
+    for (mode, slug, label_key) in [
+        (
+            crate::agent_inline_review::InlineDiffViewMode::Inline,
+            "inline",
+            "review.inline_mode_inline",
+        ),
+        (
+            crate::agent_inline_review::InlineDiffViewMode::Split,
+            "split",
+            "review.inline_mode_split",
+        ),
+        (
+            crate::agent_inline_review::InlineDiffViewMode::Clean,
+            "clean",
+            "review.inline_mode_clean",
+        ),
+    ] {
+        let selected = active_mode == mode;
+        let label = crate::i18n::tr(label_key);
+        mode_switcher = mode_switcher.child(
+            row()
+                .key(format!("agent-inline-mode-{slug}"))
+                .role("radio")
+                .label(label.clone())
+                .checked(selected)
+                .focusable(true)
+                .h(20.0)
+                .px(7.0)
+                .center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .fill(if selected {
+                    theme.raised
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(if selected { theme.raised } else { theme.hover })
+                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                    s.app.inline_review.set_view_mode(mode);
+                })
+                .child(
+                    text(label)
+                        .font(TextStyle::new(11.0, if selected { 540.0 } else { 440.0 }).lh(14.0))
+                        .color(if selected { theme.ink } else { theme.muted })
+                        .a11y_hidden(),
+                ),
+        );
+    }
+
+    let mut actions = row()
+        .items_center()
+        .flex_wrap()
+        .gap(6.0)
+        .child(mode_switcher)
+        .child(
+            row()
+                .key("agent-inline-prev")
+                .role("button")
+                .label(crate::i18n::tr("review.inline_prev"))
+                .focusable(true)
+                .size(24.0, 22.0)
+                .center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .fill(theme.hover)
+                .hover(theme.active_tab)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    crate::workbench_host::inline_review_navigate(s, &prev_wkey, false, tx);
+                })
+                .child(
+                    text("↑")
+                        .font(TextStyle::new(12.0, 520.0).lh(14.0))
+                        .color(theme.ink)
+                        .a11y_hidden(),
+                ),
+        )
+        .child(
+            row()
+                .key("agent-inline-next")
+                .role("button")
+                .label(crate::i18n::tr("review.inline_next"))
+                .focusable(true)
+                .size(24.0, 22.0)
+                .center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .fill(theme.hover)
+                .hover(theme.active_tab)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    crate::workbench_host::inline_review_navigate(s, &next_wkey, true, tx);
+                })
+                .child(
+                    text("↓")
+                        .font(TextStyle::new(12.0, 520.0).lh(14.0))
+                        .color(theme.ink)
+                        .a11y_hidden(),
+                ),
+        );
+
+    if summary.total_files > 1 && summary.active_doc_hunks > 0 {
+        let keep_file_label = crate::i18n::tr("review.inline_keep_file");
+        actions = actions.child(
+            row()
+                .key("agent-inline-keep-file")
+                .role("button")
+                .label(keep_file_label.clone())
+                .focusable(true)
+                .h(22.0)
+                .px(9.0)
+                .center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .fill(theme.hover)
+                .hover(theme.active_tab)
+                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                    crate::workbench_host::inline_review_keep_file(s, active_doc);
+                })
+                .child(
+                    text(keep_file_label)
+                        .font(TextStyle::new(11.5, 500.0).lh(14.0))
+                        .color(theme.ink)
+                        .a11y_hidden(),
+                ),
+        );
+    }
+
+    let revert_all_label = crate::i18n::tr("review.inline_revert_all");
+    let keep_all_label = crate::i18n::tr("review.inline_keep_all");
+    actions = actions
+        .child(
+            row()
+                .key("agent-inline-revert-all")
+                .role("button")
+                .label(revert_all_label.clone())
+                .focusable(true)
+                .h(22.0)
+                .px(10.0)
+                .center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .fill(theme.error.alpha(if theme.dark { 0.16 } else { 0.10 }))
+                .hover(theme.error.alpha(if theme.dark { 0.24 } else { 0.16 }))
+                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                    let _ = crate::workbench_host::inline_review_revert_all(s);
+                })
+                .child(
+                    text(revert_all_label)
+                        .font(TextStyle::new(11.5, 520.0).lh(14.0))
+                        .color(theme.error)
+                        .a11y_hidden(),
+                ),
+        )
+        .child(
+            row()
+                .key("agent-inline-keep-all")
+                .role("button")
+                .label(keep_all_label.clone())
+                .focusable(true)
+                .h(22.0)
+                .px(10.0)
+                .center()
+                .radius(4.0)
+                .cursor(Cursor::Pointer)
+                .fill(theme.accent)
+                .hover(theme.accent.alpha(0.88))
+                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                    crate::workbench_host::inline_review_keep_all(s);
+                })
+                .child(
+                    text(keep_all_label)
+                        .font(TextStyle::new(11.5, 560.0).lh(14.0))
+                        .color(Color::WHITE)
+                        .a11y_hidden(),
+                ),
+        );
+
+    row()
+        .key("agent-inline-review-bar")
+        .role("region")
+        .label("Agent changes review")
+        .w_full()
+        .min_h(36.0)
+        .px(16.0)
+        .py(6.0)
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .fill(theme.accent.alpha(if theme.dark { 0.09 } else { 0.06 }))
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.accent.alpha(0.24))
+        .child(left)
+        .child(actions)
 }
 
 pub(crate) fn projection_control(
@@ -1717,6 +1997,7 @@ struct BlockRenderCtx<'a> {
     preedit: Option<&'a str>,
     find_matches: &'a [(Range<BufferOffset>, bool)],
     agent_ranges: &'a [Range<BufferOffset>],
+    inline_hunks: &'a [crate::agent_inline_review::InlineHunkSnapshot],
     active_diags: &'a [crate::problems::ProblemRow],
     doc_path: Option<&'a pica_workspace::WorkspacePath>,
     doc_rel: &'a str,
@@ -1739,6 +2020,7 @@ struct SharedDocMeta {
     selection_buffer: Range<BufferOffset>,
     find_matches: Vec<(Range<BufferOffset>, bool)>,
     agent_ranges: Vec<Range<BufferOffset>>,
+    inline_hunks: Vec<crate::agent_inline_review::InlineHunkSnapshot>,
     doc_path: Option<pica_workspace::WorkspacePath>,
     doc_rel: String,
     note_media_enabled: bool,
@@ -1753,6 +2035,7 @@ struct SharedDocMeta {
     highlight_epoch: u64,
     find_sig: usize,
     agent_sig: usize,
+    inline_review_gen: u64,
 }
 
 impl SharedDocMeta {
@@ -1789,7 +2072,9 @@ impl SharedDocMeta {
                 .map(|(i, m)| (m.clone(), active_idx == Some(i)))
                 .collect()
         };
-        let agent_ranges: Vec<Range<BufferOffset>> = state
+        let inline_hunks = host.app.inline_review.snapshots_for_doc(id, document);
+        let inline_review_gen = host.app.inline_review.generation();
+        let mut agent_ranges: Vec<Range<BufferOffset>> = state
             .window
             .sub
             .agent_decorations
@@ -1797,6 +2082,11 @@ impl SharedDocMeta {
             .into_iter()
             .map(|snap| snap.range)
             .collect();
+        for hunk in &inline_hunks {
+            if !hunk.range.is_empty() {
+                agent_ranges.push(hunk.range.clone());
+            }
+        }
 
         let doc_path = state.document_path(id).cloned();
         let doc_rel = doc_path.as_ref().map_or("", |p| p.as_str()).to_owned();
@@ -1827,6 +2117,7 @@ impl SharedDocMeta {
             selection_buffer,
             find_matches,
             agent_ranges,
+            inline_hunks,
             doc_path,
             doc_rel,
             note_media_enabled: is_live && plugins.enabled(plugin_ids::NOTE_MEDIA),
@@ -1842,6 +2133,7 @@ impl SharedDocMeta {
             highlight_epoch: host.app.islands.highlight.ready_epoch(),
             find_sig,
             agent_sig,
+            inline_review_gen,
         }
     }
 }
@@ -1900,6 +2192,7 @@ impl<'a> BlockRenderCtx<'a> {
             preedit,
             find_matches: &shared.find_matches,
             agent_ranges: &shared.agent_ranges,
+            inline_hunks: &shared.inline_hunks,
             active_diags,
             doc_path: shared.doc_path.as_ref(),
             doc_rel: &shared.doc_rel,
@@ -2380,7 +2673,14 @@ fn virtualized_document(
                     let has_agent_overlap = shared_for_build
                         .agent_ranges
                         .iter()
-                        .any(|r| r.start < top_range.end && r.end > top_range.start);
+                        .any(|r| r.start < top_range.end && r.end > top_range.start)
+                        || shared_for_build.inline_hunks.iter().any(|h| {
+                            if h.range.is_empty() {
+                                h.range.start >= top_range.start && h.range.start <= top_range.end
+                            } else {
+                                h.range.start < top_range.end && h.range.end > top_range.start
+                            }
+                        });
                     // Only blocks whose callbacks or overlays capture absolute buffer
                     // offsets depend on `top_range.start`; ordinary paragraphs, headings,
                     // inline/block math, quotes, callouts, lists, and code blocks remain
@@ -2408,7 +2708,10 @@ fn virtualized_document(
                         has_code.then_some(shared_for_build.highlight_epoch),
                         diag_count,
                         has_find_overlap.then_some(shared_for_build.find_sig),
-                        has_agent_overlap.then_some(shared_for_build.agent_sig),
+                        has_agent_overlap.then_some((
+                            shared_for_build.agent_sig,
+                            shared_for_build.inline_review_gen,
+                        )),
                         scale.to_bits(),
                         width_bucket,
                     );
@@ -3105,6 +3408,29 @@ fn render_semantic_block(
         }
         block_element = q.child(block_element);
     }
+    if !ctx.inline_hunks.is_empty() {
+        let is_last_block = block.index + 1 >= ctx.document.syntax().top_level_count();
+        let block_hunks: Vec<&crate::agent_inline_review::InlineHunkSnapshot> = ctx
+            .inline_hunks
+            .iter()
+            .filter(|h| {
+                if h.range.is_empty() {
+                    h.range.start >= block.range.start
+                        && (h.range.start < block.range.end
+                            || (is_last_block && h.range.start == block.range.end))
+                } else {
+                    h.range.start < block.range.end && h.range.end > block.range.start
+                }
+            })
+            .collect();
+        if !block_hunks.is_empty() {
+            let active_id = ctx.host.app.inline_review.active_hunk_id();
+            let is_active = active_id.is_some_and(|aid| block_hunks.iter().any(|h| h.id == aid));
+            let mode = ctx.host.app.inline_review.view_mode();
+            block_element =
+                wrap_block_with_inline_review(block_element, &block_hunks, is_active, mode, theme);
+        }
+    }
     let mt = if is_live {
         outer_box.effective_margin_top(block.index == 0)
     } else {
@@ -3119,6 +3445,372 @@ fn render_semantic_block(
         block_element = col().w_full().pt(mt).pb(mb).child(block_element);
     }
     block_element
+}
+
+fn clamp_diff_preview(raw: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut truncated = false;
+    for (line_idx, line) in raw.trim().lines().enumerate() {
+        if line_idx >= 4 || out.chars().count() >= max_chars {
+            truncated = true;
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        for ch in line.chars() {
+            if out.chars().count() >= max_chars {
+                truncated = true;
+                break;
+            }
+            out.push(ch);
+        }
+    }
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
+fn build_editorial_unified_diff(
+    first_id: u64,
+    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    theme: WorkbenchTheme,
+) -> Option<El> {
+    use crate::agent_inline_review::{DiffOp, diff_editorial_tokens};
+
+    let mut before_all = String::new();
+    let mut after_all = String::new();
+    for h in hunks {
+        if !before_all.is_empty() && !h.before_text.is_empty() {
+            before_all.push(' ');
+        }
+        before_all.push_str(h.before_text.trim());
+        if !after_all.is_empty() && !h.after_text.is_empty() {
+            after_all.push(' ');
+        }
+        after_all.push_str(h.after_text.trim());
+    }
+    let before_clamped = clamp_diff_preview(&before_all, 260);
+    let after_clamped = clamp_diff_preview(&after_all, 260);
+    let ops = diff_editorial_tokens(&before_clamped, &after_clamped);
+    if ops.is_empty() {
+        return None;
+    }
+
+    let mut text_buf = String::new();
+    let mut spans = Vec::new();
+    let mut strikes = Vec::new();
+    let del_bg = theme.error.alpha(if theme.dark { 0.18 } else { 0.12 });
+    let ins_bg = theme.accent.alpha(if theme.dark { 0.22 } else { 0.15 });
+    for op in ops {
+        match op {
+            DiffOp::Equal(s) => {
+                let start = text_buf.len();
+                text_buf.push_str(&s);
+                let end = text_buf.len();
+                spans.push(Span::new(start, end).color(theme.muted));
+            }
+            DiffOp::Delete(s) => {
+                let start = text_buf.len();
+                text_buf.push_str(&s);
+                let end = text_buf.len();
+                spans.push(
+                    Span::new(start, end)
+                        .color(theme.error.alpha(0.92))
+                        .bg(del_bg, 3.0),
+                );
+                strikes.push((start, end, Some(theme.error.alpha(0.75))));
+            }
+            DiffOp::Insert(s) => {
+                let start = text_buf.len();
+                text_buf.push_str(&s);
+                let end = text_buf.len();
+                spans.push(
+                    Span::new(start, end)
+                        .color(theme.ink)
+                        .weight(560.0)
+                        .bg(ins_bg, 3.0),
+                );
+            }
+        }
+    }
+
+    Some(
+        col()
+            .key(format!("agent-hunk-diff-{first_id}"))
+            .w_full()
+            .px(9.0)
+            .py(6.0)
+            .radius(5.0)
+            .fill(theme.canvas.alpha(if theme.dark { 0.72 } else { 0.85 }))
+            .border(1.0, theme.rule.alpha(0.55))
+            .child(
+                text(text_buf)
+                    .font(TextStyle::new(13.0, 420.0).lh(20.0))
+                    .color(theme.muted)
+                    .spans(spans)
+                    .strikes(strikes)
+                    .wrap(),
+            ),
+    )
+}
+
+fn build_editorial_split_diff(
+    first_id: u64,
+    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    theme: WorkbenchTheme,
+) -> Option<El> {
+    use crate::agent_inline_review::{DiffOp, diff_editorial_tokens};
+
+    let mut before_all = String::new();
+    let mut after_all = String::new();
+    for h in hunks {
+        if !before_all.is_empty() && !h.before_text.is_empty() {
+            before_all.push(' ');
+        }
+        before_all.push_str(h.before_text.trim());
+        if !after_all.is_empty() && !h.after_text.is_empty() {
+            after_all.push(' ');
+        }
+        after_all.push_str(h.after_text.trim());
+    }
+    let before_clamped = clamp_diff_preview(&before_all, 240);
+    let after_clamped = clamp_diff_preview(&after_all, 240);
+    let ops = diff_editorial_tokens(&before_clamped, &after_clamped);
+    if ops.is_empty() {
+        return None;
+    }
+
+    let mut left_text = String::new();
+    let mut left_spans = Vec::new();
+    let mut left_strikes = Vec::new();
+    let mut right_text = String::new();
+    let mut right_spans = Vec::new();
+    let del_bg = theme.error.alpha(if theme.dark { 0.20 } else { 0.13 });
+    let ins_bg = theme.accent.alpha(if theme.dark { 0.22 } else { 0.15 });
+
+    for op in ops {
+        match op {
+            DiffOp::Equal(s) => {
+                let ls = left_text.len();
+                left_text.push_str(&s);
+                left_spans.push(Span::new(ls, left_text.len()).color(theme.muted));
+
+                let rs = right_text.len();
+                right_text.push_str(&s);
+                right_spans.push(Span::new(rs, right_text.len()).color(theme.muted));
+            }
+            DiffOp::Delete(s) => {
+                let ls = left_text.len();
+                left_text.push_str(&s);
+                let le = left_text.len();
+                left_spans.push(
+                    Span::new(ls, le)
+                        .color(theme.error.alpha(0.95))
+                        .bg(del_bg, 3.0),
+                );
+                left_strikes.push((ls, le, Some(theme.error.alpha(0.75))));
+            }
+            DiffOp::Insert(s) => {
+                let rs = right_text.len();
+                right_text.push_str(&s);
+                let re = right_text.len();
+                right_spans.push(
+                    Span::new(rs, re)
+                        .color(theme.ink)
+                        .weight(560.0)
+                        .bg(ins_bg, 3.0),
+                );
+            }
+        }
+    }
+    if left_text.is_empty() {
+        left_text.push('—');
+    }
+    if right_text.is_empty() {
+        right_text.push('—');
+    }
+
+    let before_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .px(8.0)
+        .py(6.0)
+        .radius(5.0)
+        .fill(theme.error.alpha(if theme.dark { 0.08 } else { 0.05 }))
+        .border(1.0, theme.error.alpha(0.22))
+        .child(
+            text(crate::i18n::tr("review.inline_before_label"))
+                .font(TextStyle::new(10.5, 560.0).lh(14.0))
+                .color(theme.error.alpha(0.85)),
+        )
+        .child(
+            text(left_text)
+                .font(TextStyle::new(12.5, 420.0).lh(19.0))
+                .color(theme.muted)
+                .spans(left_spans)
+                .strikes(left_strikes)
+                .wrap(),
+        );
+
+    let after_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(3.0)
+        .px(8.0)
+        .py(6.0)
+        .radius(5.0)
+        .fill(theme.accent.alpha(if theme.dark { 0.09 } else { 0.06 }))
+        .border(1.0, theme.accent.alpha(0.24))
+        .child(
+            text(crate::i18n::tr("review.inline_after_label"))
+                .font(TextStyle::new(10.5, 560.0).lh(14.0))
+                .color(theme.accent),
+        )
+        .child(
+            text(right_text)
+                .font(TextStyle::new(12.5, 420.0).lh(19.0))
+                .color(theme.ink)
+                .spans(right_spans)
+                .wrap(),
+        );
+
+    Some(
+        row()
+            .key(format!("agent-hunk-split-{first_id}"))
+            .w_full()
+            .gap(8.0)
+            .items_start()
+            .child(before_col)
+            .child(after_col),
+    )
+}
+
+fn wrap_block_with_inline_review(
+    block_el: El,
+    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    is_active: bool,
+    mode: crate::agent_inline_review::InlineDiffViewMode,
+    theme: WorkbenchTheme,
+) -> El {
+    let first_id = hunks[0].id;
+    let ids_keep: Vec<u64> = hunks.iter().map(|h| h.id).collect();
+    let ids_revert = ids_keep.clone();
+    let badge_text = if hunks.len() == 1 {
+        hunks[0].client.clone()
+    } else {
+        crate::i18n::text(
+            "review.inline_edits_badge",
+            &[
+                ("client".to_owned(), hunks[0].client.clone()),
+                ("count".to_owned(), hunks.len().to_string()),
+            ],
+            &format!("{} · {} edits", hunks[0].client, hunks.len()),
+        )
+    };
+    let undo_label = crate::i18n::tr("review.inline_undo");
+    let keep_label = crate::i18n::tr("review.inline_keep");
+
+    let header = row()
+        .w_full()
+        .items_center()
+        .justify_between()
+        .gap(8.0)
+        .child(
+            text(badge_text)
+                .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                .color(theme.muted),
+        )
+        .child(
+            row()
+                .items_center()
+                .gap(5.0)
+                .child(
+                    row()
+                        .key(format!("agent-hunk-revert-{first_id}"))
+                        .role("button")
+                        .label(undo_label.clone())
+                        .focusable(true)
+                        .h(20.0)
+                        .px(8.0)
+                        .center()
+                        .radius(4.0)
+                        .cursor(Cursor::Pointer)
+                        .fill(theme.error.alpha(if theme.dark { 0.14 } else { 0.10 }))
+                        .hover(theme.error.alpha(if theme.dark { 0.22 } else { 0.16 }))
+                        .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                            let _ =
+                                crate::workbench_host::inline_review_revert_hunks(s, &ids_revert);
+                        })
+                        .child(
+                            text(undo_label)
+                                .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                                .color(theme.error)
+                                .a11y_hidden(),
+                        ),
+                )
+                .child(
+                    row()
+                        .key(format!("agent-hunk-keep-{first_id}"))
+                        .role("button")
+                        .label(keep_label.clone())
+                        .focusable(true)
+                        .h(20.0)
+                        .px(8.0)
+                        .center()
+                        .radius(4.0)
+                        .cursor(Cursor::Pointer)
+                        .fill(theme.accent.alpha(if theme.dark { 0.22 } else { 0.15 }))
+                        .hover(theme.accent.alpha(if theme.dark { 0.32 } else { 0.24 }))
+                        .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                            crate::workbench_host::inline_review_keep_hunks(s, &ids_keep);
+                        })
+                        .child(
+                            text(keep_label)
+                                .font(TextStyle::new(11.0, 540.0).lh(14.0))
+                                .color(theme.accent)
+                                .a11y_hidden(),
+                        ),
+                ),
+        );
+
+    let mut card = col()
+        .key(format!("agent-hunk-card-{first_id}"))
+        .w_full()
+        .gap(6.0)
+        .px(10.0)
+        .py(7.0)
+        .radius(6.0)
+        .fill(theme.accent.alpha(if is_active {
+            if theme.dark { 0.10 } else { 0.07 }
+        } else if theme.dark {
+            0.05
+        } else {
+            0.035
+        }))
+        .border_sides(
+            [0.0, 0.0, 0.0, if is_active { 3.0 } else { 2.5 }],
+            theme.accent.alpha(if is_active { 0.95 } else { 0.65 }),
+        )
+        .child(header);
+
+    match mode {
+        crate::agent_inline_review::InlineDiffViewMode::Inline => {
+            if let Some(diff_el) = build_editorial_unified_diff(first_id, hunks, theme) {
+                card = card.child(diff_el);
+            }
+        }
+        crate::agent_inline_review::InlineDiffViewMode::Split => {
+            if let Some(split_el) = build_editorial_split_diff(first_id, hunks, theme) {
+                card = card.child(split_el);
+            }
+        }
+        crate::agent_inline_review::InlineDiffViewMode::Clean => {}
+    }
+
+    card.child(block_el)
 }
 
 fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<WorkbenchState> {

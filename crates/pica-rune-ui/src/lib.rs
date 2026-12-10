@@ -5,6 +5,7 @@
 //! opened relative to that workspace. Use `--` to separate optional Rune
 //! headless tooling arguments, for example `-- --snap /tmp/pica.png --settle`.
 
+mod agent_inline_review;
 #[doc(hidden)]
 pub mod bench_support;
 mod clipboard;

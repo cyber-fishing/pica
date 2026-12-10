@@ -1943,6 +1943,14 @@ fn m4_live_control_plane_ipc_edits_open_buffer_highlights_and_handles_proposals(
     assert!(audit["document"]["blocks"].as_u64().unwrap_or(0) > 0);
     rt.frame(1.0 / 60.0);
     crate::layout_audit::audit_runtime(&rt).assert_clean("after-cli-ui-reload-settings");
+
+    // 7. Plan A live inline changeset IPC (`ui_changes_list` / `ui_changes_keep`):
+    //    the auto-applied & accepted edits above are tracked cleanly and resolvable in 1 call!
+    let changes = run_cli(&mut rt, "ui_changes_list", serde_json::json!({}), None);
+    assert!(changes["total_hunks"].as_u64().unwrap_or(0) >= 1);
+    let kept = run_cli(&mut rt, "ui_changes_keep", serde_json::json!({}), None);
+    assert!(kept["kept"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(kept["remaining"].as_u64(), Some(0));
 }
 
 #[test]

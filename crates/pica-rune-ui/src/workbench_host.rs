@@ -202,6 +202,8 @@ pub(crate) struct AppSubsystems {
     pub(crate) quit_confirmation: QuitConfirmation<String>,
     /// Last custom `(sans, mono)` font family pair pushed via `Tx::set_font_families`.
     pub(crate) last_font_families: Option<(String, String)>,
+    /// Plan A: live in-memory Agent changeset store for inline Keep/Undo review.
+    pub(crate) inline_review: crate::agent_inline_review::InlineReviewStore,
 }
 
 impl AppSubsystems {
@@ -251,6 +253,7 @@ impl AppSubsystems {
             last_menu_signature: None,
             quit_confirmation: QuitConfirmation::default(),
             last_font_families: None,
+            inline_review: crate::agent_inline_review::InlineReviewStore::default(),
         }
     }
 
@@ -5312,6 +5315,10 @@ fn close_document_cleanly(
     if let Some(Some((Some(path), projection))) = closed_info {
         if state.workspace.document(id).is_none() {
             state.app.islands.remove_document(&path);
+            state
+                .app
+                .inline_review
+                .clear_document(&mut state.workspace, id);
         }
         if let Some(w) = state.windows.get_mut(window_key) {
             w.sub.autosave.clear_conflict(id);
@@ -6277,6 +6284,10 @@ pub(crate) fn drain_live_workspace_effects(
         changed = true;
         let now_clock = tx.clock();
         for change in &changes {
+            state
+                .app
+                .inline_review
+                .record_change(&mut state.workspace, change);
             for window in state.windows.values_mut() {
                 window.snapshot_cache.borrow_mut().clear();
                 if let Some(doc) = state.workspace.document_mut(change.document) {
@@ -6500,6 +6511,7 @@ pub(crate) fn handle_cli_command(
                 }
             }
             let pending_proposals = state.workspace.mcp().proposals().count();
+            let inline_changes = state.app.inline_review.total_count();
             let write_mode = match state
                 .windows
                 .get(window_key)
@@ -6507,6 +6519,7 @@ pub(crate) fn handle_cli_command(
                 .unwrap_or_default()
             {
                 pica_settings::McpWriteMode::ReadOnly => "read-only",
+                pica_settings::McpWriteMode::InlineReview => "inline-review",
                 pica_settings::McpWriteMode::ReviewRequired => "review-required",
                 pica_settings::McpWriteMode::AutoApply => "auto-apply",
             };
@@ -6514,6 +6527,9 @@ pub(crate) fn handle_cli_command(
                 "ui_status",
                 "ui_audit",
                 "ui_reload_settings",
+                "ui_changes_list",
+                "ui_changes_keep",
+                "ui_changes_revert",
                 "ui_open",
                 "ui_focus",
                 "ui_save",
@@ -6534,6 +6550,7 @@ pub(crate) fn handle_cli_command(
                 "active_document_dirty": active_doc_dirty,
                 "projection": projection,
                 "open_tabs": open_tabs,
+                "inline_changes": inline_changes,
                 "pending_proposals": pending_proposals,
                 "write_mode": write_mode,
                 "commands": commands,
@@ -6993,8 +7010,102 @@ pub(crate) fn handle_cli_command(
                     "highlight_epoch": state.app.islands.highlight.ready_epoch(),
                     "theme_epoch": theme_epoch,
                     "problems_count": problems_count,
+                    "inline_changes": state.app.inline_review.total_count(),
                     "pending_proposals": state.workspace.mcp().proposals().count(),
                 },
+            }))
+        }
+        "ui_changes_list" => {
+            let active_doc = state
+                .windows
+                .get(window_key)
+                .and_then(|w| w.pane.tabs().active());
+            let summary = state
+                .app
+                .inline_review
+                .summary(&state.workspace, active_doc);
+            let hunks: Vec<_> = state
+                .app
+                .inline_review
+                .all_snapshots(&state.workspace)
+                .into_iter()
+                .map(|h| {
+                    serde_json::json!({
+                        "id": h.id,
+                        "path": h.path.as_str(),
+                        "client": h.client,
+                        "start": h.range.start.get(),
+                        "end": h.range.end.get(),
+                        "before": h.before_text,
+                        "after": h.after_text,
+                        "unsaved_in_memory": h.unsaved_in_memory,
+                    })
+                })
+                .collect();
+            let files: Vec<_> = summary
+                .files
+                .iter()
+                .map(|(_, path, count)| {
+                    serde_json::json!({
+                        "path": path.as_str(),
+                        "count": count,
+                    })
+                })
+                .collect();
+            Ok(serde_json::json!({
+                "total_hunks": summary.total_hunks,
+                "total_files": summary.total_files,
+                "clients": summary.clients,
+                "files": files,
+                "hunks": hunks,
+            }))
+        }
+        "ui_changes_keep" => {
+            let kept = if let Some(id) = args.get("id").and_then(serde_json::Value::as_u64) {
+                usize::from(inline_review_keep_hunks(state, &[id]) > 0)
+            } else if let Some(rel) = args.get("path").and_then(serde_json::Value::as_str) {
+                let resolved = state
+                    .workspace
+                    .resolve(rel)
+                    .map_err(|err| ("invalid_path".to_owned(), err.to_string()))?;
+                let doc_id = state.workspace.find_open(&resolved).ok_or_else(|| {
+                    (
+                        "not_open".to_owned(),
+                        format!("document is not open: {rel}"),
+                    )
+                })?;
+                inline_review_keep_file(state, doc_id)
+            } else {
+                inline_review_keep_all(state)
+            };
+            Ok(serde_json::json!({
+                "kept": kept,
+                "remaining": state.app.inline_review.total_count(),
+            }))
+        }
+        "ui_changes_revert" => {
+            let reverted = if let Some(id) = args.get("id").and_then(serde_json::Value::as_u64) {
+                inline_review_revert_hunks(state, &[id])
+                    .map_err(|err| ("revert_failed".to_owned(), err))?
+            } else if let Some(rel) = args.get("path").and_then(serde_json::Value::as_str) {
+                let resolved = state
+                    .workspace
+                    .resolve(rel)
+                    .map_err(|err| ("invalid_path".to_owned(), err.to_string()))?;
+                let doc_id = state.workspace.find_open(&resolved).ok_or_else(|| {
+                    (
+                        "not_open".to_owned(),
+                        format!("document is not open: {rel}"),
+                    )
+                })?;
+                inline_review_revert_file(state, doc_id)
+                    .map_err(|err| ("revert_failed".to_owned(), err))?
+            } else {
+                inline_review_revert_all(state).map_err(|err| ("revert_failed".to_owned(), err))?
+            };
+            Ok(serde_json::json!({
+                "reverted": reverted,
+                "remaining": state.app.inline_review.total_count(),
             }))
         }
         "ui_proposal_list" => {
@@ -7100,7 +7211,7 @@ pub(crate) fn handle_cli_command(
                     (
                         "invalid_mode".to_owned(),
                         format!(
-                            "unknown write mode `{raw}` (expected read-only, review-required, or auto-apply)"
+                            "unknown write mode `{raw}` (expected read-only, inline-review, review-required, or auto-apply)"
                         ),
                     )
                 })?),
@@ -7115,5 +7226,164 @@ pub(crate) fn handle_cli_command(
             drain_live_workspace_effects(state, window_key, tx);
             outcome.map_err(|failure| (failure.code.as_str().to_owned(), failure.message))
         }
+    }
+}
+
+fn sync_windows_after_inline_review(state: &mut WorkbenchState, touched: &[DocumentId]) {
+    for window in state.windows.values_mut() {
+        window.snapshot_cache.borrow_mut().clear();
+        window.sub.files_panel.sync_open_documents(&state.workspace);
+        window.sub.problems.recompute_active_rows(&state.workspace);
+        for &doc_id in touched {
+            window
+                .sub
+                .problems
+                .notify_document_changed(Some(doc_id), &state.workspace);
+        }
+        window.sub.git_panel.refresh();
+    }
+}
+
+/// Keeps one or more inline Agent hunks by ID, persisting approved edits when a
+/// document has no remaining unconfirmed hunks.
+pub(crate) fn inline_review_keep_hunks(state: &mut WorkbenchState, ids: &[u64]) -> usize {
+    let mut kept = 0_usize;
+    let mut touched = Vec::new();
+    for &id in ids {
+        if let Some(doc_id) = state.app.inline_review.keep_hunk(&mut state.workspace, id) {
+            kept += 1;
+            if !touched.contains(&doc_id) {
+                touched.push(doc_id);
+            }
+        }
+    }
+    if kept > 0 {
+        sync_windows_after_inline_review(state, &touched);
+    }
+    kept
+}
+
+/// Reverts one or more inline Agent hunks by ID in reverse chronological order.
+pub(crate) fn inline_review_revert_hunks(
+    state: &mut WorkbenchState,
+    ids: &[u64],
+) -> Result<usize, String> {
+    let mut sorted = ids.to_vec();
+    sorted.sort_unstable_by(|a, b| b.cmp(a));
+    let mut reverted = 0_usize;
+    let mut touched = Vec::new();
+    for id in sorted {
+        let ts = state.next_timestamp();
+        if let Some(doc_id) = state
+            .app
+            .inline_review
+            .revert_hunk(&mut state.workspace, id, ts)?
+        {
+            reverted += 1;
+            if !touched.contains(&doc_id) {
+                touched.push(doc_id);
+            }
+        }
+    }
+    if reverted > 0 {
+        sync_windows_after_inline_review(state, &touched);
+    }
+    Ok(reverted)
+}
+
+/// Keeps all inline Agent hunks in `doc_id`.
+pub(crate) fn inline_review_keep_file(state: &mut WorkbenchState, doc_id: DocumentId) -> usize {
+    let kept = state
+        .app
+        .inline_review
+        .keep_file(&mut state.workspace, doc_id);
+    if kept > 0 {
+        sync_windows_after_inline_review(state, &[doc_id]);
+    }
+    kept
+}
+
+/// Reverts all inline Agent hunks in `doc_id`.
+pub(crate) fn inline_review_revert_file(
+    state: &mut WorkbenchState,
+    doc_id: DocumentId,
+) -> Result<usize, String> {
+    let ts = state.next_timestamp();
+    let reverted = state
+        .app
+        .inline_review
+        .revert_file(&mut state.workspace, doc_id, ts)?;
+    if reverted > 0 {
+        sync_windows_after_inline_review(state, &[doc_id]);
+    }
+    Ok(reverted)
+}
+
+/// Keeps all pending inline Agent hunks across the entire workspace.
+pub(crate) fn inline_review_keep_all(state: &mut WorkbenchState) -> usize {
+    let docs: Vec<DocumentId> = state
+        .app
+        .inline_review
+        .summary(&state.workspace, None)
+        .files
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    let kept = state.app.inline_review.keep_all(&mut state.workspace);
+    if kept > 0 {
+        sync_windows_after_inline_review(state, &docs);
+    }
+    kept
+}
+
+/// Reverts all pending inline Agent hunks across the entire workspace in one action.
+pub(crate) fn inline_review_revert_all(state: &mut WorkbenchState) -> Result<usize, String> {
+    let docs: Vec<DocumentId> = state
+        .app
+        .inline_review
+        .summary(&state.workspace, None)
+        .files
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .collect();
+    let ts = state.next_timestamp();
+    let reverted = state
+        .app
+        .inline_review
+        .revert_all(&mut state.workspace, ts)?;
+    if reverted > 0 {
+        sync_windows_after_inline_review(state, &docs);
+    }
+    Ok(reverted)
+}
+
+/// Jumps to the next (`forward = true`) or previous pending inline Agent hunk,
+/// opening its document tab when navigating across multiple edited files.
+pub(crate) fn inline_review_navigate(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    forward: bool,
+    tx: &mut Tx,
+) -> bool {
+    let active_doc = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.pane.tabs().active());
+    let Some((_, path, offset)) =
+        state
+            .app
+            .inline_review
+            .navigate(&state.workspace, active_doc, forward)
+    else {
+        return false;
+    };
+    if open_workspace_path(state, window_key, path.as_str(), false, tx).is_ok() {
+        state.route(window_key, |w| {
+            w.select_buffer_range(offset..offset, false);
+        });
+        tx.scroll_into_view(crate::view::EDITOR_CARET);
+        true
+    } else {
+        false
     }
 }

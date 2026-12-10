@@ -46,6 +46,7 @@ fn canonical_dir(path: &Path) -> PathBuf {
 fn map_mode(mode: ModeArg) -> WriteMode {
     match mode {
         ModeArg::ReadOnly => WriteMode::ReadOnly,
+        ModeArg::InlineReview => WriteMode::InlineReview,
         ModeArg::ReviewRequired => WriteMode::ReviewRequired,
         ModeArg::AutoApply => WriteMode::AutoApply,
     }
@@ -418,6 +419,27 @@ pub fn run_ui(args: &UiArgs, output: &mut dyn Write) -> Result<Outcome, CliError
         }
         UiAction::Context => ("editor_get_context", json!({}), Some(ws)),
         UiAction::Audit => ("ui_audit", json!({}), None),
+        UiAction::Changes => ("ui_changes_list", json!({}), Some(ws)),
+        UiAction::Keep { file, id } => {
+            let mut obj = Map::new();
+            if let Some(f) = file {
+                obj.insert("path".to_owned(), Value::String(f.clone()));
+            }
+            if let Some(hunk_id) = id {
+                obj.insert("id".to_owned(), json!(hunk_id));
+            }
+            ("ui_changes_keep", Value::Object(obj), Some(ws))
+        }
+        UiAction::Revert { file, id } => {
+            let mut obj = Map::new();
+            if let Some(f) = file {
+                obj.insert("path".to_owned(), Value::String(f.clone()));
+            }
+            if let Some(hunk_id) = id {
+                obj.insert("id".to_owned(), json!(hunk_id));
+            }
+            ("ui_changes_revert", Value::Object(obj), Some(ws))
+        }
         UiAction::Reveal {
             path,
             section,

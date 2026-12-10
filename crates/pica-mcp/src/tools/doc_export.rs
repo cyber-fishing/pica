@@ -126,7 +126,7 @@ pub(crate) fn export_intent(
     };
     match mode {
         WriteMode::ReadOnly => Err(policy::write_forbidden().into()),
-        WriteMode::ReviewRequired => {
+        WriteMode::ReviewRequired | WriteMode::InlineReview => {
             check_supplied_fingerprint(&args, current_fingerprint)?;
             Ok(ExportIntent::Review(action))
         }

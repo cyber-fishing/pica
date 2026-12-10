@@ -177,16 +177,18 @@ impl SharedWorkspaceHost {
 pub(crate) fn map_write_mode(mode: McpWriteMode) -> WriteMode {
     match mode {
         McpWriteMode::ReadOnly => WriteMode::ReadOnly,
+        McpWriteMode::InlineReview => WriteMode::InlineReview,
         McpWriteMode::ReviewRequired => WriteMode::ReviewRequired,
         McpWriteMode::AutoApply => WriteMode::AutoApply,
     }
 }
 
-/// Parses an optional CLI write-mode string (`read-only`, `review-required`, `auto-apply`).
+/// Parses an optional CLI write-mode string (`read-only`, `inline-review`, `review-required`, `auto-apply`).
 #[must_use]
 pub(crate) fn parse_write_mode_override(raw: &str) -> Option<WriteMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "read-only" | "read_only" | "ro" => Some(WriteMode::ReadOnly),
+        "inline-review" | "inline_review" | "inline" => Some(WriteMode::InlineReview),
         "review-required" | "review_required" | "review" => Some(WriteMode::ReviewRequired),
         "auto-apply" | "auto_apply" | "auto" => Some(WriteMode::AutoApply),
         _ => None,

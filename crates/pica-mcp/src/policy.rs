@@ -1,7 +1,7 @@
 //! The write gate (docs §6.1): every `Write` tool passes through [`submit`]
 //! before its effect runs, and [`apply`] is the one place effects happen.
 
-use pica_buffer::{TextEdit, Transaction, TransactionOrigin, UndoPolicy};
+use pica_buffer::{TextEdit, TextSource as _, Transaction, TransactionOrigin, UndoPolicy};
 use serde_json::{Value, json};
 
 use crate::clock;
@@ -26,6 +26,33 @@ pub(crate) fn submit(
 ) -> Result<Value, ToolError> {
     match ctx.mode {
         WriteMode::ReadOnly => Err(write_forbidden().into()),
+        WriteMode::InlineReview => {
+            let action = prepare(&mut ctx.gate)?;
+            match &action {
+                ProposalAction::Edits { .. } => {
+                    let outcome =
+                        apply_inner(&mut ctx.gate, ctx.client, &action, ctx.agent_changes, false)?;
+                    let mut val = outcome.to_value();
+                    if let Some(obj) = val.as_object_mut() {
+                        obj.insert("saved".to_owned(), Value::Bool(false));
+                        obj.insert("inline_review".to_owned(), Value::Bool(true));
+                    }
+                    Ok(val)
+                }
+                ProposalAction::Create { .. } => {
+                    let outcome =
+                        apply_inner(&mut ctx.gate, ctx.client, &action, ctx.agent_changes, true)?;
+                    Ok(outcome.to_value())
+                }
+                ProposalAction::Rename { .. } | ProposalAction::Export(_) => {
+                    let review = ProposalReview::capture(&mut ctx.gate, &action)?;
+                    let id = ctx
+                        .proposals
+                        .add(ctx.client, ctx.owner.clone(), action, review)?;
+                    Ok(json!({ "status": "pending_review", "proposal_id": id.get() }))
+                }
+            }
+        }
         WriteMode::ReviewRequired => {
             let action = prepare(&mut ctx.gate)?;
             let review = ProposalReview::capture(&mut ctx.gate, &action)?;
@@ -79,6 +106,16 @@ pub(crate) fn apply(
     action: &ProposalAction,
     agent_changes: &mut Vec<crate::AgentChange>,
 ) -> Result<ProposalOutcome, ToolFailure> {
+    apply_inner(gate, client, action, agent_changes, true)
+}
+
+fn apply_inner(
+    gate: &mut DocGate<'_>,
+    client: &str,
+    action: &ProposalAction,
+    agent_changes: &mut Vec<crate::AgentChange>,
+    persist_to_disk: bool,
+) -> Result<ProposalOutcome, ToolFailure> {
     match action {
         ProposalAction::Edits {
             path,
@@ -91,19 +128,28 @@ pub(crate) fn apply(
                 .workspace
                 .document_mut(opened.id)
                 .ok_or_else(missing_document)?;
+            let before_slices: Vec<String> = edits
+                .iter()
+                .map(|edit| document.text().slice(edit.range.clone()).into_owned())
+                .collect();
             let current = document.revision();
             let change = document.commit(None, &transaction, Some(current), clock::now())?;
             let revision = gate.ledger.token(opened.id, change.revision);
-            let save_error = gate
-                .workspace
-                .save_document(opened.id)
-                .err()
-                .map(ToolFailure::from);
+            let save_error = if persist_to_disk {
+                gate.workspace
+                    .save_document(opened.id)
+                    .err()
+                    .map(ToolFailure::from)
+            } else {
+                None
+            };
             agent_changes.push(crate::AgentChange::committed(
                 opened.id,
                 path.clone(),
                 &change,
                 edits,
+                before_slices,
+                !persist_to_disk,
                 crate::activity::save_error(save_error.as_ref()),
             ));
             Ok(ProposalOutcome::Edited {
@@ -173,6 +219,31 @@ fn apply_rename(
             return Err(revision_conflict(opened.revision));
         }
     }
+    // Capture pre-edit slices for open referencing documents before the rename applies.
+    let mut rename_before_slices: Vec<Vec<String>> = Vec::with_capacity(plan.updates().len());
+    for update in plan.updates() {
+        let mut slices = Vec::new();
+        if update.revision.is_some() {
+            let current_path = if resumed {
+                update
+                    .path
+                    .rebase(from, to)
+                    .unwrap_or_else(|| update.path.clone())
+            } else {
+                update.path.clone()
+            };
+            if let Some(id) = gate.workspace.find_open(&current_path)
+                && let Some(doc) = gate.workspace.document(id)
+            {
+                slices = update
+                    .edits
+                    .iter()
+                    .map(|edit| doc.text().slice(edit.range.clone()).into_owned())
+                    .collect();
+            }
+        }
+        rename_before_slices.push(slices);
+    }
     let report = gate.workspace.apply_rename_references_report(
         plan.clone(),
         pica_buffer::TransactionOrigin::Agent {
@@ -180,7 +251,12 @@ fn apply_rename(
         },
     )?;
     let mut updates = Vec::with_capacity(report.files.len());
-    for (update, result) in plan.updates().iter().zip(report.files) {
+    for ((update, result), before_slices) in plan
+        .updates()
+        .iter()
+        .zip(report.files)
+        .zip(rename_before_slices)
+    {
         let mut outcome = RenameUpdateOutcome {
             path: result.path,
             revision: None,
@@ -209,6 +285,7 @@ fn apply_rename(
                     client: client.to_owned(),
                 },
                 &update.edits,
+                before_slices,
                 crate::activity::save_error(outcome.save_error.as_ref()),
             ));
         }

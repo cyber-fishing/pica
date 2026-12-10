@@ -9,8 +9,9 @@ Use the `pica` CLI as the single interface for reading, linting, searching, edit
 
 ## Core Model
 
-1. **Live-first, headless fallback**:
-   - When **Pica desktop** is running on the target workspace, `pica doc ...`, `pica ui ...`, `pica proposal ...`, and `pica call ...` talk directly to the desktop's local current-user Unix socket (`pica-ipc`) and operate on the **exact live in-memory `Rope` and lossless CST** (including unsaved edits, undo history, and 5-second visual Agent highlights).
+1. **Live-first, inline review by default, headless fallback**:
+   - When **Pica desktop** is running on the target workspace, `pica doc ...`, `pica ui ...`, `pica proposal ...`, and `pica call ...` talk directly to the desktop's local current-user Unix socket (`pica-ipc`) and operate on the **exact live in-memory `Rope` and lossless CST** (including unsaved edits, undo history, and inline Keep/Undo change tracking).
+   - Default desktop write mode is **`inline-review`**: routine edits apply directly into live memory (zero stale chains across 20+ sequential edits!), stay off disk until kept, and appear in the editor's compact Inline Review Bar (`Keep all` / `Revert all` + per-block `Keep` / `Undo`). Destructive renames and export overwrites still confirm before applying.
    - When Pica desktop is not running (or open on a different folder), `pica doc ...` and `pica call ...` automatically fall back to headless disk mode using the same CST engine.
    - Pass `--live` to require a live desktop connection (never fall back), or `--headless` to force disk-only mode.
 2. **Always use `--json` for structured agent workflows** so revision tokens, heading slugs, byte spans, and proposal IDs are exact.
@@ -38,7 +39,7 @@ pica ui context --workspace . --json
 pica ui reveal notes/design.md --section architecture --workspace . --json
 pica ui reveal notes/design.md --offset 420 --workspace . --json
 
-# Switch Live Preview / Raw Source projection, focus, save, close tabs, or inspect layout health
+# Switch Live Preview / Raw Source projection, focus, save, close tabs, inspect layout health, or manage inline Agent changes
 pica ui projection live --workspace . --json
 pica ui projection raw --workspace . --json
 pica ui save --workspace . --json
@@ -46,6 +47,9 @@ pica ui save --all --workspace . --json
 pica ui focus notes/design.md --workspace . --json
 pica ui close notes/design.md --workspace . --json
 pica ui audit --json
+pica ui changes --workspace . --json
+pica ui keep --workspace . --json               # keep all inline changes (or --file <PATH> / --id <ID>)
+pica ui revert --workspace . --json             # revert all inline changes (or --file <PATH> / --id <ID>)
 ```
 
 ### 2b. Inspect & Customize Styles, Fonts, and Presets (`pica style`)
@@ -73,7 +77,7 @@ pica style reset --json
 ```
 
 ### 3. Semantic Document Operations (`pica doc`)
-All `pica doc` commands accept `--workspace <DIR>`, `--json`, `--live | --headless`, `--mode <read-only|review-required|auto-apply>`, and `--client <NAME>` (shown in the desktop's 5s Agent highlight and Review Center).
+All `pica doc` commands accept `--workspace <DIR>`, `--json`, `--live | --headless`, `--mode <read-only|inline-review|review-required|auto-apply>`, and `--client <NAME>` (shown in the desktop's inline diff badge and Review Center).
 
 ```bash
 # List workspace entries

@@ -513,14 +513,17 @@ empty_section!(
     "agent",
     "Agent collaboration behaviour, separate from transport configuration."
 );
-/// How a Live-Attached MCP server handles agent document writes.
+/// How a Live-Attached MCP/CLI server handles agent document writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum McpWriteMode {
     /// Refuse document writes.
     ReadOnly,
-    /// Keep each write as a proposal until a local human accepts it.
+    /// Apply routine text edits directly into live memory for zero-friction
+    /// inline Keep/Revert review; destructive renames/exports still confirm first.
     #[default]
+    InlineReview,
+    /// Keep each write as a pre-commit proposal until a local human accepts it.
     ReviewRequired,
     /// Apply and save each valid write immediately.
     AutoApply,
@@ -1132,10 +1135,11 @@ mod tests {
     fn mcp_defaults_and_every_write_mode_round_trip() {
         let defaults = Settings::from_toml("version = 7\n[mcp]\n").expect("default MCP section");
         assert!(defaults.plugins.enabled("live_mcp"));
-        assert_eq!(defaults.mcp.write_mode, McpWriteMode::ReviewRequired);
+        assert_eq!(defaults.mcp.write_mode, McpWriteMode::InlineReview);
 
         for (mode, written) in [
             (McpWriteMode::ReadOnly, "read_only"),
+            (McpWriteMode::InlineReview, "inline_review"),
             (McpWriteMode::ReviewRequired, "review_required"),
             (McpWriteMode::AutoApply, "auto_apply"),
         ] {

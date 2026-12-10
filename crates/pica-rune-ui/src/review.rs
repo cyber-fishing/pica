@@ -67,6 +67,10 @@ pub(crate) enum ReviewCommand {
     Accept(ProposalId),
     /// Reject the proposal without modifying document text or disk files.
     Reject(ProposalId),
+    /// Accept every currently ready non-export pending proposal in one batch.
+    AcceptAll,
+    /// Reject every pending proposal in one batch without modifying files.
+    RejectAll,
     /// Jump to a Ready hunk by index within the current [`ProposalPreviewPage`].
     RevealHunk(usize),
     /// Switch the Myers diff viewer between Unified and Split layouts.
@@ -768,6 +772,54 @@ impl ReviewState {
                 Ok(()) => vec![ReviewAction::Resolved { id, outcome: None }],
                 Err(err) => vec![ReviewAction::Notice(err.to_string())],
             },
+            ReviewCommand::AcceptAll => {
+                if !self.enabled {
+                    return Vec::new();
+                }
+                let ids: Vec<(ProposalId, String)> = self
+                    .manifests
+                    .iter()
+                    .map(|m| (m.id, m.plan_hash.clone()))
+                    .collect();
+                let mut actions = Vec::new();
+                for (id, hash) in ids {
+                    if self.exporting.contains(&id) {
+                        continue;
+                    }
+                    match server.accept_proposal(id, &hash) {
+                        Ok(outcome) => {
+                            if let Some(partial) = partial_rename_notice(&outcome) {
+                                actions.push(ReviewAction::Notice(partial));
+                            }
+                            actions.push(ReviewAction::Resolved {
+                                id,
+                                outcome: Some(outcome),
+                            });
+                        }
+                        Err(err) => {
+                            actions.push(ReviewAction::Notice(review_error_text(
+                                &ReviewError::from(err),
+                            )));
+                        }
+                    }
+                }
+                self.refresh(server);
+                actions
+            }
+            ReviewCommand::RejectAll => {
+                if !self.enabled {
+                    return Vec::new();
+                }
+                let ids: Vec<ProposalId> = self.manifests.iter().map(|m| m.id).collect();
+                let mut actions = Vec::new();
+                for id in ids {
+                    match self.reject(id, server) {
+                        Ok(()) => actions.push(ReviewAction::Resolved { id, outcome: None }),
+                        Err(err) => actions.push(ReviewAction::Notice(err.to_string())),
+                    }
+                }
+                actions
+            }
             ReviewCommand::RevealHunk(index) => {
                 self.reveal_hunk(index, server).into_iter().collect()
             }
@@ -898,6 +950,49 @@ pub(crate) fn view<S: 'static>(
         &format!("Agent review · {pending} pending"),
     );
 
+    let mut header_row = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(
+            text(title)
+                .font(TextStyle::new(18.0, 600.0).lh(24.0))
+                .color(theme.ink),
+        )
+        .child(
+            Badge::new(pending.to_string())
+                .variant(if pending > 0 {
+                    BadgeVariant::Accent
+                } else {
+                    BadgeVariant::Neutral
+                })
+                .mono()
+                .build(&kit)
+                .key("agent-review-pending-badge"),
+        )
+        .child(spacer());
+    if pending > 0 {
+        let on_reject_all = on_command.clone();
+        let on_accept_all = on_command.clone();
+        header_row = header_row
+            .child(
+                Button::new(tr("review.reject_all"))
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(move |s, tx| on_reject_all(s, ReviewCommand::RejectAll, tx))
+                    .build(&kit)
+                    .key("agent-review-reject-all"),
+            )
+            .child(
+                Button::new(tr("review.accept_all"))
+                    .variant(ButtonVariant::Submit)
+                    .control_size(ControlSize::Small)
+                    .on_press_tx(move |s, tx| on_accept_all(s, ReviewCommand::AcceptAll, tx))
+                    .build(&kit)
+                    .key("agent-review-accept-all"),
+            );
+    }
+
     let header = col()
         .key("agent-review-header")
         .w_full()
@@ -906,28 +1001,7 @@ pub(crate) fn view<S: 'static>(
         .gap(6.0)
         .fill(theme.paper)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
-        .child(
-            row()
-                .w_full()
-                .items_center()
-                .gap(8.0)
-                .child(
-                    text(title)
-                        .font(TextStyle::new(18.0, 600.0).lh(24.0))
-                        .color(theme.ink),
-                )
-                .child(
-                    Badge::new(pending.to_string())
-                        .variant(if pending > 0 {
-                            BadgeVariant::Accent
-                        } else {
-                            BadgeVariant::Neutral
-                        })
-                        .mono()
-                        .build(&kit)
-                        .key("agent-review-pending-badge"),
-                ),
-        )
+        .child(header_row)
         .child(
             text(tr("review.page_description"))
                 .font(theme.detail)

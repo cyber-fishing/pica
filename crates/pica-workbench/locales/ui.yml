@@ -731,6 +731,63 @@ review:
   reject:
     en: "Reject proposal"
     zh-CN: "拒绝整份提案"
+  accept_all:
+    en: "Accept all"
+    zh-CN: "全部接受"
+  reject_all:
+    en: "Reject all"
+    zh-CN: "全部拒绝"
+  inline_summary_one_file:
+    en: "%{client} · %{count} changes"
+    zh-CN: "%{client} · %{count} 处改动"
+  inline_summary_multi_file:
+    en: "%{client} · %{files} files · %{count} changes"
+    zh-CN: "%{client} · %{files} 篇文档 · %{count} 处改动"
+  inline_this_file:
+    en: "This file: %{count}"
+    zh-CN: "本篇 %{count} 处"
+  inline_prev:
+    en: "Previous change"
+    zh-CN: "上一处改动"
+  inline_next:
+    en: "Next change"
+    zh-CN: "下一处改动"
+  inline_keep:
+    en: "Keep"
+    zh-CN: "保留"
+  inline_undo:
+    en: "Undo"
+    zh-CN: "撤回"
+  inline_keep_file:
+    en: "Keep file"
+    zh-CN: "保留本篇"
+  inline_keep_all:
+    en: "Keep all"
+    zh-CN: "全部保留"
+  inline_revert_all:
+    en: "Revert all"
+    zh-CN: "全部撤回"
+  inline_deleted_label:
+    en: "Removed"
+    zh-CN: "已移除"
+  inline_edits_badge:
+    en: "%{client} · %{count} edits"
+    zh-CN: "%{client} · %{count} 处编辑"
+  inline_mode_inline:
+    en: "Inline diff"
+    zh-CN: "行内对比"
+  inline_mode_split:
+    en: "Side by side"
+    zh-CN: "左右对照"
+  inline_mode_clean:
+    en: "Result"
+    zh-CN: "成稿"
+  inline_before_label:
+    en: "Before"
+    zh-CN: "修改前"
+  inline_after_label:
+    en: "After"
+    zh-CN: "修改后"
   title:
     en: "Agent review · %{count} pending"
     zh-CN: "Agent 审阅 · %{count} 个待处理"

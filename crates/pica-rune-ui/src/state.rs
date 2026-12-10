@@ -612,6 +612,13 @@ impl WorkbenchState {
         &self.settings
     }
 
+    /// Allocates a strictly monotonic logical commit timestamp.
+    pub(crate) fn next_timestamp(&mut self) -> Timestamp {
+        let ts = Timestamp::from_millis(self.next_timestamp);
+        self.next_timestamp = self.next_timestamp.checked_add(1).unwrap_or(1);
+        ts
+    }
+
     /// Opens a workspace over an isolated in-memory settings session, so tests
     /// and benchmarks never touch the platform user configuration.
     pub(crate) fn open_for_tests(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {

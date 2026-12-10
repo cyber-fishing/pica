@@ -68,7 +68,10 @@ Control characters in a hit's text are printed as escape sequences.";
 pub enum ModeArg {
     /// Refuse every write.
     ReadOnly,
-    /// Hold writes as proposals for a human to review.
+    /// Apply routine edits into live memory for zero-friction inline Keep/Undo review;
+    /// destructive renames and export overwrites still confirm first.
+    InlineReview,
+    /// Hold every write as a pre-commit proposal for a human to review.
     ReviewRequired,
     /// Apply and save writes immediately.
     AutoApply,
@@ -119,6 +122,7 @@ impl ModeArg {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "read-only",
+            Self::InlineReview => "inline-review",
             Self::ReviewRequired => "review-required",
             Self::AutoApply => "auto-apply",
         }
@@ -227,6 +231,26 @@ pub enum UiAction {
     Context,
     /// Inspect live viewport, stylesheet geometry invariants, and rich-island telemetry.
     Audit,
+    /// List pending inline Agent changes grouped by file across the live desktop.
+    Changes,
+    /// Confirm and keep pending inline Agent changes (all, one file, or one hunk ID).
+    Keep {
+        /// Keep changes in a single workspace-relative file.
+        #[arg(long, value_name = "PATH", conflicts_with = "id")]
+        file: Option<String>,
+        /// Keep one specific inline change hunk ID.
+        #[arg(long, value_name = "ID")]
+        id: Option<u64>,
+    },
+    /// Revert pending inline Agent changes back to pre-Agent text (all, one file, or one hunk ID).
+    Revert {
+        /// Revert changes in a single workspace-relative file.
+        #[arg(long, value_name = "PATH", conflicts_with = "id")]
+        file: Option<String>,
+        /// Revert one specific inline change hunk ID.
+        #[arg(long, value_name = "ID")]
+        id: Option<u64>,
+    },
     /// Open a document in the live desktop and scroll the caret to a heading or byte offset.
     Reveal {
         /// Workspace-relative Markdown path.

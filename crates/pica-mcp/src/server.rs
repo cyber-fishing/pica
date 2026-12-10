@@ -29,6 +29,10 @@ use crate::tools::{self, Tool};
 pub enum WriteMode {
     /// All write tools are refused.
     ReadOnly,
+    /// Routine text edits apply directly into live memory for inline Keep/Revert
+    /// review (without overwriting disk until kept); destructive renames and
+    /// export overwrites still require pre-commit confirmation.
+    InlineReview,
     /// Writes become pending proposals that a human accepts or rejects.
     #[default]
     ReviewRequired,
@@ -42,6 +46,7 @@ impl WriteMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::ReadOnly => "read_only",
+            Self::InlineReview => "inline_review",
             Self::ReviewRequired => "review_required",
             Self::AutoApply => "auto_apply",
         }
