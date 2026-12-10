@@ -1,5 +1,5 @@
 //! Static Site Export dry-run, confirmation, and build flow (`site_publishing`
-//! plugin) for `pica-rune-ui`.
+//! plugin) for `pica-ui`.
 //!
 //! Enforces a single concurrent site export per window, requests
 //! [`SiteExportCommand::SaveAllFirst`] before choosing an output folder, runs

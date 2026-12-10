@@ -2386,7 +2386,7 @@ impl FeishuHostState {
 }
 
 // ---------------------------------------------------------------------------
-// 6. Rune UI Builders (Status Bar Badge, Settings Probe, Modal Views)
+// 6. Desktop UI Builders (Status Bar Badge, Settings Probe, Modal Views)
 // ---------------------------------------------------------------------------
 
 type Get<S> = Rc<dyn for<'a> Fn(&'a S) -> &'a FeishuHostState>;

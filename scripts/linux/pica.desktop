@@ -2,6 +2,7 @@
 Type=Application
 Name=Pica
 Comment=Lightweight AI-native Markdown notes workbench
+Comment[zh_CN]=本地优先的轻量 Markdown 笔记工作台
 Exec=pica-desktop %F
 Icon=pica
 Terminal=false

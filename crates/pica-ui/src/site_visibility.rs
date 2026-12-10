@@ -1,4 +1,4 @@
-//! Static-site visibility manager (`site_publishing` plugin) for `pica-rune-ui`.
+//! Static-site visibility manager (`site_publishing` plugin) for `pica-ui`.
 //!
 //! Wraps [`pica_workbench::site_visibility::ManageTree`] inside a frosted
 //! [`rune_kit::Dialog`] with a virtualized [`rune::El::virtual_rows`] tree of

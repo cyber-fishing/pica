@@ -1520,7 +1520,7 @@ impl PublishWizardState {
     }
 
     // -----------------------------------------------------------------------
-    // Rune UI rendering
+    // Desktop UI rendering
     // -----------------------------------------------------------------------
 
     /// Pushes the 5-step Publish Wizard modal [`Dialog`] into `overlays` when open.

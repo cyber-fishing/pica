@@ -3771,7 +3771,7 @@ dependencies = [
 name = "pica-desktop"
 version = "0.1.0"
 dependencies = [
- "pica-rune-ui",
+ "pica-ui",
  "winresource",
 ]
 
@@ -3953,7 +3953,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "pica-rune-ui"
+name = "pica-settings"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "serde",
+ "sha2 0.11.3",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
+name = "pica-sync"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "keyring",
+ "ring",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "toml 1.2.3+spec-1.1.0",
+ "ureq",
+ "url",
+]
+
+[[package]]
+name = "pica-ui"
 version = "0.1.0"
 dependencies = [
  "ab_glyph",
@@ -4001,37 +4032,6 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "unicode-segmentation",
- "url",
-]
-
-[[package]]
-name = "pica-settings"
-version = "0.1.0"
-dependencies = [
- "getrandom 0.4.3",
- "serde",
- "sha2 0.11.3",
- "subtle",
- "tempfile",
- "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
-]
-
-[[package]]
-name = "pica-sync"
-version = "0.1.0"
-dependencies = [
- "chrono",
- "keyring",
- "ring",
- "secrecy",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.21",
- "toml 1.2.3+spec-1.1.0",
- "ureq",
  "url",
 ]
 

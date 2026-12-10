@@ -1,5 +1,5 @@
-//! Layout engine, RaTeX math pipeline, and headless Rune workbench frame benchmarks
-//! (`cargo bench -p pica-rune-ui --bench layout_and_render --locked -- --measurement-time 1 --warm-up-time 0.2 --sample-size 10`).
+//! Layout engine, RaTeX math pipeline, and headless workbench frame benchmarks
+//! (`cargo bench -p pica-ui --bench layout_and_render --locked -- --measurement-time 1 --warm-up-time 0.2 --sample-size 10`).
 
 #![allow(clippy::unwrap_used, missing_docs)]
 
@@ -8,7 +8,7 @@ use std::hint::black_box;
 use criterion::{Criterion, criterion_group, criterion_main};
 use pica_buffer::Rope;
 use pica_markdown::{DialectFlags, SyntaxTree};
-use pica_rune_ui::bench_support::{
+use pica_ui::bench_support::{
     HeadlessWorkbenchBench, RICH_BENCH_MD, bench_extract_math_keys, bench_rasterize_math_direct,
     bench_resolve_stylesheet, large_40k_markdown,
 };

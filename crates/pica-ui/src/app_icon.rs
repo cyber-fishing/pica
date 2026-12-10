@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(&ico[0..4], &[0, 0, 1, 0]);
     }
 
-    /// Run explicitly (`cargo test -p pica-rune-ui regenerate_bundle_icon_assets -- --ignored`)
+    /// Run explicitly (`cargo test -p pica-ui regenerate_bundle_icon_assets -- --ignored`)
     /// to regenerate `docs/assets/pica.{svg,icns,ico}` from the canonical SVG source.
     #[test]
     #[ignore = "writes docs/assets/pica.{svg,icns,ico} on demand"]

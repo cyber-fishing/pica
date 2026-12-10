@@ -1,8 +1,8 @@
-//! Rune desktop host for Pica.
+//! Desktop UI workbench for Pica.
 //!
 //! Invoke the binary as `pica-desktop [FOLDER] [MARKDOWN_RELATIVE_PATH]`.
 //! `FOLDER` defaults to the current directory; the optional Markdown path is
-//! opened relative to that workspace. Use `--` to separate optional Rune
+//! opened relative to that workspace. Use `--` to separate optional
 //! headless tooling arguments, for example `-- --snap /tmp/pica.png --settle`.
 
 mod agent_inline_review;
@@ -84,7 +84,7 @@ mod workspace_search;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: pica-rune-ui [FOLDER_OR_FILE] [RELATIVE_PATH] [-- RUNE_TOOLING_ARGS]";
+const USAGE: &str = "Usage: pica-desktop [FOLDER_OR_FILE] [RELATIVE_PATH] [-- TOOLING_ARGS]";
 
 struct Launch {
     path: Option<PathBuf>,
@@ -101,10 +101,10 @@ enum LaunchTarget {
 }
 
 /// Open the requested workspace (or the Welcome screen when launched with no arguments
-/// and no recent folders) and run its Rune workbench.
+/// and no recent folders) and run the Pica desktop workbench.
 ///
 /// Passing `--help` or `-h` as the only argument prints usage and returns
-/// without opening a window. Workspace, document, and Rune startup failures
+/// without opening a window. Workspace, document, and startup failures
 /// are returned as human-readable errors.
 pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     let Some(launch) = parse_args(args)? else {
@@ -211,7 +211,7 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
     window::app(state)
         .args(launch.rune_args)
         .try_run()
-        .map_err(|error| format!("Rune could not start or continue running: {error}"))
+        .map_err(|error| format!("Pica could not start or continue running: {error}"))
 }
 
 fn resolve_launch_target(launch: &Launch) -> Result<LaunchTarget, String> {
@@ -284,7 +284,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
                 .map(|arg| {
                     arg.clone()
                         .into_string()
-                        .map_err(|_| "Rune tooling arguments must be valid UTF-8".to_owned())
+                        .map_err(|_| "Desktop tooling arguments must be valid UTF-8".to_owned())
                 })
                 .collect::<Result<Vec<_>, _>>()
         })

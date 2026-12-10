@@ -1008,7 +1008,7 @@ pub(crate) fn about_section<S: 'static>(
             tr_text(
                 "settings.about_host_version",
                 &[("version".to_owned(), env!("CARGO_PKG_VERSION").to_owned())],
-                &format!("Pica v{} (Rune desktop)", env!("CARGO_PKG_VERSION")),
+                &format!("Pica v{}", env!("CARGO_PKG_VERSION")),
             ),
             theme.muted,
         ),

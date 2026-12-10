@@ -2668,7 +2668,7 @@ impl GitHubHostState {
     }
 
     // -----------------------------------------------------------------------
-    // Rune UI rendering
+    // Desktop UI rendering
     // -----------------------------------------------------------------------
 
     /// Renders the Activity Bar account button (avatar initials circle + dropdown menu).

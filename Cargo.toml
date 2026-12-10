@@ -28,7 +28,7 @@ pica-publish = { path = "crates/pica-publish" }
 pica-release = { path = "crates/pica-release" }
 pica-media = { path = "crates/pica-media" }
 pica-sync = { path = "crates/pica-sync" }
-pica-rune-ui = { path = "crates/pica-rune-ui" }
+pica-ui = { path = "crates/pica-ui" }
 
 # Third-party crates. Versions are managed here only; crates opt in with `workspace = true`.
 # Rune host. All Rune crates share one exact pin; rune-kit MUST
@@ -85,7 +85,7 @@ objc2-core-video = "0.3"
 rust-i18n = "4.2"
 sys-locale = "0.3"
 
-# Optional fenced-code highlighting in pica-rune-ui. Grammars share the same
+# Optional fenced-code highlighting in pica-ui. Grammars share the same
 # Tree-sitter ABI; no-default-features excludes the entire native backend.
 tree-sitter-highlight = "0.26"
 tree-sitter-rust = "0.24"

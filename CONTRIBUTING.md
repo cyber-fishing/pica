@@ -18,20 +18,20 @@
 
 1. 从最新 `main` 切出小分支：`feat/...`、`fix/...`、`docs/...`、`refactor/...`。
 2. 每个提交只聚焦一个清晰主题，不混杂无关格式化或重命名。
-3. 提交信息使用简洁前缀，例如 `feat(markdown): implement incremental block reuse`、`fix(rune-ui): resolve multi-run caret hit testing`。
+3. 提交信息使用简洁前缀，例如 `feat(markdown): implement incremental block reuse`、`fix(ui): resolve multi-run caret hit testing`。
 4. 不提交 `target/`、`dist/`、个人配置、凭据或未经同意的私有文档 fixture。
 
 ## 3. Workspace 边界红线
 
 代码落地进入 Cargo Workspace 后，必须严格遵守以下依赖规则：
 
-- Workspace 生产和构建依赖必须符合单向分层，测试边的例外须逐项记录。整个 workspace 禁止任何 GPUI 依赖，**只有 `pica-rune-ui` 与 `pica-desktop` 的依赖树允许 Rune 家族依赖**。运行 `scripts/check-boundaries.sh` 校验，规则见 [ADR 0009](docs/adr/0009-workspace-dependency-policy.zh-CN.md) 与 [ADR 0012](docs/adr/0012-rune-experimental-host.zh-CN.md)。
-- `pica-workbench` 必须保持零 UI 框架依赖，持有纯应用状态、插件门控与状态转换；`pica-rune-ui` 只负责事件映射、副作用执行与界面呈现（[ADR 0011](docs/adr/0011-headless-workbench.zh-CN.md)）。
-- `pica-rune-ui` 中的 `rune-kit` 必须保持 `default-features = false`（禁用 `markdown` / `pulldown-cmark`）；文档正文必须直接由 `DocumentSession` 与 `pica-markdown` CST 驱动，禁止用 `rune::TextEdit` 维护第二份正文副本。
+- Workspace 生产和构建依赖必须符合单向分层，测试边的例外须逐项记录。整个 workspace 禁止任何 GPUI 依赖，**只有 `pica-ui` 与 `pica-desktop` 的依赖树允许渲染引擎依赖**。运行 `scripts/check-boundaries.sh` 校验，规则见 [ADR 0009](docs/adr/0009-workspace-dependency-policy.zh-CN.md) 与 [ADR 0012](docs/adr/0012-rune-experimental-host.zh-CN.md)。
+- `pica-workbench` 必须保持零 UI 框架依赖，持有纯应用状态、插件门控与状态转换；`pica-ui` 只负责事件映射、副作用执行与界面呈现（[ADR 0011](docs/adr/0011-headless-workbench.zh-CN.md)）。
+- `pica-ui` 中的 `rune-kit` 必须保持 `default-features = false`（禁用 `markdown` / `pulldown-cmark`）；文档正文必须直接由 `DocumentSession` 与 `pica-markdown` CST 驱动，禁止用 `rune::TextEdit` 维护第二份正文副本。
 - `pica-markdown` 不得执行文件 IO 或网络请求。
 - 不得引入第二套 Markdown 解析器或基于正则的 Markdown 字符串预处理。
 - 不得跨层传递裸 `usize` 坐标，必须显式区分 `BufferOffset` 与 `DisplayOffset`。
-- 整个 workspace 强制 `unsafe_code = "forbid"`，且 `pica-rune-ui` 的可选 Tree-sitter 高亮 feature 必须保持 `--no-default-features` 可干净编译与通过测试。
+- 整个 workspace 强制 `unsafe_code = "forbid"`，且 `pica-ui` 的可选 Tree-sitter 高亮 feature 必须保持 `--no-default-features` 可干净编译与通过测试。
 
 ## 4. 改动检查矩阵
 
@@ -49,16 +49,16 @@
 | `pica-lark`（飞书原生 Markdown 同步） | fake CLI argv/stdin/私有 cwd/环境白名单、结构化 envelope、超时/取消/有界输出、版本快照与分页竞态、Base/Local/Remote 三方合并、CJK/emoji/CRLF/LF、私有原子 Base/恢复存储、expected revision 单事务与多 Pane/Undo/dirty |
 | `pica-pdf`（PDF 只读资源 / 页面几何 / 光栅化） | 多页与旋转页几何、损坏/加密输入、文件与像素上限、纯 Rust 无 unsafe |
 | `pica-release` / 桌面包 | 本地 fake transport、stable SemVer、恶意 URL、超时/大小上限；tar/zip 单根布局、CLI 相对位置、SHA-256 不覆盖、各平台实际解包与 CLI 冒烟 |
-| `pica-rune-ui`（Rune 桌面宿主 / 指针命中 / Islands / 壳层） | 精确 `BufferOffset` 光标定位与多 run/容器/行内公式命中测试、无弹簧拖尾光标、滚动期 `poll` 合并零冗余重绘、大文档 `El::virtual_rows`、本地图片（空 alt / Retina / SVG / 工作区根路径 / HTML `<img>` / 段内图片）、Tree-sitter 超时熔断、i18n 键测试、`scripts/rune-visual-check.py` 视觉与 macOS 交通灯零重叠检查 |
+| `pica-ui`（桌面 UI / 指针命中 / Islands / 壳层） | 精确 `BufferOffset` 光标定位与多 run/容器/行内公式命中测试、无弹簧拖尾光标、滚动期 `poll` 合并零冗余重绘、大文档 `El::virtual_rows`、本地图片（空 alt / Retina / SVG / 工作区根路径 / HTML `<img>` / 段内图片）、Tree-sitter 超时熔断、i18n 键测试、`scripts/pica-visual-check.py` 视觉与 macOS 交通灯零重叠检查 |
 
 ## 5. 测试与质量要求
 
-- 代码提交前必须通过完整验证门禁 `./scripts/check.sh`（按序执行 `cargo fmt --all -- --check`、默认与 `pica-rune-ui --no-default-features` 的严格 Clippy `-D warnings`、全 workspace 与 `pica-rune-ui --no-default-features` 测试，以及 `scripts/check-boundaries.sh`）。
-- 涉及 `pica-rune-ui` 视觉、排版、主题或壳层布局的改动，必须额外运行自动化视觉回归脚本并人工审视生成的 PNG：
+- 代码提交前必须通过完整验证门禁 `./scripts/check.sh`（按序执行 `cargo fmt --all -- --check`、默认与 `pica-ui --no-default-features` 的严格 Clippy `-D warnings`、全 workspace 与 `pica-ui --no-default-features` 测试，以及 `scripts/check-boundaries.sh`）。
+- 涉及 `pica-ui` 视觉、排版、主题或壳层布局的改动，必须额外运行自动化视觉回归脚本并人工审视生成的 PNG：
   ```bash
-  python3 scripts/rune-visual-check.py --build
+  python3 scripts/pica-visual-check.py --build
   ```
-- 默认测试不执行真实 `git push`：`pica-git` 的 `workflow`、`publish`、`safety` 与 `pica-rune-ui` 的 Git 面板测试通过 `pica_git::testing::push_shim()`（`crates/pica-git/tests/support/git-push-shim.sh`）运行 git。shim 把 `push` 改写为 `git send-pack`（只接受本地路径与 `file://`，其他远端直接退出 2），其余命令原样交给真实 git。只有 `pica-git` 的 `real_push` 放在 `push-tests` feature 之后；改动推送路径时，请在允许推送的环境里运行 `scripts/check-git-push-tests.sh`。
+- 默认测试不执行真实 `git push`：`pica-git` 的 `workflow`、`publish`、`safety` 与 `pica-ui` 的发布面板测试通过 `pica_git::testing::push_shim()`（`crates/pica-git/tests/support/git-push-shim.sh`）运行 git。shim 把 `push` 改写为 `git send-pack`（只接受本地路径与 `file://`，其他远端直接退出 2），其余命令原样交给真实 git。只有 `pica-git` 的 `real_push` 放在 `push-tests` feature 之后；改动推送路径时，请在允许推送的环境里运行 `scripts/check-git-push-tests.sh`。
 - 核心引擎（`pica-buffer` / `pica-markdown` / `pica-editor` / `pica-workbench`）优先编写无头纯 Rust 单元测试与随机属性测试（Property Fuzzing）。
 - 绝不通过注释测试、降低断言或放宽黑盒回退来制造“通过”。
 

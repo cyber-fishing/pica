@@ -1,8 +1,8 @@
-//! Bundled official plugin catalog shared by GPUI and Rune hosts.
+//! Bundled official plugin catalog for Pica.
 //!
 //! Every plugin ID matches the persisted key in [`pica_settings::PluginSettings`],
 //! and every `title_key` / `description_key` / `use_hint_key` exists in
-//! `crates/pica-ui/locales/ui.yml`.
+//! `crates/pica-workbench/locales/ui.yml`.
 
 use pica_settings::PluginSettings;
 

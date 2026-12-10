@@ -1,7 +1,7 @@
-//! Interface localization bridge for `pica-rune-ui`.
+//! Interface localization bridge for `pica-ui`.
 //!
 //! All translations live in the single shared language pack loaded by
-//! [`pica_workbench::i18n`] (`crates/pica-ui/locales/ui.yml`, ADR 0002).
+//! [`pica_workbench::i18n`] (`crates/pica-workbench/locales/ui.yml`, ADR 0002).
 
 use pica_markdown::{CodeAction, Diagnostic};
 use pica_settings::Language;

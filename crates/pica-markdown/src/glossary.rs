@@ -1,7 +1,7 @@
 //! Lossless CST extraction for footnote definitions (`[^id]: ...`) and
 //! PHP Markdown Extra / MkDocs term glossary definitions (`*[Term]: Definition`).
 //!
-//! Shared between the live editor (`pica-rune-ui`), the standalone HTML renderer
+//! Shared between the live editor (`pica-ui`), the standalone HTML renderer
 //! (`pica-markdown::html`), and Pandoc/static-site export (`pica-export`) so
 //! hover expansion and graceful export degradation share one canonical model.
 

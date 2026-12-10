@@ -1,4 +1,4 @@
-//! Single-document Export panel (`document_export` plugin) for `pica-rune-ui`.
+//! Single-document Export panel (`document_export` plugin) for `pica-ui`.
 //!
 //! Wraps [`pica_workbench::export_model`] with Rune-native controls, background
 //! execution via [`rune::task::spawn`] + [`rune::Waker`], copy-on-write

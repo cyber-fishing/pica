@@ -1,4 +1,4 @@
-//! Master workbench orchestration bridging all Rune UI panels, overlays,
+//! Master workbench orchestration bridging all desktop UI panels, overlays,
 //! multi-pane dock, persistence, IPC/MCP, and plugin lifecycle transitions into
 //! [`crate::state::WorkbenchState`] and [`crate::state::WindowState`].
 

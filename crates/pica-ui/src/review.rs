@@ -1,4 +1,4 @@
-//! Agent Review Center (`agent_review` plugin) for `pica-rune-ui`.
+//! Agent Review Center (`agent_review` plugin) for `pica-ui`.
 //!
 //! Wraps [`pica_workbench::ReviewSession`], [`pica_workbench::PanelGate`], and
 //! [`rune_kit::diff::DiffState`] to present pending Live-Attached MCP proposals

@@ -15,7 +15,7 @@ PRODUCTION = {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-ipc",
         "pica-markdown", "pica-mcp", "pica-settings", "pica-sync", "pica-workspace",
     },
-    "pica-desktop": {"pica-rune-ui"},
+    "pica-desktop": {"pica-ui"},
     "pica-editor": {"pica-buffer", "pica-markdown"},
     "pica-export": {"pica-buffer", "pica-markdown", "pica-media", "pica-workspace"},
     "pica-git": set(),
@@ -32,7 +32,7 @@ PRODUCTION = {
     "pica-pdf": set(),
     "pica-publish": {"pica-export", "pica-git", "pica-settings", "pica-workspace"},
     "pica-release": set(),
-    "pica-rune-ui": {
+    "pica-ui": {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
         "pica-ipc", "pica-lark", "pica-markdown", "pica-mcp", "pica-media",
         "pica-pdf", "pica-publish", "pica-release", "pica-settings", "pica-sync",
@@ -52,7 +52,7 @@ DEV_ONLY = {
     "pica-lark": {"pica-lark"},
 }
 
-RUNE_HOSTS = {"pica-desktop", "pica-rune-ui"}
+RUNE_HOSTS = {"pica-desktop", "pica-ui"}
 MARKDOWN_PARSERS = {"markdown", "pulldown-cmark", "comrak", "markdown-it", "cmark-gfm"}
 
 
@@ -128,8 +128,8 @@ def check(members, names, versions, nodes):
         if gpui:
             yield f"{name} links forbidden legacy GPUI crates: {', '.join(sorted(gpui))}"
         rune = {target for _, target in edges if is_rune(target)}
-        if name == "pica-rune-ui" and not rune:
-            yield "the Rune check no longer recognises pica-rune-ui's Rune dependencies"
+        if name == "pica-ui" and not rune:
+            yield "the Rune check no longer recognises pica-ui's Rune dependencies"
         if name not in RUNE_HOSTS and rune:
             yield f"{name} links forbidden Rune crates: {', '.join(sorted(rune))}"
         for source, target in sorted(edges):

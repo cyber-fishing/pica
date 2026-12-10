@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Automated Rune visual, pixel-integrity & performance regression check for `pica-desktop`.
+"""Automated visual, pixel-integrity & performance regression check for `pica-desktop`.
 
 Builds (or reuses) `target/debug/pica-desktop` (or release binary) and runs
-headless Rune GPU snapshots with `--snap`, `--chrome macos`, `--frames`, and
+headless GPU snapshots with `--snap`, `--chrome macos`, `--frames`, and
 `RUNE_PAINT_KEEP_STRICT=1` across 8 scenarios:
 
   1. Showcase (dark, en)
@@ -41,11 +41,11 @@ import zlib
 
 
 SHOWCASE_MD = """---
-title: Rune Visual Check
+title: Pica Visual Check
 draft: false
 ---
 
-# Pica Rune Visual Check
+# Pica Visual Check
 
 - [x] Lossless CST & Rope
 - [ ] Zero GPUI dependencies
@@ -452,7 +452,7 @@ def main() -> int:
         print(f"error: binary not found at {args.bin} (pass --build)", file=sys.stderr)
         return 2
 
-    with tempfile.TemporaryDirectory(prefix="pica-rune-visual-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="pica-visual-") as tmp:
         tmp_path = Path(tmp)
         out_dir = args.out_dir or (tmp_path / "snaps")
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -566,7 +566,7 @@ def main() -> int:
             print(f"{failures} visual/perf check(s) failed", file=sys.stderr)
             return 1
         print(
-            f"ok    all {len(scenarios)} Rune visual, pixel-integrity & performance checks passed ({out_dir})"
+            f"ok    all {len(scenarios)} Pica visual, pixel-integrity & performance checks passed ({out_dir})"
         )
         return 0
 

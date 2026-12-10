@@ -1,4 +1,4 @@
-//! Verifies that every static i18n lookup key used in `crates/pica-rune-ui/src/`
+//! Verifies that every static i18n lookup key used in `crates/pica-ui/src/`
 //! exists in BOTH `en` and `zh-CN` inside `crates/pica-workbench/locales/ui.yml`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -85,7 +85,7 @@ fn extract_keys_from_source(source: &str) -> Vec<String> {
 }
 
 #[test]
-fn every_rune_ui_i18n_key_exists_in_en_and_zh_cn() {
+fn every_pica_ui_i18n_key_exists_in_en_and_zh_cn() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let ui_yml = manifest_dir
         .join("../pica-workbench/locales/ui.yml")
@@ -124,13 +124,10 @@ fn every_rune_ui_i18n_key_exists_in_en_and_zh_cn() {
         }
     }
 
-    assert!(
-        !checked.is_empty(),
-        "expected to scan i18n keys in pica-rune-ui"
-    );
+    assert!(!checked.is_empty(), "expected to scan i18n keys in pica-ui");
     assert!(
         missing.is_empty(),
-        "Found {} missing i18n keys in pica-rune-ui:\n{}",
+        "Found {} missing i18n keys in pica-ui:\n{}",
         missing.len(),
         missing.join("\n")
     );

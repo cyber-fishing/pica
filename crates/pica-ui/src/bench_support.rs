@@ -2,7 +2,7 @@
 //!
 //! Kept `#[doc(hidden)]` so Criterion benchmarks can measure the real layout
 //! engine, RaTeX direct rasterizer, and headless Rune `Runtime` pipeline without
-//! widening the public API of `pica-rune-ui`.
+//! widening the public API of `pica-ui`.
 
 use std::fs;
 use std::path::PathBuf;

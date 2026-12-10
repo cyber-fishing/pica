@@ -1,4 +1,4 @@
-//! Workspace Problems page (`markdown_checks` plugin) for `pica-rune-ui`.
+//! Workspace Problems page (`markdown_checks` plugin) for `pica-ui`.
 //!
 //! Runs whole-workspace Markdown diagnostics off the UI thread over an
 //! immutable [`pica_workspace::WorkspaceDiagnosticsSnapshot`] via Rune's

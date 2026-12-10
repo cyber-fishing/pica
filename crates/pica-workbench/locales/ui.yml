@@ -2453,8 +2453,8 @@ settings:
     en: "Connected · lark-cli %{version}"
     zh-CN: "已连接 · lark-cli %{version}"
   about_host_version:
-    en: "Pica v%{version} (Rune desktop)"
-    zh-CN: "Pica v%{version}（Rune 桌面端）"
+    en: "Pica v%{version}"
+    zh-CN: "Pica v%{version}"
   about_update_available_pair:
     en: "Update available: v%{latest} (current v%{current})"
     zh-CN: "发现新版本：v%{latest}（当前 v%{current}）"

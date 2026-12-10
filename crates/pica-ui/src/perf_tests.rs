@@ -1,4 +1,4 @@
-//! Automated headless performance regression suite for `pica-rune-ui`.
+//! Automated headless performance regression suite for `pica-ui`.
 //!
 //! Runs on every `cargo test` / `./scripts/check.sh` invocation using Rune's
 //! built-in deterministic perf counters (`rt.stats`, `rt.live_only_events()`,

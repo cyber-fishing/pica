@@ -5,21 +5,21 @@
 
   **写 Markdown，也给 AI Agent 一个可靠的编辑接口。**
 
-  Rust · Rune · 本地文件 · CLI 控制面与 Agent Skill
+  Rust · GPU 原生桌面 · 本地文件 · CLI 控制面与 Agent Skill
 </div>
 
-Pica 是一个原生、轻量的 Markdown 笔记工作台。桌面端完全基于 Rust 与 [Rune](https://github.com/anomalyco/rune) GPU 原生界面构建，不使用 Electron、Tauri、WebView 或 GPUI；你的笔记始终是工作区里的普通 `.md` 文件，可直接用 Git 管理，也能被任意外部工具读取。
+Pica 是一个原生、轻量的 Markdown 笔记工作台。桌面端完全基于 Rust GPU 原生界面构建，不使用 Electron、Tauri、WebView 或浏览器内核；你的笔记始终是工作区里的普通 `.md` 文件，可自由同步备份，也能被任意外部工具读取。
 
 无论输入来自键盘、鼠标还是 AI Agent，Pica 都让编辑、实时预览、诊断、搜索、导出与 CLI 控制共享同一份 `Rope` 文档真相与同一条无损 CST 语法管线。
 
 ## 为长期写作而设计
 
-- **原生 Rune 工作台与克制的视觉层级**：借鉴 OpenCode Rune 的三层表面层级（窗口壳层 / 圆角文档舞台卡片 / 浮层控件），统一标题栏图标区、左侧分组 Activity Bar、100% 全高文件树、右侧可折叠且可拖拽调宽的独立大纲栏，以及单一的 `源码 | 实时预览` 分段切换。
-- **忠实于 Markdown**：统一增量无损 Green/Red CST（`pica-markdown`）支持 CommonMark 0.31.2、GFM、YAML/TOML Frontmatter 与 Pica 扩展，完整保留原始文本、空白与换行；大文档自动启用 `El::virtual_rows` 虚拟化与滚动期异步渲染合并。
-- **不只是纯文本**：YAML Frontmatter 卡片、Callout 卡片、交互式 2D GFM 表格、RaTeX 行内/块级数学公式、原生 GPU 矢量 Mermaid（支持缩放平移）、Tree-sitter 围栏代码高亮、查找替换、诊断波浪线与 QuickFix 全部进入同一条渲染管线。
-- **完整的本地媒体与多模态预览**：支持常见本地图片（含空 alt `![](...)`、Retina/4K 大图、SVG 矢量图、工作区根路径 `/assets/...`、HTML `<img>` 及段落内图片）、音视频嵌入与独立资源查看器，以及基于纯 Rust `hayro` 的 PDF 分屏阅读与页码跳转链接（`[笔记](slides.pdf#page=3)`）。
-- **工作区就在文件夹里**：文件树、跨文件全文搜索、文档大纲、双链与反向链接索引围绕普通目录运行，无需导入私有数据库；内置工作区 Git、GitHub 账号与文档站发布、飞书同步及 17 个可即时启停的官方插件。
-- **为意外留好后路**：原子写入落盘、外部修改冲突三方对比、本地崩溃恢复快照、多标签与分屏会话恢复；支持浅色/深色/跟随系统主题与 English / 简体中文界面。
+- **克制的原生工作台视觉层级**：三层表面层级（窗口壳层 / 圆角文档舞台卡片 / 浮层控件），统一标题栏标签页、左侧分组 Activity Bar、100% 全高文件树、右侧可折叠且可拖拽调宽的独立大纲栏，以及单一的 `源码 | 实时预览 | 只读` 模式切换。
+- **忠实于 Markdown**：统一增量无损 Green/Red CST（`pica-markdown`）支持 CommonMark 0.31.2、GFM、YAML/TOML Frontmatter 与 Pica 扩展（行内高亮、名词解释悬停等），完整保留原始文本、空白与换行；大文档自动启用虚拟化滚动与异步渲染合并。
+- **不只是纯文本**：YAML Frontmatter 卡片、Callout 卡片、交互式 2D GFM 表格、RaTeX 行内/块级数学公式（含自动编号）、原生 GPU 矢量 Mermaid（支持缩放平移）、Tree-sitter 围栏代码高亮、查找替换、诊断波浪线与 QuickFix 全部进入同一条渲染管线。
+- **统一媒体库与多模态预览**：所有插入的图片、音视频均由工作区 `.pica-assets/` 内容寻址去重收纳管理，并支持旧目录一键收纳、空目录清理、未引用资源清理、按需导出到指定目录，以及基于纯 Rust `hayro` 的 PDF 分屏阅读与页码跳转链接（`[笔记](slides.pdf#page=3)`）。
+- **工作区就在文件夹里**：文件树、画廊/列表文件夹视图、跨文件全文搜索、文档大纲、双链与反向链接索引围绕普通目录运行，无需导入私有数据库；内置去重本地备份（默认备份至 `Documents/Pica Backups`，支持手动与定时快照，亦可选 S3 / WebDAV）、静态站导出发布、飞书同步与可即时启停的官方插件。
+- **为意外留好后路**：原子写入落盘、外部修改冲突三方对比、本地历史快照与崩溃恢复、多标签与分屏会话恢复；支持浅色/深色/跟随系统主题与 English / 简体中文界面。
 
 ## CLI-First 控制面与 AI Agent 协作
 
@@ -98,18 +98,18 @@ HTML、DOCX、EPUB、ODT、RTF、LaTeX、Typst、PPTX、Plain、Markdown 与 PDF
 ## 一份文档，一条数据流
 
 ```text
-                       ┌─ pica-rune-ui：Rune 原生桌面工作台、实时预览与富媒体 Islands
+                       ┌─ pica-ui：原生桌面工作台、实时预览与富媒体 Islands
 Rope ─ Transaction ────┼─ pica-markdown：唯一无损增量 Green/Red CST、诊断与 QuickFix
   (pica-buffer /       ├─ pica-workspace：文件树、跨文件搜索、大纲、双链与安全持久化
    pica-editor)        ├─ pica-export：CST → Pandoc JSON AST → 多格式与静态站导出
                        └─ pica-cli / pica-ipc / pica-mcp：Live 控制面、审阅流与无头调用
 ```
 
-不可变 Copy-on-Write `Rope` 是唯一文本真相，`pica-markdown` 是唯一 Markdown 语法前端。`pica-workbench` 与所有核心 crate 保持零 UI 框架依赖，仅 `pica-rune-ui` 与 `pica-desktop` 链接 Rune（且不使用 Rune 的 `TextEdit` 或外部 Markdown 解析器处理文档正文），由 `scripts/check-boundaries.sh` 在编译依赖图上强制守护。
+不可变 Copy-on-Write `Rope` 是唯一文本真相，`pica-markdown` 是唯一 Markdown 语法前端。`pica-workbench` 与所有核心 crate 保持零 UI 框架依赖，仅 `pica-ui` 与 `pica-desktop` 链接桌面渲染引擎（且不使用外部文本编辑器或第二套 Markdown 解析器处理文档正文），由 `scripts/check-boundaries.sh` 在编译依赖图上强制守护。
 
 ## 项目状态
 
-Pica 仍处于积极开发阶段，部分接口、配置项和交互细节可能继续演进。桌面端已完成向纯 Rune 架构的切换，提供三平台打包与自动化视觉回归脚本；安装包签名、公证、自动更新以及远程图片默认拉取与磁盘缓存仍在规划中（本地图片预览与资源查看已可用）。详细能力清单见 [`docs/feature-status.zh-CN.md`](docs/feature-status.zh-CN.md)。
+Pica 仍处于积极开发阶段，部分接口、配置项和交互细节可能继续演进。桌面端提供三平台打包与自动化视觉回归脚本；安装包签名、公证、自动更新以及远程图片默认拉取与磁盘缓存仍在规划中（本地图片预览与资源查看已可用）。详细能力清单见 [`docs/feature-status.zh-CN.md`](docs/feature-status.zh-CN.md)。
 
 ## 许可
 
@@ -118,7 +118,7 @@ Pica 目前闭源，版权所有，保留一切权利。仓库不附带开源许
 ## 文档与贡献
 
 - [技术设计索引](docs/README.md)：系统图、架构铁律、ADR 列表与文档阅读顺序。
-- [Rune 工作台架构与验收状态](docs/rune-ui-wip.zh-CN.md)：Rune 桌面宿主的模块结构、交互设计与真机验收清单。
+- [桌面工作台架构与验收状态](docs/rune-ui-wip.zh-CN.md)：桌面宿主的模块结构、交互设计与真机验收清单。
 - [编辑器架构](docs/architecture.zh-CN.md)：Buffer、CST、投影、编辑命令与持久化设计。
 - [Markdown 前端](docs/markdown-frontend.zh-CN.md)：无损增量语法树与诊断规范。
 - [Agent CLI Skill](skills/pica/SKILL.md)：面向 AI Agent 的 `pica` CLI 完整命令与工作流约定。
@@ -128,5 +128,5 @@ Pica 目前闭源，版权所有，保留一切权利。仓库不附带开源许
 
 ```bash
 ./scripts/check.sh
-python3 scripts/rune-visual-check.py --build
+python3 scripts/pica-visual-check.py --build
 ```

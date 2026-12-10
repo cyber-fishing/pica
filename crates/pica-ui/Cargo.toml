@@ -1,15 +1,11 @@
 [package]
-name = "pica-rune-ui"
-description = "Experimental Rune host for the Pica workbench."
+name = "pica-ui"
+description = "Native desktop workbench UI for Pica."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 repository.workspace = true
-
-[[bin]]
-name = "pica-rune-ui"
-path = "src/main.rs"
 
 [features]
 default = ["syntax-highlighting"]

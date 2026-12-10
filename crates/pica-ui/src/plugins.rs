@@ -1,4 +1,4 @@
-//! Official plugin activation tracking and teardown coordination for `pica-rune-ui`.
+//! Official plugin activation tracking and teardown coordination for `pica-ui`.
 //!
 //! All 17 bundled official plugins live in [`pica_workbench::plugins`]. Toggling a
 //! plugin at runtime takes effect immediately without restarting the app:
