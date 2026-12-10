@@ -1006,7 +1006,7 @@ pub(crate) fn view<S: 'static>(
             text(tr("review.page_description"))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         );
 
     let mut page = col()
@@ -1031,7 +1031,7 @@ pub(crate) fn view<S: 'static>(
                     text(error.to_owned())
                         .font(theme.detail)
                         .color(theme.error)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -1064,7 +1064,7 @@ pub(crate) fn view<S: 'static>(
             text(tr("review.empty"))
                 .font(theme.ui)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         );
         if !panel.recent_decisions.is_empty() {
             empty = empty.child(render_decisions(&panel.recent_decisions, theme, &kit));
@@ -1138,7 +1138,7 @@ fn render_rename_summary<S: 'static>(
                 .key(format!("rename-failed-{idx}"))
                 .font(theme.detail)
                 .color(theme.error)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     for (idx, (path, err)) in summary.save_failed.iter().enumerate() {
@@ -1147,7 +1147,7 @@ fn render_rename_summary<S: 'static>(
                 .key(format!("rename-save-failed-{idx}"))
                 .font(theme.detail)
                 .color(theme.warning)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     if let Some(retry_id) = summary.retry_id {
@@ -1246,7 +1246,7 @@ fn render_proposal_list<S: 'static>(
                     text(manifest.paths.join(", "))
                         .font(TextStyle::new(13.0, 600.0).lh(19.0))
                         .color(theme.ink)
-                        .wrap(),
+                        .wrap_anywhere(),
                 )
                 .child(text(counts).font(theme.detail).color(theme.muted)),
         );
@@ -1361,7 +1361,7 @@ fn render_detail_pane<S: 'static>(
                 .key("agent-rename-skipped")
                 .font(theme.detail)
                 .color(theme.warning)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
 
@@ -1392,7 +1392,7 @@ fn render_detail_pane<S: 'static>(
                     text(hash_line)
                         .font(theme.detail.mono())
                         .color(theme.muted)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -1403,7 +1403,7 @@ fn render_detail_pane<S: 'static>(
                 .key("agent-accept-reason")
                 .font(theme.detail)
                 .color(theme.warning)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
 
@@ -1421,7 +1421,7 @@ fn render_detail_pane<S: 'static>(
                 text(manifest.paths.join(", "))
                     .font(theme.detail)
                     .color(theme.muted)
-                    .wrap(),
+                    .wrap_anywhere(),
             )
     } else {
         let (diff_get, diff_mut, hdr_get, hdr_mut) = (get.clone(), get_mut.clone(), get, get_mut);
@@ -1775,7 +1775,7 @@ fn render_decisions(decisions: &[ReviewDecision], theme: WorkbenchTheme, kit: &K
                 text(reason.clone())
                     .font(theme.detail)
                     .color(theme.muted)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         }
         section = section.child(card);

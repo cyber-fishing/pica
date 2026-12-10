@@ -1422,7 +1422,7 @@ pub(crate) fn view<S: 'static>(
             text(tr("problems.workspace_description"))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(actions_bar);
 
@@ -1593,7 +1593,7 @@ fn render_fix_notice<S: 'static>(
                 .key(format!("problems-fix-failure-{idx}"))
                 .font(theme.detail)
                 .color(theme.error)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     box_el
@@ -1628,7 +1628,7 @@ fn render_empty_state(
             text(description)
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 
@@ -1723,7 +1723,7 @@ fn render_display_row<S: 'static>(
                 text(tr("problems.skipped_title"))
                     .font(theme.detail)
                     .color(theme.warning)
-                    .wrap()
+                    .wrap_anywhere()
                     .shrink(),
             )
             .child(
@@ -1893,7 +1893,12 @@ fn render_diagnostic_row<S: 'static>(
             .pr(20.0)
             .pb(12.0)
             .gap(6.0)
-            .child(text(message).font(theme.detail).color(theme.ink).wrap())
+            .child(
+                text(message)
+                    .font(theme.detail)
+                    .color(theme.ink)
+                    .wrap_anywhere(),
+            )
             .child(text(rule_line).font(theme.detail).color(theme.muted));
         for (i, (name, value)) in diagnostic.args.iter().enumerate() {
             details = details.child(

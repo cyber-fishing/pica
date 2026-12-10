@@ -77,8 +77,31 @@ use crate::status_chrome::{
 };
 use crate::sync_panel::{SyncHostAction, SyncPanelState};
 
-/// Auto-dismiss duration for the compact top-right `✓ Saved` corner badge (seconds).
-const SAVE_FLASH_SECS: f64 = 2.2;
+/// Auto-dismiss duration for the top-of-document action micro-toast (seconds).
+pub(crate) const DOC_FLASH_SECS: f64 = 2.0;
+
+/// Kind of ephemeral top-of-document confirmation pill shown above the canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocFlashKind {
+    /// Document saved cleanly (`✓ 已保存`).
+    Saved,
+    /// Document formatted with edits (`✓ 已格式化`).
+    Formatted,
+    /// Document already conformed to formatting rules (`✓ 已符合格式`).
+    AlreadyFormatted,
+    /// Format skipped because the document is locked read-only.
+    ReadOnly,
+}
+
+/// Ephemeral top-of-document floating feedback state for lightweight actions
+/// such as Save and Format.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DocActionFlash {
+    pub(crate) doc_id: DocumentId,
+    pub(crate) kind: DocFlashKind,
+    /// Logical clock expiry (`None` until promoted on the next `poll` when triggered without `Tx`).
+    pub(crate) expires_at: Option<f64>,
+}
 
 /// Active left-sidebar tab controlled by the Activity Bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -409,10 +432,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) tracked_tasks: Vec<(TaskKind, TaskToken)>,
     /// Last per-document save failure message shown in Document Location bar with Retry.
     pub(crate) save_errors: BTreeMap<DocumentId, String>,
-    /// Brief corner checkmark confirmation (`(doc_id, expires_at_clock)`) shown after saving.
-    pub(crate) save_flash: Option<(DocumentId, f64)>,
-    /// Document saved without direct `Tx` clock access; promoted to `save_flash` on next poll.
-    pub(crate) save_flash_pending: Option<DocumentId>,
+    /// Ephemeral top-of-document micro-toast for Save / Format confirmation.
+    pub(crate) doc_flash: Option<DocActionFlash>,
     /// Non-Markdown file passed on the CLI to open once the app is ready.
     pub(crate) pending_initial_file: Option<String>,
     /// Active Save / Don't Save / Cancel modal prompt.
@@ -550,8 +571,7 @@ impl WindowSubsystems {
             staged_open_token: None,
             tracked_tasks: Vec::new(),
             save_errors: BTreeMap::new(),
-            save_flash: None,
-            save_flash_pending: None,
+            doc_flash: None,
             pending_initial_file: None,
             unsaved_prompt: None,
             discard_recovery_confirm: None,
@@ -1744,9 +1764,12 @@ pub(crate) fn poll_all(
                     window.sub.autosave.clear_conflict(doc_id);
                     window.sub.autosave.clear_failure(doc_id);
                     window.sub.save_errors.remove(&doc_id);
-                    window.sub.save_flash_pending = None;
-                    let flash_until = now + SAVE_FLASH_SECS;
-                    window.sub.save_flash = Some((doc_id, flash_until));
+                    let flash_until = now + DOC_FLASH_SECS;
+                    window.sub.doc_flash = Some(DocActionFlash {
+                        doc_id,
+                        kind: DocFlashKind::Saved,
+                        expires_at: Some(flash_until),
+                    });
                     tx.wake_at(flash_until);
                     let notice_gen = window
                         .sub
@@ -1922,25 +1945,28 @@ pub(crate) fn poll_all(
             tx.wake_at(now + remaining.max(0.01));
         }
 
-        // Promote pending save confirmation flash & expire elapsed save confirmation badges.
-        if let Some(doc_id) = window.sub.save_flash_pending.take() {
-            let until = now + SAVE_FLASH_SECS;
-            window.sub.save_flash = Some((doc_id, until));
-            tx.wake_at(until);
-        }
-        if let Some((_, until)) = window.sub.save_flash {
-            if now >= until {
-                window.sub.save_flash = None;
-                if window
-                    .status
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with("Saved "))
-                {
-                    window.status = None;
+        // Promote pending top-of-document action toast & expire elapsed ones.
+        if let Some(flash) = window.sub.doc_flash.as_mut() {
+            match flash.expires_at {
+                None => {
+                    let until = now + DOC_FLASH_SECS;
+                    flash.expires_at = Some(until);
+                    tx.wake_at(until);
                 }
-                changed = true;
-            } else {
-                tx.wake_at(until);
+                Some(until) if now >= until => {
+                    window.sub.doc_flash = None;
+                    if window
+                        .status
+                        .as_deref()
+                        .is_some_and(|s| s.starts_with("Saved "))
+                    {
+                        window.status = None;
+                    }
+                    changed = true;
+                }
+                Some(until) => {
+                    tx.wake_at(until);
+                }
             }
         }
 
@@ -3047,9 +3073,7 @@ pub(crate) fn dispatch_action_id(
             mark_session_dirty(state, window_key);
         }
         actions::FORMAT_DOCUMENT_ID => {
-            state.route(window_key, |w| {
-                let _ = w.format_document();
-            });
+            format_active_document_with_feedback(state, window_key, tx);
         }
         actions::TOGGLE_DRAFT_ID => {
             state.route(window_key, |w| {
@@ -4001,20 +4025,44 @@ pub(crate) fn dispatch_location_action(
             save_active_document_with_feedback(state, window_key, tx);
         }
         LocationAction::CompareConflict => open_disk_comparison_for_active(state, window_key),
-        LocationAction::DismissSaveFlash => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.save_flash = None;
-                window.sub.save_flash_pending = None;
-                if window
-                    .status
-                    .as_deref()
-                    .is_some_and(|s| s.starts_with("Saved "))
-                {
-                    window.status = None;
-                }
-            }
+    }
+}
+
+/// Immediately dismisses the top-of-document Save / Format floating micro-toast.
+pub(crate) fn dismiss_doc_flash(state: &mut WorkbenchState, window_key: &str) {
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.doc_flash = None;
+        if window
+            .status
+            .as_deref()
+            .is_some_and(|s| s.starts_with("Saved "))
+        {
+            window.status = None;
         }
     }
+}
+
+/// Formats the active Markdown document and shows a unified top-of-document
+/// ephemeral floating micro-toast (`✓ 已格式化` / `✓ 已符合格式` / read-only).
+pub(crate) fn format_active_document_with_feedback(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) -> bool {
+    let changed = state
+        .route(window_key, |w| w.format_document())
+        .unwrap_or(false);
+    if let Some(window) = state.windows.get_mut(window_key)
+        && let Some(flash) = window.sub.doc_flash.as_mut()
+    {
+        let until = tx.clock() + DOC_FLASH_SECS;
+        flash.expires_at = Some(until);
+        tx.wake_at(until);
+    }
+    if changed {
+        tx.scroll_into_view(crate::view::EDITOR_CARET);
+    }
+    changed
 }
 
 /// Dispatches a user decision from [`ComparisonDialog`].
@@ -6713,9 +6761,12 @@ pub(crate) fn save_active_document_with_feedback(
                 window.sub.autosave.clear_conflict(doc_id);
                 window.sub.autosave.clear_failure(doc_id);
                 window.sub.save_errors.remove(&doc_id);
-                window.sub.save_flash_pending = None;
-                let flash_until = tx.clock() + SAVE_FLASH_SECS;
-                window.sub.save_flash = Some((doc_id, flash_until));
+                let flash_until = tx.clock() + DOC_FLASH_SECS;
+                window.sub.doc_flash = Some(DocActionFlash {
+                    doc_id,
+                    kind: DocFlashKind::Saved,
+                    expires_at: Some(flash_until),
+                });
                 tx.wake_at(flash_until);
                 window.sub.hidden_conflict_docs.remove(&doc_id);
                 let notice_gen = window

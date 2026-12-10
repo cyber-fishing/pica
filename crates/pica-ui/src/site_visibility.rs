@@ -385,7 +385,7 @@ pub(crate) fn view<S: 'static>(
             text(summary_text(hidden))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap()
+                .wrap_anywhere()
                 .grow(1.0)
                 .shrink(),
         )
@@ -422,7 +422,7 @@ pub(crate) fn view<S: 'static>(
                     text(error)
                         .font(theme.detail)
                         .color(theme.error)
-                        .wrap()
+                        .wrap_anywhere()
                         .w_full(),
                 ),
         );

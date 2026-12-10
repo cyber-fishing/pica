@@ -1561,7 +1561,7 @@ pub(crate) fn document_view(
         text("This document session is unavailable. Reopen the file and try again.")
             .font(theme.ui)
             .color(theme.error)
-            .wrap()
+            .wrap_anywhere()
     };
 
     let sidebar_w = if state.window.sub.sidebar_collapsed && !state.window.search_open {
@@ -2107,8 +2107,8 @@ fn projection_button(
         .checked(active)
         .focusable(true)
         .h(22.0)
-        .px(if is_reading { 9.0 } else { 10.0 })
-        .gap(4.0)
+        .px(if is_reading { 7.5 } else { 8.0 })
+        .gap(3.5)
         .center()
         .radius(5.0)
         .cursor(Cursor::Pointer)
@@ -2613,7 +2613,7 @@ fn trailing_caret_element(
         .font(theme.source)
         .color(theme.ink)
         .w_full()
-        .wrap()
+        .wrap_anywhere()
         .spans(spans);
     if let CaretDisplay::Visible {
         blink_on,
@@ -3223,7 +3223,7 @@ fn render_semantic_block(
                         .min_w(0.0)
                         .font(TextStyle::new(11.5, 500.0).lh(16.0))
                         .color(theme.warning)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -4125,18 +4125,22 @@ fn build_editorial_unified_diff(
         col()
             .key(format!("agent-hunk-diff-{first_id}"))
             .w_full()
+            .min_w(0.0)
             .px(10.0)
             .py(8.0)
             .radius(6.0)
             .fill(theme.canvas.alpha(if theme.dark { 0.72 } else { 0.88 }))
             .border(1.0, theme.rule.alpha(0.45))
+            .clip_rounded(6.0)
             .child(
                 text(text_buf)
                     .font(TextStyle::new(13.0, 420.0).lh(22.0))
                     .color(theme.muted)
                     .spans(spans)
                     .strikes(strikes)
-                    .wrap(),
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
             ),
     )
 }
@@ -4219,6 +4223,7 @@ fn build_editorial_split_diff(
 
     let before_col = col()
         .grow(1.0)
+        .shrink()
         .min_w(0.0)
         .gap(4.0)
         .px(10.0)
@@ -4226,7 +4231,9 @@ fn build_editorial_split_diff(
         .child(
             text(crate::i18n::tr("review.inline_before_label"))
                 .font(TextStyle::new(10.5, 520.0).lh(14.0))
-                .color(theme.muted.alpha(0.75)),
+                .color(theme.muted.alpha(0.75))
+                .truncate()
+                .min_w(0.0),
         )
         .child(
             text(left_text)
@@ -4234,11 +4241,14 @@ fn build_editorial_split_diff(
                 .color(theme.muted)
                 .spans(left_spans)
                 .strikes(left_strikes)
-                .wrap(),
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
         );
 
     let after_col = col()
         .grow(1.0)
+        .shrink()
         .min_w(0.0)
         .gap(4.0)
         .px(10.0)
@@ -4247,23 +4257,29 @@ fn build_editorial_split_diff(
         .child(
             text(crate::i18n::tr("review.inline_after_label"))
                 .font(TextStyle::new(10.5, 520.0).lh(14.0))
-                .color(theme.muted.alpha(0.75)),
+                .color(theme.muted.alpha(0.75))
+                .truncate()
+                .min_w(0.0),
         )
         .child(
             text(right_text)
                 .font(TextStyle::new(12.5, 420.0).lh(21.0))
                 .color(theme.ink)
                 .spans(right_spans)
-                .wrap(),
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
         );
 
     Some(
         row()
             .key(format!("agent-hunk-split-{first_id}"))
             .w_full()
+            .min_w(0.0)
             .radius(6.0)
             .fill(theme.canvas.alpha(if theme.dark { 0.78 } else { 0.92 }))
             .border(1.0, theme.rule.alpha(0.48))
+            .clip_rounded(6.0)
             .items_start()
             .child(before_col)
             .child(after_col),
@@ -5396,7 +5412,7 @@ fn leaf_element(
     // scrolling horizontally instead of soft-wrapping mid-block; single-line prose
     // paragraphs wrap naturally with their gutter number anchored on line 1.
     if !is_live_code_block && !is_multiline_source {
-        element = element.wrap();
+        element = element.wrap_anywhere();
     }
     for (at, w, h, baseline, widget) in inline_widgets {
         element = element.inline(at, InlineBox::new(w, h).baseline(baseline), widget);

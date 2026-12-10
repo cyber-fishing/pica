@@ -2049,8 +2049,8 @@ fn save_uses_compact_corner_badge_without_bottom_bar_and_non_save_pill_is_dismis
     let _id = state.open_markdown("note.md").unwrap();
     let mut rt = boot(state, (1200.0, 800.0));
 
-    // Edit and save -> compact top-right `✓ Saved` corner badge appears,
-    // bottom `document-status` remains a slim 24px bar (never a giant horizontal banner),
+    // Edit and save -> unified top-of-document floating micro-toast (`doc-action-toast`) appears
+    // above the document canvas, bottom `document-status` remains a slim 24px bar,
     // and no bottom floating notice pill is emitted for save confirmations.
     rt.state.insert_text("updated ");
     rt.update(|s, tx| {
@@ -2059,8 +2059,8 @@ fn save_uses_compact_corner_badge_without_bottom_bar_and_non_save_pill_is_dismis
     rt.frame(1.0 / 60.0);
 
     assert!(
-        has_key(&rt, "location-saved-badge"),
-        "saving must show compact top-right checkmark badge"
+        has_key(&rt, "doc-action-toast"),
+        "saving must show unified top-of-document floating micro-toast"
     );
     assert!(
         !has_key(&rt, "status-notice-pill"),
@@ -2077,11 +2077,44 @@ fn save_uses_compact_corner_badge_without_bottom_bar_and_non_save_pill_is_dismis
         doc_status.target[3]
     );
 
-    // Clicking the compact corner badge dismisses it immediately.
-    rt.click("location-saved-badge");
+    // Clicking the floating top micro-toast dismisses it immediately.
+    rt.click("doc-action-toast");
     rt.frame(1.0 / 60.0);
-    assert!(!has_key(&rt, "location-saved-badge"));
+    assert!(!has_key(&rt, "doc-action-toast"));
     assert_eq!(rt.state.status(), None);
+
+    // Format tool button respects the Formatter plugin setting, appears cleanly in the
+    // Markdown document bar when enabled, and uses the exact same top-of-document
+    // floating micro-toast (`doc-action-toast`), auto-dismissing after its timer elapses.
+    assert!(
+        !has_key(&rt, "format-doc-btn"),
+        "format button must stay hidden when the formatter plugin is disabled"
+    );
+    rt.update(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .settings_panel
+            .set_plugin_enabled(pica_workbench::plugins::ids::FORMATTER, true);
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_key(&rt, "format-doc-btn"),
+        "format tool button must be visible in the Markdown document bar when formatter is enabled"
+    );
+    rt.click("format-doc-btn");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_key(&rt, "doc-action-toast"),
+        "formatting must show the same top-of-document floating micro-toast"
+    );
+    rt.settle_all();
+    rt.frame(crate::workbench_host::DOC_FLASH_SECS + 0.3);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !has_key(&rt, "doc-action-toast"),
+        "top-of-document action micro-toast must auto-dismiss after its timer elapses"
+    );
 
     // Non-save status notice appears as a compact dismissible floating pill with a close button.
     rt.update(|s, _| {

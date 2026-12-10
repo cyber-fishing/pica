@@ -1368,7 +1368,11 @@ impl WindowViewMut<'_> {
             return Err(error.into());
         }
         self.window.status = Some(format!("Saved {}", self.path_text(id)));
-        self.window.sub.save_flash_pending = Some(id);
+        self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
+            doc_id: id,
+            kind: crate::workbench_host::DocFlashKind::Saved,
+            expires_at: None,
+        });
         if let (Some(rel), Some(doc)) = (
             self.workspace.document_path(id),
             self.workspace.document(id),
@@ -1602,7 +1606,7 @@ impl WindowViewMut<'_> {
     }
 
     /// Formats the active Markdown document as one atomic undo step when the
-    /// `formatter` plugin is enabled.
+    /// `formatter` plugin is enabled, emitting unified top-of-document feedback.
     pub fn format_document(&mut self) -> bool {
         let enabled = self
             .window
@@ -1613,8 +1617,29 @@ impl WindowViewMut<'_> {
         if !enabled {
             return false;
         }
+        let Some(doc_id) = self.active_document() else {
+            return false;
+        };
+        if self.is_read_only() {
+            self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
+                doc_id,
+                kind: crate::workbench_host::DocFlashKind::ReadOnly,
+                expires_at: None,
+            });
+            return false;
+        }
         self.ime_cancel();
-        self.edit(pica_editor::format::format_document)
+        let changed = self.edit(pica_editor::format::format_document);
+        self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
+            doc_id,
+            kind: if changed {
+                crate::workbench_host::DocFlashKind::Formatted
+            } else {
+                crate::workbench_host::DocFlashKind::AlreadyFormatted
+            },
+            expires_at: None,
+        });
+        changed
     }
 
     /// Toggles the frontmatter `draft` flag when `workspace_tools` is enabled.

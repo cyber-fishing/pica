@@ -785,7 +785,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                                 .min_w(0.0)
                                 .font(TextStyle::new(13.5, 400.0).lh(22.0))
                                 .color(theme.ink)
-                                .wrap(),
+                                .wrap_anywhere(),
                         ),
                 );
             }
@@ -1030,7 +1030,7 @@ fn build_history_hunk_card<S: 'static>(
                 .min_w(0.0)
                 .font(diff_font)
                 .color(theme.ink)
-                .wrap()
+                .wrap_anywhere()
                 .spans(spans)
                 .strikes(strikes);
             for (r, bg) in highlights {
@@ -1079,7 +1079,7 @@ fn build_history_hunk_card<S: 'static>(
             .min_w(0.0)
             .font(diff_font)
             .color(theme.ink)
-            .wrap()
+            .wrap_anywhere()
             .spans(left_spans)
             .strikes(left_strikes);
             for (r, bg) in left_hl {
@@ -1094,7 +1094,7 @@ fn build_history_hunk_card<S: 'static>(
             .min_w(0.0)
             .font(diff_font)
             .color(theme.ink)
-            .wrap()
+            .wrap_anywhere()
             .spans(right_spans);
             for (r, bg) in right_hl {
                 rt_el = rt_el.text_highlight(rune::TextHighlight::new(r, bg));

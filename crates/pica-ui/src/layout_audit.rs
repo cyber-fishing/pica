@@ -229,6 +229,7 @@ pub(crate) fn audit_elements(elements: &[ElementInfo], viewport: (f32, f32)) -> 
     audit_outline_rows(&live, &mut report);
     audit_settings_studio(&live, &mut report);
     audit_card_and_text_containment(&live, &by_path, &mut report);
+    audit_universal_text_box_containment(&live, &by_path, vp_rect, &mut report);
 
     report
 }
@@ -1272,6 +1273,158 @@ fn audit_card_and_text_containment(
                         break;
                     }
                 }
+            }
+            cur = parent_path(ap);
+        }
+    }
+}
+
+/// 12. Universal box-text containment: EVERY visible non-scrollable text node
+///     across the entire application (toasts, popovers, dialogs, pills, cards,
+///     sidebars, banners, headers, rows, diff cards, editor blocks) MUST stay
+///     strictly inside both its own laid-out box (`text_size[0] <= inner_w`)
+///     and every enclosing non-scroll-x visual box (and the window viewport).
+///
+/// Directly catches unbreakable long paths/URLs/tokens escaping fixed-width
+/// cards, toasts, popovers, dialogs, and flex rows.
+fn audit_universal_text_box_containment(
+    live: &[&ElementInfo],
+    by_path: &HashMap<&str, &ElementInfo>,
+    vp_rect: AuditRect,
+    report: &mut LayoutAuditReport,
+) {
+    const TOL: f32 = 2.0;
+
+    let is_scroll_x_ancestor = |el: &ElementInfo| -> bool {
+        let k = key_of(el);
+        el.scroll_axes[0]
+            || k.starts_with("code-scroll-x-")
+            || k.starts_with("math-block-")
+            || k.starts_with("math-live-preview-")
+            || k.starts_with("tab-strip")
+            || k.contains("scroll-x")
+    };
+
+    let is_overlay_root = |el: &ElementInfo| -> bool {
+        let k = key_of(el);
+        matches!(el.role, "dialog" | "alertdialog" | "menu" | "tooltip")
+            || k.starts_with("toast-")
+            || k == "status-notice-pill"
+            || k == "doc-action-toast"
+            || k == crate::export_panel::EXPORT_PANEL_KEY
+            || k == crate::status_chrome::TASK_POPOVER_KEY
+            || k == crate::status_chrome::NOTICE_POPOVER_KEY
+            || k.contains("-popover")
+            || k.contains("-dialog")
+            || k.contains("-modal")
+            || k.starts_with("glossary-card-")
+            || k.starts_with("command-palette")
+            || k.starts_with("quick-open")
+    };
+
+    for el in live {
+        if el.visible[2] < 0.5 || el.visible[3] < 0.5 || el.text.is_none() || el.role == "textbox" {
+            continue;
+        }
+        let r = AuditRect::from_raw(el.rect);
+        if r.w < 1.0 || r.h < 1.0 {
+            continue;
+        }
+        let k = key_of(el);
+        if k == crate::view::EDITOR_CARET || k == "editor-caret-slot" {
+            continue;
+        }
+
+        // Skip text living inside an intentional horizontal scroll viewport.
+        let mut in_scroll_x = is_scroll_x_ancestor(el);
+        if !in_scroll_x {
+            let mut cur = parent_path(&el.path);
+            while let Some(ap) = cur {
+                if let Some(anc) = by_path.get(ap).copied()
+                    && is_scroll_x_ancestor(anc)
+                {
+                    in_scroll_x = true;
+                    break;
+                }
+                cur = parent_path(ap);
+            }
+        }
+        if in_scroll_x {
+            continue;
+        }
+
+        let snippet: String = el.text.as_deref().unwrap_or("").chars().take(48).collect();
+        // Use the settled Taffy target box width when a keyed text label is mid-spring
+        // (e.g., cursor readout transitioning from "Ln 1, Col 1" to "Ln 3, Col 6").
+        let box_w = if el.moving { el.target[2] } else { r.w };
+        let inner_w = (box_w - el.inset[0] - el.inset[2]).max(0.0);
+
+        // 12a. Actual painted Parley text width must fit inside its own element box
+        // (unless Rune truncates/elides it cleanly to the box width).
+        if let Some([tw, _th]) = el.text_size
+            && !el.truncate
+            && tw > inner_w + TOL
+        {
+            report.push(
+                "text_glyph_overflow",
+                format!(
+                    "text (path='{}', key='{}', wrap={}, text={:?}) painted width {:.1}px exceeds own box inner width {:.1}px {}",
+                    el.path, k, el.wrap, snippet, tw, inner_w, rect_fmt(r),
+                ),
+            );
+            continue;
+        }
+
+        // 12b. Visible text (and its painted glyphs) must stay inside the window viewport.
+        let painted_right = match el.text_size {
+            Some([tw, _]) if !el.truncate && !el.moving => r.right().max(r.x + el.inset[0] + tw),
+            _ => r.right(),
+        };
+        if r.x < -TOL || painted_right > vp_rect.w + TOL {
+            report.push(
+                "text_viewport_overflow",
+                format!(
+                    "text (path='{}', key='{}', text={:?}) {} (painted_right={:.1}) overflows viewport width {:.1}",
+                    el.path, k, snippet, rect_fmt(r), painted_right, vp_rect.w,
+                ),
+            );
+            continue;
+        }
+
+        // 12c. Text must stay horizontally inside every enclosing visual box
+        // (fill / border / rounded clip), stopping once we exit a floating overlay root.
+        let mut cur = parent_path(&el.path);
+        while let Some(ap) = cur {
+            let Some(anc) = by_path.get(ap).copied() else {
+                cur = parent_path(ap);
+                continue;
+            };
+            let ar = AuditRect::from_raw(anc.rect);
+            let is_visual_box = anc.fill.a > 0.01
+                || anc.border_color.is_some()
+                || anc.clips
+                || is_overlay_root(anc);
+            if is_visual_box && ar.w > 1.0 && ar.h > 1.0 {
+                report.checked_contained_nodes += 1;
+                if r.x < ar.x - TOL || painted_right > ar.right() + TOL {
+                    report.push(
+                        "box_text_containment",
+                        format!(
+                            "text (path='{}', key='{}', text={:?}) {} (painted_right={:.1}) overflows box '{}' {}",
+                            el.path,
+                            k,
+                            snippet,
+                            rect_fmt(r),
+                            painted_right,
+                            key_of(anc),
+                            rect_fmt(ar),
+                        ),
+                    );
+                    break;
+                }
+            }
+            if is_overlay_root(anc) {
+                break;
             }
             cur = parent_path(ap);
         }
@@ -3745,4 +3898,220 @@ fn audit_empty_folder_cleanup_card_and_off_thread_prune() {
         ws_root.join("notes/keep.md").is_file(),
         "real Markdown notes must stay untouched"
     );
+}
+
+#[test]
+fn universal_box_text_containment_blocks_overflow_across_toasts_popovers_dialogs_and_panels() {
+    const LONG_PATH: &str = "/Users/hongweiqin/Desktop/cogsci2027/manuscripts/extremely-long-unbreakable-project-folder/2026-12-10-final-revision-v3.html";
+    const LONG_REL_DOC: &str =
+        "extremely-long-unbreakable-folder-name/2026-12-10-final-revision-v3.md";
+    const LONG_LINE_BEFORE: &str = "段落包含超长无空格路径 /Users/hongweiqin/Desktop/cogsci2027/manuscripts/extremely-long-unbreakable-project-folder/2026-12-10-final-revision-v3.html 以及超长链接 https://example.com/very/deep/nested/unbreakable/documentation/endpoint/without/any/spaces/index.html 必须严格限制在正文容器内。";
+    let long_md = format!("# 长路径与超长链接容器审计\n\n{LONG_LINE_BEFORE}\n");
+
+    let (_dir, state) = make_audit_workspace(&[(LONG_REL_DOC, &long_md)], LONG_REL_DOC, |_| {});
+    let mut rt = boot_strict(state, (1120.0, 760.0), true);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("long-path-editor");
+
+    // 1. Export toast with long unbreakable path (exact user-reported overflow bug).
+    rt.update(|s, tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub.toasts.push_with_action(
+            crate::status_chrome::ToastSeverity::Success,
+            format!("已导出修订 1 到 {LONG_PATH}"),
+            Some(format!("目标路径：{LONG_PATH}")),
+            crate::status_chrome::TaskActionPayload {
+                label: Some("在文件管理器中显示".to_owned()),
+                action: crate::status_chrome::ResultAction::RevealPath(std::path::PathBuf::from(
+                    LONG_PATH,
+                )),
+            },
+            tx.clock(),
+            Some(tx),
+        );
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("export-toast-long-path");
+
+    // 2. Dismiss toast -> check non-save floating status-notice-pill with long path.
+    rt.update(|s, tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub.toasts.dismiss_all(tx.clock(), Some(tx));
+        w.notice = Some(format!("could not read {LONG_PATH}"));
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("status-notice-pill-long-path");
+
+    // 3. Task Center popover with completed unread task containing long path in title, message, warning.
+    rt.update(|s, _| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.notice = None;
+        let tok = w.sub.tasks.begin(
+            pica_workbench::tasks::TaskKind::Export,
+            pica_workbench::tasks::Scope::Workspace,
+            format!("导出 {LONG_PATH}"),
+        );
+        w.sub.tasks.finish(
+            tok,
+            pica_workbench::tasks::Completion::Failed,
+            format!("已导出修订 1 到 {LONG_PATH}"),
+            vec![format!("Missing image asset at {LONG_PATH}")],
+            [],
+        );
+        w.sub.tasks.toggle_expanded(tok.id);
+        w.sub.tasks.set_open(true);
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("task-center-popover-long-path");
+
+    // 4. Notification Center popover with long summary, path, and detail.
+    rt.update(|s, _| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub.tasks.set_open(false);
+        w.sub.notifications.upsert(pica_workbench::NoticeDraft {
+            document: None,
+            kind: pica_workbench::NoticeKind::Save,
+            severity: pica_workbench::NoticeSeverity::Warning,
+            path: Some(LONG_PATH.to_owned()),
+            summary: format!("检测到外部变更：{LONG_PATH}"),
+            detail: format!("磁盘文件已被其他进程更新：{LONG_PATH}"),
+        });
+        w.sub.notifications.open = true;
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("notification-center-popover-long-path");
+
+    // 5. Export dialog with long path.
+    rt.update(|s, _| {
+        let doc_id = s
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .pane
+            .tabs()
+            .active()
+            .unwrap();
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .notifications
+            .open = false;
+        crate::workbench_host::open_export_for_document(s, MAIN_WINDOW_KEY, doc_id);
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .export_panel
+            .set_output(std::path::Path::new(LONG_PATH));
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("export-panel-long-path");
+
+    // 6. Files panel delete dialog with long path.
+    rt.update(|s, _| {
+        let doc_id = s
+            .windows
+            .get(MAIN_WINDOW_KEY)
+            .unwrap()
+            .pane
+            .tabs()
+            .active()
+            .unwrap();
+        let doc_path = s.workspace.document_path(doc_id).unwrap().clone();
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub.export_panel.close();
+        w.sub.files_panel.start_delete(doc_path);
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("files-panel-dialog-long-path");
+
+    // 7. Inline Agent Review (both Inline and Split modes) with long unbreakable URL diff.
+    rt.update(|s, tx| {
+        if let Some(w) = s.windows.get_mut(MAIN_WINDOW_KEY) {
+            w.sub.files_panel.close_dialog();
+        }
+        let read = s
+            .workspace
+            .mcp_mut()
+            .execute_command(
+                "antigravity",
+                "doc_read",
+                serde_json::json!({ "path": LONG_REL_DOC }),
+                None,
+            )
+            .unwrap();
+        let rev = read["revision"].as_u64().unwrap();
+        let text = read["text"].as_str().unwrap();
+        let start = text.find(LONG_LINE_BEFORE).unwrap();
+        let end = start + LONG_LINE_BEFORE.len();
+        let replacement = format!(
+            "已更新为 {LONG_PATH} 与 https://example.com/extremely/long/unbreakable/review/diff/endpoint/without/spaces/v2.html"
+        );
+        let out = s
+            .workspace
+            .mcp_mut()
+            .execute_command(
+                "antigravity",
+                "doc_apply_edits",
+                serde_json::json!({
+                    "path": LONG_REL_DOC,
+                    "expected_revision": rev,
+                    "edits": [{"range": {"start": start, "end": end}, "replacement": replacement}]
+                }),
+                Some(pica_mcp::WriteMode::InlineReview),
+            )
+            .unwrap();
+        assert_eq!(out["inline_review"], true);
+        crate::workbench_host::drain_live_workspace_effects(s, MAIN_WINDOW_KEY, tx);
+        crate::workbench_host::inline_review_set_mode_and_center(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::agent_inline_review::InlineDiffViewMode::Inline,
+            tx,
+        );
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("inline-review-inline-long-path");
+
+    rt.update(|s, tx| {
+        crate::workbench_host::inline_review_set_mode_and_center(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::agent_inline_review::InlineDiffViewMode::Split,
+            tx,
+        );
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("inline-review-split-long-path");
+
+    // 8. Top-of-document Save & Format floating micro-toast audit.
+    rt.update(|s, tx| {
+        crate::workbench_host::format_active_document_with_feedback(s, MAIN_WINDOW_KEY, tx);
+    });
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    audit_runtime(&rt).assert_clean("doc-action-toast-format");
+
+    // 9. Narrow viewport stress check (900x680) with Toast visible.
+    let (_dir2, state2) = make_audit_workspace(&[(LONG_REL_DOC, &long_md)], LONG_REL_DOC, |_| {});
+    let mut rt_narrow = boot_strict(state2, (900.0, 680.0), false);
+    rt_narrow.update(|s, tx| {
+        let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.sub
+            .toasts
+            .push_info(format!("Saved backup to {LONG_PATH}"), tx.clock(), Some(tx));
+    });
+    rt_narrow.settle_all();
+    rt_narrow.frame(1.0 / 60.0);
+    audit_runtime(&rt_narrow).assert_clean("narrow-viewport-toast-long-path");
 }

@@ -7,8 +7,7 @@
 //!   `Conflict` with Compare Versions)
 //! - Responsive compact mode when pane width `< 440px`
 
-use rune::{Cursor, El, TextStyle, Tx, el, icon, row, text};
-use rune_kit::glyphs;
+use rune::{Cursor, El, TextStyle, Tx, el, row, text};
 
 use crate::dock::ReturnOrigin;
 use crate::i18n::tr;
@@ -22,8 +21,6 @@ pub(crate) const COMPACT_WIDTH: f32 = 440.0;
 pub(crate) enum DocumentSaveState {
     /// Clean and synchronized with disk (quiet resting state).
     Saved,
-    /// Brief post-save confirmation pill (`✓ Saved`) that auto-clears or dismisses on click.
-    JustSaved,
     /// Local edits pending save.
     Unsaved,
     /// Non-blocking atomic save in flight.
@@ -47,8 +44,6 @@ pub(crate) enum LocationAction {
     RetrySave,
     /// Open the read-only Disk Conflict comparison dialog.
     CompareConflict,
-    /// Immediately dismiss the brief post-save confirmation chip.
-    DismissSaveFlash,
 }
 
 /// Read-only view data for one pane's Document Location header bar.
@@ -84,7 +79,7 @@ pub(crate) fn view_with_projection<S: 'static>(
 ) -> El {
     let compact = props.pane_width < COMPACT_WIDTH;
     let pfx = &props.key_prefix;
-    let mut left = row().items_center().gap(6.0).min_w(0.0).grow(1.0);
+    let mut left = row().items_center().gap(6.0).min_w(0.0).grow(1.0).shrink();
 
     if let Some(label) = return_label(props) {
         let cb = on_action.clone();
@@ -184,18 +179,24 @@ pub(crate) fn view_with_projection<S: 'static>(
             .key(format!("{pfx}document-title"))
             .font(TextStyle::new(13.0, 540.0).lh(18.0))
             .color(theme.ink)
-            .truncate(),
+            .truncate()
+            .min_w(0.0)
+            .shrink(),
     );
 
     if props.is_preview {
         left = left.child(
             text(tr("tabs.preview"))
                 .font(theme.detail.italic())
-                .color(theme.muted),
+                .color(theme.muted)
+                .shrink_by(0.0),
         );
     }
 
-    let mut right = row().items_center().gap(10.0);
+    let mut right = row()
+        .items_center()
+        .shrink_by(0.0)
+        .gap(if compact { 6.0 } else { 10.0 });
 
     if let Some(save_state) = &props.save_state {
         right = right.child(save_indicator_view(pfx, save_state, theme, on_action));
@@ -208,12 +209,14 @@ pub(crate) fn view_with_projection<S: 'static>(
     row()
         .key(format!("{pfx}document-location-bar"))
         .w_full()
+        .min_w(0.0)
         .h(36.0)
-        .px(16.0)
+        .px(if compact { 10.0 } else { 16.0 })
         .items_center()
         .justify_between()
-        .gap(12.0)
+        .gap(if compact { 6.0 } else { 12.0 })
         .fill(theme.paper)
+        .clip_rounded(0.0)
         .child(left)
         .child(right)
 }
@@ -235,33 +238,12 @@ fn save_indicator_view<S: 'static>(
     on_action: impl Fn(&mut S, LocationAction, &mut Tx) + Clone + 'static,
 ) -> El {
     match state {
-        // Quiet default: Saved is normal resting state, and Unsaved is uniquely
-        // signaled by the active tab's dirty indicator.
+        // Quiet default: Saved is normal resting state (transient confirmation
+        // floats above the document canvas), and Unsaved is uniquely signaled
+        // by the active tab's dirty indicator.
         DocumentSaveState::Saved | DocumentSaveState::Unsaved => {
             el().key(format!("{pfx}location-save-idle"))
         }
-        DocumentSaveState::JustSaved => row()
-            .key(format!("{pfx}location-saved-badge"))
-            .role("button")
-            .label(tr("save_state.saved"))
-            .help(tr("save_state.saved"))
-            .cursor(Cursor::Pointer)
-            .h(20.0)
-            .px(7.0)
-            .gap(4.0)
-            .items_center()
-            .radius(999.0)
-            .fill(theme.saved.alpha(if theme.dark { 0.14 } else { 0.11 }))
-            .hover_fill(theme.saved.alpha(if theme.dark { 0.22 } else { 0.17 }))
-            .on_press_tx(move |s: &mut S, tx| {
-                on_action(s, LocationAction::DismissSaveFlash, tx);
-            })
-            .child(icon(&glyphs::CHECK, 11.5).color(theme.saved))
-            .child(
-                text(tr("save_state.saved"))
-                    .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                    .color(theme.saved),
-            ),
         DocumentSaveState::Saving => text(tr("save_state.saving"))
             .key(format!("{pfx}location-saving"))
             .font(theme.detail)

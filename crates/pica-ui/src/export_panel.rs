@@ -34,6 +34,7 @@ use rune_kit::{
 };
 
 use crate::i18n;
+use crate::text_bounds::BoundedElExt;
 use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
 
 /// Root element key for the Export panel overlay.
@@ -1172,24 +1173,8 @@ pub(crate) fn view<S: 'static>(
     )
 }
 
-fn wrappable_path_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 16);
-    for ch in raw.chars() {
-        out.push(ch);
-        if matches!(ch, '/' | '\\') {
-            out.push('\u{200B}');
-        }
-    }
-    out
-}
-
 fn detail_wrap(label: String, color: Color, theme: WorkbenchTheme) -> El {
-    text(wrappable_path_text(&label))
-        .font(theme.detail)
-        .color(color)
-        .wrap()
-        .w_full()
-        .min_w(0.0)
+    text(label).font(theme.detail).color(color).wrap_in_box()
 }
 
 fn card_box(key: &'static str, fill: Color, border: Color) -> El {
@@ -1203,13 +1188,20 @@ fn card_box(key: &'static str, fill: Color, border: Color) -> El {
         .radius(8.0)
         .fill(fill)
         .border(1.0, border)
+        .clip_rounded(8.0)
 }
 
 fn labelled(theme: WorkbenchTheme, label: String, content: El) -> El {
     col()
         .w_full()
+        .min_w(0.0)
         .gap(5.0)
-        .child(text(label).font(theme.detail).color(theme.muted))
+        .child(
+            text(label)
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_in_box(),
+        )
         .child(content)
 }
 
@@ -1252,9 +1244,7 @@ fn runtime_section<S: 'static>(
         text(status_text)
             .font(theme.detail)
             .color(if broken { theme.error } else { theme.muted })
-            .wrap()
-            .w_full()
-            .min_w(0.0),
+            .wrap_in_box(),
     );
     if broken {
         let open_settings = Rc::clone(&actions.open_settings);
@@ -1451,9 +1441,7 @@ fn option_sections<S: 'static>(
                 text(label)
                     .font(theme.detail)
                     .color(if disabled { theme.muted } else { theme.ink })
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .wrap(),
+                    .wrap_in_row(),
             )
             .child(switch_el)
     };

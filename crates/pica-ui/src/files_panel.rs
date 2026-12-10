@@ -2235,13 +2235,22 @@ impl<S: 'static, E: EditHook<S>, A: ActionHook<S>> PanelHooks<S, E, A> {
 }
 
 fn error_banner(key: &'static str, message: impl Into<String>, theme: WorkbenchTheme) -> El {
-    el().key(key)
+    col()
+        .key(key)
         .w_full()
+        .min_w(0.0)
         .px(10.0)
         .py(6.0)
         .fill(theme.error.alpha(if theme.dark { 0.15 } else { 0.09 }))
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.error.alpha(0.32))
-        .child(text(message).font(theme.detail).color(theme.error).wrap())
+        .child(
+            text(message)
+                .font(theme.detail)
+                .color(theme.error)
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
+        )
 }
 
 /// Renders the complete Rune-native Files sidebar panel: toolbar, error
@@ -2499,12 +2508,20 @@ fn build_tree_region<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .map(row_key);
 
     let list_el = if row_count == 0 {
-        el().key("files-empty").w_full().px(12.0).py(18.0).child(
-            text(tr("files.open_file"))
-                .font(theme.detail)
-                .color(theme.muted)
-                .wrap(),
-        )
+        col()
+            .key("files-empty")
+            .w_full()
+            .min_w(0.0)
+            .px(12.0)
+            .py(18.0)
+            .child(
+                text(tr("files.open_file"))
+                    .font(theme.detail)
+                    .color(theme.muted)
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            )
     } else {
         let read_key = read_panel.clone();
         let cfg = config.clone();
@@ -3202,26 +3219,36 @@ fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                     FilesPanel::validate_active_dialog,
                 ));
             if let Some(err) = state.error.as_deref() {
-                body = body.child(text(err).font(theme.detail).color(theme.error).wrap());
+                body = body.child(
+                    text(err)
+                        .font(theme.detail)
+                        .color(theme.error)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                );
             }
 
-            Dialog::new("files-create-dialog", title)
-                .open(true)
-                .fit()
-                .width(440.0)
-                .description(target)
-                .body_padded(true)
-                .close_label(tr("files.cancel"))
-                .child(body)
-                .footer(hooks.dialog_footer(
-                    kit,
-                    tr("files.create"),
-                    ButtonVariant::Submit,
-                    state.error.is_some(),
-                    FilesPanel::confirm_create,
-                ))
-                .on_close::<S>(hooks.close_dialog_cb())
-                .build(kit, overlays);
+            Dialog::new(
+                "files-create-dialog",
+                crate::text_bounds::soft_break_unbreakable(&title),
+            )
+            .open(true)
+            .fit()
+            .width(440.0)
+            .description(crate::text_bounds::soft_break_unbreakable(&target))
+            .body_padded(true)
+            .close_label(tr("files.cancel"))
+            .child(body)
+            .footer(hooks.dialog_footer(
+                kit,
+                tr("files.create"),
+                ButtonVariant::Submit,
+                state.error.is_some(),
+                FilesPanel::confirm_create,
+            ))
+            .on_close::<S>(hooks.close_dialog_cb())
+            .build(kit, overlays);
         }
 
         FilesDialog::Rename(state) => {
@@ -3265,45 +3292,67 @@ fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                     row()
                         .key("files-rename-warning")
                         .w_full()
+                        .min_w(0.0)
                         .px(8.0)
                         .py(6.0)
                         .gap(6.0)
                         .radius(6.0)
                         .fill(theme.warning.alpha(if approved { 0.22 } else { 0.12 }))
                         .border(1.0, theme.warning.alpha(0.45))
+                        .clip_rounded(6.0)
                         .child(
                             icon(&glyphs::WARNING, 14.0)
                                 .color(theme.warning)
                                 .a11y_hidden(),
                         )
-                        .child(text(warn).font(theme.detail).color(theme.warning).wrap()),
+                        .child(
+                            text(warn)
+                                .font(theme.detail)
+                                .color(theme.warning)
+                                .grow(1.0)
+                                .shrink()
+                                .min_w(0.0)
+                                .wrap_anywhere(),
+                        ),
                 );
             }
             if let Some(err) = state.error.as_deref() {
-                body = body.child(text(err).font(theme.detail).color(theme.error).wrap());
+                body = body.child(
+                    text(err)
+                        .font(theme.detail)
+                        .color(theme.error)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                );
             }
 
-            Dialog::new("files-rename-dialog", title)
-                .open(true)
-                .fit()
-                .width(440.0)
-                .description(state.from.to_string())
-                .body_padded(true)
-                .close_label(tr("files.cancel"))
-                .child(body)
-                .footer(hooks.dialog_footer(
-                    kit,
-                    tr("files.confirm"),
-                    if state.extension_approved.is_some() {
-                        ButtonVariant::Warning
-                    } else {
-                        ButtonVariant::Submit
-                    },
-                    state.error.is_some(),
-                    FilesPanel::confirm_rename,
-                ))
-                .on_close::<S>(hooks.close_dialog_cb())
-                .build(kit, overlays);
+            Dialog::new(
+                "files-rename-dialog",
+                crate::text_bounds::soft_break_unbreakable(&title),
+            )
+            .open(true)
+            .fit()
+            .width(440.0)
+            .description(crate::text_bounds::soft_break_unbreakable(
+                &state.from.to_string(),
+            ))
+            .body_padded(true)
+            .close_label(tr("files.cancel"))
+            .child(body)
+            .footer(hooks.dialog_footer(
+                kit,
+                tr("files.confirm"),
+                if state.extension_approved.is_some() {
+                    ButtonVariant::Warning
+                } else {
+                    ButtonVariant::Submit
+                },
+                state.error.is_some(),
+                FilesPanel::confirm_rename,
+            ))
+            .on_close::<S>(hooks.close_dialog_cb())
+            .build(kit, overlays);
         }
 
         FilesDialog::IncompleteRename(state) => {
@@ -3322,7 +3371,12 @@ fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
             .width(460.0)
             .body_padded(true)
             .close_label(tr("files.cancel"))
-            .child(text(message).font(theme.detail).color(theme.ink).wrap())
+            .child(
+                text(message)
+                    .font(theme.detail)
+                    .color(theme.ink)
+                    .wrap_anywhere(),
+            )
             .footer(hooks.dialog_footer(
                 kit,
                 tr("files.rename_incomplete_confirm"),
@@ -3446,7 +3500,14 @@ fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                 .child(list);
 
             if let Some(err) = state.error.as_deref() {
-                body = body.child(text(err).font(theme.detail).color(theme.error).wrap());
+                body = body.child(
+                    text(err)
+                        .font(theme.detail)
+                        .color(theme.error)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap_anywhere(),
+                );
             }
 
             let can_confirm = state
@@ -3459,7 +3520,9 @@ fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                 .open(true)
                 .fit()
                 .width(460.0)
-                .description(state.from.to_string())
+                .description(crate::text_bounds::soft_break_unbreakable(
+                    &state.from.to_string(),
+                ))
                 .body_padded(true)
                 .close_label(tr("files.cancel"))
                 .child(body)
@@ -3486,22 +3549,32 @@ fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                 &[("path".to_owned(), state.path.to_string())],
                 &format!("Move {} to the system trash?", state.path),
             );
-            Dialog::new("files-delete-dialog", title)
-                .open(true)
-                .fit()
-                .width(440.0)
-                .body_padded(true)
-                .close_label(tr("files.cancel"))
-                .child(text(message).font(theme.detail).color(theme.ink).wrap())
-                .footer(hooks.dialog_footer(
-                    kit,
-                    tr("files.delete"),
-                    ButtonVariant::Danger,
-                    false,
-                    FilesPanel::confirm_delete,
-                ))
-                .on_close::<S>(hooks.close_dialog_cb())
-                .build(kit, overlays);
+            Dialog::new(
+                "files-delete-dialog",
+                crate::text_bounds::soft_break_unbreakable(&title),
+            )
+            .open(true)
+            .fit()
+            .width(440.0)
+            .body_padded(true)
+            .close_label(tr("files.cancel"))
+            .child(
+                text(message)
+                    .font(theme.detail)
+                    .color(theme.ink)
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            )
+            .footer(hooks.dialog_footer(
+                kit,
+                tr("files.delete"),
+                ButtonVariant::Danger,
+                false,
+                FilesPanel::confirm_delete,
+            ))
+            .on_close::<S>(hooks.close_dialog_cb())
+            .build(kit, overlays);
         }
     }
 }

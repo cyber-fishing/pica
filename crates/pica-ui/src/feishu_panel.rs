@@ -2615,7 +2615,7 @@ pub(crate) fn probe_controls_view<S: 'static>(
         text(probe.status_text())
             .font(theme.detail)
             .color(status_color)
-            .wrap(),
+            .wrap_anywhere(),
     );
     col()
         .key("settings-feishu-probe")
@@ -2735,7 +2735,7 @@ fn build_url_dialog<S: 'static>(
             text(i18n::tr("feishu_sync.import_hint"))
                 .font(mcx.theme.detail)
                 .color(mcx.theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         );
     if let Some(msg) = error {
         body = body.child(
@@ -2743,7 +2743,7 @@ fn build_url_dialog<S: 'static>(
                 .key("feishu-url-error")
                 .font(mcx.theme.detail)
                 .color(mcx.theme.error)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     let footer = row()
@@ -2880,7 +2880,7 @@ fn build_import_preview_dialog<S: 'static>(
             text(skipped_media_text(imported.report.skipped.len()))
                 .font(mcx.theme.detail)
                 .color(mcx.theme.warning)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     body = body.child(
@@ -2897,7 +2897,7 @@ fn build_import_preview_dialog<S: 'static>(
                 text(snippet)
                     .font(mcx.theme.source)
                     .color(mcx.theme.ink)
-                    .wrap(),
+                    .wrap_anywhere(),
             ),
     );
     let footer = row()
@@ -2936,7 +2936,7 @@ fn build_first_link_dialog<S: 'static>(
             text(i18n::tr("feishu_sync.link_summary"))
                 .font(mcx.theme.detail)
                 .color(mcx.theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(mcx.diff_toolbar(feishu.diff_state().mode(), None))
         .child(mcx.diff_frame(state));
@@ -2991,13 +2991,18 @@ fn build_create_dialog<S: 'static>(
             "Location",
         );
         body = body
-            .child(text(title).font(mcx.theme.ui).color(mcx.theme.ink).wrap())
+            .child(
+                text(title)
+                    .font(mcx.theme.ui)
+                    .color(mcx.theme.ink)
+                    .wrap_anywhere(),
+            )
             .child(
                 text(target)
                     .key("feishu-create-target")
                     .font(mcx.theme.detail)
                     .color(mcx.theme.muted)
-                    .wrap(),
+                    .wrap_anywhere(),
             )
             .child(upload_summary_el(upload, mcx.theme));
         let back = {
@@ -3075,7 +3080,7 @@ fn build_create_dialog<S: 'static>(
                 .key("feishu-create-error")
                 .font(mcx.theme.detail)
                 .color(mcx.theme.error)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     Dialog::new(MODAL_KEY, i18n::tr("feishu_sync.create_title"))
@@ -3113,12 +3118,12 @@ fn build_diff_dialog<S: 'static>(
             text(i18n::tr("feishu_sync.diff_legend"))
                 .font(mcx.theme.detail)
                 .color(mcx.theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(mcx.diff_toolbar(feishu.diff_state().mode(), Some(counts)))
         .child(mcx.diff_frame(state));
     Dialog::new(MODAL_KEY, i18n::tr("feishu_sync.diff_title"))
-        .description(subtitle)
+        .description(crate::text_bounds::soft_break_unbreakable(&subtitle))
         .open(true)
         .width(860.0)
         .height(580.0)
@@ -3192,7 +3197,7 @@ fn build_review_dialog<S: 'static>(
         text(i18n::tr(summary_key))
             .font(mcx.theme.ui)
             .color(mcx.theme.ink)
-            .wrap(),
+            .wrap_anywhere(),
     );
     match kind {
         ReviewKind::Pull { pull, .. } | ReviewKind::Rendering { pull, .. } => {
@@ -3201,7 +3206,7 @@ fn build_review_dialog<S: 'static>(
                     text(skipped_media_text(pull.media.skipped.len()))
                         .font(mcx.theme.detail)
                         .color(mcx.theme.warning)
-                        .wrap(),
+                        .wrap_anywhere(),
                 );
             }
         }
@@ -3356,7 +3361,7 @@ fn build_conflict_dialog<S: 'static>(
             text(summary)
                 .font(mcx.theme.detail)
                 .color(mcx.theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(blocks_col);
     let footer = row()
@@ -3418,7 +3423,12 @@ fn conflict_side_box(label: &str, content: &str, selected: bool, theme: Workbenc
             if selected { theme.accent } else { theme.rule },
         )
         .child(text(label).font(theme.detail).color(theme.muted))
-        .child(text(preview).font(theme.source).color(theme.ink).wrap())
+        .child(
+            text(preview)
+                .font(theme.source)
+                .color(theme.ink)
+                .wrap_anywhere(),
+        )
 }
 
 fn loss_warnings_el(losses: &[RichLoss], theme: WorkbenchTheme) -> El {
@@ -3435,14 +3445,14 @@ fn loss_warnings_el(losses: &[RichLoss], theme: WorkbenchTheme) -> El {
             text(i18n::tr("feishu_sync.losses_heading"))
                 .font(theme.detail)
                 .color(theme.warning)
-                .wrap(),
+                .wrap_anywhere(),
         );
     for loss in losses {
         list = list.child(
             text(format!("· {}", loss_text(loss)))
                 .font(theme.detail)
                 .color(theme.warning)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     list
@@ -3456,7 +3466,12 @@ fn upload_summary_el(upload: &Upload, theme: WorkbenchTheme) -> El {
             &[("count".to_owned(), upload.staged.len().to_string())],
             "Uploads:",
         );
-        list = list.child(text(heading).font(theme.detail).color(theme.ink).wrap());
+        list = list.child(
+            text(heading)
+                .font(theme.detail)
+                .color(theme.ink)
+                .wrap_anywhere(),
+        );
         for media in &upload.staged {
             list = list.child(
                 text(format!("· {}", media.name))
@@ -3471,13 +3486,18 @@ fn upload_summary_el(upload: &Upload, theme: WorkbenchTheme) -> El {
             &[("count".to_owned(), upload.refused.len().to_string())],
             "Skipped:",
         );
-        list = list.child(text(heading).font(theme.detail).color(theme.warning).wrap());
+        list = list.child(
+            text(heading)
+                .font(theme.detail)
+                .color(theme.warning)
+                .wrap_anywhere(),
+        );
         for name in &upload.refused {
             list = list.child(
                 text(format!("· {name}"))
                     .font(theme.detail)
                     .color(theme.warning)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         }
     }

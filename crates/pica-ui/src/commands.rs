@@ -1011,12 +1011,17 @@ fn no_matches(query: &str, theme: WorkbenchTheme) -> El {
         .w_full()
         .px(12.0)
         .py(22.0)
-        .child(text(heading).font(theme.ui).color(theme.ink).wrap())
+        .child(
+            text(heading)
+                .font(theme.ui)
+                .color(theme.ink)
+                .wrap_anywhere(),
+        )
         .child(
             text(hint)
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap()
+                .wrap_anywhere()
                 .a11y_hidden(),
         )
 }

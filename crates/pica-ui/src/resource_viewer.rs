@@ -2314,7 +2314,7 @@ fn failure_card<S: 'static>(
                 .key("resource-status-message")
                 .font(theme.ui)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         );
 
     if let Some(detail) = failure.detail() {
@@ -2323,7 +2323,7 @@ fn failure_card<S: 'static>(
                 .key("resource-status-detail")
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     card = card.child(actions);

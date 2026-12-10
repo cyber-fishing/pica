@@ -1471,7 +1471,7 @@ where
                 .label(status)
                 .font(palette.detail)
                 .color(if failed { palette.error } else { palette.muted })
-                .wrap()
+                .wrap_anywhere()
                 .w_full()
                 .px(12.0)
                 .pb(8.0),
@@ -1778,7 +1778,7 @@ fn build_outline_title(
         } else {
             // Wrap headings that contain rasterized inline math so Parley never
             // elides trailing math boxes to 0x0 under single-line ellipsis truncation.
-            t = t.wrap();
+            t = t.wrap_anywhere();
         }
         for (at, slot, widget) in inline_boxes {
             t = t.inline(at, slot, widget);
@@ -1875,14 +1875,14 @@ fn idle_guidance(palette: SearchPalette) -> El {
             text(title)
                 .font(palette.ui)
                 .color(palette.ink)
-                .wrap()
+                .wrap_anywhere()
                 .a11y_hidden(),
         )
         .child(
             text(desc)
                 .font(palette.detail)
                 .color(palette.muted)
-                .wrap()
+                .wrap_anywhere()
                 .a11y_hidden(),
         )
 }
@@ -1902,14 +1902,14 @@ fn no_matches(_query: &str, palette: SearchPalette) -> El {
             text(title)
                 .font(palette.ui)
                 .color(palette.ink)
-                .wrap()
+                .wrap_anywhere()
                 .a11y_hidden(),
         )
         .child(
             text(desc)
                 .font(palette.detail)
                 .color(palette.muted)
-                .wrap()
+                .wrap_anywhere()
                 .a11y_hidden(),
         )
 }

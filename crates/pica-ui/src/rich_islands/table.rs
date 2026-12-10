@@ -1222,7 +1222,6 @@ fn build_cell<S: 'static>(
             .color(theme.ink)
             .align(align)
             .w_full()
-            .wrap()
             .wrap_anywhere()
             .spans(edit.spans.clone())
             .strikes(edit.strikes.iter().copied());
@@ -1442,7 +1441,6 @@ fn build_cell<S: 'static>(
             .color(sheet.table.color)
             .align(align)
             .w_full()
-            .wrap()
             .wrap_anywhere();
         if inline_boxes.is_empty() {
             t = t.a11y_hidden();

@@ -306,7 +306,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
                             .shrink_by(0.0)
                             .font(TextStyle::new(12.0, 600.0).lh(17.0))
                             .color(theme.accent)
-                            .wrap(),
+                            .wrap_anywhere(),
                     )
                     .child(
                         col().grow(1.0).min_w(0.0).child(
@@ -315,7 +315,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
                                 .min_w(0.0)
                                 .font(TextStyle::new(12.0, 420.0).lh(17.0))
                                 .color(theme.ink.alpha(0.90))
-                                .wrap(),
+                                .wrap_anywhere(),
                         ),
                     ),
             );
@@ -394,7 +394,10 @@ pub(crate) fn definition_popover_view<S: 'static>(
                 .child(
                     text(badge)
                         .font(TextStyle::new(10.5, 600.0).lh(14.0).mono())
-                        .color(theme.accent),
+                        .color(theme.accent)
+                        .truncate()
+                        .min_w(0.0)
+                        .shrink(),
                 )
                 .child(
                     row()
@@ -403,6 +406,7 @@ pub(crate) fn definition_popover_view<S: 'static>(
                         .label(tr("definitions.close"))
                         .w(20.0)
                         .h(20.0)
+                        .shrink_by(0.0)
                         .center()
                         .radius(4.0)
                         .cursor(Cursor::Pointer)
@@ -424,7 +428,7 @@ pub(crate) fn definition_popover_view<S: 'static>(
                 .min_w(0.0)
                 .font(TextStyle::new(13.5, 620.0).lh(18.0))
                 .color(theme.ink)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
 
@@ -490,7 +494,7 @@ fn render_rich_definition_body(
             .min_w(0.0)
             .font(font)
             .color(theme.muted)
-            .wrap();
+            .wrap_anywhere();
     }
 
     let rope = Rope::from(trimmed);
@@ -537,7 +541,7 @@ fn render_rich_definition_body(
         .min_w(0.0)
         .font(font)
         .color(theme.ink.alpha(0.92))
-        .wrap()
+        .wrap_anywhere()
         .spans(spans);
     for (at, slot, widget) in inline_boxes {
         out = out.inline(at, slot, widget);

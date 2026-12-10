@@ -1140,6 +1140,12 @@ shell:
   format_unchanged:
     en: Already formatted
     zh-CN: 已符合格式
+  formatted:
+    en: Formatted
+    zh-CN: 已格式化
+  format_read_only:
+    en: Document is read-only
+    zh-CN: 文档已锁定只读
   format_short:
     en: "Format"
     zh-CN: "格式化"

@@ -3318,7 +3318,7 @@ fn state_placeholder_view<S: 'static>(
                     text(message)
                         .font(theme.ui)
                         .color(theme.error)
-                        .wrap()
+                        .wrap_anywhere()
                         .max_w(480.0),
                 )
                 .child(

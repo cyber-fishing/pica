@@ -322,22 +322,25 @@ pub(crate) fn view<S: 'static>(
                 ),
         );
 
-    Dialog::new("comparison-dialog", title)
-        .open(true)
-        .width(820.0)
-        .child(
-            col()
-                .w_full()
-                .gap(10.0)
-                .child(toolbar)
-                .child(el().w_full().h(1.0).fill(theme.rule))
-                .child(diff_el),
-        )
-        .footer(footer)
-        .on_close(move |s: &mut S| {
-            close_mut(s).close();
-        })
-        .build(&kit, overlays);
+    Dialog::new(
+        "comparison-dialog",
+        crate::text_bounds::soft_break_unbreakable(&title),
+    )
+    .open(true)
+    .width(820.0)
+    .child(
+        col()
+            .w_full()
+            .gap(10.0)
+            .child(toolbar)
+            .child(el().w_full().h(1.0).fill(theme.rule))
+            .child(diff_el),
+    )
+    .footer(footer)
+    .on_close(move |s: &mut S| {
+        close_mut(s).close();
+    })
+    .build(&kit, overlays);
 }
 
 #[cfg(test)]

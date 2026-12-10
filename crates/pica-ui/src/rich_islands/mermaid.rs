@@ -575,7 +575,7 @@ fn error_fallback_card(
             text(error_message)
                 .font(theme.detail)
                 .color(theme.error)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(
             col()
@@ -593,7 +593,7 @@ fn error_fallback_card(
                     })
                     .font(theme.source)
                     .color(theme.muted)
-                    .wrap(),
+                    .wrap_anywhere(),
                 ),
         )
 }

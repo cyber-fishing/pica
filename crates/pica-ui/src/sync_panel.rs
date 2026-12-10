@@ -1134,7 +1134,7 @@ pub(crate) fn settings_card_view<S: 'static>(
                                 .min_w(0.0)
                                 .font(TextStyle::new(11.0, 420.0).lh(15.5))
                                 .color(theme.muted)
-                                .wrap(),
+                                .wrap_anywhere(),
                         ),
                 )
                 .child(
@@ -1237,7 +1237,7 @@ pub(crate) fn settings_card_view<S: 'static>(
                         .min_w(0.0)
                         .font(theme.detail)
                         .color(theme.ink)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -1259,7 +1259,7 @@ pub(crate) fn settings_card_view<S: 'static>(
                         .min_w(0.0)
                         .font(theme.detail)
                         .color(tint)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -1381,7 +1381,7 @@ pub(crate) fn view<S: 'static>(
                         .min_w(0.0)
                         .font(theme.detail)
                         .color(theme.ink)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -1403,7 +1403,7 @@ pub(crate) fn view<S: 'static>(
                         .min_w(0.0)
                         .font(theme.detail)
                         .color(tint)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         );
     }
@@ -1443,7 +1443,7 @@ fn config_form_view<S: 'static>(
         text(tr("sync.subtitle"))
             .font(theme.detail)
             .color(theme.muted)
-            .wrap(),
+            .wrap_anywhere(),
     );
 
     // Pure-tonal 3-way storage target switcher (Local Folder first & default, zero borders).
@@ -1699,7 +1699,7 @@ fn config_form_view<S: 'static>(
             text(tr("sync.keychain_hint"))
                 .font(TextStyle::new(11.0, 420.0).lh(15.5))
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
 
@@ -1788,17 +1788,21 @@ fn dashboard_view<S: 'static>(
     let summary_card = col()
         .key("sync-summary-card")
         .w_full()
+        .min_w(0.0)
         .px(10.0)
         .py(10.0)
         .gap(6.0)
         .radius(8.0)
         .fill(theme.paper)
+        .clip_rounded(8.0)
         .child(badges)
         .child(
             text(cfg.backend.display_target())
                 .font(theme.detail)
                 .color(theme.ink)
-                .wrap(),
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
         );
 
     let l_backup = lens.clone();
@@ -1872,7 +1876,7 @@ fn dashboard_view<S: 'static>(
                     text(tr("sync.snapshots_empty"))
                         .font(theme.detail)
                         .color(theme.muted)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         );
     } else {
@@ -1930,7 +1934,7 @@ fn dashboard_view<S: 'static>(
                     text(format!("{} · {}", snap.device, meta))
                         .font(TextStyle::new(11.0, 420.0).lh(15.0))
                         .color(theme.muted)
-                        .wrap(),
+                        .wrap_anywhere(),
                 );
 
             if confirming {
@@ -1947,7 +1951,7 @@ fn dashboard_view<S: 'static>(
                             text(tr("sync.confirm_restore_prompt"))
                                 .font(theme.detail)
                                 .color(theme.warning)
-                                .wrap(),
+                                .wrap_anywhere(),
                         )
                         .child(
                             row()

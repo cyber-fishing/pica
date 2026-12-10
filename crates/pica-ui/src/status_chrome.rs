@@ -21,8 +21,8 @@ use pica_workbench::{
 };
 use pica_workspace::DocumentId;
 use rune::{
-    Align, Color, El, Icon, ScrollSpec, Side, Spring, SpringPair, Transition, Tx, col, el, icon,
-    row, text,
+    Align, Color, Edge, El, Icon, LiveRegion, ScrollSpec, Side, Spring, SpringPair, TextStyle,
+    Transition, Tx, col, el, icon, row, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
@@ -31,6 +31,7 @@ use rune_kit::{
 };
 
 use crate::i18n::{text as i18n_text, tr};
+use crate::text_bounds::BoundedElExt;
 use crate::theme::{WorkbenchTheme, frosted_surface};
 
 /// Element key of the bottom status bar container.
@@ -905,52 +906,167 @@ impl ToastHost {
         let mut region = ToastRegion::new()
             .pin(None, None, Some(16.0), Some(STATUS_BAR_HEIGHT + 12.0))
             .gap(8.0);
+        const TOAST_WIDTH: f32 = 340.0;
+        const TOAST_RADIUS: f32 = 8.0;
+        const TOAST_PROGRESS_H: f32 = 3.0;
+
         for entry in self.stack.entries() {
             let id = entry.id;
             let item = &entry.options;
             let (lead_icon, tone, role) = toast_style(item.severity, theme);
+            let live = if role == "alert" {
+                LiveRegion::Assertive
+            } else {
+                LiveRegion::Polite
+            };
             let hover_lens = lens.clone();
             let focus_lens = lens.clone();
             let close_lens = lens.clone();
-            let mut toast = Toast::new(entry.key.clone(), item.title.clone())
-                .width(340.0)
-                .wrap_title(true)
+
+            let mut content = col()
+                .key("content")
+                .contain_flex()
+                .gap(4.0)
+                .a11y_hidden()
+                .child(
+                    text(item.title.clone())
+                        .key("title")
+                        .font(TextStyle {
+                            line_height: kit.text_size(20.0),
+                            ..kit.ty.ui_medium
+                        })
+                        .color(kit.c.text_base)
+                        .wrap_in_box(),
+                );
+            if let Some(description) = &item.description {
+                content = content.child(
+                    text(description.clone())
+                        .key("description")
+                        .font(kit.ty.ui)
+                        .color(kit.c.text_muted)
+                        .wrap_in_box(),
+                );
+            }
+
+            let close_btn = IconButton::new(kit.glyph.close)
+                .variant(IconButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .label(rune::labels::label(rune::Label::Close))
+                .on_press(move |s: &mut S| {
+                    let host = close_lens(s);
+                    let clock = host.last_clock();
+                    host.dismiss(id, clock, None);
+                })
+                .build(&kit)
+                .key("close")
+                .shrink_by(0.0);
+
+            let top = row()
+                .key("top")
+                .w_full()
+                .min_w(0.0)
+                .gap(12.0)
+                .items_start()
+                .child(
+                    el().key("icon")
+                        .size(kit.text_size(16.0), kit.text_size(20.0))
+                        .shrink_by(0.0)
+                        .center()
+                        .a11y_hidden()
+                        .child(icon(lead_icon, 16.0).color(tone)),
+                )
+                .child(content)
+                .child(close_btn);
+
+            let mut inner = col()
+                .key("toast-inner")
+                .w_full()
+                .min_w(0.0)
+                .padding(12.0)
+                .gap(12.0)
+                .clip_rounded(TOAST_RADIUS)
+                .child(top);
+
+            if let Some(payload) = &item.action {
+                let action_lens = lens.clone();
+                let cb = on_action.clone();
+                let action = payload.action.clone();
+                let btn = Button::new(payload.display_label())
+                    .variant(ButtonVariant::Neutral)
+                    .control_size(ControlSize::Regular)
+                    .on_press_tx(move |s: &mut S, tx| {
+                        let clock = tx.clock();
+                        action_lens(s).dismiss(id, clock, Some(tx));
+                        cb(s, action.clone(), tx);
+                    })
+                    .build(&kit);
+                inner = inner.child(
+                    row()
+                        .key("actions")
+                        .w_full()
+                        .min_w(0.0)
+                        .pl(28.0)
+                        .gap(8.0)
+                        .flex_wrap()
+                        .child(btn),
+                );
+            }
+
+            let mut surface = kit
+                .elevate(
+                    col()
+                        .w(TOAST_WIDTH)
+                        .max_w(TOAST_WIDTH)
+                        .min_w(0.0)
+                        .radius(TOAST_RADIUS)
+                        .fill(kit.c.layer_01),
+                    &kit.elevation.floating,
+                )
+                .child(inner);
+
+            if let Some(total) = item.duration_secs
+                && let Some(fraction) = Toast::countdown_fraction(entry.timer, total, now)
+            {
+                let track = row()
+                    .key("progress")
+                    .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                    .h(TOAST_PROGRESS_H)
+                    .fill(kit.c.surface_base)
+                    .a11y_hidden()
+                    .child(
+                        el().key("progress-fill")
+                            .h_full()
+                            .w_frac(fraction)
+                            .fill(tone)
+                            .a11y_hidden(),
+                    );
+                surface = surface.child(
+                    el().key("progress-clip")
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .clip_rounded(TOAST_RADIUS)
+                        .a11y_hidden()
+                        .child(track),
+                );
+            }
+
+            let mut toast_el = el()
+                .key(entry.key.clone())
                 .role(role)
-                .lead(icon(lead_icon, 16.0).color(tone))
-                .progress_color(tone)
+                .label(item.title.clone())
+                .live_region(live)
                 .on_hover_change(move |s: &mut S, over, tx| {
                     hover_lens(s).set_hovered(over, tx.clock(), Some(tx))
                 })
                 .on_focus_within_change(move |s: &mut S, focused, tx| {
                     focus_lens(s).set_hovered(focused, tx.clock(), Some(tx))
                 })
-                .on_close(move |s: &mut S| {
-                    let host = close_lens(s);
-                    let clock = host.last_clock();
-                    host.dismiss(id, clock, None);
-                });
+                .child(surface)
+                .transition(Transition::move_edge(Edge::Bottom))
+                .motion(Spring::new(0.28, 0.0));
             if let Some(description) = &item.description {
-                toast = toast.description(description.clone());
+                toast_el = toast_el.description(description.clone());
             }
-            if let Some(total) = item.duration_secs {
-                toast = toast.countdown(entry.timer, total, now);
-            }
-            if let Some(payload) = &item.action {
-                let action_lens = lens.clone();
-                let cb = on_action.clone();
-                let action = payload.action.clone();
-                toast = toast.action(
-                    &kit,
-                    &payload.display_label(),
-                    true,
-                    move |s: &mut S, tx| {
-                        let clock = tx.clock();
-                        action_lens(s).dismiss(id, clock, Some(tx));
-                        cb(s, action.clone(), tx);
-                    },
-                );
-            }
-            region = region.toast(toast.build(&kit));
+            region = region.toast(toast_el);
         }
         region.build(&kit)
     }
@@ -1602,7 +1718,8 @@ fn append_target_controls<S: 'static>(
                 text(pos_label)
                     .key(STATUS_POSITION_KEY)
                     .font(rune::TextStyle::new(11.5, 420.0).lh(15.0))
-                    .color(theme.muted.alpha(0.82)),
+                    .color(theme.muted.alpha(0.82))
+                    .shrink_by(0.0),
             );
         }
         ActiveTargetStatus::Pdf(pdf) => {
@@ -1847,14 +1964,24 @@ pub(crate) fn task_center_popover_view<S: 'static>(
     let header = row()
         .key("task-center-header")
         .w_full()
+        .min_w(0.0)
         .items_center()
         .justify_between()
-        .child(text(tr("tasks.title")).font(theme.ui).color(theme.ink))
-        .child(header_actions);
+        .gap(8.0)
+        .child(
+            text(tr("tasks.title"))
+                .font(theme.ui)
+                .color(theme.ink)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(header_actions.shrink_by(0.0));
 
     let mut list = col()
         .key("task-center-entries")
         .w_full()
+        .min_w(0.0)
         .shrink()
         .min_h(0.0)
         .max_h(380.0)
@@ -1922,7 +2049,8 @@ pub(crate) fn task_center_popover_view<S: 'static>(
                     .key("task-center-auto-clean-hint")
                     .font(rune::TextStyle::new(11.0, 400.0).lh(15.0))
                     .color(theme.muted.alpha(0.75))
-                    .px(2.0),
+                    .px(2.0)
+                    .wrap_in_box(),
             );
         }
     }
@@ -1982,7 +2110,7 @@ fn task_row_view<S: 'static>(
     let can_expand = (failed && !task.message.is_empty()) || !task.warnings.is_empty();
     let (phase_key, tone) = task_phase_style(task.phase, theme);
 
-    let mut right_meta = row().items_center().gap(5.0);
+    let mut right_meta = row().items_center().gap(5.0).shrink_by(0.0);
     if is_unread {
         right_meta = right_meta.child(
             Badge::new(tr("tasks.unread_badge"))
@@ -2009,6 +2137,7 @@ fn task_row_view<S: 'static>(
 
     let headline = row()
         .w_full()
+        .min_w(0.0)
         .items_center()
         .justify_between()
         .gap(8.0)
@@ -2099,6 +2228,7 @@ fn task_row_view<S: 'static>(
     let mut item = row()
         .key(format!("task-row-{}", id.0))
         .w_full()
+        .min_w(0.0)
         .items_start()
         .gap(10.0)
         .px(10.0)
@@ -2118,14 +2248,17 @@ fn task_row_view<S: 'static>(
 
 fn task_progress_view(task: &TaskEntry, theme: WorkbenchTheme, kit: &Kit) -> Option<El> {
     match &task.progress {
-        CoreProgress::Label(key) if task.phase == Phase::Running => {
-            Some(text(tr(key)).font(theme.detail).color(theme.muted).wrap())
-        }
+        CoreProgress::Label(key) if task.phase == Phase::Running => Some(
+            text(tr(key))
+                .font(theme.detail)
+                .color(theme.muted)
+                .wrap_in_box(),
+        ),
         CoreProgress::Operation(action) if task.phase == Phase::Running => Some(
             text(action.label())
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_in_box(),
         ),
         CoreProgress::Count { label, done, total } if task.phase == Phase::Running => {
             let frac = (*total > 0).then(|| ((*done).min(*total) as f32) / (*total as f32));
@@ -2156,7 +2289,7 @@ fn task_progress_view(task: &TaskEntry, theme: WorkbenchTheme, kit: &Kit) -> Opt
                     text(status.as_str())
                         .font(theme.detail)
                         .color(theme.muted)
-                        .wrap(),
+                        .wrap_in_box(),
                 );
             }
             Some(block)
@@ -2190,20 +2323,21 @@ fn task_details_view(
     if task.message.is_empty() && task.warnings.is_empty() {
         return None;
     }
-    let mut box_el = col().w_full().gap(4.0);
+    let mut box_el = col().w_full().min_w(0.0).gap(4.0);
     if failed {
         box_el = box_el
             .px(8.0)
             .py(6.0)
             .radius(6.0)
-            .fill(theme.error.alpha(if theme.dark { 0.14 } else { 0.08 }));
+            .fill(theme.error.alpha(if theme.dark { 0.14 } else { 0.08 }))
+            .clip_rounded(6.0);
     }
     if !task.message.is_empty() {
         let mut msg = text(task.message.as_str())
             .key(format!("task-message-{}", task.token.id.0))
             .font(theme.detail)
             .color(if failed { theme.ink } else { theme.muted })
-            .wrap();
+            .wrap_in_box();
         if !expanded {
             msg = msg.max_lines(2);
         }
@@ -2217,21 +2351,30 @@ fn task_details_view(
         );
         box_el = box_el.child(
             row()
+                .w_full()
+                .min_w(0.0)
                 .items_center()
                 .gap(5.0)
                 .child(icon(&glyphs::WARNING, 13.0).color(theme.warning))
-                .child(text(count_label).font(theme.detail).color(theme.muted)),
+                .child(
+                    text(count_label)
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .truncate()
+                        .min_w(0.0)
+                        .shrink(),
+                ),
         );
     }
     if expanded && !task.warnings.is_empty() {
-        let mut warn_list = col().w_full().gap(3.0);
+        let mut warn_list = col().w_full().min_w(0.0).gap(3.0);
         for (idx, warning) in task.warnings.iter().enumerate() {
             warn_list = warn_list.child(
                 text(warning.as_str())
                     .key(format!("task-warning-{}-{idx}", task.token.id.0))
                     .font(theme.detail)
                     .color(theme.muted)
-                    .wrap(),
+                    .wrap_in_box(),
             );
         }
         box_el = box_el.child(warn_list);
@@ -2278,15 +2421,24 @@ pub(crate) fn notification_center_popover_view<S: 'static>(
     let header = row()
         .key("notice-center-header")
         .w_full()
+        .min_w(0.0)
         .items_center()
         .justify_between()
         .gap(8.0)
-        .child(text(title.clone()).font(theme.ui).color(theme.ink))
-        .child(header_actions);
+        .child(
+            text(title.clone())
+                .font(theme.ui)
+                .color(theme.ink)
+                .truncate()
+                .min_w(0.0)
+                .shrink(),
+        )
+        .child(header_actions.shrink_by(0.0));
 
     let mut list = col()
         .key("notice-list")
         .w_full()
+        .min_w(0.0)
         .shrink()
         .min_h(0.0)
         .max_h(380.0)
@@ -2338,24 +2490,35 @@ fn notice_card_view<S: 'static>(
     let mut card = col()
         .key(format!("notice-card-{gen_id}"))
         .w_full()
+        .min_w(0.0)
         .padding(10.0)
         .gap(5.0)
         .radius(8.0)
         .fill(theme.sunken)
         .border(1.0, theme.rule)
+        .clip_rounded(8.0)
         .child(
             row()
+                .w_full()
+                .min_w(0.0)
                 .items_center()
                 .gap(6.0)
                 .child(icon(sev_icon, 14.0).color(tone))
-                .child(text(kind_label).font(theme.detail).color(tone)),
+                .child(
+                    text(kind_label)
+                        .font(theme.detail)
+                        .color(tone)
+                        .truncate()
+                        .min_w(0.0)
+                        .shrink(),
+                ),
         )
         .child(
             text(notice.summary())
                 .key(format!("notice-summary-{gen_id}"))
                 .font(theme.ui)
                 .color(theme.ink)
-                .wrap(),
+                .wrap_in_box(),
         );
 
     if let Some(path) = notice.path() {
@@ -2364,7 +2527,7 @@ fn notice_card_view<S: 'static>(
                 .key(format!("notice-path-{gen_id}"))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_in_box(),
         );
     }
     if notice.detail() != notice.summary() {
@@ -2373,7 +2536,7 @@ fn notice_card_view<S: 'static>(
                 .key(format!("notice-detail-{gen_id}"))
                 .font(theme.detail)
                 .color(theme.ink)
-                .wrap(),
+                .wrap_in_box(),
         );
     }
 

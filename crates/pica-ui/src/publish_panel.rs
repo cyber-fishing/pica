@@ -519,7 +519,7 @@ impl PublishSidebarState {
             SidebarLoad::Failed(detail) => col().grow(1.0).px(12.0).py(12.0).child(
                 Callout::danger()
                     .title(i18n::tr("publish_center.failed_title"))
-                    .description(detail.clone())
+                    .description(crate::text_bounds::soft_break_unbreakable(detail))
                     .build(&kit),
             ),
             SidebarLoad::Ready(rows) if rows.is_empty() => {
@@ -539,7 +539,7 @@ impl PublishSidebarState {
                         text(i18n::tr("publish_center.empty_description"))
                             .font(theme.detail)
                             .color(theme.muted)
-                            .wrap(),
+                            .wrap_anywhere(),
                     )
                     .child(
                         Button::new(i18n::tr("publish_center.new"))
@@ -596,7 +596,7 @@ impl PublishSidebarState {
                 ))
                 .font(theme.ui)
                 .color(theme.ink)
-                .wrap(),
+                .wrap_anywhere(),
             )
             .footer(
                 row()
@@ -676,7 +676,12 @@ impl PublishSidebarState {
                     .child(spacer())
                     .child(Badge::new(kind_label).variant(status_variant).build(&kit)),
             )
-            .child(text(detail).font(theme.detail).color(theme.muted).wrap());
+            .child(
+                text(detail)
+                    .font(theme.detail)
+                    .color(theme.muted)
+                    .wrap_anywhere(),
+            );
 
         if let Some(url) = row_item.validated_url() {
             let open_url = url.to_owned();
@@ -1541,7 +1546,9 @@ impl PublishWizardState {
             body = body.child(
                 Callout::danger()
                     .role("alert")
-                    .description(format_publish_error(error))
+                    .description(crate::text_bounds::soft_break_unbreakable(
+                        &format_publish_error(error),
+                    ))
                     .build(&kit),
             );
             if let Some(cmd) = self.auth_command() {
@@ -1696,7 +1703,7 @@ impl PublishWizardState {
                                             text(subtitle)
                                                 .font(theme.detail)
                                                 .color(theme.muted)
-                                                .wrap(),
+                                                .wrap_anywhere(),
                                         ),
                                 )
                                 .child(
@@ -1780,7 +1787,7 @@ impl PublishWizardState {
                         text(i18n::tr("site_publish.compare_explained"))
                             .font(theme.detail)
                             .color(theme.muted)
-                            .wrap(),
+                            .wrap_anywhere(),
                     );
                 if !preview.notices.is_empty() {
                     let label = i18n::text(
@@ -1815,7 +1822,7 @@ impl PublishWizardState {
                         text(format_line(line))
                             .font(theme.ui)
                             .color(theme.ink)
-                            .wrap(),
+                            .wrap_anywhere(),
                     );
                 }
                 body = body.child(dest);
@@ -1874,7 +1881,11 @@ impl PublishWizardState {
                         .clone()
                         .unwrap_or_else(|| i18n::tr("tasks.succeeded"))
                 };
-                body = body.child(Callout::success().description(summary).build(&kit));
+                body = body.child(
+                    Callout::success()
+                        .description(crate::text_bounds::soft_break_unbreakable(&summary))
+                        .build(&kit),
+                );
                 if receipt.notes.contains(&ReceiptNote::NotRemembered) {
                     body = body.child(
                         Callout::warning()
@@ -2042,7 +2053,7 @@ impl PublishWizardState {
                     text(item.clone())
                         .font(theme.detail)
                         .color(theme.muted)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
             );
         }

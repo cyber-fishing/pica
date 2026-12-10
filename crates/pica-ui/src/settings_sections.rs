@@ -561,7 +561,7 @@ pub(crate) fn export_section<S: 'static>(
                     .key("settings-export-health-status")
                     .font(theme.detail)
                     .color(status_color)
-                    .wrap()
+                    .wrap_anywhere()
                     .grow(1.0),
             )
             .child(recheck),
@@ -571,7 +571,7 @@ pub(crate) fn export_section<S: 'static>(
             .key("settings-export-last-publish")
             .font(theme.detail)
             .color(theme.muted)
-            .wrap(),
+            .wrap_anywhere(),
     )
 }
 
@@ -618,7 +618,7 @@ pub(crate) fn keybindings_section<S: 'static>(
                     text(conflict_msg)
                         .font(theme.detail)
                         .color(theme.ink)
-                        .wrap()
+                        .wrap_anywhere()
                         .grow(1.0),
                 )
                 .child(
@@ -649,7 +649,7 @@ pub(crate) fn keybindings_section<S: 'static>(
             text(format!("keybindings.toml: {issue:?}"))
                 .font(theme.detail)
                 .color(theme.warning)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
 
@@ -867,7 +867,7 @@ pub(crate) fn plugins_section<S: 'static>(
                                     text(plugin_desc)
                                         .font(theme.detail)
                                         .color(theme.muted)
-                                        .wrap(),
+                                        .wrap_anywhere(),
                                 ),
                         )
                         .child(right),
@@ -890,7 +890,12 @@ pub(crate) fn plugins_section<S: 'static>(
                                 pica_workspace::MANAGED_MEDIA_DIR
                             ),
                         );
-                        card = card.child(text(hint).font(theme.detail).color(theme.muted).wrap());
+                        card = card.child(
+                            text(hint)
+                                .font(theme.detail)
+                                .color(theme.muted)
+                                .wrap_anywhere(),
+                        );
                     }
                     _ => {}
                 }
@@ -981,7 +986,7 @@ fn feishu_config_card<S: 'static>(
                         .key("settings-feishu-probe-status")
                         .font(theme.detail)
                         .color(probe_color)
-                        .wrap()
+                        .wrap_anywhere()
                         .grow(1.0),
                 )
                 .child(probe_actions),
@@ -1064,7 +1069,7 @@ pub(crate) fn about_section<S: 'static>(
                         .key("settings-about-status")
                         .font(theme.detail)
                         .color(status_color)
-                        .wrap()
+                        .wrap_anywhere()
                         .grow(1.0),
                 )
                 .child(actions),
@@ -1083,7 +1088,7 @@ pub(crate) fn about_section<S: 'static>(
             text(tr("settings.cli_control_plane_note"))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 
@@ -1096,7 +1101,7 @@ fn section_block(title: String, description: String, theme: WorkbenchTheme) -> E
             text(description)
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 

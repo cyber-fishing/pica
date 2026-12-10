@@ -1986,7 +1986,7 @@ pub(crate) fn block_math_element_styled_numbered(
                         text(err.as_ref())
                             .font(theme.detail)
                             .color(theme.muted)
-                            .wrap()
+                            .wrap_anywhere()
                             .shrink(),
                     ),
                 )
@@ -1998,7 +1998,7 @@ pub(crate) fn block_math_element_styled_numbered(
                     })
                     .font(theme.source)
                     .color(theme.ink)
-                    .wrap(),
+                    .wrap_anywhere(),
                 )
         }
     }

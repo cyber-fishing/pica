@@ -1578,7 +1578,12 @@ fn header_view<S: 'static>(
                 .radius(6.0)
                 .fill(theme.warning.alpha(if theme.dark { 0.14 } else { 0.10 }))
                 .border(1.0, theme.warning.alpha(0.35))
-                .child(text(warning).font(theme.detail).color(theme.warning).wrap()),
+                .child(
+                    text(warning)
+                        .font(theme.detail)
+                        .color(theme.warning)
+                        .wrap_anywhere(),
+                ),
         );
     }
     header
@@ -2003,7 +2008,7 @@ fn excerpt_block_view(block: &ExcerptBlock, wrap_prose: bool, theme: WorkbenchTh
             theme.muted.alpha(0.92)
         });
     content = if wrap_prose && !is_heading && block.marker.is_none() {
-        content.wrap().max_lines(2)
+        content.wrap_anywhere().max_lines(2)
     } else {
         content.truncate()
     };
@@ -2066,7 +2071,12 @@ fn error_view<S: 'static>(
         .py(20.0)
         .gap(10.0)
         .items_start()
-        .child(text(error).font(theme.ui).color(theme.error).wrap())
+        .child(
+            text(error)
+                .font(theme.ui)
+                .color(theme.error)
+                .wrap_anywhere(),
+        )
         .child(
             Button::new(tr("folders.retry"))
                 .variant(ButtonVariant::Outline)

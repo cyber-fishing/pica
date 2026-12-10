@@ -278,7 +278,12 @@ pub(crate) fn quickfix_popover_view<S: 'static>(
                     .child(text("×").font(theme.detail).color(theme.muted)),
             ),
     );
-    card = card.child(text(message).font(theme.ui).color(theme.ink).wrap());
+    card = card.child(
+        text(message)
+            .font(theme.ui)
+            .color(theme.ink)
+            .wrap_anywhere(),
+    );
 
     if !diagnostic.fixes.is_empty() {
         card = card.child(el().w_full().h(1.0).fill(theme.rule));

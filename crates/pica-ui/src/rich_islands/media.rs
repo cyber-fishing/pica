@@ -1917,7 +1917,7 @@ pub(crate) fn media_island_view<S: 'static>(
                         .key(format!("{key}-caption"))
                         .font(TextStyle::new(12.0, 420.0).lh(17.0))
                         .color(theme.muted)
-                        .wrap()
+                        .wrap_anywhere()
                         .a11y_hidden(),
                 );
             }
@@ -2225,7 +2225,7 @@ fn media_error_card<S: 'static>(
                 .key(format!("{key}-error-message"))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 

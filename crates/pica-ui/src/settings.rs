@@ -1702,7 +1702,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .key(TYPOGRAPHY_SAMPLE_KEY)
                 .font(theme.source)
                 .color(theme.ink)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(
             text(crate::i18n::tr("settings.typography_preview"))
@@ -1885,7 +1885,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .key(SETTINGS_LOAD_NOTICE_KEY)
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
 
@@ -1942,7 +1942,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .key(SETTINGS_PREVIEW_NOTE_KEY)
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     if let Some(error) = panel.error() {
@@ -1952,7 +1952,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .role("alert")
                 .font(theme.detail)
                 .color(theme.error)
-                .wrap(),
+                .wrap_anywhere(),
         );
     } else if let Some(status) = panel.status() {
         footer = footer.child(
@@ -1961,7 +1961,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 .role("status")
                 .font(theme.detail)
                 .color(theme.saved)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
 
@@ -2063,7 +2063,7 @@ fn section(title: String, description: String, theme: WorkbenchTheme) -> El {
             text(description)
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 

@@ -73,6 +73,8 @@ mod state;
 mod status_chrome;
 mod style_customizer;
 mod sync_panel;
+#[allow(dead_code)] // Shared box-text containment helpers used across UI modules.
+mod text_bounds;
 mod theme;
 mod usage_stats;
 mod view;

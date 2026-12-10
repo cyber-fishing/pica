@@ -2729,7 +2729,7 @@ impl GitHubHostState {
                             text(i18n::tr("github.not_persistent"))
                                 .font(theme.detail)
                                 .color(theme.warning)
-                                .wrap(),
+                                .wrap_anywhere(),
                         ),
                     );
                 }
@@ -2955,7 +2955,9 @@ impl GitHubHostState {
                 let mut body = col().gap(10.0).child(
                     Callout::danger()
                         .role("alert")
-                        .description(explain_account_error(error))
+                        .description(crate::text_bounds::soft_break_unbreakable(
+                            &explain_account_error(error),
+                        ))
                         .build(&kit),
                 );
                 if memory_only {
@@ -3063,7 +3065,7 @@ impl GitHubHostState {
             body = body.child(
                 Callout::danger()
                     .role("alert")
-                    .description(error.clone())
+                    .description(crate::text_bounds::soft_break_unbreakable(error))
                     .build(&kit),
             );
         }
@@ -3167,7 +3169,7 @@ impl GitHubHostState {
                     ))
                     .font(theme.ui)
                     .color(theme.ink)
-                    .wrap(),
+                    .wrap_anywhere(),
                 );
                 body = body.child(
                     row()
@@ -3268,13 +3270,17 @@ impl GitHubHostState {
                             text(format!("• {}", issue_line(issue)))
                                 .font(theme.detail)
                                 .color(theme.muted)
-                                .wrap(),
+                                .wrap_anywhere(),
                         );
                     }
                     body = body.child(issue_col);
                 }
                 if let Some(err) = error {
-                    body = body.child(Callout::danger().description(err.clone()).build(&kit));
+                    body = body.child(
+                        Callout::danger()
+                            .description(crate::text_bounds::soft_break_unbreakable(err))
+                            .build(&kit),
+                    );
                 }
 
                 let mut footer = row().gap(8.0);
@@ -3303,9 +3309,11 @@ impl GitHubHostState {
                 (i18n::tr("github.docs_reviewing"), body, footer)
             }
             DocsSiteStage::PagesRecovery { error, busy, .. } => {
-                let body = col()
-                    .gap(10.0)
-                    .child(Callout::warning().description(error.clone()).build(&kit));
+                let body = col().gap(10.0).child(
+                    Callout::warning()
+                        .description(crate::text_bounds::soft_break_unbreakable(error))
+                        .build(&kit),
+                );
                 let footer = row()
                     .gap(8.0)
                     .child(
@@ -3333,8 +3341,8 @@ impl GitHubHostState {
                     .gap(10.0)
                     .child(
                         Callout::success()
-                            .title(repository.clone())
-                            .description(url.clone())
+                            .title(crate::text_bounds::soft_break_unbreakable(repository))
+                            .description(crate::text_bounds::soft_break_unbreakable(url))
                             .build(&kit),
                     )
                     .child(
@@ -3370,7 +3378,7 @@ impl GitHubHostState {
                 let body = col().gap(10.0).child(
                     Callout::danger()
                         .role("alert")
-                        .description(message.clone())
+                        .description(crate::text_bounds::soft_break_unbreakable(message))
                         .build(&kit),
                 );
                 let footer = row()

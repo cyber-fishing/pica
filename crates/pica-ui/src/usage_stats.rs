@@ -1223,7 +1223,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
                     text(tr("stats.section_description"))
                         .font(theme.detail)
                         .color(theme.muted)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         )
         .child(refresh_slot);
@@ -1514,7 +1514,7 @@ fn metric_card(
                 .min_w(0.0)
                 .font(TextStyle::new(11.0, 420.0).lh(15.0))
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
 }
 
@@ -1896,7 +1896,7 @@ fn media_vault_card<S: 'static>(
                     } else {
                         theme.muted
                     })
-                    .wrap(),
+                    .wrap_anywhere(),
             )
     };
 
@@ -1917,7 +1917,7 @@ fn media_vault_card<S: 'static>(
         text(tr("media_vault.all_clean"))
             .font(theme.detail)
             .color(theme.saved)
-            .wrap()
+            .wrap_anywhere()
     } else {
         text(i18n_text(
             "media_vault.orphans_reclaimable",
@@ -1933,7 +1933,7 @@ fn media_vault_card<S: 'static>(
         ))
         .font(theme.detail)
         .color(theme.warning)
-        .wrap()
+        .wrap_anywhere()
     };
 
     let gc_label = if gc_running {
@@ -1986,7 +1986,7 @@ fn media_vault_card<S: 'static>(
                 .min_w(0.0)
                 .font(TextStyle::new(11.0, 420.0).lh(15.5))
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(
             row()
@@ -2151,7 +2151,7 @@ fn media_vault_card<S: 'static>(
                     .min_w(0.0)
                     .font(TextStyle::new(11.0, 420.0).lh(15.5))
                     .color(theme.muted)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         if let Some(progress) = collect_progress {
             collect_box = collect_box.child(collect_progress_bar(progress, theme));
@@ -2273,7 +2273,7 @@ fn empty_dirs_card<S: 'static>(
                         .min_w(0.0)
                         .font(TextStyle::new(11.0, 420.0).lh(15.5))
                         .color(theme.muted)
-                        .wrap(),
+                        .wrap_anywhere(),
                 )
                 .child(
                     Button::new(btn_label)

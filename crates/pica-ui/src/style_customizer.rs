@@ -288,7 +288,7 @@ pub(crate) fn accent_picker_section<S: 'static>(
             text(tr("settings.accent_description"))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap(),
+                .wrap_anywhere(),
         )
         .child(swatches)
 }
@@ -437,7 +437,7 @@ pub(crate) fn font_families_section<S: 'static>(
                     text(tr("settings.font_family_description"))
                         .font(theme.detail)
                         .color(theme.muted)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         )
         .child(
@@ -705,7 +705,7 @@ pub(crate) fn syntax_styles_section<S: 'static>(
                 .role("alert")
                 .font(theme.detail)
                 .color(theme.error)
-                .wrap(),
+                .wrap_anywhere(),
         );
     }
     controls_card = controls_card.child(actions);
@@ -748,7 +748,7 @@ pub(crate) fn syntax_styles_section<S: 'static>(
                     .role("alert")
                     .font(theme.detail)
                     .color(theme.error)
-                    .wrap(),
+                    .wrap_anywhere(),
             );
         }
         drawer = drawer.child(row().w_full().justify_end().child(small_action_btn(
@@ -785,7 +785,7 @@ pub(crate) fn syntax_styles_section<S: 'static>(
                     text(tr("settings.syntax_styles_description"))
                         .font(theme.detail)
                         .color(theme.muted)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
         )
         .child(
@@ -1603,7 +1603,7 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
                         .min_w(0.0)
                         .font(h2.font)
                         .color(h2.color)
-                        .wrap(),
+                        .wrap_anywhere(),
                 ),
             ),
     );
@@ -1628,7 +1628,7 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
             .min_w(0.0)
             .font(q.font)
             .color(q.color)
-            .wrap(),
+            .wrap_anywhere(),
     );
 
     let code_el = col()
@@ -1645,7 +1645,7 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
                 .min_w(0.0)
                 .font(cb.font)
                 .color(cb.color)
-                .wrap(),
+                .wrap_anywhere(),
         );
 
     col()
@@ -1669,7 +1669,7 @@ fn live_syntax_preview_card(theme: WorkbenchTheme, sheet: &DocumentStyleSheet) -
                         .min_w(0.0)
                         .font(p.font)
                         .color(p.color)
-                        .wrap()
+                        .wrap_anywhere()
                         .spans(vec![bold_sp, hl_sp, em_sp, code_sp, link_sp]),
                 ),
         )

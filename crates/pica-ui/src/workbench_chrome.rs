@@ -10,7 +10,10 @@ use pica_settings::PluginSettings;
 use pica_workbench::actions::ActionTarget;
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
-use rune::{Color, Cx, El, Icon, Tx, col, el, icon, row, spacer, text};
+use rune::{
+    Color, Cursor, Cx, Edge, El, Icon, Spring, SpringPair, TextStyle, Transition, Tx, col, el,
+    icon, row, spacer, text,
+};
 use rune_kit::{Button, ButtonVariant, Dialog, glyphs};
 
 use crate::document_location::{DocumentSaveState, LocationBarProps};
@@ -27,11 +30,12 @@ use crate::status_chrome::{
 };
 use crate::theme::{WorkbenchTheme, focus_color};
 use crate::workbench_host::{
-    ActiveSurface, SidebarTab, dispatch_comparison_resolution, dispatch_feishu_action,
-    dispatch_files_action, dispatch_folder_action, dispatch_location_action, dispatch_menu_command,
-    dispatch_pdf_action, dispatch_problems_command, dispatch_quick_open_action,
-    dispatch_resource_action, dispatch_result_action, dispatch_review_command,
-    dispatch_status_action, select_sidebar_tab,
+    ActiveSurface, DocFlashKind, SidebarTab, dismiss_doc_flash, dispatch_comparison_resolution,
+    dispatch_feishu_action, dispatch_files_action, dispatch_folder_action,
+    dispatch_location_action, dispatch_menu_command, dispatch_pdf_action,
+    dispatch_problems_command, dispatch_quick_open_action, dispatch_resource_action,
+    dispatch_result_action, dispatch_review_command, dispatch_status_action,
+    format_active_document_with_feedback, select_sidebar_tab,
 };
 
 pub(crate) const ACTIVITY_FILES_KEY: &str = "activity-files";
@@ -1176,10 +1180,6 @@ fn render_surface(
                 Some(DocumentSaveState::Failed(err.clone()))
             } else if window_view.document_is_dirty(doc_id).unwrap_or(false) {
                 Some(DocumentSaveState::Unsaved)
-            } else if window.sub.save_flash.is_some_and(|(id, _)| id == doc_id)
-                || window.sub.save_flash_pending == Some(doc_id)
-            {
-                Some(DocumentSaveState::JustSaved)
             } else {
                 Some(DocumentSaveState::Saved)
             };
@@ -1200,38 +1200,78 @@ fn render_surface(
                 let proj_ctrl =
                     crate::view::projection_control(window_key, pane_slot, &pfx, proj, theme);
                 if is_focused {
+                    let compact_actions = estimated_pane_width(window) < 560.0;
+                    let formatter_enabled = window
+                        .settings_panel
+                        .applied_settings()
+                        .plugins
+                        .enabled(plugin_ids::FORMATTER);
+                    let is_read_only = matches!(proj, pica_editor::ProjectionPolicy::Reading);
+                    let mut right_tools = row().shrink_by(0.0).items_center().gap(4.0);
+                    if formatter_enabled && !is_read_only {
+                        let k_fmt = window_key.to_owned();
+                        let fmt_label = tr("shell.format_short");
+                        let fmt_shortcut = if cfg!(target_os = "macos") {
+                            "⌥⇧F"
+                        } else {
+                            "Alt+Shift+F"
+                        };
+                        let fmt_tip = format!("{fmt_label} ({fmt_shortcut})");
+                        let mut fmt_btn = row()
+                            .key("format-doc-btn")
+                            .role("button")
+                            .label(fmt_label.clone())
+                            .help(fmt_tip)
+                            .focusable(true)
+                            .h(24.0)
+                            .px(if compact_actions { 5.5 } else { 7.0 })
+                            .gap(4.0)
+                            .items_center()
+                            .radius(5.0)
+                            .cursor(Cursor::Pointer)
+                            .hover(theme.hover)
+                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                                format_active_document_with_feedback(s, &k_fmt, tx);
+                            })
+                            .child(icon(&glyphs::SPARKLE, 13.0).color(theme.muted));
+                        if !compact_actions {
+                            fmt_btn = fmt_btn.child(
+                                text(fmt_label)
+                                    .font(TextStyle::new(11.5, 460.0).lh(14.0))
+                                    .color(theme.muted)
+                                    .a11y_hidden(),
+                            );
+                        }
+                        right_tools = right_tools.child(fmt_btn);
+                    }
                     let k_hist = window_key.to_owned();
                     let hist_label = tr("history.button");
-                    let hist_btn = row()
+                    let mut hist_btn = row()
                         .key("history-open-btn")
                         .role("button")
                         .label(hist_label.clone())
+                        .help(hist_label.clone())
                         .focusable(true)
                         .h(24.0)
-                        .px(7.0)
+                        .px(if compact_actions { 5.5 } else { 7.0 })
                         .gap(4.0)
                         .items_center()
                         .radius(5.0)
-                        .cursor(rune::Cursor::Pointer)
+                        .cursor(Cursor::Pointer)
                         .hover(theme.hover)
                         .on_press_tx(move |s: &mut WorkbenchState, tx| {
                             crate::workbench_host::open_local_history_dialog(s, &k_hist, tx);
                         })
-                        .child(icon(&crate::local_history::ICON_HISTORY, 13.0).color(theme.muted))
-                        .child(
+                        .child(icon(&crate::local_history::ICON_HISTORY, 13.0).color(theme.muted));
+                    if !compact_actions {
+                        hist_btn = hist_btn.child(
                             text(hist_label)
-                                .font(rune::TextStyle::new(11.5, 460.0).lh(14.0))
+                                .font(TextStyle::new(11.5, 460.0).lh(14.0))
                                 .color(theme.muted)
                                 .a11y_hidden(),
                         );
-                    Some(
-                        row()
-                            .shrink_by(0.0)
-                            .items_center()
-                            .gap(6.0)
-                            .child(hist_btn)
-                            .child(proj_ctrl),
-                    )
+                    }
+                    Some(right_tools.child(hist_btn).child(proj_ctrl))
                 } else {
                     Some(proj_ctrl)
                 }
@@ -1250,7 +1290,7 @@ fn render_surface(
             );
             let conflict_banner =
                 disk_conflict_banner_view(state, window_view, window_key, doc_id, theme);
-            col()
+            let mut surface_col = col()
                 .key("document-surface-col")
                 .w_full()
                 .grow(1.0)
@@ -1266,9 +1306,82 @@ fn render_surface(
                     theme,
                     window.display_scale.max(1.0),
                     overlays,
-                ))
+                ));
+            if let Some(flash) = window.sub.doc_flash.filter(|f| f.doc_id == doc_id)
+                && pane_slot.is_none_or(|s| s == window.sub.dock.active_pane)
+            {
+                surface_col =
+                    surface_col.child(doc_action_toast_view(window_key, flash.kind, theme));
+            }
+            surface_col
         }
     }
+}
+
+fn doc_action_toast_view(window_key: &str, kind: DocFlashKind, theme: WorkbenchTheme) -> El {
+    let (glyph, tone, label) = match kind {
+        DocFlashKind::Saved => (&glyphs::CHECK, theme.saved, tr("save_state.saved")),
+        DocFlashKind::Formatted => (&glyphs::CHECK, theme.saved, tr("shell.formatted")),
+        DocFlashKind::AlreadyFormatted => {
+            (&glyphs::CHECK, theme.saved, tr("shell.format_unchanged"))
+        }
+        DocFlashKind::ReadOnly => (&glyphs::LOCK, theme.warning, tr("shell.format_read_only")),
+    };
+    let k_dismiss = window_key.to_owned();
+    let pill = crate::theme::frosted_surface(
+        row()
+            .key("doc-action-toast")
+            .role("status")
+            .label(label.clone())
+            .cursor(Cursor::Pointer)
+            .h(28.0)
+            .max_w(280.0)
+            .min_w(0.0)
+            .px(12.0)
+            .gap(6.0)
+            .items_center()
+            .hover_fill(theme.raised.alpha(if theme.dark { 0.96 } else { 0.98 }))
+            .on_press(move |s: &mut WorkbenchState| {
+                dismiss_doc_flash(s, &k_dismiss);
+            })
+            .child(icon(glyph, 13.0).color(tone).shrink_by(0.0))
+            .child(
+                text(label)
+                    .font(TextStyle::new(12.0, 500.0).lh(16.0))
+                    .color(theme.ink)
+                    .truncate()
+                    .min_w(0.0)
+                    .shrink(),
+            ),
+        theme,
+        999.0,
+    )
+    .transition(
+        Transition::move_edge(Edge::Top)
+            .combined(Transition::opacity())
+            .springs(SpringPair::new(Spring::SNAPPY, Spring::SMOOTH)),
+    );
+
+    row()
+        .key("doc-action-toast-anchor")
+        .pin(Some(0.0), Some(42.0), Some(0.0), None)
+        .justify_center()
+        .wheel_passes_below()
+        .child(pill)
+}
+
+fn estimated_pane_width(window: &crate::state::WindowState) -> f32 {
+    let inspector_w = if outline_inspector_visible(window) {
+        window.outline_inspector_width
+    } else {
+        0.0
+    };
+    let sidebar_w = if window.sub.sidebar_collapsed {
+        0.0
+    } else {
+        window.sub.sidebar_width
+    };
+    (window.sub.viewport_width - 42.0 - inspector_w - sidebar_w).max(240.0)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1292,20 +1405,7 @@ fn location_bar_for_path(
         .and_then(|n| n.to_str())
         .unwrap_or("Workspace")
         .to_owned();
-    let inspector_w = if outline_inspector_visible(window) {
-        window.outline_inspector_width
-    } else {
-        0.0
-    };
-    let pane_width = (window.sub.viewport_width
-        - 42.0
-        - inspector_w
-        - if window.sub.sidebar_collapsed {
-            0.0
-        } else {
-            window.sub.sidebar_width
-        })
-    .max(240.0);
+    let pane_width = estimated_pane_width(window);
     let is_focused = pane_slot.is_none_or(|s| s == window.sub.dock.active_pane);
     let key_prefix = match pane_slot {
         Some(slot) if !is_focused => format!("{}-", slot.key()),
@@ -1892,7 +1992,14 @@ pub(crate) fn mount_overlays(
         Dialog::new("recovery-discard-dialog", tr("recovery.discard_title"))
             .open(true)
             .width(440.0)
-            .child(text(body).font(theme.ui).color(theme.ink))
+            .child(
+                text(body)
+                    .font(theme.ui)
+                    .color(theme.ink)
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap_anywhere(),
+            )
             .footer(footer)
             .on_close(move |s: &mut WorkbenchState| {
                 if let Some(w) = s.windows.get_mut(&k_close) {
@@ -1936,18 +2043,24 @@ pub(crate) fn mount_overlays(
                     .map(|p| p.as_str().to_owned())
             })
             .collect();
-        let mut body = col().w_full().gap(8.0).child(
+        let mut body = col().w_full().min_w(0.0).gap(8.0).child(
             text(tr("documents.save_changes_detail"))
                 .font(theme.ui)
-                .color(theme.muted),
+                .color(theme.muted)
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
         );
         if names.len() > 1 {
-            let mut list = col().w_full().gap(4.0).pl(8.0);
+            let mut list = col().w_full().min_w(0.0).gap(4.0).pl(8.0);
             for path in names {
                 list = list.child(
                     text(format!("• {path}"))
                         .font(theme.detail)
-                        .color(theme.ink),
+                        .color(theme.ink)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap_anywhere(),
                 );
             }
             body = body.child(list);
@@ -2009,17 +2122,20 @@ pub(crate) fn mount_overlays(
                             .key("unsaved-prompt-save"),
                     ),
             );
-        Dialog::new("unsaved-prompt-dialog", title)
-            .open(true)
-            .width(460.0)
-            .child(body)
-            .footer(footer)
-            .on_close(move |s: &mut WorkbenchState| {
-                if let Some(w) = s.windows.get_mut(&k_close) {
-                    w.sub.unsaved_prompt = None;
-                }
-            })
-            .build(&kit, overlays);
+        Dialog::new(
+            "unsaved-prompt-dialog",
+            crate::text_bounds::soft_break_unbreakable(&title),
+        )
+        .open(true)
+        .width(460.0)
+        .child(body)
+        .footer(footer)
+        .on_close(move |s: &mut WorkbenchState| {
+            if let Some(w) = s.windows.get_mut(&k_close) {
+                w.sub.unsaved_prompt = None;
+            }
+        })
+        .build(&kit, overlays);
     }
 
     // 10d. Tab Right-Click Context Menu (`tabs.*`)
@@ -2051,6 +2167,7 @@ pub(crate) fn mount_overlays(
             .key("status-notice-pill")
             .role("status")
             .max_w(380.0)
+            .min_w(0.0)
             .px(10.0)
             .py(6.0)
             .gap(8.0)
@@ -2070,7 +2187,7 @@ pub(crate) fn mount_overlays(
                 text(raw_status)
                     .font(theme.detail)
                     .color(if is_error { theme.error } else { theme.ink })
-                    .wrap()
+                    .wrap_anywhere()
                     .max_lines(2)
                     .shrink()
                     .min_w(0.0),
@@ -2480,10 +2597,11 @@ pub(crate) fn scattered_media_banner_view(
                         .child(
                             text(summary)
                                 .grow(1.0)
+                                .shrink()
                                 .min_w(0.0)
                                 .font(theme.detail)
                                 .color(theme.ink)
-                                .wrap(),
+                                .wrap_anywhere(),
                         ),
                 )
                 .child(

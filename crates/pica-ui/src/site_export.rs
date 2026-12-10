@@ -989,14 +989,14 @@ pub(crate) fn view<S: 'static>(
                     text(summary)
                         .font(theme.ui)
                         .color(theme.ink)
-                        .wrap()
+                        .wrap_anywhere()
                         .w_full(),
                 )
                 .child(
                     text(hidden_line(report.hidden))
                         .font(theme.detail)
                         .color(theme.muted)
-                        .wrap()
+                        .wrap_anywhere()
                         .w_full(),
                 );
             if !report.issues.is_empty() {
@@ -1038,7 +1038,7 @@ pub(crate) fn view<S: 'static>(
                 text(message.clone())
                     .font(theme.detail)
                     .color(theme.error)
-                    .wrap()
+                    .wrap_anywhere()
                     .w_full(),
             );
             let footer = Button::new(i18n::tr("status.notice_close"))
@@ -1149,7 +1149,7 @@ fn render_confirm_dialog<S: 'static>(
             text(summary)
                 .font(theme.ui)
                 .color(theme.ink)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         )
         .child(counts)
@@ -1157,7 +1157,7 @@ fn render_confirm_dialog<S: 'static>(
             text(hidden_line(preview.hidden.len()))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         );
 
@@ -1168,7 +1168,7 @@ fn render_confirm_dialog<S: 'static>(
                 .key("site-export-unmatched")
                 .font(theme.detail)
                 .color(theme.warning)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         );
     }
@@ -1186,7 +1186,7 @@ fn render_confirm_dialog<S: 'static>(
                     text(i18n::tr("site_export.preview_replaces"))
                         .font(theme.detail)
                         .color(theme.warning)
-                        .wrap()
+                        .wrap_anywhere()
                         .w_full(),
                 ),
         );
@@ -1276,7 +1276,7 @@ fn issues_card(issues: &[SiteIssue], theme: WorkbenchTheme) -> El {
             text(header)
                 .font(theme.detail)
                 .color(theme.warning)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         );
     for (idx, issue) in issues.iter().take(LISTED_ISSUES).enumerate() {
@@ -1285,7 +1285,7 @@ fn issues_card(issues: &[SiteIssue], theme: WorkbenchTheme) -> El {
                 .key(format!("site-export-issue-{idx}"))
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         );
     }
@@ -1297,7 +1297,7 @@ fn issues_card(issues: &[SiteIssue], theme: WorkbenchTheme) -> El {
                 .key("site-export-issues-more")
                 .font(theme.detail)
                 .color(theme.muted)
-                .wrap()
+                .wrap_anywhere()
                 .w_full(),
         );
     }

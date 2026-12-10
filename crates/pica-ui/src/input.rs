@@ -221,8 +221,14 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         && !event.mods.ctrl
         && matches!(&event.key, Key::Text(t) if t.eq_ignore_ascii_case("f"))
     {
-        if state.format_document() {
-            reveal_caret(tx);
+        let changed = state.format_document();
+        if let Some(flash) = state.window.sub.doc_flash.as_mut() {
+            let until = tx.clock() + crate::workbench_host::DOC_FLASH_SECS;
+            flash.expires_at = Some(until);
+            tx.wake_at(until);
+            if changed {
+                reveal_caret(tx);
+            }
             return true;
         }
         return false;
