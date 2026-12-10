@@ -385,6 +385,8 @@ def run_capture(
         return False, f"at-rest idle redraw check failed:\n{combined}", None
     if "unkeyed sibling shift" in combined:
         return False, f"unkeyed sibling shift detected:\n{combined}", None
+    if "replaced its root's key" in combined:
+        return False, f"memo key replacement warning detected:\n{combined}", None
 
     png_ok, png_reason, dims = inspect_png(out_png, theme)
     metrics = parse_telemetry(combined, dims)

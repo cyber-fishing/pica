@@ -1472,7 +1472,6 @@ pub(super) fn semantic_document(
 
     let doc_end = document.text().end();
     let is_live = snapshot.policy.is_rendered();
-    let doc_key_id = document_key(id);
     for block in &snapshot.blocks {
         let block_upper = block
             .leaves
@@ -1564,7 +1563,7 @@ pub(super) fn semantic_document(
                     .copied_code_block
                     .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == block.index);
             let width_bucket = (shared.avail_width / 16.0).round() as i32;
-            let memo_id = format!("{key_prefix}smblk-{doc_key_id}-{}", block.index);
+            let memo_id = format!("{key_prefix}{}", block_key(id, block.index));
             let memo_ver = (
                 offset_dep,
                 block_hash,
