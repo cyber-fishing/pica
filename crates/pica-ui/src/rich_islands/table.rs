@@ -8,7 +8,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use pica_buffer::{BufferOffset, Revision, Rope, SelectionSet, TextSource, Timestamp, UndoPolicy};
+use pica_buffer::{BufferOffset, Revision, Rope, SelectionSet, TextSource, UndoPolicy};
 use pica_editor::{
     ColumnAlignment, DocumentChange, DocumentSession, Leaf, LeafKind, PaneId, PaneState, Run,
     RunStyle, SessionError, TableError, TableMove, TableNavPolicy, TableNavigation, TableOp,
@@ -526,7 +526,14 @@ pub(crate) fn apply_table_op_at(
     let tx = table_rewrite(document.text(), document.syntax(), &table, op)?
         .with_undo_policy(UndoPolicy::Boundary);
     let revision = document.revision();
-    Ok(document.commit(Some(pane), &tx, Some(revision), Timestamp::from_millis(0))?)
+    let change = document.commit(
+        Some(pane),
+        &tx,
+        Some(revision),
+        crate::state::monotonic_now_timestamp(),
+    )?;
+    document.break_undo_step();
+    Ok(change)
 }
 
 /// Moves `pane`'s caret into cell `(row, column)` of the table at `table_start`
@@ -681,10 +688,18 @@ fn apply_table_move(
             if let Some(state) = document.pane_mut(pane) {
                 state.set_selections(SelectionSet::caret(offset));
             }
+            document.break_undo_step();
         }
         TableMove::Fill(tx) => {
+            let tx = tx.with_undo_policy(UndoPolicy::Boundary);
             let revision = document.revision();
-            let _ = document.commit(Some(pane), &tx, Some(revision), Timestamp::from_millis(0))?;
+            let _ = document.commit(
+                Some(pane),
+                &tx,
+                Some(revision),
+                crate::state::monotonic_now_timestamp(),
+            )?;
+            document.break_undo_step();
         }
     }
     Ok(())

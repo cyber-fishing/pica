@@ -601,11 +601,9 @@ fn parse_html_img_tag(raw: &str) -> Option<(String, String, Option<String>)> {
     }
     let inner = trimmed[1..trimmed.len() - 1].trim();
     let rest = inner
-        .strip_prefix("img")
-        .or_else(|| inner.strip_prefix("IMG"))
-        .or_else(|| {
-            (inner.len() >= 3 && inner[..3].eq_ignore_ascii_case("img")).then(|| &inner[3..])
-        })?;
+        .get(..3)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("img"))
+        .and_then(|_| inner.get(3..))?;
     if !rest.is_empty() && !rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '/') {
         return None;
     }
@@ -997,4 +995,24 @@ fn line_bytes(text: &Rope, lines: &LineRange) -> Range<BufferOffset> {
     };
     let end = row_start(lines.end).unwrap_or_else(|| text.end());
     start..end
+}
+
+#[cfg(test)]
+mod utf8_tests {
+    use super::parse_html_img_tag;
+
+    #[test]
+    fn parse_html_img_tag_handles_multibyte_utf8_and_mixed_case_safely() {
+        assert_eq!(parse_html_img_tag("<a中>"), None);
+        assert_eq!(parse_html_img_tag("<中>"), None);
+        assert_eq!(parse_html_img_tag("<img中>"), None);
+        assert_eq!(
+            parse_html_img_tag("<ImG src=\"pic.png\" alt=\"图\" title='标题'>"),
+            Some((
+                "pic.png".to_owned(),
+                "图".to_owned(),
+                Some("标题".to_owned())
+            ))
+        );
+    }
 }

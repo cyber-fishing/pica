@@ -4,7 +4,7 @@
 //! and stay editable as raw Markdown source. Draft toggle updates go directly through
 //! [`pica_editor::frontmatter_set_draft`] as lossless, format-preserving transactions.
 
-use pica_buffer::{BufferOffset, TextSource, Timestamp, UndoPolicy};
+use pica_buffer::{BufferOffset, TextSource, UndoPolicy};
 use pica_editor::{
     DocumentSession, FRONTMATTER_SUMMARY_LIMIT, FrontmatterDraft, FrontmatterError,
     FrontmatterPublication, FrontmatterSummary, PaneId, SessionError, frontmatter_draft,
@@ -114,7 +114,13 @@ pub(crate) fn set_frontmatter_draft(
     };
     let tx = tx.with_undo_policy(UndoPolicy::Boundary);
     let revision = document.revision();
-    let _ = document.commit(pane, &tx, Some(revision), Timestamp::from_millis(0))?;
+    let _ = document.commit(
+        pane,
+        &tx,
+        Some(revision),
+        crate::state::monotonic_now_timestamp(),
+    )?;
+    document.break_undo_step();
     Ok(true)
 }
 

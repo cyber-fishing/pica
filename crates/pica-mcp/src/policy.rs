@@ -128,6 +128,7 @@ fn apply_inner(
                 .workspace
                 .document_mut(opened.id)
                 .ok_or_else(missing_document)?;
+            let was_dirty_before = document.is_dirty();
             let before_slices: Vec<String> = edits
                 .iter()
                 .map(|edit| document.text().slice(edit.range.clone()).into_owned())
@@ -150,6 +151,7 @@ fn apply_inner(
                 edits,
                 before_slices,
                 !persist_to_disk,
+                was_dirty_before,
                 crate::activity::save_error(save_error.as_ref()),
             ));
             Ok(ProposalOutcome::Edited {

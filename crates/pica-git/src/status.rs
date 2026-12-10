@@ -287,7 +287,9 @@ fn parse_header(header: &str, branch: &mut BranchInfo) {
     } else if let Some(upstream) = header.strip_prefix("branch.upstream ") {
         branch.upstream = Some(upstream.to_owned());
     } else if let Some(counts) = header.strip_prefix("branch.ab ") {
-        let mut numbers = counts.split(' ').map(|part| part[1..].parse::<u32>().ok());
+        let mut numbers = counts
+            .split_whitespace()
+            .map(|part| part.get(1..)?.parse::<u32>().ok());
         branch.ahead = numbers.next().flatten();
         branch.behind = numbers.next().flatten();
     }
@@ -482,5 +484,21 @@ mod tests {
         assert!(is_pica_internal(Path::new(".pica-recovery/x")));
         assert!(is_pica_internal(Path::new("a/.pica-session.json")));
         assert!(!is_pica_internal(Path::new("pica-notes.md")));
+    }
+
+    #[test]
+    fn parse_header_handles_empty_or_non_ascii_branch_ab_safely() {
+        let mut branch = BranchInfo::default();
+        parse_header("branch.ab ", &mut branch);
+        assert_eq!(branch.ahead, None);
+        assert_eq!(branch.behind, None);
+
+        parse_header("branch.ab 中 文", &mut branch);
+        assert_eq!(branch.ahead, None);
+        assert_eq!(branch.behind, None);
+
+        parse_header("branch.ab  +3 -5", &mut branch);
+        assert_eq!(branch.ahead, Some(3));
+        assert_eq!(branch.behind, Some(5));
     }
 }

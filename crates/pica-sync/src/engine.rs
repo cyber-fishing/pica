@@ -3,7 +3,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Utc;
@@ -21,8 +23,11 @@ use crate::model::{
 const REPO_HEADER_KEY: &str = "repo.json";
 const SNAPSHOTS_PREFIX: &str = "snapshots/";
 const BLOBS_PREFIX: &str = "blobs/";
+const CURSORS_PREFIX: &str = "cursors/";
+/// Retain device sync baseline cursors updated within the past 90 days during GC.
+const ACTIVE_CURSOR_MAX_AGE_SECS: u64 = 90 * 24 * 60 * 60;
 
-/// Local cache of `(rel_path -> (size, mtime_secs, sha256))` stored in
+/// Local cache of `(rel_path -> (size, mtime_secs, mtime_nanos, sha256))` stored in
 /// Pica's OS application data directory (`sync-cache/<workspace-hash>/`) so
 /// re-scanning thousands of images takes ms without cluttering the notes folder.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -34,6 +39,8 @@ struct LocalHashIndex {
 struct CachedHash {
     bytes: u64,
     modified_secs: u64,
+    #[serde(default)]
+    modified_nanos: u32,
     sha256: String,
 }
 
@@ -42,8 +49,19 @@ struct CachedHash {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct LocalSyncState {
     repo_id: String,
+    #[serde(default)]
+    device_id: String,
     baseline_snapshot_id: Option<String>,
     known_remote_blobs: BTreeSet<String>,
+}
+
+/// Remote per-device baseline cursor stored at `cursors/<device-id>.json` so
+/// multi-device garbage collection never prunes an active peer's 3-way merge baseline.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct DeviceCursor {
+    device_id: String,
+    baseline_snapshot_id: String,
+    updated_at_secs: u64,
 }
 
 /// High-level content-addressed backup & sync engine operating on one workspace.
@@ -125,7 +143,7 @@ impl<'a> SyncEngine<'a> {
         note: &str,
         mut on_progress: impl FnMut(SyncProgress),
     ) -> SyncResult<BackupReport> {
-        let entries = self.scan_local_entries(&mut on_progress)?;
+        let mut entries = self.scan_local_entries(&mut on_progress)?;
         let mut state = self.load_local_state();
         let snapshots = self.list_snapshots()?;
         let latest = snapshots.first();
@@ -153,9 +171,11 @@ impl<'a> SyncEngine<'a> {
         }
 
         // Deduplicate by SHA-256 before uploading so identical images upload ONCE.
-        let mut unique_map: BTreeMap<&str, &SnapshotEntry> = BTreeMap::new();
+        let mut unique_map: BTreeMap<String, (String, u64)> = BTreeMap::new();
         for entry in &entries {
-            unique_map.entry(entry.sha256.as_str()).or_insert(entry);
+            unique_map
+                .entry(entry.sha256.clone())
+                .or_insert_with(|| (entry.path.clone(), entry.bytes));
         }
 
         let total_unique = unique_map.len();
@@ -163,18 +183,19 @@ impl<'a> SyncEngine<'a> {
         let mut deduped_blobs = 0_usize;
         let mut uploaded_bytes = 0_u64;
         let mut deduped_bytes = 0_u64;
+        let mut rel_hash_overrides: BTreeMap<String, (String, u64)> = BTreeMap::new();
 
-        for (idx, (sha, entry)) in unique_map.iter().enumerate() {
+        for (idx, (sha, (entry_path, entry_bytes))) in unique_map.iter().enumerate() {
             on_progress(SyncProgress {
                 completed: idx,
                 total: total_unique,
                 phase: "Uploading deduplicated blobs".into(),
             });
             let blob_key = blob_object_key(sha);
-            let exists = if state.known_remote_blobs.contains(*sha) {
+            let exists = if state.known_remote_blobs.contains(sha.as_str()) {
                 true
             } else if self.backend.head_object(&blob_key)? {
-                state.known_remote_blobs.insert((*sha).to_owned());
+                state.known_remote_blobs.insert(sha.clone());
                 true
             } else {
                 false
@@ -182,14 +203,40 @@ impl<'a> SyncEngine<'a> {
 
             if exists {
                 deduped_blobs += 1;
-                deduped_bytes = deduped_bytes.saturating_add(entry.bytes);
+                deduped_bytes = deduped_bytes.saturating_add(*entry_bytes);
             } else {
-                let full_path = validate_workspace_rel_path(self.workspace_root, &entry.path)?;
+                let full_path = validate_workspace_rel_path(self.workspace_root, entry_path)?;
                 let raw = fs::read(&full_path).map_err(|e| SyncError::io(&full_path, e))?;
-                self.put_encrypted_or_plain(&blob_key, &raw)?;
-                state.known_remote_blobs.insert((*sha).to_owned());
-                uploaded_blobs += 1;
-                uploaded_bytes = uploaded_bytes.saturating_add(raw.len() as u64);
+                // Re-verify SHA-256 on the exact uploaded bytes so an external write
+                // between scan and upload can never poison a content-addressed blob key!
+                let actual_sha = sha256_hex(&raw);
+                let actual_bytes = raw.len() as u64;
+                let actual_key = blob_object_key(&actual_sha);
+                if actual_sha != *sha {
+                    rel_hash_overrides
+                        .insert(entry_path.clone(), (actual_sha.clone(), actual_bytes));
+                }
+                let already_there = state.known_remote_blobs.contains(&actual_sha)
+                    || (actual_sha != *sha && self.backend.head_object(&actual_key)?);
+                if already_there {
+                    state.known_remote_blobs.insert(actual_sha);
+                    deduped_blobs += 1;
+                    deduped_bytes = deduped_bytes.saturating_add(actual_bytes);
+                } else {
+                    self.put_encrypted_or_plain(&actual_key, &raw)?;
+                    state.known_remote_blobs.insert(actual_sha);
+                    uploaded_blobs += 1;
+                    uploaded_bytes = uploaded_bytes.saturating_add(actual_bytes);
+                }
+            }
+        }
+
+        if !rel_hash_overrides.is_empty() {
+            for entry in &mut entries {
+                if let Some((new_sha, new_bytes)) = rel_hash_overrides.get(&entry.path) {
+                    entry.sha256.clone_from(new_sha);
+                    entry.bytes = *new_bytes;
+                }
             }
         }
 
@@ -477,6 +524,11 @@ impl<'a> SyncEngine<'a> {
             let written = self.materialize_blob_to_path(&entry.sha256, &entry.path)?;
             restored_bytes = restored_bytes.saturating_add(written);
         }
+        if only_rel_path.is_none() {
+            let mut state = self.load_local_state();
+            state.baseline_snapshot_id = Some(manifest.id.clone());
+            self.save_local_state(&state);
+        }
         on_progress(SyncProgress {
             completed: targets.len(),
             total: targets.len(),
@@ -509,8 +561,9 @@ impl<'a> SyncEngine<'a> {
         self.fetch_blob(&entry.sha256)
     }
 
-    /// Retains the newest `keep_last` snapshots (minimum 1) and deletes all older
-    /// snapshots plus any unreferenced image/video/document blobs to reclaim space.
+    /// Retains the newest `keep_last` snapshots (minimum 1), PLUS any active device's
+    /// 3-way sync baseline snapshot, and deletes all older snapshots plus any
+    /// unreferenced image/video/document blobs using metadata sizes (zero downloads).
     pub fn garbage_collect(&self, keep_last: usize) -> SyncResult<GcReport> {
         let keep = keep_last.max(1);
         let snapshots = self.list_snapshots()?;
@@ -523,42 +576,45 @@ impl<'a> SyncEngine<'a> {
             });
         }
 
-        let (kept, pruned) = if snapshots.len() > keep {
-            snapshots.split_at(keep)
-        } else {
-            (snapshots.as_slice(), &[][..])
-        };
+        let pinned_ids = self.collect_active_peer_baselines();
+        let mut kept: Vec<&SnapshotManifest> = Vec::new();
+        let mut pruned: Vec<&SnapshotManifest> = Vec::new();
+        for (idx, snap) in snapshots.iter().enumerate() {
+            if idx < keep || pinned_ids.contains(&snap.id) {
+                kept.push(snap);
+            } else {
+                pruned.push(snap);
+            }
+        }
 
-        for old in pruned {
+        for old in &pruned {
             self.backend.delete_object(&snapshot_object_key(&old.id))?;
         }
 
         let mut live_hashes: BTreeSet<&str> = BTreeSet::new();
-        for snap in kept {
+        for snap in &kept {
             for entry in &snap.entries {
                 live_hashes.insert(entry.sha256.as_str());
             }
         }
 
-        let all_blob_keys = self.backend.list_prefix(BLOBS_PREFIX)?;
+        let all_blobs = self.backend.list_prefix_with_sizes(BLOBS_PREFIX)?;
         let mut deleted_blobs = 0_usize;
         let mut reclaimed_bytes = 0_u64;
         let mut state = self.load_local_state();
 
-        for key in all_blob_keys {
+        for (key, size) in all_blobs {
             let Some(hash) = key.rsplit('/').next() else {
                 continue;
             };
             if !live_hashes.contains(hash) {
-                if let Ok(Some(bytes)) = self.backend.get_object(&key) {
-                    reclaimed_bytes = reclaimed_bytes.saturating_add(bytes.len() as u64);
-                }
+                reclaimed_bytes = reclaimed_bytes.saturating_add(size);
                 self.backend.delete_object(&key)?;
                 state.known_remote_blobs.remove(hash);
                 deleted_blobs += 1;
             }
         }
-        self.save_local_state(&state);
+        self.save_local_state_without_cursor(&state);
 
         Ok(GcReport {
             pruned_snapshots: pruned.len(),
@@ -578,7 +634,7 @@ impl<'a> SyncEngine<'a> {
     ) -> SyncResult<Vec<SnapshotEntry>> {
         let mut index = self.load_hash_index();
         let mut next_index = LocalHashIndex::default();
-        let mut files: Vec<(String, PathBuf, u64, u64)> = Vec::new();
+        let mut files: Vec<(String, PathBuf, u64, u64, u32)> = Vec::new();
         let mut stack = vec![self.workspace_root.to_path_buf()];
 
         while let Some(dir) = stack.pop() {
@@ -627,19 +683,20 @@ impl<'a> SyncEngine<'a> {
                 }
                 let meta = entry.metadata().map_err(|e| SyncError::io(&path, e))?;
                 let bytes = meta.len();
-                let modified_secs = meta
+                let (modified_secs, modified_nanos) = meta
                     .modified()
                     .ok()
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs());
-                files.push((rel_str, path, bytes, modified_secs));
+                    .map_or((0, 0), |d| (d.as_secs(), d.subsec_nanos()));
+                files.push((rel_str, path, bytes, modified_secs, modified_nanos));
             }
         }
         files.sort_by(|a, b| a.0.cmp(&b.0));
 
         let total = files.len();
         let mut entries = Vec::with_capacity(total);
-        for (i, (rel, path, bytes, modified_secs)) in files.into_iter().enumerate() {
+        for (i, (rel, path, bytes, modified_secs, modified_nanos)) in files.into_iter().enumerate()
+        {
             on_progress(SyncProgress {
                 completed: i,
                 total,
@@ -648,6 +705,7 @@ impl<'a> SyncEngine<'a> {
             let sha256 = if let Some(cached) = index.entries.remove(&rel)
                 && cached.bytes == bytes
                 && cached.modified_secs == modified_secs
+                && cached.modified_nanos == modified_nanos
             {
                 cached.sha256
             } else {
@@ -659,6 +717,7 @@ impl<'a> SyncEngine<'a> {
                 CachedHash {
                     bytes,
                     modified_secs,
+                    modified_nanos,
                     sha256: sha256.clone(),
                 },
             );
@@ -732,6 +791,7 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn materialize_blob_to_path(&self, sha256: &str, rel_path: &str) -> SyncResult<u64> {
+        static NEXT_MAT_SEQ: AtomicU64 = AtomicU64::new(0);
         let target = validate_workspace_rel_path(self.workspace_root, rel_path)?;
         let bytes = self.fetch_blob(sha256)?;
         if let Some(parent) = target.parent() {
@@ -741,9 +801,21 @@ impl<'a> SyncEngine<'a> {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("file");
-        let tmp = target.with_file_name(format!(".{name}.pica-tmp"));
-        fs::write(&tmp, &bytes).map_err(|e| SyncError::io(&tmp, e))?;
-        fs::rename(&tmp, &target).map_err(|e| SyncError::io(&target, e))?;
+        let seq = NEXT_MAT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = target.with_file_name(format!(".{name}.{}.{seq}.pica-tmp", std::process::id()));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(SyncError::io(&tmp, e));
+        }
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(SyncError::io(&target, e));
+        }
         Ok(bytes.len() as u64)
     }
 
@@ -787,21 +859,32 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn load_local_state(&self) -> LocalSyncState {
-        let primary = self.cache_dir().join("sync-state.json");
+        let dir = self.cache_dir();
+        let primary = dir.join("sync-state.json");
         let legacy = self.legacy_cache_dir().join("sync-state.json");
-        fs::read(&primary)
+        let mut state = fs::read(&primary)
             .or_else(|_| fs::read(&legacy))
             .ok()
             .and_then(|b| serde_json::from_slice::<LocalSyncState>(&b).ok())
             .filter(|s| s.repo_id == self.config.repo_id)
             .unwrap_or_else(|| LocalSyncState {
                 repo_id: self.config.repo_id.clone(),
+                device_id: String::new(),
                 baseline_snapshot_id: None,
                 known_remote_blobs: BTreeSet::new(),
-            })
+            });
+        if state.device_id.is_empty() {
+            state.device_id = derive_device_id(&dir);
+        }
+        state
     }
 
     fn save_local_state(&self, state: &LocalSyncState) {
+        self.save_local_state_without_cursor(state);
+        self.publish_device_cursor(state);
+    }
+
+    fn save_local_state_without_cursor(&self, state: &LocalSyncState) {
         let dir = self.cache_dir();
         if fs::create_dir_all(&dir).is_ok()
             && let Ok(bytes) = serde_json::to_vec(state)
@@ -812,6 +895,65 @@ impl<'a> SyncEngine<'a> {
             }
         }
     }
+
+    fn publish_device_cursor(&self, state: &LocalSyncState) {
+        let Some(ref baseline) = state.baseline_snapshot_id else {
+            return;
+        };
+        if state.device_id.is_empty() {
+            return;
+        }
+        let cursor = DeviceCursor {
+            device_id: state.device_id.clone(),
+            baseline_snapshot_id: baseline.clone(),
+            updated_at_secs: now_unix_secs(),
+        };
+        if let Ok(bytes) = serde_json::to_vec(&cursor) {
+            let key = format!("{CURSORS_PREFIX}{}.json", state.device_id);
+            let _ = self.put_encrypted_or_plain(&key, &bytes);
+        }
+    }
+
+    fn collect_active_peer_baselines(&self) -> BTreeSet<String> {
+        let mut pinned = BTreeSet::new();
+        let local = self.load_local_state();
+        if let Some(ref base) = local.baseline_snapshot_id {
+            pinned.insert(base.clone());
+        }
+        let now = now_unix_secs();
+        if let Ok(keys) = self.backend.list_prefix(CURSORS_PREFIX) {
+            for key in keys {
+                if !key.ends_with(".json") {
+                    continue;
+                }
+                if let Ok(Some(bytes)) = self.get_decrypted_or_plain(&key)
+                    && let Ok(cursor) = serde_json::from_slice::<DeviceCursor>(&bytes)
+                    && now.saturating_sub(cursor.updated_at_secs) <= ACTIVE_CURSOR_MAX_AGE_SECS
+                {
+                    pinned.insert(cursor.baseline_snapshot_id);
+                }
+            }
+        }
+        pinned
+    }
+}
+
+fn derive_device_id(cache_dir: &Path) -> String {
+    let host = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| "device".to_owned());
+    let clean_host: String = host
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(24)
+        .collect();
+    let prefix = if clean_host.is_empty() {
+        "device"
+    } else {
+        clean_host.as_str()
+    };
+    let hash = &sha256_hex(cache_dir.to_string_lossy().as_bytes())[..12];
+    format!("{prefix}-{hash}")
 }
 
 fn sync_app_cache_root() -> PathBuf {

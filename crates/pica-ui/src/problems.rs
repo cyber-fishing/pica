@@ -931,14 +931,18 @@ impl ProblemsState {
                 return Err(error);
             }
         };
+        let tx = prepared
+            .transaction
+            .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
         let committed = document
             .commit(
                 None,
-                &prepared.transaction,
+                &tx,
                 Some(prepared.revision),
-                Timestamp::from_millis(0),
+                crate::state::monotonic_now_timestamp(),
             )
             .map_err(QuickFixError::from)?;
+        document.break_undo_step();
         self.error = None;
         Ok((
             committed.revision,
@@ -965,14 +969,16 @@ impl ProblemsState {
                 return Err(error);
             }
         };
+        let tx = transaction.with_undo_policy(pica_buffer::UndoPolicy::Boundary);
         let committed = document
             .commit(
                 None,
-                &transaction,
+                &tx,
                 Some(revision),
-                Timestamp::from_millis(0),
+                crate::state::monotonic_now_timestamp(),
             )
             .map_err(QuickFixError::from)?;
+        document.break_undo_step();
         self.error = None;
         Ok(committed.revision)
     }

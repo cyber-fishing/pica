@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pica_buffer::{
-    BufferOffset, SelectionSet, TextEdit, TextSource as _, Timestamp, Transaction,
-    TransactionOrigin, UndoPolicy,
+    BufferOffset, SelectionSet, TextEdit, TextSource as _, Transaction, TransactionOrigin,
+    UndoPolicy,
 };
 use pica_editor::DocumentSession;
 use rune::{
@@ -461,9 +461,18 @@ pub(crate) fn commit_restore(
         return false;
     };
     let rev = document.revision();
-    document
-        .commit(pane_id, &tx, Some(rev), Timestamp::from_millis(0))
-        .is_ok()
+    let ok = document
+        .commit(
+            pane_id,
+            &tx,
+            Some(rev),
+            crate::state::monotonic_now_timestamp(),
+        )
+        .is_ok();
+    if ok {
+        document.break_undo_step();
+    }
+    ok
 }
 
 fn format_relative_age(created_at_secs: u64, now_secs: u64) -> String {

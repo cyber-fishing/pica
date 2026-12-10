@@ -175,6 +175,32 @@ mod tests {
             std::fs::read_to_string(dev_b.join("a.md")).unwrap(),
             "From A\n"
         );
+
+        // Device A creates 2 more snapshots and runs GC(keep_last = 1).
+        // Because Device B's active cursor still points to `sync_b2.snapshot_id`,
+        // GC MUST retain Device B's baseline snapshot so Device B's next 3-way sync
+        // cleanly deletes `a.md` instead of resurrecting deleted files!
+        std::fs::remove_file(dev_a.join("a.md")).unwrap();
+        eng_a
+            .sync(ConflictPolicy::KeepBoth, "dev-a delete a.md", |_| {})
+            .unwrap();
+        std::fs::write(dev_a.join("b.md"), "Wave 3\n").unwrap();
+        eng_a
+            .sync(ConflictPolicy::KeepBoth, "dev-a add b.md", |_| {})
+            .unwrap();
+
+        let gc_a = eng_a.garbage_collect(1).unwrap();
+        assert!(
+            gc_a.kept_snapshots >= 2,
+            "GC must retain both latest snapshot and Device B's active baseline"
+        );
+
+        let sync_b3 = eng_b
+            .sync(ConflictPolicy::KeepBoth, "dev-b after dev-a gc", |_| {})
+            .unwrap();
+        assert_eq!(sync_b3.deleted_local_files, 1);
+        assert!(!dev_b.join("a.md").exists());
+        assert!(dev_b.join("b.md").is_file());
     }
 
     #[test]
@@ -292,10 +318,11 @@ mod tests {
                         let mut xml =
                             String::from(r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">"#);
                         let pfx = format!("{norm}/");
-                        for k in st_srv.lock().unwrap().keys() {
+                        for (k, v) in st_srv.lock().unwrap().iter() {
                             if k.starts_with(&pfx) {
                                 xml.push_str(&format!(
-                                    "<d:response><d:href>/{k}</d:href><d:propstat><d:prop><d:resourcetype/></d:prop></d:propstat></d:response>"
+                                    "<d:response><d:href>/{k}</d:href><d:propstat><d:prop><d:resourcetype/><d:getcontentlength>{}</d:getcontentlength></d:prop></d:propstat></d:response>",
+                                    v.len()
                                 ));
                             }
                         }
@@ -406,8 +433,11 @@ mod tests {
             }
             "GET" if query.contains("list-type=2") => {
                 let mut xml = String::from("<ListBucketResult><IsTruncated>false</IsTruncated>");
-                for k in store.lock().unwrap().keys() {
-                    xml.push_str(&format!("<Contents><Key>{k}</Key></Contents>"));
+                for (k, v) in store.lock().unwrap().iter() {
+                    xml.push_str(&format!(
+                        "<Contents><Key>{k}</Key><Size>{}</Size></Contents>",
+                        v.len()
+                    ));
                 }
                 xml.push_str("</ListBucketResult>");
                 ("200 OK", xml.into_bytes())

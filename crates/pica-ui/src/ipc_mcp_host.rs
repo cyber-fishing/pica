@@ -5,8 +5,12 @@
 use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 
-use pica_ipc::{ClientKind, Endpoint, IpcClient, IpcConnection, Request, Response, SingleInstance};
+use pica_ipc::{ClientKind, Endpoint, IpcClient, Request, Response, SingleInstance};
 use pica_mcp::{McpServer, ServerConfig, WriteMode};
 use pica_settings::{McpSettings, McpWriteMode};
 use pica_workspace::{WorkspaceConfig, WorkspaceError, WorkspaceSession};
@@ -249,13 +253,16 @@ impl WorkspacePool {
     }
 }
 
-/// Incoming IPC event accepted by the primary desktop instance.
+/// Maximum concurrent IPC peer worker threads allowed per desktop instance.
+const MAX_CONCURRENT_IPC_PEERS: usize = 32;
+
+/// Incoming IPC event accepted by the background IPC host thread.
 pub(crate) enum IpcEvent {
     /// Focus the existing desktop instance.
     Activate,
     /// Open a folder or file path in the matching window or switch workspace.
     OpenPath(PathBuf),
-    /// Structured CLI control-plane command awaiting a socket response on `conn`.
+    /// Structured CLI control-plane command awaiting a response via `reply_tx`.
     CliCommand {
         /// Optional workspace path to verify against the open desktop workspace.
         workspace: Option<PathBuf>,
@@ -267,14 +274,27 @@ pub(crate) enum IpcEvent {
         client: Option<String>,
         /// Optional write-mode override (`read-only`, `review-required`, `auto-apply`).
         mode: Option<String>,
-        /// Live socket connection expecting [`Response::CommandResult`] or [`Response::Error`].
-        conn: IpcConnection,
+        /// One-shot channel delivering the computed [`Response`] back to the socket worker thread.
+        reply_tx: SyncSender<Response>,
     },
 }
 
+struct RunningIpcWorker {
+    endpoint: Endpoint,
+    shutdown: Arc<AtomicBool>,
+    has_queued: Arc<AtomicBool>,
+    waker: Arc<Mutex<Option<rune::Waker>>>,
+    rx: Mutex<Receiver<IpcEvent>>,
+    acceptor: Option<JoinHandle<()>>,
+}
+
 /// Single-instance & CLI control-plane IPC listener (`pica-ipc`).
+///
+/// Runs all socket `accept`, `handshake`, `receive`, and `respond` I/O off the
+/// Rune UI main thread and triggers Rune's [`rune::Waker`] immediately when an
+/// event arrives — even when all windows are unfocused and idle.
 pub(crate) struct SingleInstanceHost {
-    listener: Option<SingleInstance>,
+    worker: Option<RunningIpcWorker>,
 }
 
 impl Default for SingleInstanceHost {
@@ -283,11 +303,98 @@ impl Default for SingleInstanceHost {
     }
 }
 
+impl Drop for SingleInstanceHost {
+    fn drop(&mut self) {
+        let Some(mut worker) = self.worker.take() else {
+            return;
+        };
+        worker.shutdown.store(true, Ordering::Release);
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::net::UnixStream::connect(worker.endpoint.socket_path());
+        }
+        if let Some(handle) = worker.acceptor.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 impl SingleInstanceHost {
     /// Disabled host (used in tests that do not bind a user socket).
     #[must_use]
     pub(crate) fn disabled() -> Self {
-        Self { listener: None }
+        Self { worker: None }
+    }
+
+    fn spawn_from_listener(listener: SingleInstance) -> Self {
+        let endpoint = listener.endpoint().clone();
+        let _ = listener.set_nonblocking(false);
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let has_queued = Arc::new(AtomicBool::new(false));
+        let waker: Arc<Mutex<Option<rune::Waker>>> = Arc::new(Mutex::new(None));
+        let (tx, rx) = mpsc::channel::<IpcEvent>();
+
+        let shutdown_bg = Arc::clone(&shutdown);
+        let queued_bg = Arc::clone(&has_queued);
+        let waker_bg = Arc::clone(&waker);
+        let active_peers = Arc::new(AtomicUsize::new(0));
+
+        let acceptor = thread::Builder::new()
+            .name("pica-ipc-accept".to_owned())
+            .spawn(move || {
+                while !shutdown_bg.load(Ordering::Acquire) {
+                    let pending = match listener.accept_blocking() {
+                        Ok(p) => p,
+                        Err(_) => {
+                            if shutdown_bg.load(Ordering::Acquire) {
+                                break;
+                            }
+                            thread::sleep(std::time::Duration::from_millis(20));
+                            continue;
+                        }
+                    };
+                    if shutdown_bg.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let prev = active_peers.fetch_add(1, Ordering::AcqRel);
+                    if prev >= MAX_CONCURRENT_IPC_PEERS {
+                        active_peers.fetch_sub(1, Ordering::AcqRel);
+                        drop(pending);
+                        continue;
+                    }
+                    let tx_peer = tx.clone();
+                    let waker_peer = Arc::clone(&waker_bg);
+                    let queued_peer = Arc::clone(&queued_bg);
+                    let shutdown_peer = Arc::clone(&shutdown_bg);
+                    let peers_ref = Arc::clone(&active_peers);
+                    let _ = thread::Builder::new()
+                        .name("pica-ipc-peer".to_owned())
+                        .spawn(move || {
+                            handle_ipc_peer(
+                                pending,
+                                &tx_peer,
+                                &waker_peer,
+                                &queued_peer,
+                                &shutdown_peer,
+                            );
+                            peers_ref.fetch_sub(1, Ordering::AcqRel);
+                        });
+                }
+                // `listener` drops here, releasing `desktop.sock` & `desktop.lock` cleanly.
+                drop(listener);
+            })
+            .ok();
+
+        Self {
+            worker: Some(RunningIpcWorker {
+                endpoint,
+                shutdown,
+                has_queued,
+                waker,
+                rx: Mutex::new(rx),
+                acceptor,
+            }),
+        }
     }
 
     /// Acquires the user single-instance IPC socket, or returns `Err(endpoint)` if
@@ -297,9 +404,7 @@ impl SingleInstanceHost {
             return Ok(Self::disabled());
         };
         match SingleInstance::acquire(endpoint.clone()) {
-            Ok(Some(listener)) => Ok(Self {
-                listener: Some(listener),
-            }),
+            Ok(Some(listener)) => Ok(Self::spawn_from_listener(listener)),
             Ok(None) => Err(endpoint),
             Err(_) => Ok(Self::disabled()),
         }
@@ -309,9 +414,22 @@ impl SingleInstanceHost {
     #[cfg(test)]
     pub(crate) fn acquire_at(dir: PathBuf) -> Result<Option<Self>, pica_ipc::IpcError> {
         let endpoint = Endpoint::new(dir);
-        Ok(SingleInstance::acquire(endpoint)?.map(|listener| Self {
-            listener: Some(listener),
-        }))
+        Ok(SingleInstance::acquire(endpoint)?.map(Self::spawn_from_listener))
+    }
+
+    /// Installs Rune's [`rune::Waker`] so incoming CLI/secondary-launch connections
+    /// wake the UI loop immediately even when all windows are idle.
+    pub(crate) fn install_waker(&self, waker: rune::Waker) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let wake_now = worker.has_queued.load(Ordering::Acquire);
+        if let Ok(mut slot) = worker.waker.lock() {
+            *slot = Some(waker.clone());
+        }
+        if wake_now {
+            waker();
+        }
     }
 
     /// Forwards a secondary CLI launch to the running primary desktop instance.
@@ -326,73 +444,120 @@ impl SingleInstanceHost {
         client.request(&req).is_ok()
     }
 
-    /// Polls pending non-blocking IPC connections and dispatches them into [`IpcEvent`]s.
+    /// Drains already-received [`IpcEvent`]s without performing any socket I/O on the UI thread.
     pub(crate) fn poll(&self) -> Vec<IpcEvent> {
-        let Some(listener) = &self.listener else {
+        let Some(worker) = &self.worker else {
+            return Vec::new();
+        };
+        worker.has_queued.store(false, Ordering::Release);
+        let Ok(rx) = worker.rx.lock() else {
             return Vec::new();
         };
         let mut events = Vec::new();
-        while let Ok(Some(pending)) = listener.try_accept_pending() {
-            let Ok(mut conn) = pending.handshake() else {
-                continue;
-            };
-            match conn.kind() {
-                ClientKind::Desktop => {
-                    if let Ok(Some(req)) = conn.receive() {
-                        match req {
-                            Request::Activate => {
-                                let _ = conn.respond(&Response::Opened);
-                                events.push(IpcEvent::Activate);
-                            }
-                            Request::Open { path } => {
-                                let _ = conn.respond(&Response::Opened);
-                                events.push(IpcEvent::OpenPath(path));
-                            }
-                            Request::Command { .. } => {
-                                let _ = conn.respond(&Response::Error {
-                                    code: "invalid_request".to_owned(),
-                                    message:
-                                        "desktop connection only accepts activate/open requests"
-                                            .to_owned(),
-                                });
-                            }
+        while let Ok(ev) = rx.try_recv() {
+            events.push(ev);
+        }
+        events
+    }
+}
+
+fn notify_ipc_event(
+    tx: &Sender<IpcEvent>,
+    waker: &Mutex<Option<rune::Waker>>,
+    has_queued: &AtomicBool,
+    event: IpcEvent,
+) -> bool {
+    if tx.send(event).is_err() {
+        return false;
+    }
+    has_queued.store(true, Ordering::Release);
+    if let Ok(guard) = waker.lock()
+        && let Some(ref w) = *guard
+    {
+        w();
+    }
+    true
+}
+
+fn handle_ipc_peer(
+    pending: pica_ipc::PendingConnection,
+    tx: &Sender<IpcEvent>,
+    waker: &Mutex<Option<rune::Waker>>,
+    has_queued: &AtomicBool,
+    shutdown: &AtomicBool,
+) {
+    let Ok(mut conn) = pending.handshake() else {
+        return;
+    };
+    let kind = conn.kind();
+    let handshake_ws = conn.workspace().map(Path::to_path_buf);
+
+    while !shutdown.load(Ordering::Acquire) {
+        let Ok(Some(req)) = conn.receive() else {
+            break;
+        };
+        match (kind, req) {
+            (_, Request::Activate) => {
+                let _ = conn.respond(&Response::Opened);
+                if !notify_ipc_event(tx, waker, has_queued, IpcEvent::Activate) {
+                    break;
+                }
+            }
+            (_, Request::Open { path }) => {
+                let _ = conn.respond(&Response::Opened);
+                if !notify_ipc_event(tx, waker, has_queued, IpcEvent::OpenPath(path)) {
+                    break;
+                }
+            }
+            (ClientKind::Desktop, Request::Command { .. }) => {
+                let _ = conn.respond(&Response::Error {
+                    code: "invalid_request".to_owned(),
+                    message: "desktop connection only accepts activate/open requests".to_owned(),
+                });
+            }
+            (
+                ClientKind::Cli,
+                Request::Command {
+                    workspace,
+                    command,
+                    args,
+                    client,
+                    mode,
+                },
+            ) => {
+                let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
+                let sent = notify_ipc_event(
+                    tx,
+                    waker,
+                    has_queued,
+                    IpcEvent::CliCommand {
+                        workspace: workspace.or_else(|| handshake_ws.clone()),
+                        command,
+                        args,
+                        client,
+                        mode,
+                        reply_tx,
+                    },
+                );
+                if !sent {
+                    break;
+                }
+                match reply_rx.recv_timeout(std::time::Duration::from_secs(180)) {
+                    Ok(response) => {
+                        if conn.respond(&response).is_err() {
+                            break;
                         }
                     }
-                }
-                ClientKind::Cli => {
-                    let handshake_ws = conn.workspace().map(Path::to_path_buf);
-                    if let Ok(Some(req)) = conn.receive() {
-                        match req {
-                            Request::Command {
-                                workspace,
-                                command,
-                                args,
-                                client,
-                                mode,
-                            } => {
-                                events.push(IpcEvent::CliCommand {
-                                    workspace: workspace.or(handshake_ws),
-                                    command,
-                                    args,
-                                    client,
-                                    mode,
-                                    conn,
-                                });
-                            }
-                            Request::Activate => {
-                                let _ = conn.respond(&Response::Opened);
-                                events.push(IpcEvent::Activate);
-                            }
-                            Request::Open { path } => {
-                                let _ = conn.respond(&Response::Opened);
-                                events.push(IpcEvent::OpenPath(path));
-                            }
-                        }
+                    Err(_) => {
+                        let _ = conn.respond(&Response::Error {
+                            code: "timeout".to_owned(),
+                            message: "desktop UI timed out processing IPC request".to_owned(),
+                        });
+                        break;
                     }
                 }
             }
         }
-        events
     }
 }
 

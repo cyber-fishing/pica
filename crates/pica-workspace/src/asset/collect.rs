@@ -12,7 +12,7 @@ use std::fs::File;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use pica_buffer::{BufferMetadata, Rope};
 use pica_markdown::cst::{child_of_kind, has_token, link_target, text_without_prefixes};
@@ -247,6 +247,9 @@ struct AnalyzedWorkspace {
     /// `source_rel_path -> (canonical_real_path, AssetKind, bytes, stored_extension)`
     sources: BTreeMap<String, (PathBuf, AssetKind, u64, &'static str)>,
     notes: Vec<AnalyzedNote>,
+    /// Source relative paths still referenced by `.gitignore`d or hidden notes that were not
+    /// rewritten in `notes`, so their original files stay intact on disk.
+    protected_by_hidden_notes: Vec<String>,
 }
 
 /// Scans every Markdown note in `workspace_root` via the lossless `pica-markdown`
@@ -497,14 +500,10 @@ where
     });
 
     // Materialize unique blobs into `.pica-assets/{images,audio,video}/` and batch
-    // ONE single `ledger.json` load + save instead of N atomic writes!
-    let mut ledger = if is_managed {
-        Some(AssetLedger::load(&vault_abs))
-    } else {
-        None
-    };
+    // ONE single locked `ledger.json` load + save instead of N atomic writes!
     let mut imported_map: HashMap<String, WorkspacePath> = HashMap::new();
     let mut imported_sources: Vec<(String, PathBuf)> = Vec::new();
+    let mut pending_provenance: Vec<AssetProvenance> = Vec::new();
     let mut seen_digests: BTreeSet<String> = BTreeSet::new();
     let import_ts = now_unix_secs();
 
@@ -553,8 +552,8 @@ where
                             AssetKind::Audio => report.audio += 1,
                             AssetKind::Video => report.video += 1,
                         }
-                        if let Some(ledger_ref) = ledger.as_mut() {
-                            ledger_ref.upsert(AssetProvenance {
+                        if is_managed {
+                            pending_provenance.push(AssetProvenance {
                                 asset_id: format!("sha256:{digest}"),
                                 relative_path: target_wp.as_str().to_owned(),
                                 kind,
@@ -587,10 +586,17 @@ where
         }
     }
 
-    if let Some(ledger_ref) = ledger.as_ref()
-        && let Err(err) = ledger_ref.save(&vault_abs)
-    {
-        report.warnings.push(format!("save ledger.json: {err}"));
+    if is_managed && !pending_provenance.is_empty() {
+        let _guard = super::vault::ledger_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut ledger = AssetLedger::load(&vault_abs);
+        for record in pending_provenance {
+            ledger.upsert(record);
+        }
+        if let Err(err) = ledger.save(&vault_abs) {
+            report.warnings.push(format!("save ledger.json: {err}"));
+        }
     }
 
     if imported_map.is_empty() {
@@ -685,10 +691,14 @@ where
     //    so the host trashes/removes them only after open-buffer transactions succeed!
     if disposition != CollectDisposition::KeepOriginals {
         let mut ready_now: Vec<String> = Vec::new();
-        let mut protected: Vec<String> = Vec::new();
+        // Also protect any scattered source file still referenced by a `.gitignore`d or
+        // hidden Markdown note that was not rewritten above, so hidden notes never break.
+        let mut protected: Vec<String> = analyzed.protected_by_hidden_notes;
         for (source_rel, _) in imported_sources {
-            if failed_sources.contains(&source_rel) {
-                protected.push(source_rel);
+            if failed_sources.contains(&source_rel) || protected.contains(&source_rel) {
+                if !protected.contains(&source_rel) {
+                    protected.push(source_rel);
+                }
                 continue;
             }
             if open_referenced_sources.contains(&source_rel) {
@@ -738,6 +748,7 @@ fn hash_file_streaming(real_path: &Path, kind: AssetKind) -> Result<String, Work
 }
 
 fn stream_copy_atomic(src: &Path, dest: &Path) -> Result<(), WorkspaceError> {
+    static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let Some(parent) = dest.parent() else {
         return Err(WorkspaceError::from_io(
             dest,
@@ -745,10 +756,18 @@ fn stream_copy_atomic(src: &Path, dest: &Path) -> Result<(), WorkspaceError> {
         ));
     };
     let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
-    let tmp = parent.join(format!(".pica-collect-{}-{name}.tmp", std::process::id()));
+    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(
+        ".pica-collect-{}-{seq}-{name}.tmp",
+        std::process::id()
+    ));
     let mut reader = File::open(src).map_err(|e| WorkspaceError::from_io(src, e))?;
     let mut writer = File::create(&tmp).map_err(|e| WorkspaceError::from_io(&tmp, e))?;
     if let Err(err) = std::io::copy(&mut reader, &mut writer) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(WorkspaceError::from_io(&tmp, err));
+    }
+    if let Err(err) = writer.sync_all() {
         let _ = std::fs::remove_file(&tmp);
         return Err(WorkspaceError::from_io(&tmp, err));
     }
@@ -876,35 +895,19 @@ pub fn finalize_collected_originals_with_protected(
         }
     }
 
-    // 2. For pure-media legacy asset directories (e.g. `assets/`, `images/`, `*.assets/`),
-    //    safely dispose any leftover unreferenced media files (images/SVG/audio/video)
-    //    so the emptied legacy folder disappears cleanly instead of lingering behind.
-    let mut leftover_to_dispose: Vec<(String, PathBuf)> = Vec::new();
-    let mut seen_leftover: BTreeSet<PathBuf> = BTreeSet::new();
+    // 2. For legacy asset directories (e.g. `assets/`, `images/`, `*.assets/`), NEVER
+    //    dispose unreferenced user media files that were not imported into `.pica-assets/`.
+    //    Only queue legacy directories and their nested subdirectories for bottom-up removal
+    //    when zero unreferenced media files remain inside them (only OS junk / empty subdirs).
     for legacy_dir in &legacy_candidates {
         if let Some((media_files, subdirs)) = inspect_legacy_asset_dir(legacy_dir, &protected_real)
+            && media_files.is_empty()
         {
-            for file in media_files {
-                if seen_leftover.insert(file.clone()) {
-                    let label = file
-                        .strip_prefix(&root)
-                        .map(|p| p.display().to_string())
-                        .unwrap_or_else(|_| file.display().to_string());
-                    leftover_to_dispose.push((label, file));
-                }
-            }
             for sub in subdirs {
                 candidate_dirs.insert(sub);
             }
             candidate_dirs.insert(legacy_dir.clone());
         }
-    }
-
-    if !leftover_to_dispose.is_empty() {
-        let (extra_cleaned, _, extra_warnings) =
-            dispose_files_batch(&leftover_to_dispose, disposition);
-        cleaned += extra_cleaned;
-        warnings.extend(extra_warnings);
     }
 
     // 3. Remove newly emptied directories bottom-up (strictly inside workspace root,
@@ -1111,20 +1114,22 @@ fn strip_os_junk_if_otherwise_empty(dir: &Path) -> bool {
 }
 
 /// Walks the workspace looking for legacy media-only directories (such as `assets/`,
-/// `images/`, `media/`, `*.assets/`) whose contents are strictly media files
-/// (referenced or unreferenced) and/or OS junk, returning `(sorted_dir_rel_paths, unreferenced_media_count)`.
+/// `images/`, `media/`, `*.assets/`) whose media files are 100% referenced & being
+/// migrated into `.pica-assets/` (or already empty save for OS junk like `.DS_Store`).
+/// Directories containing unreferenced user media files are NEVER auto-wiped.
 fn discover_legacy_asset_dirs(
     root: &Path,
     vault_prefix: &str,
     referenced_sources: &BTreeMap<String, (PathBuf, AssetKind, u64, &'static str)>,
+    protected_by_hidden_notes: &BTreeSet<String>,
 ) -> (Vec<String>, usize) {
     let referenced_real: BTreeSet<PathBuf> = referenced_sources
-        .values()
-        .map(|(real, _, _, _)| real.clone())
+        .iter()
+        .filter(|(rel, _)| !protected_by_hidden_notes.contains(*rel))
+        .map(|(_, (real, _, _, _))| real.clone())
         .collect();
     let empty_protected: BTreeSet<PathBuf> = BTreeSet::new();
     let mut legacy_dirs: BTreeSet<String> = BTreeSet::new();
-    let mut unreferenced_files = 0usize;
     let mut stack = vec![root.to_path_buf()];
 
     while let Some(cur) = stack.pop() {
@@ -1161,12 +1166,9 @@ fn discover_legacy_asset_dirs(
                 continue;
             }
             if is_legacy_asset_dir_name(&name_s) {
-                if let Some((media_files, _)) = inspect_legacy_asset_dir(&path, &empty_protected) {
-                    let unref_in_dir = media_files
-                        .iter()
-                        .filter(|p| !referenced_real.contains(*p))
-                        .count();
-                    unreferenced_files += unref_in_dir;
+                if let Some((media_files, _)) = inspect_legacy_asset_dir(&path, &empty_protected)
+                    && media_files.iter().all(|p| referenced_real.contains(p))
+                {
                     legacy_dirs.insert(rel_str);
                 }
                 // Do not descend into a legacy asset dir again to avoid double-counting nested subdirs.
@@ -1176,7 +1178,7 @@ fn discover_legacy_asset_dirs(
         }
     }
 
-    (legacy_dirs.into_iter().collect(), unreferenced_files)
+    (legacy_dirs.into_iter().collect(), 0)
 }
 
 fn analyze_scattered_media(
@@ -1315,8 +1317,27 @@ fn analyze_scattered_media(
         }
     }
 
+    let scanned_note_set: BTreeSet<String> = tree::markdown_files(&root, config)
+        .into_iter()
+        .map(|p| p.as_str().to_owned())
+        .chain(open_documents.iter().map(|(p, _)| p.as_str().to_owned()))
+        .collect();
+    let (all_refs, _unreadable) =
+        super::vault::collect_workspace_media_references(&root, open_documents);
+    let protected_hidden_set: BTreeSet<String> = sources
+        .keys()
+        .filter(|src_rel| {
+            all_refs.get(*src_rel).is_some_and(|referrers| {
+                referrers
+                    .iter()
+                    .any(|note_rel| !scanned_note_set.contains(note_rel))
+            })
+        })
+        .cloned()
+        .collect();
+
     let (legacy_asset_dirs, unreferenced_asset_files) =
-        discover_legacy_asset_dirs(&root, &vault_prefix, &sources);
+        discover_legacy_asset_dirs(&root, &vault_prefix, &sources, &protected_hidden_set);
     let mut plan = MediaCollectPlan {
         vault_dir: vault_prefix.clone(),
         affected_notes: affected_notes.into_iter().collect(),
@@ -1350,6 +1371,7 @@ fn analyze_scattered_media(
         plan,
         sources,
         notes,
+        protected_by_hidden_notes: protected_hidden_set.into_iter().collect(),
     })
 }
 

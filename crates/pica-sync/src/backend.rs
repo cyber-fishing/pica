@@ -3,9 +3,11 @@
 //! - [`S3Backend`]: S3-compatible object storage (Cloudflare R2, Aliyun OSS, Tencent COS, MinIO, AWS S3) via AWS SigV4
 //! - [`WebDavBackend`]: WebDAV servers (Jianguoyun, Synology NAS, Nextcloud, Alist) over HTTPS Basic Auth
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use chrono::Utc;
@@ -40,6 +42,17 @@ pub trait SyncBackend: Send + Sync {
 
     /// Lists every object key starting with `prefix` (e.g. `"snapshots/"`, `"blobs/"`).
     fn list_prefix(&self, prefix: &str) -> SyncResult<Vec<String>>;
+
+    /// Lists every object key starting with `prefix` together with its stored byte
+    /// size from metadata (directory stat, S3 `<Size>`, or WebDAV `<getcontentlength>`),
+    /// avoiding full object downloads during garbage collection.
+    fn list_prefix_with_sizes(&self, prefix: &str) -> SyncResult<Vec<(String, u64)>> {
+        Ok(self
+            .list_prefix(prefix)?
+            .into_iter()
+            .map(|k| (k, 0))
+            .collect())
+    }
 
     /// Deletes `key` if it exists (idempotent no-op when already absent).
     fn delete_object(&self, key: &str) -> SyncResult<()>;
@@ -91,14 +104,30 @@ impl LocalDirBackend {
 
 impl SyncBackend for LocalDirBackend {
     fn put_object(&self, key: &str, bytes: &[u8]) -> SyncResult<()> {
+        static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
         let target = self.resolve(key)?;
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| SyncError::io(parent, e))?;
         }
         let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or("obj");
-        let tmp = target.with_file_name(format!(".{file_name}.pica-tmp"));
-        fs::write(&tmp, bytes).map_err(|e| SyncError::io(&tmp, e))?;
-        fs::rename(&tmp, &target).map_err(|e| SyncError::io(&target, e))?;
+        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = target.with_file_name(format!(
+            ".{file_name}.{}.{seq}.pica-tmp",
+            std::process::id()
+        ));
+        let write_res = (|| -> std::io::Result<()> {
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()
+        })();
+        if let Err(e) = write_res {
+            let _ = fs::remove_file(&tmp);
+            return Err(SyncError::io(&tmp, e));
+        }
+        if let Err(e) = fs::rename(&tmp, &target) {
+            let _ = fs::remove_file(&tmp);
+            return Err(SyncError::io(&target, e));
+        }
         Ok(())
     }
 
@@ -117,6 +146,14 @@ impl SyncBackend for LocalDirBackend {
     }
 
     fn list_prefix(&self, prefix: &str) -> SyncResult<Vec<String>> {
+        Ok(self
+            .list_prefix_with_sizes(prefix)?
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect())
+    }
+
+    fn list_prefix_with_sizes(&self, prefix: &str) -> SyncResult<Vec<(String, u64)>> {
         if !self.root.exists() {
             return Ok(Vec::new());
         }
@@ -149,13 +186,14 @@ impl SyncBackend for LocalDirBackend {
                             .collect::<Vec<_>>()
                             .join("/");
                         if rel_str.starts_with(norm_prefix) {
-                            out.push(rel_str);
+                            let size = entry.metadata().map_or(0, |m| m.len());
+                            out.push((rel_str, size));
                         }
                     }
                 }
             }
         }
-        out.sort();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(out)
     }
 
@@ -424,6 +462,14 @@ impl SyncBackend for S3Backend {
     }
 
     fn list_prefix(&self, prefix: &str) -> SyncResult<Vec<String>> {
+        Ok(self
+            .list_prefix_with_sizes(prefix)?
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect())
+    }
+
+    fn list_prefix_with_sizes(&self, prefix: &str) -> SyncResult<Vec<(String, u64)>> {
         let norm = prefix.trim_start_matches('/');
         let full_prefix = if self.prefix.is_empty() {
             norm.to_owned()
@@ -432,7 +478,7 @@ impl SyncBackend for S3Backend {
         } else {
             format!("{}/{norm}", self.prefix)
         };
-        let mut results = Vec::new();
+        let mut results: BTreeMap<String, u64> = BTreeMap::new();
         let mut continuation: Option<String> = None;
         loop {
             let mut query: Vec<(&str, &str)> = vec![("list-type", "2")];
@@ -450,12 +496,31 @@ impl SyncBackend for S3Backend {
                 )));
             }
             let xml = String::from_utf8_lossy(&body);
-            for raw_key in extract_xml_tags(&xml, "Key") {
-                let decoded = xml_unescape(&raw_key);
-                if let Some(stripped) = self.strip_prefix(&decoded)
-                    && stripped.starts_with(norm)
-                {
-                    results.push(stripped.to_owned());
+            let content_blocks = extract_xml_blocks(&xml, "Contents");
+            if content_blocks.is_empty() {
+                for raw_key in extract_xml_tags(&xml, "Key") {
+                    let decoded = xml_unescape(&raw_key);
+                    if let Some(stripped) = self.strip_prefix(&decoded)
+                        && stripped.starts_with(norm)
+                    {
+                        results.entry(stripped.to_owned()).or_insert(0);
+                    }
+                }
+            } else {
+                for block in content_blocks {
+                    let Some(raw_key) = extract_xml_tags(&block, "Key").into_iter().next() else {
+                        continue;
+                    };
+                    let size = extract_xml_tags(&block, "Size")
+                        .first()
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .unwrap_or(0);
+                    let decoded = xml_unescape(&raw_key);
+                    if let Some(stripped) = self.strip_prefix(&decoded)
+                        && stripped.starts_with(norm)
+                    {
+                        results.insert(stripped.to_owned(), size);
+                    }
                 }
             }
             let truncated = extract_xml_tags(&xml, "IsTruncated")
@@ -473,9 +538,7 @@ impl SyncBackend for S3Backend {
                 break;
             }
         }
-        results.sort();
-        results.dedup();
-        Ok(results)
+        Ok(results.into_iter().collect())
     }
 
     fn delete_object(&self, key: &str) -> SyncResult<()> {
@@ -633,9 +696,9 @@ impl WebDavBackend {
         Ok(())
     }
 
-    fn list_dir_recursive(&self, rel_dir: &str, out: &mut BTreeSet<String>) -> SyncResult<()> {
+    fn list_dir_recursive(&self, rel_dir: &str, out: &mut BTreeMap<String, u64>) -> SyncResult<()> {
         let url = format!("{}/", self.url_for_rel(rel_dir).trim_end_matches('/'));
-        let propfind_body = br#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"#;
+        let propfind_body = br#"<?xml version="1.0" encoding="utf-8"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getcontentlength/></d:prop></d:propfind>"#;
         let (status, body) = self.run_raw(
             "PROPFIND",
             &url,
@@ -678,7 +741,11 @@ impl WebDavBackend {
             if is_dir {
                 self.list_dir_recursive(trimmed, out)?;
             } else {
-                out.insert(trimmed.to_owned());
+                let size = extract_xml_tags(&resp_block, "getcontentlength")
+                    .first()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .unwrap_or(0);
+                out.insert(trimmed.to_owned(), size);
             }
         }
         Ok(())
@@ -731,12 +798,20 @@ impl SyncBackend for WebDavBackend {
     }
 
     fn list_prefix(&self, prefix: &str) -> SyncResult<Vec<String>> {
+        Ok(self
+            .list_prefix_with_sizes(prefix)?
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect())
+    }
+
+    fn list_prefix_with_sizes(&self, prefix: &str) -> SyncResult<Vec<(String, u64)>> {
         let norm = prefix.trim_matches('/');
-        let mut out = BTreeSet::new();
+        let mut out = BTreeMap::new();
         self.list_dir_recursive(norm, &mut out)?;
         Ok(out
             .into_iter()
-            .filter(|k| k.starts_with(prefix.trim_start_matches('/')))
+            .filter(|(k, _)| k.starts_with(prefix.trim_start_matches('/')))
             .collect())
     }
 
@@ -921,11 +996,21 @@ fn extract_xml_blocks(xml: &str, local_name: &str) -> Vec<String> {
 }
 
 /// Helper to check whether a relative path is safe to materialize inside a workspace.
+/// Rejects `..`, empty segments, and any intermediate or leaf symlink on disk so a
+/// malicious or accidental symlink inside `root` can never redirect writes outside `root`.
 pub(crate) fn validate_workspace_rel_path(root: &Path, rel: &str) -> SyncResult<PathBuf> {
     let clean = sanitize_key(rel)?;
-    let full = root.join(&clean);
-    if !full.starts_with(root) {
+    let mut cur = root.to_path_buf();
+    for seg in clean.split('/') {
+        cur.push(seg);
+        if let Ok(meta) = fs::symlink_metadata(&cur)
+            && meta.file_type().is_symlink()
+        {
+            return Err(SyncError::UnsafePath(rel.to_owned()));
+        }
+    }
+    if !cur.starts_with(root) {
         return Err(SyncError::UnsafePath(rel.to_owned()));
     }
-    Ok(full)
+    Ok(cur)
 }

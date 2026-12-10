@@ -30,6 +30,19 @@ pub enum HtmlPasteError {
     OutputTooLarge,
 }
 
+struct DomDropGuard(Handle);
+
+impl Drop for DomDropGuard {
+    fn drop(&mut self) {
+        let mut stack = vec![self.0.clone()];
+        while let Some(node) = stack.pop() {
+            if let Ok(mut children) = node.children.try_borrow_mut() {
+                stack.append(&mut *children);
+            }
+        }
+    }
+}
+
 /// Converts an HTML document or fragment to canonical Pica Markdown.
 ///
 /// Scripts, styles, comments, embedded documents and unsafe URLs are omitted.
@@ -45,8 +58,12 @@ pub fn html_to_markdown(html: &str) -> Result<String, HtmlPasteError> {
     }
     let dom = parse_document(markup5ever_rcdom::RcDom::default(), Default::default()).one(html);
     let root = dom.document;
-    let body = find_element(&root, "body").unwrap_or_else(|| root.clone());
-    let markdown = limit_output(render_block_children(&body, 0, false)?.trim().to_owned())?;
+    let _drop_guard = DomDropGuard(root.clone());
+    let raw = {
+        let body = find_element(&root, "body").unwrap_or_else(|| root.clone());
+        render_block_children(&body, 0, false)?
+    };
+    let markdown = limit_output(raw.trim().to_owned())?;
     Ok(markdown)
 }
 
@@ -744,6 +761,11 @@ mod tests {
             "</div>".repeat(MAX_DEPTH + 2)
         );
         assert_eq!(html_to_markdown(&nested), Err(HtmlPasteError::TooDeep));
+        let extreme_nested = format!("{}{}", "<div>".repeat(15_000), "</div>".repeat(15_000));
+        assert_eq!(
+            html_to_markdown(&extreme_nested),
+            Err(HtmlPasteError::TooDeep)
+        );
         assert_eq!(
             limit_output("x".repeat(MAX_MARKDOWN_BYTES + 1)),
             Err(HtmlPasteError::OutputTooLarge)

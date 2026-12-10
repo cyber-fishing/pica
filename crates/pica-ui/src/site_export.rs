@@ -726,7 +726,7 @@ pub(crate) fn prompt_output_folder<S: 'static>(
     tx: &mut Tx,
     root: PathBuf,
     config: WorkspaceConfig,
-    lens: impl for<'a> Fn(&'a mut S) -> &'a mut SiteExportFlow + 'static,
+    lens: impl for<'a> Fn(&'a mut S) -> Option<&'a mut SiteExportFlow> + 'static,
 ) {
     let options = FileDialogOptions {
         title: i18n::tr("site_export.choose_folder"),
@@ -734,7 +734,9 @@ pub(crate) fn prompt_output_folder<S: 'static>(
         ..FileDialogOptions::default()
     };
     tx.open_folder(options, move |state: &mut S, result, _| {
-        lens(state).on_output_picked(root, config, result.ok().flatten());
+        if let Some(flow) = lens(state) {
+            flow.on_output_picked(root, config, result.ok().flatten());
+        }
     });
 }
 

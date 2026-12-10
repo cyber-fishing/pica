@@ -894,18 +894,23 @@ fn collect_scattered_media_keep_originals_leaves_source_files_intact() {
 }
 
 #[test]
-fn collect_scattered_media_cleans_legacy_assets_dir_with_svg_ds_store_and_unreferenced_leftovers() {
+fn collect_scattered_media_cleans_legacy_assets_dir_with_svg_and_ds_store_while_preserving_unreferenced_photos()
+ {
     let (root, session, _doc) = workspace();
     let img = png(4, 4, [20, 80, 180, 255]);
     let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"></svg>";
 
-    // Legacy `assets/` with referenced PNG + SVG, unreferenced leftover PNG, and macOS junk!
+    // Legacy `assets/` with referenced PNG + SVG and macOS junk -> must disappear cleanly!
     std::fs::create_dir_all(root.path().join("assets/sub")).expect("mkdir assets");
     std::fs::write(root.path().join("assets/pic.png"), &img).expect("write png");
     std::fs::write(root.path().join("assets/diagram.svg"), svg).expect("write svg");
-    std::fs::write(root.path().join("assets/unused-old.png"), &img).expect("write unused");
     std::fs::write(root.path().join("assets/.DS_Store"), b"finder").expect("write ds_store");
     std::fs::write(root.path().join("assets/sub/._meta"), b"appledouble").expect("write junk");
+
+    // `media/` containing an unreferenced user photo -> MUST NEVER be deleted without import!
+    std::fs::create_dir_all(root.path().join("media")).expect("mkdir media");
+    std::fs::write(root.path().join("media/unreferenced-photo.png"), &img)
+        .expect("write unref photo");
 
     // Mixed non-asset directory containing a Markdown note + unreferenced PNG -> MUST stay untouched!
     std::fs::create_dir_all(root.path().join("mixed")).expect("mkdir mixed");
@@ -923,7 +928,7 @@ fn collect_scattered_media_cleans_legacy_assets_dir_with_svg_ds_store_and_unrefe
     assert_eq!(plan.total_files, 2, "PNG + SVG both detected");
     assert_eq!(plan.images, 2);
     assert_eq!(plan.legacy_asset_dirs, vec!["assets"]);
-    assert_eq!(plan.unreferenced_asset_files, 1);
+    assert_eq!(plan.unreferenced_asset_files, 0);
 
     let report = collect_scattered_media(
         root.path(),
@@ -938,7 +943,11 @@ fn collect_scattered_media_cleans_legacy_assets_dir_with_svg_ds_store_and_unrefe
     assert_eq!(report.rewritten_links, 2);
     assert!(
         !root.path().join("assets").exists(),
-        "assets/ with SVG, unreferenced media, and .DS_Store must completely disappear"
+        "assets/ whose files were 100% migrated + .DS_Store must completely disappear"
+    );
+    assert!(
+        root.path().join("media/unreferenced-photo.png").is_file(),
+        "unreferenced user photo in media/ must never be destroyed"
     );
     assert!(root.path().join("mixed/doc.md").is_file());
     assert!(root.path().join("mixed/unused.png").is_file());
@@ -947,10 +956,9 @@ fn collect_scattered_media_cleans_legacy_assets_dir_with_svg_ds_store_and_unrefe
     assert!(updated.contains(".pica-assets/images/pica-") && updated.contains(".svg"));
     assert!(!updated.contains("(assets/"));
 
-    // Lingering empty / unreferenced-only `images/` folder after prior consolidation is also cleaned!
+    // Lingering empty / OS-junk-only `images/` folder after prior consolidation is also cleaned!
     std::fs::create_dir_all(root.path().join("images")).expect("mkdir images");
     std::fs::write(root.path().join("images/.DS_Store"), b"finder").expect("write ds_store");
-    std::fs::write(root.path().join("images/leftover.png"), &img).expect("write leftover");
 
     let leftover_plan =
         plan_media_collection(root.path(), session.config(), crate::MANAGED_MEDIA_DIR, &[])
@@ -969,7 +977,6 @@ fn collect_scattered_media_cleans_legacy_assets_dir_with_svg_ds_store_and_unrefe
         false,
     )
     .expect("clean leftover");
-    assert_eq!(clean_report.cleaned_originals, 1);
     assert!(clean_report.removed_empty_dirs >= 1);
     assert!(!root.path().join("images").exists());
 
@@ -978,4 +985,65 @@ fn collect_scattered_media_cleans_legacy_assets_dir_with_svg_ds_store_and_unrefe
             .expect("final plan");
     assert!(final_plan.is_empty());
     assert!(!final_plan.has_cleanup_work());
+}
+
+#[test]
+fn gc_media_vault_protects_gitignored_notes_frontmatter_covers_and_html_srcset() {
+    let (root, session, _doc) = workspace();
+    let store = AssetStore::new(root.path(), crate::MANAGED_MEDIA_DIR).expect("store");
+    let note_wp = sandbox::resolve(root.path(), "public.md").expect("wp");
+
+    let img_ignored = store
+        .import_bytes(&note_wp, &png(3, 3, [10, 20, 30, 255]))
+        .expect("import 1");
+    let img_frontmatter = store
+        .import_bytes(&note_wp, &png(3, 3, [40, 50, 60, 255]))
+        .expect("import 2");
+    let img_srcset = store
+        .import_bytes(&note_wp, &png(3, 3, [70, 80, 90, 255]))
+        .expect("import 3");
+    let img_orphan = store
+        .import_bytes(&note_wp, &png(3, 3, [110, 120, 130, 255]))
+        .expect("import 4");
+
+    // `.gitignore` excludes `private/` and `.secret.md` is dot-hidden!
+    std::fs::write(root.path().join(".gitignore"), "private/\n").expect("gitignore");
+    std::fs::create_dir_all(root.path().join("private")).expect("mkdir private");
+    std::fs::write(
+        root.path().join("private/diary.md"),
+        format!("![私密图](../{})\n", img_ignored.path.as_str()),
+    )
+    .expect("write diary");
+    std::fs::write(
+        root.path().join(".secret.md"),
+        format!(
+            "---\ncover: \"{}\"\n---\n\n# 隐藏草稿\n",
+            img_frontmatter.path.as_str()
+        ),
+    )
+    .expect("write secret");
+    std::fs::write(
+        root.path().join("public.md"),
+        format!(
+            "<img srcset=\"{} 1x, {} 2x\" alt=\"响应式\">\n",
+            img_srcset.path.as_str(),
+            img_srcset.path.as_str()
+        ),
+    )
+    .expect("write public");
+
+    let gc = gc_media_vault(
+        root.path(),
+        session.config(),
+        crate::MANAGED_MEDIA_DIR,
+        &[],
+        0,
+        false,
+    )
+    .expect("gc");
+    assert_eq!(gc.removed_files, 1);
+    assert_eq!(gc.removed_paths, vec![img_orphan.path.as_str()]);
+    assert!(root.path().join(img_ignored.path.as_str()).is_file());
+    assert!(root.path().join(img_frontmatter.path.as_str()).is_file());
+    assert!(root.path().join(img_srcset.path.as_str()).is_file());
 }

@@ -277,14 +277,14 @@ fn write_children(
     Some(())
 }
 
-#[allow(
-    clippy::expect_used,
-    reason = "records are private and written by write_children"
-)]
 fn decode(words: &[u16]) -> Box<[GreenChild]> {
-    read_children(words)
-        .expect("valid packed Markdown block")
-        .into_boxed_slice()
+    match read_children(words) {
+        Some(children) => children.into_boxed_slice(),
+        None => {
+            debug_assert!(false, "corrupt packed Markdown block");
+            Box::new([])
+        }
+    }
 }
 
 fn read_children(words: &[u16]) -> Option<Vec<GreenChild>> {

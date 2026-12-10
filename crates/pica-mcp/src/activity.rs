@@ -41,6 +41,8 @@ pub struct AgentChange {
     pub saved: bool,
     /// Whether this edit was applied in-memory-only awaiting inline Keep/Revert confirmation.
     pub in_memory_only: bool,
+    /// Whether the target buffer already had unsaved user edits before this Agent transaction.
+    pub was_dirty_before: bool,
     /// A visible post-commit save failure. The transaction remains in memory.
     pub save_error: Option<String>,
 }
@@ -53,6 +55,7 @@ impl AgentChange {
         edits: &[TextEdit],
         before_slices: Vec<String>,
         in_memory_only: bool,
+        was_dirty_before: bool,
         save_error: Option<String>,
     ) -> Self {
         Self {
@@ -63,6 +66,7 @@ impl AgentChange {
             edits: edit_ranges(edits, before_slices),
             saved: !in_memory_only && save_error.is_none(),
             in_memory_only,
+            was_dirty_before,
             save_error,
         }
     }
@@ -84,6 +88,7 @@ impl AgentChange {
             edits: edit_ranges(edits, before_slices),
             saved: save_error.is_none(),
             in_memory_only: false,
+            was_dirty_before: false,
             save_error,
         }
     }

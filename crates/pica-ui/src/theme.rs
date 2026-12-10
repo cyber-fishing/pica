@@ -743,6 +743,9 @@ pub(crate) fn resolve_color_spec(raw: &str, theme: WorkbenchTheme) -> Option<Col
 #[must_use]
 pub(crate) fn parse_hex_color(s: &str) -> Option<Color> {
     let h = s.strip_prefix('#')?;
+    if !h.is_ascii() {
+        return None;
+    }
     let decode = |u: u8| -> f32 {
         let c = f32::from(u) / 255.0;
         if c <= 0.04045 {
@@ -1040,5 +1043,14 @@ mod tests {
             assert!(theme.heading_style(1).size > theme.heading_style(2).size);
             assert!(theme.heading_style(2).size > theme.body.size);
         }
+    }
+
+    #[test]
+    fn parse_hex_color_rejects_multibyte_utf8_without_panicking() {
+        assert_eq!(parse_hex_color("#中"), None);
+        assert_eq!(parse_hex_color("#中文"), None);
+        assert_eq!(parse_hex_color("#a中"), None);
+        assert!(parse_hex_color("#f0a").is_some());
+        assert!(parse_hex_color("#ff00aa").is_some());
     }
 }

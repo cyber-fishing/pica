@@ -117,6 +117,56 @@ pub(crate) fn markdown_files(root: &Path, config: &WorkspaceConfig) -> Vec<Works
     markdown_files_cancellable(root, config, &ScanCancel::new())
 }
 
+/// Every user Markdown file in `root`, including `.gitignore`-ignored and
+/// dot-prefixed notes, while pruning `.git`, `.pica-*`, `node_modules`, and
+/// `target` directories. Used by Media Vault reference auditing so ignored or
+/// hidden notes always protect their media assets from orphan GC.
+pub(crate) fn all_user_markdown_files(root: &Path) -> Vec<WorkspacePath> {
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .standard_filters(false)
+        .follow_links(false)
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            let Some(name) = entry.file_name().to_str() else {
+                return false;
+            };
+            let lower = name.to_ascii_lowercase();
+            if name == ".git"
+                || lower.starts_with(".pica-")
+                || lower == "node_modules"
+                || lower == "target"
+            {
+                return false;
+            }
+            true
+        });
+    let mut files: Vec<WorkspacePath> = builder
+        .build()
+        .flatten()
+        .filter(|entry| entry.depth() > 0)
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?;
+            if !is_markdown_name(name) {
+                return None;
+            }
+            if classify(root, entry.path(), entry.file_type()?, name)? != EntryKind::Markdown {
+                return None;
+            }
+            let relative = entry.path().strip_prefix(root).ok()?;
+            let parts: Option<Vec<&str>> = relative
+                .components()
+                .map(|c| c.as_os_str().to_str())
+                .collect();
+            Some(WorkspacePath::from_normalized(parts?.join("/")))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
 pub(crate) fn markdown_files_cancellable(
     root: &Path,
     config: &WorkspaceConfig,

@@ -116,6 +116,31 @@ impl Endpoint {
     pub fn lock_path(&self) -> PathBuf {
         self.directory.join("desktop.lock")
     }
+
+    /// Probes whether a live primary desktop currently holds the exclusive
+    /// kernel `flock` on [`Self::lock_path`].
+    #[must_use]
+    #[cfg(unix)]
+    pub fn is_primary_running(&self) -> bool {
+        let Ok(file) = File::open(self.lock_path()) else {
+            return false;
+        };
+        match rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockShared) {
+            Ok(()) => {
+                let _ = rustix::fs::flock(&file, rustix::fs::FlockOperation::Unlock);
+                false
+            }
+            Err(rustix::io::Errno::WOULDBLOCK) => true,
+            Err(_) => false,
+        }
+    }
+
+    /// Non-Unix stub for [`Self::is_primary_running`].
+    #[must_use]
+    #[cfg(not(unix))]
+    pub fn is_primary_running(&self) -> bool {
+        false
+    }
 }
 
 /// The acquired primary instance. Dropping it removes only its own endpoint.
@@ -218,6 +243,28 @@ impl SingleInstance {
         }
     }
 
+    /// Switches the underlying socket listener between non-blocking poll mode
+    /// and kernel-blocking accept mode (for dedicated background acceptor threads).
+    ///
+    /// # Errors
+    ///
+    /// Returns socket configuration failures.
+    pub fn set_nonblocking(&self, nonblocking: bool) -> Result<(), IpcError> {
+        self.listener.set_nonblocking(nonblocking)?;
+        Ok(())
+    }
+
+    /// Blocks until a peer connects to the socket (zero idle CPU on a dedicated
+    /// background acceptor thread).
+    ///
+    /// # Errors
+    ///
+    /// Returns socket accept failures.
+    pub fn accept_blocking(&self) -> Result<PendingConnection, IpcError> {
+        let (stream, _) = self.listener.accept()?;
+        Ok(PendingConnection { stream })
+    }
+
     /// The endpoint owned by this primary instance.
     #[must_use]
     pub fn endpoint(&self) -> &Endpoint {
@@ -229,6 +276,16 @@ impl SingleInstance {
 impl SingleInstance {
     /// Reports that no current-user transport is available on this target.
     pub fn acquire(_endpoint: Endpoint) -> Result<Option<Self>, IpcError> {
+        Err(IpcError::Unsupported)
+    }
+
+    /// Unsupported platform stub.
+    pub fn set_nonblocking(&self, _nonblocking: bool) -> Result<(), IpcError> {
+        Err(IpcError::Unsupported)
+    }
+
+    /// Unsupported platform stub.
+    pub fn accept_blocking(&self) -> Result<PendingConnection, IpcError> {
         Err(IpcError::Unsupported)
     }
 }

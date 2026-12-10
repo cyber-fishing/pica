@@ -242,7 +242,7 @@ pub(crate) fn diff_editorial_tokens(before: &str, after: &str) -> Vec<DiffOp> {
 }
 
 /// Process-wide store of active inline Agent changesets across all open documents.
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct InlineReviewStore {
     next_id: u64,
     generation: u64,
@@ -252,6 +252,13 @@ pub(crate) struct InlineReviewStore {
     /// Documents that had at least one `in_memory_only` Agent edit kept or pending
     /// and should be persisted when the user confirms Keep / Keep All.
     docs_pending_save: HashSet<DocumentId>,
+    /// Documents that already had unsaved user draft edits (or received manual user
+    /// edits while hunks were pending), so reverting Agent hunks never force-saves
+    /// the user's unsaved hand-written draft when autosave is off.
+    docs_had_user_draft: HashSet<DocumentId>,
+    /// Any disk-conflict or I/O errors encountered when persisting resolved documents,
+    /// drained by the workbench host so conflicts are surfaced rather than swallowed.
+    pending_save_errors: Vec<(DocumentId, pica_workspace::WorkspaceError)>,
 }
 
 impl InlineReviewStore {
@@ -292,12 +299,36 @@ impl InlineReviewStore {
         self.active_hunk_id
     }
 
+    /// Marks `doc_id` as having manual user edits alongside pending Agent hunks so
+    /// reverting an Agent hunk never auto-saves the user's unsaved draft without consent.
+    pub(crate) fn note_user_edit(&mut self, doc_id: DocumentId) {
+        if self.hunks.iter().any(|h| h.document == doc_id) {
+            self.docs_had_user_draft.insert(doc_id);
+        }
+    }
+
+    /// Drains any post-review disk save errors (such as `WorkspaceError::DiskChanged`)
+    /// so the UI host can surface conflict banners and error toasts cleanly.
+    pub(crate) fn take_save_errors(&mut self) -> Vec<(DocumentId, pica_workspace::WorkspaceError)> {
+        std::mem::take(&mut self.pending_save_errors)
+    }
+
     /// Records every non-noop edit from a committed [`AgentChange`], coalescing
     /// nested or enclosing re-edits from the same Agent on the same document so
     /// repeated rewrites collapse into one clean diff hunk.
     pub(crate) fn record_change(&mut self, workspace: &mut WorkspaceSession, change: &AgentChange) {
         if change.edits.is_empty() {
             return;
+        }
+        let had_existing_for_doc = self.hunks.iter().any(|h| h.document == change.document);
+        if !had_existing_for_doc {
+            if change.was_dirty_before {
+                self.docs_had_user_draft.insert(change.document);
+            } else {
+                self.docs_had_user_draft.remove(&change.document);
+            }
+        } else if change.was_dirty_before && !change.in_memory_only {
+            self.docs_had_user_draft.remove(&change.document);
         }
         let Some(doc) = workspace.document_mut(change.document) else {
             return;
@@ -424,6 +455,7 @@ impl InlineReviewStore {
         }
         self.hunks = remaining;
         self.docs_pending_save.remove(&doc_id);
+        self.docs_had_user_draft.remove(&doc_id);
         if self.hunks.len() != before {
             self.generation = self.generation.saturating_add(1);
             if self.active_hunk_id.is_none() {
@@ -653,13 +685,17 @@ impl InlineReviewStore {
                 .or_else(|| self.hunks.first())
                 .map(|h| h.id);
         }
-        // If this edit had already been saved on disk (`AutoApply`), save the revert too.
-        if !hunk.unsaved_in_memory {
-            let _ = workspace.save_document(hunk.document);
-        } else if !self.hunks.iter().any(|h| h.document == hunk.document) {
+        let had_user_draft = self.docs_had_user_draft.contains(&hunk.document);
+        let still_has_hunks = self.hunks.iter().any(|h| h.document == hunk.document);
+        if !still_has_hunks {
             self.docs_pending_save.remove(&hunk.document);
-            // If reverting restored the exact on-disk file, mark clean by saving or syncing.
-            let _ = workspace.save_document(hunk.document);
+            self.docs_had_user_draft.remove(&hunk.document);
+        }
+        // Only write to disk on revert if the Agent's edit had already been written to disk
+        // (`AutoApply`, `!hunk.unsaved_in_memory`), OR if all hunks on this doc were reverted
+        // AND the user did NOT have unsaved hand-written draft edits in the buffer!
+        if !hunk.unsaved_in_memory || (!still_has_hunks && !had_user_draft) {
+            self.try_save_document(workspace, hunk.document);
         }
         self.generation = self.generation.saturating_add(1);
         Ok(Some(hunk.document))
@@ -694,10 +730,13 @@ impl InlineReviewStore {
         }
         let count = target_hunks.len();
         let any_saved_on_disk = target_hunks.iter().any(|h| !h.unsaved_in_memory);
+        let had_user_draft = self.docs_had_user_draft.remove(&doc_id);
         let reverted = self.apply_reverts_for_doc(workspace, doc_id, target_hunks, timestamp);
         self.docs_pending_save.remove(&doc_id);
-        if reverted.is_ok() && (any_saved_on_disk || workspace.document(doc_id).is_some()) {
-            let _ = workspace.save_document(doc_id);
+        if reverted.is_ok()
+            && (any_saved_on_disk || (!had_user_draft && workspace.document(doc_id).is_some()))
+        {
+            self.try_save_document(workspace, doc_id);
         }
         if self.active_hunk_id.is_none() {
             self.active_hunk_id = self.hunks.first().map(|h| h.id);
@@ -794,8 +833,17 @@ impl InlineReviewStore {
 
     fn flush_saved_if_resolved(&mut self, workspace: &mut WorkspaceSession, doc_id: DocumentId) {
         let still_pending = self.hunks.iter().any(|h| h.document == doc_id);
-        if !still_pending && self.docs_pending_save.remove(&doc_id) {
-            let _ = workspace.save_document(doc_id);
+        if !still_pending {
+            let had_user_draft = self.docs_had_user_draft.remove(&doc_id);
+            if self.docs_pending_save.remove(&doc_id) && !had_user_draft {
+                self.try_save_document(workspace, doc_id);
+            }
+        }
+    }
+
+    fn try_save_document(&mut self, workspace: &mut WorkspaceSession, doc_id: DocumentId) {
+        if let Err(err) = workspace.save_document(doc_id) {
+            self.pending_save_errors.push((doc_id, err));
         }
     }
 
@@ -1062,5 +1110,95 @@ mod tests {
                 DiffOp::Insert("leaps".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn reverting_agent_hunk_never_force_saves_preexisting_user_draft_and_surfaces_conflicts() {
+        let (dir, mut mcp) = setup_live(&[("notes.md", "# Title\n\nBody.\n")]);
+        let mut store = InlineReviewStore::default();
+
+        // Open the document and simulate an unsaved user draft edit before Agent touches it.
+        let rel = mcp.workspace().resolve("notes.md").unwrap();
+        let doc_id = mcp.workspace_mut().open_document(&rel).unwrap();
+        {
+            let doc = mcp.workspace_mut().document_mut(doc_id).unwrap();
+            let rev = doc.revision();
+            let user_tx = Transaction::new(vec![TextEdit::insert(
+                BufferOffset::new(0),
+                "DRAFT HEADER\n",
+            )])
+            .with_origin(TransactionOrigin::User)
+            .with_undo_policy(UndoPolicy::Boundary);
+            doc.commit(None, &user_tx, Some(rev), Timestamp::from_millis(10))
+                .unwrap();
+            assert!(doc.is_dirty());
+        }
+
+        // Agent edits in InlineReview (`in_memory_only`) mode while user draft is still unsaved.
+        let read = mcp
+            .execute_command("agent", "doc_read", json!({ "path": "notes.md" }), None)
+            .unwrap();
+        let rev1 = read["revision"].as_u64().unwrap();
+        mcp.execute_command(
+            "agent",
+            "doc_apply_edits",
+            json!({
+                "path": "notes.md",
+                "expected_revision": rev1,
+                "edits": [{"range": {"start": 22, "end": 27}, "replacement": "Agent body."}]
+            }),
+            Some(pica_mcp::WriteMode::InlineReview),
+        )
+        .unwrap();
+        for c in mcp.take_agent_changes() {
+            assert!(c.was_dirty_before);
+            store.record_change(mcp.workspace_mut(), &c);
+        }
+
+        // User reverts Agent hunk: disk MUST NOT be overwritten with the unsaved "DRAFT HEADER"!
+        store
+            .revert_file(mcp.workspace_mut(), doc_id, Timestamp::from_millis(20))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("notes.md")).unwrap(),
+            "# Title\n\nBody.\n",
+            "reverting Agent edit must never silently write user's unsaved draft to disk"
+        );
+        assert!(mcp.workspace().document(doc_id).unwrap().is_dirty());
+        assert_eq!(
+            mcp.workspace().document(doc_id).unwrap().text().to_string(),
+            "DRAFT HEADER\n# Title\n\nBody.\n"
+        );
+
+        // Save cleanly, apply another InlineReview edit, mutate disk externally, and click Keep:
+        // `take_save_errors()` must capture the `DiskChanged` conflict rather than swallowing it!
+        mcp.workspace_mut().save_document(doc_id).unwrap();
+        let read2 = mcp
+            .execute_command("agent", "doc_read", json!({ "path": "notes.md" }), None)
+            .unwrap();
+        let rev2 = read2["revision"].as_u64().unwrap();
+        mcp.execute_command(
+            "agent",
+            "doc_apply_edits",
+            json!({
+                "path": "notes.md",
+                "expected_revision": rev2,
+                "edits": [{"range": {"start": 0, "end": 12}, "replacement": "CLEAN HEADER"}]
+            }),
+            Some(pica_mcp::WriteMode::InlineReview),
+        )
+        .unwrap();
+        for c in mcp.take_agent_changes() {
+            assert!(!c.was_dirty_before);
+            store.record_change(mcp.workspace_mut(), &c);
+        }
+        std::fs::write(dir.path().join("notes.md"), "EXTERNAL DISK EDIT\n").unwrap();
+        assert_eq!(store.keep_file(mcp.workspace_mut(), doc_id), 1);
+        let errs = store.take_save_errors();
+        assert_eq!(errs.len(), 1);
+        assert!(matches!(
+            errs[0].1,
+            pica_workspace::WorkspaceError::DiskChanged { .. }
+        ));
     }
 }

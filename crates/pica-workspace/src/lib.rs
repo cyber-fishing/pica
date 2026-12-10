@@ -66,8 +66,8 @@ pub use fuzzy::{FuzzyMatch, RankedPath, fuzzy_match, rank_paths, rank_paths_canc
 pub use import::{ImportOutcome, ImportPlan, ImportRequest, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
 pub use inbox::{
     NoteMigrationReport, default_inbox_dir, extract_markdown_headings, extract_markdown_preview,
-    extract_markdown_title, migrate_note_to_workspace, next_quick_note_filename, resolve_inbox_dir,
-    suggest_note_filename, unique_target_rel_path,
+    extract_markdown_title, migrate_note_to_workspace, migrate_note_to_workspace_with_options,
+    next_quick_note_filename, resolve_inbox_dir, suggest_note_filename, unique_target_rel_path,
 };
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};
 pub use media::{MediaProbeError, MediaProber, ResolvedMedia};

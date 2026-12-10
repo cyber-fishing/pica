@@ -14,5 +14,6 @@ mod transport;
 pub use framing::{read_json, write_json};
 pub use protocol::{ClientKind, Handshake, PROTOCOL_VERSION, Request, Response};
 pub use transport::{
-    Endpoint, IpcClient, IpcConnection, IpcError, PendingConnection, SingleInstance,
+    Endpoint, IpcClient, IpcConnection, IpcError, MAX_HANDSHAKE_BYTES, MAX_MESSAGE_BYTES,
+    PendingConnection, SingleInstance,
 };

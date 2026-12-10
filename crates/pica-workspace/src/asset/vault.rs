@@ -21,6 +21,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use pica_buffer::{BufferMetadata, Rope};
+use pica_markdown::frontmatter::Frontmatter;
 use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -200,7 +201,7 @@ impl AssetLedger {
 
 /// Process-wide lock protecting atomic read-modify-write updates to `ledger.json`
 /// across concurrent background import threads.
-fn ledger_lock() -> &'static Mutex<()> {
+pub(super) fn ledger_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
@@ -301,14 +302,26 @@ pub fn scan_media_vault(
     vault_dir: &str,
     open_documents: &[(WorkspacePath, String)],
 ) -> Result<MediaVaultReport, WorkspaceError> {
+    let (report, _unreadable) =
+        scan_media_vault_internal(workspace_root, config, vault_dir, open_documents)?;
+    Ok(report)
+}
+
+fn scan_media_vault_internal(
+    workspace_root: &Path,
+    _config: &WorkspaceConfig,
+    vault_dir: &str,
+    open_documents: &[(WorkspacePath, String)],
+) -> Result<(MediaVaultReport, Vec<String>), WorkspaceError> {
     let root = std::fs::canonicalize(workspace_root)
         .map_err(|error| WorkspaceError::from_io(workspace_root, error))?;
     let vault_path = sandbox::resolve(&root, vault_dir)?;
     let vault_abs = sandbox::check_real(&root, &vault_path, Path::new(vault_path.as_str()))?;
     let vault_prefix = vault_path.as_str().trim_end_matches('/').to_owned();
 
-    // 1. Collect all referenced vault paths across every Markdown note using lossless CST.
-    let referenced = collect_workspace_media_references(&root, config, open_documents);
+    // 1. Collect all referenced vault paths across EVERY user Markdown note (including
+    //    `.gitignore`-ignored and dot-prefixed notes) using lossless CST + Frontmatter.
+    let (referenced, unreadable_notes) = collect_workspace_media_references(&root, open_documents);
 
     // 2. Walk every media file under `vault_abs` (categorized `images/`, `audio/`, `video/`
     //    as well as any legacy flat files directly inside `vault_abs`).
@@ -317,7 +330,7 @@ pub fn scan_media_vault(
         ..MediaVaultReport::default()
     };
     if !vault_abs.is_dir() {
-        return Ok(report);
+        return Ok((report, unreadable_notes));
     }
 
     let _guard = ledger_lock()
@@ -407,7 +420,7 @@ pub fn scan_media_vault(
         let _ = ledger.save(&vault_abs);
     }
 
-    Ok(report)
+    Ok((report, unreadable_notes))
 }
 
 /// Garbage-collects unreferenced orphan media files from `vault_dir` that are
@@ -428,9 +441,19 @@ pub fn gc_media_vault(
     min_age_secs: u64,
     dry_run: bool,
 ) -> Result<MediaGcReport, WorkspaceError> {
-    let report = scan_media_vault(workspace_root, config, vault_dir, open_documents)?;
+    let (report, unreadable_notes) =
+        scan_media_vault_internal(workspace_root, config, vault_dir, open_documents)?;
     let root = std::fs::canonicalize(workspace_root)
         .map_err(|error| WorkspaceError::from_io(workspace_root, error))?;
+    if !unreadable_notes.is_empty() {
+        return Err(WorkspaceError::from_io(
+            root.join(&unreadable_notes[0]),
+            std::io::Error::other(format!(
+                "refusing media vault GC because {} Markdown note(s) could not be read",
+                unreadable_notes.len()
+            )),
+        ));
+    }
     let vault_path = sandbox::resolve(&root, vault_dir)?;
     let vault_abs = sandbox::check_real(&root, &vault_path, Path::new(vault_path.as_str()))?;
     let now_secs = now_unix_secs();
@@ -455,7 +478,7 @@ pub fn gc_media_vault(
         if !dry_run {
             let target_wp = sandbox::resolve(&root, &item.provenance.relative_path)?;
             let real = sandbox::check_real(&root, &target_wp, Path::new(target_wp.as_str()))?;
-            if real.is_file() {
+            if real.is_file() && trash::delete(&real).is_err() && real.is_file() {
                 std::fs::remove_file(&real)
                     .map_err(|error| WorkspaceError::from_io(&real, error))?;
             }
@@ -480,21 +503,22 @@ pub fn gc_media_vault(
     Ok(gc)
 }
 
-/// Walks every Markdown document (disk + unsaved open overlays) via the lossless
-/// `pica-markdown` CST and returns `target_workspace_rel_path -> set_of_note_paths`.
-fn collect_workspace_media_references(
+/// Walks every user Markdown document (disk + unsaved open overlays, ignoring
+/// `.gitignore` and dot-file hiding) via the lossless `pica-markdown` CST and
+/// returns `(target_workspace_rel_path -> set_of_note_paths, unreadable_notes)`.
+pub(crate) fn collect_workspace_media_references(
     root: &Path,
-    config: &WorkspaceConfig,
     open_documents: &[(WorkspacePath, String)],
-) -> BTreeMap<String, BTreeSet<String>> {
+) -> (BTreeMap<String, BTreeSet<String>>, Vec<String>) {
     let mut refs: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut unreadable_notes: Vec<String> = Vec::new();
     let open_map: BTreeMap<String, &str> = open_documents
         .iter()
         .map(|(path, text)| (path.as_str().to_owned(), text.as_str()))
         .collect();
 
     let mut all_notes: BTreeSet<WorkspacePath> =
-        tree::markdown_files(root, config).into_iter().collect();
+        tree::all_user_markdown_files(root).into_iter().collect();
     for (path, _) in open_documents {
         all_notes.insert(path.clone());
     }
@@ -506,12 +530,15 @@ fn collect_workspace_media_references(
             open_text
         } else {
             let Ok(real) = sandbox::check_real(root, &note, Path::new(note.as_str())) else {
+                unreadable_notes.push(note.as_str().to_owned());
                 continue;
             };
             let Ok(bytes) = std::fs::read(&real) else {
+                unreadable_notes.push(note.as_str().to_owned());
                 continue;
             };
             let Ok((decoded, _)) = BufferMetadata::decode(&bytes) else {
+                unreadable_notes.push(note.as_str().to_owned());
                 continue;
             };
             content_owned = decoded.to_string();
@@ -532,7 +559,7 @@ fn collect_workspace_media_references(
             }
         }
 
-        // B. Raw HTML `<img src=...>`, `<video src=...>`, `<audio src=...>`, `<source src=...>`
+        // B. Raw HTML `<img src=... srcset=...>`, `<video>`, `<audio>`, `<source>`, `<object>`, `<embed>`
         //    found exclusively inside CST `HtmlBlock` / `InlineHtml` nodes.
         for html_dest in collect_cst_html_media_destinations(&tree, &rope, source_text) {
             if let Some(resolved) = resolve_local_destination(&note, &html_dest) {
@@ -541,8 +568,67 @@ fn collect_workspace_media_references(
                     .insert(note.as_str().to_owned());
             }
         }
+
+        // C. YAML / TOML Frontmatter metadata (`cover:`, `image:`, `banner:`, `og_image:`, etc.).
+        for fm_dest in collect_cst_frontmatter_media_destinations(&tree, &rope) {
+            if let Some(resolved) = resolve_local_destination(&note, &fm_dest) {
+                refs.entry(resolved.as_str().to_owned())
+                    .or_default()
+                    .insert(note.as_str().to_owned());
+            }
+        }
     }
-    refs
+    (refs, unreadable_notes)
+}
+
+fn collect_cst_frontmatter_media_destinations(tree: &SyntaxTree, rope: &Rope) -> Vec<String> {
+    let mut out = Vec::new();
+    for block in tree.root().child_nodes() {
+        if block.kind() != SyntaxKind::Frontmatter {
+            continue;
+        }
+        let Some(fm) = Frontmatter::read(rope, &block) else {
+            continue;
+        };
+        if let Some(map) = fm.metadata() {
+            for value in map.values() {
+                collect_json_strings(value, &mut out);
+            }
+        }
+        // Fallback line scan in case YAML/TOML is mid-edit or contains unparseable syntax.
+        for line in fm.body.lines() {
+            let trimmed = line.trim();
+            let candidate = trimmed
+                .split_once(':')
+                .or_else(|| trimmed.split_once('='))
+                .map(|(_, rhs)| rhs.trim())
+                .or_else(|| trimmed.strip_prefix('-').map(str::trim));
+            if let Some(val) = candidate {
+                let unquoted = val.trim_matches('"').trim_matches('\'').trim();
+                if !unquoted.is_empty() {
+                    out.push(unquoted.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+fn collect_json_strings(value: &serde_json::Value, out: &mut Vec<String>) {
+    match value {
+        serde_json::Value::String(s) if !s.trim().is_empty() => out.push(s.trim().to_owned()),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_json_strings(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for val in map.values() {
+                collect_json_strings(val, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Extracts `src="..."` / `poster="..."` attribute values exclusively from CST
@@ -594,13 +680,25 @@ fn extract_html_media_attrs(html: &str, out: &mut Vec<String>) {
             .take_while(|c| c.is_ascii_alphanumeric())
             .map(|c| c.to_ascii_lowercase())
             .collect();
-        if !matches!(tag_name.as_str(), "img" | "video" | "audio" | "source") {
+        if !matches!(
+            tag_name.as_str(),
+            "img" | "video" | "audio" | "source" | "object" | "embed"
+        ) {
             continue;
         }
         let rest = &trimmed[tag_name.len()..];
-        for attr in ["src", "poster"] {
+        for attr in ["src", "poster", "data", "href"] {
             if let Some(val) = find_html_attr(rest, attr) {
                 out.push(val);
+            }
+        }
+        if let Some(srcset) = find_html_attr(rest, "srcset") {
+            for descriptor in srcset.split(',') {
+                if let Some(url) = descriptor.split_whitespace().next()
+                    && !url.is_empty()
+                {
+                    out.push(url.to_owned());
+                }
             }
         }
     }

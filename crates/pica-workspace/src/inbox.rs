@@ -23,7 +23,7 @@ use crate::asset::collect::{
     DestinationSpan, collect_destination_spans, resolve_local_wp, split_local_destination,
 };
 use crate::asset::{
-    AssetImportMeta, AssetOrigin, AssetStore, ImportHooks, gc_media_vault, is_importable_media_path,
+    AssetImportMeta, AssetOrigin, AssetStore, ImportHooks, is_importable_media_path,
 };
 use crate::error::WorkspaceError;
 use crate::session::WorkspaceConfig;
@@ -349,6 +349,31 @@ pub fn migrate_note_to_workspace(
     target_rel: &str,
     remove_source: bool,
 ) -> Result<NoteMigrationReport, WorkspaceError> {
+    migrate_note_to_workspace_with_options(
+        source_root,
+        source_rel,
+        markdown_override,
+        target_root,
+        target_rel,
+        remove_source,
+        remove_source,
+    )
+}
+
+/// Like [`migrate_note_to_workspace`], allowing callers to control separately
+/// whether orphaned vault assets inside `source_root/.pica-assets/` referenced
+/// by this note are cleaned up (`clean_source_vault` = `true` for Quick-Note
+/// Inbox, `false` when moving a standalone `SingleFile` out of an arbitrary user
+/// folder such as `~/Desktop`).
+pub fn migrate_note_to_workspace_with_options(
+    source_root: &Path,
+    source_rel: &str,
+    markdown_override: Option<&str>,
+    target_root: &Path,
+    target_rel: &str,
+    remove_source: bool,
+    clean_source_vault: bool,
+) -> Result<NoteMigrationReport, WorkspaceError> {
     let canonical_source_root = std::fs::canonicalize(source_root)
         .map_err(|source| WorkspaceError::from_io(source_root, source))?;
     std::fs::create_dir_all(target_root)
@@ -358,8 +383,16 @@ pub fn migrate_note_to_workspace(
 
     let source_wp = sandbox::resolve(&canonical_source_root, source_rel)?;
     let target_wp = sandbox::resolve(&canonical_target_root, target_rel)?;
-    let source_abs = canonical_source_root.join(source_wp.as_str());
-    let target_abs = canonical_target_root.join(target_wp.as_str());
+    let source_abs = sandbox::check_real(
+        &canonical_source_root,
+        &source_wp,
+        Path::new(source_wp.as_str()),
+    )?;
+    let target_abs = sandbox::check_real(
+        &canonical_target_root,
+        &target_wp,
+        Path::new(target_wp.as_str()),
+    )?;
 
     if target_abs.exists() {
         return Err(WorkspaceError::AlreadyExists { path: target_abs });
@@ -386,6 +419,8 @@ pub fn migrate_note_to_workspace(
 
     // Deduplicate imports per distinct canonical source file inside this migration.
     let mut imported_cache: BTreeMap<PathBuf, String> = BTreeMap::new();
+    let mut source_vault_media_rels: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut migrated_media = 0usize;
     let mut deduplicated_media = 0usize;
@@ -397,11 +432,19 @@ pub fn migrate_note_to_workspace(
         let Some(media_wp) = resolve_local_wp(&source_wp, path_part) else {
             continue;
         };
-        let media_abs = canonical_source_root.join(media_wp.as_str());
-        if !media_abs.is_file() || !is_importable_media_path(&media_abs) {
+        let Ok(canonical_media) = sandbox::check_real(
+            &canonical_source_root,
+            &media_wp,
+            Path::new(media_wp.as_str()),
+        ) else {
+            continue;
+        };
+        if !canonical_media.is_file() || !is_importable_media_path(&canonical_media) {
             continue;
         }
-        let canonical_media = std::fs::canonicalize(&media_abs).unwrap_or(media_abs);
+        if crate::is_managed_media_rel(media_wp.as_str()) {
+            source_vault_media_rels.insert(media_wp.as_str().to_owned());
+        }
         let dest_for_target = if let Some(cached_dest) = imported_cache.get(&canonical_media) {
             cached_dest.clone()
         } else {
@@ -457,17 +500,40 @@ pub fn migrate_note_to_workspace(
         if source_abs.exists() && std::fs::remove_file(&source_abs).is_ok() {
             removed_source = true;
         }
-        if canonical_source_root.join(MANAGED_MEDIA_DIR).is_dir()
-            && let Ok(gc) = gc_media_vault(
+        let source_vault_abs = canonical_source_root.join(MANAGED_MEDIA_DIR);
+        if clean_source_vault
+            && !source_vault_media_rels.is_empty()
+            && source_vault_abs.is_dir()
+            && let Ok(report) = crate::scan_media_vault(
                 &canonical_source_root,
                 &WorkspaceConfig::default(),
                 MANAGED_MEDIA_DIR,
                 &[],
-                0,
-                false,
             )
         {
-            cleaned_source_orphans = gc.removed_files;
+            let mut removed_ids = std::collections::BTreeSet::new();
+            for item in &report.items {
+                if item.referenced_by.is_empty()
+                    && source_vault_media_rels.contains(&item.provenance.relative_path)
+                    && let Ok(wp) =
+                        sandbox::resolve(&canonical_source_root, &item.provenance.relative_path)
+                    && let Ok(real) =
+                        sandbox::check_real(&canonical_source_root, &wp, Path::new(wp.as_str()))
+                    && real.is_file()
+                    && (trash::delete(&real).is_ok() || std::fs::remove_file(&real).is_ok())
+                {
+                    removed_ids.insert(item.provenance.asset_id.clone());
+                    cleaned_source_orphans += 1;
+                }
+            }
+            if !removed_ids.is_empty() {
+                let mut ledger = crate::AssetLedger::load(&source_vault_abs);
+                ledger.entries.retain(|id, entry| {
+                    !removed_ids.contains(id)
+                        && canonical_source_root.join(&entry.relative_path).is_file()
+                });
+                let _ = ledger.save(&source_vault_abs);
+            }
         }
     }
 

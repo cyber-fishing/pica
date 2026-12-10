@@ -52,6 +52,25 @@ fn map_mode(mode: ModeArg) -> WriteMode {
     }
 }
 
+fn is_desktop_genuinely_absent(ipc_dir: Option<&Path>, err: &IpcError) -> bool {
+    if let Ok(endpoint) = resolve_endpoint(ipc_dir)
+        && endpoint.is_primary_running()
+    {
+        return false;
+    }
+    match err {
+        IpcError::Io(io_err) => !matches!(
+            io_err.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ),
+        IpcError::Unsupported => true,
+        IpcError::Protocol(_)
+        | IpcError::FrameTooLarge { .. }
+        | IpcError::VersionMismatch { .. }
+        | IpcError::Remote { .. } => false,
+    }
+}
+
 fn send_live_command(
     ipc_dir: Option<&Path>,
     workspace: Option<PathBuf>,
@@ -193,7 +212,13 @@ fn dispatch_live_or_headless(
                     "`{command}` with --live requires --revision <REV> from `pica doc read --json`"
                 )));
             }
-            Err(LiveDispatchError::Offline(err)) if conn.live => return Err(CliError::Ipc(err)),
+            Err(LiveDispatchError::Offline(err)) => {
+                if conn.live || !is_desktop_genuinely_absent(conn.ipc_dir.as_deref(), &err) {
+                    return Err(CliError::Ipc(err));
+                }
+                let data = run_headless_command(conn, command, args)?;
+                return Ok((data, false));
+            }
             _ => {
                 let data = run_headless_command(conn, command, args)?;
                 return Ok((data, false));
@@ -210,7 +235,7 @@ fn dispatch_live_or_headless(
     ) {
         Ok(data) => Ok((data, true)),
         Err(LiveDispatchError::Offline(err)) => {
-            if conn.live {
+            if conn.live || !is_desktop_genuinely_absent(conn.ipc_dir.as_deref(), &err) {
                 Err(CliError::Ipc(err))
             } else {
                 let data = run_headless_command(conn, command, args)?;
@@ -241,19 +266,54 @@ fn read_text_payload(
     input: &mut dyn BufRead,
     flag_hint: &str,
 ) -> Result<String, CliError> {
+    use std::io::Read as _;
+    let max_bytes = pica_ipc::MAX_MESSAGE_BYTES;
     if let Some(text) = inline {
+        if text.len() > max_bytes {
+            return Err(CliError::Usage(format!(
+                "input payload exceeds the {max_bytes}-byte limit"
+            )));
+        }
         return Ok(text.to_owned());
     }
     if let Some(path) = file {
-        return fs::read_to_string(path)
-            .map_err(|source| CliError::io(format!("reading {}", path.display()), source));
+        let mut f = fs::File::open(path)
+            .map_err(|source| CliError::io(format!("reading {}", path.display()), source))?;
+        let mut bytes = Vec::new();
+        (&mut f)
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|source| CliError::io(format!("reading {}", path.display()), source))?;
+        if bytes.len() > max_bytes {
+            return Err(CliError::Usage(format!(
+                "{} exceeds the {max_bytes}-byte payload limit",
+                path.display()
+            )));
+        }
+        return String::from_utf8(bytes).map_err(|err| {
+            CliError::io(
+                format!("decoding UTF-8 in {}", path.display()),
+                std::io::Error::new(std::io::ErrorKind::InvalidData, err),
+            )
+        });
     }
     if use_stdin {
-        let mut buf = String::new();
+        let mut bytes = Vec::new();
         input
-            .read_to_string(&mut buf)
+            .take(max_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
             .map_err(|source| CliError::io("reading stdin", source))?;
-        return Ok(buf);
+        if bytes.len() > max_bytes {
+            return Err(CliError::Usage(format!(
+                "stdin payload exceeds the {max_bytes}-byte limit"
+            )));
+        }
+        return String::from_utf8(bytes).map_err(|err| {
+            CliError::io(
+                "decoding UTF-8 from stdin",
+                std::io::Error::new(std::io::ErrorKind::InvalidData, err),
+            )
+        });
     }
     Err(CliError::Usage(format!(
         "provide {flag_hint}, --*-file, or --stdin"

@@ -386,11 +386,34 @@ impl WindowView<'_> {
     }
 }
 
+/// Process-wide monotonic wall-clock timestamp source in elapsed milliseconds,
+/// used by `UndoHistory` (`COALESCE_WINDOW = 1000ms`) so rapid typing coalesces
+/// within 1 second while pauses > 1s naturally start a new undo step.
+pub(crate) fn monotonic_now_timestamp() -> Timestamp {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static EPOCH: OnceLock<std::time::Instant> = OnceLock::new();
+    static LAST_MS: AtomicU64 = AtomicU64::new(1);
+    let epoch = EPOCH.get_or_init(std::time::Instant::now);
+    let elapsed = u64::try_from(epoch.elapsed().as_millis())
+        .unwrap_or(u64::MAX)
+        .max(1);
+    let mut prev = LAST_MS.load(Ordering::Relaxed);
+    loop {
+        let next = elapsed.max(prev);
+        match LAST_MS.compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return Timestamp::from_millis(next),
+            Err(actual) => prev = actual,
+        }
+    }
+}
+
 /// A mutable window-local editing view over the one shared workspace.
 pub(crate) struct WindowViewMut<'a> {
     pub(crate) workspace: &'a mut WorkspaceSession,
     pub(crate) window: &'a mut WindowState,
     next_timestamp: &'a mut u64,
+    inline_review: Option<&'a mut crate::agent_inline_review::InlineReviewStore>,
 }
 
 /// Routes declarative Rune handlers to the window that emitted the event.
@@ -493,6 +516,7 @@ impl WindowHost for WorkbenchState {
             workspace: &mut self.workspace,
             window,
             next_timestamp: &mut self.next_timestamp,
+            inline_review: Some(&mut self.app.inline_review),
         }))
     }
 }
@@ -636,11 +660,21 @@ impl WorkbenchState {
         &self.settings
     }
 
-    /// Allocates a strictly monotonic logical commit timestamp.
+    /// Allocates a strictly monotonic real-time millisecond commit timestamp.
     pub(crate) fn next_timestamp(&mut self) -> Timestamp {
-        let ts = Timestamp::from_millis(self.next_timestamp);
-        self.next_timestamp = self.next_timestamp.checked_add(1).unwrap_or(1);
-        ts
+        let now_ms = monotonic_now_timestamp().as_millis();
+        let ms = now_ms.max(self.next_timestamp);
+        self.next_timestamp = ms;
+        Timestamp::from_millis(ms)
+    }
+
+    /// Fast-forwards the logical clock floor in deterministic undo-coalescing unit tests.
+    #[cfg(test)]
+    pub(crate) fn advance_clock_for_tests(&mut self, delta_ms: u64) {
+        let now_ms = monotonic_now_timestamp()
+            .as_millis()
+            .max(self.next_timestamp);
+        self.next_timestamp = now_ms.saturating_add(delta_ms);
     }
 
     /// Opens a workspace over an isolated in-memory settings session, so tests
@@ -1182,7 +1216,7 @@ impl WorkbenchState {
             search_waker: _,
             settings: _,
             isolated: _,
-            app: _,
+            app,
         } = self;
         WindowViewMut {
             workspace,
@@ -1190,6 +1224,7 @@ impl WorkbenchState {
                 .get_mut(MAIN_WINDOW_KEY)
                 .unwrap_or_else(|| unreachable!("main window exists")),
             next_timestamp,
+            inline_review: Some(&mut app.inline_review),
         }
     }
 
@@ -1703,12 +1738,13 @@ impl WindowViewMut<'_> {
         match decision {
             Some(commands::SmartInput::Edit(tx)) => self.edit(|_, _| Some(tx)),
             Some(commands::SmartInput::MoveCaret(at)) => {
-                if let Some(doc) = self.workspace.document_mut(id)
-                    && let Some(pane) = doc.pane_mut(pane_id)
-                {
-                    pane.set_selections(SelectionSet::caret(at));
-                    self.sync_table_menu(id);
-                    return true;
+                if let Some(doc) = self.workspace.document_mut(id) {
+                    if let Some(pane) = doc.pane_mut(pane_id) {
+                        pane.set_selections(SelectionSet::caret(at));
+                        doc.break_undo_step();
+                        self.sync_table_menu(id);
+                        return true;
+                    }
                 }
                 false
             }
@@ -2135,6 +2171,9 @@ impl WindowViewMut<'_> {
             pane.set_selections(moved);
         }
         if changed {
+            if let Some(doc) = self.workspace.document_mut(id) {
+                doc.break_undo_step();
+            }
             self.sync_table_menu(id);
         }
         changed
@@ -2181,6 +2220,9 @@ impl WindowViewMut<'_> {
             pane.set_selections(selections);
         }
         if changed {
+            if let Some(doc) = self.workspace.document_mut(id) {
+                doc.break_undo_step();
+            }
             self.sync_table_menu(id);
         }
         changed
@@ -2449,6 +2491,9 @@ impl WindowViewMut<'_> {
         for dock_pane in self.window.sub.dock.panes.values_mut() {
             dock_pane.keep_preview(&doc_tab);
         }
+        if let Some(ref mut review) = self.inline_review {
+            review.note_user_edit(id);
+        }
         self.window.caret_blink_visible = true;
         self.window.caret_onscreen.set(true);
         self.sync_table_menu(id);
@@ -2521,9 +2566,10 @@ impl WindowViewMut<'_> {
     }
 
     fn timestamp(&mut self) -> Timestamp {
-        let timestamp = Timestamp::from_millis(*self.next_timestamp);
-        *self.next_timestamp = self.next_timestamp.checked_add(1).unwrap_or(1);
-        timestamp
+        let now_ms = monotonic_now_timestamp().as_millis();
+        let ms = now_ms.max(*self.next_timestamp);
+        *self.next_timestamp = ms;
+        Timestamp::from_millis(ms)
     }
 
     fn record_session_error(&mut self, error: SessionError) {
@@ -3000,5 +3046,48 @@ mod tests {
         ));
         assert!(state.tabs().is_empty());
         assert_eq!(state.workspace().open_documents().count(), 0);
+    }
+
+    #[test]
+    fn undo_splits_across_caret_relocations_and_time_gaps() {
+        let (temp, mut state) = workspace();
+        write(&temp, "note.md", "alpha\n\nbeta\n");
+        let id = state.open_markdown("note.md").unwrap();
+
+        // Type at start of document.
+        state.insert_text("123 ");
+        assert_eq!(
+            state.document_text(id).as_deref(),
+            Some("123 alpha\n\nbeta\n")
+        );
+
+        // Relocate caret via `select_buffer_range` (same path as mouse click / jump) and type again
+        // immediately within the same millisecond: must NOT coalesce with the earlier paragraph!
+        let end = pica_buffer::TextSource::end(state.workspace().document(id).unwrap().text());
+        assert!(state.select_buffer_range(end..end, false));
+        state.insert_text("gamma");
+        assert_eq!(
+            state.document_text(id).as_deref(),
+            Some("123 alpha\n\nbeta\ngamma")
+        );
+
+        assert!(state.undo());
+        assert_eq!(
+            state.document_text(id).as_deref(),
+            Some("123 alpha\n\nbeta\n"),
+            "single Cmd+Z after caret jump must only undo edits at the new location"
+        );
+
+        // Advance logical clock past the 1s coalesce window and type twice in separate bursts.
+        state.advance_clock_for_tests(1500);
+        state.insert_text("first ");
+        state.advance_clock_for_tests(1500);
+        state.insert_text("second");
+        assert!(state.undo());
+        assert_eq!(
+            state.document_text(id).as_deref(),
+            Some("123 alpha\n\nbeta\nfirst "),
+            "typing bursts separated by > 1s must form distinct undo steps"
+        );
     }
 }

@@ -402,6 +402,9 @@ impl AppSubsystems {
 
     /// Installs the Rune [`Waker`] into app-level background hosts.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
+        if let Some(ref ipc) = self.single_instance {
+            ipc.install_waker(waker.clone());
+        }
         self.islands.install_waker(waker.clone());
         self.github.set_waker(waker.clone());
         self.tray.install_waker(waker);
@@ -1047,7 +1050,7 @@ pub(crate) fn poll_all(
                 args,
                 client,
                 mode,
-                mut conn,
+                reply_tx,
             } => {
                 let result = handle_cli_command(
                     state,
@@ -1063,7 +1066,7 @@ pub(crate) fn poll_all(
                     Ok(data) => pica_ipc::Response::CommandResult { data },
                     Err((code, message)) => pica_ipc::Response::Error { code, message },
                 };
-                let _ = conn.respond(&response);
+                let _ = reply_tx.send(response);
             }
         }
     }
@@ -1381,16 +1384,18 @@ pub(crate) fn poll_all(
                                         pica_buffer::BufferOffset::ZERO..end,
                                         note.updated_text,
                                     ),
-                                ]);
+                                ])
+                                .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
                                 if doc
                                     .commit(
                                         pane_id,
                                         &tx_edit,
                                         Some(rev),
-                                        pica_buffer::Timestamp::from_millis(0),
+                                        crate::state::monotonic_now_timestamp(),
                                     )
                                     .is_ok()
                                 {
+                                    doc.break_undo_step();
                                     applied = true;
                                     // Preserve undo stack AND keep previously clean notes cleanly saved on disk!
                                     if !was_dirty {
@@ -2104,9 +2109,7 @@ pub(crate) fn poll_all(
         for event in window.sub.media_import.drain() {
             changed = true;
             if let ImportEvent::Finished(batch) = event {
-                let raw_ts = state.next_timestamp;
-                state.next_timestamp = state.next_timestamp.checked_add(1).unwrap_or(1);
-                let ts = pica_buffer::Timestamp::from_millis(raw_ts);
+                let ts = crate::state::monotonic_now_timestamp();
                 if let Some(doc) = state.workspace.document_mut(batch.document) {
                     match commit_imported_references(
                         doc,
@@ -4081,13 +4084,15 @@ pub(crate) fn dispatch_feishu_action(
                             pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
                                 pica_buffer::BufferOffset::ZERO..end,
                                 text,
-                            )]);
+                            )])
+                            .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
                         let _ = doc.commit(
                             Some(pane_id),
                             &edit,
                             Some(rev),
-                            pica_buffer::Timestamp::from_millis(0),
+                            crate::state::monotonic_now_timestamp(),
                         );
+                        doc.break_undo_step();
                     }
                 });
             }
@@ -4679,12 +4684,7 @@ fn start_site_export(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) 
         if finished.is_none() && outcome == SaveAllOutcome::Saved {
             let key = window_key.to_owned();
             prompt_output_folder(tx, root, config, move |host: &mut WorkbenchState| {
-                &mut host
-                    .windows
-                    .get_mut(&key)
-                    .unwrap_or_else(|| unreachable!("window exists"))
-                    .sub
-                    .site_export
+                host.windows.get_mut(&key).map(|w| &mut w.sub.site_export)
             });
         }
     }
@@ -5896,9 +5896,14 @@ pub(crate) fn restore_recovery_draft(
             let edit = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
                 pica_buffer::BufferOffset::ZERO..end,
                 draft.content.clone(),
-            )]);
-            let ts = pica_buffer::Timestamp::from_millis(0);
-            doc.commit(pane_id, &edit, Some(rev), ts).is_ok()
+            )])
+            .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
+            let ts = crate::state::monotonic_now_timestamp();
+            let ok = doc.commit(pane_id, &edit, Some(rev), ts).is_ok();
+            if ok {
+                doc.break_undo_step();
+            }
+            ok
         } else {
             false
         }
@@ -6684,13 +6689,19 @@ pub(crate) fn confirm_move_to_workspace(state: &mut WorkbenchState, window_key: 
     let target_rel =
         pica_workspace::unique_target_rel_path(&target_workspace, subfolder_trim, desired_filename);
 
-    match pica_workspace::migrate_note_to_workspace(
+    let is_quick_note = state
+        .windows
+        .get(window_key)
+        .is_some_and(|w| matches!(w.sub.session_mode, WindowSessionMode::QuickNote { .. }));
+
+    match pica_workspace::migrate_note_to_workspace_with_options(
         &source_root,
         &source_rel,
         None,
         &target_workspace,
         &target_rel,
         true,
+        is_quick_note,
     ) {
         Ok(report) => {
             if let Some(w) = state.windows.get_mut(window_key) {
@@ -8740,6 +8751,7 @@ pub(crate) fn handle_cli_command(
 }
 
 fn sync_windows_after_inline_review(state: &mut WorkbenchState, touched: &[DocumentId]) {
+    let save_errors = state.app.inline_review.take_save_errors();
     for window in state.windows.values_mut() {
         window.snapshot_cache.borrow_mut().clear();
         window.sub.files_panel.sync_open_documents(&state.workspace);
@@ -8749,6 +8761,26 @@ fn sync_windows_after_inline_review(state: &mut WorkbenchState, touched: &[Docum
                 .sub
                 .problems
                 .notify_document_changed(Some(doc_id), &state.workspace);
+        }
+        for (doc_id, err) in &save_errors {
+            let path_str = state
+                .workspace
+                .document_path(*doc_id)
+                .map(|p| p.as_str().to_owned());
+            if matches!(err, pica_workspace::WorkspaceError::DiskChanged { .. }) {
+                window.sub.autosave.mark_conflict(*doc_id);
+            }
+            window
+                .sub
+                .notifications
+                .show_document(pica_workbench::notices::NoticeDraft {
+                    document: Some(*doc_id),
+                    kind: pica_workbench::notices::NoticeKind::Save,
+                    severity: pica_workbench::notices::NoticeSeverity::Error,
+                    path: path_str,
+                    summary: crate::i18n::tr("save_state.failed"),
+                    detail: err.to_string(),
+                });
         }
     }
 }
