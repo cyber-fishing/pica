@@ -16,7 +16,6 @@ use crate::status_chrome::{STATUS_PROBLEMS_KEY, STATUS_REVIEW_KEY};
 use crate::window::INSPECTOR_TOGGLE_KEY;
 use crate::workbench_chrome::{
     ACTIVITY_FILES_KEY, ACTIVITY_PUBLISH_KEY, ACTIVITY_SEARCH_KEY, ACTIVITY_SETTINGS_KEY,
-    ACTIVITY_SYNC_KEY,
 };
 use crate::workbench_host::{ActiveSurface, SidebarTab};
 
@@ -67,11 +66,11 @@ fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
     let mut rt = boot(state, (1280.0, 800.0));
 
     // Activity Bar mounts strictly workspace-level navigation (Single Source of Truth:
-    // Outline lives in the right inspector; Problems & Review live in the status bar).
+    // Outline lives in the right inspector; Problems & Review live in the status bar;
+    // Backup & Sync is an official plugin that plugs directly into Settings).
     for key in [
         ACTIVITY_FILES_KEY,
         ACTIVITY_SEARCH_KEY,
-        ACTIVITY_SYNC_KEY,
         ACTIVITY_PUBLISH_KEY,
         ACTIVITY_SETTINGS_KEY,
     ] {
@@ -96,7 +95,7 @@ fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
         initial_inspector
     );
 
-    // Sidebar switches: Search -> Backup & Sync -> Publish -> Files.
+    // Sidebar switches: Search -> Publish -> Files (Backup & Sync lives in Settings).
     rt.click(ACTIVITY_SEARCH_KEY);
     rt.frame(1.0 / 60.0);
     assert_eq!(
@@ -104,14 +103,6 @@ fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
         SidebarTab::Search
     );
     assert!(has_key(&rt, crate::workspace_search::SEARCH_FIELD_KEY));
-
-    rt.click(ACTIVITY_SYNC_KEY);
-    rt.frame(1.0 / 60.0);
-    assert_eq!(
-        rt.state.windows[MAIN_WINDOW_KEY].sub.sidebar_tab,
-        SidebarTab::Sync
-    );
-    assert!(has_key(&rt, crate::sync_panel::SYNC_SIDEBAR_KEY));
 
     rt.click(ACTIVITY_PUBLISH_KEY);
     rt.frame(1.0 / 60.0);
@@ -326,8 +317,19 @@ fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
     );
     assert!(!has_key(&rt, STATUS_PROBLEMS_KEY));
     assert!(!has_key(&rt, ACTIVITY_PUBLISH_KEY));
-    // Core Backup & Sync stays available regardless of optional plugins.
-    assert!(has_key(&rt, ACTIVITY_SYNC_KEY));
+    // Backup & Sync dynamically plugs into Settings when enabled and disappears when disabled.
+    rt.click(ACTIVITY_SETTINGS_KEY);
+    rt.frame(1.0 / 60.0);
+    assert!(has_key(&rt, "settings-nav-backup"));
+    {
+        let w = rt.state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel
+            .set_plugin_enabled(plugin_ids::BACKUP_SYNC, false);
+        assert!(w.settings_panel.save());
+    }
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(!has_key(&rt, "settings-nav-backup"));
 }
 
 #[test]

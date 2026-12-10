@@ -87,6 +87,8 @@ pub mod ids {
     pub const MARKDOWN_CHECKS: &str = "markdown_checks";
     /// Note-embedded media import and playback.
     pub const NOTE_MEDIA: &str = "note_media";
+    /// Content-addressed automatic backup and 3-way workspace sync (`pica-sync`).
+    pub const BACKUP_SYNC: &str = "backup_sync";
     /// GitHub account, repository creation, and HTTPS auth.
     pub const GITHUB: &str = "github";
     /// Agent Review Center and live edit highlights.
@@ -122,7 +124,7 @@ impl PluginDescriptor {
     }
 }
 
-/// Complete catalog of all 15 bundled official plugins.
+/// Complete catalog of all 16 bundled official plugins.
 pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
     PluginDescriptor {
         id: ids::FORMATTER,
@@ -240,6 +242,15 @@ pub const OFFICIAL_PLUGINS: &[PluginDescriptor] = &[
         ],
     },
     PluginDescriptor {
+        id: ids::BACKUP_SYNC,
+        title_key: "settings.plugin_backup_sync",
+        description_key: "settings.plugin_backup_sync_description",
+        category: PluginCategory::Connections,
+        use_hint_key: "settings.plugin_backup_sync_use",
+        panels: &[],
+        actions: &[],
+    },
+    PluginDescriptor {
         id: ids::GITHUB,
         title_key: "settings.plugin_github",
         description_key: "settings.plugin_github_description",
@@ -319,8 +330,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_fifteen_official_plugins_have_valid_unique_ids_and_keys() {
-        assert_eq!(OFFICIAL_PLUGINS.len(), 15);
+    fn all_official_plugins_have_valid_unique_ids_and_keys() {
+        assert_eq!(OFFICIAL_PLUGINS.len(), 16);
         let mut ids = std::collections::BTreeSet::new();
         for plugin in OFFICIAL_PLUGINS {
             assert!(ids.insert(plugin.id), "duplicate plugin id {}", plugin.id);

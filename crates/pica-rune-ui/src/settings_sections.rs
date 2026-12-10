@@ -14,7 +14,7 @@ use pica_workbench::plugins::{OFFICIAL_PLUGINS, PluginCategory, ids as plugin_id
 use rune::{
     Color, El, InputMode, Orientation, ShortcutError, TextEdit, Tx, col, el, row, text, text_input,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, ShortcutRecorder, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, ShortcutRecorder};
 
 use crate::i18n::{text as tr_text, tr};
 use crate::keybindings::rune_shortcut_to_chord;
@@ -23,7 +23,7 @@ use crate::settings::{
 };
 use crate::theme::{WorkbenchTheme, focus_color};
 
-/// All ten Settings sections matching the Pica workbench.
+/// All Settings sections (core sections + plugin-contributed sections such as Backup & Sync).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum SettingsSection {
     /// Appearance (Light / Dark / System).
@@ -36,6 +36,8 @@ pub(crate) enum SettingsSection {
     Editor,
     /// File opening, autosave, and asset directory.
     Files,
+    /// Content-addressed automatic backup & sync (contributed when `backup_sync` plugin is enabled).
+    Backup,
     /// Bundled Pandoc / Typst export runtime health and publish status.
     Export,
     /// Customizable action keybindings (`rune_kit::ShortcutRecorder`).
@@ -51,18 +53,29 @@ pub(crate) enum SettingsSection {
 impl SettingsSection {
     /// Display order (Appearance & Typography first so above-the-fold controls
     /// remain immediately reachable when viewing all sections).
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Appearance,
         Self::Typography,
         Self::General,
         Self::Editor,
         Self::Files,
+        Self::Backup,
         Self::Export,
         Self::Keybindings,
         Self::Plugins,
         Self::Statistics,
         Self::About,
     ];
+
+    /// Dynamic visibility gate so official plugins contribute their own Settings
+    /// section only while enabled.
+    #[must_use]
+    pub(crate) fn is_visible_for(self, plugins: &pica_settings::PluginSettings) -> bool {
+        match self {
+            Self::Backup => plugins.enabled(plugin_ids::BACKUP_SYNC),
+            _ => true,
+        }
+    }
 
     /// Localized section title shown in the navigation rail and heading.
     #[must_use]
@@ -73,6 +86,7 @@ impl SettingsSection {
             Self::General => "settings.section_general",
             Self::Editor => "settings.section_editor",
             Self::Files => "settings.section_files",
+            Self::Backup => "settings.section_backup",
             Self::Export => "settings.section_export",
             Self::Keybindings => "keybindings.section_title",
             Self::Plugins => "settings.section_plugins",
@@ -90,6 +104,7 @@ impl SettingsSection {
             Self::General => "settings-nav-general",
             Self::Editor => "settings-nav-editor",
             Self::Files => "settings-nav-files",
+            Self::Backup => "settings-nav-backup",
             Self::Export => "settings-nav-export",
             Self::Keybindings => "settings-nav-keybindings",
             Self::Plugins => "settings-nav-plugins",
@@ -110,6 +125,9 @@ impl SettingsSection {
             Self::Editor => "editor markdown view live source wysiwyg 编辑器 视图 实时 源码",
             Self::Files => {
                 "files open click preview autosave delay assets folder 文件 自动保存 延迟 资源目录"
+            }
+            Self::Backup => {
+                "backup sync auto snapshot s3 webdav local encryption 备份 同步 自动备份 快照 加密"
             }
             Self::Export => {
                 "export publish pandoc typst pdf docx html runtime 导出 发布 网页 运行时 健康检查"
@@ -179,8 +197,9 @@ pub(crate) fn navigation_rail<S: 'static>(
         theme,
         move |host| all_lens(host).set_active_section(None),
     ));
+    let plugins = &panel.draft().plugins;
     for section in SettingsSection::ALL {
-        if !section.matches_query(query) {
+        if !section.is_visible_for(plugins) || !section.matches_query(query) {
             continue;
         }
         let sec_lens = Rc::clone(&lens);
@@ -809,6 +828,17 @@ pub(crate) fn plugins_section<S: 'static>(
             let expanded = panel.expanded_plugin() == Some(id);
 
             let mut right = row().items_center().gap(6.0);
+            if id == plugin_ids::BACKUP_SYNC && enabled {
+                let open_backup_lens = Rc::clone(&lens);
+                right = right.child(small_button(
+                    "settings-plugin-open-backup".to_owned(),
+                    tr("settings.plugin_open_backup_settings"),
+                    theme,
+                    move |host, _tx| {
+                        open_backup_lens(host).set_active_section(Some(SettingsSection::Backup));
+                    },
+                ));
+            }
             if has_config && enabled {
                 let expand_lens = Rc::clone(&lens);
                 right = right.child(small_button(
@@ -825,14 +855,17 @@ pub(crate) fn plugins_section<S: 'static>(
                 ));
             }
             right = right.child(
-                Switch::new(enabled)
-                    .label(plugin_name.clone())
-                    .hide_label()
-                    .on_toggle(move |host| {
+                crate::theme::pica_switch(
+                    enabled,
+                    plugin_name.clone(),
+                    false,
+                    false,
+                    theme,
+                    move |host| {
                         toggle_lens(host).set_plugin_enabled(id, !enabled);
-                    })
-                    .build(&theme.kit())
-                    .key(format!("settings-plugin-toggle-{id}")),
+                    },
+                )
+                .key(format!("settings-plugin-toggle-{id}")),
             );
 
             let mut card = col()

@@ -11,7 +11,7 @@ use pica_editor::{
     frontmatter_metadata, frontmatter_set_draft, frontmatter_summary, has_frontmatter,
 };
 use rune::{El, TextStyle, Tx, col, row, spacer, text};
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Switch};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize};
 
 use crate::i18n::{text as i18n_text, tr};
 use crate::theme::WorkbenchTheme;
@@ -159,13 +159,16 @@ pub(crate) fn frontmatter_card_view<S: 'static>(
 
     let status_badge = Badge::new(badge_label).variant(badge_variant).build(&kit);
 
-    let draft_switch = Switch::new(is_draft)
-        .label(tr("frontmatter.draft"))
-        .disabled(is_unknown)
-        .on_toggle_tx(move |s: &mut S, tx: &mut Tx| {
+    let draft_switch = crate::theme::pica_switch_tx(
+        is_draft,
+        tr("frontmatter.draft"),
+        true,
+        is_unknown,
+        theme,
+        move |s: &mut S, tx: &mut Tx| {
             on_toggle_draft(s, next_draft, tx);
-        })
-        .build(&kit);
+        },
+    );
 
     let edit_source_btn = Button::new(tr("frontmatter.edit_source"))
         .variant(ButtonVariant::GhostMuted)

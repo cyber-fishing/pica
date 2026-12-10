@@ -3201,7 +3201,7 @@ fn status_word_count_and_statistics_dashboard_pass_audit() {
 }
 
 #[test]
-fn audit_backup_and_sync_sidebar_dark_and_light() {
+fn audit_backup_and_sync_in_settings_dark_and_light() {
     let (_tmp, state) = make_audit_workspace(
         &[
             ("notes.md", "# 备份与同步测试\n\n内容寻址去重快照。\n"),
@@ -3213,9 +3213,11 @@ fn audit_backup_and_sync_sidebar_dark_and_light() {
     let mut rt = boot_strict(state, (1280.0, 820.0), true);
     rt.frame(1.0 / 60.0);
 
-    // Open Backup & Sync sidebar via Activity Bar (zero Git sidebar exists).
-    rt.click(crate::workbench_chrome::ACTIVITY_SYNC_KEY);
-    for _ in 0..20 {
+    // Open Settings -> Backup & Sync (dynamically plugged in by the official `backup_sync` plugin).
+    rt.click(crate::workbench_chrome::ACTIVITY_SETTINGS_KEY);
+    rt.frame(1.0 / 60.0);
+    rt.click("settings-nav-backup");
+    for _ in 0..30 {
         rt.frame(1.0 / 60.0);
         if rt
             .elements()
@@ -3229,19 +3231,25 @@ fn audit_backup_and_sync_sidebar_dark_and_light() {
     assert!(
         rt.elements()
             .iter()
-            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-config-form")),
-        "unconfigured workspace must show Backup & Sync setup form"
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-auto-backup-switch")),
+        "Backup & Sync Settings section must expose automatic background backup switch"
     );
-    audit_runtime(&rt).assert_clean("sync-panel-setup-dark");
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.key.as_deref() == Some("sync-config-form")),
+        "unconfigured workspace must show Backup & Sync setup form inside Settings"
+    );
+    audit_runtime(&rt).assert_clean("sync-settings-setup-dark");
 
-    // Switch through WebDAV & LocalDir tabs + toggle E2EE and audit Light mode too.
+    // Switch through WebDAV & LocalDir tabs and audit Light mode too.
     rt.click("sync-tab-webdav");
     rt.frame(1.0 / 60.0);
-    audit_runtime(&rt).assert_clean("sync-panel-webdav-dark");
+    audit_runtime(&rt).assert_clean("sync-settings-webdav-dark");
 
     rt.click("sync-tab-local");
     rt.frame(1.0 / 60.0);
-    audit_runtime(&rt).assert_clean("sync-panel-local-dark");
+    audit_runtime(&rt).assert_clean("sync-settings-local-dark");
 
     rt.update(|s, _| {
         s.windows
@@ -3251,7 +3259,7 @@ fn audit_backup_and_sync_sidebar_dark_and_light() {
             .set_theme(pica_settings::ThemeSetting::Light);
     });
     rt.frame(1.0 / 60.0);
-    audit_runtime(&rt).assert_clean("sync-panel-local-light");
+    audit_runtime(&rt).assert_clean("sync-settings-local-light");
 }
 
 #[test]

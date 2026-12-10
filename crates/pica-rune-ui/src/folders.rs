@@ -32,12 +32,12 @@ use pica_workspace::{
 };
 use rune::{
     Color, Cursor, El, GrowthSpec, Key, KeyEvent, Live, ScrollSpec, Shadow, Span, Spring,
-    TextStyle, Tx, Waker, col, el, rich, row, text,
+    TextStyle, Tx, Waker, col, el, icon, oklch, rich, row, text,
 };
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, SegmentedControl};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, glyphs};
 
 use crate::i18n::{self, tr};
-use crate::theme::{WorkbenchTheme, focus_color};
+use crate::theme::WorkbenchTheme;
 
 /// Root element key of the Folder Browser surface.
 pub(crate) const FOLDER_BROWSER_KEY: &str = "folder-browser";
@@ -67,10 +67,10 @@ pub(crate) const PREVIEW_BATCH_SIZE: usize = 4;
 
 const PREVIEW_MAX_BLOCKS: usize = 4;
 const PREVIEW_LINE_CHARS: usize = 160;
-const GALLERY_CARD_WIDTH: f32 = 236.0;
-const GALLERY_CARD_HEIGHT: f32 = 158.0;
-const LIST_ROW_HEIGHT: f32 = 38.0;
-const COLUMNS_ROW_HEIGHT: f32 = 34.0;
+const GALLERY_CARD_WIDTH: f32 = 248.0;
+const GALLERY_CARD_HEIGHT: f32 = 152.0;
+const LIST_ROW_HEIGHT: f32 = 32.0;
+const COLUMNS_ROW_HEIGHT: f32 = 28.0;
 const DEFAULT_GALLERY_COLUMNS: usize = 3;
 
 /// Stable Rune element key for a folder entry path (never contains `/`).
@@ -123,6 +123,7 @@ impl FolderViewMode {
     }
 
     /// Converts a zero-based segment index back to a view mode.
+    #[cfg(test)]
     #[must_use]
     pub(crate) const fn from_index(index: usize) -> Option<Self> {
         match index {
@@ -216,7 +217,9 @@ impl FolderEntryKind {
         }
     }
 
-    /// Short uppercase type tag rendered inside compact badges.
+    /// Short uppercase type tag (retained for tests).
+    #[cfg(test)]
+    #[allow(dead_code)]
     #[must_use]
     pub(crate) const fn badge(self) -> &'static str {
         match self {
@@ -523,30 +526,51 @@ fn build_excerpt(
             let Ok(children) = lister.folder_for_browser(Some(path), rules) else {
                 return MarkdownExcerpt::default();
             };
-            let mut excerpt = children
+            // Prefer README.md / index.md as the curated folder overview, then
+            // fall back to the first non-empty Markdown note or child folder index.
+            let overview = children
                 .iter()
-                .filter(|c| c.kind == EntryKind::Markdown)
-                .take(3)
+                .find(|c| {
+                    c.kind == EntryKind::Markdown
+                        && matches!(
+                            c.name.to_ascii_lowercase().as_str(),
+                            "readme.md" | "index.md"
+                        )
+                })
+                .into_iter()
+                .chain(
+                    children
+                        .iter()
+                        .filter(|c| c.kind == EntryKind::Markdown)
+                        .take(3),
+                )
                 .filter_map(|c| {
                     let parsed =
                         extract_markdown_excerpt(&lister.markdown_prefix(&c.path).ok()?, dialect);
                     (!parsed.blocks.is_empty()).then_some(parsed)
                 })
-                .next()
-                .unwrap_or_else(|| MarkdownExcerpt {
-                    blocks: children
-                        .iter()
-                        .take(3)
-                        .map(|c| ExcerptBlock {
+                .next();
+            let mut excerpt = overview.unwrap_or_else(|| MarkdownExcerpt {
+                blocks: children
+                    .iter()
+                    .take(3)
+                    .map(|c| {
+                        let clean = c
+                            .name
+                            .strip_suffix(".md")
+                            .or_else(|| c.name.strip_suffix(".MD"))
+                            .unwrap_or(&c.name);
+                        ExcerptBlock {
                             kind: ExcerptBlockKind::Paragraph,
                             quoted: false,
                             marker: None,
-                            text: c.name.clone(),
+                            text: clean.to_owned(),
                             spans: Vec::new(),
-                        })
-                        .collect(),
-                    child_count: None,
-                });
+                        }
+                    })
+                    .collect(),
+                child_count: None,
+            });
             excerpt.child_count = Some(children.len());
             excerpt
         }
@@ -1303,15 +1327,19 @@ fn count_label(count: usize) -> String {
     )
 }
 
-fn entry_badge(kind: FolderEntryKind, neutral_file: bool, kit: &Kit) -> El {
-    let variant = if kind == FolderEntryKind::Directory {
-        BadgeVariant::Accent
-    } else if neutral_file {
-        BadgeVariant::Neutral
-    } else {
-        BadgeVariant::Subtle
+fn entry_icon_el(kind: FolderEntryKind, size: f32, theme: WorkbenchTheme) -> El {
+    let (glyph, color) = match kind {
+        FolderEntryKind::Directory => (
+            &glyphs::FOLDER,
+            theme.accent.alpha(if theme.dark { 0.86 } else { 0.82 }),
+        ),
+        FolderEntryKind::Markdown => (&glyphs::FILE_TEXT, theme.muted),
+        FolderEntryKind::Image => (&glyphs::FILE_IMAGE, theme.muted),
+        FolderEntryKind::Pdf | FolderEntryKind::Media | FolderEntryKind::Other => {
+            (&glyphs::FILE, theme.muted)
+        }
     };
-    Badge::new(kind.badge()).variant(variant).mono().build(kit)
+    icon(glyph, size).color(color).shrink_by(0.0).a11y_hidden()
 }
 
 fn wire_entry_clicks<S: 'static>(
@@ -1407,64 +1435,155 @@ fn header_view<S: 'static>(
         .build(kit)
         .key(FOLDER_NEW_NOTE_KEY);
 
-    let count_badge = Badge::new(count_label(browser.entries.len()))
-        .variant(BadgeVariant::Subtle)
-        .mono()
-        .build(kit)
-        .key("folder-item-count");
+    let count_text = text(count_label(browser.entries.len()))
+        .key("folder-item-count")
+        .font(TextStyle::new(11.5, 440.0).lh(15.0))
+        .color(theme.muted);
 
-    let gitignore_btn = Button::new(if browser.show_gitignored {
-        "Ignored: On"
+    let gitignore_label = tr(if browser.show_gitignored {
+        "media_vault.folder_hide_ignored"
     } else {
-        "Ignored: Off"
-    })
-    .variant(ButtonVariant::GhostMuted)
-    .control_size(ControlSize::Small)
-    .pressed(browser.show_gitignored)
-    .help(tr(if browser.show_gitignored {
-        "files.hide_gitignored"
-    } else {
-        "files.show_gitignored"
-    }))
-    .on_press_tx(move |s: &mut S, tx: &mut Tx| on_action(s, FolderAction::ToggleGitIgnored, tx))
-    .build(kit)
-    .key(FOLDER_GITIGNORED_KEY);
-
-    let mode_labels: Vec<String> = FolderViewMode::ALL
-        .iter()
-        .map(|m| tr(m.i18n_key()))
-        .collect();
-    let mode_write = write.clone();
-    let mode_switch = SegmentedControl::new(&mode_labels, Some(browser.mode.index()))
-        .label(tr("folders.title"))
-        .shortcut(0, "1")
-        .shortcut(1, "2")
-        .shortcut(2, "3")
-        .fit()
-        .on_pick(move |s: &mut S, idx: usize, _tx: &mut Tx| {
-            if let Some(mode) = FolderViewMode::from_index(idx) {
-                mode_write(s).set_mode(mode);
-            }
+        "media_vault.folder_show_ignored"
+    });
+    let gitignore_btn = row()
+        .key(FOLDER_GITIGNORED_KEY)
+        .role("button")
+        .label(gitignore_label.clone())
+        .checked(browser.show_gitignored)
+        .focusable(true)
+        .h(24.0)
+        .px(8.0)
+        .gap(5.0)
+        .items_center()
+        .radius(6.0)
+        .cursor(Cursor::Pointer)
+        .fill(if browser.show_gitignored {
+            theme.active_tab
+        } else {
+            Color::TRANSPARENT
         })
-        .build(kit)
-        .key(FOLDER_MODE_SWITCH_KEY);
+        .hover_fill(theme.hover)
+        .help(tr(if browser.show_gitignored {
+            "files.hide_gitignored"
+        } else {
+            "files.show_gitignored"
+        }))
+        .on_press_tx(move |s: &mut S, tx: &mut Tx| on_action(s, FolderAction::ToggleGitIgnored, tx))
+        .child(
+            icon(
+                if browser.show_gitignored {
+                    &glyphs::EYE
+                } else {
+                    &glyphs::EYE_OFF
+                },
+                12.0,
+            )
+            .color(if browser.show_gitignored {
+                theme.ink
+            } else {
+                theme.muted
+            })
+            .a11y_hidden(),
+        )
+        .child(
+            text(gitignore_label)
+                .font(TextStyle::new(11.5, 440.0).lh(15.0))
+                .color(if browser.show_gitignored {
+                    theme.ink
+                } else {
+                    theme.muted
+                })
+                .a11y_hidden(),
+        );
 
-    let sort_btn = Button::new(tr(browser.sort.i18n_key()))
-        .variant(ButtonVariant::Outline)
-        .control_size(ControlSize::Small)
+    // Pure-tonal borderless segmented switcher (sleek 11.5px, recessed tray + lifted active pill).
+    let mut mode_switch = row()
+        .key(FOLDER_MODE_SWITCH_KEY)
+        .role("radiogroup")
+        .label(tr("folders.title"))
+        .h(26.0)
+        .px(2.0)
+        .py(2.0)
+        .gap(2.0)
+        .items_center()
+        .radius(7.0)
+        .fill(theme.sunken);
+    for mode in FolderViewMode::ALL {
+        let active = browser.mode == mode;
+        let label = tr(mode.i18n_key());
+        let mode_write = write.clone();
+        mode_switch = mode_switch.child(
+            row()
+                .key(format!("folder-mode-{}", mode.index()))
+                .role("radio")
+                .label(label.clone())
+                .checked(active)
+                .focusable(true)
+                .h(22.0)
+                .px(10.0)
+                .center()
+                .radius(5.0)
+                .cursor(Cursor::Pointer)
+                .fill(if active {
+                    if theme.dark {
+                        theme.raised
+                    } else {
+                        theme.paper
+                    }
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover_fill(if active {
+                    if theme.dark {
+                        theme.raised
+                    } else {
+                        theme.paper
+                    }
+                } else {
+                    theme.hover
+                })
+                .on_press(move |s: &mut S| {
+                    mode_write(s).set_mode(mode);
+                })
+                .child(
+                    text(label)
+                        .font(TextStyle::new(11.5, if active { 540.0 } else { 420.0 }).lh(15.0))
+                        .color(if active { theme.ink } else { theme.muted })
+                        .a11y_hidden(),
+                ),
+        );
+    }
+
+    let sort_label = tr(browser.sort.i18n_key());
+    let sort_btn = row()
+        .key(FOLDER_SORT_KEY)
+        .role("button")
+        .label(sort_label.clone())
+        .focusable(true)
+        .h(26.0)
+        .px(10.0)
+        .center()
+        .radius(6.0)
+        .cursor(Cursor::Pointer)
+        .fill(theme.sunken)
+        .hover_fill(theme.hover)
         .on_press(move |s: &mut S| {
             let fb = write(s);
             fb.set_sort(fb.sort.toggle());
         })
-        .build(kit)
-        .key(FOLDER_SORT_KEY);
+        .child(
+            text(sort_label)
+                .font(TextStyle::new(11.5, 440.0).lh(15.0))
+                .color(theme.muted)
+                .a11y_hidden(),
+        );
 
     let mut header = col()
         .key("folder-header")
         .w_full()
         .gap(8.0)
         .pb(10.0)
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
+        .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
         .child(
             row()
                 .w_full()
@@ -1484,8 +1603,8 @@ fn header_view<S: 'static>(
                 .child(
                     row()
                         .items_center()
-                        .gap(8.0)
-                        .child(count_badge)
+                        .gap(10.0)
+                        .child(count_text)
                         .child(gitignore_btn),
                 )
                 .child(
@@ -1546,9 +1665,9 @@ fn gallery_view<S: 'static>(
             col()
                 .key(FOLDER_GRID_KEY)
                 .w_full()
-                .pt(4.0)
-                .pb(12.0)
-                .gaps(12.0, 12.0)
+                .pt(6.0)
+                .pb(16.0)
+                .gaps(14.0, 14.0)
                 .virtual_overscan(1.0, 0.5)
                 .virtual_rows_version(version)
                 .virtual_selected_row(selected_key.as_deref())
@@ -1585,7 +1704,7 @@ fn gallery_card<S: 'static>(
     browser: &FolderBrowserState,
     entry: &FolderEntry,
     theme: WorkbenchTheme,
-    kit: &Kit,
+    _kit: &Kit,
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
     on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
 ) -> El {
@@ -1594,53 +1713,62 @@ fn gallery_card<S: 'static>(
     let excerpt = browser.previews.get(&entry.path);
     let is_dir = entry.kind == FolderEntryKind::Directory;
 
-    let subtitle = if is_dir {
-        Some(
-            entry
-                .child_count
-                .or_else(|| excerpt.and_then(|ex| ex.child_count))
-                .map_or_else(|| tr("files.folder"), count_label),
-        )
-    } else if entry.kind != FolderEntryKind::Markdown {
-        let mut label = entry.kind.label();
-        if let Some(size) = entry.size_bytes {
-            label.push_str(" · ");
-            label.push_str(&format_size_bytes(size));
-        }
-        Some(label)
+    let meta_right = if is_dir {
+        entry
+            .child_count
+            .or_else(|| excerpt.and_then(|ex| ex.child_count))
+            .map(count_label)
     } else {
-        None
+        entry.size_bytes.map(format_size_bytes)
     };
 
-    let mut title_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
-        text(&entry.name)
-            .font(TextStyle::new(13.0, 620.0).lh(18.0))
-            .color(theme.ink)
-            .truncate(),
-    );
-    if let Some(sub) = subtitle {
-        title_col = title_col.child(text(sub).font(theme.detail).color(theme.muted).truncate());
-    }
-    let card_header = row()
+    let mut card_header = row()
         .w_full()
+        .min_w(0.0)
         .items_center()
-        .gap(8.0)
-        .child(entry_badge(entry.kind, false, kit))
-        .child(title_col)
-        .child(text("›").font(theme.detail).color(theme.muted));
+        .gap(7.0)
+        .child(entry_icon_el(entry.kind, 15.0, theme))
+        .child(
+            text(&entry.name)
+                .grow(1.0)
+                .min_w(0.0)
+                .font(TextStyle::new(13.0, 580.0).lh(18.0))
+                .color(theme.ink)
+                .truncate(),
+        );
+    if let Some(meta) = meta_right {
+        card_header = card_header.child(
+            text(meta)
+                .shrink_by(0.0)
+                .font(TextStyle::new(11.0, 420.0).lh(15.0))
+                .color(theme.muted.alpha(0.82)),
+        );
+    }
 
-    let border_color = if selected {
-        focus_color(theme)
+    // Pure-tonal borderless card elevation: calm surface step over canvas,
+    // zero loud accent rims or heavy outlines.
+    let card_fill = if selected {
+        if theme.dark {
+            oklch(0.268, 0.008, 255.0)
+        } else {
+            theme.paper
+        }
+    } else if theme.dark {
+        oklch(0.228, 0.006, 255.0)
     } else {
-        theme.rule
+        theme.paper
     };
-    let shadow_alpha = if theme.dark { 0.22 } else { 0.06 };
+    let card_hover = if theme.dark {
+        oklch(0.256, 0.007, 255.0)
+    } else {
+        oklch(1.000, 0.000, 255.0)
+    };
     let shadow = Shadow {
         x: 0.0,
-        y: 2.0,
-        blur: 6.0,
+        y: 1.5,
+        blur: if theme.dark { 8.0 } else { 10.0 },
         spread: -2.0,
-        color: Color::BLACK.alpha(shadow_alpha),
+        color: Color::BLACK.alpha(if theme.dark { 0.22 } else { 0.055 }),
         inset: false,
     };
 
@@ -1648,38 +1776,39 @@ fn gallery_card<S: 'static>(
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(12.0)
-        .py(10.0)
+        .px(16.0)
+        .py(14.0)
         .gap(8.0)
         .radius(10.0)
-        .fill(if selected { theme.raised } else { theme.paper })
-        .hover_fill(theme.raised)
-        .border(if selected { 1.5 } else { 1.0 }, border_color)
-        .hover_border(if selected {
-            focus_color(theme)
-        } else {
-            theme.accent.alpha(0.6)
-        })
+        .fill(card_fill)
+        .hover_fill(card_hover)
         .box_shadow(shadow)
         .clip_rounded(10.0)
         .child(card_header);
 
+    if selected {
+        body = body.border(
+            1.0,
+            theme.accent.alpha(if theme.dark { 0.48 } else { 0.42 }),
+        );
+    }
+
     if let Some(ex) = excerpt
         && !ex.blocks.is_empty()
     {
-        body = body.child(excerpt_view(ex, theme, true));
+        body = body.child(excerpt_view(ex, Some(&entry.name), theme, true));
     } else if !is_dir && !entry.modified_label.is_empty() {
         body = body.child(
             col().grow(1.0).justify_end().child(
                 text(&entry.modified_label)
-                    .font(theme.detail)
-                    .color(theme.muted),
+                    .font(TextStyle::new(11.0, 420.0).lh(15.0))
+                    .color(theme.muted.alpha(0.78)),
             ),
         );
     }
 
     let _ = hovered;
-    let outer = wire_entry_clicks(
+    wire_entry_clicks(
         col()
             .role("button")
             .label(entry.name.clone())
@@ -1690,24 +1819,8 @@ fn gallery_card<S: 'static>(
         entry.path.clone(),
         write,
         on_action,
-    );
-    if is_dir {
-        // Clean folder-accent top rim inside the card stack.
-        body = body.border_sides(
-            [
-                2.5,
-                if selected { 1.5 } else { 1.0 },
-                if selected { 1.5 } else { 1.0 },
-                if selected { 1.5 } else { 1.0 },
-            ],
-            if selected {
-                focus_color(theme)
-            } else {
-                theme.accent.alpha(if theme.dark { 0.55 } else { 0.45 })
-            },
-        );
-    }
-    outer.child(body)
+    )
+    .child(body)
 }
 
 fn virtual_entry_list<S: 'static>(
@@ -1764,7 +1877,7 @@ fn virtual_entry_list<S: 'static>(
 fn list_view<S: 'static>(
     browser: &FolderBrowserState,
     theme: WorkbenchTheme,
-    kit: Kit,
+    _kit: Kit,
     read: impl Fn(&S) -> &FolderBrowserState + Clone + 'static,
     write: impl Fn(&mut S) -> &mut FolderBrowserState + Clone + 'static,
     on_action: impl Fn(&mut S, FolderAction, &mut Tx) + Clone + 'static,
@@ -1789,7 +1902,12 @@ fn list_view<S: 'static>(
                 .font(theme.detail)
                 .color(theme.muted),
         )
-        .child(text("Size").w(76.0).font(theme.detail).color(theme.muted))
+        .child(
+            text(tr("media_vault.folder_size_col"))
+                .w(76.0)
+                .font(theme.detail)
+                .color(theme.muted),
+        )
         .child(
             text(tr("folders.modified"))
                 .w(88.0)
@@ -1832,12 +1950,12 @@ fn list_view<S: 'static>(
                         Color::TRANSPARENT
                     })
                     .hover_fill(theme.hover)
-                    .child(entry_badge(entry.kind, false, &kit))
+                    .child(entry_icon_el(entry.kind, 14.0, theme))
                     .child(
                         text(&entry.name)
                             .grow(1.0)
                             .min_w(0.0)
-                            .font(theme.ui)
+                            .font(theme.tree_row_font(selected))
                             .color(theme.ink)
                             .truncate(),
                     )
@@ -1990,7 +2108,7 @@ fn columns_view<S: 'static>(
                 on_action.clone(),
             ))
     } else {
-        let (col_kit, col_action) = (kit.clone(), on_action.clone());
+        let col_action = on_action.clone();
         col()
             .grow(1.0)
             .min_w(180.0)
@@ -2021,12 +2139,12 @@ fn columns_view<S: 'static>(
                             Color::TRANSPARENT
                         })
                         .hover_fill(theme.hover)
-                        .child(entry_badge(entry.kind, false, &col_kit))
+                        .child(entry_icon_el(entry.kind, 14.0, theme))
                         .child(
                             text(&entry.name)
                                 .grow(1.0)
                                 .min_w(0.0)
-                                .font(theme.ui)
+                                .font(theme.tree_row_font(selected))
                                 .color(theme.ink)
                                 .truncate(),
                         );
@@ -2102,7 +2220,7 @@ fn columns_preview_pane<S: 'static>(
         .items_center()
         .flex_wrap()
         .gap(8.0)
-        .child(entry_badge(entry.kind, true, kit))
+        .child(entry_icon_el(entry.kind, 15.0, theme))
         .child(
             text(entry.kind.label())
                 .font(theme.detail)
@@ -2158,21 +2276,65 @@ fn columns_preview_pane<S: 'static>(
     if let Some(ex) = excerpt
         && !ex.blocks.is_empty()
     {
-        pane = pane.child(excerpt_view(ex, theme, false));
+        pane = pane.child(excerpt_view(ex, None, theme, false));
     }
     pane
 }
 
-fn excerpt_view(excerpt: &MarkdownExcerpt, theme: WorkbenchTheme, compact: bool) -> El {
-    let wrap_prose = excerpt.blocks.len() <= 2;
+fn strip_numeric_prefix(name: &str) -> &str {
+    let trimmed = name.trim();
+    let stripped = trimmed
+        .trim_start_matches(|c: char| c.is_ascii_digit())
+        .trim_start_matches(['-', '_', '.', ' ']);
+    if stripped.is_empty() {
+        trimmed
+    } else {
+        stripped
+    }
+}
+
+fn excerpt_view(
+    excerpt: &MarkdownExcerpt,
+    card_title: Option<&str>,
+    theme: WorkbenchTheme,
+    compact: bool,
+) -> El {
+    // In compact Gallery cards, drop a leading heading that repeats the folder's
+    // own title (e.g. `01-计算机系统导论` -> `# 计算机系统导论`) and cap at 3 calm lines.
+    let norm_title = card_title
+        .map(|t| strip_numeric_prefix(t.strip_suffix(".md").unwrap_or(t)).to_ascii_lowercase());
+    let filtered: Vec<&ExcerptBlock> = excerpt
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(idx, block)| {
+            if compact
+                && *idx == 0
+                && excerpt.blocks.len() > 1
+                && let Some(title) = norm_title.as_deref()
+            {
+                let blk = strip_numeric_prefix(&block.text).to_ascii_lowercase();
+                if blk == title || (!title.is_empty() && blk.contains(title)) {
+                    return false;
+                }
+            }
+            true
+        })
+        .take(if compact { 3 } else { PREVIEW_MAX_BLOCKS })
+        .map(|(_, b)| b)
+        .collect();
+
+    let wrap_prose = filtered.len() <= 2;
     let mut stack = col()
         .w_full()
         .min_w(0.0)
         .min_h(0.0)
-        .pt(6.0)
-        .gap(if compact { 3.0 } else { 6.0 })
-        .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule);
-    for block in &excerpt.blocks {
+        .pt(if compact { 2.0 } else { 6.0 })
+        .gap(if compact { 4.0 } else { 6.0 });
+    if !compact {
+        stack = stack.border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55));
+    }
+    for block in filtered {
         stack = stack.child(excerpt_block_view(block, wrap_prose, compact, theme));
     }
     stack
@@ -2186,47 +2348,50 @@ fn excerpt_block_view(
 ) -> El {
     let is_heading = matches!(block.kind, ExcerptBlockKind::Heading { .. });
     let is_code = matches!(block.kind, ExcerptBlockKind::Code);
-    let base_font = if is_heading {
-        TextStyle::new(if compact { 12.5 } else { 14.0 }, 620.0).lh(if compact {
-            16.0
+    let base_font = if compact {
+        if is_code {
+            TextStyle::new(11.0, 400.0).lh(16.0).mono()
+        } else if is_heading {
+            TextStyle::new(11.5, 520.0).lh(17.0)
         } else {
-            20.0
-        })
+            TextStyle::new(11.5, 400.0).lh(17.5)
+        }
+    } else if is_heading {
+        TextStyle::new(14.0, 620.0).lh(20.0)
     } else if is_code {
-        TextStyle::new(if compact { 11.5 } else { 12.5 }, 400.0)
-            .lh(if compact { 15.0 } else { 18.0 })
-            .mono()
+        TextStyle::new(12.5, 400.0).lh(18.0).mono()
     } else {
-        TextStyle::new(if compact { 12.0 } else { 13.0 }, 400.0).lh(if compact {
-            16.0
-        } else {
-            19.0
-        })
+        TextStyle::new(13.0, 400.0).lh(19.0)
     };
-    let spans: Vec<Span> = block
-        .spans
-        .iter()
-        .filter(|s| s.range.start < s.range.end && s.range.end <= block.text.len())
-        .map(|s| {
-            let mut out = Span::new(s.range.start, s.range.end);
-            if s.style.contains(RunStyle::STRONG) {
-                out = out.bold();
-            }
-            if s.style.contains(RunStyle::EMPHASIS) {
-                out = out.italic();
-            }
-            if s.style.contains(RunStyle::CODE) {
-                out = out.mono().color(theme.syntax.code).bg(theme.sunken, 2.0);
-            }
-            if s.style.contains(RunStyle::LINK) {
-                out = out.color(theme.syntax.link);
-            }
-            if s.style.contains(RunStyle::STRIKETHROUGH) {
-                out = out.color(theme.muted.alpha(0.65));
-            }
-            out
-        })
-        .collect();
+    let spans: Vec<Span> = if compact {
+        // Keep compact card thumbnails serene and uniform — avoid loud blue link splashes.
+        Vec::new()
+    } else {
+        block
+            .spans
+            .iter()
+            .filter(|s| s.range.start < s.range.end && s.range.end <= block.text.len())
+            .map(|s| {
+                let mut out = Span::new(s.range.start, s.range.end);
+                if s.style.contains(RunStyle::STRONG) {
+                    out = out.bold();
+                }
+                if s.style.contains(RunStyle::EMPHASIS) {
+                    out = out.italic();
+                }
+                if s.style.contains(RunStyle::CODE) {
+                    out = out.mono().color(theme.syntax.code).bg(theme.sunken, 2.0);
+                }
+                if s.style.contains(RunStyle::LINK) {
+                    out = out.color(theme.syntax.link);
+                }
+                if s.style.contains(RunStyle::STRIKETHROUGH) {
+                    out = out.color(theme.muted.alpha(0.65));
+                }
+                out
+            })
+            .collect()
+    };
 
     let mut content = if spans.is_empty() {
         text(&block.text)
@@ -2236,7 +2401,17 @@ fn excerpt_block_view(
     .grow(1.0)
     .min_w(0.0)
     .font(base_font)
-    .color(if is_heading { theme.ink } else { theme.muted });
+    .color(if compact {
+        if is_heading {
+            theme.ink.alpha(0.84)
+        } else {
+            theme.muted.alpha(0.92)
+        }
+    } else if is_heading {
+        theme.ink
+    } else {
+        theme.muted
+    });
     content = if !compact {
         content.wrap().max_lines(3)
     } else if wrap_prose && !is_heading && block.marker.is_none() {
@@ -2252,12 +2427,17 @@ fn excerpt_block_view(
     });
     let mut line = row().w_full().min_w(0.0).gap(5.0).items_start();
     if block.quoted {
-        line = line
-            .pl(6.0)
-            .border_sides([0.0, 0.0, 0.0, 2.0], theme.accent.alpha(0.45));
+        line = line.pl(7.0).border_sides(
+            [0.0, 0.0, 0.0, 1.5],
+            if compact {
+                theme.rule.alpha(0.85)
+            } else {
+                theme.accent.alpha(0.45)
+            },
+        );
     }
     if let Some(marker) = marker_label {
-        line = line.child(text(marker).font(base_font).color(theme.muted));
+        line = line.child(text(marker).font(base_font).color(theme.muted.alpha(0.75)));
     }
     line.child(content)
 }

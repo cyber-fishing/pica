@@ -87,8 +87,6 @@ pub(crate) enum SidebarTab {
     Outline,
     /// Full-text workspace search (`workspace_search::search_view`).
     Search,
-    /// Content-addressed Backup & Sync (`sync_panel`).
-    Sync,
     /// Static site publish targets (`publish_panel`).
     Publish,
 }
@@ -592,8 +590,6 @@ impl WindowSubsystems {
         self.problems.set_visible(problems_visible, workspace);
         let review_visible = self.active_surface == ActiveSurface::Review;
         self.review.set_visible(review_visible, workspace.mcp_mut());
-        let sync_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Sync;
-        self.sync_panel.set_visible(sync_visible);
         let pub_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Publish;
         self.publish_sidebar.set_visible(pub_visible);
         for (path, pdf) in &mut self.pdf_tabs {
@@ -1040,6 +1036,26 @@ pub(crate) fn poll_all(
             }
         }
 
+        // Keep Settings -> Backup & Sync loaded when visible and drive quiet background auto-backup.
+        let backup_plugin_enabled = window
+            .settings_panel
+            .draft()
+            .plugins
+            .enabled(plugin_ids::BACKUP_SYNC);
+        let backup_settings_visible = backup_plugin_enabled
+            && window.settings_panel.is_open()
+            && matches!(
+                window.settings_panel.active_section(),
+                None | Some(crate::settings_sections::SettingsSection::Backup)
+            );
+        window.sub.sync_panel.set_visible(backup_settings_visible);
+        if applied.plugins.enabled(plugin_ids::BACKUP_SYNC) {
+            window
+                .sub
+                .sync_panel
+                .tick_auto_backup(now_inst, !state.isolated);
+        }
+
         // Keep Settings -> Statistics snapshot fresh while Statistics (or All) is visible.
         let stats_visible = window.settings_panel.is_open()
             && matches!(
@@ -1084,6 +1100,7 @@ pub(crate) fn poll_all(
             );
             changed = true;
         }
+        changed |= window.sub.workspace_stats.poll_collect_progress();
         if let Some(collect_result) = window.sub.workspace_stats.poll_media_collect() {
             changed = true;
             match collect_result {
@@ -1258,6 +1275,7 @@ pub(crate) fn poll_all(
                 window.sub.workspace_stats.is_scanning(),
                 window.sub.workspace_stats.is_gc_running(),
                 window.sub.workspace_stats.is_collect_running(),
+                window.sub.workspace_stats.collect_progress().cloned(),
                 window.settings_panel.media_collect_keep_originals(),
                 active_doc_name,
                 active_doc_stats,
@@ -2581,7 +2599,7 @@ pub(crate) fn dispatch_command_effect(
                 window.sub.sync_visibility(&mut state.workspace);
             }
         }
-        CommandEffect::OpenSync => select_sidebar_tab(state, window_key, SidebarTab::Sync, tx),
+        CommandEffect::OpenSync => open_backup_section(state, window_key, tx),
         CommandEffect::OpenPublish => {
             select_sidebar_tab(state, window_key, SidebarTab::Publish, tx)
         }
@@ -7762,6 +7780,37 @@ pub(crate) fn inline_review_navigate(
     }
 }
 
+/// Opens Settings directly to the Backup & Sync section (or Official Plugins
+/// if the `backup_sync` official plugin is currently disabled).
+pub(crate) fn open_backup_section(state: &mut WorkbenchState, window_key: &str, _tx: &mut Tx) {
+    let Some(window) = state.windows.get_mut(window_key) else {
+        return;
+    };
+    window.sub.notifications.set_open(false);
+    window.sub.tasks.set_open(false);
+    let enabled = window
+        .settings_panel
+        .draft()
+        .plugins
+        .enabled(plugin_ids::BACKUP_SYNC);
+    if enabled {
+        window
+            .settings_panel
+            .set_active_section(Some(crate::settings_sections::SettingsSection::Backup));
+        window.sub.sync_panel.set_visible(true);
+    } else {
+        window
+            .settings_panel
+            .set_active_section(Some(crate::settings_sections::SettingsSection::Plugins));
+    }
+    window.settings_panel.set_open(true);
+    window.sub.active_surface = ActiveSurface::Settings;
+    window
+        .sub
+        .dock
+        .open_singleton(crate::dock::PaneTab::Settings);
+}
+
 /// Opens Settings directly to the Usage & Workspace Statistics section and
 /// kicks off a fresh background workspace scan.
 pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &str, _tx: &mut Tx) {
@@ -7790,6 +7839,7 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
         window.sub.workspace_stats.is_scanning(),
         window.sub.workspace_stats.is_gc_running(),
         window.sub.workspace_stats.is_collect_running(),
+        window.sub.workspace_stats.collect_progress().cloned(),
         window.settings_panel.media_collect_keep_originals(),
         active_doc_name,
         active_doc_stats,

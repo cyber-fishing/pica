@@ -35,7 +35,6 @@ use crate::workbench_host::{
 
 pub(crate) const ACTIVITY_FILES_KEY: &str = "activity-files";
 pub(crate) const ACTIVITY_SEARCH_KEY: &str = "activity-search";
-pub(crate) const ACTIVITY_SYNC_KEY: &str = "activity-sync";
 pub(crate) const ACTIVITY_PUBLISH_KEY: &str = "activity-publish";
 pub(crate) const ACTIVITY_SETTINGS_KEY: &str = "activity-settings";
 
@@ -48,11 +47,6 @@ static ICON_SEARCH: Icon = Icon {
     name: "pica-act-search",
     view: 16.0,
     body: r#"<circle cx="7" cy="7" r="4.2" stroke="currentColor"/><path d="M10.2 10.2L13.5 13.5" stroke="currentColor" stroke-linecap="round"/>"#,
-};
-static ICON_SYNC: Icon = Icon {
-    name: "pica-act-sync",
-    view: 16.0,
-    body: r#"<path d="M4.2 12.2H11.6A2.6 2.6 0 0 0 11.9 7.05A3.9 3.9 0 0 0 4.4 6.1A2.9 2.9 0 0 0 4.2 12.2Z" stroke="currentColor" stroke-linejoin="round"/><path d="M6.4 9.6L8 8L9.6 9.6M8 8V11.2" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 static ICON_PUBLISH: Icon = Icon {
     name: "pica-act-publish",
@@ -199,19 +193,8 @@ pub(crate) fn activity_bar_view(
         |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Search, tx),
     ));
 
-    top = top.child(el().w(16.0).h(1.0).my(4.0).fill(theme.rule.alpha(0.6)));
-
-    top = top.child(activity_btn(
-        ACTIVITY_SYNC_KEY,
-        &ICON_SYNC,
-        tr("sync.panel"),
-        !collapsed && active_tab == SidebarTab::Sync,
-        theme,
-        window_key,
-        |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Sync, tx),
-    ));
-
     if has_publish {
+        top = top.child(el().w(16.0).h(1.0).my(4.0).fill(theme.rule.alpha(0.6)));
         top = top.child(activity_btn(
             ACTIVITY_PUBLISH_KEY,
             &ICON_PUBLISH,
@@ -415,17 +398,6 @@ pub(crate) fn sidebar_view(
         }
         SidebarTab::Outline => crate::view::outline_section(state, window_view, cx, window_key),
         SidebarTab::Search => crate::view::search_section(window_view, cx, window_key),
-        SidebarTab::Sync => {
-            let k_sync = window_key.to_owned();
-            crate::sync_panel::view::<WorkbenchState>(&window.sub.sync_panel, theme, move |s| {
-                &mut s
-                    .windows
-                    .get_mut(&k_sync)
-                    .unwrap_or_else(|| unreachable!("window exists"))
-                    .sub
-                    .sync_panel
-            })
-        }
         SidebarTab::Publish => {
             let k_pub = window_key.to_owned();
             window
@@ -654,7 +626,13 @@ pub(crate) fn main_surface_view(
 ) -> El {
     let window = window_view.window;
     if window.settings_panel.is_open() {
-        return crate::settings_host::panel_view(window_view, cx, window_key);
+        let backup_card = build_backup_settings_card(window_view, window_key, theme);
+        return crate::settings_host::panel_view_with_backup(
+            window_view,
+            cx,
+            window_key,
+            backup_card,
+        );
     }
 
     if window.sub.dock.pane_count() > 1 {
@@ -730,14 +708,7 @@ fn render_dock_pane(
             let is_preview = p.is_preview(tab);
             let dirty = matches!(tab, crate::dock::PaneTab::Document(id) if window_view.document_is_dirty(*id).unwrap_or(false));
             let title = pane_tab_title(window_view, tab);
-            let title_font = {
-                let base = rune::TextStyle::new(
-                    theme.detail.size,
-                    if is_tab_active { 560.0 } else { 440.0 },
-                )
-                .lh(theme.detail.line_px());
-                if is_preview { base.italic() } else { base }
-            };
+            let title_font = theme.tab_label_font(is_tab_active, is_preview);
             let tab_click = tab.clone();
             let tab_close = tab.clone();
             let tab_ctx = tab.clone();
@@ -979,7 +950,8 @@ fn render_dock_pane(
             overlays,
         ),
         Some(crate::dock::PaneTab::Settings) => {
-            crate::settings_host::panel_view(window_view, cx, window_key)
+            let backup_card = build_backup_settings_card(window_view, window_key, theme);
+            crate::settings_host::panel_view_with_backup(window_view, cx, window_key, backup_card)
         }
         None => crate::view::empty_state(theme),
     };
@@ -2213,6 +2185,37 @@ fn disk_conflict_banner_view(
         )
 }
 
+/// Builds the Backup & Sync Settings card dynamically when the official
+/// `backup_sync` plugin is enabled in the settings draft.
+fn build_backup_settings_card(
+    window_view: &WindowView<'_>,
+    window_key: &str,
+    theme: WorkbenchTheme,
+) -> Option<El> {
+    let window = window_view.window;
+    if !window
+        .settings_panel
+        .draft()
+        .plugins
+        .enabled(plugin_ids::BACKUP_SYNC)
+    {
+        return None;
+    }
+    let k_sync = window_key.to_owned();
+    Some(crate::sync_panel::settings_card_view::<WorkbenchState>(
+        &window.sub.sync_panel,
+        theme,
+        move |s| {
+            &mut s
+                .windows
+                .get_mut(&k_sync)
+                .unwrap_or_else(|| unreachable!("window exists"))
+                .sub
+                .sync_panel
+        },
+    ))
+}
+
 /// Renders the workspace-top Crash Recovery banner listing any unreviewed drafts
 /// preserved from an earlier session, with Compare, Restore, and Discard actions.
 pub(crate) fn recovery_banner_view(
@@ -2365,6 +2368,7 @@ pub(crate) fn scattered_media_banner_view(
 
     let kit = theme.kit();
     let running = window_view.window.sub.workspace_stats.is_collect_running();
+    let progress = window_view.window.sub.workspace_stats.collect_progress();
     let summary = crate::i18n::text(
         "media_vault.scattered_banner_text",
         &[
@@ -2392,7 +2396,7 @@ pub(crate) fn scattered_media_banner_view(
     let k_details = window_key.to_owned();
     let k_dismiss = window_key.to_owned();
 
-    row()
+    let mut container = col()
         .key("scattered-media-banner")
         .role("region")
         .label(tr("media_vault.collect_title"))
@@ -2400,70 +2404,82 @@ pub(crate) fn scattered_media_banner_view(
         .min_w(0.0)
         .px(12.0)
         .py(7.0)
-        .gap(10.0)
-        .items_center()
-        .justify_between()
+        .gap(6.0)
         .fill(theme.sunken)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
         .child(
             row()
-                .grow(1.0)
+                .w_full()
                 .min_w(0.0)
-                .gap(8.0)
+                .gap(10.0)
                 .items_center()
-                .child(icon(&glyphs::FILE_IMAGE, 14.0).color(theme.accent))
+                .justify_between()
                 .child(
-                    text(summary)
+                    row()
                         .grow(1.0)
                         .min_w(0.0)
-                        .font(theme.detail)
-                        .color(theme.ink)
-                        .wrap(),
-                ),
-        )
-        .child(
-            row()
-                .shrink_by(0.0)
-                .gap(6.0)
-                .items_center()
-                .child(
-                    Button::new(collect_label)
-                        .variant(ButtonVariant::Submit)
-                        .control_size(rune_kit::ControlSize::Small)
-                        .disabled(running)
-                        .on_press(move |s: &mut WorkbenchState| {
-                            crate::workbench_host::start_media_collection(
-                                s,
-                                &k_collect,
-                                pica_workspace::CollectDisposition::TrashOriginals,
-                            );
-                        })
-                        .build(&kit)
-                        .key("scattered-media-collect-btn"),
+                        .gap(8.0)
+                        .items_center()
+                        .child(icon(&glyphs::FILE_IMAGE, 14.0).color(theme.accent))
+                        .child(
+                            text(summary)
+                                .grow(1.0)
+                                .min_w(0.0)
+                                .font(theme.detail)
+                                .color(theme.ink)
+                                .wrap(),
+                        ),
                 )
                 .child(
-                    Button::new(tr("media_vault.scattered_banner_details"))
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(rune_kit::ControlSize::Small)
-                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                            crate::workbench_host::open_statistics_section(s, &k_details, tx);
-                        })
-                        .build(&kit)
-                        .key("scattered-media-details-btn"),
-                )
-                .child(
-                    Button::new(tr("media_vault.scattered_banner_dismiss"))
-                        .variant(ButtonVariant::Ghost)
-                        .control_size(rune_kit::ControlSize::Small)
-                        .on_press(move |s: &mut WorkbenchState| {
-                            if let Some(w) = s.windows.get_mut(&k_dismiss) {
-                                w.sub.scattered_media_banner_dismissed = true;
-                            }
-                        })
-                        .build(&kit)
-                        .key("scattered-media-dismiss-btn"),
+                    row()
+                        .shrink_by(0.0)
+                        .gap(6.0)
+                        .items_center()
+                        .child(
+                            Button::new(collect_label)
+                                .variant(ButtonVariant::Submit)
+                                .control_size(rune_kit::ControlSize::Small)
+                                .disabled(running)
+                                .on_press(move |s: &mut WorkbenchState| {
+                                    crate::workbench_host::start_media_collection(
+                                        s,
+                                        &k_collect,
+                                        pica_workspace::CollectDisposition::TrashOriginals,
+                                    );
+                                })
+                                .build(&kit)
+                                .key("scattered-media-collect-btn"),
+                        )
+                        .child(
+                            Button::new(tr("media_vault.scattered_banner_details"))
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(rune_kit::ControlSize::Small)
+                                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                                    crate::workbench_host::open_statistics_section(
+                                        s, &k_details, tx,
+                                    );
+                                })
+                                .build(&kit)
+                                .key("scattered-media-details-btn"),
+                        )
+                        .child(
+                            Button::new(tr("media_vault.scattered_banner_dismiss"))
+                                .variant(ButtonVariant::Ghost)
+                                .control_size(rune_kit::ControlSize::Small)
+                                .on_press(move |s: &mut WorkbenchState| {
+                                    if let Some(w) = s.windows.get_mut(&k_dismiss) {
+                                        w.sub.scattered_media_banner_dismissed = true;
+                                    }
+                                })
+                                .build(&kit)
+                                .key("scattered-media-dismiss-btn"),
+                        ),
                 ),
-        )
+        );
+    if let Some(p) = progress {
+        container = container.child(crate::usage_stats::collect_progress_bar(p, theme));
+    }
+    container
 }
 
 fn menu_row_item(

@@ -30,7 +30,7 @@ use rune::{
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Progress, SegmentedControl, Select, SelectAppearance, SelectOption, SelectState, Switch,
+    Progress, SegmentedControl, Select, SelectAppearance, SelectOption, SelectState,
 };
 
 use crate::i18n;
@@ -1416,7 +1416,7 @@ fn theme_section<S: 'static>(
 fn option_sections<S: 'static>(
     panel: &ExportPanel,
     theme: WorkbenchTheme,
-    kit: &Kit,
+    _kit: &Kit,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut ExportPanel + Clone + 'static,
 ) -> Vec<El> {
     let controls = panel.controls();
@@ -1443,12 +1443,15 @@ fn option_sections<S: 'static>(
         let label = i18n::tr("export.standalone");
         sections.push(switch_row(
             label.clone(),
-            Switch::new(panel.options.standalone)
-                .label(label)
-                .hide_label()
-                .on_toggle(move |state: &mut S| standalone_lens(state).set_standalone(next))
-                .build(kit)
-                .key("export-standalone"),
+            crate::theme::pica_switch(
+                panel.options.standalone,
+                label,
+                false,
+                false,
+                theme,
+                move |state: &mut S| standalone_lens(state).set_standalone(next),
+            )
+            .key("export-standalone"),
             false,
         ));
     }
@@ -1458,12 +1461,15 @@ fn option_sections<S: 'static>(
         let label = i18n::tr("export.portable");
         let mut portable_col = col().w_full().gap(4.0).child(switch_row(
             label.clone(),
-            Switch::new(panel.is_portable())
-                .label(label)
-                .hide_label()
-                .on_toggle(move |state: &mut S| portable_lens(state).set_portable(next))
-                .build(kit)
-                .key("export-portable"),
+            crate::theme::pica_switch(
+                panel.is_portable(),
+                label,
+                false,
+                false,
+                theme,
+                move |state: &mut S| portable_lens(state).set_portable(next),
+            )
+            .key("export-portable"),
             false,
         ));
         if panel.is_portable() {
@@ -1515,14 +1521,17 @@ fn option_sections<S: 'static>(
                     )
                     .child(switch_row(
                         split_label.clone(),
-                        Switch::new(panel.split_media_by_kind)
-                            .label(split_label)
-                            .hide_label()
-                            .on_toggle(move |state: &mut S| {
+                        crate::theme::pica_switch(
+                            panel.split_media_by_kind,
+                            split_label,
+                            false,
+                            false,
+                            theme,
+                            move |state: &mut S| {
                                 split_lens(state).split_media_by_kind = next_split;
-                            })
-                            .build(kit)
-                            .key("export-split-media-by-kind"),
+                            },
+                        )
+                        .key("export-split-media-by-kind"),
                         false,
                     ));
             }
@@ -1535,13 +1544,15 @@ fn option_sections<S: 'static>(
         let label = i18n::tr("export.embed");
         sections.push(switch_row(
             label.clone(),
-            Switch::new(panel.options.effective_embed())
-                .label(label)
-                .hide_label()
-                .disabled(disabled)
-                .on_toggle(move |state: &mut S| lens(state).set_embed_resources(next))
-                .build(kit)
-                .key("export-embed"),
+            crate::theme::pica_switch(
+                panel.options.effective_embed(),
+                label,
+                false,
+                disabled,
+                theme,
+                move |state: &mut S| lens(state).set_embed_resources(next),
+            )
+            .key("export-embed"),
             disabled,
         ));
     }

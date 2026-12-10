@@ -42,12 +42,12 @@ mod watch;
 
 pub use asset::{
     AssetError, AssetImportMeta, AssetKind, AssetLedger, AssetOrigin, AssetProvenance, AssetStore,
-    CollectDisposition, DEFAULT_AUTO_GC_GRACE_SECS, ImportHooks, MAX_ASSET_DIMENSION,
-    MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MEDIA_LEDGER_FILE, MediaCollectPlan,
-    MediaCollectReport, MediaGcReport, MediaVaultReport, RewrittenOpenNote, ScatteredMediaItem,
-    StoredAsset, VaultAssetStatus, VaultKindStats, collect_scattered_media,
-    finalize_collected_originals, gc_media_vault, is_importable_media_path, plan_media_collection,
-    scan_media_vault,
+    CollectDisposition, CollectProgress, DEFAULT_AUTO_GC_GRACE_SECS, ImportHooks,
+    MAX_ASSET_DIMENSION, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MEDIA_LEDGER_FILE,
+    MediaCollectPlan, MediaCollectReport, MediaGcReport, MediaVaultReport, RewrittenOpenNote,
+    ScatteredMediaItem, StoredAsset, VaultAssetStatus, VaultKindStats, collect_scattered_media,
+    collect_scattered_media_with_progress, finalize_collected_originals, gc_media_vault,
+    is_importable_media_path, plan_media_collection, scan_media_vault,
 };
 pub use changes::FileChanges;
 pub use diagnostics::{

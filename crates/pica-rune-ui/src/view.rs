@@ -1113,7 +1113,7 @@ pub(crate) fn outline_section(
 
 /// Fixed tab width so adjacent tabs never overlap and left-aligned close buttons
 /// line up at the exact same horizontal coordinate for rapid consecutive closing.
-const TAB_ITEM_WIDTH: f32 = 168.0;
+const TAB_ITEM_WIDTH: f32 = 158.0;
 
 #[allow(clippy::too_many_arguments)]
 fn tab_view(
@@ -1134,18 +1134,14 @@ fn tab_view(
         .map_or("Unknown document", |path| path.file_name());
     let dirty = state.document_is_dirty(id).unwrap_or(false);
     let tc = theme.tab_chrome(active);
-    let title_font = {
-        let base = TextStyle::new(theme.ui.size, if active { 560.0 } else { 440.0 })
-            .lh(theme.ui.line_px());
-        if is_preview { base.italic() } else { base }
-    };
+    let title_font = theme.tab_label_font(active, is_preview);
     let k_ctx = window_key.to_owned();
     let close_btn = row()
         .key(close_key(id))
         .role("button")
         .label(format!("Close {path}"))
         .focusable(true)
-        .size(20.0, 20.0)
+        .size(18.0, 18.0)
         .shrink_by(0.0)
         .center()
         .radius(4.0)
@@ -1162,7 +1158,7 @@ fn tab_view(
             );
         })
         .child(
-            rune::icon(&rune_kit::glyphs::CLOSE, 11.0)
+            rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
                 .color(tc.close_icon)
                 .a11y_hidden(),
         );
@@ -1238,12 +1234,12 @@ fn tab_view(
         .key(tab_item_key(id))
         .w(TAB_ITEM_WIDTH)
         .shrink_by(0.0)
-        .h(27.0)
+        .h(25.0)
         .pl(4.0)
         .gap(2.0)
         .items_center()
-        .radius(6.5)
-        .clip_rounded(6.5)
+        .radius(6.0)
+        .clip_rounded(6.0)
         .motion(rune::Spring::NONE)
         .cursor(Cursor::Pointer)
         .fill(tc.fill)
@@ -1276,11 +1272,7 @@ fn surface_tab_view(
 ) -> El {
     let title = pane_tab_title(state, tab);
     let tc = theme.tab_chrome(active);
-    let title_font = {
-        let base = TextStyle::new(theme.ui.size, if active { 560.0 } else { 440.0 })
-            .lh(theme.ui.line_px());
-        if is_preview { base.italic() } else { base }
-    };
+    let title_font = theme.tab_label_font(active, is_preview);
     let tab_act = tab.clone();
     let tab_cls = tab.clone();
     let tab_mid = tab.clone();
@@ -1293,12 +1285,12 @@ fn surface_tab_view(
         .key(format!("surface-tab-{}", tab.tab_key()))
         .w(TAB_ITEM_WIDTH)
         .shrink_by(0.0)
-        .h(27.0)
+        .h(25.0)
         .pl(4.0)
         .gap(2.0)
         .items_center()
-        .radius(6.5)
-        .clip_rounded(6.5)
+        .radius(6.0)
+        .clip_rounded(6.0)
         .motion(rune::Spring::NONE)
         .cursor(Cursor::Pointer)
         .fill(tc.fill)
@@ -1311,7 +1303,7 @@ fn surface_tab_view(
                 .role("button")
                 .label("Close tab")
                 .focusable(true)
-                .size(20.0, 20.0)
+                .size(18.0, 18.0)
                 .shrink_by(0.0)
                 .center()
                 .radius(4.0)
@@ -1320,7 +1312,7 @@ fn surface_tab_view(
                     crate::workbench_host::close_pane_tab_guarded(s, &k_cls, slot, &tab_cls, tx);
                 })
                 .child(
-                    rune::icon(&rune_kit::glyphs::CLOSE, 11.0)
+                    rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
                         .color(tc.close_icon)
                         .a11y_hidden(),
                 ),

@@ -125,7 +125,14 @@ pub(crate) fn applied_theme_preference(state: &impl WorkbenchRead) -> ThemeSetti
 /// text controls, so the key arrives through the preview walk, not `on_key`)
 /// and returns focus to the editor. The page's own Close button and the
 /// palette command use the same toggle.
-pub(crate) fn panel_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>, key: &str) -> El {
+/// Mounts the settings page with an optional dynamically plugged Backup & Sync
+/// card when the official `backup_sync` plugin is enabled.
+pub(crate) fn panel_view_with_backup<S: WindowHost>(
+    state: &WindowView<'_>,
+    cx: &mut Cx<S>,
+    key: &str,
+    backup_card: Option<El>,
+) -> El {
     let window_key = key.to_owned();
     el().key("settings-section")
         .grow(1.0)
@@ -150,9 +157,10 @@ pub(crate) fn panel_view<S: WindowHost>(state: &WindowView<'_>, cx: &mut Cx<S>, 
                 false
             }
         })
-        .child(crate::settings::view(
+        .child(crate::settings::view_with_plugin_cards(
             &state.window.settings_panel,
             cx,
+            backup_card,
             move |state| {
                 state
                     .settings_panel_mut(&window_key)

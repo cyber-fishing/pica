@@ -11,21 +11,92 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pica_buffer::{BufferMetadata, Rope};
 use pica_markdown::cst::{child_of_kind, has_token, link_target, text_without_prefixes};
 use pica_markdown::{DialectFlags, RedNode, SyntaxKind, SyntaxTree, TokenKind, unescape};
-use pica_media::probe_reader;
+use pica_media::{MediaProbe, copy_hashed, probe_reader};
 use serde::{Deserialize, Serialize};
 
-use super::kind::AssetKind;
-use super::vault::{AssetImportMeta, AssetOrigin};
-use super::{AssetStore, ImportHooks};
+use super::kind::{AssetKind, stored_extension};
+use super::vault::{AssetLedger, AssetOrigin, AssetProvenance, now_unix_secs};
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 use crate::session::WorkspaceConfig;
 use crate::uri::{decode_link_component_lossy, encode_markdown_path};
 use crate::{atomic, sandbox, tree};
+
+/// Live stage-by-stage progress emitted during [`collect_scattered_media_with_progress`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CollectProgress {
+    /// Walking Markdown CSTs to locate scattered media references.
+    Scanning {
+        /// Number of notes scanned so far.
+        done_notes: usize,
+        /// Total Markdown notes to inspect.
+        total_notes: usize,
+    },
+    /// Hashing, deduplicating, and copying scattered media into `.pica-assets/`.
+    Importing {
+        /// Number of media files processed so far.
+        done_files: usize,
+        /// Total distinct scattered media files to consolidate.
+        total_files: usize,
+        /// Number of files deduplicated against existing vault hashes so far.
+        deduplicated: usize,
+        /// Workspace-relative path of the file currently being processed.
+        current_file: String,
+    },
+    /// Losslessly rewriting Markdown/HTML link destination spans.
+    Rewriting {
+        /// Number of notes rewritten so far.
+        done_notes: usize,
+        /// Total notes requiring link updates.
+        total_notes: usize,
+    },
+    /// Moving processed originals to Trash (or removing) and pruning empty folders.
+    Cleaning {
+        /// Number of original files cleaned so far.
+        done_files: usize,
+        /// Total eligible original files to dispose.
+        total_files: usize,
+    },
+}
+
+impl CollectProgress {
+    /// Smooth monotonic completion ratio in `0.0..=1.0` for UI progress bars.
+    #[must_use]
+    pub fn fraction(&self) -> f32 {
+        let ratio = |done: usize, total: usize| -> f32 {
+            if total == 0 {
+                1.0
+            } else {
+                (done as f32 / total as f32).clamp(0.0, 1.0)
+            }
+        };
+        match *self {
+            Self::Scanning {
+                done_notes,
+                total_notes,
+            } => 0.18 * ratio(done_notes, total_notes),
+            Self::Importing {
+                done_files,
+                total_files,
+                ..
+            } => 0.18 + 0.58 * ratio(done_files, total_files),
+            Self::Rewriting {
+                done_notes,
+                total_notes,
+            } => 0.76 + 0.16 * ratio(done_notes, total_notes),
+            Self::Cleaning {
+                done_files,
+                total_files,
+            } => 0.92 + 0.08 * ratio(done_files, total_files),
+        }
+    }
+}
 
 /// What to do with original scattered media files after they have been safely
 /// imported into `.pica-assets/` and all referencing notes have been updated.
@@ -157,8 +228,8 @@ struct AnalyzedWorkspace {
     root: PathBuf,
     vault_prefix: String,
     plan: MediaCollectPlan,
-    /// `source_rel_path -> (canonical_real_path, AssetKind, bytes)`
-    sources: BTreeMap<String, (PathBuf, AssetKind, u64)>,
+    /// `source_rel_path -> (canonical_real_path, AssetKind, bytes, stored_extension)`
+    sources: BTreeMap<String, (PathBuf, AssetKind, u64, &'static str)>,
     notes: Vec<AnalyzedNote>,
 }
 
@@ -178,7 +249,8 @@ pub fn plan_media_collection(
     vault_dir: &str,
     open_documents: &[(WorkspacePath, String)],
 ) -> Result<MediaCollectPlan, WorkspaceError> {
-    let analyzed = analyze_scattered_media(workspace_root, config, vault_dir, open_documents)?;
+    let analyzed =
+        analyze_scattered_media(workspace_root, config, vault_dir, open_documents, &|_| {})?;
     Ok(analyzed.plan)
 }
 
@@ -202,7 +274,43 @@ pub fn collect_scattered_media(
     disposition: CollectDisposition,
     dry_run: bool,
 ) -> Result<MediaCollectReport, WorkspaceError> {
-    let analyzed = analyze_scattered_media(workspace_root, config, vault_dir, open_documents)?;
+    collect_scattered_media_with_progress(
+        workspace_root,
+        config,
+        vault_dir,
+        open_documents,
+        disposition,
+        dry_run,
+        |_| {},
+    )
+}
+
+/// Like [`collect_scattered_media`], streaming [`CollectProgress`] updates as
+/// notes are scanned, media files are hashed/deduplicated in parallel without
+/// full raster pixel decompression, links are rewritten, and originals cleaned.
+///
+/// # Errors
+///
+/// Returns [`WorkspaceError`] when workspace validation or atomic writes fail.
+pub fn collect_scattered_media_with_progress<F>(
+    workspace_root: &Path,
+    config: &WorkspaceConfig,
+    vault_dir: &str,
+    open_documents: &[(WorkspacePath, String)],
+    disposition: CollectDisposition,
+    dry_run: bool,
+    on_progress: F,
+) -> Result<MediaCollectReport, WorkspaceError>
+where
+    F: Fn(CollectProgress) + Sync,
+{
+    let analyzed = analyze_scattered_media(
+        workspace_root,
+        config,
+        vault_dir,
+        open_documents,
+        &on_progress,
+    )?;
     let mut report = MediaCollectReport {
         dry_run,
         disposition,
@@ -224,47 +332,216 @@ pub fn collect_scattered_media(
         return Ok(report);
     }
 
-    let store = AssetStore::new(&analyzed.root, &analyzed.vault_prefix)
-        .map_err(|err| WorkspaceError::from_io(&analyzed.root, std::io::Error::other(err)))?;
+    let vault_wp = sandbox::resolve(&analyzed.root, &analyzed.vault_prefix)?;
+    let vault_abs = sandbox::check_real(&analyzed.root, &vault_wp, Path::new(vault_wp.as_str()))?;
+    let is_managed = crate::is_managed_media_rel(vault_wp.as_str());
 
-    // 1. Import every unique scattered media file into `.pica-assets/{images,audio,video}/`
-    //    and record full provenance (`origin = ExternalImport`, `original_name = old rel path`).
+    // Pre-create categorized subdirectories once so parallel workers never race on mkdir.
+    for kind in [AssetKind::Image, AssetKind::Audio, AssetKind::Video] {
+        let dir = if is_managed {
+            vault_abs.join(kind.vault_subdir())
+        } else {
+            vault_abs.clone()
+        };
+        std::fs::create_dir_all(&dir).map_err(|e| WorkspaceError::from_io(&dir, e))?;
+    }
+
+    // 1. Hash all unique scattered media files in parallel (header-only validation,
+    //    ZERO full raster pixel decompression!) and stream-copy unique blobs atomically.
+    let jobs: Vec<(String, PathBuf, AssetKind, u64, &'static str, String)> = analyzed
+        .sources
+        .iter()
+        .map(|(source_rel, (real_path, kind, bytes, ext))| {
+            let first_doc = analyzed
+                .plan
+                .items
+                .iter()
+                .find(|i| i.source_path == *source_rel)
+                .and_then(|i| i.referenced_by.first())
+                .cloned()
+                .unwrap_or_else(|| "README.md".to_owned());
+            (
+                source_rel.clone(),
+                real_path.clone(),
+                *kind,
+                *bytes,
+                *ext,
+                first_doc,
+            )
+        })
+        .collect();
+
+    struct HashedMediaJob {
+        source_rel: String,
+        real_path: PathBuf,
+        kind: AssetKind,
+        bytes: u64,
+        ext: &'static str,
+        first_doc: String,
+        digest: String,
+    }
+
+    let total_files = jobs.len();
+    let hashed_done = AtomicUsize::new(0);
+    let next_idx = AtomicUsize::new(0);
+    let hashed_results: Mutex<Vec<Result<HashedMediaJob, String>>> =
+        Mutex::new(Vec::with_capacity(total_files));
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 6))
+        .unwrap_or(4)
+        .min(total_files.max(1));
+
+    on_progress(CollectProgress::Importing {
+        done_files: 0,
+        total_files,
+        deduplicated: 0,
+        current_file: jobs.first().map(|j| j.0.clone()).unwrap_or_default(),
+    });
+
+    std::thread::scope(|scope| {
+        for _ in 0..worker_count {
+            let jobs_ref = &jobs;
+            let next_ref = &next_idx;
+            let done_ref = &hashed_done;
+            let out_ref = &hashed_results;
+            let progress_ref = &on_progress;
+            scope.spawn(move || {
+                loop {
+                    let i = next_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some((source_rel, real_path, kind, bytes, ext, first_doc)) =
+                        jobs_ref.get(i)
+                    else {
+                        break;
+                    };
+                    let res = hash_file_streaming(real_path, *kind).map(|digest| HashedMediaJob {
+                        source_rel: source_rel.clone(),
+                        real_path: real_path.clone(),
+                        kind: *kind,
+                        bytes: *bytes,
+                        ext,
+                        first_doc: first_doc.clone(),
+                        digest,
+                    });
+                    let res = res.map_err(|e| format!("{source_rel}: {e}"));
+                    if let Ok(mut guard) = out_ref.lock() {
+                        guard.push(res);
+                    }
+                    let done = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
+                    // Report first half of importing progress during parallel hashing.
+                    progress_ref(CollectProgress::Importing {
+                        done_files: done / 2,
+                        total_files,
+                        deduplicated: 0,
+                        current_file: source_rel.clone(),
+                    });
+                }
+            });
+        }
+    });
+
+    let mut hashed = hashed_results.into_inner().unwrap_or_default();
+    hashed.sort_by(|a, b| {
+        let ka = a.as_ref().map(|x| x.source_rel.as_str()).unwrap_or("");
+        let kb = b.as_ref().map(|x| x.source_rel.as_str()).unwrap_or("");
+        ka.cmp(kb)
+    });
+
+    // Materialize unique blobs into `.pica-assets/{images,audio,video}/` and batch
+    // ONE single `ledger.json` load + save instead of N atomic writes!
+    let mut ledger = if is_managed {
+        Some(AssetLedger::load(&vault_abs))
+    } else {
+        None
+    };
     let mut imported_map: HashMap<String, WorkspacePath> = HashMap::new();
     let mut imported_sources: Vec<(String, PathBuf)> = Vec::new();
-    let dummy_doc = WorkspacePath::from_normalized("README.md".to_owned());
+    let mut seen_digests: BTreeSet<String> = BTreeSet::new();
+    let import_ts = now_unix_secs();
 
-    for (source_rel, (real_path, kind, bytes)) in &analyzed.sources {
-        let first_doc = analyzed
-            .plan
-            .items
-            .iter()
-            .find(|i| i.source_path == *source_rel)
-            .and_then(|i| i.referenced_by.first())
-            .map(|p| WorkspacePath::from_normalized(p.clone()))
-            .unwrap_or_else(|| dummy_doc.clone());
-        let meta = AssetImportMeta {
-            origin: AssetOrigin::ExternalImport,
-            original_name: Some(source_rel.clone()),
-        };
-        match store.import_file_with_meta(&first_doc, real_path, ImportHooks::default(), &meta) {
-            Ok(stored) => {
-                report.collected_files += 1;
-                report.total_bytes = report.total_bytes.saturating_add(*bytes);
-                if stored.reused {
-                    report.deduplicated_files += 1;
+    for (idx, item) in hashed.into_iter().enumerate() {
+        match item {
+            Ok(HashedMediaJob {
+                source_rel,
+                real_path,
+                kind,
+                bytes,
+                ext,
+                first_doc,
+                digest,
+            }) => {
+                let target_wp = if is_managed {
+                    vault_wp
+                        .join(kind.vault_subdir())
+                        .join(&format!("pica-{}.{ext}", &digest[..32]))
+                } else {
+                    vault_wp.join(&format!("pica-{}.{ext}", &digest[..32]))
+                };
+                let target_real =
+                    sandbox::check_real(&analyzed.root, &target_wp, Path::new(target_wp.as_str()));
+                let copy_res = target_real.and_then(|dest| {
+                    let already_in_batch = !seen_digests.insert(digest.clone());
+                    if already_in_batch {
+                        return Ok(true);
+                    }
+                    if let Ok(meta) = std::fs::metadata(&dest)
+                        && meta.is_file()
+                        && meta.len() == bytes
+                    {
+                        return Ok(true);
+                    }
+                    stream_copy_atomic(&real_path, &dest).map(|()| false)
+                });
+                match copy_res {
+                    Ok(reused) => {
+                        report.collected_files += 1;
+                        report.total_bytes = report.total_bytes.saturating_add(bytes);
+                        if reused {
+                            report.deduplicated_files += 1;
+                        }
+                        match kind {
+                            AssetKind::Image => report.images += 1,
+                            AssetKind::Audio => report.audio += 1,
+                            AssetKind::Video => report.video += 1,
+                        }
+                        if let Some(ledger_ref) = ledger.as_mut() {
+                            ledger_ref.upsert(AssetProvenance {
+                                asset_id: format!("sha256:{digest}"),
+                                relative_path: target_wp.as_str().to_owned(),
+                                kind,
+                                bytes,
+                                dimensions: None,
+                                imported_at_secs: import_ts,
+                                origin: AssetOrigin::ExternalImport,
+                                original_name: Some(source_rel.clone()),
+                                first_inserted_in: Some(first_doc),
+                                public_urls: BTreeMap::new(),
+                            });
+                        }
+                        imported_map.insert(source_rel.clone(), target_wp);
+                        imported_sources.push((source_rel.clone(), real_path));
+                    }
+                    Err(err) => {
+                        report.warnings.push(format!("{source_rel}: {err}"));
+                    }
                 }
-                match kind {
-                    AssetKind::Image => report.images += 1,
-                    AssetKind::Audio => report.audio += 1,
-                    AssetKind::Video => report.video += 1,
-                }
-                imported_map.insert(source_rel.clone(), stored.path);
-                imported_sources.push((source_rel.clone(), real_path.clone()));
+                on_progress(CollectProgress::Importing {
+                    done_files: idx + 1,
+                    total_files,
+                    deduplicated: report.deduplicated_files,
+                    current_file: source_rel,
+                });
             }
-            Err(err) => {
-                report.warnings.push(format!("{source_rel}: {err}"));
+            Err(warn) => {
+                report.warnings.push(warn);
             }
         }
+    }
+
+    if let Some(ledger_ref) = ledger.as_ref()
+        && let Err(err) = ledger_ref.save(&vault_abs)
+    {
+        report.warnings.push(format!("save ledger.json: {err}"));
     }
 
     if imported_map.is_empty() {
@@ -272,9 +549,14 @@ pub fn collect_scattered_media(
     }
 
     // 2. Losslessly rewrite every affected Markdown note via exact CST destination spans.
+    let total_rewrite_notes = analyzed.notes.len();
     let mut failed_sources: BTreeSet<String> = BTreeSet::new();
     let mut open_referenced_sources: BTreeSet<String> = BTreeSet::new();
-    for note in analyzed.notes {
+    for (note_idx, note) in analyzed.notes.into_iter().enumerate() {
+        on_progress(CollectProgress::Rewriting {
+            done_notes: note_idx,
+            total_notes: total_rewrite_notes,
+        });
         let mut replacements: Vec<(Range<usize>, String)> = Vec::new();
         let mut note_sources: BTreeSet<String> = BTreeSet::new();
 
@@ -344,6 +626,10 @@ pub fn collect_scattered_media(
             }
         }
     }
+    on_progress(CollectProgress::Rewriting {
+        done_notes: total_rewrite_notes,
+        total_notes: total_rewrite_notes,
+    });
 
     // 3. Apply original file disposition ONLY for sources whose referencing notes all succeeded.
     //    Originals referenced by open editor buffers are returned in `pending_open_originals`
@@ -360,14 +646,59 @@ pub fn collect_scattered_media(
                 ready_now.push(source_rel);
             }
         }
+        let ready_total = ready_now.len();
+        on_progress(CollectProgress::Cleaning {
+            done_files: 0,
+            total_files: ready_total,
+        });
         let (cleaned, removed_dirs, warnings) =
             finalize_collected_originals(&analyzed.root, &ready_now, disposition);
         report.cleaned_originals = cleaned;
         report.removed_empty_dirs = removed_dirs;
         report.warnings.extend(warnings);
+        on_progress(CollectProgress::Cleaning {
+            done_files: ready_total,
+            total_files: ready_total,
+        });
     }
 
     Ok(report)
+}
+
+fn hash_file_streaming(real_path: &Path, kind: AssetKind) -> Result<String, WorkspaceError> {
+    let mut file = File::open(real_path).map_err(|e| WorkspaceError::from_io(real_path, e))?;
+    let outcome = copy_hashed(
+        &mut file,
+        &mut std::io::sink(),
+        kind.max_bytes(),
+        &|| false,
+        &mut |_| {},
+    )
+    .map_err(|e| WorkspaceError::from_io(real_path, std::io::Error::other(e.to_string())))?;
+    Ok(outcome.digest)
+}
+
+fn stream_copy_atomic(src: &Path, dest: &Path) -> Result<(), WorkspaceError> {
+    let Some(parent) = dest.parent() else {
+        return Err(WorkspaceError::from_io(
+            dest,
+            std::io::Error::other("destination has no parent"),
+        ));
+    };
+    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("asset");
+    let tmp = parent.join(format!(".pica-collect-{}-{name}.tmp", std::process::id()));
+    let mut reader = File::open(src).map_err(|e| WorkspaceError::from_io(src, e))?;
+    let mut writer = File::create(&tmp).map_err(|e| WorkspaceError::from_io(&tmp, e))?;
+    if let Err(err) = std::io::copy(&mut reader, &mut writer) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(WorkspaceError::from_io(&tmp, err));
+    }
+    drop(writer);
+    if let Err(err) = std::fs::rename(&tmp, dest) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(WorkspaceError::from_io(dest, err));
+    }
+    Ok(())
 }
 
 /// Applies `disposition` (`TrashOriginals` or `RemoveOriginals`) to already-imported
@@ -473,6 +804,7 @@ fn analyze_scattered_media(
     config: &WorkspaceConfig,
     vault_dir: &str,
     open_documents: &[(WorkspacePath, String)],
+    on_progress: &dyn Fn(CollectProgress),
 ) -> Result<AnalyzedWorkspace, WorkspaceError> {
     let root = std::fs::canonicalize(workspace_root)
         .map_err(|error| WorkspaceError::from_io(workspace_root, error))?;
@@ -490,13 +822,25 @@ fn analyze_scattered_media(
         all_notes.insert(path.clone());
     }
 
-    let mut probe_cache: HashMap<PathBuf, Option<(AssetKind, u64)>> = HashMap::new();
-    let mut sources: BTreeMap<String, (PathBuf, AssetKind, u64)> = BTreeMap::new();
+    let total_notes = all_notes.len();
+    on_progress(CollectProgress::Scanning {
+        done_notes: 0,
+        total_notes,
+    });
+
+    let mut probe_cache: HashMap<PathBuf, Option<(AssetKind, u64, &'static str)>> = HashMap::new();
+    let mut sources: BTreeMap<String, (PathBuf, AssetKind, u64, &'static str)> = BTreeMap::new();
     let mut refs_by_source: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut affected_notes: BTreeSet<String> = BTreeSet::new();
     let mut notes = Vec::new();
 
-    for note in all_notes {
+    for (note_idx, note) in all_notes.into_iter().enumerate() {
+        if note_idx == 0 || (note_idx + 1) % 8 == 0 || note_idx + 1 == total_notes {
+            on_progress(CollectProgress::Scanning {
+                done_notes: note_idx + 1,
+                total_notes,
+            });
+        }
         let is_open = open_map.contains_key(note.as_str());
         let (source_text, metadata) = if let Some(open_text) = open_map.get(note.as_str()) {
             ((*open_text).to_owned(), None)
@@ -512,6 +856,12 @@ fn analyze_scattered_media(
             };
             (decoded.to_string(), Some(meta))
         };
+
+        // Fast skip: if the document contains neither `[` nor `<`, it cannot contain any
+        // Markdown link/image/reference definition or HTML media tag!
+        if !source_text.contains('[') && !source_text.contains('<') {
+            continue;
+        }
 
         let rope = Rope::from(source_text.as_str());
         let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
@@ -543,7 +893,7 @@ fn analyze_scattered_media(
             let probed = *probe_cache
                 .entry(real.clone())
                 .or_insert_with(|| probe_importable_media(&real));
-            let Some((kind, bytes)) = probed else {
+            let Some((kind, bytes, ext)) = probed else {
                 continue;
             };
             let canonical_rel = match real.strip_prefix(&root) {
@@ -565,7 +915,7 @@ fn analyze_scattered_media(
 
             sources
                 .entry(canonical_rel.clone())
-                .or_insert((real, kind, bytes));
+                .or_insert((real, kind, bytes, ext));
             refs_by_source
                 .entry(canonical_rel.clone())
                 .or_default()
@@ -590,7 +940,7 @@ fn analyze_scattered_media(
         affected_notes: affected_notes.into_iter().collect(),
         ..MediaCollectPlan::default()
     };
-    for (source_path, (_, kind, bytes)) in &sources {
+    for (source_path, (_, kind, bytes, _)) in &sources {
         plan.total_files += 1;
         plan.total_bytes = plan.total_bytes.saturating_add(*bytes);
         match kind {
@@ -619,13 +969,13 @@ fn analyze_scattered_media(
     })
 }
 
-fn probe_importable_media(real: &Path) -> Option<(AssetKind, u64)> {
+fn probe_importable_media(real: &Path) -> Option<(AssetKind, u64, &'static str)> {
     let meta = std::fs::metadata(real).ok()?;
     if !meta.is_file() {
         return None;
     }
     let mut file = File::open(real).ok()?;
-    let probe = probe_reader(&mut file).ok()??;
+    let probe: MediaProbe = probe_reader(&mut file).ok()??;
     // Only consolidate formats that AssetStore can validate and import (skip SVG, etc.).
     if probe.container == pica_media::Container::Svg {
         return None;
@@ -634,7 +984,8 @@ fn probe_importable_media(real: &Path) -> Option<(AssetKind, u64)> {
     if meta.len() > kind.max_bytes() {
         return None;
     }
-    Some((kind, meta.len()))
+    let ext = stored_extension(&probe, real);
+    Some((kind, meta.len(), ext))
 }
 
 fn collect_destination_spans(

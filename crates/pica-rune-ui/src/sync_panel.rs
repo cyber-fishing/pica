@@ -11,26 +11,30 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
 use pica_sync::{
-    BackendConfig, BackupReport, ConflictPolicy, GcReport, KeyringSyncCredentials,
-    MemorySyncCredentials, RepoSecrets, RestoreReport, SecretSlot, SnapshotManifest,
-    SyncCredentialStore, SyncEngine, SyncRepoConfig, SyncReport, open_backend, sha256_hex,
+    BackendConfig, BackupReport, ConflictPolicy, DEFAULT_AUTO_BACKUP_INTERVAL_MINS, GcReport,
+    KeyringSyncCredentials, MemorySyncCredentials, RepoSecrets, RestoreReport, SecretSlot,
+    SnapshotManifest, SyncCredentialStore, SyncEngine, SyncRepoConfig, SyncReport, open_backend,
+    sha256_hex,
 };
+#[cfg(test)]
+use rune::ScrollSpec;
 use rune::task::spawn;
 use rune::{
-    Color, Cursor, El, FileDialogOptions, Icon, ScrollSpec, TextEdit, TextStyle, Tx, Waker, col,
-    icon, row, text,
+    Color, Cursor, El, FileDialogOptions, Icon, TextEdit, TextStyle, Tx, Waker, col, icon, row,
+    text,
 };
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Switch, TextInput};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, TextInput};
 use secrecy::SecretString;
 
 use crate::i18n::{text as tr_text, tr};
 use crate::theme::WorkbenchTheme;
 
 /// Stable root key for headless tests and layout audits.
+#[cfg(test)]
 pub(crate) const SYNC_SIDEBAR_KEY: &str = "sync-sidebar";
 
 static ICON_CLOUD_SYNC: Icon = Icon {
@@ -101,6 +105,7 @@ enum SyncWorkerResult {
     },
     Tested(Result<usize, String>),
     BackedUp(Result<(BackupReport, Vec<SnapshotManifest>), String>),
+    AutoBackedUp(Option<(BackupReport, Vec<SnapshotManifest>)>),
     Synced(Result<(SyncReport, Vec<SnapshotManifest>), String>),
     Restored(Result<RestoreReport, String>),
     GarbageCollected(Result<(GcReport, Vec<SnapshotManifest>), String>),
@@ -136,6 +141,9 @@ pub(crate) struct SyncPanelState {
     local_path: TextEdit,
     e2ee_enabled: bool,
     e2ee_passphrase: TextEdit,
+    auto_backup_enabled: bool,
+    auto_backup_interval_mins: u32,
+    last_auto_backup_at: Option<Instant>,
 
     // Worker plumbing & feedback.
     busy: Option<SyncOpKind>,
@@ -191,6 +199,9 @@ impl SyncPanelState {
             local_path: TextEdit::new(""),
             e2ee_enabled: false,
             e2ee_passphrase: TextEdit::new(""),
+            auto_backup_enabled: true,
+            auto_backup_interval_mins: DEFAULT_AUTO_BACKUP_INTERVAL_MINS,
+            last_auto_backup_at: None,
             busy: None,
             rx: None,
             notice: None,
@@ -230,6 +241,69 @@ impl SyncPanelState {
     #[must_use]
     pub(crate) fn snapshots(&self) -> &[SnapshotManifest] {
         &self.snapshots
+    }
+
+    /// Toggles automatic background backup and persists `.pica-sync.toml` if configured.
+    pub(crate) fn set_auto_backup_enabled(&mut self, enabled: bool) {
+        self.auto_backup_enabled = enabled;
+        if let Some(cfg) = self.config.as_mut() {
+            cfg.auto_backup_on_save = enabled;
+            let _ = cfg.save_to_workspace(&self.workspace_root);
+        }
+    }
+
+    /// Updates automatic backup interval (minutes) and persists `.pica-sync.toml` if configured.
+    pub(crate) fn set_auto_backup_interval(&mut self, mins: u32) {
+        let clamped = mins.clamp(5, 240);
+        self.auto_backup_interval_mins = clamped;
+        if let Some(cfg) = self.config.as_mut() {
+            cfg.auto_backup_interval_mins = clamped;
+            let _ = cfg.save_to_workspace(&self.workspace_root);
+        }
+    }
+
+    /// Quiet periodic auto-backup scheduler invoked from `poll_all` when the
+    /// official `backup_sync` plugin is enabled. Never blocks the UI thread and
+    /// skips creating snapshots when nothing changed.
+    pub(crate) fn tick_auto_backup(&mut self, now: Instant, allow_background: bool) {
+        if !allow_background || self.busy.is_some() {
+            return;
+        }
+        if !self.loaded_once {
+            self.refresh();
+            return;
+        }
+        let Some(cfg) = self.config.clone() else {
+            return;
+        };
+        if !cfg.auto_backup_on_save {
+            return;
+        }
+        let interval = Duration::from_secs(u64::from(cfg.auto_backup_interval_mins.max(5)) * 60);
+        if let Some(last) = self.last_auto_backup_at
+            && now.saturating_duration_since(last) < interval
+        {
+            return;
+        }
+        self.last_auto_backup_at = Some(now);
+        let root = self.workspace_root.clone();
+        let creds = Arc::clone(&self.credentials);
+        let waker = self.waker.clone();
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.busy = Some(SyncOpKind::Backup);
+        if spawn("pica-sync-auto-backup".to_owned(), move || {
+            let outcome = run_quiet_auto_backup_blocking(&root, &cfg, creds.as_ref());
+            let _ = tx.send(SyncWorkerResult::AutoBackedUp(outcome));
+            if let Some(w) = waker {
+                w();
+            }
+        })
+        .is_err()
+        {
+            self.busy = None;
+            self.rx = None;
+        }
     }
 
     /// Cancels tracking of the current operation from the Task Center.
@@ -364,11 +438,20 @@ impl SyncPanelState {
                 );
                 self.last_backup = Some(report);
                 self.snapshots = snapshots;
+                self.last_auto_backup_at = Some(Instant::now());
                 self.notice = Some((false, msg.clone()));
                 self.pending_actions.push(SyncHostAction::Toast {
                     is_error: false,
                     message: msg,
                 });
+            }
+            SyncWorkerResult::AutoBackedUp(Some((report, snapshots))) => {
+                self.last_backup = Some(report);
+                self.snapshots = snapshots;
+                self.last_auto_backup_at = Some(Instant::now());
+            }
+            SyncWorkerResult::AutoBackedUp(None) => {
+                self.last_auto_backup_at = Some(Instant::now());
             }
             SyncWorkerResult::BackedUp(Err(err)) => {
                 self.notice = Some((true, err.clone()));
@@ -462,6 +545,8 @@ impl SyncPanelState {
 
     fn populate_form_from_config(&mut self, cfg: &SyncRepoConfig) {
         self.e2ee_enabled = cfg.encrypted;
+        self.auto_backup_enabled = cfg.auto_backup_on_save;
+        self.auto_backup_interval_mins = cfg.auto_backup_interval_mins.max(5);
         match &cfg.backend {
             BackendConfig::S3 {
                 endpoint,
@@ -599,7 +684,9 @@ impl SyncPanelState {
             }
         }
 
-        let cfg = SyncRepoConfig::new(repo_id, backend, self.e2ee_enabled);
+        let mut cfg = SyncRepoConfig::new(repo_id, backend, self.e2ee_enabled);
+        cfg.auto_backup_on_save = self.auto_backup_enabled;
+        cfg.auto_backup_interval_mins = self.auto_backup_interval_mins.max(5);
         Ok((cfg, secrets))
     }
 
@@ -872,6 +959,22 @@ fn load_snapshots_blocking(
     engine.list_snapshots().map_err(|e| e.to_string())
 }
 
+fn run_quiet_auto_backup_blocking(
+    root: &Path,
+    cfg: &SyncRepoConfig,
+    creds: &dyn SyncCredentialStore,
+) -> Option<(BackupReport, Vec<SnapshotManifest>)> {
+    let secrets = load_required_secrets(cfg, creds).ok()?;
+    let backend = open_backend(&cfg.backend, &secrets).ok()?;
+    let engine = SyncEngine::open(root, cfg, backend.as_ref(), &secrets).ok()?;
+    let report = engine.backup("Auto backup", |_| {}).ok()?;
+    if report.unchanged {
+        return None;
+    }
+    let snapshots = engine.list_snapshots().unwrap_or_default();
+    Some((report, snapshots))
+}
+
 fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
@@ -898,7 +1001,269 @@ fn format_timestamp(secs: u64) -> String {
         .unwrap_or_else(|| secs.to_string())
 }
 
+/// Renders Backup & Sync natively inside **Settings → Backup & Sync**
+/// (`max_w(720.0)` settings card), including Automatic Background Backup
+/// controls, storage backend configuration, and snapshot history.
+pub(crate) fn settings_card_view<S: 'static>(
+    panel: &SyncPanelState,
+    theme: WorkbenchTheme,
+    lens: impl Fn(&mut S) -> &mut SyncPanelState + Clone + 'static,
+) -> El {
+    let kit = theme.kit();
+    let busy = panel.busy.is_some();
+
+    let mut header_actions = row().gap(4.0).items_center();
+    if panel.config.is_some() && !panel.editing_config {
+        let l_ref = lens.clone();
+        header_actions = header_actions
+            .child(
+                row()
+                    .key("sync-refresh-btn")
+                    .role("button")
+                    .label(tr("sync.refresh"))
+                    .focusable(true)
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(5.0)
+                    .hover(theme.hover)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut S| l_ref(s).refresh())
+                    .child(icon(&ICON_REFRESH, 13.0).color(theme.muted).a11y_hidden()),
+            )
+            .child({
+                let l_cfg = lens.clone();
+                row()
+                    .key("sync-edit-config-btn")
+                    .role("button")
+                    .label(tr("sync.configure"))
+                    .focusable(true)
+                    .size(24.0, 24.0)
+                    .center()
+                    .radius(5.0)
+                    .hover(theme.hover)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |s: &mut S| {
+                        let p = l_cfg(s);
+                        if let Some(cfg) = p.config.clone() {
+                            p.populate_form_from_config(&cfg);
+                        }
+                        p.editing_config = true;
+                    })
+                    .child(icon(&ICON_SLIDERS, 13.0).color(theme.muted).a11y_hidden())
+            });
+    }
+
+    let header = row()
+        .key("sync-panel-header")
+        .w_full()
+        .items_center()
+        .justify_between()
+        .child(
+            row()
+                .gap(7.0)
+                .items_center()
+                .child(icon(&ICON_CLOUD_SYNC, 15.0).color(theme.accent))
+                .child(
+                    text(tr("sync.panel"))
+                        .font(TextStyle::new(15.0, 620.0).lh(20.0))
+                        .color(theme.ink),
+                ),
+        )
+        .child(header_actions);
+
+    let mut content = col().w_full().min_w(0.0).gap(12.0).child(header);
+
+    // Automatic background backup card (always accessible so users set it once and forget it).
+    let auto_enabled = panel
+        .config
+        .as_ref()
+        .map_or(panel.auto_backup_enabled, |c| c.auto_backup_on_save);
+    let auto_mins = panel
+        .config
+        .as_ref()
+        .map_or(panel.auto_backup_interval_mins, |c| {
+            c.auto_backup_interval_mins
+        })
+        .max(5);
+    let l_auto_toggle = lens.clone();
+    let mut auto_card = col()
+        .key("sync-auto-backup-card")
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(theme.sunken)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(12.0)
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(tr("media_vault.auto_backup_title"))
+                                .font(TextStyle::new(12.0, 560.0).lh(16.0))
+                                .color(theme.ink),
+                        )
+                        .child(
+                            text(tr("media_vault.auto_backup_hint"))
+                                .w_full()
+                                .min_w(0.0)
+                                .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                                .color(theme.muted)
+                                .wrap(),
+                        ),
+                )
+                .child(
+                    crate::theme::pica_switch(
+                        auto_enabled,
+                        tr("media_vault.auto_backup_title"),
+                        false,
+                        busy,
+                        theme,
+                        move |s: &mut S| l_auto_toggle(s).set_auto_backup_enabled(!auto_enabled),
+                    )
+                    .key("sync-auto-backup-switch"),
+                ),
+        );
+
+    if auto_enabled {
+        let mut interval_row = row()
+            .w_full()
+            .min_w(0.0)
+            .items_center()
+            .justify_between()
+            .gap(8.0)
+            .child(
+                text(tr("media_vault.auto_backup_interval"))
+                    .font(theme.detail)
+                    .color(theme.muted),
+            );
+        let mut pills = row().px(2.0).py(2.0).gap(2.0).radius(6.0).fill(theme.paper);
+        for mins in [5_u32, 15, 30, 60] {
+            let active = auto_mins == mins;
+            let label = if mins == 60 {
+                tr("media_vault.auto_backup_every_hour")
+            } else {
+                tr_text(
+                    "media_vault.auto_backup_every_mins",
+                    &[("mins".to_owned(), mins.to_string())],
+                    &format!("{mins} min"),
+                )
+            };
+            let l_int = lens.clone();
+            pills = pills.child(
+                row()
+                    .key(format!("sync-auto-interval-{mins}"))
+                    .role("button")
+                    .label(label.clone())
+                    .checked(active)
+                    .focusable(true)
+                    .h(22.0)
+                    .px(9.0)
+                    .center()
+                    .radius(4.5)
+                    .cursor(Cursor::Pointer)
+                    .fill(if active {
+                        theme.active_tab
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(theme.hover)
+                    .on_press(move |s: &mut S| l_int(s).set_auto_backup_interval(mins))
+                    .child(
+                        text(label)
+                            .font(TextStyle::new(11.0, if active { 540.0 } else { 420.0 }).lh(14.0))
+                            .color(if active { theme.ink } else { theme.muted })
+                            .a11y_hidden(),
+                    ),
+            );
+        }
+        interval_row = interval_row.child(pills);
+        auto_card = auto_card.child(interval_row);
+    }
+    content = content.child(auto_card);
+
+    if let Some(op) = panel.busy {
+        let label_key = match op {
+            SyncOpKind::Refresh => "sync.busy_refresh",
+            SyncOpKind::TestConnection => "sync.busy_test",
+            SyncOpKind::Backup => "sync.busy_backup",
+            SyncOpKind::Sync => "sync.busy_sync",
+            SyncOpKind::Restore => "sync.busy_restore",
+            SyncOpKind::Gc => "sync.busy_gc",
+        };
+        content = content.child(
+            col()
+                .key("sync-busy-banner")
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(7.0)
+                .radius(6.0)
+                .fill(theme.accent.alpha(if theme.dark { 0.14 } else { 0.10 }))
+                .child(
+                    text(tr(label_key))
+                        .w_full()
+                        .min_w(0.0)
+                        .font(theme.detail)
+                        .color(theme.ink)
+                        .wrap(),
+                ),
+        );
+    }
+
+    if let Some((is_error, msg)) = &panel.notice {
+        let tint = if *is_error { theme.error } else { theme.saved };
+        content = content.child(
+            col()
+                .key("sync-notice-banner")
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(7.0)
+                .radius(6.0)
+                .fill(tint.alpha(if theme.dark { 0.14 } else { 0.10 }))
+                .child(
+                    text(msg.clone())
+                        .w_full()
+                        .min_w(0.0)
+                        .font(theme.detail)
+                        .color(tint)
+                        .wrap(),
+                ),
+        );
+    }
+
+    if panel.config.is_none() || panel.editing_config {
+        content = content.child(config_form_view(panel, theme, &kit, busy, lens));
+    } else if let Some(cfg) = &panel.config {
+        content = content.child(dashboard_view(panel, cfg, theme, &kit, busy, lens));
+    }
+
+    col()
+        .key("settings-card-backup")
+        .w_full()
+        .min_w(0.0)
+        .max_w(720.0)
+        .px(20.0)
+        .py(16.0)
+        .radius(10.0)
+        .fill(theme.paper)
+        .border(1.0, theme.rule)
+        .child(content)
+}
+
 /// Renders the native Rune Backup & Sync sidebar panel.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn view<S: 'static>(
     panel: &SyncPanelState,
     theme: WorkbenchTheme,
@@ -1194,14 +1559,18 @@ fn config_form_view<S: 'static>(
                 ))
                 .child({
                     let l = lens.clone();
-                    Switch::new(panel.s3_path_style)
-                        .label(tr("sync.s3_path_style"))
-                        .on_toggle(move |s: &mut S| {
+                    crate::theme::pica_switch(
+                        panel.s3_path_style,
+                        tr("sync.s3_path_style"),
+                        true,
+                        false,
+                        theme,
+                        move |s: &mut S| {
                             let p = l(s);
                             p.s3_path_style = !p.s3_path_style;
-                        })
-                        .build(kit)
-                        .key("sync-s3-path-style")
+                        },
+                    )
+                    .key("sync-s3-path-style")
                 });
         }
         BackendChoice::WebDav => {
@@ -1291,14 +1660,18 @@ fn config_form_view<S: 'static>(
         .fill(theme.paper)
         .child({
             let l = lens.clone();
-            Switch::new(panel.e2ee_enabled)
-                .label(tr("sync.e2ee_toggle"))
-                .on_toggle(move |s: &mut S| {
+            crate::theme::pica_switch(
+                panel.e2ee_enabled,
+                tr("sync.e2ee_toggle"),
+                true,
+                false,
+                theme,
+                move |s: &mut S| {
                     let p = l(s);
                     p.e2ee_enabled = !p.e2ee_enabled;
-                })
-                .build(kit)
-                .key("sync-e2ee-switch")
+                },
+            )
+            .key("sync-e2ee-switch")
         });
     if panel.e2ee_enabled {
         e2ee_box = e2ee_box.child(field_box(

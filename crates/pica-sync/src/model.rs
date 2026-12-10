@@ -11,6 +11,8 @@ use crate::error::{SyncError, SyncResult};
 pub const CONFIG_FILE_NAME: &str = ".pica-sync.toml";
 /// Default number of historical snapshots retained by garbage collection.
 pub const DEFAULT_KEEP_SNAPSHOTS: usize = 30;
+/// Default interval in minutes between automatic background backups.
+pub const DEFAULT_AUTO_BACKUP_INTERVAL_MINS: u32 = 15;
 
 /// Storage backend configuration stored in `.pica-sync.toml` (never holds secrets).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +123,9 @@ pub struct SyncRepoConfig {
     /// Whether saving documents in Pica automatically schedules quiet incremental backups.
     #[serde(default)]
     pub auto_backup_on_save: bool,
+    /// Minimum interval in minutes between automatic background backups (default: 15).
+    #[serde(default = "default_auto_backup_interval_mins")]
+    pub auto_backup_interval_mins: u32,
     /// Number of historical snapshots retained during garbage collection.
     #[serde(default = "default_keep_snapshots")]
     pub keep_snapshots: usize,
@@ -137,6 +142,10 @@ const fn default_keep_snapshots() -> usize {
     DEFAULT_KEEP_SNAPSHOTS
 }
 
+const fn default_auto_backup_interval_mins() -> u32 {
+    DEFAULT_AUTO_BACKUP_INTERVAL_MINS
+}
+
 impl SyncRepoConfig {
     /// Creates a new configuration with a fresh deterministic-safe repo identifier.
     #[must_use]
@@ -146,7 +155,8 @@ impl SyncRepoConfig {
             repo_id,
             backend,
             encrypted,
-            auto_backup_on_save: false,
+            auto_backup_on_save: true,
+            auto_backup_interval_mins: DEFAULT_AUTO_BACKUP_INTERVAL_MINS,
             keep_snapshots: DEFAULT_KEEP_SNAPSHOTS,
             exclude: Vec::new(),
         }

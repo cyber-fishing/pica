@@ -62,8 +62,8 @@ pub(crate) const FILES_ERROR_BANNER_KEY: &str = "files-error-banner";
 /// In-app drag payload tag shared with editor panes.
 pub(crate) const DRAG_ENTRY_TAG: &str = "pica/files-entry";
 
-const ROW_HEIGHT: f32 = 28.0;
-const INDENT_STEP: f32 = 14.0;
+const ROW_HEIGHT: f32 = 25.0;
+const INDENT_STEP: f32 = 13.0;
 const HOVER_EXPAND_DELAY: Duration = Duration::from_millis(600);
 const HOVER_EXPAND_WAKE_KEY: WakeKey = WakeKey::new(0x5049_4341_4649_4C45);
 const MAX_SKIPPED_LISTED: usize = 10;
@@ -2328,22 +2328,22 @@ fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
             .grow(1.0)
             .shrink()
             .min_w(0.0)
-            .h(26.0)
+            .h(24.0)
             .px(6.0)
-            .gap(6.0)
+            .gap(5.0)
             .items_center()
             .radius(5.0)
             .cursor(Cursor::Pointer)
             .hover_fill(theme.hover)
             .on_press_tx(move |s: &mut S, tx| act(s, FilesAction::OpenFolderBrowser(None), tx))
             .child(
-                icon(&glyphs::FOLDER_OPEN, 14.0)
+                icon(&glyphs::FOLDER_OPEN, 13.0)
                     .color(theme.muted)
                     .a11y_hidden(),
             )
             .child(
                 text(&panel.workspace_label)
-                    .font(theme.ui)
+                    .font(theme.tree_header_font())
                     .color(theme.ink)
                     .grow(1.0)
                     .shrink()
@@ -2387,7 +2387,7 @@ fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     row()
         .key("files-toolbar")
         .w_full()
-        .h(38.0)
+        .h(34.0)
         .px(10.0)
         .gap(6.0)
         .items_center()
@@ -2737,7 +2737,7 @@ fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         el().key("disclosure")
             .role("button")
             .label(disc_label)
-            .size(18.0, 18.0)
+            .size(16.0, 16.0)
             .center()
             .radius(4.0)
             .hover_fill(theme.hover)
@@ -2747,20 +2747,20 @@ fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                 tx.focus(FILES_TREE_SCROLL_KEY, false);
             })
             .child(
-                icon(&glyphs::CHEVRON_DOWN, 12.0)
+                icon(&glyphs::CHEVRON_DOWN, 11.0)
                     .color(theme.muted)
                     .icon_rotation(if row_data.expanded { 0.0 } else { -FRAC_PI_2 })
                     .motion(Spring::SNAPPY)
                     .a11y_hidden(),
             )
     } else {
-        el().size(18.0, 18.0).a11y_hidden()
+        el().size(16.0, 16.0).a11y_hidden()
     };
 
     row_el = row_el
         .child(disclosure)
         .child(
-            icon(entry_icon, 14.0)
+            icon(entry_icon, 13.0)
                 .color(if highlighted {
                     theme.accent
                 } else {
@@ -2770,7 +2770,7 @@ fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         )
         .child(
             text(&row_data.entry.name)
-                .font(theme.ui)
+                .font(theme.tree_row_font(highlighted))
                 .color(name_color)
                 .grow(1.0)
                 .shrink()
@@ -3387,10 +3387,10 @@ fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                         .items_center()
                         .min_w(0.0)
                         .grow(1.0)
-                        .child(icon(&glyphs::FOLDER, 14.0).color(theme.muted).a11y_hidden())
+                        .child(icon(&glyphs::FOLDER, 13.0).color(theme.muted).a11y_hidden())
                         .child(
                             text(&opt.label)
-                                .font(theme.ui)
+                                .font(theme.detail)
                                 .color(if disabled { theme.muted } else { theme.ink })
                                 .truncate(),
                         ),

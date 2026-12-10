@@ -8,7 +8,9 @@
 use pica_settings::AccentPalette;
 #[cfg(test)]
 use pica_settings::TypographySettings;
-use rune::{Color, El, Shadow, Spring, TextStyle, oklch, oklcha};
+use rune::{
+    Color, Cursor, El, Key, KeyEvent, Shadow, Spring, TextStyle, Tx, el, oklch, oklcha, row, text,
+};
 use rune_kit::diff::DiffLook;
 use rune_kit::{Kit, Motion, PaletteFocus, PaletteSeed, Radius};
 use rune_mermaid::DiagramStyle;
@@ -384,6 +386,55 @@ impl WorkbenchTheme {
         }
     }
 
+    /// Compact, calm typography for window titlebar and split-pane tab titles.
+    #[must_use]
+    pub(crate) fn tab_label_font(self, active: bool, is_preview: bool) -> TextStyle {
+        let base = TextStyle::new(11.5, if active { 520.0 } else { 420.0 }).lh(15.0);
+        if is_preview { base.italic() } else { base }
+    }
+
+    /// Compact typography for left-sidebar file and folder tree rows.
+    #[must_use]
+    pub(crate) fn tree_row_font(self, active: bool) -> TextStyle {
+        TextStyle::new(11.5, if active { 500.0 } else { 420.0 }).lh(15.0)
+    }
+
+    /// Compact typography for the left-sidebar workspace root header.
+    #[must_use]
+    pub(crate) fn tree_header_font(self) -> TextStyle {
+        TextStyle::new(12.0, 520.0).lh(16.0)
+    }
+
+    /// Calm, flat matte `(track_fill, thumb_fill)` tokens for [`pica_switch`],
+    /// avoiding 3D glass highlights or glowing gradients.
+    #[must_use]
+    pub(crate) fn switch_colors(self, checked: bool, disabled: bool) -> (Color, Color) {
+        let mix = |a: Color, b: Color, t: f32| Color {
+            r: a.r * (1.0 - t) + b.r * t,
+            g: a.g * (1.0 - t) + b.g * t,
+            b: a.b * (1.0 - t) + b.b * t,
+            a: 1.0,
+        };
+        let (track, thumb) = if checked {
+            if self.dark {
+                // Deepen dark accent slightly so the pill reads calm and matte with zero glow.
+                let matte_on = mix(self.accent, oklch(0.16, 0.006, 255.0), 0.54);
+                (matte_on, oklch(0.965, 0.003, 255.0))
+            } else {
+                (self.accent, oklch(0.995, 0.001, 255.0))
+            }
+        } else if self.dark {
+            (oklch(0.300, 0.006, 255.0), oklch(0.755, 0.006, 255.0))
+        } else {
+            (oklch(0.755, 0.006, 255.0), oklch(0.995, 0.001, 255.0))
+        };
+        if disabled {
+            (track.alpha(0.45), thumb.alpha(0.65))
+        } else {
+            (track, thumb)
+        }
+    }
+
     /// Pure-tonal, borderless chrome tokens for titlebar and split-pane tabs
     /// across Dark and Light themes.
     ///
@@ -729,6 +780,100 @@ pub(crate) fn focus_color(theme: WorkbenchTheme) -> Color {
     theme.accent
 }
 
+/// Restrained, flat matte toggle switch (30×16px pill, 12px solid thumb, zero
+/// gloss/gradients/3D shadows) used across Settings and panels.
+pub(crate) fn pica_switch<S: 'static>(
+    checked: bool,
+    label: impl Into<String>,
+    show_label: bool,
+    disabled: bool,
+    theme: WorkbenchTheme,
+    on_toggle: impl Fn(&mut S) + 'static,
+) -> El {
+    pica_switch_tx(
+        checked,
+        label,
+        show_label,
+        disabled,
+        theme,
+        move |s, _tx| {
+            on_toggle(s);
+        },
+    )
+}
+
+/// Variant of [`pica_switch`] whose toggle callback also receives `&mut Tx`.
+pub(crate) fn pica_switch_tx<S: 'static>(
+    checked: bool,
+    label: impl Into<String>,
+    show_label: bool,
+    disabled: bool,
+    theme: WorkbenchTheme,
+    on_toggle: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let label_str = label.into();
+    let (track_fill, thumb_fill) = theme.switch_colors(checked, disabled);
+    let track = row()
+        .w(30.0)
+        .h(16.0)
+        .shrink_by(0.0)
+        .pl(if checked { 16.0 } else { 2.0 })
+        .items_center()
+        .radius(8.0)
+        .fill(track_fill)
+        .motion(Spring::SNAPPY)
+        .child(
+            el().key("thumb")
+                .size(12.0, 12.0)
+                .shrink_by(0.0)
+                .radius(6.0)
+                .fill(thumb_fill)
+                .a11y_hidden(),
+        );
+
+    let mut root = row()
+        .role("switch")
+        .label(label_str.clone())
+        .checked(checked)
+        .disabled(disabled)
+        .shrink_by(0.0)
+        .items_center()
+        .gap(if show_label { 8.0 } else { 0.0 })
+        .radius(8.0)
+        .focus_ring(1.5, 2.0, focus_color(theme));
+
+    if !disabled {
+        let on_toggle = std::rc::Rc::new(on_toggle);
+        let on_press_cb = std::rc::Rc::clone(&on_toggle);
+        root = root
+            .focusable(true)
+            .cursor(Cursor::Pointer)
+            .on_press_tx(move |s: &mut S, tx| on_press_cb(s, tx))
+            .on_key(move |s: &mut S, ev: &KeyEvent, tx| {
+                let plain = !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift;
+                let activate =
+                    matches!(&ev.key, Key::Enter) || matches!(&ev.key, Key::Text(ch) if ch == " ");
+                if plain && activate {
+                    on_toggle(s, tx);
+                    true
+                } else {
+                    false
+                }
+            });
+    }
+
+    root = root.child(track);
+    if show_label {
+        root = root.child(
+            text(label_str)
+                .font(theme.detail)
+                .color(if disabled { theme.muted } else { theme.ink })
+                .a11y_hidden(),
+        );
+    }
+    root
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -784,6 +929,35 @@ mod tests {
                         "muted ink (dark={dark}, palette={palette:?}) contrast {muted_ratio:.2} < 4.2"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn flat_matte_switch_colors_meet_contrast_across_all_palettes() {
+        let palettes = [
+            AccentPalette::Indigo,
+            AccentPalette::Amber,
+            AccentPalette::Coral,
+            AccentPalette::Violet,
+            AccentPalette::Cyan,
+            AccentPalette::Graphite,
+        ];
+        for dark in [false, true] {
+            for palette in palettes {
+                let theme = WorkbenchTheme::with_accent(dark, palette);
+                let (on_track, on_thumb) = theme.switch_colors(true, false);
+                let on_ratio = wcag_contrast(on_thumb, on_track);
+                assert!(
+                    on_ratio >= 3.2,
+                    "switch ON thumb contrast too low (dark={dark}, palette={palette:?}): {on_ratio:.2}"
+                );
+                let (off_track, off_thumb) = theme.switch_colors(false, false);
+                let off_ratio = wcag_contrast(off_thumb, off_track);
+                assert!(
+                    off_ratio >= 1.8,
+                    "switch OFF thumb contrast too low (dark={dark}, palette={palette:?}): {off_ratio:.2}"
+                );
             }
         }
     }

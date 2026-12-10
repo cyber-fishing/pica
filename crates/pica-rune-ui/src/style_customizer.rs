@@ -1425,37 +1425,8 @@ fn toggle_row<S: 'static>(
         .gap(12.0)
         .child(text(label.clone()).font(theme.detail).color(theme.muted))
         .child(
-            row()
-                .key(format!("settings-style-toggle-{id}"))
-                .role("switch")
-                .label(label)
-                .checked(enabled)
-                .focusable(true)
-                .h(22.0)
-                .px(10.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(if enabled {
-                    theme.accent.alpha(0.22)
-                } else {
-                    theme.hover
-                })
-                .border(
-                    1.0,
-                    if enabled {
-                        theme.accent.alpha(0.6)
-                    } else {
-                        theme.rule.alpha(0.5)
-                    },
-                )
-                .on_press_tx(move |host: &mut S, _tx| on_toggle(host))
-                .child(
-                    text(if enabled { "On" } else { "Off" })
-                        .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                        .color(if enabled { theme.ink } else { theme.muted })
-                        .a11y_hidden(),
-                ),
+            crate::theme::pica_switch(enabled, label, false, false, theme, on_toggle)
+                .key(format!("settings-style-toggle-{id}")),
         )
 }
 

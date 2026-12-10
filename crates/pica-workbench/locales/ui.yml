@@ -1663,6 +1663,21 @@ settings:
   plugin_github:
     en: "GitHub"
     zh-CN: "GitHub"
+  plugin_backup_sync:
+    en: "Backup & Sync"
+    zh-CN: "备份与同步"
+  plugin_backup_sync_description:
+    en: "Content-addressed automatic workspace backup and 3-way sync (Local / S3 / WebDAV), configured in Settings."
+    zh-CN: "内容寻址去重自动备份与多端三向同步（本地目录 / S3 / WebDAV），启用后可在设置页配置自动备份。"
+  plugin_backup_sync_use:
+    en: "Settings → Backup & Sync"
+    zh-CN: "设置 → 备份与同步"
+  plugin_open_backup_settings:
+    en: "Configure backup"
+    zh-CN: "前往配置"
+  section_backup:
+    en: "Backup & Sync"
+    zh-CN: "备份与同步"
   plugin_github_description:
     en: "Connect an account and create repositories on GitHub."
     zh-CN: "连接账号并在 GitHub 上创建仓库。"
@@ -5073,3 +5088,45 @@ media_vault:
   collect_toast_conflict:
     en: "%{count} open notes changed while consolidating; their links and original files were kept intact."
     zh-CN: "有 %{count} 篇已打开笔记在收纳期间发生修改，已自动跳过并保留原文件以防断链。"
+  progress_scanning:
+    en: "Scanning notes (%{done}/%{total})…"
+    zh-CN: "正在扫描笔记（%{done}/%{total}）…"
+  progress_importing:
+    en: "Consolidating media (%{done}/%{total}, %{dedup} dedup): %{file}"
+    zh-CN: "正在收纳媒体（%{done}/%{total}，去重 %{dedup}）：%{file}"
+  progress_rewriting:
+    en: "Rewriting Markdown links (%{done}/%{total})…"
+    zh-CN: "正在无损重写笔记链接（%{done}/%{total}）…"
+  progress_cleaning:
+    en: "Cleaning original files (%{done}/%{total})…"
+    zh-CN: "正在整理原文件（%{done}/%{total}）…"
+  auto_backup_title:
+    en: "Automatic background backup"
+    zh-CN: "自动后台备份"
+  auto_backup_hint:
+    en: "Quietly snapshots modified notes and media in the background at the chosen interval."
+    zh-CN: "按设定间隔在后台静默增量备份改动过的笔记与媒体，无需手动操作。"
+  auto_backup_interval:
+    en: "Backup interval"
+    zh-CN: "自动备份间隔"
+  auto_backup_every_mins:
+    en: "%{mins} min"
+    zh-CN: "%{mins} 分钟"
+  auto_backup_every_hour:
+    en: "1 hour"
+    zh-CN: "1 小时"
+  auto_backup_status_on:
+    en: "Auto-backup active (every %{mins} min)"
+    zh-CN: "自动备份已开启（每 %{mins} 分钟检查改动）"
+  auto_backup_status_off:
+    en: "Manual backup only"
+    zh-CN: "仅手动备份"
+  folder_show_ignored:
+    en: "Show ignored"
+    zh-CN: "显示忽略项"
+  folder_hide_ignored:
+    en: "Showing ignored"
+    zh-CN: "已显示忽略项"
+  folder_size_col:
+    en: "Size"
+    zh-CN: "大小"

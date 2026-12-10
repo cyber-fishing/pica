@@ -23,7 +23,7 @@ use rune::task::spawn;
 use rune::{El, ScrollSpec, TextEdit, Tx, Waker, col, el, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, CopyButton, CopyButtonState,
-    Dialog, Progress, SegmentedControl, Switch, TextInput,
+    Dialog, Progress, SegmentedControl, TextInput,
 };
 use secrecy::SecretString;
 
@@ -1967,14 +1967,18 @@ impl PublishWizardState {
                                 .build(&kit),
                         )
                 }
-                FormFieldValue::Flag(checked) => Switch::new(*checked)
-                    .label(label)
-                    .on_toggle(move |s: &mut S| {
+                FormFieldValue::Flag(checked) => crate::theme::pica_switch(
+                    *checked,
+                    label,
+                    true,
+                    false,
+                    theme,
+                    move |s: &mut S| {
                         if let Some(form) = a_field(s).form.as_mut() {
                             form.toggle_flag(key);
                         }
-                    })
-                    .build(&kit),
+                    },
+                ),
             };
             root = root.child(field_el.key(format!("publish-field-{key}")));
         }

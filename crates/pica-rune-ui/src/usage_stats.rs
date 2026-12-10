@@ -21,10 +21,10 @@ use chrono::{Duration as ChronoDuration, Local};
 use pica_buffer::Revision;
 use pica_settings::user_data_dir;
 use pica_workspace::{
-    CollectDisposition, DocumentId, MANAGED_MEDIA_DIR, MediaCollectPlan, MediaCollectReport,
-    MediaGcReport, MediaVaultReport, VaultKindStats, WorkspaceConfig, WorkspacePath,
-    collect_scattered_media, finalize_collected_originals, gc_media_vault, plan_media_collection,
-    scan_media_vault,
+    CollectDisposition, CollectProgress, DocumentId, MANAGED_MEDIA_DIR, MediaCollectPlan,
+    MediaCollectReport, MediaGcReport, MediaVaultReport, VaultKindStats, WorkspaceConfig,
+    WorkspacePath, collect_scattered_media_with_progress, finalize_collected_originals,
+    gc_media_vault, plan_media_collection, scan_media_vault,
 };
 use rune::{Cursor, El, Icon, TextStyle, Waker, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Spinner};
@@ -352,6 +352,8 @@ pub(crate) struct WorkspaceStatsHost {
     gc_rx: Receiver<MediaGcOutcome>,
     collect_tx: Sender<Result<MediaCollectReport, String>>,
     collect_rx: Receiver<Result<MediaCollectReport, String>>,
+    collect_progress_tx: Sender<CollectProgress>,
+    collect_progress_rx: Receiver<CollectProgress>,
     finalize_tx: Sender<MediaCollectReport>,
     finalize_rx: Receiver<MediaCollectReport>,
     waker: Option<Waker>,
@@ -359,6 +361,7 @@ pub(crate) struct WorkspaceStatsHost {
     scanning: bool,
     gc_running: bool,
     collect_running: bool,
+    collect_progress: Option<CollectProgress>,
     latest: Option<WorkspaceStats>,
 }
 
@@ -369,6 +372,7 @@ impl WorkspaceStatsHost {
         let (tx, rx) = mpsc::channel();
         let (gc_tx, gc_rx) = mpsc::channel();
         let (collect_tx, collect_rx) = mpsc::channel();
+        let (collect_progress_tx, collect_progress_rx) = mpsc::channel();
         let (finalize_tx, finalize_rx) = mpsc::channel();
         Self {
             root,
@@ -378,6 +382,8 @@ impl WorkspaceStatsHost {
             gc_rx,
             collect_tx,
             collect_rx,
+            collect_progress_tx,
+            collect_progress_rx,
             finalize_tx,
             finalize_rx,
             waker: None,
@@ -385,6 +391,7 @@ impl WorkspaceStatsHost {
             scanning: false,
             gc_running: false,
             collect_running: false,
+            collect_progress: None,
             latest: None,
         }
     }
@@ -476,17 +483,29 @@ impl WorkspaceStatsHost {
             return;
         }
         self.collect_running = true;
+        self.collect_progress = Some(CollectProgress::Scanning {
+            done_notes: 0,
+            total_notes: 0,
+        });
         let root = self.root.clone();
         let collect_tx = self.collect_tx.clone();
+        let progress_tx = self.collect_progress_tx.clone();
         let waker = self.waker.clone();
+        let progress_waker = self.waker.clone();
         let _ = rune::task::spawn("pica-media-collect", move || {
-            let result = collect_scattered_media(
+            let result = collect_scattered_media_with_progress(
                 &root,
                 &WorkspaceConfig::default(),
                 &vault_dir,
                 &open_documents,
                 disposition,
                 false,
+                move |p| {
+                    let _ = progress_tx.send(p);
+                    if let Some(w) = &progress_waker {
+                        w();
+                    }
+                },
             )
             .map_err(|err| err.to_string());
             let _ = collect_tx.send(result);
@@ -496,11 +515,31 @@ impl WorkspaceStatsHost {
         });
     }
 
+    /// Drains live stage-by-stage progress updates for an active consolidation job,
+    /// returning `true` when visible progress changed.
+    pub(crate) fn poll_collect_progress(&mut self) -> bool {
+        let mut updated = false;
+        while let Ok(p) = self.collect_progress_rx.try_recv() {
+            if self.collect_running {
+                self.collect_progress = Some(p);
+                updated = true;
+            }
+        }
+        updated
+    }
+
+    /// Latest live consolidation progress snapshot while a consolidation job runs.
+    #[must_use]
+    pub(crate) const fn collect_progress(&self) -> Option<&CollectProgress> {
+        self.collect_progress.as_ref()
+    }
+
     /// Drains a completed background media consolidation run.
     pub(crate) fn poll_media_collect(&mut self) -> Option<Result<MediaCollectReport, String>> {
         let mut latest = None;
         while let Ok(outcome) = self.collect_rx.try_recv() {
             self.collect_running = false;
+            self.collect_progress = None;
             latest = Some(outcome);
         }
         latest
@@ -515,6 +554,10 @@ impl WorkspaceStatsHost {
         mut report: MediaCollectReport,
     ) {
         self.collect_running = true;
+        self.collect_progress = Some(CollectProgress::Cleaning {
+            done_files: 0,
+            total_files: source_rel_paths.len(),
+        });
         let root = self.root.clone();
         let finalize_tx = self.finalize_tx.clone();
         let waker = self.waker.clone();
@@ -536,6 +579,7 @@ impl WorkspaceStatsHost {
         let mut latest = None;
         while let Ok(report) = self.finalize_rx.try_recv() {
             self.collect_running = false;
+            self.collect_progress = None;
             latest = Some(report);
         }
         latest
@@ -653,6 +697,7 @@ pub(crate) struct UsageInsightsSnapshot {
     pub workspace_scanning: bool,
     pub media_gc_running: bool,
     pub media_collect_running: bool,
+    pub media_collect_progress: Option<CollectProgress>,
     pub media_collect_keep_originals: bool,
     pub active_doc_name: Option<String>,
     pub active_doc_stats: Option<DocumentTextStats>,
@@ -785,6 +830,7 @@ impl AppUsageTracker {
         workspace_scanning: bool,
         media_gc_running: bool,
         media_collect_running: bool,
+        media_collect_progress: Option<CollectProgress>,
         media_collect_keep_originals: bool,
         active_doc_name: Option<String>,
         active_doc_stats: Option<DocumentTextStats>,
@@ -845,6 +891,7 @@ impl AppUsageTracker {
             workspace_scanning,
             media_gc_running,
             media_collect_running,
+            media_collect_progress,
             media_collect_keep_originals,
             active_doc_name,
             active_doc_stats,
@@ -1263,6 +1310,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
                 scattered,
                 snap.media_gc_running,
                 snap.media_collect_running,
+                snap.media_collect_progress.as_ref(),
                 snap.media_collect_keep_originals,
                 theme,
                 &kit,
@@ -1732,6 +1780,7 @@ fn media_vault_card<S: 'static>(
     scattered: Option<&MediaCollectPlan>,
     gc_running: bool,
     collect_running: bool,
+    collect_progress: Option<&CollectProgress>,
     keep_originals: bool,
     theme: WorkbenchTheme,
     kit: &rune_kit::Kit,
@@ -1957,76 +2006,183 @@ fn media_vault_card<S: 'static>(
         } else {
             tr("media_vault.collect_button")
         };
-        card = card.child(
-            col()
-                .key("stats-media-collect-card")
+        let mut collect_box = col()
+            .key("stats-media-collect-card")
+            .w_full()
+            .min_w(0.0)
+            .px(12.0)
+            .py(10.0)
+            .gap(8.0)
+            .radius(6.0)
+            .fill(theme.paper)
+            .border(
+                1.0,
+                theme.accent.alpha(if theme.dark { 0.34 } else { 0.28 }),
+            )
+            .child(
+                row()
+                    .w_full()
+                    .min_w(0.0)
+                    .items_center()
+                    .justify_between()
+                    .gap(8.0)
+                    .child(
+                        text(tr("media_vault.collect_title"))
+                            .font(TextStyle::new(11.5, 600.0).lh(15.0))
+                            .color(theme.ink),
+                    )
+                    .child(
+                        text(collect_summary)
+                            .font(TextStyle::new(10.5, 460.0).lh(14.0).mono())
+                            .color(theme.accent),
+                    ),
+            )
+            .child(
+                text(breakdown)
+                    .w_full()
+                    .min_w(0.0)
+                    .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                    .color(theme.muted)
+                    .wrap(),
+            );
+        if let Some(progress) = collect_progress {
+            collect_box = collect_box.child(collect_progress_bar(progress, theme));
+        }
+        collect_box = collect_box.child(
+            row()
                 .w_full()
                 .min_w(0.0)
-                .px(12.0)
-                .py(10.0)
+                .items_center()
+                .justify_between()
                 .gap(8.0)
-                .radius(6.0)
-                .fill(theme.paper)
-                .border(
-                    1.0,
-                    theme.accent.alpha(if theme.dark { 0.34 } else { 0.28 }),
+                .child(
+                    Button::new(mode_label)
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .disabled(collect_running)
+                        .on_press(on_toggle_keep_originals)
+                        .build(kit)
+                        .key("stats-media-keep-originals-toggle"),
                 )
                 .child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .items_center()
-                        .justify_between()
-                        .gap(8.0)
-                        .child(
-                            text(tr("media_vault.collect_title"))
-                                .font(TextStyle::new(11.5, 600.0).lh(15.0))
-                                .color(theme.ink),
-                        )
-                        .child(
-                            text(collect_summary)
-                                .font(TextStyle::new(10.5, 460.0).lh(14.0).mono())
-                                .color(theme.accent),
-                        ),
-                )
-                .child(
-                    text(breakdown)
-                        .w_full()
-                        .min_w(0.0)
-                        .font(TextStyle::new(11.0, 420.0).lh(15.5))
-                        .color(theme.muted)
-                        .wrap(),
-                )
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .items_center()
-                        .justify_between()
-                        .gap(8.0)
-                        .child(
-                            Button::new(mode_label)
-                                .variant(ButtonVariant::Outline)
-                                .control_size(ControlSize::Small)
-                                .disabled(collect_running)
-                                .on_press(on_toggle_keep_originals)
-                                .build(kit)
-                                .key("stats-media-keep-originals-toggle"),
-                        )
-                        .child(
-                            Button::new(btn_label)
-                                .variant(ButtonVariant::Submit)
-                                .control_size(ControlSize::Small)
-                                .disabled(collect_running)
-                                .on_press(on_collect_media)
-                                .build(kit)
-                                .key("stats-media-collect-btn"),
-                        ),
+                    Button::new(btn_label)
+                        .variant(ButtonVariant::Submit)
+                        .control_size(ControlSize::Small)
+                        .disabled(collect_running)
+                        .on_press(on_collect_media)
+                        .build(kit)
+                        .key("stats-media-collect-btn"),
                 ),
         );
+        card = card.child(collect_box);
     }
 
     card
+}
+
+/// Formats a live [`CollectProgress`] phase into a localized status string.
+#[must_use]
+pub(crate) fn format_collect_progress(progress: &CollectProgress) -> String {
+    match progress {
+        CollectProgress::Scanning {
+            done_notes,
+            total_notes,
+        } => i18n_text(
+            "media_vault.progress_scanning",
+            &[
+                ("done".to_owned(), done_notes.to_string()),
+                ("total".to_owned(), total_notes.to_string()),
+            ],
+            &format!("Scanning notes ({done_notes}/{total_notes})…"),
+        ),
+        CollectProgress::Importing {
+            done_files,
+            total_files,
+            deduplicated,
+            current_file,
+        } => {
+            let short_name = current_file.rsplit('/').next().unwrap_or(current_file);
+            i18n_text(
+                "media_vault.progress_importing",
+                &[
+                    ("done".to_owned(), done_files.to_string()),
+                    ("total".to_owned(), total_files.to_string()),
+                    ("dedup".to_owned(), deduplicated.to_string()),
+                    ("file".to_owned(), short_name.to_owned()),
+                ],
+                &format!(
+                    "Consolidating media ({done_files}/{total_files}, {deduplicated} dedup): {short_name}"
+                ),
+            )
+        }
+        CollectProgress::Rewriting {
+            done_notes,
+            total_notes,
+        } => i18n_text(
+            "media_vault.progress_rewriting",
+            &[
+                ("done".to_owned(), done_notes.to_string()),
+                ("total".to_owned(), total_notes.to_string()),
+            ],
+            &format!("Rewriting Markdown links ({done_notes}/{total_notes})…"),
+        ),
+        CollectProgress::Cleaning {
+            done_files,
+            total_files,
+        } => i18n_text(
+            "media_vault.progress_cleaning",
+            &[
+                ("done".to_owned(), done_files.to_string()),
+                ("total".to_owned(), total_files.to_string()),
+            ],
+            &format!("Cleaning original files ({done_files}/{total_files})…"),
+        ),
+    }
+}
+
+/// Renders a crisp matte horizontal progress bar + localized stage readout for
+/// an active media consolidation job.
+#[must_use]
+pub(crate) fn collect_progress_bar(progress: &CollectProgress, theme: WorkbenchTheme) -> El {
+    let frac = progress.fraction().clamp(0.03, 1.0);
+    let pct = (progress.fraction() * 100.0).round() as u32;
+    let mut track = row()
+        .w_full()
+        .h(4.0)
+        .radius(2.0)
+        .clip_rounded(2.0)
+        .fill(theme.rule.alpha(0.45))
+        .child(el().grow(frac).h_full().fill(theme.accent));
+    if frac < 0.995 {
+        track = track.child(el().grow(1.0 - frac).h_full());
+    }
+    col()
+        .key("media-collect-progress")
+        .w_full()
+        .min_w(0.0)
+        .gap(5.0)
+        .child(
+            row()
+                .w_full()
+                .min_w(0.0)
+                .items_center()
+                .justify_between()
+                .gap(8.0)
+                .child(
+                    text(format_collect_progress(progress))
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .font(TextStyle::new(11.0, 440.0).lh(15.0))
+                        .color(theme.ink)
+                        .truncate(),
+                )
+                .child(
+                    text(format!("{pct}%"))
+                        .font(TextStyle::new(10.5, 560.0).lh(14.0).mono())
+                        .color(theme.accent),
+                ),
+        )
+        .child(track)
 }
 
 /// Renders a quiet clickable word-count chip for the bottom status bar.
@@ -2158,7 +2314,7 @@ mod tests {
 
         // Reopen: total_opens increments to 2, lifetime processed lines preserved!
         let t2 = AppUsageTracker::load_at(file);
-        let snap = t2.snapshot(None, false, false, false, false, None, None);
+        let snap = t2.snapshot(None, false, false, false, None, false, None, None);
         assert_eq!(snap.total_opens, 2);
         assert_eq!(snap.today_opens, 2);
         assert_eq!(snap.active_days, 1);

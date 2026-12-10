@@ -1432,6 +1432,12 @@ impl SettingsPanel {
     /// Toggles an official plugin in the draft and previews it.
     pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) -> bool {
         self.draft.plugins.set_enabled(id, enabled);
+        if id == pica_workbench::plugins::ids::BACKUP_SYNC
+            && !enabled
+            && self.active_section == Some(SettingsSection::Backup)
+        {
+            self.active_section = None;
+        }
         self.preview_draft()
     }
 
@@ -1642,9 +1648,21 @@ pub(crate) type PanelLens<S> = Rc<dyn for<'a> Fn(&'a mut S) -> &'a mut SettingsP
 /// `lens` locates this window's panel inside the host state; it is called from
 /// press and text-change handlers. The page previews through the shared
 /// session and only Save persists.
+#[cfg(test)]
 pub(crate) fn view<S: 'static>(
     panel: &SettingsPanel,
     cx: &mut Cx<S>,
+    lens: impl for<'a> Fn(&'a mut S) -> &'a mut SettingsPanel + 'static,
+) -> El {
+    view_with_plugin_cards(panel, cx, None, lens)
+}
+
+/// Builds the Rune settings page with dynamically plugged official plugin cards
+/// (such as Backup & Sync when the `backup_sync` official plugin is enabled).
+pub(crate) fn view_with_plugin_cards<S: 'static>(
+    panel: &SettingsPanel,
+    cx: &mut Cx<S>,
+    backup_card: Option<El>,
     lens: impl for<'a> Fn(&'a mut S) -> &'a mut SettingsPanel + 'static,
 ) -> El {
     let lens: PanelLens<S> = Rc::new(lens);
@@ -1697,8 +1715,11 @@ pub(crate) fn view<S: 'static>(
 
     let query = panel.search_query();
     let active_sec = panel.active_section();
+    let draft_plugins = &panel.draft().plugins;
     let show = |sec: SettingsSection| -> bool {
-        (active_sec.is_none() || active_sec == Some(sec)) && sec.matches_query(query)
+        sec.is_visible_for(draft_plugins)
+            && (active_sec.is_none() || active_sec == Some(sec))
+            && sec.matches_query(query)
     };
 
     let card = |content: El| {
@@ -1806,6 +1827,11 @@ pub(crate) fn view<S: 'static>(
             ))
             .key("settings-card-files"),
         );
+    }
+    if show(SettingsSection::Backup)
+        && let Some(card) = backup_card
+    {
+        body = body.child(card);
     }
     if show(SettingsSection::Export) {
         body = body.child(
