@@ -71,6 +71,8 @@ pub struct MarkdownBundleRequest<'a> {
     /// Optional publish profile name looked up in `.pica-assets/ledger.json`'s
     /// `public_urls` map before falling back to `media_base_url` or relative paths.
     pub public_url_profile: Option<&'a str>,
+    /// Optional active custom syntax rules degraded into standard Markdown before bundling.
+    pub custom_syntax: Option<&'a pica_markdown::CustomSyntaxRuleSet>,
 }
 
 /// Validates a user-supplied relative asset subdirectory (`"assets"`, `"images"`,
@@ -157,7 +159,25 @@ pub fn export_markdown_bundle(
         .tempdir_in(parent)
         .map_err(|error| ExportError::io("creating export staging directory", error))?;
 
-    let source_text = req.source.to_string();
+    let degraded_storage: Option<(Rope, SyntaxTree)> = req
+        .custom_syntax
+        .filter(|rules| rules.has_enabled_rules())
+        .map(|rules| {
+            let degraded = pica_markdown::degrade_markdown_for_export(
+                req.tree,
+                req.source,
+                rules,
+                pica_markdown::ExportDegradeTarget::Markdown,
+            );
+            let rope = Rope::from(degraded.as_str());
+            let tree = SyntaxTree::parse(&rope, req.tree.dialect());
+            (rope, tree)
+        });
+    let (active_tree, active_source) = match &degraded_storage {
+        Some((rope, tree)) => (tree, rope),
+        None => (req.tree, req.source),
+    };
+    let source_text = active_source.to_string();
     let ledger = AssetLedger::load(&root.join(MANAGED_MEDIA_DIR));
     let ledger_by_rel: BTreeMap<&str, &pica_workspace::AssetProvenance> = ledger
         .entries
@@ -167,7 +187,7 @@ pub fn export_markdown_bundle(
 
     // 1. Collect every local destination byte span from the lossless CST.
     let mut spans = Vec::new();
-    collect_markdown_destination_spans(req.tree, req.source, &source_text, &mut spans);
+    collect_markdown_destination_spans(active_tree, active_source, &source_text, &mut spans);
 
     // 2. Stage referenced local media files & compute exact destination replacements.
     let mut staged_by_real: HashMap<PathBuf, StagedBundleMedia> = HashMap::new();
@@ -708,6 +728,7 @@ mod tests {
             split_by_kind: true,
             media_base_url: None,
             public_url_profile: None,
+            custom_syntax: None,
         })
         .expect("export split");
 
@@ -763,6 +784,7 @@ mod tests {
             split_by_kind: false,
             media_base_url: Some("https://cdn.example.com/posts"),
             public_url_profile: Some("blog"),
+            custom_syntax: None,
         })
         .expect("export cdn");
         assert_eq!(report_cdn.assets, 2);

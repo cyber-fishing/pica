@@ -27,12 +27,181 @@
 //!    table cells, hit-testing, and carets stay strictly aligned.
 
 use pica_editor::LeafKind;
+use pica_markdown::{CustomBlockRule, CustomInlineRule, CustomSyntaxRuleSet};
 use pica_settings::{
     BlockStyleOverride, InlineStyleOverride, SyntaxStylesSettings, TypographySettings,
 };
 use rune::{Color, TextStyle};
 
 use crate::theme::{WorkbenchTheme, resolve_color_spec};
+
+/// Resolved layout-safe styling for one user-defined custom inline syntax rule.
+#[derive(Clone, Debug)]
+pub(crate) struct ResolvedCustomInlineStyle {
+    /// Foreground color (when `Some`, overrides host ink).
+    pub color: Option<Color>,
+    /// Optional pill background tint.
+    pub background: Option<Color>,
+    /// Corner radius clamped to prevent bleeding into adjacent lines.
+    pub border_radius: f32,
+    /// Font size multiplier relative to the host line (`0.75..=1.35`).
+    pub font_scale: f32,
+    /// Optional short icon/badge prefix rendered before inner text.
+    pub icon_prefix: Option<String>,
+    /// Optional bold override.
+    pub bold: bool,
+    /// Optional italic override.
+    pub italic: bool,
+}
+
+impl ResolvedCustomInlineStyle {
+    /// Resolves a [`CustomInlineRule`] against `theme` with anti-overlap bounds.
+    #[must_use]
+    pub(crate) fn resolve(rule: &CustomInlineRule, theme: WorkbenchTheme) -> Self {
+        let color = rule
+            .color
+            .as_deref()
+            .and_then(|s| resolve_color_spec(s, theme));
+        let background = rule
+            .background
+            .as_deref()
+            .and_then(|s| resolve_color_spec(s, theme))
+            .map(|c| c.alpha(if theme.dark { 0.24 } else { 0.18 }));
+        let border_radius = rule.border_radius.unwrap_or(4.0).clamp(0.0, 12.0);
+        let font_scale = rule.font_scale.unwrap_or(1.0).clamp(0.75, 1.35);
+        let icon_prefix = rule
+            .icon_prefix
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        Self {
+            color,
+            background,
+            border_radius,
+            font_scale,
+            icon_prefix,
+            bold: rule.bold.unwrap_or(false),
+            italic: rule.italic.unwrap_or(false),
+        }
+    }
+
+    /// Computes safe pixel font size inside a host leaf.
+    #[must_use]
+    pub(crate) fn resolved_size(&self, host_size: f32) -> f32 {
+        (host_size * self.font_scale).clamp(10.0, 56.0)
+    }
+
+    /// Clamps pill radius so background rectangles never bleed across lines.
+    #[must_use]
+    pub(crate) fn safe_radius(&self, host_line_px: f32) -> f32 {
+        self.border_radius
+            .clamp(0.0, (host_line_px * 0.26).min(8.0))
+    }
+}
+
+/// Resolved layout-safe box-model metrics for one user-defined custom block rule.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ResolvedCustomBlockBox {
+    /// Surface fill color.
+    pub background: Color,
+    /// Optional 1pt border color.
+    pub border_color: Option<Color>,
+    /// Safe clamped corner radius.
+    pub border_radius: f32,
+    /// Optional left accent bar color.
+    pub accent_bar_color: Option<Color>,
+    /// Whether to draw a colored top accent bar.
+    pub top_bar: bool,
+    /// Outer vertical margin (above and below).
+    pub margin_y: f32,
+    /// Inner horizontal padding (enforces clearance from borders and accent bars).
+    pub padding_x: f32,
+    /// Inner vertical padding (enforces clearance from top bar and frame edges).
+    pub padding_y: f32,
+    /// Whether the block exposes a collapse/expand toggle header.
+    pub collapsible: bool,
+    /// Optional maximum card width in logical points.
+    pub max_width: Option<f32>,
+    /// Desired column count (`1..=4`).
+    pub columns: u8,
+    /// Header typography derived from the document paragraph font.
+    pub header_font: TextStyle,
+    /// Body typography derived from the document paragraph font.
+    pub body_font: TextStyle,
+}
+
+impl ResolvedCustomBlockBox {
+    /// Resolves a [`CustomBlockRule`] against `theme` and the document's `paragraph` box,
+    /// enforcing strict anti-overlap padding, bar clearance, and radius bounds.
+    #[must_use]
+    pub(crate) fn resolve(
+        rule: &CustomBlockRule,
+        theme: WorkbenchTheme,
+        paragraph: ResolvedBlockBox,
+    ) -> Self {
+        let base_tint = rule
+            .background
+            .as_deref()
+            .and_then(|s| resolve_color_spec(s, theme));
+        let background = match base_tint {
+            Some(c) => c.alpha(if theme.dark { 0.14 } else { 0.08 }),
+            None => theme.sunken,
+        };
+        let border_color = rule
+            .border_color
+            .as_deref()
+            .and_then(|s| resolve_color_spec(s, theme))
+            .map(|c| c.alpha(if theme.dark { 0.36 } else { 0.28 }))
+            .or(Some(theme.rule));
+        let accent_bar_color = rule
+            .accent_bar_color
+            .as_deref()
+            .and_then(|s| resolve_color_spec(s, theme));
+        let top_bar = rule.top_bar.unwrap_or(false);
+        let margin_y = rule.margin_y.unwrap_or(10.0).clamp(2.0, 48.0);
+
+        let mut padding_x = rule.padding_x.unwrap_or(14.0).clamp(0.0, 40.0);
+        let mut padding_y = rule.padding_y.unwrap_or(10.0).clamp(0.0, 32.0);
+        // Geometry safety: guarantee crisp clearance from borders, surface fill, and bars.
+        padding_x = padding_x.max(12.0);
+        if accent_bar_color.is_some() {
+            padding_x = padding_x.max(14.0);
+        }
+        padding_y = padding_y.max(8.0);
+        if top_bar {
+            padding_y = padding_y.max(10.0);
+        }
+
+        let body_font = paragraph.font;
+        let header_size = (body_font.size * 0.96).clamp(12.0, 22.0);
+        let header_font = TextStyle::new(header_size, 620.0)
+            .lh((header_size * 1.4).max(header_size + 6.0).round());
+        let max_safe_radius = (padding_y * 2.0 + body_font.line_px() * 0.5).min(20.0);
+        let border_radius = rule
+            .border_radius
+            .unwrap_or(8.0)
+            .clamp(0.0, max_safe_radius);
+        let collapsible = rule.collapsible.unwrap_or(false);
+        let max_width = rule.max_width.map(|w| w.clamp(220.0, 1600.0));
+        let columns = rule.columns.unwrap_or(1).clamp(1, 4);
+
+        Self {
+            background,
+            border_color,
+            border_radius,
+            accent_bar_color,
+            top_bar,
+            margin_y,
+            padding_x,
+            padding_y,
+            collapsible,
+            max_width,
+            columns,
+            header_font,
+            body_font,
+        }
+    }
+}
 
 /// Resolved inline styling for a single Markdown inline syntax construct.
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +333,19 @@ impl DocumentStyleSheet {
         typography: &TypographySettings,
         styles: &SyntaxStylesSettings,
     ) -> Self {
+        Self::resolve_with_custom_syntax(theme, typography, styles, &CustomSyntaxRuleSet::default())
+    }
+
+    /// Solves every block and inline syntax metric while automatically expanding
+    /// line-height headroom for any active user-defined custom inline rules
+    /// (`font_scale` and background pill padding) so custom tags never overlap.
+    #[must_use]
+    pub(crate) fn resolve_with_custom_syntax(
+        theme: WorkbenchTheme,
+        typography: &TypographySettings,
+        styles: &SyntaxStylesSettings,
+        custom_rules: &CustomSyntaxRuleSet,
+    ) -> Self {
         let base_size = typography.font_size.clamp(10.0, 32.0);
         let base_lh = typography.line_height.clamp(1.2, 2.2);
         let base_gap = typography.paragraph_spacing.clamp(0.0, 32.0);
@@ -259,7 +441,21 @@ impl DocumentStyleSheet {
         );
 
         // Compute prose inline headroom so enlarged or pill-backed inline spans
-        // can NEVER collide across wrapped lines.
+        // (both built-in and user-defined custom inline rules) can NEVER collide
+        // across wrapped lines.
+        let custom_max_scale = custom_rules
+            .inline
+            .iter()
+            .filter(|r| r.enabled)
+            .filter_map(|r| r.font_scale)
+            .filter(|s| s.is_finite())
+            .map(|s| s.clamp(0.75, 1.35))
+            .fold(1.0_f32, f32::max);
+        let custom_has_pill = custom_rules
+            .inline
+            .iter()
+            .any(|r| r.enabled && r.background.is_some());
+
         let max_inline_scale = [
             strong.font_scale,
             emphasis.font_scale,
@@ -267,6 +463,7 @@ impl DocumentStyleSheet {
             link.font_scale,
             strikethrough.font_scale,
             highlight.font_scale,
+            custom_max_scale,
         ]
         .into_iter()
         .fold(1.0_f32, f32::max);
@@ -274,7 +471,8 @@ impl DocumentStyleSheet {
             || emphasis.background.is_some()
             || inline_code.background.is_some()
             || link.background.is_some()
-            || highlight.background.is_some();
+            || highlight.background.is_some()
+            || custom_has_pill;
 
         let paragraph = resolve_block(
             &styles.paragraph,
@@ -941,5 +1139,50 @@ mod tests {
             custom_sheet.strong.color,
             crate::theme::parse_hex_color("#FF6B4A")
         );
+    }
+
+    #[test]
+    fn custom_inline_font_scale_and_block_clearance_expand_line_height_safely() {
+        let theme = WorkbenchTheme::new(false);
+        let typography = TypographySettings {
+            font_size: 16.0,
+            line_height: 1.2,
+            ..TypographySettings::default()
+        };
+        let rules = CustomSyntaxRuleSet {
+            inline: vec![CustomInlineRule {
+                id: "large-pill".to_owned(),
+                name: "Big Tag".to_owned(),
+                font_scale: Some(1.30),
+                background: Some("amber".to_owned()),
+                ..CustomInlineRule::default()
+            }],
+            block: vec![CustomBlockRule {
+                padding_x: Some(0.0),
+                padding_y: Some(0.0),
+                accent_bar_color: Some("indigo".to_owned()),
+                top_bar: Some(true),
+                ..CustomBlockRule::preset_card()
+            }],
+        };
+        let sheet = DocumentStyleSheet::resolve_with_custom_syntax(
+            theme,
+            &typography,
+            &SyntaxStylesSettings::default(),
+            &rules,
+        );
+        let inline_style = ResolvedCustomInlineStyle::resolve(&rules.inline[0], theme);
+        let scaled_px = inline_style.resolved_size(sheet.paragraph.font.size);
+        assert!(
+            sheet.paragraph.font.line_px() >= scaled_px + 4.0,
+            "paragraph line_px ({}) must exceed custom inline size ({scaled_px}) with headroom",
+            sheet.paragraph.font.line_px()
+        );
+
+        let block_box = ResolvedCustomBlockBox::resolve(&rules.block[0], theme, sheet.paragraph);
+        assert!(block_box.padding_x >= 14.0);
+        assert!(block_box.padding_y >= 10.0);
+        assert!(block_box.top_bar);
+        assert!(block_box.accent_bar_color.is_some());
     }
 }

@@ -92,6 +92,7 @@ pub fn run(args: &ExportArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
             split_by_kind: args.split_media_by_kind,
             media_base_url: args.media_base_url.as_deref(),
             public_url_profile: args.public_url_profile.as_deref(),
+            custom_syntax: None,
         })?;
         write_line(
             out,

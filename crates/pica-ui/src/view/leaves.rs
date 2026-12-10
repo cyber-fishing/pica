@@ -22,6 +22,7 @@ pub(super) fn leaf_display(
     inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
     inline_anchors: Vec<(BufferOffset, f32, El)>,
     glossary_ctx: Option<(&pica_markdown::GlossaryIndex, usize, &str, &str)>,
+    custom_inline_ctx: Option<(&pica_markdown::CompiledSyntaxRules, &[Range<usize>])>,
     preedit: Option<&str>,
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
@@ -44,7 +45,9 @@ pub(super) fn leaf_display(
         .map(|(off, h, el)| (off, Some((h, el))))
         .collect();
     let mut glossary_hit_counter = 0_usize;
-    let host_font_sz = sheet.block_for_leaf(&leaf.kind).font.size;
+    let host_box = sheet.block_for_leaf(&leaf.kind);
+    let host_font_sz = host_box.font.size;
+    let host_line_px = host_box.font.line_px();
     for run in &leaf.runs {
         if let Some((rep_range, slot)) = pending_inline.iter_mut().find(|(rep_range, _)| {
             rep_range.start <= run.range.start && run.range.end <= rep_range.end
@@ -93,7 +96,88 @@ pub(super) fn leaf_display(
             continue;
         }
         let start = content.len();
-        content.push_str(&run.text);
+        let skip_custom_style = RunStyle::CODE
+            | RunStyle::MATH
+            | RunStyle::LINK
+            | RunStyle::IMAGE
+            | RunStyle::HTML
+            | RunStyle::SYNTAX
+            | RunStyle::FOOTNOTE_REF;
+        let custom_hits = if !run.style.intersects(skip_custom_style)
+            && let Some((compiled, protected)) = custom_inline_ctx
+        {
+            compiled.scan_inline(&run.text, run.range.start.get(), protected)
+        } else {
+            Vec::new()
+        };
+        if !custom_hits.is_empty()
+            && let Some((compiled, _)) = custom_inline_ctx
+        {
+            let mut cursor = 0_usize;
+            for hit in &custom_hits {
+                if hit.full_range.start > cursor {
+                    let seg_start = content.len();
+                    content.push_str(&run.text[cursor..hit.full_range.start]);
+                    let seg_end = content.len();
+                    if seg_end > seg_start {
+                        spans.push(run_span(
+                            run,
+                            seg_start..seg_end,
+                            &leaf.kind,
+                            theme,
+                            sheet,
+                            is_live,
+                        ));
+                    }
+                }
+                let span_start = content.len();
+                if let Some(rule) = compiled.inline_rule(hit.rule_index) {
+                    let resolved =
+                        crate::layout_engine::ResolvedCustomInlineStyle::resolve(rule, theme);
+                    if let Some(prefix) = resolved.icon_prefix.as_deref() {
+                        content.push_str(prefix);
+                    }
+                    content.push_str(&hit.inner_text);
+                    let span_end = content.len();
+                    if span_end > span_start {
+                        spans.push(run_span(
+                            run,
+                            span_start..span_end,
+                            &leaf.kind,
+                            theme,
+                            sheet,
+                            is_live,
+                        ));
+                        spans.push(crate::custom_syntax::build_custom_inline_span(
+                            span_start..span_end,
+                            &resolved,
+                            host_font_sz,
+                            host_line_px,
+                        ));
+                    }
+                } else {
+                    content.push_str(&hit.inner_text);
+                }
+                cursor = hit.full_range.end;
+            }
+            if cursor < run.text.len() {
+                let seg_start = content.len();
+                content.push_str(&run.text[cursor..]);
+                let seg_end = content.len();
+                if seg_end > seg_start {
+                    spans.push(run_span(
+                        run,
+                        seg_start..seg_end,
+                        &leaf.kind,
+                        theme,
+                        sheet,
+                        is_live,
+                    ));
+                }
+            }
+        } else {
+            content.push_str(&run.text);
+        }
         let end = content.len();
         for (anchor_off, slot) in &mut pending_anchors {
             if *anchor_off >= run.range.start
@@ -109,7 +193,9 @@ pub(super) fn leaf_display(
             }
         }
         if end > start {
-            spans.push(run_span(run, start..end, &leaf.kind, theme, sheet, is_live));
+            if custom_hits.is_empty() {
+                spans.push(run_span(run, start..end, &leaf.kind, theme, sheet, is_live));
+            }
             if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX)
             {
                 let sk_color = sheet.strikethrough.color.unwrap_or(theme.muted);
@@ -189,9 +275,15 @@ pub(super) fn leaf_display(
             let ov_start = range.start.max(run.range.start);
             let ov_end = range.end.min(run.range.end);
             if ov_start < ov_end {
-                let s = start + (ov_start.get() - run.range.start.get());
-                let e = start + (ov_end.get() - run.range.start.get());
-                if e <= end { Some(s..e) } else { None }
+                let mut s = start + (ov_start.get() - run.range.start.get()).min(end - start);
+                let mut e = start + (ov_end.get() - run.range.start.get()).min(end - start);
+                while s > start && !content.is_char_boundary(s) {
+                    s -= 1;
+                }
+                while e > s && !content.is_char_boundary(e) {
+                    e -= 1;
+                }
+                if s < e && e <= end { Some(s..e) } else { None }
             } else {
                 None
             }

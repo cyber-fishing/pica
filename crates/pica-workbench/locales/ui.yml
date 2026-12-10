@@ -1657,6 +1657,12 @@ settings:
   section_export_description:
     en: "Status of the bundled PDF and document export tools (Pandoc and Typst)."
     zh-CN: "查看随包 PDF 和文档导出工具（Pandoc、Typst）的状态。"
+  section_custom_syntax:
+    en: "Custom Syntax Rules"
+    zh-CN: "自定义语法与排版块"
+  section_custom_syntax_description:
+    en: "Define custom inline tags and fenced block containers with built-in Markdown conflict checking, linear-time safety verification, and readable export degradation. Workspace `.pica-syntax.toml` overrides global rules by ID."
+    zh-CN: "自定义行内标记与排版块容器，内置标准 Markdown 冲突检查器、线性耗时安全校验与导出优雅降级。工作区 `.pica-syntax.toml` 按规则 ID 覆盖全局配置。"
   section_ai_prompts:
     en: "AI Publish Templates"
     zh-CN: "AI 发布模板与提示词"
@@ -5706,3 +5712,120 @@ comparison:
   next_page:
     en: "Next"
     zh-CN: "下一页"
+
+custom_syntax:
+  edit_block_source:
+    en: "Edit"
+    zh-CN: "编辑源码"
+  add_inline:
+    en: "+ Inline Tag (@@)"
+    zh-CN: "+ 行内标签 (@@)"
+  add_fold:
+    en: "+ Fold Block (:::fold)"
+    zh-CN: "+ 折叠块 (:::fold)"
+  add_card:
+    en: "+ Card Block (:::card)"
+    zh-CN: "+ 卡片块 (:::card)"
+  add_columns:
+    en: "+ Columns (:::columns)"
+    zh-CN: "+ 多栏块 (:::columns)"
+  empty_rules:
+    en: "No custom syntax rules configured yet. Add an inline tag or custom block above, or create a `.pica-syntax.toml` file in your workspace."
+    zh-CN: "尚未配置自定义语法规则。可点击上方按钮快速添加行内标签或排版块，或在工作区根目录创建 `.pica-syntax.toml`。"
+  badge_inline:
+    en: "INLINE"
+    zh-CN: "行内"
+  badge_block:
+    en: "BLOCK"
+    zh-CN: "块级"
+  enabled:
+    en: "On"
+    zh-CN: "启用"
+  disabled:
+    en: "Off"
+    zh-CN: "停用"
+  delete:
+    en: "Delete"
+    zh-CN: "删除"
+  checker_title:
+    en: "Syntax Conflict & Safety Checker"
+    zh-CN: "语法冲突与安全检查器"
+  checker_safe:
+    en: "All active rules passed conflict & linear-time safety checks (~%{ms} ms / 100k chars)."
+    zh-CN: "全部启用规则已通过语法冲突与线性耗时安全校验（预估约 %{ms} ms / 10万字）。"
+  checker_blocked:
+    en: "Blocked %{count} conflicting or unsafe rule issue(s) — resolve before saving:"
+    zh-CN: "检测到 %{count} 项语法冲突或安全风险，保存前请修正："
+  field_id:
+    en: "Rule ID"
+    zh-CN: "规则 ID"
+  field_name:
+    en: "Display Name"
+    zh-CN: "显示名称"
+  field_start:
+    en: "Start Delimiter"
+    zh-CN: "起始分隔符"
+  field_end:
+    en: "End Delimiter"
+    zh-CN: "结束分隔符"
+  field_pattern:
+    en: "Regex Pattern (optional, mutually exclusive with delimiters)"
+    zh-CN: "线性正则模式（可选，与分隔符互斥）"
+  field_color:
+    en: "Text Color (#hex or token)"
+    zh-CN: "文字颜色（#hex 或语义色）"
+  field_background:
+    en: "Background (#hex or token)"
+    zh-CN: "背景色（#hex 或语义色）"
+  field_icon_prefix:
+    en: "Icon Prefix"
+    zh-CN: "前缀图标"
+  field_fence_type:
+    en: "Fence Type (:::type)"
+    zh-CN: "块类型关键词 (:::type)"
+  field_border_color:
+    en: "Border Color"
+    zh-CN: "边框颜色"
+  field_margin_y:
+    en: "Vertical Margin (px)"
+    zh-CN: "上下外边距 (px)"
+  field_padding_x:
+    en: "Horizontal Padding (px)"
+    zh-CN: "左右内边距 (px)"
+  field_padding_y:
+    en: "Vertical Padding (px)"
+    zh-CN: "上下内边距 (px)"
+  field_max_width:
+    en: "Max Width (px, optional)"
+    zh-CN: "最大宽度 (px，可选)"
+  field_columns:
+    en: "Columns (1–4)"
+    zh-CN: "分栏数 (1–4)"
+  flag_bold:
+    en: "Bold"
+    zh-CN: "粗体"
+  flag_italic:
+    en: "Italic"
+    zh-CN: "斜体"
+  flag_collapsible:
+    en: "Collapsible"
+    zh-CN: "可折叠"
+  flag_default_collapsed:
+    en: "Start Collapsed"
+    zh-CN: "默认折叠"
+  flag_top_bar:
+    en: "Top Accent Bar"
+    zh-CN: "顶部强调条"
+  export_strategy:
+    en: "Export Strategy: %{strategy}"
+    zh-CN: "导出降级策略：%{strategy}"
+  preview_title:
+    en: "Live Test Preview & Conflict Highlight"
+    zh-CN: "实时测试预览与冲突高亮"
+  preview_input_label:
+    en: "Type sample Markdown to test custom syntax rules"
+    zh-CN: "输入测试 Markdown 文本以实时预览自定义语法效果"
+  preview_summary:
+    en: "Matched %{inline} inline tag(s) and %{blocks} custom block(s) (~%{ms} ms / 100k chars)"
+    zh-CN: "命中 %{inline} 处行内标签、%{blocks} 个自定义块（预估约 %{ms} ms / 10万字）"
+

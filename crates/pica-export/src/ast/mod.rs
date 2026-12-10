@@ -14,7 +14,10 @@ use std::collections::HashMap;
 
 use pica_buffer::TextSource;
 use pica_markdown::glossary::GlossaryIndex;
-use pica_markdown::{RedNode, SyntaxKind, SyntaxTree, normalize_label, outline};
+use pica_markdown::{
+    CustomSyntaxRuleSet, ExportDegradeTarget, RedNode, SyntaxKind, SyntaxTree,
+    degrade_markdown_for_export, normalize_label, outline,
+};
 use serde_json::{Map, Value};
 
 use pica_markdown::cst::footnote_id;
@@ -178,6 +181,26 @@ pub fn to_pandoc(
     PandocDocument {
         value: node::document(converter.meta, blocks),
     }
+}
+
+/// Converts a parsed document into a Pandoc AST after degrading any active
+/// user-defined custom syntax rules into clean standard Markdown via
+/// `pica-markdown`'s lossless CST.
+#[must_use]
+pub fn to_pandoc_with_custom_syntax(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    options: &AstOptions,
+    custom_syntax: &CustomSyntaxRuleSet,
+    target: ExportDegradeTarget,
+) -> PandocDocument {
+    if !custom_syntax.has_enabled_rules() {
+        return to_pandoc(tree, source, options);
+    }
+    let degraded = degrade_markdown_for_export(tree, source, custom_syntax, target);
+    let degraded_rope = pica_buffer::Rope::from(degraded.as_str());
+    let degraded_tree = SyntaxTree::parse(&degraded_rope, tree.dialect());
+    to_pandoc(&degraded_tree, &degraded_rope, options)
 }
 
 /// The converted blocks of one footnote definition and their JSON size.

@@ -1561,12 +1561,17 @@ pub(super) fn semantic_document(
         let may_have_media = shared.note_media_enabled
             && crate::rich_islands::media::slice_may_contain_media(document.text(), &block.range);
         let is_glossary_block = shared.glossary.glossary_block_at(block.index).is_some();
+        let is_custom_block = shared
+            .custom_blocks
+            .iter()
+            .any(|cb| block.index >= cb.start_block_index && block.index <= cb.end_block_index);
 
         let block_el = if caret_in_block
             || revealed_in_block
             || table_menu_in_block
             || may_have_media
             || is_glossary_block
+            || is_custom_block
         {
             render_semantic_block(
                 &ctx,
@@ -1640,7 +1645,7 @@ pub(super) fn semantic_document(
                 shared.theme_epoch,
                 has_math.then_some((shared.math_epoch, shared.math_num_sig)),
                 has_code.then_some(shared.highlight_epoch),
-                shared.glossary_sig,
+                (shared.glossary_sig, shared.custom_syntax_sig),
                 diag_count,
                 has_find_overlap.then_some(shared.find_sig),
                 has_agent_overlap.then_some((shared.agent_sig, shared.inline_review_gen)),

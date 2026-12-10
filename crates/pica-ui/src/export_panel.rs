@@ -766,6 +766,10 @@ impl ExportPanel {
                 OutputLayout::SingleFile
             },
             timeout: EXPORT_TIMEOUT,
+            custom_syntax: crate::custom_syntax::load_workspace_custom_syntax(
+                &target.workspace_root,
+            )
+            .active_safe_subset(),
         })
     }
 

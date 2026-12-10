@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{AccentPalette, AiPromptsSettings, SettingsError, SyntaxStylesSettings};
+use crate::{
+    AccentPalette, AiPromptsSettings, CustomSyntaxSettings, SettingsError, SyntaxStylesSettings,
+};
 
 /// The current on-disk schema version.
-pub const SETTINGS_VERSION: u32 = 16;
+pub const SETTINGS_VERSION: u32 = 17;
 /// Minimum persisted sidebar width in logical pixels.
 pub const SIDEBAR_WIDTH_MIN: f32 = 180.0;
 /// Maximum persisted sidebar width in logical pixels.
@@ -75,6 +77,9 @@ pub struct Settings {
     /// Per-syntax block and inline style overrides (`[styles.*]`).
     #[serde(skip_serializing_if = "SyntaxStylesSettings::is_empty")]
     pub styles: SyntaxStylesSettings,
+    /// User-defined custom Markdown syntax rules (`[custom_syntax]`).
+    #[serde(default, skip_serializing_if = "CustomSyntaxSettings::is_empty")]
+    pub custom_syntax: CustomSyntaxSettings,
     /// Global workbench layout preferences.
     pub layout: LayoutSettings,
     /// Editor behaviour. New fields are validated by this section alone.
@@ -104,6 +109,7 @@ impl Default for Settings {
             appearance: AppearanceSettings::default(),
             typography: TypographySettings::default(),
             styles: SyntaxStylesSettings::default(),
+            custom_syntax: CustomSyntaxSettings::default(),
             layout: LayoutSettings::default(),
             editor: EditorSettings::default(),
             files: FilesSettings::default(),
@@ -127,6 +133,7 @@ impl Settings {
         self.appearance.validate()?;
         self.typography.validate()?;
         self.styles.validate()?;
+        self.custom_syntax.validate()?;
         self.layout.validate()?;
         self.editor.validate()?;
         self.files.validate()?;

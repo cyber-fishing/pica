@@ -14,6 +14,71 @@ pub(super) fn render_semantic_block(
     let theme = ctx.theme;
     let is_live = ctx.is_live;
 
+    // Live custom block rendering (`:::card`, `:::fold`, `:::columns`, single-line directive).
+    // Reveals raw lossless Markdown whenever the caret or selection enters the block range.
+    if is_live
+        && let Some(custom_match) = ctx
+            .custom_blocks
+            .iter()
+            .find(|cb| block.index >= cb.start_block_index && block.index <= cb.end_block_index)
+    {
+        let cb_buf_range = BufferOffset::new(custom_match.byte_range.start)
+            ..BufferOffset::new(custom_match.byte_range.end);
+        let custom_revealed = !ctx.policy.is_read_only()
+            && (range_touches_reveal(&cb_buf_range, ctx.reveal)
+                || (ctx.caret_buffer >= cb_buf_range.start && ctx.caret_buffer < cb_buf_range.end));
+        if !custom_revealed {
+            let root_block_key = format!("{}{}", ctx.key_prefix, block_key(ctx.id, block.index));
+            if block.index > custom_match.start_block_index {
+                return el().key(root_block_key).w_full().h(0.0);
+            }
+            let doc_id = ctx.id;
+            let wkey_tog = ctx.window_key.to_owned();
+            let wkey_edit = ctx.window_key.to_owned();
+            let default_collapsed = custom_match.effective_rule.collapsible.unwrap_or(false)
+                && custom_match
+                    .effective_rule
+                    .default_collapsed
+                    .unwrap_or(false);
+            let toggled = ctx
+                .state
+                .window
+                .sub
+                .toggled_custom_blocks
+                .contains(&(doc_id, custom_match.start_block_index));
+            let is_collapsed = default_collapsed ^ toggled;
+            let card = crate::custom_syntax::render_custom_block_card::<WorkbenchState>(
+                format!(
+                    "{}custom-syntax-card-{}",
+                    ctx.key_prefix, custom_match.start_block_index
+                ),
+                custom_match,
+                ctx.compiled_custom_syntax,
+                is_collapsed,
+                ctx.policy.is_read_only(),
+                ctx.avail_width,
+                theme,
+                &ctx.sheet,
+                move |s, blk_idx, _| {
+                    if let Some(w) = s.windows.get_mut(&wkey_tog) {
+                        let pair = (doc_id, blk_idx);
+                        if !w.sub.toggled_custom_blocks.remove(&pair) {
+                            w.sub.toggled_custom_blocks.insert(pair);
+                        }
+                    }
+                },
+                move |s, offset, tx| {
+                    use crate::state::WindowHost as _;
+                    let _ = s.route(&wkey_edit, |w| {
+                        w.select_buffer_range(offset..offset, false);
+                    });
+                    tx.focus(EDITOR_KEY, false);
+                },
+            );
+            return col().key(root_block_key).w_full().min_w(0.0).child(card);
+        }
+    }
+
     // Detect block-level Callout or Quote container so multi-leaf callouts and
     // blockquotes render as ONE cohesive card/rail rather than split per-leaf boxes.
     let block_callout: Option<(String, Range<BufferOffset>)> = if is_live
@@ -682,6 +747,15 @@ pub(super) fn render_semantic_block(
             && !ctx.glossary.entries.is_empty())
         .then_some((ctx.glossary, block.index, ctx.key_prefix, ctx.window_key));
 
+        let custom_inline_for_leaf = (is_live
+            && !leaf_revealed
+            && matches!(
+                leaf.kind,
+                LeafKind::Paragraph | LeafKind::Heading { .. } | LeafKind::CalloutTitle { .. }
+            )
+            && !ctx.compiled_custom_syntax.inline_rules().is_empty())
+        .then_some((ctx.compiled_custom_syntax, ctx.protected_ranges));
+
         let display = leaf_display(
             leaf,
             caret_here.then_some(ctx.caret_buffer),
@@ -694,6 +768,7 @@ pub(super) fn render_semantic_block(
             inline_replacements,
             inline_anchors,
             glossary_for_leaf,
+            custom_inline_for_leaf,
             ctx.preedit,
             theme,
             &ctx.sheet,

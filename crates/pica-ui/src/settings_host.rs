@@ -87,27 +87,42 @@ pub(crate) fn applied_theme(state: &impl WorkbenchRead, system_dark: bool) -> Wo
         .with_applied(|settings| theme_for_settings(settings, system_dark))
 }
 
-/// Resolves the layout-safe [`crate::layout_engine::DocumentStyleSheet`] for `settings`.
+/// Resolves the layout-safe [`crate::layout_engine::DocumentStyleSheet`] for `settings`
+/// and optional active custom syntax rules.
 #[must_use]
 pub(crate) fn stylesheet_for_settings(
     settings: &pica_settings::Settings,
     system_dark: bool,
 ) -> crate::layout_engine::DocumentStyleSheet {
     let theme = theme_for_settings(settings, system_dark);
-    crate::layout_engine::DocumentStyleSheet::resolve(theme, &settings.typography, &settings.styles)
+    let global_custom = crate::custom_syntax::settings_to_rule_set(&settings.custom_syntax);
+    crate::layout_engine::DocumentStyleSheet::resolve_with_custom_syntax(
+        theme,
+        &settings.typography,
+        &settings.styles,
+        &global_custom,
+    )
 }
 
 /// The applied document stylesheet for the editor layout engine (typography,
-/// per-syntax block & inline styles, and anti-overlap metrics).
+/// per-syntax block & inline styles, custom syntax inline headroom, and anti-overlap metrics).
 #[must_use]
 pub(crate) fn applied_stylesheet(
     state: &impl WorkbenchRead,
     system_dark: bool,
 ) -> crate::layout_engine::DocumentStyleSheet {
-    state
-        .window()
-        .settings_panel
-        .with_applied(|settings| stylesheet_for_settings(settings, system_dark))
+    let ws_custom = &state.window().sub.workspace_custom_syntax;
+    state.window().settings_panel.with_applied(|settings| {
+        let theme = theme_for_settings(settings, system_dark);
+        let merged =
+            crate::custom_syntax::effective_custom_syntax(&settings.custom_syntax, ws_custom);
+        crate::layout_engine::DocumentStyleSheet::resolve_with_custom_syntax(
+            theme,
+            &settings.typography,
+            &settings.styles,
+            &merged,
+        )
+    })
 }
 
 /// The applied document typography for the editor layout (block and leaf

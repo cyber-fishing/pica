@@ -458,6 +458,13 @@ pub(crate) fn poll_all(
             window.sub.glossary_rx = None;
             changed = true;
         }
+        if let Some(rx) = &window.sub.custom_syntax_rx
+            && let Ok(rules) = rx.try_recv()
+        {
+            window.sub.workspace_custom_syntax = rules;
+            window.sub.custom_syntax_rx = None;
+            changed = true;
+        }
         if window.sub.files_panel.poll_note_titles() {
             changed = true;
         }

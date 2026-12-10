@@ -106,6 +106,10 @@ pub(crate) struct CachedDocMetadata {
     pub(crate) glossary_base_sig: u64,
     pub(crate) math_block_numbers: std::rc::Rc<std::collections::BTreeMap<usize, String>>,
     pub(crate) math_num_sig: u64,
+    pub(crate) custom_syntax_sig: u64,
+    pub(crate) compiled_custom_syntax: std::rc::Rc<pica_markdown::CompiledSyntaxRules>,
+    pub(crate) custom_blocks: std::rc::Rc<Vec<pica_markdown::CustomBlockMatch>>,
+    pub(crate) protected_ranges: std::rc::Rc<Vec<Range<usize>>>,
 }
 
 /// Maximum projected `BlockSnapshot` entries retained inside one virtualized

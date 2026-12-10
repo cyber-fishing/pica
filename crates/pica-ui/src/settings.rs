@@ -27,10 +27,12 @@ use pica_export::{ExportRuntime, RuntimeStatus};
 use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv, LarkTransport as _};
 use pica_release::UpdateCheck;
 use pica_settings::{
-    AccentPalette, AiPromptsSettings, AutoSaveMode, FONT_SIZE_DEFAULT, FileOpenGesture,
-    FileOpenLocation, Language, LaunchBehavior, MarkdownViewMode, PromptTemplate, Settings,
-    SettingsChange, SettingsError, SettingsNotice, SettingsStore, StylePresetId, StyleSnippet,
-    SyntaxStylesSettings, ThemeSetting, TypographySettings, is_valid_color_spec,
+    AccentPalette, AiPromptsSettings, AutoSaveMode, BlockExportStrategySetting,
+    CustomBlockKindSetting, CustomBlockRuleSetting, CustomInlineRuleSetting, FONT_SIZE_DEFAULT,
+    FileOpenGesture, FileOpenLocation, InlineExportStrategySetting, Language, LaunchBehavior,
+    MarkdownViewMode, PromptTemplate, Settings, SettingsChange, SettingsError, SettingsNotice,
+    SettingsStore, StylePresetId, StyleSnippet, SyntaxStylesSettings, ThemeSetting,
+    TypographySettings, is_valid_color_spec,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
@@ -633,6 +635,23 @@ pub(crate) struct SettingsPanel {
     prompt_headings_edit: TextEdit,
     prompt_body_edit: TextEdit,
     prompt_error: Option<String>,
+    selected_custom_rule: Option<(bool, usize)>,
+    cs_id_edit: TextEdit,
+    cs_name_edit: TextEdit,
+    cs_start_edit: TextEdit,
+    cs_end_edit: TextEdit,
+    cs_pattern_edit: TextEdit,
+    cs_color_edit: TextEdit,
+    cs_bg_edit: TextEdit,
+    cs_icon_edit: TextEdit,
+    cs_fence_type_edit: TextEdit,
+    cs_border_color_edit: TextEdit,
+    cs_margin_y_edit: TextEdit,
+    cs_padding_x_edit: TextEdit,
+    cs_padding_y_edit: TextEdit,
+    cs_max_width_edit: TextEdit,
+    cs_columns_edit: TextEdit,
+    cs_test_preview: TextEdit,
     keybindings: SharedKeybindings,
     recorders: BTreeMap<String, ShortcutRecorderState>,
     recorders_generation: u64,
@@ -707,6 +726,13 @@ impl SettingsPanel {
             prompt_headings_edit,
             prompt_body_edit,
         ) = prompt_template_text_edits(initial_prompt.as_ref());
+        let initial_custom_rule = if !committed.custom_syntax.inline.is_empty() {
+            Some((true, 0))
+        } else if !committed.custom_syntax.block.is_empty() {
+            Some((false, 0))
+        } else {
+            None
+        };
         let (recorders, recorders_generation) = {
             let kb = keybindings.borrow();
             (build_recorders(&kb), kb.generation())
@@ -717,7 +743,7 @@ impl SettingsPanel {
         }
         let plugin_host = PluginHost::with_builtin_samples(&committed.plugins);
         let (async_tx, async_rx) = mpsc::channel();
-        Self {
+        let mut panel = Self {
             owner: owner.into(),
             session,
             open: false,
@@ -748,6 +774,26 @@ impl SettingsPanel {
             prompt_headings_edit,
             prompt_body_edit,
             prompt_error: None,
+            selected_custom_rule: initial_custom_rule,
+            cs_id_edit: TextEdit::default(),
+            cs_name_edit: TextEdit::default(),
+            cs_start_edit: TextEdit::default(),
+            cs_end_edit: TextEdit::default(),
+            cs_pattern_edit: TextEdit::default(),
+            cs_color_edit: TextEdit::default(),
+            cs_bg_edit: TextEdit::default(),
+            cs_icon_edit: TextEdit::default(),
+            cs_fence_type_edit: TextEdit::default(),
+            cs_border_color_edit: TextEdit::default(),
+            cs_margin_y_edit: TextEdit::default(),
+            cs_padding_x_edit: TextEdit::default(),
+            cs_padding_y_edit: TextEdit::default(),
+            cs_max_width_edit: TextEdit::default(),
+            cs_columns_edit: TextEdit::default(),
+            cs_test_preview: TextEdit::new(
+                "示例正文包含 @@重点标记@@、**粗体**、$a^2 + b^2$ 与 `@@代码内跳过@@`。\n\n:::fold 展开详情\n折叠块中的正文，含 @@子重点@@。\n:::\n\n:::card 信息卡片\n自定义排版块内容。\n:::"
+                    .to_owned(),
+            ),
             keybindings,
             recorders,
             recorders_generation,
@@ -773,7 +819,9 @@ impl SettingsPanel {
             last_plugin_transition: None,
             error: None,
             status: None,
-        }
+        };
+        panel.sync_custom_rule_fields();
+        panel
     }
 
     /// Latest read-only usage & workspace statistics snapshot for the Statistics section.
@@ -1267,6 +1315,7 @@ impl SettingsPanel {
             || self.draft.appearance != committed.appearance
             || self.draft.typography != committed.typography
             || self.draft.styles != committed.styles
+            || self.draft.custom_syntax != committed.custom_syntax
             || self.draft.editor != committed.editor
             || self.draft.files != committed.files
             || self.draft.git != committed.git
@@ -1914,6 +1963,369 @@ impl SettingsPanel {
         self.prompt_error = None;
     }
 
+    // --- Custom Syntax Rule editor & Conflict Checker ----------------------
+
+    /// Currently selected custom syntax rule `(is_inline, index)`.
+    #[must_use]
+    pub(crate) fn selected_custom_rule(&self) -> Option<(bool, usize)> {
+        self.selected_custom_rule
+    }
+
+    /// Runs the built-in Syntax Conflict & Safety Checker over the current draft rules.
+    #[must_use]
+    pub(crate) fn custom_syntax_check_report(&self) -> pica_markdown::SyntaxCheckReport {
+        let rules = crate::custom_syntax::settings_to_rule_set(&self.draft.custom_syntax);
+        pica_markdown::check_syntax_rules(&rules)
+    }
+
+    /// Read-only handle to the custom syntax live test preview input.
+    pub(crate) fn cs_test_preview_text(&self) -> &TextEdit {
+        &self.cs_test_preview
+    }
+
+    /// Mutable handle to the custom syntax live test preview input.
+    pub(crate) fn cs_test_preview_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_test_preview
+    }
+
+    /// Read-only field handles for the selected custom syntax rule editor.
+    pub(crate) fn cs_id_text(&self) -> &TextEdit {
+        &self.cs_id_edit
+    }
+    pub(crate) fn cs_id_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_id_edit
+    }
+    pub(crate) fn cs_name_text(&self) -> &TextEdit {
+        &self.cs_name_edit
+    }
+    pub(crate) fn cs_name_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_name_edit
+    }
+    pub(crate) fn cs_start_text(&self) -> &TextEdit {
+        &self.cs_start_edit
+    }
+    pub(crate) fn cs_start_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_start_edit
+    }
+    pub(crate) fn cs_end_text(&self) -> &TextEdit {
+        &self.cs_end_edit
+    }
+    pub(crate) fn cs_end_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_end_edit
+    }
+    pub(crate) fn cs_pattern_text(&self) -> &TextEdit {
+        &self.cs_pattern_edit
+    }
+    pub(crate) fn cs_pattern_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_pattern_edit
+    }
+    pub(crate) fn cs_color_text(&self) -> &TextEdit {
+        &self.cs_color_edit
+    }
+    pub(crate) fn cs_color_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_color_edit
+    }
+    pub(crate) fn cs_bg_text(&self) -> &TextEdit {
+        &self.cs_bg_edit
+    }
+    pub(crate) fn cs_bg_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_bg_edit
+    }
+    pub(crate) fn cs_icon_text(&self) -> &TextEdit {
+        &self.cs_icon_edit
+    }
+    pub(crate) fn cs_icon_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_icon_edit
+    }
+    pub(crate) fn cs_fence_type_text(&self) -> &TextEdit {
+        &self.cs_fence_type_edit
+    }
+    pub(crate) fn cs_fence_type_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_fence_type_edit
+    }
+    pub(crate) fn cs_border_color_text(&self) -> &TextEdit {
+        &self.cs_border_color_edit
+    }
+    pub(crate) fn cs_border_color_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_border_color_edit
+    }
+    pub(crate) fn cs_margin_y_text(&self) -> &TextEdit {
+        &self.cs_margin_y_edit
+    }
+    pub(crate) fn cs_margin_y_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_margin_y_edit
+    }
+    pub(crate) fn cs_padding_x_text(&self) -> &TextEdit {
+        &self.cs_padding_x_edit
+    }
+    pub(crate) fn cs_padding_x_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_padding_x_edit
+    }
+    pub(crate) fn cs_padding_y_text(&self) -> &TextEdit {
+        &self.cs_padding_y_edit
+    }
+    pub(crate) fn cs_padding_y_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_padding_y_edit
+    }
+    pub(crate) fn cs_max_width_text(&self) -> &TextEdit {
+        &self.cs_max_width_edit
+    }
+    pub(crate) fn cs_max_width_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_max_width_edit
+    }
+    pub(crate) fn cs_columns_text(&self) -> &TextEdit {
+        &self.cs_columns_edit
+    }
+    pub(crate) fn cs_columns_edit(&mut self) -> &mut TextEdit {
+        &mut self.cs_columns_edit
+    }
+
+    /// Selects a custom rule and populates the rule editor fields.
+    pub(crate) fn select_custom_rule(&mut self, is_inline: bool, idx: usize) {
+        let valid = if is_inline {
+            idx < self.draft.custom_syntax.inline.len()
+        } else {
+            idx < self.draft.custom_syntax.block.len()
+        };
+        if valid {
+            self.selected_custom_rule = Some((is_inline, idx));
+            self.sync_custom_rule_fields();
+        }
+    }
+
+    /// Adds a preset inline rule (`@@...@@`) with a unique ID and selects it.
+    pub(crate) fn add_custom_inline_preset(&mut self) {
+        let id = self.draft.custom_syntax.next_unique_id("focus-tag");
+        let idx = self.draft.custom_syntax.inline.len();
+        self.draft
+            .custom_syntax
+            .inline
+            .push(CustomInlineRuleSetting {
+                id,
+                ..CustomInlineRuleSetting::default()
+            });
+        self.selected_custom_rule = Some((true, idx));
+        self.sync_custom_rule_fields();
+        let _ = self.preview_draft();
+    }
+
+    /// Adds a preset block rule (`fold`, `card`, or `columns`) with a unique ID.
+    pub(crate) fn add_custom_block_preset(&mut self, preset: &str) {
+        let (base_id, mut rule) = match preset {
+            "fold" => (
+                "fold-block",
+                CustomBlockRuleSetting {
+                    name: "折叠详情".to_owned(),
+                    kind: CustomBlockKindSetting::Fenced,
+                    fence_type: "fold".to_owned(),
+                    background: Some("amber".to_owned()),
+                    border_color: Some("amber".to_owned()),
+                    accent_bar_color: Some("amber".to_owned()),
+                    collapsible: Some(true),
+                    default_collapsed: Some(true),
+                    export: BlockExportStrategySetting::HtmlDetails,
+                    ..CustomBlockRuleSetting::default()
+                },
+            ),
+            "columns" => (
+                "columns-block",
+                CustomBlockRuleSetting {
+                    name: "多栏排版".to_owned(),
+                    kind: CustomBlockKindSetting::Fenced,
+                    fence_type: "columns".to_owned(),
+                    background: Some("cyan".to_owned()),
+                    border_color: Some("cyan".to_owned()),
+                    accent_bar_color: None,
+                    top_bar: Some(true),
+                    columns: Some(2),
+                    export: BlockExportStrategySetting::PlainBody,
+                    ..CustomBlockRuleSetting::default()
+                },
+            ),
+            _ => ("card-block", CustomBlockRuleSetting::default()),
+        };
+        rule.id = self.draft.custom_syntax.next_unique_id(base_id);
+        let idx = self.draft.custom_syntax.block.len();
+        self.draft.custom_syntax.block.push(rule);
+        self.selected_custom_rule = Some((false, idx));
+        self.sync_custom_rule_fields();
+        let _ = self.preview_draft();
+    }
+
+    /// Enables or disables one custom syntax rule and previews when conflict-free.
+    pub(crate) fn toggle_custom_rule(&mut self, is_inline: bool, idx: usize) {
+        if is_inline {
+            if let Some(r) = self.draft.custom_syntax.inline.get_mut(idx) {
+                r.enabled = !r.enabled;
+            }
+        } else if let Some(r) = self.draft.custom_syntax.block.get_mut(idx) {
+            r.enabled = !r.enabled;
+        }
+        let _ = self.preview_draft();
+    }
+
+    /// Removes one custom syntax rule from the draft.
+    pub(crate) fn delete_custom_rule(&mut self, is_inline: bool, idx: usize) {
+        if is_inline {
+            if idx < self.draft.custom_syntax.inline.len() {
+                self.draft.custom_syntax.inline.remove(idx);
+            }
+        } else if idx < self.draft.custom_syntax.block.len() {
+            self.draft.custom_syntax.block.remove(idx);
+        }
+        self.selected_custom_rule = if !self.draft.custom_syntax.inline.is_empty() {
+            Some((true, 0))
+        } else if !self.draft.custom_syntax.block.is_empty() {
+            Some((false, 0))
+        } else {
+            None
+        };
+        self.sync_custom_rule_fields();
+        let _ = self.preview_draft();
+    }
+
+    /// Toggles a boolean styling/layout flag on the selected custom rule.
+    pub(crate) fn toggle_selected_custom_flag(&mut self, flag: &str) {
+        let Some((is_inline, idx)) = self.selected_custom_rule else {
+            return;
+        };
+        if is_inline {
+            if let Some(r) = self.draft.custom_syntax.inline.get_mut(idx) {
+                match flag {
+                    "bold" => r.bold = Some(!r.bold.unwrap_or(false)),
+                    "italic" => r.italic = Some(!r.italic.unwrap_or(false)),
+                    _ => {}
+                }
+            }
+        } else if let Some(r) = self.draft.custom_syntax.block.get_mut(idx) {
+            match flag {
+                "collapsible" => r.collapsible = Some(!r.collapsible.unwrap_or(false)),
+                "default_collapsed" => {
+                    r.default_collapsed = Some(!r.default_collapsed.unwrap_or(false));
+                }
+                "top_bar" => r.top_bar = Some(!r.top_bar.unwrap_or(false)),
+                _ => {}
+            }
+        }
+        let _ = self.preview_draft();
+    }
+
+    /// Cycles the export degradation strategy on the selected custom rule.
+    pub(crate) fn cycle_selected_custom_export(&mut self) {
+        let Some((is_inline, idx)) = self.selected_custom_rule else {
+            return;
+        };
+        if is_inline {
+            if let Some(r) = self.draft.custom_syntax.inline.get_mut(idx) {
+                r.export = match r.export {
+                    InlineExportStrategySetting::PlainText => InlineExportStrategySetting::Bold,
+                    InlineExportStrategySetting::Bold => InlineExportStrategySetting::Italic,
+                    InlineExportStrategySetting::Italic => InlineExportStrategySetting::Code,
+                    InlineExportStrategySetting::Code => InlineExportStrategySetting::Brackets,
+                    InlineExportStrategySetting::Brackets => InlineExportStrategySetting::PlainText,
+                };
+            }
+        } else if let Some(r) = self.draft.custom_syntax.block.get_mut(idx) {
+            r.export = match r.export {
+                BlockExportStrategySetting::Blockquote => BlockExportStrategySetting::TitledSection,
+                BlockExportStrategySetting::TitledSection => BlockExportStrategySetting::PlainBody,
+                BlockExportStrategySetting::PlainBody => BlockExportStrategySetting::HtmlDetails,
+                BlockExportStrategySetting::HtmlDetails => BlockExportStrategySetting::Blockquote,
+            };
+        }
+        let _ = self.preview_draft();
+    }
+
+    /// Applies edited text fields to the currently selected custom rule in `draft`,
+    /// running the live conflict checker and previewing when safe.
+    pub(crate) fn apply_selected_custom_rule_edits(&mut self) {
+        let Some((is_inline, idx)) = self.selected_custom_rule else {
+            return;
+        };
+        let opt_str = |s: &str| {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        };
+        if is_inline {
+            let Some(r) = self.draft.custom_syntax.inline.get_mut(idx) else {
+                return;
+            };
+            r.id = self.cs_id_edit.text.trim().to_owned();
+            r.name = self.cs_name_edit.text.trim().to_owned();
+            r.start = opt_str(&self.cs_start_edit.text);
+            r.end = opt_str(&self.cs_end_edit.text);
+            r.pattern = opt_str(&self.cs_pattern_edit.text);
+            r.color = opt_str(&self.cs_color_edit.text);
+            r.background = opt_str(&self.cs_bg_edit.text);
+            r.icon_prefix =
+                (!self.cs_icon_edit.text.is_empty()).then(|| self.cs_icon_edit.text.clone());
+        } else {
+            let Some(r) = self.draft.custom_syntax.block.get_mut(idx) else {
+                return;
+            };
+            r.id = self.cs_id_edit.text.trim().to_owned();
+            r.name = self.cs_name_edit.text.trim().to_owned();
+            r.fence_type = self.cs_fence_type_edit.text.trim().to_owned();
+            r.background = opt_str(&self.cs_bg_edit.text);
+            r.border_color = opt_str(&self.cs_border_color_edit.text);
+            r.margin_y = self.cs_margin_y_edit.text.trim().parse::<f32>().ok();
+            r.padding_x = self.cs_padding_x_edit.text.trim().parse::<f32>().ok();
+            r.padding_y = self.cs_padding_y_edit.text.trim().parse::<f32>().ok();
+            r.max_width = self.cs_max_width_edit.text.trim().parse::<f32>().ok();
+            r.columns = self.cs_columns_edit.text.trim().parse::<u8>().ok();
+        }
+        let _ = self.preview_draft();
+    }
+
+    fn sync_custom_rule_fields(&mut self) {
+        let Some((is_inline, idx)) = self.selected_custom_rule else {
+            self.cs_id_edit = TextEdit::default();
+            self.cs_name_edit = TextEdit::default();
+            self.cs_start_edit = TextEdit::default();
+            self.cs_end_edit = TextEdit::default();
+            self.cs_pattern_edit = TextEdit::default();
+            self.cs_color_edit = TextEdit::default();
+            self.cs_bg_edit = TextEdit::default();
+            self.cs_icon_edit = TextEdit::default();
+            self.cs_fence_type_edit = TextEdit::default();
+            self.cs_border_color_edit = TextEdit::default();
+            self.cs_margin_y_edit = TextEdit::default();
+            self.cs_padding_x_edit = TextEdit::default();
+            self.cs_padding_y_edit = TextEdit::default();
+            self.cs_max_width_edit = TextEdit::default();
+            self.cs_columns_edit = TextEdit::default();
+            return;
+        };
+        if is_inline {
+            if let Some(r) = self.draft.custom_syntax.inline.get(idx) {
+                self.cs_id_edit = TextEdit::new(r.id.clone());
+                self.cs_name_edit = TextEdit::new(r.name.clone());
+                self.cs_start_edit = TextEdit::new(r.start.clone().unwrap_or_default());
+                self.cs_end_edit = TextEdit::new(r.end.clone().unwrap_or_default());
+                self.cs_pattern_edit = TextEdit::new(r.pattern.clone().unwrap_or_default());
+                self.cs_color_edit = TextEdit::new(r.color.clone().unwrap_or_default());
+                self.cs_bg_edit = TextEdit::new(r.background.clone().unwrap_or_default());
+                self.cs_icon_edit = TextEdit::new(r.icon_prefix.clone().unwrap_or_default());
+            }
+        } else if let Some(r) = self.draft.custom_syntax.block.get(idx) {
+            self.cs_id_edit = TextEdit::new(r.id.clone());
+            self.cs_name_edit = TextEdit::new(r.name.clone());
+            self.cs_fence_type_edit = TextEdit::new(r.fence_type.clone());
+            self.cs_bg_edit = TextEdit::new(r.background.clone().unwrap_or_default());
+            self.cs_border_color_edit = TextEdit::new(r.border_color.clone().unwrap_or_default());
+            self.cs_margin_y_edit =
+                TextEdit::new(r.margin_y.map_or_else(String::new, |v| format!("{v}")));
+            self.cs_padding_x_edit =
+                TextEdit::new(r.padding_x.map_or_else(String::new, |v| format!("{v}")));
+            self.cs_padding_y_edit =
+                TextEdit::new(r.padding_y.map_or_else(String::new, |v| format!("{v}")));
+            self.cs_max_width_edit =
+                TextEdit::new(r.max_width.map_or_else(String::new, |v| format!("{v}")));
+            self.cs_columns_edit =
+                TextEdit::new(r.columns.map_or_else(String::new, |v| v.to_string()));
+        }
+    }
+
     /// Toggles an official plugin in the draft and previews it.
     pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) -> bool {
         self.draft.plugins.set_enabled(id, enabled);
@@ -2088,6 +2500,14 @@ impl SettingsPanel {
         next.general.inbox_directory = self.inbox_directory.text.trim().to_owned();
         next.appearance = self.draft.appearance;
         next.styles = self.draft.styles.clone();
+        next.custom_syntax = self.draft.custom_syntax.clone();
+        if !next.custom_syntax.is_empty() {
+            let rule_set = crate::custom_syntax::settings_to_rule_set(&next.custom_syntax);
+            let check = pica_markdown::check_syntax_rules(&rule_set);
+            if let Some(first_err) = check.errors().next() {
+                return Err(first_err.reason.clone());
+            }
+        }
         next.editor = self.draft.editor;
         next.files = self.draft.files.clone();
         next.files.auto_save_delay_ms =
@@ -2143,6 +2563,7 @@ impl SettingsPanel {
         self.inbox_directory = TextEdit::new(self.draft.general.inbox_directory.clone());
         self.feishu_cli_path = TextEdit::new(self.draft.feishu.cli_path.clone());
         self.sync_prompt_template_fields();
+        self.sync_custom_rule_fields();
     }
 
     fn reject(&mut self, message: String) {
@@ -2414,6 +2835,25 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 Rc::clone(&lens),
             ));
         body = body.child(wide_typography_card);
+    }
+    if show(SettingsSection::CustomSyntax) {
+        let custom_syntax_card = col()
+            .key("settings-card-custom-syntax")
+            .w_full()
+            .min_w(0.0)
+            .max_w(1180.0)
+            .px(20.0)
+            .py(18.0)
+            .gap(14.0)
+            .radius(10.0)
+            .fill(theme.paper)
+            .border(1.0, theme.rule)
+            .child(crate::settings_sections::custom_syntax_section(
+                panel,
+                theme,
+                Rc::clone(&lens),
+            ));
+        body = body.child(custom_syntax_card);
     }
     if show(SettingsSection::General) {
         body = body.child(
