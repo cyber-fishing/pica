@@ -43,7 +43,6 @@ ratex-font.workspace = true
 ratex-font-loader.workspace = true
 ratex-layout.workspace = true
 ratex-parser.workspace = true
-ratex-svg.workspace = true
 ratex-types.workspace = true
 resvg.workspace = true
 rune.workspace = true
@@ -68,7 +67,6 @@ criterion.workspace = true
 pica-git = { workspace = true, features = ["test-support"] }
 pica-github = { workspace = true, features = ["test-support"] }
 pica-lark = { workspace = true, features = ["test-support"] }
-pica-media = { workspace = true, features = ["test-support"] }
 temp-env.workspace = true
 tempfile.workspace = true
 

@@ -41,17 +41,13 @@ use pica_workspace::{DocumentId, MediaFiles, WorkspacePath, WorkspaceSession};
 use rune::{El, InputMode, ScrollSpec, TextEdit, Tx, Waker, col, row, spacer, text, text_input};
 use rune_kit::diff::{DiffMode, DiffState, DiffView, FileDiff};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, ControlSize, Dialog, Kit, Progress,
-    SegmentedControl, Spinner,
+    Badge, BadgeVariant, Button, ButtonVariant, Checkbox, Dialog, Kit, Progress, SegmentedControl,
+    Spinner,
 };
 
 use crate::i18n;
 use crate::theme::{WorkbenchTheme, focus_color};
 
-/// Official plugin identifier for Feishu / Lark sync.
-pub(crate) const FEISHU_PLUGIN_ID: &str = pica_workbench::plugins::ids::FEISHU;
-/// Stable element key of the status-bar sync badge.
-pub(crate) const STATUS_BADGE_KEY: &str = "status-feishu";
 /// Stable element key of the active Feishu modal dialog.
 pub(crate) const MODAL_KEY: &str = "feishu-modal";
 
@@ -137,38 +133,6 @@ pub(crate) enum FeishuLinkStatus {
     RemoteUpdated,
     /// Last explicit check found overlapping conflicts.
     Conflict,
-}
-
-impl FeishuLinkStatus {
-    /// Whether the note is currently linked to a Feishu document.
-    #[must_use]
-    pub(crate) const fn is_linked(self) -> bool {
-        !matches!(self, Self::Unlinked)
-    }
-
-    /// Localized badge label, or `None` when unlinked.
-    #[must_use]
-    pub(crate) fn label(self) -> Option<String> {
-        Some(i18n::tr(match self {
-            Self::Unlinked => return None,
-            Self::Synced => "feishu_sync.state_synced",
-            Self::LocalChanges => "feishu_sync.state_local",
-            Self::RemoteUpdated => "feishu_sync.state_remote",
-            Self::Conflict => "feishu_sync.state_conflict",
-        }))
-    }
-
-    /// Semantic `rune-kit` badge variant for this status.
-    #[must_use]
-    pub(crate) const fn badge_variant(self) -> BadgeVariant {
-        match self {
-            Self::Unlinked => BadgeVariant::Subtle,
-            Self::Synced => BadgeVariant::Success,
-            Self::LocalChanges => BadgeVariant::Accent,
-            Self::RemoteUpdated => BadgeVariant::Warning,
-            Self::Conflict => BadgeVariant::Danger,
-        }
-    }
 }
 
 /// Host actions emitted by [`FeishuHostState`] for the workbench shell.
@@ -551,6 +515,7 @@ impl ConflictResolver {
     }
 
     /// Current per-block choices.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn choices(&self) -> &[Keep] {
         &self.choices
@@ -570,6 +535,7 @@ impl ConflictResolver {
     }
 
     /// Toggles block `index` between [`Keep::Local`] and [`Keep::Remote`].
+    #[cfg(test)]
     pub(crate) fn toggle_choice(&mut self, index: usize) {
         if let Some(slot) = self.choices.get_mut(index) {
             *slot = match *slot {
@@ -823,21 +789,6 @@ impl FeishuHostState {
         host
     }
 
-    /// Shares one process-local [`SyncGate`] across multiple Rune windows.
-    #[must_use]
-    pub(crate) fn with_gate(mut self, gate: Arc<SyncGate>) -> Self {
-        self.gate = gate;
-        self
-    }
-
-    /// Overrides the private link store root (`None` uses the platform user dir).
-    pub(crate) fn set_store_root(&mut self, root: Option<PathBuf>) {
-        self.store_root = root;
-        self.links.clear();
-        self.remote_states.clear();
-        self.local_cache.replace(None);
-    }
-
     /// Installs the Rune `Waker` so finished background jobs wake the UI loop.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
         self.waker = Some(waker);
@@ -857,12 +808,6 @@ impl FeishuHostState {
     #[must_use]
     pub(crate) fn modal(&self) -> Option<&FeishuModal> {
         self.modal.as_ref()
-    }
-
-    /// Whether any Feishu modal is currently open.
-    #[must_use]
-    pub(crate) fn has_modal(&self) -> bool {
-        self.modal.is_some()
     }
 
     /// Whether a background `lark-cli` job is currently running.
@@ -2329,30 +2274,6 @@ impl<S: 'static> ModalCx<S> {
             .on_edit(lens)
             .on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx))
     }
-}
-
-/// Builds the status-bar Feishu sync badge when the active note is linked.
-#[must_use]
-pub(crate) fn status_badge<S: 'static>(
-    status: FeishuLinkStatus,
-    theme: WorkbenchTheme,
-    on_sync: impl Fn(&mut S) + 'static,
-) -> Option<El> {
-    let label = status.label()?;
-    let kit = theme.kit();
-    let pill = Badge::new(label.clone())
-        .variant(status.badge_variant())
-        .build(&kit);
-    Some(
-        Button::new(label)
-            .variant(ButtonVariant::Ghost)
-            .control_size(ControlSize::Small)
-            .help(i18n::tr("feishu_sync.sync_title"))
-            .label_with(move |_, _| pill)
-            .on_press(on_sync)
-            .build(&kit)
-            .key(STATUS_BADGE_KEY),
-    )
 }
 
 /// Mounts the active [`FeishuModal`] into `layer` (for `rune_kit::root`).

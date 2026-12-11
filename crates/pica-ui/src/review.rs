@@ -284,12 +284,6 @@ impl ReviewState {
         self.waker = Some(waker);
     }
 
-    /// Whether the `agent_review` plugin is enabled.
-    #[must_use]
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
     /// Toggles plugin activation; disabling cancels in-flight exports and clears review state.
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         if self.enabled != enabled {
@@ -315,13 +309,8 @@ impl ReviewState {
         self.rename_summary = None;
     }
 
-    /// Whether the Agent Review page is currently visible on screen.
-    #[must_use]
-    pub(crate) fn is_visible(&self) -> bool {
-        self.gate.is_visible()
-    }
-
     /// How many times the proposal list was reloaded via [`PanelGate`].
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn refreshes(&self) -> usize {
         self.gate.runs()
@@ -355,42 +344,36 @@ impl ReviewState {
         if self.enabled { self.pending_badge } else { 0 }
     }
 
-    /// Pending proposal manifests, oldest first.
-    #[must_use]
-    pub(crate) fn manifests(&self) -> &[ProposalManifest] {
-        &self.manifests
-    }
-
     /// Recent review decision receipts, newest first.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn recent_decisions(&self) -> &[ReviewDecision] {
         &self.recent_decisions
     }
 
     /// Currently selected proposal identifier.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn selected(&self) -> Option<ProposalId> {
         self.selected
     }
 
     /// Bounded sequential review state for the selected proposal.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn review_session(&self) -> &ReviewSession {
         &self.review
     }
 
     /// Rune diff state backing the Unified/Split Myers diff view.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn diff_state(&self) -> &DiffState {
         &self.diff
     }
 
-    /// Mutable Rune diff state for [`DiffView`] callbacks and mode toggles.
-    pub(crate) fn diff_state_mut(&mut self) -> &mut DiffState {
-        &mut self.diff
-    }
-
     /// Whether technical details (proposal ID, plan hash, revisions) are expanded.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn technical_details(&self) -> bool {
         self.technical_details
@@ -534,6 +517,7 @@ impl ReviewState {
     }
 
     /// Accepts `id` only after [`ReviewSession::is_complete_for`] holds for its exact plan hash.
+    #[cfg(test)]
     pub(crate) fn accept(
         &mut self,
         id: ProposalId,

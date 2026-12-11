@@ -14,15 +14,12 @@ mod commands;
 mod comparison;
 mod custom_syntax;
 mod definitions;
-#[allow(dead_code)] // Complete dock/pane API surface exercised by unit tests.
 mod dock;
 mod document;
 mod document_location;
 mod editor_decorations;
 mod editor_motion;
-#[allow(dead_code)] // Complete export panel API surface exercised by unit tests.
 mod export_panel;
-#[allow(dead_code)] // Complete Feishu sync API surface exercised by unit tests.
 mod feishu_panel;
 mod files_panel;
 mod find;
@@ -41,11 +38,9 @@ mod keybindings;
 mod layout_audit;
 mod layout_engine;
 mod local_history;
-#[allow(dead_code)] // Complete media import host API exercised by unit tests.
 mod media_import;
 mod menus;
 mod native_export;
-#[allow(dead_code)] // Complete PDF reader API surface exercised by unit tests.
 mod pdf_viewer;
 mod perf_monitor;
 #[cfg(test)]
@@ -53,16 +48,11 @@ mod perf_tests;
 mod persistence;
 mod plugins;
 mod pointer;
-#[allow(dead_code)] // Complete Problems & QuickFix API surface exercised by unit tests.
 mod problems;
-#[allow(dead_code)] // Complete Publish sidebar & wizard API surface exercised by unit tests.
 mod publish_panel;
 mod quick_open;
-#[allow(dead_code)] // Complete standalone resource viewer API exercised by unit tests.
 mod resource_viewer;
-#[allow(dead_code)] // Complete Agent Review Center API exercised by unit tests.
 mod review;
-#[allow(dead_code)] // Complete rich editor islands API surface exercised by unit tests.
 mod rich_islands;
 mod search_host;
 mod settings;
@@ -71,7 +61,6 @@ mod settings_sections;
 mod site_export;
 mod site_visibility;
 mod state;
-#[allow(dead_code)] // Complete status bar, task center, and toast API exercised by unit tests.
 mod status_chrome;
 mod style_customizer;
 mod sync_panel;

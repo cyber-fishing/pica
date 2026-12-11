@@ -38,16 +38,6 @@
 //!   Left/Right, Up/Down, Home/End, Option+Left/Right (Ctrl off macOS) for
 //!   words, Cmd+Up/Down (Ctrl+Home/End off macOS) for the document edges and
 //!   Cmd+Left/Right on macOS for the row edges. Shift extends the selection.
-//! * [`WindowViewMut::apply_motion`], [`WindowViewMut::select_word`],
-//!   [`WindowViewMut::select_block`] and [`WindowViewMut::delete_selection`]
-//!   use only fields the window already exposes and report whether anything
-//!   changed.
-//! * The public workbench surface deletes text only through a selection, so
-//!   [`WindowViewMut::delete_selection`] selects the range and runs the real
-//!   `insert_text("")` command instead of opening a second transaction path.
-//! * [`WindowViewMut::select_block`] is available to pointer or command
-//!   sources now; binding it to keys additionally needs `input.rs` to claim
-//!   the chord.
 //! * Motion keys are claimed whenever the editor element has focus, even at a
 //!   document or row boundary where nothing moves, so Rune's focus ring and
 //!   page scrolling never react to a key meant for the caret.
@@ -2426,53 +2416,6 @@ fn active_caret_vrow_key(window: &WindowViewMut<'_>) -> Option<String> {
     crate::view::virtual_row_key(id, block_idx, block_count)
 }
 
-/// The word around `at`: letters, digits, `_` and CJK text, widened one
-/// grapheme at a time so combining marks stay with their base.
-///
-/// A position with no word grapheme beside it falls back to the single
-/// grapheme under (or just before) the caret, so emoji and punctuation are
-/// still selectable as one unit.
-// Retained for pointer word-selection wiring; unused until pointer
-// hit-testing lands (see the module doc).
-#[allow(dead_code)]
-#[must_use]
-pub fn word_span(text: &Rope, at: BufferOffset) -> Option<Range<BufferOffset>> {
-    let at = snap_to_grapheme(text, at);
-    let mut start = at;
-    while start > BufferOffset::ZERO {
-        let previous = text.prev_grapheme_boundary(start);
-        if !is_word_grapheme(text, previous, start) {
-            break;
-        }
-        start = previous;
-    }
-    let mut end = at;
-    while end < text.end() {
-        let next = text.next_grapheme_boundary(end);
-        if !is_word_grapheme(text, end, next) {
-            break;
-        }
-        end = next;
-    }
-    if start < end {
-        return Some(start..end);
-    }
-    if at < text.end() {
-        return Some(at..text.next_grapheme_boundary(at));
-    }
-    (at > BufferOffset::ZERO).then(|| text.prev_grapheme_boundary(at)..at)
-}
-
-// Retained for pointer word-selection wiring; unused until pointer
-// hit-testing lands (see the module doc).
-#[allow(dead_code)]
-fn is_word_grapheme(text: &Rope, start: BufferOffset, end: BufferOffset) -> bool {
-    text.slice(start..end)
-        .chars()
-        .next()
-        .is_some_and(|character| character.is_alphanumeric() || character == '_')
-}
-
 impl WindowViewMut<'_> {
     /// Moves every caret of the active pane by `motion` and remembers per-caret
     /// vertical goals between consecutive `Up`/`Down`/`PageUp`/`PageDown` presses.
@@ -2548,24 +2491,9 @@ impl WindowViewMut<'_> {
         self.window.visual_motion_queue.cancel();
     }
 
-    /// Moves every caret of the active pane by `motion`; with `extend` the
-    /// anchors stay fixed. Returns `false` without an active document or when
-    /// nothing moved.
-    ///
-    /// Any IME composition is cancelled first, matching the pane's other
-    /// cursor and editing commands.
-    ///
-    /// Each caret captures its own vertical goal from its current column; see
-    /// [`Self::apply_motion_with_goal`] for a host-held primary goal.
-    // Retained for pointer and command wiring; unused until a chord or pointer
-    // source claims it (see the module doc).
-    #[allow(dead_code)]
-    pub fn apply_motion(&mut self, motion: Motion, extend: bool) -> bool {
-        self.apply_motion_with_goal(motion, extend, None)
-    }
-
-    /// [`Self::apply_motion`] with a host-held vertical goal for the primary
-    /// caret (any secondary carets still retain their own individual columns).
+    /// Moves every caret of the active pane by `motion` with an optional
+    /// host-held vertical goal for the primary caret (any secondary carets
+    /// still retain their own individual columns).
     ///
     /// The goal is only consulted by vertical motions. Pass `None` to capture
     /// each caret's goal from its current column.
@@ -2664,107 +2592,6 @@ impl WindowViewMut<'_> {
         (self.replace_selections(id, moved_set), next_goals)
     }
 
-    /// Selects the word around each caret, or the single grapheme under it
-    /// where there is no word. With `extend`, the anchors stay and the heads
-    /// move to the word edge in the direction of travel.
-    // Retained for pointer word-selection wiring; unused until pointer
-    // hit-testing lands (see the module doc).
-    #[allow(dead_code)]
-    pub fn select_word(&mut self, extend: bool) -> bool {
-        self.ime_cancel();
-        let Some(id) = self.active_document() else {
-            return false;
-        };
-        let Some((document, pane)) = self.document_and_pane(id) else {
-            return false;
-        };
-        let text = document.text();
-        let selections = pane.selections().clone();
-        let mut moved = Vec::with_capacity(selections.selections().len());
-        for selection in selections.iter() {
-            let Some(span) = word_span(text, selection.head) else {
-                return false;
-            };
-            moved.push(if extend {
-                if selection.is_reversed() {
-                    Selection::new(selection.anchor, span.start)
-                } else {
-                    Selection::new(selection.anchor, span.end)
-                }
-            } else {
-                Selection::new(span.start, span.end)
-            });
-        }
-        let primary = moved[selections.primary_index()];
-        let others = moved
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, selection)| {
-                (index != selections.primary_index()).then_some(selection)
-            });
-        self.replace_selections(id, SelectionSet::new(primary, others))
-    }
-
-    /// Selects the whole top-level block holding the primary caret, using the
-    /// `pica-markdown` CST's block ranges rather than blank-line scanning.
-    ///
-    /// With `extend`, the anchor stays and the head moves to the end of the
-    /// block under the head (`forward`), or of the next block when the head
-    /// already sits on a block end; backwards it moves to the block start.
-    // Retained for pointer and command wiring; unused until pointer
-    // hit-testing or a chord claims it (see the module doc).
-    #[allow(dead_code)]
-    pub fn select_block(&mut self, extend: bool, forward: bool) -> bool {
-        self.ime_cancel();
-        let Some(id) = self.active_document() else {
-            return false;
-        };
-        let Some((document, pane)) = self.document_and_pane(id) else {
-            return false;
-        };
-        let selections = pane.selections().clone();
-        let primary = selections.primary();
-        let selection = if extend {
-            let head = if forward {
-                block_edge_forward(document, primary.head)
-            } else {
-                block_edge_backward(document, primary.head)
-            };
-            Selection::new(primary.anchor, head)
-        } else {
-            let Some(range) = block_at(document, primary.head) else {
-                return false;
-            };
-            Selection::new(range.start, range.end)
-        };
-        let mut moved: Vec<Selection> = selections.iter().copied().collect();
-        moved[selections.primary_index()] = selection;
-        let primary = moved[selections.primary_index()];
-        let others = moved
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, selection)| {
-                (index != selections.primary_index()).then_some(selection)
-            });
-        self.replace_selections(id, SelectionSet::new(primary, others))
-    }
-
-    /// Deletes `range` through the real editing command: the selection is set
-    /// first and `insert_text("")` removes it, with the same undo step and
-    /// dirty tracking as Backspace on a selection.
-    // Retained for pointer-driven range deletion; unused until pointer
-    // hit-testing lands (see the module doc).
-    #[allow(dead_code)]
-    pub fn delete_selection(&mut self, range: Range<BufferOffset>) -> bool {
-        if range.start >= range.end {
-            return false;
-        }
-        if !self.select_buffer_range(range, false) {
-            return false;
-        }
-        self.insert_text("")
-    }
-
     /// Installs `selections` in the active pane, breaks undo coalescing when
     /// selections actually change, and reports whether anything changed.
     fn replace_selections(&mut self, id: DocumentId, selections: SelectionSet) -> bool {
@@ -2860,72 +2687,6 @@ fn map_normalized_goals(
             }
         })
         .collect()
-}
-
-/// The block holding `at`; at the document end, the last block.
-// Retained for pointer block-selection wiring; unused until pointer
-// hit-testing lands (see the module doc).
-#[allow(dead_code)]
-fn block_at(document: &DocumentSession, at: BufferOffset) -> Option<Range<BufferOffset>> {
-    let syntax = document.syntax();
-    let at = at.min(document.text().end());
-    let index = syntax.top_level_index_at(at)?;
-    syntax.top_level_range(index)
-}
-
-/// The end of the block containing `at`, or of the following block when `at`
-/// already sits on a block end; the document end past the last block.
-// Retained for pointer block-selection wiring; unused until pointer
-// hit-testing lands (see the module doc).
-#[allow(dead_code)]
-fn block_edge_forward(document: &DocumentSession, at: BufferOffset) -> BufferOffset {
-    let syntax = document.syntax();
-    let end = document.text().end();
-    let at = at.min(end);
-    let count = syntax.top_level_count();
-    if count == 0 {
-        return end;
-    }
-    let mut index = syntax.top_level_index_at(at).unwrap_or(count - 1);
-    loop {
-        let Some(range) = syntax.top_level_range(index) else {
-            return end;
-        };
-        if at < range.end {
-            return range.end;
-        }
-        if index + 1 >= count {
-            return end;
-        }
-        index += 1;
-    }
-}
-
-/// The start of the block containing `at`, or of the preceding block when
-/// `at` sits on a block start; the document start before the first block.
-// Retained for pointer block-selection wiring; unused until pointer
-// hit-testing lands (see the module doc).
-#[allow(dead_code)]
-fn block_edge_backward(document: &DocumentSession, at: BufferOffset) -> BufferOffset {
-    let syntax = document.syntax();
-    let count = syntax.top_level_count();
-    if count == 0 {
-        return BufferOffset::ZERO;
-    }
-    let at = at.min(document.text().end());
-    let mut index = syntax.top_level_index_at(at).unwrap_or(count - 1);
-    loop {
-        let Some(range) = syntax.top_level_range(index) else {
-            return BufferOffset::ZERO;
-        };
-        if at > range.start {
-            return range.start;
-        }
-        let Some(previous) = index.checked_sub(1) else {
-            return BufferOffset::ZERO;
-        };
-        index = previous;
-    }
 }
 
 #[cfg(test)]
@@ -3160,122 +2921,6 @@ mod tests {
     }
 
     #[test]
-    fn word_span_handles_cjk_combining_marks_and_emoji_units() {
-        let source = "你好 world e\u{301}clair 🙂!";
-        let (document, _) = session(source);
-        let text = document.text();
-        let e_acute = offset(source.find("e\u{301}").unwrap());
-        let span = word_span(text, e_acute + 1).unwrap();
-        assert_eq!(text.slice(span), "e\u{301}clair");
-        let cjk = word_span(text, offset(3)).unwrap();
-        assert_eq!(text.slice(cjk), "你好");
-        let emoji_at = offset(source.find('🙂').unwrap());
-        let emoji = word_span(text, emoji_at).unwrap();
-        assert_eq!(text.slice(emoji), "🙂");
-        let bang = word_span(text, offset(source.len() - 1)).unwrap();
-        assert_eq!(text.slice(bang), "!");
-    }
-
-    #[test]
-    fn apply_motion_moves_across_rows_and_extends_from_the_anchor() {
-        let (_temp, mut state, id) = workspace("中🙂\r\nab");
-        state
-            .route(MAIN_WINDOW_KEY, |window| {
-                assert!(window.apply_motion(Motion::Down, false));
-                assert!(window.apply_motion(Motion::Down, false));
-                assert!(!window.apply_motion(Motion::Down, false));
-            })
-            .unwrap();
-        assert_eq!(
-            selection_of(&state, id).primary().head,
-            offset(11),
-            "Down walks rows and then the document end"
-        );
-        state
-            .route(MAIN_WINDOW_KEY, |window| {
-                assert!(window.apply_motion(Motion::Up, false));
-                assert_eq!(window.selected_text(), None);
-            })
-            .unwrap();
-        assert_eq!(selection_of(&state, id).primary().head, offset(7));
-        state
-            .route(MAIN_WINDOW_KEY, |window| {
-                assert!(window.apply_motion(Motion::Down, true));
-            })
-            .unwrap();
-        let selection = selection_of(&state, id).primary();
-        assert_eq!(selection.anchor, offset(7));
-        assert_eq!(selection.head, offset(11));
-        assert_eq!(state.selected_text().as_deref(), Some("\r\nab"));
-        state
-            .route(MAIN_WINDOW_KEY, |window| {
-                assert!(window.apply_motion(Motion::DocStart, false));
-            })
-            .unwrap();
-        assert_eq!(selection_of(&state, id).primary().head, BufferOffset::ZERO);
-    }
-
-    #[test]
-    fn select_word_and_select_block_cover_unicode_and_cst_blocks() {
-        let source = "第一段 e\u{301}clair 🙂\r\n\r\n第二段";
-        let (_temp, mut state, id) = workspace(source);
-        state
-            .route(MAIN_WINDOW_KEY, |window| {
-                let caret = offset(source.find("clair").unwrap() + 2);
-                assert!(window.select_buffer_range(caret..caret, false));
-                assert!(window.select_word(false));
-            })
-            .unwrap();
-        assert_eq!(state.selected_text().as_deref(), Some("e\u{301}clair"));
-
-        state
-            .route(MAIN_WINDOW_KEY, |window| {
-                assert!(window.apply_motion(Motion::DocStart, false));
-                assert!(window.select_block(false, true));
-            })
-            .unwrap();
-        let first = selection_of(&state, id).primary().range();
-        assert_eq!(
-            state.document_text(id).unwrap().slice(first.clone()),
-            "第一段 e\u{301}clair 🙂\r\n",
-            "a block range comes from the CST and includes its line ending"
-        );
-
-        state
-            .route(MAIN_WINDOW_KEY, |window| {
-                assert!(window.select_block(true, true));
-            })
-            .unwrap();
-        let extended = selection_of(&state, id).primary().range();
-        assert_eq!(extended.start, first.start);
-        assert!(extended.end > first.end);
-
-        state
-            .route(MAIN_WINDOW_KEY, |window| {
-                assert!(window.select_block(true, false));
-                assert!(window.select_block(true, false));
-            })
-            .unwrap();
-        assert_eq!(selection_of(&state, id).primary().head, BufferOffset::ZERO);
-    }
-
-    #[test]
-    fn delete_selection_removes_cross_block_text_and_undo_restores_it() {
-        let source = "a🙂\r\n\r\nb";
-        let (_temp, mut state, id) = workspace(source);
-        let range = BufferOffset::ZERO..offset(source.len());
-        assert!(
-            state
-                .route(MAIN_WINDOW_KEY, |window| window.delete_selection(range))
-                .unwrap()
-        );
-        assert_eq!(state.document_text(id).as_deref(), Some(""));
-        assert!(state.is_dirty());
-        assert!(state.undo());
-        assert_eq!(state.document_text(id).as_deref(), Some(source));
-    }
-
-    #[test]
     fn an_explicit_goal_survives_short_rows_until_reset() {
         let source = "abcdef\r\nxy\r\nabcdef";
         let (_temp, mut state, id) = workspace(source);
@@ -3297,8 +2942,8 @@ mod tests {
         state
             .route(MAIN_WINDOW_KEY, |window| {
                 assert!(window.select_buffer_range(offset(6)..offset(6), false));
-                assert!(window.apply_motion(Motion::Down, false));
-                assert!(window.apply_motion(Motion::Down, false));
+                assert!(window.apply_motion_with_goal(Motion::Down, false, None));
+                assert!(window.apply_motion_with_goal(Motion::Down, false, None));
             })
             .unwrap();
         assert_eq!(

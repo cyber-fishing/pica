@@ -172,7 +172,7 @@ pub(crate) fn active_action_target(state: &WorkbenchState, window_key: &str) -> 
 }
 
 /// Renders the left vertical Activity Bar strictly for workspace-level navigation
-/// (Files, Search, Git, Publish) plus account & settings at the bottom.
+/// (Files, Search, Publish) plus account & settings at the bottom.
 ///
 /// Outline lives uniquely in the right inspector rail (with its titlebar toggle),
 /// and Problems / Agent Review live uniquely in the bottom status bar so no control
@@ -452,7 +452,7 @@ pub(crate) fn sidebar_view(
                 move |s, action, tx| dispatch_files_action(s, &k_act, action, tx),
             );
             // Dedicated full-height Files panel — Outline lives cleanly in its own
-            // resizable right-side Inspector rail (or the Outline sidebar tab).
+            // resizable right-side Inspector rail.
             col()
                 .key("navigation-section")
                 .w_full()
@@ -460,7 +460,6 @@ pub(crate) fn sidebar_view(
                 .min_h(0.0)
                 .child(files_el)
         }
-        SidebarTab::Outline => crate::view::outline_section(state, window_view, cx, window_key),
         SidebarTab::Search => crate::view::search_section(window_view, cx, window_key),
         SidebarTab::Publish => {
             let k_pub = window_key.to_owned();
@@ -593,18 +592,13 @@ pub(crate) fn right_inspector_width(window: &crate::state::WindowState) -> f32 {
 
 /// Whether the right-side resizable Outline inspector rail is currently visible.
 ///
-/// Automatically yields when the left sidebar is already displaying Outline
-/// (preventing duplicate keys/content), on narrow viewports, or in multi-pane split mode.
+/// Automatically yields on narrow viewports or in multi-pane split mode.
 #[must_use]
 pub(crate) fn outline_inspector_visible(window: &crate::state::WindowState) -> bool {
     if style_studio_sidebar_visible(window) {
         return false;
     }
-    let left_shows_outline = !window.sub.sidebar_collapsed
-        && !window.search_open
-        && window.sub.sidebar_tab == SidebarTab::Outline;
     window.outline_inspector_open
-        && !left_shows_outline
         && window.sub.viewport_width >= OUTLINE_INSPECTOR_MIN_VIEWPORT
         && window.sub.dock.pane_count() == 1
         && !window.settings_panel.is_open()

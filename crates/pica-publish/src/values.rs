@@ -115,13 +115,6 @@ pub enum ConfigError {
         /// The field key.
         key: String,
     },
-    /// A secret field was given a value; secrets are only kept by the
-    /// credential store, never in settings.
-    #[error("setting {key} is a secret and cannot be stored with the settings")]
-    SecretInValues {
-        /// The field key.
-        key: String,
-    },
 }
 
 #[cfg(test)]

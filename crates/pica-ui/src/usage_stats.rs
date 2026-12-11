@@ -195,25 +195,6 @@ pub(crate) struct DocWordStatsCache {
 }
 
 impl DocWordStatsCache {
-    /// Returns cached stats for `(doc_id, rev)`, recomputing only on revision change.
-    #[allow(dead_code)]
-    pub(crate) fn get_or_compute(
-        &mut self,
-        doc_id: DocumentId,
-        rev: Revision,
-        text_fn: impl FnOnce() -> String,
-    ) -> DocumentTextStats {
-        if let Some((cid, crev, stats)) = self.cached
-            && cid == doc_id
-            && crev == rev
-        {
-            return stats;
-        }
-        let stats = count_text_stats(&text_fn());
-        self.cached = Some((doc_id, rev, stats));
-        stats
-    }
-
     /// Zero-allocation variant computing stats directly over `rope.chunks()`.
     pub(crate) fn get_or_compute_rope(
         &mut self,

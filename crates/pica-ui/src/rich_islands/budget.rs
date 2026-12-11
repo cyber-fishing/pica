@@ -29,6 +29,7 @@ pub(crate) enum CacheKind {
 }
 
 /// Point-in-time breakdown of resident bytes accounted under a [`RichIslandMemoryBudget`].
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct BudgetSnapshot {
     /// Configured process-wide ceiling in bytes.
@@ -47,6 +48,7 @@ pub(crate) struct BudgetSnapshot {
 
 struct AccountSlot {
     id: u64,
+    #[cfg(test)]
     kind: CacheKind,
     bytes: usize,
 }
@@ -88,13 +90,20 @@ impl RichIslandMemoryBudget {
     /// Registers a new cache account belonging to `kind` with zero initial bytes.
     #[must_use]
     pub(crate) fn register(&self, kind: CacheKind) -> BudgetAccount {
+        #[cfg(not(test))]
+        let _ = kind;
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let mut accounts = self
             .inner
             .accounts
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        accounts.push(AccountSlot { id, kind, bytes: 0 });
+        accounts.push(AccountSlot {
+            id,
+            #[cfg(test)]
+            kind,
+            bytes: 0,
+        });
         BudgetAccount {
             budget: self.clone(),
             id,
@@ -120,6 +129,7 @@ impl RichIslandMemoryBudget {
     }
 
     /// Returns a consistent per-subsystem snapshot of resident bytes.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn snapshot(&self) -> BudgetSnapshot {
         let accounts = self

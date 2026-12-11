@@ -83,19 +83,8 @@ pub(crate) fn partition_dropped_files(
 /// Message sent from an import worker back to the UI thread.
 #[derive(Debug)]
 pub(crate) enum ImportEvent {
-    /// Byte progress on one file in the batch.
-    Progress {
-        /// Batch generation ID.
-        job_id: u64,
-        /// Completed bytes for the current file.
-        done: u64,
-        /// Total bytes for the current file.
-        total: u64,
-        /// Current file index (1-based) and batch size.
-        item: usize,
-        /// Total items in batch.
-        count: usize,
-    },
+    /// Byte progress tick for a large file in the batch.
+    Progress,
     /// Batch finished (possibly partially when cancelled or some items failed).
     Finished(ImportBatchResult),
 }
@@ -115,8 +104,6 @@ pub(crate) struct ImportBatchResult {
     pub stored: Vec<StoredAsset>,
     /// Non-fatal per-file errors.
     pub errors: Vec<String>,
-    /// Whether the batch stopped early due to cancellation.
-    pub cancelled: bool,
 }
 
 /// Host managing background media import batches for a window.
@@ -209,7 +196,6 @@ impl MediaImportHost {
                 track,
                 stored,
                 errors,
-                cancelled: false,
             }));
             if let Some(waker) = waker {
                 waker();
@@ -247,27 +233,17 @@ impl MediaImportHost {
         let waker = self.waker.clone();
         let worker_cancel = cancel.clone();
         let _ = rune::task::spawn("pica-import-files", move || {
-            let count = files.len();
             let mut stored = Vec::new();
             let mut errors = Vec::new();
-            let mut was_cancelled = false;
-            for (index, file) in files.iter().enumerate() {
+            for file in &files {
                 if worker_cancel.is_cancelled() {
-                    was_cancelled = true;
                     break;
                 }
-                let item = index + 1;
                 let tx_progress = tx.clone();
                 let waker_progress = waker.clone();
-                let progress_cb = move |done: u64, total: u64| {
+                let progress_cb = move |_done: u64, total: u64| {
                     if total >= PROGRESS_MIN_BYTES {
-                        let _ = tx_progress.send(ImportEvent::Progress {
-                            job_id,
-                            done,
-                            total,
-                            item,
-                            count,
-                        });
+                        let _ = tx_progress.send(ImportEvent::Progress);
                         if let Some(w) = &waker_progress {
                             w();
                         }
@@ -284,7 +260,6 @@ impl MediaImportHost {
                 match store.import_file_with_meta(&doc_path, file, hooks, &meta) {
                     Ok(asset) => stored.push(asset),
                     Err(AssetError::Cancelled) => {
-                        was_cancelled = true;
                         break;
                     }
                     Err(error) => {
@@ -299,7 +274,6 @@ impl MediaImportHost {
                 track,
                 stored,
                 errors,
-                cancelled: was_cancelled,
             }));
             if let Some(waker) = waker {
                 waker();

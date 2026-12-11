@@ -718,18 +718,6 @@ pub(crate) fn dispatch_command_effect(
                     ClosedTabTarget::Path(path) => {
                         let _ = open_workspace_path(state, window_key, &path, false, tx);
                     }
-                    ClosedTabTarget::Settings => {
-                        dispatch_command_effect(state, window_key, CommandEffect::Settings, tx);
-                    }
-                    ClosedTabTarget::Problems => {
-                        dispatch_command_effect(state, window_key, CommandEffect::OpenProblems, tx);
-                    }
-                    ClosedTabTarget::Review => {
-                        dispatch_command_effect(state, window_key, CommandEffect::OpenReview, tx);
-                    }
-                    ClosedTabTarget::Folders(folder) => {
-                        open_folder_browser(state, window_key, Some(&folder));
-                    }
                 }
             }
         }
@@ -1174,9 +1162,6 @@ pub(super) fn navigate_to_place(
         }
         NavPlace::Resource { path } => {
             let _ = open_workspace_path(state, window_key, &path, false, tx);
-        }
-        NavPlace::Folder { folder } => {
-            open_folder_browser(state, window_key, Some(&folder));
         }
     }
     if let Some(w) = state.windows.get_mut(window_key) {

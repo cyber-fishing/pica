@@ -15,7 +15,9 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
-use pica_editor::{Run, RunStyle};
+#[cfg(test)]
+use pica_editor::Run;
+use pica_editor::RunStyle;
 use pica_markdown::{RedNode, SyntaxKind};
 use pica_workspace::DocumentId;
 use rune::{Waker, task};
@@ -38,9 +40,11 @@ pub(super) const CANCELLED: usize = 1;
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum HighlightError {
     /// The feature is disabled or the requested language has no bundled grammar.
+    #[cfg(feature = "syntax-highlighting")]
     #[error("no Tree-sitter grammar is available for this fence")]
     Unsupported,
     /// A newer document revision or cache clear cancelled the parse.
+    #[cfg(feature = "syntax-highlighting")]
     #[error("highlighting was cancelled after an edit")]
     Cancelled,
     /// Tree-sitter failed or panicked while highlighting the source.
@@ -72,6 +76,7 @@ impl CodeSource {
     /// Trailing `\r`/`\n` characters are stripped so Live and Source projections share
     /// the exact same cache key. Returns `None` for empty bodies or bodies exceeding
     /// [`MAX_CODE_BYTES`] or [`MAX_CODE_LINE_BYTES`].
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn from_runs(text: &Rope, body: &Range<BufferOffset>, runs: &[Run]) -> Option<Self> {
         Self::from_styled_ranges(text, body, runs.iter().map(|r| (r.range.clone(), r.style)))
@@ -129,6 +134,7 @@ impl CodeSource {
     }
 
     /// Builds a [`CodeSource`] directly from contiguous code text anchored at `origin`.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn from_plain(code: &str, origin: BufferOffset) -> Option<Self> {
         let trimmed = code.trim_end_matches(['\n', '\r']);
@@ -185,6 +191,7 @@ fn within_limits(content: &str) -> bool {
 
 /// Finds the literal `SyntaxKind::CodeBody` range beneath a top-level CST block,
 /// including fenced blocks nested inside quotes, lists, or callouts.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn code_body_range(block: &RedNode) -> Option<Range<BufferOffset>> {
     let mut stack = vec![block.clone()];
@@ -279,6 +286,7 @@ pub(crate) enum HighlightSlot {
 }
 
 /// Snapshot of [`HighlightStore`] cache counters.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HighlightCacheStats {
     /// Jobs currently in flight.
@@ -304,6 +312,7 @@ pub(crate) fn canonical_language(language: &str) -> Option<&'static str> {
 /// [`MAX_CODE_LINE_BYTES`].
 ///
 /// Under `--no-default-features`, returns `Ok(Vec::new())` cleanly.
+#[cfg(test)]
 pub(crate) fn highlight_sync(language: &str, code: &str) -> Result<Vec<ScopeSpan>, HighlightError> {
     backend::highlight_sync(language, code)
 }
@@ -328,6 +337,7 @@ enum Entry {
         used: u64,
     },
     Failed {
+        #[cfg(all(test, feature = "syntax-highlighting"))]
         message: Arc<str>,
         used: u64,
     },
@@ -464,6 +474,7 @@ impl HighlightStore {
     ///
     /// Returns `None` when `language` is unsupported or when `syntax-highlighting`
     /// is disabled at compile time.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn lookup(
         &self,
@@ -549,6 +560,7 @@ impl HighlightStore {
 
     /// Returns document-buffer semantic spans for `source` if already cached, or an empty
     /// vector while pending, failed, unsupported, or compiled without `syntax-highlighting`.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn spans_for_source(
         &self,
@@ -568,7 +580,7 @@ impl HighlightStore {
 
     /// Cancels unowned pending jobs started for older revisions while preserving
     /// content-addressed ready entries and jobs owned by open documents.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(all(test, feature = "syntax-highlighting"))]
     pub(crate) fn advance_revision(&self, revision: Revision) {
         let mut inner = lock(&self.inner);
         inner.cancel_matching_waiters(|owner, at| owner.is_none() && at != revision);
@@ -589,6 +601,7 @@ impl HighlightStore {
     }
 
     /// Commits landed background results into the cache. Returns `true` when any slot changed.
+    #[cfg(test)]
     pub(crate) fn poll(&self) -> bool {
         self.poll_deferred(true)
     }
@@ -619,10 +632,15 @@ impl HighlightStore {
                     spans: Arc::from(spans),
                     used,
                 },
-                Err(error) => Entry::Failed {
-                    message: Arc::from(error.to_string()),
-                    used,
-                },
+                Err(error) => {
+                    #[cfg(not(all(test, feature = "syntax-highlighting")))]
+                    let _ = error;
+                    Entry::Failed {
+                        #[cfg(all(test, feature = "syntax-highlighting"))]
+                        message: Arc::from(error.to_string()),
+                        used,
+                    }
+                }
             };
             inner.entries.insert(request.key, entry);
             inner.evict();
@@ -672,6 +690,7 @@ impl HighlightStore {
     }
 
     /// Returns the cached failure reason for `key`, if any.
+    #[cfg(all(test, feature = "syntax-highlighting"))]
     #[must_use]
     pub(crate) fn failure(&self, key: &CodeKey) -> Option<Arc<str>> {
         let inner = lock(&self.inner);
@@ -682,6 +701,7 @@ impl HighlightStore {
     }
 
     /// Returns cache statistics.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn stats(&self) -> HighlightCacheStats {
         let inner = lock(&self.inner);
@@ -765,7 +785,9 @@ mod backend {
 
     use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter};
 
-    use super::{CANCELLED, HighlightError, HighlightRequest, ScopeSpan, within_limits};
+    #[cfg(test)]
+    use super::within_limits;
+    use super::{CANCELLED, HighlightError, HighlightRequest, ScopeSpan};
     use crate::theme::CodeScope;
 
     thread_local! {
@@ -923,6 +945,7 @@ mod backend {
         )
     }
 
+    #[cfg(test)]
     pub(super) fn highlight_sync(
         language: &str,
         code: &str,
@@ -1016,6 +1039,7 @@ mod backend {
         Ok(Vec::new())
     }
 
+    #[cfg(test)]
     pub(super) fn highlight_sync(
         _language: &str,
         _code: &str,

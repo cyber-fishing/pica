@@ -20,7 +20,6 @@ enum CommentStyle {
     DashHaskell, // -- and {- ... -}
     Percent,     // %
     Semicolon,   // ;
-    Xml,         // <!-- ... -->
     Batch,       // REM / ::
     None,
 }
@@ -425,7 +424,7 @@ fn lex_generic(
                     continue;
                 }
             }
-            CommentStyle::Xml | CommentStyle::None => {}
+            CommentStyle::None => {}
         }
 
         // Preprocessor / directives (`#include`, `#define`, `#pragma`, `#region`).

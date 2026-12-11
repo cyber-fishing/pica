@@ -141,13 +141,6 @@ impl QuickOpen {
         &self.rows
     }
 
-    /// Opens Quick Open, collects recent files inside `workspace`, and kicks off a
-    /// cancellable background file walk via Rune's `Latest` pool.
-    #[allow(dead_code)]
-    pub(crate) fn open(&mut self, workspace: &WorkspaceSession, recent_entries: &[RecentEntry]) {
-        self.open_with_starred(workspace, recent_entries, &[]);
-    }
-
     /// Opens Quick Open with workspace starred notes ranked first on empty query,
     /// plus off-thread H1 title, `##` heading, and opening-lines preview indexing.
     pub(crate) fn open_with_starred(
@@ -568,27 +561,6 @@ fn make_row(
         is_starred,
         is_recent,
     }
-}
-
-/// Builds the frosted, spring-animated Quick Open overlay when open.
-#[allow(dead_code)]
-pub(crate) fn view<S: 'static>(
-    panel: &QuickOpen,
-    theme: WorkbenchTheme,
-    allow_workspace_search: bool,
-    lens: impl Fn(&mut S) -> &mut QuickOpen + Clone + 'static,
-    on_action: impl Fn(&mut S, QuickOpenAction, &mut Tx) + Clone + 'static,
-    on_close: impl Fn(&mut S, &mut Tx) + Clone + 'static,
-) -> Option<El> {
-    view_with_width(
-        panel,
-        theme,
-        allow_workspace_search,
-        1200.0,
-        lens,
-        on_action,
-        on_close,
-    )
 }
 
 /// Builds the frosted, spring-animated Quick Open overlay adapted to `viewport_width`.

@@ -33,7 +33,6 @@ impl PublishTarget for GithubPagesTarget {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             whole_site: true,
-            single_note: false,
             can_update: true,
             uploads_media: true,
             themes: ThemeSupport::Local,

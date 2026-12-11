@@ -3,9 +3,7 @@
 // Tests may unwrap: a panic is the failure report.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use pica_buffer::{
-    Anchor, Bias, BufferOffset, Rope, Selection, SelectionSet, TextEdit, transform_offset,
-};
+use pica_buffer::{Bias, BufferOffset, Rope, Selection, SelectionSet, TextEdit, transform_offset};
 use proptest::prelude::*;
 
 fn at(value: usize) -> BufferOffset {
@@ -106,15 +104,6 @@ fn replacing_text_that_touches_a_selection_edge_keeps_the_selection() {
         Selection::new(at(3), at(0)).transform(&edits),
         Selection::new(at(3), at(0))
     );
-}
-
-#[test]
-fn anchors_keep_their_bias() {
-    let edits = [TextEdit::insert(at(0), "你")];
-    let left = Anchor::new(at(0), Bias::Left).transform(&edits);
-    let right = Anchor::new(at(0), Bias::Right).transform(&edits);
-    assert_eq!(left, Anchor::new(at(0), Bias::Left));
-    assert_eq!(right, Anchor::new(at(3), Bias::Right));
 }
 
 #[test]

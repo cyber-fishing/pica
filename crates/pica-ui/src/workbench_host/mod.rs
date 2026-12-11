@@ -9,9 +9,7 @@ use std::time::{Duration, Instant};
 
 use pica_github::{Client as GitHubClient, Endpoints as GitHubEndpoints};
 use pica_mcp::{PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome};
-use pica_publish::{
-    MemoryCredentials, PublishContext, PublishService, Registry as PublishRegistry,
-};
+use pica_publish::{PublishContext, PublishService, Registry as PublishRegistry};
 use pica_settings::{
     MarkdownViewMode, PaneSession, PdfZoom, RecentKind, SessionState, Settings, ViewPosition,
     WindowFrame, user_data_dir,
@@ -120,8 +118,6 @@ pub(crate) enum SidebarTab {
     /// Hierarchical workspace file tree (`files_panel`).
     #[default]
     Files,
-    /// Document heading outline (`workspace_search::outline_view`).
-    Outline,
     /// Full-text workspace search (`workspace_search::search_view`).
     Search,
     /// Static site publish targets (`publish_panel`).
@@ -334,8 +330,6 @@ pub(crate) struct AppSubsystems {
     pub(crate) islands: RichIslandHub,
     /// App-wide GitHub OAuth account, device flow, repo creation, and Docs Site publish.
     pub(crate) github: GitHubHostState,
-    /// Session-scoped in-memory publish credentials shared across Publish sidebar and wizard.
-    pub(crate) publish_credentials: Arc<MemoryCredentials>,
     /// Process-wide shared user keybindings (`keybindings.toml`) synced across windows.
     pub(crate) keybindings: crate::keybindings::SharedKeybindings,
     /// Rune [`AppHandle`] for dynamic native macOS/Win32 menu bar rebuilds.
@@ -405,7 +399,6 @@ impl AppSubsystems {
             single_instance,
             islands: RichIslandHub::new(),
             github,
-            publish_credentials: Arc::new(MemoryCredentials::new()),
             keybindings,
             app_handle: std::rc::Rc::new(std::cell::RefCell::new(None)),
             last_menu_signature: None,
@@ -705,23 +698,6 @@ pub(crate) struct WindowSubsystems {
 }
 
 impl WindowSubsystems {
-    /// Initializes all per-window subsystems for `workspace` in Workspace mode.
-    #[allow(dead_code)]
-    pub(crate) fn new(
-        workspace: &WorkspaceSession,
-        settings: &Settings,
-        isolated: bool,
-        auxiliary: bool,
-    ) -> Self {
-        Self::new_with_mode(
-            workspace,
-            settings,
-            isolated,
-            auxiliary,
-            WindowSessionMode::Workspace,
-        )
-    }
-
     /// Initializes all per-window subsystems for `workspace` with an explicit [`WindowSessionMode`].
     pub(crate) fn new_with_mode(
         workspace: &WorkspaceSession,

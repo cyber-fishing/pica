@@ -22,12 +22,11 @@ use pica_git::{
     PublishRequest, Publisher, PushCommand, Repo as GitRepo, Timeouts, github_pages_url,
 };
 use pica_github::{
-    Client, DeviceCode, Endpoints, GitHubError, KeychainStore, MemoryStore, NewRepo, PagesSource,
-    Repo, Session, TokenStore, User, default_store, suggest_repo_name,
+    Client, DeviceCode, Endpoints, GitHubError, MemoryStore, NewRepo, PagesSource, Repo, Session,
+    TokenStore, User, default_store, suggest_repo_name,
 };
 use pica_publish::{
-    ConfigValues, GITHUB_PAGES_KIND, MemoryCredentials, PublishContext, PublishService, Registry,
-    SiteRequest,
+    ConfigValues, GITHUB_PAGES_KIND, PublishContext, PublishService, Registry, SiteRequest,
 };
 use pica_workspace::{ScanCancel, WorkspaceConfig, uri::encode_path};
 use rune::task::spawn;
@@ -375,16 +374,8 @@ impl LiveGitHubService {
 
     /// Memory-only service helper (e.g. when keychain is unavailable).
     #[must_use]
-    #[allow(dead_code)]
     pub(crate) fn memory_only(client: Client, askpass: Option<PathBuf>) -> Self {
         Self::with_parts(client, Box::new(MemoryStore::default()), false, askpass)
-    }
-
-    /// Keychain-backed service helper.
-    #[must_use]
-    #[allow(dead_code)]
-    pub(crate) fn with_keychain(client: Client, askpass: Option<PathBuf>) -> Self {
-        Self::with_parts(client, Box::new(KeychainStore), true, askpass)
     }
 
     fn with_session<T>(
@@ -1517,7 +1508,6 @@ fn record_github_pages_publish(context: &DocsPublishContext, url: &str) {
             config: context.config,
             environment: Arc::clone(&context.environment),
             git,
-            credentials: Arc::new(MemoryCredentials::new()),
         },
     );
     let _ = service.record_published(
@@ -3447,8 +3437,7 @@ fn wake(waker: &Option<Waker>) {
 // Deterministic FakeGitHubService for unit & integration tests (zero network)
 // ---------------------------------------------------------------------------
 
-#[cfg(any(test, feature = "test-support"))]
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) mod fake {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::{Arc, Condvar, Mutex};
@@ -3493,7 +3482,6 @@ pub(crate) mod fake {
         ensure_pages_result: Result<String, AccountError>,
         git_auth_result: Result<Option<HttpsAuth>, AccountError>,
         created_repos: Vec<NewRepo>,
-        undone_generations: Vec<u64>,
         ensure_pages_calls: usize,
     }
 
@@ -3531,7 +3519,6 @@ pub(crate) mod fake {
                     ensure_pages_result: Ok("https://octo-cat.github.io/docs/".to_owned()),
                     git_auth_result: Ok(None),
                     created_repos: Vec::new(),
-                    undone_generations: Vec::new(),
                     ensure_pages_calls: 0,
                 }),
                 gen_seq: AtomicU64::new(1),
@@ -3558,18 +3545,6 @@ pub(crate) mod fake {
         }
 
         #[must_use]
-        pub(crate) fn with_sign_out_result(self, result: Result<(), AccountError>) -> Self {
-            lock_or_recover(&self.state).sign_out_result = result;
-            self
-        }
-
-        #[must_use]
-        pub(crate) fn with_docs_repo(self, docs: Result<DocsRepository, AccountError>) -> Self {
-            lock_or_recover(&self.state).docs_repo = docs;
-            self
-        }
-
-        #[must_use]
         pub(crate) fn with_ensure_pages_result(self, res: Result<String, AccountError>) -> Self {
             lock_or_recover(&self.state).ensure_pages_result = res;
             self
@@ -3588,18 +3563,9 @@ pub(crate) mod fake {
             lock_or_recover(&self.state).ensure_pages_result = res;
         }
 
-        pub(crate) fn set_persist_warning(&self, on: bool) {
-            self.persist_warning.store(on, Ordering::SeqCst);
-        }
-
         #[must_use]
         pub(crate) fn created_repos(&self) -> Vec<NewRepo> {
             lock_or_recover(&self.state).created_repos.clone()
-        }
-
-        #[must_use]
-        pub(crate) fn undone_generations(&self) -> Vec<u64> {
-            lock_or_recover(&self.state).undone_generations.clone()
         }
 
         #[must_use]
@@ -3656,9 +3622,8 @@ pub(crate) mod fake {
             Ok(SavedSignIn { user, generation })
         }
 
-        fn undo_sign_in(&self, saved: &SavedSignIn) -> Result<(), AccountError> {
+        fn undo_sign_in(&self, _saved: &SavedSignIn) -> Result<(), AccountError> {
             let mut st = lock_or_recover(&self.state);
-            st.undone_generations.push(saved.generation);
             st.current = None;
             Ok(())
         }

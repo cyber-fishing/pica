@@ -89,8 +89,6 @@ pub struct Settings {
     pub files: FilesSettings,
     /// How Pica works with Git repositories.
     pub git: GitSettings,
-    /// Agent collaboration behaviour.
-    pub agent: AgentSettings,
     /// Built-in MCP server behaviour.
     pub mcp: McpSettings,
     /// Local CLI configuration for the Feishu connection.
@@ -118,7 +116,6 @@ impl Default for Settings {
             editor: EditorSettings::default(),
             files: FilesSettings::default(),
             git: GitSettings::default(),
-            agent: AgentSettings::default(),
             mcp: McpSettings::default(),
             feishu: FeishuSettings::default(),
             ai_prompts: AiPromptsSettings::default(),
@@ -143,7 +140,6 @@ impl Settings {
         self.editor.validate()?;
         self.files.validate()?;
         self.git.validate()?;
-        self.agent.validate()?;
         self.mcp.validate()?;
         self.feishu.validate()?;
         self.ai_prompts.validate()?;
@@ -205,6 +201,21 @@ impl Settings {
             None
         };
         let keep_feishu_enabled = version < 8 && document.get("plugins").is_none();
+        if let Some(root) = document.as_table_mut() {
+            // Tolerate empty legacy `[agent]` table and `[mcp]` `credentials`
+            // from older `settings.toml` files without loosening `deny_unknown_fields`
+            // for genuinely unknown keys.
+            if root
+                .get("agent")
+                .and_then(toml::Value::as_table)
+                .is_some_and(toml::Table::is_empty)
+            {
+                root.remove("agent");
+            }
+            if let Some(mcp) = root.get_mut("mcp").and_then(toml::Value::as_table_mut) {
+                mcp.remove("credentials");
+            }
+        }
         let mut settings: Self = document.try_into()?;
         if keep_feishu_enabled {
             settings.plugins.set_enabled("feishu", true);
@@ -424,19 +435,6 @@ impl SettingsSectionModel for LayoutSettings {
     }
 }
 
-macro_rules! empty_section {
-    ($name:ident, $key:literal, $doc:literal) => {
-        #[doc = $doc]
-        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-        #[serde(default, deny_unknown_fields)]
-        pub struct $name {}
-
-        impl SettingsSectionModel for $name {
-            const KEY: &'static str = $key;
-        }
-    };
-}
-
 /// The initial view of a new Markdown editor tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -599,11 +597,6 @@ impl SettingsSectionModel for GitSettings {
     const KEY: &'static str = "git";
 }
 
-empty_section!(
-    AgentSettings,
-    "agent",
-    "Agent collaboration behaviour, separate from transport configuration."
-);
 /// How a Live-Attached MCP/CLI server handles agent document writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -693,22 +686,10 @@ pub struct McpSettings {
     pub write_mode: McpWriteMode,
     /// Whether registered Reviewers may decide proposals in review-required mode.
     pub allow_agent_review: bool,
-    /// The local registry of hashes and role assignments.
-    pub credentials: crate::McpCredentials,
 }
 
 impl SettingsSectionModel for McpSettings {
     const KEY: &'static str = "mcp";
-
-    fn validate(&self) -> Result<(), SettingsError> {
-        if !self.credentials.is_valid() {
-            return Err(SettingsError::InvalidValue {
-                field: "mcp.credentials",
-                reason: "invalid or duplicate credential binding",
-            });
-        }
-        Ok(())
-    }
 }
 
 /// The interface language. The UI resolves [`Language::System`] against the
@@ -1219,7 +1200,6 @@ mod tests {
         assert_eq!(decoded.appearance, AppearanceSettings::default());
         assert_eq!(decoded.layout, LayoutSettings::default());
         assert_eq!(decoded.git, GitSettings::default());
-        assert_eq!(decoded.agent, AgentSettings::default());
         assert_eq!(decoded.mcp, McpSettings::default());
         assert_eq!(decoded.typography.font_size, 18.0);
 
@@ -1232,11 +1212,51 @@ mod tests {
             "editor",
             "files",
             "git",
-            "agent",
             "mcp",
         ] {
             assert!(encoded.contains(&format!("[{section}]")), "{encoded}");
         }
+    }
+
+    #[test]
+    fn legacy_agent_and_mcp_credentials_sections_still_parse_cleanly() {
+        let legacy = r#"
+version = 18
+
+[agent]
+
+[mcp]
+write_mode = "auto_apply"
+allow_agent_review = true
+credentials = []
+"#;
+        let decoded = Settings::from_toml(legacy).expect("legacy credentials array");
+        assert_eq!(decoded.mcp.write_mode, McpWriteMode::AutoApply);
+        assert!(decoded.mcp.allow_agent_review);
+
+        let legacy_table = r#"
+version = 18
+
+[mcp]
+write_mode = "read_only"
+
+[[mcp.credentials]]
+principal = "0123456789abcdef0123456789abcdef"
+role = "author"
+credential_id = "0123456789abcdef0123456789abcdef"
+digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+"#;
+        let decoded = Settings::from_toml(legacy_table).expect("legacy [[mcp.credentials]]");
+        assert_eq!(decoded.mcp.write_mode, McpWriteMode::ReadOnly);
+
+        let legacy_subtable = r#"
+version = 18
+
+[mcp.credentials]
+legacy = true
+"#;
+        let decoded = Settings::from_toml(legacy_subtable).expect("legacy [mcp.credentials]");
+        assert_eq!(decoded.mcp, McpSettings::default());
     }
 
     #[test]

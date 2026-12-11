@@ -23,9 +23,6 @@ pub enum FieldKind {
     Flag,
     /// One of a fixed list.
     Choice(&'static [Choice]),
-    /// A secret (token, password). It is asked for and handed to the
-    /// credential store; it can never be part of [`ConfigValues`].
-    Secret,
 }
 
 /// A field's value when the user has not set one.
@@ -131,7 +128,7 @@ impl ConfigSchema {
         let mut values = ConfigValues::new();
         for field in &self.fields {
             match (field.kind, field.initial) {
-                (FieldKind::Secret, _) | (_, Initial::Empty) => {}
+                (_, Initial::Empty) => {}
                 (FieldKind::Flag, Initial::Flag(flag)) => values.set_flag(field.key, flag),
                 (_, Initial::Text(text)) => values.set_text(field.key, text),
                 (_, Initial::Flag(_)) => {}
@@ -203,8 +200,6 @@ impl ConfigSchema {
     ) -> Result<(), ConfigError> {
         let key = field.key.to_owned();
         match (field.kind, values.get(field.key)) {
-            (FieldKind::Secret, Some(_)) => Err(ConfigError::SecretInValues { key }),
-            (FieldKind::Secret, None) => Ok(()),
             (FieldKind::Flag, Some(Value::Flag(flag))) => {
                 checked.set_flag(field.key, *flag);
                 Ok(())

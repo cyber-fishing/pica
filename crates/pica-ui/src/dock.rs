@@ -8,7 +8,6 @@
 
 use std::collections::BTreeMap;
 
-use pica_buffer::BufferOffset;
 use pica_editor::{PaneId, ProjectionPolicy};
 use pica_workbench::{
     CLOSED_CAP, ClosedStack, HISTORY_CAP, History, Place, TabStrip as CoreTabStrip,
@@ -85,8 +84,6 @@ impl PaneTab {
 pub(crate) enum ReturnOrigin {
     /// Return to the tab that was active before previewing.
     Tab(PaneTab),
-    /// Return to the Workspace Search sidebar panel.
-    Search,
     /// Return to the Folder Browser at a specific folder.
     Folder {
         /// Folder path.
@@ -116,11 +113,6 @@ pub(crate) enum NavPlace {
         /// Workspace-relative path.
         path: String,
     },
-    /// A Folder Browser location.
-    Folder {
-        /// Workspace-relative folder path.
-        folder: String,
-    },
 }
 
 impl Place for NavPlace {
@@ -140,7 +132,6 @@ impl Place for NavPlace {
                 a == b && pa == pb
             }
             (Self::Resource { path: a }, Self::Resource { path: b }) => a == b,
-            (Self::Folder { folder: a }, Self::Folder { folder: b }) => a == b,
             _ => false,
         }
     }
@@ -162,14 +153,6 @@ pub(crate) struct ClosedTab {
 pub(crate) enum ClosedTabTarget {
     /// File path (Markdown, text, PDF, or resource).
     Path(String),
-    /// Settings page.
-    Settings,
-    /// Review page.
-    Review,
-    /// Problems page.
-    Problems,
-    /// Folders page.
-    Folders(String),
 }
 
 /// Per-pane open tab state, attached `pica_editor::PaneId`s, and preview tracking.
@@ -229,12 +212,6 @@ impl DockPane {
         self.entries
             .iter()
             .find_map(|(&handle, item)| (item == tab).then_some(handle))
-    }
-
-    /// Resolves `handle` to its [`PaneTab`].
-    #[must_use]
-    pub(crate) fn tab_for(&self, handle: TabHandle) -> Option<&PaneTab> {
-        self.entries.get(&handle)
     }
 
     /// Ordered open tabs in display order.
@@ -689,14 +666,6 @@ impl WindowDock {
         }
     }
 
-    /// Records a document navigation jump into [`History`].
-    pub(crate) fn record_document_visit(&mut self, path: &str, offset: BufferOffset) {
-        self.history.visit(NavPlace::Document {
-            path: path.to_owned(),
-            offset: offset.get(),
-        });
-    }
-
     /// Rewrites all matching or descendant workspace paths across panes, return origins,
     /// navigation history, and the closed-tab stack after a file or folder rename.
     pub(crate) fn rebase_path(
@@ -755,11 +724,6 @@ impl WindowDock {
                     *path = updated;
                 }
             }
-            NavPlace::Folder { folder } => {
-                if let Some(updated) = rewrite_str(folder) {
-                    *folder = updated;
-                }
-            }
         });
 
         self.closed.edit_items(|closed| match &mut closed.target {
@@ -768,12 +732,6 @@ impl WindowDock {
                     *path = updated;
                 }
             }
-            ClosedTabTarget::Folders(folder) => {
-                if let Some(updated) = rewrite_str(folder) {
-                    *folder = updated;
-                }
-            }
-            _ => {}
         });
     }
 }

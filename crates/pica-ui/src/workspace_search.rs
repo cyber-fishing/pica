@@ -178,10 +178,7 @@ pub enum SearchRow {
 
 impl SearchRow {
     /// The file this row belongs to.
-    ///
-    /// Part of the row API the host uses when rendering custom groupings;
-    /// exercised by this module's tests until a host feature needs it.
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub fn path(&self) -> &WorkspacePath {
         match self {
@@ -274,10 +271,6 @@ impl WorkspaceSearch {
 
     /// Sets the query programmatically. A host must call [`Self::begin`] to
     /// search it.
-    ///
-    /// Part of the panel's programmatic surface (seeded queries); exercised
-    /// by this module's tests until a host feature seeds one.
-    #[allow(dead_code)]
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = TextEdit::new(query.into());
     }
@@ -313,20 +306,14 @@ impl WorkspaceSearch {
     }
 
     /// The maximum number of hits.
-    ///
-    /// Read alongside [`Self::set_limit`]; exercised by this module's tests
-    /// until the host surfaces the limit.
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub fn limit(&self) -> usize {
         self.limit
     }
 
     /// Replaces the hit limit for the next [`Self::begin`].
-    ///
-    /// Part of the panel's programmatic surface; exercised by this module's
-    /// tests until the host surfaces the limit.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn set_limit(&mut self, limit: usize) {
         self.limit = limit;
     }
@@ -356,10 +343,7 @@ impl WorkspaceSearch {
     }
 
     /// Open-document revisions scanned into the last applied result.
-    ///
-    /// Part of the result-inspection surface; exercised by this module's
-    /// tests and the search host's threaded test.
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub fn open_revisions(&self) -> &BTreeMap<DocumentId, Revision> {
         &self.open_revisions
@@ -409,10 +393,6 @@ impl WorkspaceSearch {
     }
 
     /// Cancels the active scan and clears the visible result.
-    ///
-    /// Part of the cancellation surface; the host currently supersedes scans
-    /// through [`Self::begin`] instead of clearing explicitly.
-    #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         if let Some(cancel) = self.cancel.take() {
@@ -500,27 +480,20 @@ impl SearchTask {
     }
 
     /// The query the task runs.
-    ///
-    /// Part of the task-inspection surface; exercised by this module's tests.
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub fn query(&self) -> &SearchQuery {
         &self.query
     }
 
     /// Requests that the scan stop at its next safe boundary.
-    ///
-    /// Part of the cancellation surface; the host supersedes tasks through
-    /// `begin` instead of cancelling them directly.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn cancel(&self) {
         self.cancel.cancel();
     }
 
     /// Whether a stop was requested.
-    ///
-    /// Read alongside [`Self::cancel`]; exercised by this module's tests.
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()
@@ -857,18 +830,13 @@ impl OutlineTask {
     }
 
     /// Requests that the scan stop at its next safe boundary.
-    ///
-    /// Part of the cancellation surface; the host supersedes tasks through
-    /// `begin` instead of cancelling them directly.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn cancel(&self) {
         self.cancel.cancel();
     }
 
     /// Whether a stop was requested.
-    ///
-    /// Read alongside [`Self::cancel`]; exercised by this module's tests.
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancel.is_cancelled()

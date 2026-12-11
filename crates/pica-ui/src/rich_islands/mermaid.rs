@@ -114,6 +114,7 @@ impl MermaidKey {
 }
 
 /// Cached parse/layout outcome for one Mermaid diagram key.
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum MermaidStatus {
     /// Background worker is parsing, laying out, and rasterizing this diagram.
@@ -146,6 +147,7 @@ enum CacheSlot {
 }
 
 impl CacheSlot {
+    #[cfg(test)]
     fn status(&self) -> MermaidStatus {
         match self {
             Self::Ready(raster) => MermaidStatus::Ready {
@@ -357,6 +359,7 @@ impl MermaidZoomMap {
     }
 
     /// Returns or initializes the [`ZoomPan`] state for `diagram_key`.
+    #[cfg(test)]
     pub(crate) fn get_mut(&mut self, diagram_key: &str) -> &mut ZoomPan {
         let used = self.tick();
         if !self.states.contains_key(diagram_key) {
@@ -469,17 +472,10 @@ impl MermaidZoomMap {
     }
 
     /// Number of stored diagram zoom viewports.
+    #[cfg(test)]
     #[must_use]
-    #[allow(dead_code)]
     pub(crate) fn len(&self) -> usize {
         self.states.len()
-    }
-
-    /// Returns `true` when no diagram zoom viewports are retained.
-    #[must_use]
-    #[allow(dead_code)]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.states.is_empty()
     }
 
     /// Clears all stored diagram zoom viewports.
@@ -611,6 +607,7 @@ impl MermaidStore {
     }
 
     /// Returns the number of cached (finished) diagram outcomes.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn cached_len(&self) -> usize {
         lock(&self.shared.inner).entries.len()
@@ -650,6 +647,7 @@ impl MermaidStore {
     }
 
     /// Promotes ready background Mermaid renders into the cache immediately.
+    #[cfg(test)]
     pub(crate) fn poll(&self) -> bool {
         self.poll_deferred(true)
     }
@@ -687,6 +685,7 @@ impl MermaidStore {
 
     /// Looks up the cached or in-flight status for `(source, theme, max_width)`
     /// without triggering new background work.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn cached_status(
         &self,
@@ -714,6 +713,7 @@ impl MermaidStore {
     /// Renders a Mermaid diagram card asynchronously: returns a lightweight loading
     /// placeholder on cache miss while a background worker parses, lays out, and
     /// rasterizes the diagram, or renders the cached raster/error card immediately.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn render_card(
         &self,
@@ -750,6 +750,7 @@ impl MermaidStore {
     /// Renders a Mermaid diagram with interactive `rune_kit::ZoomPan` zoom/pan
     /// controls whenever the diagram is wider than `max_width` (or has already
     /// been manually zoomed), falling back to a direct card otherwise.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn render_zoomable_card<S: 'static>(
         &self,
@@ -768,31 +769,6 @@ impl MermaidStore {
             zoom,
             zoom_lens,
             None::<fn(&mut S, &mut Tx)>,
-            None::<fn(&mut S, &mut Tx)>,
-        )
-    }
-
-    /// Renders a zoomable Mermaid diagram with click-to-edit / toolbar "Edit source" support.
-    #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_zoomable_card_editable<S: 'static>(
-        &self,
-        diagram_key: &str,
-        source: &str,
-        theme: WorkbenchTheme,
-        max_width: f32,
-        zoom: Option<&ZoomPan>,
-        zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
-        on_edit: impl Fn(&mut S, &mut Tx) + Clone + 'static,
-    ) -> El {
-        self.render_zoomable_card_inner(
-            diagram_key,
-            source,
-            theme,
-            max_width,
-            zoom,
-            zoom_lens,
-            Some(on_edit),
             None::<fn(&mut S, &mut Tx)>,
         )
     }

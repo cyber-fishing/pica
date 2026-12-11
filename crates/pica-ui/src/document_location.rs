@@ -421,7 +421,6 @@ pub(crate) fn view_with_projection<S: 'static>(
 fn return_label(props: &LocationBarProps) -> Option<String> {
     match &props.return_origin {
         Some(ReturnOrigin::Tab(_)) => Some(tr("menu.go_back")),
-        Some(ReturnOrigin::Search) => Some(tr("panels.search")),
         Some(ReturnOrigin::Folder { .. }) => Some(tr("panels.files")),
         None if props.can_go_back => Some(tr("menu.go_back")),
         None => None,

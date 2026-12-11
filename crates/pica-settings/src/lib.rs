@@ -7,7 +7,6 @@ mod custom_syntax;
 mod frame;
 mod glossary;
 mod keybindings;
-mod mcp_credentials;
 mod model;
 /// Layer 0 declarative TOML extension pack schema and validation.
 pub mod packs;
@@ -32,11 +31,10 @@ pub use custom_syntax::{
 pub use frame::{Rect, WindowFrame, WindowMode};
 pub use glossary::{GLOSSARY_GLOBAL_DIR_MAX_BYTES, GlossarySettings};
 pub use keybindings::{KeybindingsIssue, KeybindingsStore, user_keybindings_path};
-pub use mcp_credentials::{AgentRole, CredentialError, McpCredentials, RegisteredAgent};
 pub use model::{
-    AUTO_SAVE_DELAY_DEFAULT, AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AgentSettings,
-    AppearanceSettings, AutoSaveMode, EditorSettings, FONT_FAMILY_MAX_BYTES, FONT_SIZE_DEFAULT,
-    FONT_SIZE_MAX, FONT_SIZE_MIN, FeishuSettings, FileOpenGesture, FileOpenLocation, FilesSettings,
+    AUTO_SAVE_DELAY_DEFAULT, AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AppearanceSettings,
+    AutoSaveMode, EditorSettings, FONT_FAMILY_MAX_BYTES, FONT_SIZE_DEFAULT, FONT_SIZE_MAX,
+    FONT_SIZE_MIN, FeishuSettings, FileOpenGesture, FileOpenLocation, FilesSettings,
     GeneralSettings, GitSettings, LEAF_SPACING_MAX, LEAF_SPACING_MIN, LETTER_SPACING_MAX,
     LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language, LaunchBehavior, LayoutSettings,
     MAX_LINE_WIDTH_DEFAULT, MAX_LINE_WIDTH_MAX, MAX_LINE_WIDTH_MIN, MarkdownViewMode, McpSettings,

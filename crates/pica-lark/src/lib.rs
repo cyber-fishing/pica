@@ -8,7 +8,6 @@
 //! CLI credentials. See `docs/lark-sync.zh-CN.md`.
 
 mod cli;
-mod diff;
 pub mod docx;
 mod env;
 mod error;
@@ -25,7 +24,6 @@ pub mod testing;
 mod types;
 
 pub use cli::{CliTimeouts, FeishuMarkdownCli, MINIMUM_CLI_VERSION};
-pub use diff::{DiffLine, LineChange, line_diff};
 pub use env::LarkEnv;
 pub use error::{LarkError, StoreError};
 pub use gate::{SyncGate, SyncPermit};

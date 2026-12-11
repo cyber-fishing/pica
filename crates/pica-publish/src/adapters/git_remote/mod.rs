@@ -132,8 +132,7 @@ fn receipt(outcome: Outcome, url: Option<String>, detail: Option<String>) -> Rec
         outcome,
         url,
         detail,
-        items: Vec::new(),
-        notes: Vec::new(),
+        not_remembered: false,
     }
 }
 
@@ -149,7 +148,6 @@ impl PublishTarget for GitRemoteTarget {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             whole_site: true,
-            single_note: false,
             can_update: true,
             uploads_media: true,
             themes: ThemeSupport::Local,

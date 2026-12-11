@@ -195,16 +195,6 @@ impl PdfZoomMode {
             &format!("{pct}%"),
         )
     }
-
-    /// Localized label describing the active zoom mode or custom percentage.
-    #[must_use]
-    pub(crate) fn mode_label(self, resolved_scale: f32) -> String {
-        match self {
-            Self::FitWidth => tr("pdf.zoom_fit_width"),
-            Self::FitPage => tr("pdf.zoom_fit_page"),
-            Self::Custom(_) => self.percent_label(resolved_scale),
-        }
-    }
 }
 
 /// Computes the scale that fits `page_width` inside `viewport_width` minus margins.
@@ -500,15 +490,10 @@ impl PdfFindState {
     }
 
     /// Whether a background search is currently running.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn is_searching(&self) -> bool {
         self.searching
-    }
-
-    /// Current find query string.
-    #[must_use]
-    pub(crate) fn query_text(&self) -> &str {
-        &self.query.text
     }
 
     /// Mutable access to the query [`TextEdit`] for `El::on_edit`.
@@ -541,6 +526,7 @@ impl PdfFindState {
     }
 
     /// Sets the query text directly (selects caret at end).
+    #[cfg(test)]
     pub(crate) fn set_query(&mut self, query: &str) {
         self.query = TextEdit::new(query);
     }
@@ -616,6 +602,7 @@ impl PdfFindState {
     }
 
     /// Runs a synchronous search over `document` (useful for deterministic unit tests).
+    #[cfg(test)]
     pub(crate) fn search_sync(&mut self, document: &PdfDocument, start_page: usize) {
         self.cancel_in_flight();
         self.generation = self.generation.wrapping_add(1);
@@ -801,6 +788,7 @@ impl PdfGoToState {
     }
 
     /// Current raw input string.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn input_text(&self) -> &str {
         &self.input.text
@@ -812,6 +800,7 @@ impl PdfGoToState {
     }
 
     /// Replaces the input text and clears stale validation error.
+    #[cfg(test)]
     pub(crate) fn set_input(&mut self, value: &str) {
         self.input = TextEdit::new(value);
         self.error = None;
@@ -887,7 +876,6 @@ impl RasterKey {
 
 struct RasterEntry {
     image: Option<Image>,
-    error: Option<String>,
     bytes: usize,
     used: u64,
 }
@@ -982,24 +970,28 @@ impl PdfPageCache {
     }
 
     /// Current hide/eviction lifecycle fence.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn evict_generation(&self) -> u64 {
         self.evict_generation
     }
 
     /// Total cached RGBA bytes currently retained.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn total_bytes(&self) -> usize {
         self.total_bytes
     }
 
     /// Number of cached raster entries.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn entry_count(&self) -> usize {
         self.entries.len()
     }
 
     /// Number of in-flight raster worker jobs.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn in_flight_count(&self) -> usize {
         self.in_flight.len()
@@ -1072,13 +1064,6 @@ impl PdfPageCache {
     pub(crate) fn has_exact(&self, page: usize, scale: f32) -> bool {
         let key = RasterKey::new(self.doc_generation, self.zoom_generation, page, scale);
         self.entries.contains_key(&key)
-    }
-
-    /// Last raster error for `page` at `scale`, if any.
-    #[must_use]
-    pub(crate) fn error_for(&self, page: usize, scale: f32) -> Option<&str> {
-        let key = RasterKey::new(self.doc_generation, self.zoom_generation, page, scale);
-        self.entries.get(&key)?.error.as_deref()
     }
 
     /// Touches an existing entry to refresh its LRU recency.
@@ -1197,13 +1182,11 @@ impl PdfPageCache {
         let entry = match outcome {
             Ok((image, bytes)) => RasterEntry {
                 image: Some(image),
-                error: None,
                 bytes,
                 used,
             },
-            Err(error) => RasterEntry {
+            Err(_) => RasterEntry {
                 image: None,
-                error: Some(error),
                 bytes: 0,
                 used,
             },
@@ -1377,7 +1360,6 @@ pub(crate) struct PdfTabState {
     extract_rx: Receiver<ExtractMessage>,
     visible_pages: Range<usize>,
     selection: Option<TextSelection>,
-    selecting: bool,
     find: PdfFindState,
     goto: PdfGoToState,
     visible: bool,
@@ -1394,6 +1376,7 @@ impl Drop for PdfTabState {
 
 impl PdfTabState {
     /// Creates a new PDF tab and starts loading `path` beneath `root` asynchronously.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn new(root: PathBuf, path: WorkspacePath) -> Self {
         Self::open(root, path, None)
@@ -1465,7 +1448,6 @@ impl PdfTabState {
             extract_rx,
             visible_pages: 0..0,
             selection: None,
-            selecting: false,
             find: PdfFindState::new(),
             goto: PdfGoToState::new(),
             visible: true,
@@ -1564,22 +1546,6 @@ impl PdfTabState {
         self.waker = Some(waker);
     }
 
-    /// Updates the display scale factor (e.g. `Env::scale`), fencing rasters if it changed.
-    pub(crate) fn set_device_scale(&mut self, scale: f32) {
-        let clamped = if scale.is_finite() && scale > 0.0 {
-            scale.clamp(0.5, 4.0)
-        } else {
-            1.0
-        };
-        if (clamped - self.device_scale).abs() > 0.01 {
-            self.device_scale = clamped;
-            self.cache.invalidate_zoom();
-            if self.visible {
-                self.schedule_visible_work();
-            }
-        }
-    }
-
     /// Marks the tab visible or hidden. Hidden tabs evict decoded page rasters immediately.
     pub(crate) fn set_visible(&mut self, visible: bool) {
         if self.visible == visible {
@@ -1594,15 +1560,10 @@ impl PdfTabState {
     }
 
     /// Whether the tab is currently visible.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn is_visible(&self) -> bool {
         self.visible
-    }
-
-    /// Workspace-relative PDF path.
-    #[must_use]
-    pub(crate) fn path(&self) -> &WorkspacePath {
-        &self.path
     }
 
     /// Absolute path under the workspace root.
@@ -1612,6 +1573,7 @@ impl PdfTabState {
     }
 
     /// Current async load state.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn load_state(&self) -> &PdfLoadState {
         &self.load_state
@@ -1660,68 +1622,39 @@ impl PdfTabState {
         }
     }
 
-    /// Rounded zoom percentage for toolbar display.
-    #[must_use]
-    pub(crate) fn zoom_percent(&self) -> u32 {
-        self.zoom.percent(self.resolved_scale())
-    }
-
     /// Current continuous page layout.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn layout(&self) -> &ContinuousLayout {
         &self.layout
     }
 
-    /// Current horizontal scroll offset.
-    #[must_use]
-    pub(crate) fn scroll_x(&self) -> f32 {
-        self.scroll_x
-    }
-
-    /// Current vertical scroll offset.
-    #[must_use]
-    pub(crate) fn scroll_y(&self) -> f32 {
-        self.scroll_y
-    }
-
     /// Last measured viewport size `(width, height)`.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn viewport(&self) -> (f32, f32) {
         self.viewport
     }
 
     /// In-PDF Find state.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn find(&self) -> &PdfFindState {
         &self.find
     }
 
-    /// Mutable access to in-PDF Find state.
-    pub(crate) fn find_mut(&mut self) -> &mut PdfFindState {
-        &mut self.find
-    }
-
     /// Go-to-Page dialog state.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn goto(&self) -> &PdfGoToState {
         &self.goto
     }
 
-    /// Mutable access to Go-to-Page dialog state.
-    pub(crate) fn goto_mut(&mut self) -> &mut PdfGoToState {
-        &mut self.goto
-    }
-
     /// Bounded page raster cache.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn cache(&self) -> &PdfPageCache {
         &self.cache
-    }
-
-    /// Active text selection in page coordinates, if any.
-    #[must_use]
-    pub(crate) fn selection(&self) -> Option<TextSelection> {
-        self.selection
     }
 
     /// Extracts the currently selected text across pages (non-empty only).
@@ -1791,17 +1724,6 @@ impl PdfTabState {
         if let Err(err) = spawned {
             self.load_cancel = None;
             self.load_state = PdfLoadState::Failed(err.to_string());
-        }
-    }
-
-    /// Cancels an active background PDF load.
-    pub(crate) fn cancel_load(&mut self) {
-        if let Some(cancel) = self.load_cancel.take() {
-            cancel.store(true, Ordering::Relaxed);
-        }
-        if matches!(self.load_state, PdfLoadState::Loading) {
-            self.load_state = PdfLoadState::Cancelled;
-            self.failed_version = FileVersion::of(&self.abs_path());
         }
     }
 
@@ -1915,7 +1837,6 @@ impl PdfTabState {
         self.extract_in_flight.clear();
         self.visible_pages = 0..0;
         self.selection = None;
-        self.selecting = false;
 
         match outcome {
             Ok(Some(doc)) => {
@@ -2023,6 +1944,7 @@ impl PdfTabState {
     }
 
     /// Jumps to a 1-based `page` (clamped to `1..=page_count`). Returns the clamped 1-based page.
+    #[cfg(test)]
     pub(crate) fn jump_to_page(&mut self, page: usize) -> Option<usize> {
         self.jump_to_page_at(page, None, None)
     }
@@ -2325,99 +2247,6 @@ impl PdfTabState {
             .or_else(|| self.document()?.cached_page_links(page))
     }
 
-    /// Starts a text selection on 0-based `page` at `page_pt` (in PDF points).
-    /// `clicks`: 1 = caret drag, 2 = word selection, 3+ = line selection.
-    pub(crate) fn begin_selection_on_page(
-        &mut self,
-        page: usize,
-        page_pt: (f32, f32),
-        clicks: u32,
-    ) {
-        let Some(text) = self.page_text_for(page) else {
-            self.selection = None;
-            self.selecting = false;
-            return;
-        };
-        let range = match clicks {
-            0 | 1 => text.caret_at(page_pt).map(|caret| caret..caret),
-            2 => text.char_at(page_pt).map(|idx| text.word_range(idx)),
-            _ => text.char_at(page_pt).map(|idx| text.line_range(idx)),
-        };
-        self.selection = range.map(|r| TextSelection {
-            anchor: TextPosition {
-                page,
-                caret: r.start,
-            },
-            head: TextPosition { page, caret: r.end },
-        });
-        self.selecting = clicks <= 1 && self.selection.is_some();
-    }
-
-    /// Extends an active drag selection on 0-based `page` to `page_pt` (in PDF points).
-    /// Extends an active drag selection from `origin_page` using page-local logical
-    /// coordinates `(local_x, local_y)`, seamlessly crossing vertical page boundaries
-    /// so dragging onto adjacent pages selects text across pages.
-    pub(crate) fn extend_selection_from_page_drag(
-        &mut self,
-        origin_page: usize,
-        local_x: f32,
-        local_y: f32,
-    ) {
-        if !self.selecting {
-            return;
-        }
-        let Some(origin_slot) = self.layout.pages.get(origin_page).copied() else {
-            return;
-        };
-        let Some(pages) = self.document().map(|doc| doc.pages()) else {
-            return;
-        };
-        if self.layout.pages.is_empty() {
-            return;
-        }
-        let doc_y = origin_slot.top + local_y;
-        let target_page = self
-            .layout
-            .pages
-            .iter()
-            .enumerate()
-            .find(|(_, slot)| doc_y <= slot.top + slot.height + PAGE_GAP * 0.5)
-            .map_or(self.layout.pages.len().saturating_sub(1), |(idx, _)| idx);
-        let Some(target_slot) = self.layout.pages.get(target_page).copied() else {
-            return;
-        };
-        let Some(target_scale) = page_scale(&self.layout, pages, target_page) else {
-            return;
-        };
-        let target_local_y = (doc_y - target_slot.top).clamp(0.0, target_slot.height);
-        let target_local_x = local_x.clamp(0.0, target_slot.width);
-        let scale = target_scale.max(0.0001);
-        self.extend_selection_on_page(
-            target_page,
-            (target_local_x / scale, target_local_y / scale),
-        );
-    }
-
-    pub(crate) fn extend_selection_on_page(&mut self, page: usize, page_pt: (f32, f32)) {
-        if !self.selecting {
-            return;
-        }
-        let Some(text) = self.page_text_for(page) else {
-            return;
-        };
-        if let (Some(caret), Some(selection)) = (text.caret_at(page_pt), self.selection.as_mut()) {
-            selection.head = TextPosition { page, caret };
-        }
-    }
-
-    /// Finishes an active drag selection; clears empty or cancelled selections.
-    pub(crate) fn end_selection(&mut self, cancelled: bool) {
-        self.selecting = false;
-        if cancelled || self.selection.is_some_and(|s| s.is_empty()) {
-            self.selection = None;
-        }
-    }
-
     /// Selects all text on the current page.
     pub(crate) fn select_all_on_page(&mut self) -> bool {
         let page = self.current_page.saturating_sub(1);
@@ -2436,13 +2265,11 @@ impl PdfTabState {
                 caret: text.len(),
             },
         });
-        self.selecting = false;
         true
     }
 
     /// Clears the active text selection.
     pub(crate) fn clear_selection(&mut self) -> bool {
-        self.selecting = false;
         self.selection.take().is_some()
     }
 
@@ -4070,27 +3897,15 @@ pub(crate) mod tests {
         );
         assert!(tab.notice().is_some());
 
-        // Word and drag selection on extracted page text.
-        let p0_text = tab
-            .document()
-            .expect("ready document")
-            .page_text(0)
-            .expect("page 0 text");
-        let first_char = p0_text.chars()[0].rect;
-        let last_char = p0_text.chars()[4].rect;
-        tab.begin_selection_on_page(
-            0,
-            (
-                (first_char.x0 + first_char.x1) * 0.5,
-                (first_char.y0 + first_char.y1) * 0.5,
-            ),
-            2,
+        // Full-page selection on extracted page text (current page is page 2).
+        assert!(tab.select_all_on_page());
+        assert!(
+            tab.selected_text()
+                .as_deref()
+                .is_some_and(|s| s.contains("Second"))
         );
-        assert_eq!(tab.selected_text().as_deref(), Some("First"));
-        tab.begin_selection_on_page(0, (first_char.x0, (first_char.y0 + first_char.y1) * 0.5), 1);
-        tab.extend_selection_on_page(0, (last_char.x1, (last_char.y0 + last_char.y1) * 0.5));
-        tab.end_selection(false);
-        assert_eq!(tab.selected_text().as_deref(), Some("First"));
+        assert!(tab.clear_selection());
+        assert_eq!(tab.selected_text(), None);
 
         // Keyboard shortcuts for zoom, page nav, find, and escape.
         let mod_plus = KeyEvent {

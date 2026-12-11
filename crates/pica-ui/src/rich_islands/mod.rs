@@ -17,10 +17,12 @@ pub(crate) mod media;
 pub(crate) mod mermaid;
 pub(crate) mod table;
 
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use budget::BudgetSnapshot;
 #[allow(unused_imports)]
 pub(crate) use budget::{
-    BudgetAccount, BudgetSnapshot, CacheKind, DEFAULT_RICH_ISLAND_MEMORY_BUDGET_BYTES,
-    RichIslandMemoryBudget,
+    BudgetAccount, CacheKind, DEFAULT_RICH_ISLAND_MEMORY_BUDGET_BYTES, RichIslandMemoryBudget,
 };
 #[allow(unused_imports)]
 pub(crate) use frontmatter::{
@@ -29,41 +31,56 @@ pub(crate) use frontmatter::{
 };
 #[allow(unused_imports)]
 pub(crate) use highlight::{
-    BufferScopeSpan, CodeKey, CodeSegment, CodeSource, HighlightCacheStats, HighlightError,
-    HighlightSlot, HighlightStore, MAX_CODE_BYTES, MAX_CODE_LINE_BYTES, ScopeSpan,
-    canonical_language, code_body_range, highlight_sync,
+    BufferScopeSpan, CodeKey, CodeSegment, CodeSource, HighlightError, HighlightSlot,
+    HighlightStore, MAX_CODE_BYTES, MAX_CODE_LINE_BYTES, ScopeSpan, canonical_language,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use highlight::{HighlightCacheStats, code_body_range, highlight_sync};
 #[allow(unused_imports)]
 pub(crate) use math::{
     HeadingPiece, InlineMathSpan, MAX_SOURCE_BYTES as MAX_MATH_SOURCE_BYTES,
     MAX_VIEWPORT_PREFETCH_KEYS, MAX_WARMUP_SCAN_KEYS, MathError, MathKey, MathPriority, MathRaster,
-    MathStore, RenderedMathSvg, TABLE_BODY_FONT_SIZE, TABLE_HEADER_FONT_SIZE, block_math_body,
-    block_math_body_text, block_math_element_styled, extract_math_keys_with_sheet,
-    heading_inline_pieces, inline_math_box_sized, inline_math_element,
-    inline_math_image_sized_mode, inline_math_spans, outline_heading_style, rasterize_math_direct,
-    render_math_svg, strip_latex_tag,
+    MathStore, block_math_body_text, extract_math_keys_with_sheet, heading_inline_pieces,
+    inline_math_box_sized, inline_math_image_sized_mode, inline_math_spans, outline_heading_style,
+    rasterize_math_direct, strip_latex_tag,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use math::{
+    TABLE_BODY_FONT_SIZE, TABLE_HEADER_FONT_SIZE, block_math_body, block_math_element_styled,
+    inline_math_element,
+};
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use media::media_island_view;
 #[allow(unused_imports)]
 pub(crate) use media::{
     EmbeddedPlayer, IMAGE_BOX_POINTS, ImageSizeSpec, MAX_DECODED_BYTES, MAX_ENCODED_IMAGE_BYTES,
     MediaCallbacks, MediaEmbed, MediaIslandStore, MediaKeyAction, MediaKeyOutcome, MediaSlot,
     decode_box_for_column, detect_media_embeds, handle_media_key, leaf_media_embeds,
     local_destination, map_media_key, media_element_key, media_instance_element_key,
-    media_island_view, media_island_view_interactive, parse_alt_with_size_spec,
-    rewrite_image_source_width, standalone_media_from_leaf,
+    media_island_view_interactive, parse_alt_with_size_spec, rewrite_image_source_width,
+    standalone_media_from_leaf,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use mermaid::MermaidStatus;
 #[allow(unused_imports)]
 pub(crate) use mermaid::{
-    MAX_MERMAID_CACHE_BYTES, MAX_SOURCE_BYTES as MAX_MERMAID_SOURCE_BYTES, MermaidStatus,
-    MermaidStore, MermaidZoomMap, is_mermaid_language,
+    MAX_MERMAID_CACHE_BYTES, MAX_SOURCE_BYTES as MAX_MERMAID_SOURCE_BYTES, MermaidStore,
+    MermaidZoomMap, is_mermaid_language,
 };
 #[allow(unused_imports)]
 pub(crate) use table::{
     ActiveCellDisplay, TableActionItem, TableApplyError, TableCallbacks, TableMathContext,
-    TableMenuState, TableModel, apply_table_op, apply_table_op_at, enter_table_cell,
-    mount_active_table_menu_overlay, navigate_table, table_action_items, table_island_view,
-    table_island_view_configured, table_island_view_with_edit,
+    TableMenuState, TableModel, apply_table_op_at, enter_table_cell,
+    mount_active_table_menu_overlay, navigate_table, table_action_items,
+    table_island_view_with_edit,
 };
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use table::{apply_table_op, table_island_view, table_island_view_configured};
 
 use rune::Waker;
 
@@ -300,10 +317,7 @@ std::thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-static REST_HOOK_RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 fn on_rune_thread_rest() {
-    REST_HOOK_RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let _ = REST_HUBS.try_with(|cell| {
         if let Ok(mut list) = cell.try_borrow_mut() {
             list.retain(|weak| {
@@ -337,12 +351,6 @@ pub(crate) fn register_rest_hook(hub: RichIslandHub) -> std::sync::Arc<RichIslan
     });
     rune::register_thread_rest_hook(on_rune_thread_rest);
     token
-}
-
-/// Number of times Pica's Rune thread-rest callback has run in this process.
-#[cfg(test)]
-pub(crate) fn rest_hook_invocations() -> u64 {
-    REST_HOOK_RUNS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]

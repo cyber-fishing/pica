@@ -920,17 +920,6 @@ impl WorkbenchState {
             })
     }
 
-    /// Opens a workspace rooted at an existing directory.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the workspace root or its configuration cannot be
-    /// loaded.
-    #[allow(dead_code)]
-    pub fn open(root: impl AsRef<Path>) -> Result<Self, WorkbenchError> {
-        Self::open_with_settings(root, crate::settings::user_settings(), false, None)
-    }
-
     /// Opens a workspace rooted at an existing directory using a pre-acquired
     /// single-instance IPC listener (so startup never double-binds the socket).
     pub(crate) fn open_with_ipc(
@@ -999,12 +988,6 @@ impl WorkbenchState {
         settings: crate::settings::SharedSettings,
     ) -> Result<Self, WorkbenchError> {
         Self::open_with_settings(root, settings, true, None)
-    }
-
-    /// Opens the no-workspace Welcome screen backed by user `AppState` recents.
-    #[allow(dead_code)]
-    pub fn open_welcome() -> Result<Self, WorkbenchError> {
-        Self::open_welcome_inner(crate::settings::user_settings(), false, None)
     }
 
     /// Opens the no-workspace Welcome screen using a pre-acquired IPC listener.
@@ -2799,20 +2782,6 @@ impl WindowViewMut<'_> {
             self.sync_table_menu(id);
         }
         changed
-    }
-
-    /// Returns the concatenated non-empty selections of the active pane.
-    #[must_use]
-    #[cfg(test)]
-    pub fn selected_text(&self) -> Option<String> {
-        let (document, pane) = self.document_and_pane(self.active_document()?)?;
-        let mut selected = String::new();
-        for selection in pane.selections().iter() {
-            if !selection.is_empty() {
-                selected.push_str(&document.text().slice(selection.range()));
-            }
-        }
-        (!selected.is_empty()).then_some(selected)
     }
 
     /// Searches the active document and selects the next match.

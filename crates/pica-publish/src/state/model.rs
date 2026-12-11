@@ -1,10 +1,7 @@
 //! The state as data, with the rules for changing it.
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
-use crate::target::RemoteItem;
 use crate::values::ConfigValues;
 
 /// The format version written to the file.
@@ -28,18 +25,6 @@ impl std::fmt::Display for TargetId {
         f.write_str(&self.0)
     }
 }
-
-/// What a target knows about one published note.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RemoteRef {
-    /// The target's id for the note.
-    pub remote_id: String,
-    /// The note's address there.
-    pub url: Option<String>,
-}
-
-/// Workspace path of a note to what it became on the target.
-pub type NoteMap = BTreeMap<String, RemoteRef>;
 
 /// How the last publish to a target ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,9 +52,6 @@ pub struct TargetRecord {
     pub values: ConfigValues,
     /// How the last publish ended.
     pub last: Option<LastResult>,
-    /// The notes published through it.
-    #[serde(default)]
-    pub notes: NoteMap,
 }
 
 /// Every configured target of a workspace.
@@ -144,59 +126,18 @@ impl PublishState {
             name: name.to_owned(),
             values: values.clone(),
             last: None,
-            notes: NoteMap::new(),
         });
         id
     }
 
-    /// Records how a publish to `id` ended and the notes it created or updated.
+    /// Records how a publish to `id` ended.
     /// Returns `false` when there is no such target.
-    pub fn record_result(&mut self, id: &TargetId, last: LastResult, items: &[RemoteItem]) -> bool {
+    pub fn record_result(&mut self, id: &TargetId, last: LastResult) -> bool {
         let Some(target) = self.targets.iter_mut().find(|target| &target.id == id) else {
             return false;
         };
         target.last = Some(last);
-        for item in items {
-            if let Some(note) = &item.note {
-                target.notes.insert(
-                    note.clone(),
-                    RemoteRef {
-                        remote_id: item.remote_id.clone(),
-                        url: item.url.clone(),
-                    },
-                );
-            }
-        }
         true
-    }
-
-    /// Follows a rename or move: a note, or every note under a folder, keeps
-    /// its remote id under the new path. Returns how many notes moved.
-    pub fn rename_note(&mut self, from: &str, to: &str) -> usize {
-        let folder = format!("{}/", from.trim_end_matches('/'));
-        let mut moved = 0;
-        for target in &mut self.targets {
-            let renamed: Vec<(String, String)> = target
-                .notes
-                .keys()
-                .filter_map(|path| {
-                    if path == from {
-                        Some((path.clone(), to.to_owned()))
-                    } else {
-                        path.strip_prefix(&folder).map(|rest| {
-                            (path.clone(), format!("{}/{rest}", to.trim_end_matches('/')))
-                        })
-                    }
-                })
-                .collect();
-            for (old, new) in renamed {
-                if let Some(remote) = target.notes.remove(&old) {
-                    target.notes.insert(new, remote);
-                    moved += 1;
-                }
-            }
-        }
-        moved
     }
 
     /// Removes a target and what is remembered about it. The destination is
@@ -232,14 +173,6 @@ mod tests {
         }
     }
 
-    fn item(note: &str, id: &str) -> RemoteItem {
-        RemoteItem {
-            note: Some(note.to_owned()),
-            remote_id: id.to_owned(),
-            url: None,
-        }
-    }
-
     #[test]
     fn the_same_kind_and_settings_are_one_target_with_a_fresh_name() {
         let mut state = PublishState::default();
@@ -257,48 +190,31 @@ mod tests {
     }
 
     #[test]
-    fn results_and_notes_are_recorded_on_the_target() {
+    fn results_are_recorded_on_the_target() {
         let mut state = PublishState::default();
         let id = state.upsert("fake", "t", &values("a"));
-        assert!(state.record_result(
-            &id,
-            ok(7),
-            &[
-                item("笔记/周报 🙂.md", "r1"),
-                RemoteItem {
-                    note: None,
-                    remote_id: "site".to_owned(),
-                    url: None,
-                }
-            ]
-        ));
+        assert!(state.record_result(&id, ok(7)));
         let target = state.get(&id).expect("target");
         assert_eq!(target.last, Some(ok(7)));
-        assert_eq!(target.notes.len(), 1, "a whole-site item has no note");
-        assert!(!state.record_result(&TargetId("missing".to_owned()), ok(1), &[]));
+        assert!(!state.record_result(&TargetId("missing".to_owned()), ok(1)));
     }
 
     #[test]
-    fn a_renamed_note_or_folder_keeps_its_remote_id() {
-        let mut state = PublishState::default();
-        let id = state.upsert("fake", "t", &values("a"));
-        state.record_result(
-            &id,
-            ok(1),
-            &[
-                item("笔记/周报.md", "r1"),
-                item("笔记/子 🙂/深.md", "r2"),
-                item("其他.md", "r3"),
-            ],
-        );
-        assert_eq!(state.rename_note("笔记/周报.md", "归档/周报.md"), 1);
-        assert_eq!(state.rename_note("笔记", "新 笔记"), 1);
-        let notes = &state.get(&id).expect("target").notes;
-        assert_eq!(notes["归档/周报.md"].remote_id, "r1");
-        assert_eq!(notes["新 笔记/子 🙂/深.md"].remote_id, "r2");
-        assert_eq!(notes["其他.md"].remote_id, "r3");
-        assert_eq!(notes.len(), 3);
-        assert_eq!(state.rename_note("没有", "x"), 0);
+    fn old_state_files_with_legacy_notes_field_still_deserialize() {
+        let json = r#"{
+            "version": 1,
+            "targets": [{
+                "id": "git-remote-1",
+                "kind": "git-remote",
+                "name": "origin:gh-pages",
+                "values": {"site": "a"},
+                "last": null,
+                "notes": {"笔记/周报.md": {"remote_id": "r1", "url": null}}
+            }]
+        }"#;
+        let state: PublishState = serde_json::from_str(json).expect("legacy notes ignored");
+        assert_eq!(state.targets().len(), 1);
+        assert_eq!(state.targets()[0].id.as_str(), "git-remote-1");
     }
 
     #[test]
@@ -309,12 +225,12 @@ mod tests {
         let newer = state.upsert("fake", "新", &values("b"));
         let failed = state.upsert("fake", "失败", &values("c"));
         let other = state.upsert("other", "x", &values("d"));
-        state.record_result(&older, ok(5), &[]);
-        state.record_result(&newer, ok(9), &[]);
-        state.record_result(&other, ok(20), &[]);
+        state.record_result(&older, ok(5));
+        state.record_result(&newer, ok(9));
+        state.record_result(&other, ok(20));
         let mut failure = ok(30);
         failure.ok = false;
-        state.record_result(&failed, failure, &[]);
+        state.record_result(&failed, failure);
         assert_eq!(state.latest("fake").map(|t| &t.id), Some(&newer));
         assert_eq!(state.latest("other").map(|t| &t.id), Some(&other));
     }

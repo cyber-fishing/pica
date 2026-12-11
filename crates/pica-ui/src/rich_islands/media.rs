@@ -1376,19 +1376,6 @@ impl fmt::Debug for MediaSlot {
     }
 }
 
-impl MediaSlot {
-    /// Document revision this slot answers.
-    #[must_use]
-    pub(crate) fn revision(&self) -> Revision {
-        match self {
-            Self::Pending { revision }
-            | Self::ImageReady { revision, .. }
-            | Self::PlayerReady { revision, .. }
-            | Self::Failed { revision, .. } => *revision,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct MediaKey {
     document: String,
@@ -2318,12 +2305,6 @@ impl MediaIslandStore {
             })
     }
 
-    /// Last revision synced for `document`.
-    #[must_use]
-    pub(crate) fn revision(&self, document: &str) -> Option<Revision> {
-        lock(&self.shared.inner).revisions.get(document).copied()
-    }
-
     fn spawn(&self, job: FetchJob) {
         let on_err = job.store.clone();
         let key = job.key.clone();
@@ -2653,6 +2634,7 @@ pub(crate) struct MediaCallbacks<S: 'static> {
 
 /// Renders one media embed (image preview, embedded audio/video player, loading card,
 /// or error fallback with Retry).
+#[cfg(test)]
 #[must_use]
 pub(crate) fn media_island_view<S: 'static>(
     document: &str,

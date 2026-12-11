@@ -58,10 +58,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
-getrandom = "0.4"
 sha2 = "0.11"
 ring = "0.17"
-subtle = "2.6"
 similar = "2.7"
 tempfile = "3"
 temp-env = "0.3"
@@ -75,10 +73,6 @@ unicode-properties = "0.1"
 unicode-segmentation = "1"
 unicode-width = "0.2"
 winresource = "0.1"
-
-# Apple media pixel-buffer types used by pica-media on macOS.
-objc2-core-foundation = "0.3"
-objc2-core-video = "0.3"
 
 # Interface translations (`crates/pica-workbench/locales/ui.yml`).
 # sys-locale reads the operating system's preferred languages.
@@ -104,7 +98,6 @@ ratex-font = "0.1.16"
 ratex-font-loader = { version = "0.1.16", features = ["embed-fonts"] }
 ratex-parser = "0.1.16"
 ratex-layout = "0.1.16"
-ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
 ratex-types = "0.1.16"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 notify = "8.2"

@@ -6,7 +6,6 @@ use pica_export::ExportError;
 use pica_git::GitError;
 
 use crate::state::StateError;
-use crate::target::RemoteItem;
 use crate::values::ConfigError;
 
 /// Why a preview, plan or publish step failed.
@@ -36,16 +35,6 @@ pub enum PublishError {
     /// What the site shows changed after the plan was made.
     #[error("site visibility changed; preview the site again")]
     VisibilityChanged,
-    /// The publish stopped part-way. `done` lists what already reached the
-    /// destination, so that a retry updates those items instead of creating
-    /// them again.
-    #[error("the publish stopped after {} item(s): {source}", done.len())]
-    Partial {
-        /// The items that were created or updated before the failure.
-        done: Vec<RemoteItem>,
-        /// Why it stopped.
-        source: Box<PublishError>,
-    },
     /// The user stopped the step.
     #[error("the publish was cancelled")]
     Cancelled,
@@ -88,12 +77,10 @@ pub enum FailureKind {
 }
 
 impl PublishError {
-    /// How a host should treat this failure. A partial publish is treated as
-    /// the failure that stopped it.
+    /// How a host should treat this failure.
     #[must_use]
     pub fn kind(&self) -> FailureKind {
         match self {
-            Self::Partial { source, .. } => source.kind(),
             Self::VisibilityChanged | Self::Git(GitError::StalePlan) => FailureKind::NeedsPreview,
             Self::Git(GitError::AuthenticationNeeded { .. }) => FailureKind::NeedsAuthentication,
             Self::Git(GitError::PushRejected { .. }) => FailureKind::Rejected,
@@ -141,13 +128,6 @@ mod tests {
                 FailureKind::CredentialsInAddress,
             ),
             (PublishError::NoOrigin, FailureKind::Other),
-            (
-                PublishError::Partial {
-                    done: Vec::new(),
-                    source: Box::new(PublishError::VisibilityChanged),
-                },
-                FailureKind::NeedsPreview,
-            ),
         ];
         for (error, kind) in cases {
             assert_eq!(error.kind(), kind, "{error}");

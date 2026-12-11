@@ -11,7 +11,7 @@
 //! - [`Rope`]: chunked UTF-8 text with O(log N) edits, slicing and
 //!   byte / row-column / UTF-16 conversions, plus UAX #29 grapheme and word
 //!   stepping.
-//! - [`transform_offset`], [`Anchor`], [`Selection`], [`SelectionSet`]:
+//! - [`transform_offset`], [`Selection`], [`SelectionSet`]:
 //!   positions that follow edits.
 //! - [`Transaction`] and [`UndoHistory`]: attributable atomic changes and
 //!   snapshot-based undo with exact dirty tracking.
@@ -31,7 +31,7 @@ pub mod sum_tree;
 mod text_source;
 mod transaction;
 
-pub use anchor::{Anchor, transform_offset, transform_offset_spans};
+pub use anchor::{transform_offset, transform_offset_spans};
 pub use bias::Bias;
 pub use coords::{BufferOffset, OffsetUtf16, Point};
 pub use edit::{EditSpan, InputEdit, TextEdit};

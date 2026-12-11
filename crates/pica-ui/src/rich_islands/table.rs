@@ -10,10 +10,13 @@ use std::rc::Rc;
 
 use pica_buffer::{BufferOffset, Revision, Rope, SelectionSet, TextSource, UndoPolicy};
 use pica_editor::{
-    ColumnAlignment, DocumentChange, DocumentSession, Leaf, LeafKind, PaneId, PaneState,
-    ProjectionPolicy, Run, RunStyle, SessionError, TableError, TableMove, TableNavPolicy,
-    TableNavigation, TableOp, TableView, table_rewrite,
+    ColumnAlignment, DocumentChange, DocumentSession, PaneId, PaneState, ProjectionPolicy, Run,
+    RunStyle, SessionError, TableError, TableMove, TableNavPolicy, TableNavigation, TableOp,
+    TableView, table_rewrite,
 };
+#[cfg(test)]
+use pica_editor::{Leaf, LeafKind};
+#[cfg(test)]
 use pica_markdown::SyntaxTree;
 use rune::{
     Align, Color, El, GridTrack, InlineBox, Side, Span, TextHighlight, TextStyle, Tx, col, el,
@@ -102,6 +105,7 @@ pub(crate) struct TableModel {
 
 impl TableModel {
     /// Builds a [`TableModel`] from a `Table` presentation leaf.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn from_leaf(
         rope: &Rope,
@@ -189,12 +193,6 @@ impl TableModel {
     #[must_use]
     pub(crate) fn alignment(&self, column: usize) -> ColumnAlignment {
         self.alignments.get(column).copied().unwrap_or_default()
-    }
-
-    /// Exact source range of cell `(row, column)` when present in the CST.
-    #[must_use]
-    pub(crate) fn cell_range(&self, row: usize, column: usize) -> Option<&Range<BufferOffset>> {
-        self.cell_ranges.get(row)?.get(column)?.as_ref()
     }
 
     /// Stable Rune element key for this table at its revision and start offset.
@@ -335,6 +333,7 @@ impl TableMenuState {
     }
 
     /// Focuses `cell` inside `range` without opening the menu.
+    #[cfg(test)]
     pub(crate) fn set_active_cell(&mut self, range: Range<BufferOffset>, cell: (usize, usize)) {
         let same_table = self.table_range.as_ref() == Some(&range);
         self.table_range = Some(range);
@@ -346,6 +345,7 @@ impl TableMenuState {
     }
 
     /// Updates the hovered/focused preview operation.
+    #[cfg(test)]
     pub(crate) fn set_hovered(&mut self, op: Option<TableOp>) {
         self.hovered_op = op;
     }
@@ -503,6 +503,7 @@ pub(crate) fn table_action_items(
 
 /// Applies `op` to the table containing `pane`'s primary caret as a single undoable
 /// boundary transaction on `document`.
+#[cfg(test)]
 pub(crate) fn apply_table_op(
     document: &mut DocumentSession,
     pane: PaneId,
@@ -776,6 +777,7 @@ pub(crate) struct ActiveCellDisplay {
 /// - GFM alignments, header/zebra styling, cell click & right-click menu entry
 /// - Live geometric preview highlight bars/tints for hovered/focused [`TableOp`]s
 /// - Floating [`El::anchored_fit`] trigger button + [`rune_kit::Menu`] mounted in `overlay_layer`
+#[cfg(test)]
 #[must_use]
 pub(crate) fn table_island_view<S: 'static>(
     model: &TableModel,
@@ -789,6 +791,7 @@ pub(crate) fn table_island_view<S: 'static>(
 
 /// Renders an interactive 2D CST-backed GFM table, optionally omitting the
 /// structural row/column operations trigger when `table_operations` is disabled.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn table_island_view_configured<S: 'static>(
     model: &TableModel,

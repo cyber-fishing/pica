@@ -9,13 +9,10 @@ use pica_git::GitConfig;
 use pica_workspace::WorkspaceConfig;
 
 use crate::cancel::Cancellation;
-use crate::credentials::CredentialStore;
 use crate::error::PublishError;
 use crate::registry::Registry;
-use crate::state::{LastResult, NoteMap, PublishState, StateError, StateStore};
-use crate::target::{
-    Outcome, Preview, ProgressSink, PublishPlan, PublishTarget, Receipt, ReceiptNote, Run,
-};
+use crate::state::{LastResult, PublishState, StateError, StateStore};
+use crate::target::{Outcome, Preview, ProgressSink, PublishPlan, PublishTarget, Receipt, Run};
 use crate::values::ConfigValues;
 
 /// The workspace and the services targets use.
@@ -29,8 +26,6 @@ pub struct PublishContext {
     pub environment: Arc<dyn ExportEnvironment>,
     /// How git runs, push command and timeouts included.
     pub git: GitConfig,
-    /// Where targets keep secrets.
-    pub credentials: Arc<dyn CredentialStore>,
 }
 
 /// Runs the registered targets against one workspace and keeps their state.
@@ -96,8 +91,8 @@ impl PublishService {
         cancel: &Cancellation,
         progress: &dyn ProgressSink,
     ) -> Result<Preview, PublishError> {
-        let (target, values, notes) = self.prepare(kind, values)?;
-        target.preview(&self.run(cancel, progress, &notes), &values)
+        let (target, values) = self.prepare(kind, values)?;
+        target.preview(&self.run(cancel, progress), &values)
     }
 
     /// Plans a publish of `kind` with `values`. Nothing is written to the
@@ -114,13 +109,13 @@ impl PublishService {
         cancel: &Cancellation,
         progress: &dyn ProgressSink,
     ) -> Result<PublishPlan, PublishError> {
-        let (target, values, notes) = self.prepare(kind, values)?;
-        target.plan(&self.run(cancel, progress, &notes), &values)
+        let (target, values) = self.prepare(kind, values)?;
+        target.plan(&self.run(cancel, progress), &values)
     }
 
     /// Carries out `plan` and remembers the target and the result. A failure to
-    /// remember never turns a finished publish into an error: the receipt says
-    /// [`ReceiptNote::NotRemembered`] instead.
+    /// remember never turns a finished publish into an error: the receipt sets
+    /// `not_remembered` instead.
     ///
     /// # Errors
     ///
@@ -134,14 +129,13 @@ impl PublishService {
     ) -> Result<Receipt, PublishError> {
         let target = self.target(plan.kind)?;
         let remembered_values = target.schema().remembered(&plan.values);
-        let notes = self.notes(plan.kind, &remembered_values);
-        match target.publish(&self.run(cancel, progress, &notes), plan) {
+        match target.publish(&self.run(cancel, progress), plan) {
             Ok(mut receipt) => {
                 if self
                     .remember(target.as_ref(), &remembered_values, &receipt)
                     .is_err()
                 {
-                    push_once(&mut receipt.notes, ReceiptNote::NotRemembered);
+                    receipt.not_remembered = true;
                 }
                 Ok(receipt)
             }
@@ -168,38 +162,28 @@ impl PublishService {
             outcome: Outcome::Published,
             url,
             detail: None,
-            items: Vec::new(),
-            notes: Vec::new(),
+            not_remembered: false,
         };
         let values = target.schema().remembered(values);
         Ok(self.remember(target.as_ref(), &values, &receipt)?)
     }
 
-    /// The target of `kind`, the settings checked against its schema and what
-    /// it already published.
+    /// The target of `kind` and the settings checked against its schema.
     fn prepare(
         &self,
         kind: &str,
         values: &ConfigValues,
-    ) -> Result<(&Arc<dyn PublishTarget>, ConfigValues, NoteMap), PublishError> {
+    ) -> Result<(&Arc<dyn PublishTarget>, ConfigValues), PublishError> {
         let target = self.target(kind)?;
-        let schema = target.schema();
-        let values = schema.validate(values)?;
-        let notes = self.notes(kind, &schema.remembered(&values));
-        Ok((target, values, notes))
+        let values = target.schema().validate(values)?;
+        Ok((target, values))
     }
 
-    fn run<'a>(
-        &'a self,
-        cancel: &'a Cancellation,
-        progress: &'a dyn ProgressSink,
-        notes: &'a NoteMap,
-    ) -> Run<'a> {
+    fn run<'a>(&'a self, cancel: &'a Cancellation, progress: &'a dyn ProgressSink) -> Run<'a> {
         Run {
             context: &self.context,
             cancel,
             progress,
-            notes,
         }
     }
 
@@ -213,15 +197,6 @@ impl PublishService {
         StateStore::new(&self.context.root, self.context.config)
     }
 
-    /// What is published already; empty when the state cannot be read, since a
-    /// damaged state file must not stop a publish.
-    fn notes(&self, kind: &str, values: &ConfigValues) -> NoteMap {
-        self.state()
-            .ok()
-            .and_then(|state| state.find(kind, values).map(|target| target.notes.clone()))
-            .unwrap_or_default()
-    }
-
     fn remember(
         &self,
         target: &dyn PublishTarget,
@@ -230,7 +205,7 @@ impl PublishService {
     ) -> Result<(), StateError> {
         self.store().update(|state| {
             let id = state.upsert(target.kind(), &target.describe(values), values);
-            state.record_result(&id, last_result(receipt), &receipt.items);
+            state.record_result(&id, last_result(receipt));
         })
     }
 
@@ -240,11 +215,9 @@ impl PublishService {
         values: &ConfigValues,
         error: &PublishError,
     ) {
-        let done = match error {
-            PublishError::Partial { done, .. } => done.as_slice(),
-            PublishError::Cancelled => return,
-            _ => &[],
-        };
+        if matches!(error, PublishError::Cancelled) {
+            return;
+        }
         let last = LastResult {
             at: now(),
             ok: false,
@@ -253,13 +226,11 @@ impl PublishService {
         };
         // Best effort: the publish error is what the caller needs.
         let _ = self.store().update(|state| {
-            // A target is added by its first failure only when something was
-            // already sent, which the retry needs to find again.
-            if state.find(target.kind(), values).is_none() && done.is_empty() {
+            if state.find(target.kind(), values).is_none() {
                 return;
             }
             let id = state.upsert(target.kind(), &target.describe(values), values);
-            state.record_result(&id, last, done);
+            state.record_result(&id, last);
         });
     }
 }
@@ -270,12 +241,6 @@ fn last_result(receipt: &Receipt) -> LastResult {
         ok: true,
         url: receipt.url.clone(),
         message: receipt.detail.clone().unwrap_or_default(),
-    }
-}
-
-fn push_once(notes: &mut Vec<ReceiptNote>, note: ReceiptNote) {
-    if !notes.contains(&note) {
-        notes.push(note);
     }
 }
 

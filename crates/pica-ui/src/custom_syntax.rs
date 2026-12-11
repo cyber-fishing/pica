@@ -29,16 +29,6 @@ pub(crate) fn settings_to_rule_set(settings: &CustomSyntaxSettings) -> CustomSyn
     }
 }
 
-/// Converts a [`CustomSyntaxRuleSet`] back into persisted [`CustomSyntaxSettings`].
-#[allow(dead_code)]
-#[must_use]
-pub(crate) fn rule_set_to_settings(rules: &CustomSyntaxRuleSet) -> CustomSyntaxSettings {
-    CustomSyntaxSettings {
-        inline: rules.inline.iter().map(inline_rule_to_setting).collect(),
-        block: rules.block.iter().map(block_rule_to_setting).collect(),
-    }
-}
-
 fn inline_setting_to_rule(s: &CustomInlineRuleSetting) -> CustomInlineRule {
     CustomInlineRule {
         id: s.id.clone(),
@@ -60,32 +50,6 @@ fn inline_setting_to_rule(s: &CustomInlineRuleSetting) -> CustomInlineRule {
             InlineExportStrategySetting::Italic => InlineExportStrategy::Italic,
             InlineExportStrategySetting::Code => InlineExportStrategy::Code,
             InlineExportStrategySetting::Brackets => InlineExportStrategy::Brackets,
-        },
-    }
-}
-
-#[allow(dead_code)]
-fn inline_rule_to_setting(r: &CustomInlineRule) -> CustomInlineRuleSetting {
-    CustomInlineRuleSetting {
-        id: r.id.clone(),
-        name: r.name.clone(),
-        enabled: r.enabled,
-        start: r.start.clone(),
-        end: r.end.clone(),
-        pattern: r.pattern.clone(),
-        color: r.color.clone(),
-        background: r.background.clone(),
-        border_radius: r.border_radius,
-        font_scale: r.font_scale,
-        icon_prefix: r.icon_prefix.clone(),
-        bold: r.bold,
-        italic: r.italic,
-        export: match r.export {
-            InlineExportStrategy::PlainText => InlineExportStrategySetting::PlainText,
-            InlineExportStrategy::Bold => InlineExportStrategySetting::Bold,
-            InlineExportStrategy::Italic => InlineExportStrategySetting::Italic,
-            InlineExportStrategy::Code => InlineExportStrategySetting::Code,
-            InlineExportStrategy::Brackets => InlineExportStrategySetting::Brackets,
         },
     }
 }
@@ -117,38 +81,6 @@ fn block_setting_to_rule(s: &CustomBlockRuleSetting) -> CustomBlockRule {
             BlockExportStrategySetting::TitledSection => BlockExportStrategy::TitledSection,
             BlockExportStrategySetting::PlainBody => BlockExportStrategy::PlainBody,
             BlockExportStrategySetting::HtmlDetails => BlockExportStrategy::HtmlDetails,
-        },
-    }
-}
-
-#[allow(dead_code)]
-fn block_rule_to_setting(r: &CustomBlockRule) -> CustomBlockRuleSetting {
-    CustomBlockRuleSetting {
-        id: r.id.clone(),
-        name: r.name.clone(),
-        enabled: r.enabled,
-        kind: match r.kind {
-            CustomBlockKind::Fenced => CustomBlockKindSetting::Fenced,
-            CustomBlockKind::Directive => CustomBlockKindSetting::Directive,
-        },
-        fence_type: r.fence_type.clone(),
-        background: r.background.clone(),
-        border_color: r.border_color.clone(),
-        border_radius: r.border_radius,
-        accent_bar_color: r.accent_bar_color.clone(),
-        top_bar: r.top_bar,
-        margin_y: r.margin_y,
-        padding_x: r.padding_x,
-        padding_y: r.padding_y,
-        collapsible: r.collapsible,
-        default_collapsed: r.default_collapsed,
-        max_width: r.max_width,
-        columns: r.columns,
-        export: match r.export {
-            BlockExportStrategy::Blockquote => BlockExportStrategySetting::Blockquote,
-            BlockExportStrategy::TitledSection => BlockExportStrategySetting::TitledSection,
-            BlockExportStrategy::PlainBody => BlockExportStrategySetting::PlainBody,
-            BlockExportStrategy::HtmlDetails => BlockExportStrategySetting::HtmlDetails,
         },
     }
 }

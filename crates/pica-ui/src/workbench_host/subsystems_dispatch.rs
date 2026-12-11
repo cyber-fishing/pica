@@ -567,13 +567,6 @@ pub(crate) fn dispatch_result_action(
             ResultAction::OpenReview => {
                 dispatch_status_action(state, window_key, StatusAction::ShowReview, tx);
             }
-            ResultAction::RetryTask(TaskKind::Export) => open_export_for_active(state, window_key),
-            ResultAction::RetryTask(TaskKind::SiteExport) => {
-                start_site_export(state, window_key, tx)
-            }
-            ResultAction::RetryTask(TaskKind::Publish) => {
-                open_publish_wizard(state, window_key, None)
-            }
             _ => {}
         },
         Err(err) => {
@@ -601,14 +594,6 @@ pub(crate) fn dispatch_location_action(
                 match origin {
                     ReturnOrigin::Folder { folder } => {
                         open_folder_browser(state, window_key, Some(&folder));
-                    }
-                    ReturnOrigin::Search => {
-                        dispatch_command_effect(
-                            state,
-                            window_key,
-                            CommandEffect::WorkspaceSearch,
-                            tx,
-                        );
                     }
                     ReturnOrigin::Tab(PaneTab::Document(id)) => {
                         state.route(window_key, |w| {
@@ -1167,7 +1152,6 @@ pub(super) fn open_publish_wizard(
             config,
             environment: Arc::new(pica_export::BundledEnvironment::installed()),
             git: pica_git::GitConfig::system().with_push(push_command),
-            credentials: state.app.publish_credentials.clone(),
         },
     );
     if let Some(window) = state.windows.get_mut(window_key) {

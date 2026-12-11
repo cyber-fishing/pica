@@ -4,8 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use pica_buffer::{
-    Anchor, Bias, BufferOffset, InputEdit, Rope, Selection, SelectionSet, TextEdit,
-    transform_offset,
+    Bias, BufferOffset, InputEdit, Rope, Selection, SelectionSet, TextEdit, transform_offset,
 };
 use proptest::prelude::*;
 
@@ -153,16 +152,8 @@ fn then_composes_concrete_cjk_and_emoji_edits() {
 }
 
 #[test]
-fn anchors_and_selections_follow_a_hull() {
+fn selections_follow_a_hull() {
     let edit = hull(1, 3, 4);
-    assert_eq!(
-        Anchor::new(at(1), Bias::Left).transform_input_edit(edit),
-        Anchor::new(at(1), Bias::Left)
-    );
-    assert_eq!(
-        Anchor::new(at(2), Bias::Right).transform_input_edit(edit),
-        Anchor::new(at(4), Bias::Right)
-    );
     let batch = [TextEdit::replace(at(1)..at(3), "XYZ")];
     let selection = Selection::new(at(0), at(3));
     assert_eq!(

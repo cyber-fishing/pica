@@ -25,7 +25,7 @@ pub(super) fn adopt(record: &SitePublishRecord, state: &mut PublishState) {
             url: record.url.clone(),
             message: String::new(),
         };
-        state.record_result(&id, last, &[]);
+        state.record_result(&id, last);
     }
 }
 

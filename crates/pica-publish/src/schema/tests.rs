@@ -25,7 +25,6 @@ fn schema() -> ConfigSchema {
             Field::text("force", "label.force")
                 .kind(FieldKind::Flag)
                 .one_shot(),
-            Field::text("token", "label.token").kind(FieldKind::Secret),
         ],
     }
 }
@@ -41,7 +40,6 @@ fn initial_values_hold_only_the_fields_that_have_one() {
     let initial = schema().initial_values();
     assert_eq!(initial.text("theme"), "light");
     assert_eq!(initial.get("name"), None);
-    assert_eq!(initial.get("token"), None);
 }
 
 #[test]
@@ -87,12 +85,6 @@ fn every_error_branch_is_reported_with_the_field_key() {
     assert_eq!(
         schema.validate(&values),
         Err(ConfigError::NotAChoice { key: key("theme") })
-    );
-    let mut values = named("a");
-    values.set_text("token", "ghp_example");
-    assert_eq!(
-        schema.validate(&values),
-        Err(ConfigError::SecretInValues { key: key("token") })
     );
 }
 

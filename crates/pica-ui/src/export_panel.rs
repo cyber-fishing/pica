@@ -10,7 +10,9 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+#[cfg(test)]
+use std::sync::Mutex;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use pica_buffer::Revision;
@@ -166,29 +168,6 @@ pub(crate) struct PendingOverwrite {
     pub output: PathBuf,
 }
 
-#[derive(Default)]
-struct Latch {
-    done: Mutex<bool>,
-    changed: Condvar,
-}
-
-impl Latch {
-    fn open(&self) {
-        if let Ok(mut done) = self.done.lock() {
-            *done = true;
-            self.changed.notify_all();
-        }
-    }
-
-    fn wait(&self, timeout: Duration) {
-        if let Ok(done) = self.done.lock() {
-            let _ = self
-                .changed
-                .wait_timeout_while(done, timeout, |done| !*done);
-        }
-    }
-}
-
 enum WorkerMessage {
     RuntimeChecked {
         generation: u64,
@@ -224,7 +203,6 @@ pub(crate) struct ExportPanel {
     tx: mpsc::Sender<WorkerMessage>,
     rx: mpsc::Receiver<WorkerMessage>,
     waker: Option<Waker>,
-    finished: Option<Arc<Latch>>,
 }
 
 impl Default for ExportPanel {
@@ -269,7 +247,6 @@ impl ExportPanel {
             tx,
             rx,
             waker: None,
-            finished: None,
         }
     }
 
@@ -278,31 +255,10 @@ impl ExportPanel {
         self.waker = Some(waker);
     }
 
-    /// Replaces the export environment and resets cached verification state.
-    pub(crate) fn set_environment(&mut self, environment: Arc<dyn ExportEnvironment>) {
-        self.environment = environment;
-        self.check_started = false;
-        if self.open && !self.retired {
-            self.verify_runtime(false);
-        }
-    }
-
-    /// Shared handle to this panel's export environment.
-    #[must_use]
-    pub(crate) fn environment(&self) -> Arc<dyn ExportEnvironment> {
-        Arc::clone(&self.environment)
-    }
-
     /// Whether the panel UI is currently open.
     #[must_use]
     pub(crate) fn is_open(&self) -> bool {
         self.open
-    }
-
-    /// Whether the panel was retired because `document_export` was disabled.
-    #[must_use]
-    pub(crate) fn is_retired(&self) -> bool {
-        self.retired
     }
 
     /// Opens the Export panel for `target` and verifies the runtime if not yet checked.
@@ -339,18 +295,6 @@ impl ExportPanel {
         let next = default_output_for(&target, &self.options);
         self.set_output_internal(next);
         self.target = target;
-    }
-
-    /// Current target state.
-    #[must_use]
-    pub(crate) fn target(&self) -> &TargetState {
-        &self.target
-    }
-
-    /// Current export options.
-    #[must_use]
-    pub(crate) fn options(&self) -> ExportOptions {
-        self.options
     }
 
     /// Currently selected target format.
@@ -402,12 +346,6 @@ impl ExportPanel {
     #[must_use]
     pub(crate) fn is_running(&self) -> bool {
         self.state.is_running()
-    }
-
-    /// Most recent successful [`ExportReport`], if any.
-    #[must_use]
-    pub(crate) fn last_report(&self) -> Option<&ExportReport> {
-        self.last_report.as_ref()
     }
 
     /// Pending overwrite confirmation prompt, if awaiting user approval.
@@ -557,14 +495,6 @@ impl ExportPanel {
         self.state.cancel();
     }
 
-    /// Cancels the running export and waits up to `timeout` for its worker to exit.
-    pub(crate) fn cancel_and_wait(&mut self, timeout: Duration) {
-        self.state.cancel();
-        if let Some(finished) = &self.finished {
-            finished.wait(timeout);
-        }
-    }
-
     /// Drains background worker messages on the UI thread, emitting at most one
     /// [`ExportTerminalEvent`] per submitted export run.
     pub(crate) fn poll(&mut self) -> ExportPoll {
@@ -583,7 +513,6 @@ impl ExportPanel {
                 }
                 WorkerMessage::Finished { generation, result } => {
                     if self.state.finish_run(generation, result) {
-                        self.finished = None;
                         out.changed = true;
                         if let Some(event) = self.record_terminal_event() {
                             out.events.push(event);
@@ -687,8 +616,6 @@ impl ExportPanel {
         let Some((generation, cancel)) = self.state.begin_run(target.name(), job.revision) else {
             return false;
         };
-        let finished = Arc::new(Latch::default());
-        self.finished = Some(Arc::clone(&finished));
         let environment = Arc::clone(&self.environment);
         let tx = self.tx.clone();
         let waker = self.waker.clone();
@@ -704,7 +631,6 @@ impl ExportPanel {
                     wake();
                 }
             });
-            finished.open();
             if tx
                 .send(WorkerMessage::Finished { generation, result })
                 .is_ok()
@@ -714,9 +640,6 @@ impl ExportPanel {
             }
         });
         if let Err(error) = spawned {
-            if let Some(latch) = self.finished.take() {
-                latch.open();
-            }
             let _ = self.tx.send(WorkerMessage::Finished {
                 generation,
                 result: Err(ExportError::Io {

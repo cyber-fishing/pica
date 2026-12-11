@@ -22,8 +22,6 @@ use pica_sync::{
     RepoSecrets, RestoreReport, SecretSlot, SnapshotManifest, SyncCredentialStore, SyncEngine,
     SyncRepoConfig, SyncReport, open_backend, sha256_hex,
 };
-#[cfg(test)]
-use rune::ScrollSpec;
 use rune::task::spawn;
 use rune::{
     Color, Cursor, El, FileDialogOptions, Icon, TextEdit, TextStyle, Tx, Waker, col, icon, row,
@@ -34,10 +32,6 @@ use secrecy::SecretString;
 
 use crate::i18n::{text as tr_text, tr};
 use crate::theme::WorkbenchTheme;
-
-/// Stable root key for headless tests and layout audits.
-#[cfg(test)]
-pub(crate) const SYNC_SIDEBAR_KEY: &str = "sync-sidebar";
 
 static ICON_CLOUD_SYNC: Icon = Icon {
     name: "pica-sync-cloud",
@@ -1313,155 +1307,6 @@ pub(crate) fn settings_card_view<S: 'static>(
         .fill(theme.paper)
         .border(1.0, theme.rule)
         .child(content)
-}
-
-/// Renders the native Rune Backup & Sync sidebar panel.
-#[cfg(test)]
-#[allow(dead_code)]
-pub(crate) fn view<S: 'static>(
-    panel: &SyncPanelState,
-    theme: WorkbenchTheme,
-    lens: impl Fn(&mut S) -> &mut SyncPanelState + Clone + 'static,
-) -> El {
-    let kit = theme.kit();
-    let busy = panel.busy.is_some();
-
-    let mut header_actions = row().gap(4.0).items_center();
-    if panel.config.is_some() && !panel.editing_config {
-        let l_ref = lens.clone();
-        header_actions = header_actions
-            .child(
-                row()
-                    .key("sync-refresh-btn")
-                    .role("button")
-                    .label(tr("sync.refresh"))
-                    .focusable(true)
-                    .size(24.0, 24.0)
-                    .center()
-                    .radius(5.0)
-                    .hover(theme.hover)
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut S| l_ref(s).refresh())
-                    .child(icon(&ICON_REFRESH, 13.0).color(theme.muted).a11y_hidden()),
-            )
-            .child({
-                let l_cfg = lens.clone();
-                row()
-                    .key("sync-edit-config-btn")
-                    .role("button")
-                    .label(tr("sync.configure"))
-                    .focusable(true)
-                    .size(24.0, 24.0)
-                    .center()
-                    .radius(5.0)
-                    .hover(theme.hover)
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut S| {
-                        let p = l_cfg(s);
-                        if let Some(cfg) = p.config.clone() {
-                            p.populate_form_from_config(&cfg);
-                        }
-                        p.editing_config = true;
-                    })
-                    .child(icon(&ICON_SLIDERS, 13.0).color(theme.muted).a11y_hidden())
-            });
-    }
-
-    let header = row()
-        .key("sync-panel-header")
-        .w_full()
-        .px(12.0)
-        .py(9.0)
-        .items_center()
-        .justify_between()
-        .child(
-            row()
-                .gap(6.0)
-                .items_center()
-                .child(icon(&ICON_CLOUD_SYNC, 14.0).color(theme.accent))
-                .child(
-                    text(tr("sync.panel"))
-                        .font(TextStyle::new(12.5, 600.0).lh(17.0))
-                        .color(theme.ink),
-                ),
-        )
-        .child(header_actions);
-
-    let mut content = col().w_full().px(12.0).pb(16.0).gap(10.0);
-
-    if let Some(op) = panel.busy {
-        let label_key = match op {
-            SyncOpKind::Refresh => "sync.busy_refresh",
-            SyncOpKind::TestConnection => "sync.busy_test",
-            SyncOpKind::Backup => "sync.busy_backup",
-            SyncOpKind::Sync => "sync.busy_sync",
-            SyncOpKind::Restore => "sync.busy_restore",
-            SyncOpKind::Gc => "sync.busy_gc",
-        };
-        content = content.child(
-            col()
-                .key("sync-busy-banner")
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .radius(6.0)
-                .fill(theme.accent.alpha(if theme.dark { 0.14 } else { 0.10 }))
-                .child(
-                    text(tr(label_key))
-                        .w_full()
-                        .min_w(0.0)
-                        .font(theme.detail)
-                        .color(theme.ink)
-                        .wrap_anywhere(),
-                ),
-        );
-    }
-
-    if let Some((is_error, msg)) = &panel.notice {
-        let tint = if *is_error { theme.error } else { theme.saved };
-        content = content.child(
-            col()
-                .key("sync-notice-banner")
-                .w_full()
-                .min_w(0.0)
-                .px(10.0)
-                .py(7.0)
-                .radius(6.0)
-                .fill(tint.alpha(if theme.dark { 0.14 } else { 0.10 }))
-                .child(
-                    text(msg.clone())
-                        .w_full()
-                        .min_w(0.0)
-                        .font(theme.detail)
-                        .color(tint)
-                        .wrap_anywhere(),
-                ),
-        );
-    }
-
-    if panel.config.is_none() || panel.editing_config {
-        content = content.child(config_form_view(panel, theme, &kit, busy, lens));
-    } else if let Some(cfg) = &panel.config {
-        content = content.child(dashboard_view(panel, cfg, theme, &kit, busy, lens));
-    }
-
-    col()
-        .key(SYNC_SIDEBAR_KEY)
-        .w_full()
-        .h_full()
-        .min_h(0.0)
-        .fill(theme.canvas)
-        .child(header)
-        .child(
-            col()
-                .key("sync-sidebar-scroll")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(content),
-        )
 }
 
 fn config_form_view<S: 'static>(

@@ -85,15 +85,11 @@ pub struct SyntaxColors {
     /// Structural Markdown delimiters (`#`, `*`, `` ` ``, `>`).
     pub syntax_delimiter: Color,
     /// Heading ink.
-    #[allow(dead_code)]
     pub heading: Color,
     /// Link text and URL accent.
     pub link: Color,
     /// Inline / fenced code text.
     pub code: Color,
-    /// Frontmatter key/value tint.
-    #[allow(dead_code)]
-    pub frontmatter: Color,
     /// Comment color.
     pub comment: Color,
     /// Keyword color.
@@ -123,7 +119,6 @@ impl SyntaxColors {
                 heading: oklch(0.855, 0.007, 252.0),
                 link: oklch(0.73, 0.105, 252.0),
                 code: oklch(0.76, 0.082, 26.0),
-                frontmatter: oklch(0.72, 0.068, 288.0),
                 comment: oklch(0.59, 0.012, 255.0),
                 keyword: oklch(0.74, 0.105, 298.0),
                 string: oklch(0.76, 0.082, 76.0),
@@ -139,7 +134,6 @@ impl SyntaxColors {
                 heading: oklch(0.22, 0.016, 255.0),
                 link: oklch(0.47, 0.140, 254.0),
                 code: oklch(0.47, 0.125, 24.0),
-                frontmatter: oklch(0.46, 0.100, 288.0),
                 comment: oklch(0.52, 0.015, 255.0),
                 keyword: oklch(0.45, 0.155, 298.0),
                 string: oklch(0.47, 0.120, 68.0),

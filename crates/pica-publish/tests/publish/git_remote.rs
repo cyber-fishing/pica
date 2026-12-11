@@ -6,8 +6,8 @@ use std::process::Command;
 use std::sync::Arc;
 
 use pica_publish::{
-    ConfigError, ConfigValues, GitRemoteTarget, MemoryCredentials, NoProgress, Notice, Outcome,
-    PublishError, PublishPlan, PublishService, PublishTarget, SiteRequest,
+    ConfigError, ConfigValues, GitRemoteTarget, NoProgress, Notice, Outcome, PublishError,
+    PublishPlan, PublishService, PublishTarget, SiteRequest,
 };
 
 use super::common::{FakeBlog, cancellation, context, service};
@@ -36,7 +36,7 @@ fn bare_remote() -> tempfile::TempDir {
 
 fn services(root: &Path) -> PublishService {
     let (blog, _) = FakeBlog::new();
-    service(root, blog, Arc::new(MemoryCredentials::new()))
+    service(root, blog)
 }
 
 fn values(remote: &Path) -> ConfigValues {
@@ -182,7 +182,7 @@ fn only_a_confirmed_publish_creates_the_branch_and_it_is_remembered_without_the_
             .expect("publish");
         assert_eq!(receipt.outcome, Outcome::Published);
         assert_eq!(receipt.url.as_deref(), Some("https://example.org/notes/"));
-        assert!(receipt.notes.is_empty());
+        assert!(!receipt.not_remembered);
         assert!(git_ok(remote.path(), &["show-ref", "--verify", branch]));
 
         assert!(
@@ -276,13 +276,12 @@ fn a_plan_from_another_target_is_not_published_by_the_git_remote() {
         let mut planned = plan(&service, &values(remote.path()));
         planned.kind = "fake-blog";
         let target = GitRemoteTarget;
-        let context = context(root.path(), Arc::new(MemoryCredentials::new()));
+        let context = context(root.path());
         let cancel = cancellation();
         let run = pica_publish::Run {
             context: &context,
             cancel: &cancel,
             progress: &NoProgress,
-            notes: &pica_publish::NoteMap::new(),
         };
         assert!(matches!(
             target.publish(&run, &planned),

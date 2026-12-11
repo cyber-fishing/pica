@@ -19,7 +19,7 @@ use pica_buffer::{BufferOffset, Revision, Transaction};
 use pica_editor::{DocumentSession, SessionError};
 use pica_markdown::{
     CodeAction, Diagnostic, DiagnosticCode, DiagnosticSeverity, LintConfig, LintFixError,
-    diagnostics_with_lints, preferred_lint_edits,
+    diagnostics_with_lints,
 };
 use pica_workbench::PanelGate;
 use pica_workspace::{
@@ -28,8 +28,7 @@ use pica_workspace::{
     safe_workspace_fix_edits,
 };
 use rune::{
-    Color, Cursor, El, GrowthSpec, Latest, ScrollSpec, TextStyle, Tx, Waker, col, el, row, spacer,
-    text,
+    Cursor, El, GrowthSpec, Latest, ScrollSpec, TextStyle, Tx, Waker, col, el, row, spacer, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, Loader, ScrollBar as _,
@@ -329,23 +328,6 @@ fn prepare_quickfix(
     })
 }
 
-fn prepare_lint_fixes(
-    document: &DocumentSession,
-    config: &LintConfig,
-    expected: Revision,
-) -> Result<(Transaction, Revision), QuickFixError> {
-    let current = document.revision();
-    if current != expected {
-        return Err(QuickFixError::Stale { expected, current });
-    }
-    let set = diagnostics_with_lints(document.syntax(), document.text(), config);
-    let edits = preferred_lint_edits(&set)?;
-    if edits.is_empty() {
-        return Err(QuickFixError::ActionUnavailable);
-    }
-    Ok((Transaction::new(edits), current))
-}
-
 /// Top-level block threshold above which full active-document lint & resource
 /// checks run asynchronously off the UI thread via `AnalysisSnapshot`.
 const ASYNC_ACTIVE_DIAG_THRESHOLD: usize = 64;
@@ -474,12 +456,6 @@ impl ProblemsState {
         self.active_scan.set_waker(waker);
     }
 
-    /// Whether the `markdown_checks` plugin is currently active.
-    #[must_use]
-    pub(crate) fn is_enabled(&self) -> bool {
-        self.enabled
-    }
-
     /// Updates plugin activation; disabling immediately cancels scans and clears caches.
     pub(crate) fn set_enabled(&mut self, enabled: bool) {
         if self.enabled != enabled {
@@ -513,13 +489,8 @@ impl ProblemsState {
             && self.scan_cancel.is_none()
     }
 
-    /// Whether the Problems page is currently visible on screen.
-    #[must_use]
-    pub(crate) fn is_visible(&self) -> bool {
-        self.gate.is_visible()
-    }
-
     /// Number of times active-document diagnostics were recomputed via [`PanelGate`].
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn rebuilds(&self) -> usize {
         self.gate.runs()
@@ -745,12 +716,6 @@ impl ProblemsState {
         self.last_fix = None;
     }
 
-    /// Latest QuickFix or scan error message.
-    #[must_use]
-    pub(crate) fn error(&self) -> Option<&str> {
-        self.error.as_deref()
-    }
-
     /// Whether a debounced or active background workspace scan is pending.
     #[must_use]
     pub(crate) fn is_scanning(&self) -> bool {
@@ -767,6 +732,7 @@ impl ProblemsState {
     }
 
     /// Number of flattened virtual rows currently projected for [`El::virtual_rows`].
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn display_row_count(&self) -> usize {
         self.display_rows.len()
@@ -827,6 +793,7 @@ impl ProblemsState {
     }
 
     /// Runs a synchronous workspace scan immediately (useful for deterministic tests).
+    #[cfg(test)]
     pub(crate) fn scan_workspace_sync(&mut self, workspace: &WorkspaceSession) {
         if !self.enabled {
             return;
@@ -996,7 +963,7 @@ impl ProblemsState {
     }
 
     /// Applies one revision-guarded QuickFix to the focused document in `workspace`.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn apply_active_quickfix_in(
         &mut self,
         workspace: &mut WorkspaceSession,
@@ -1016,7 +983,7 @@ impl ProblemsState {
 
     /// Applies one revision-guarded QuickFix directly to `document`.
     /// Rejects with [`QuickFixError::Stale`] if `document.revision()` moved.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn apply_active_quickfix(
         &mut self,
         document: &mut DocumentSession,
@@ -1077,40 +1044,8 @@ impl ProblemsState {
         ))
     }
 
-    /// Applies all preferred active-document lint fixes as one atomic transaction.
-    pub(crate) fn apply_active_lint_fixes(
-        &mut self,
-        document: &mut DocumentSession,
-        lint_config: &LintConfig,
-    ) -> Result<Revision, QuickFixError> {
-        if !self.enabled {
-            return Err(QuickFixError::ActionUnavailable);
-        }
-        let expected = self
-            .active_revision
-            .ok_or(QuickFixError::ActionUnavailable)?;
-        let (transaction, revision) = match prepare_lint_fixes(document, lint_config, expected) {
-            Ok(p) => p,
-            Err(error) => {
-                self.error = Some(error.to_string());
-                return Err(error);
-            }
-        };
-        let tx = transaction.with_undo_policy(pica_buffer::UndoPolicy::Boundary);
-        let committed = document
-            .commit(
-                None,
-                &tx,
-                Some(revision),
-                crate::state::monotonic_now_timestamp(),
-            )
-            .map_err(QuickFixError::from)?;
-        document.break_undo_step();
-        self.error = None;
-        Ok(committed.revision)
-    }
-
     /// Applies one current structured [`CodeAction`] to any scanned open or disk-only file.
+    #[cfg(test)]
     pub(crate) fn apply_workspace_quickfix(
         &mut self,
         file_index: usize,
@@ -1197,18 +1132,6 @@ impl ProblemsState {
         (Some(result), actions)
     }
 
-    /// Applies all safe fixes to one scanned file independently.
-    pub(crate) fn apply_workspace_file_fixes(
-        &mut self,
-        file_index: usize,
-        workspace: &mut WorkspaceSession,
-    ) -> (
-        Option<Result<WorkspaceFixOutcome, WorkspaceFixError>>,
-        Vec<ProblemsAction>,
-    ) {
-        self.apply_workspace_file_fixes_with_read_only(file_index, workspace, &BTreeSet::new())
-    }
-
     fn apply_workspace_file_fixes_with_read_only(
         &mut self,
         file_index: usize,
@@ -1265,6 +1188,7 @@ impl ProblemsState {
     }
 
     /// Applies all safe fixes independently across every fixable scanned file ("Fix All Safe Issues").
+    #[cfg(test)]
     pub(crate) fn apply_all_safe_fixes(
         &mut self,
         workspace: &mut WorkspaceSession,
@@ -1331,7 +1255,7 @@ impl ProblemsState {
     }
 
     /// Executes a UI [`ProblemsCommand`] and returns any resulting host [`ProblemsAction`]s.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn handle_command(
         &mut self,
         command: ProblemsCommand,
@@ -2206,17 +2130,6 @@ fn severity_badge(severity: DiagnosticSeverity) -> (String, BadgeVariant) {
         DiagnosticSeverity::Error => (tr("problems.severity_error"), BadgeVariant::Danger),
         DiagnosticSeverity::Warning => (tr("problems.severity_warning"), BadgeVariant::Warning),
         DiagnosticSeverity::Info => (tr("problems.severity_info"), BadgeVariant::Subtle),
-    }
-}
-
-/// Severity tint helper for status-bar and external badge consumers.
-#[allow(dead_code)]
-#[must_use]
-pub(crate) fn severity_color(severity: DiagnosticSeverity, theme: WorkbenchTheme) -> Color {
-    match severity {
-        DiagnosticSeverity::Error => theme.error,
-        DiagnosticSeverity::Warning => theme.warning,
-        DiagnosticSeverity::Info => theme.info,
     }
 }
 

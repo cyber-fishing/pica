@@ -8,7 +8,6 @@ use crate::cancel::Cancellation;
 use crate::error::PublishError;
 use crate::schema::ConfigSchema;
 use crate::service::PublishContext;
-use crate::state::NoteMap;
 use crate::values::ConfigValues;
 
 /// Which themes a target can show.
@@ -25,8 +24,6 @@ pub enum ThemeSupport {
 pub struct Capabilities {
     /// It publishes the whole workspace as one site.
     pub whole_site: bool,
-    /// It publishes a single note.
-    pub single_note: bool,
     /// A later publish updates what is there instead of creating it again.
     pub can_update: bool,
     /// It uploads images and attachments to the target.
@@ -80,8 +77,6 @@ pub struct Run<'a> {
     pub cancel: &'a Cancellation,
     /// Where progress goes.
     pub progress: &'a dyn ProgressSink,
-    /// What is already published from this workspace to this target.
-    pub notes: &'a NoteMap,
 }
 
 /// Something worth telling the user about a preview.
@@ -185,25 +180,6 @@ pub enum Outcome {
     Published,
 }
 
-/// A remote item and the note it came from.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RemoteItem {
-    /// The note's workspace path, or `None` for a whole site.
-    pub note: Option<String>,
-    /// The target's id for it.
-    pub remote_id: String,
-    /// Its address.
-    pub url: Option<String>,
-}
-
-/// Something to tell the user that does not make the publish fail.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReceiptNote {
-    /// The destination was published, but the settings or the result could not
-    /// be remembered for next time.
-    NotRemembered,
-}
-
 /// The result of a publish.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Receipt {
@@ -213,10 +189,9 @@ pub struct Receipt {
     pub url: Option<String>,
     /// A short identifier of the result, such as a commit.
     pub detail: Option<String>,
-    /// The remote ids that were created or updated.
-    pub items: Vec<RemoteItem>,
-    /// Anything to tell the user.
-    pub notes: Vec<ReceiptNote>,
+    /// Set when the destination was published, but the settings or result could
+    /// not be remembered in `.pica-publish/state.json` for next time.
+    pub not_remembered: bool,
 }
 
 /// A place Pica can publish to. Adding a destination means implementing this and

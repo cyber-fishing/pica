@@ -3,9 +3,7 @@
 
 use std::sync::{Arc, Barrier};
 
-use pica_publish::{
-    ConfigError, ConfigValues, MemoryCredentials, PublishError, Registry, StateStore,
-};
+use pica_publish::{ConfigError, ConfigValues, PublishError, Registry, StateStore};
 use pica_workspace::WorkspaceConfig;
 
 use super::common::{FakeBlog, blog_values, service};
@@ -16,7 +14,7 @@ fn concurrent_publishes_never_lose_a_remembered_target() {
     for round in 0..25 {
         let root = tempfile::tempdir().expect("workspace");
         let (blog, _) = FakeBlog::new();
-        let service = service(root.path(), blog, Arc::new(MemoryCredentials::new()));
+        let service = service(root.path(), blog);
         let barrier = Arc::new(Barrier::new(WRITERS));
         let writers: Vec<_> = (0..WRITERS)
             .map(|writer| {

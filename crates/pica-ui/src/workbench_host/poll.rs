@@ -1143,10 +1143,8 @@ pub(crate) fn poll_all(
         deferred_publish_actions.extend(window.sub.publish_wizard.take_actions());
         for notice in window.sub.publish_wizard.take_notices() {
             let severity = match notice.kind {
-                PublishNoticeKind::Info => ToastSeverity::Info,
                 PublishNoticeKind::Success => ToastSeverity::Success,
                 PublishNoticeKind::Warning => ToastSeverity::Warning,
-                PublishNoticeKind::Error => ToastSeverity::Error,
             };
             deferred_toasts.push(ToastItem {
                 severity,

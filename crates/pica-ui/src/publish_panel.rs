@@ -3,9 +3,7 @@
 //! Targets come strictly from [`pica_publish::Registry`]. Stored records in
 //! `.pica-publish/state.json` are untrusted: every target is validated and
 //! titled through [`Registry::restore`], one-shot and advanced flags reset on
-//! load, URLs pass [`is_site_link`], and [`FieldKind::Secret`] inputs live
-//! exclusively in [`pica_publish::CredentialStore`] (`MemoryCredentials`) and
-//! never enter [`ConfigValues`] or `.pica-publish/state.json`.
+//! load, and URLs pass [`is_site_link`].
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
@@ -15,8 +13,8 @@ use pica_export::{SiteBuildProgress, SiteIssue, SiteIssueKind};
 use pica_publish::{
     Cancellation, Choice, ConfigError, ConfigSchema, ConfigValues, FailureKind, Field, FieldKind,
     GITHUB_PAGES_KIND, LastResult, Line, Notice, Outcome, Preview, ProgressSink, PublishError,
-    PublishPlan, PublishService, Receipt, ReceiptNote, Registry, Restored, StateStore, Step,
-    TargetId, TargetRecord,
+    PublishPlan, PublishService, Receipt, Registry, Restored, StateStore, Step, TargetId,
+    TargetRecord,
 };
 use pica_workspace::WorkspaceConfig;
 use rune::task::spawn;
@@ -25,7 +23,6 @@ use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, CopyButton, CopyButtonState,
     Dialog, Progress, SegmentedControl, TextInput,
 };
-use secrecy::SecretString;
 
 use crate::i18n;
 use crate::theme::WorkbenchTheme;
@@ -229,10 +226,8 @@ pub(crate) enum PublishHostAction {
 /// Severity for user notifications emitted by the publish wizard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PublishNoticeKind {
-    Info,
     Success,
     Warning,
-    Error,
 }
 
 /// Toast notification emitted after publish completion or errors.
@@ -375,6 +370,7 @@ impl PublishSidebarState {
     }
 
     /// Synchronous reload helper (useful in deterministic unit tests).
+    #[cfg(test)]
     pub(crate) fn refresh_sync(&mut self) {
         self.load = match self.store.load() {
             Ok(state) => SidebarLoad::Ready(
@@ -417,19 +413,12 @@ impl PublishSidebarState {
         });
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn targets(&self) -> Option<&[TargetRow]> {
         match &self.load {
             SidebarLoad::Ready(rows) => Some(rows),
             SidebarLoad::Idle | SidebarLoad::Loading | SidebarLoad::Failed(_) => None,
-        }
-    }
-
-    #[must_use]
-    pub(crate) fn failure(&self) -> Option<&str> {
-        match &self.load {
-            SidebarLoad::Failed(msg) => Some(msg),
-            SidebarLoad::Idle | SidebarLoad::Loading | SidebarLoad::Ready(_) => None,
         }
     }
 
@@ -749,9 +738,7 @@ impl PublishSidebarState {
 // ---------------------------------------------------------------------------
 
 enum FormFieldValue {
-    Text(TextEdit),
-    /// Held in memory only; persisted strictly to [`CredentialStore`], never [`ConfigValues`].
-    Secret(TextEdit),
+    Text(Box<TextEdit>),
     Choice(&'static [Choice], usize),
     Flag(bool),
 }
@@ -769,8 +756,7 @@ pub(crate) struct SchemaFormState {
 }
 
 impl SchemaFormState {
-    /// Builds form controls for every field in `schema`, seeded from `values`
-    /// (secret fields start empty and are never read from `ConfigValues`).
+    /// Builds form controls for every field in `schema`, seeded from `values`.
     #[must_use]
     pub(crate) fn new(schema: &ConfigSchema, values: &ConfigValues) -> Self {
         let entries = schema
@@ -779,9 +765,8 @@ impl SchemaFormState {
             .map(|field| {
                 let value = match field.kind {
                     FieldKind::Text | FieldKind::Url => {
-                        FormFieldValue::Text(TextEdit::new(values.text(field.key)))
+                        FormFieldValue::Text(Box::new(TextEdit::new(values.text(field.key))))
                     }
-                    FieldKind::Secret => FormFieldValue::Secret(TextEdit::default()),
                     FieldKind::Choice(choices) => {
                         let selected = choices
                             .iter()
@@ -804,7 +789,7 @@ impl SchemaFormState {
         }
     }
 
-    /// Collects non-secret settings as [`ConfigValues`]. Secrets are NEVER included.
+    /// Collects settings as [`ConfigValues`].
     #[must_use]
     pub(crate) fn config_values(&self) -> ConfigValues {
         let mut values = ConfigValues::new();
@@ -813,7 +798,6 @@ impl SchemaFormState {
                 FormFieldValue::Text(edit) => {
                     values.set_text(entry.field.key, edit.text.trim());
                 }
-                FormFieldValue::Secret(_) => {}
                 FormFieldValue::Choice(choices, idx) => {
                     if let Some(choice) = choices.get(*idx) {
                         values.set_text(entry.field.key, choice.value);
@@ -825,66 +809,9 @@ impl SchemaFormState {
         values
     }
 
-    /// Collects entered secrets as `(field_key, SecretString)` pairs for [`CredentialStore`].
-    #[must_use]
-    pub(crate) fn secret_entries(&self) -> Vec<(&'static str, SecretString)> {
-        let mut out = Vec::new();
-        for entry in &self.entries {
-            if let FormFieldValue::Secret(edit) = &entry.value {
-                let trimmed = edit.text.trim();
-                if !trimmed.is_empty() {
-                    out.push((entry.field.key, SecretString::from(trimmed.to_owned())));
-                }
-            }
-        }
-        out
-    }
-
-    /// Validates non-secret fields via [`ConfigSchema::validate`] and verifies required secrets
-    /// are either typed or already present in `credentials`.
-    pub(crate) fn validate(
-        &self,
-        target_kind: &str,
-        credentials: &dyn pica_publish::CredentialStore,
-    ) -> Result<ConfigValues, ConfigError> {
-        let checked = self.schema.validate(&self.config_values())?;
-        for entry in &self.entries {
-            if entry.field.kind == FieldKind::Secret && entry.field.required {
-                let typed = matches!(&entry.value, FormFieldValue::Secret(edit) if !edit.text.trim().is_empty());
-                let stored = credentials
-                    .get(target_kind, entry.field.key)
-                    .ok()
-                    .flatten()
-                    .is_some();
-                if !typed && !stored {
-                    return Err(ConfigError::Missing {
-                        key: entry.field.key.to_owned(),
-                    });
-                }
-            }
-        }
-        Ok(checked)
-    }
-
-    /// Persists entered secrets strictly into `credentials` (never `.pica-publish/state.json`).
-    pub(crate) fn persist_secrets(
-        &self,
-        target_kind: &str,
-        credentials: &dyn pica_publish::CredentialStore,
-    ) -> Result<(), pica_publish::CredentialError> {
-        for (key, secret) in self.secret_entries() {
-            credentials.set(target_kind, key, secret)?;
-        }
-        Ok(())
-    }
-
-    /// Clears all in-memory secret input buffers.
-    pub(crate) fn clear_secrets(&mut self) {
-        for entry in &mut self.entries {
-            if let FormFieldValue::Secret(edit) = &mut entry.value {
-                *edit = TextEdit::default();
-            }
-        }
+    /// Validates fields via [`ConfigSchema::validate`].
+    pub(crate) fn validate(&self) -> Result<ConfigValues, ConfigError> {
+        self.schema.validate(&self.config_values())
     }
 
     /// Resets one-shot flags (such as "replace branch history").
@@ -928,15 +855,13 @@ impl SchemaFormState {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn set_text_value(&mut self, key: &str, text: &str) {
         for entry in &mut self.entries {
-            if entry.field.key == key {
-                match &mut entry.value {
-                    FormFieldValue::Text(edit) | FormFieldValue::Secret(edit) => {
-                        *edit = TextEdit::new(text);
-                    }
-                    _ => {}
-                }
+            if entry.field.key == key
+                && let FormFieldValue::Text(edit) = &mut entry.value
+            {
+                **edit = TextEdit::new(text);
             }
         }
     }
@@ -947,7 +872,7 @@ impl SchemaFormState {
                 return None;
             }
             match &mut entry.value {
-                FormFieldValue::Text(edit) | FormFieldValue::Secret(edit) => Some(edit),
+                FormFieldValue::Text(edit) => Some(edit.as_mut()),
                 _ => None,
             }
         })
@@ -1112,6 +1037,7 @@ impl PublishWizardState {
         self.waker = Some(waker);
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn is_open(&self) -> bool {
         self.open
@@ -1129,21 +1055,19 @@ impl PublishWizardState {
         !self.is_busy()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn step(&self) -> &WizardStep {
         &self.step
     }
 
-    #[must_use]
-    pub(crate) fn form(&self) -> Option<&SchemaFormState> {
-        self.form.as_ref()
-    }
-
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn form_mut(&mut self) -> Option<&mut SchemaFormState> {
         self.form.as_mut()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn error(&self) -> Option<&PublishError> {
         self.error.as_ref()
@@ -1194,9 +1118,6 @@ impl PublishWizardState {
     }
 
     fn force_close(&mut self) {
-        if let Some(form) = self.form.as_mut() {
-            form.clear_secrets();
-        }
         self.open = false;
         self.error = None;
         self.disclosed = [0; 4];
@@ -1248,7 +1169,7 @@ impl PublishWizardState {
         let (Some(service), Some(kind)) = (self.service.clone(), self.kind.clone()) else {
             return;
         };
-        let values = match self.prepare_form_submission(&service, &kind) {
+        let values = match self.prepare_form_submission() {
             Ok(values) => values,
             Err(err) => {
                 self.error = Some(err);
@@ -1278,7 +1199,7 @@ impl PublishWizardState {
         };
         let values = match &self.step {
             WizardStep::OfflinePreview(preview) => preview.values.clone(),
-            _ => match self.prepare_form_submission(&service, &kind) {
+            _ => match self.prepare_form_submission() {
                 Ok(values) => values,
                 Err(err) => {
                     self.error = Some(err);
@@ -1336,18 +1257,11 @@ impl PublishWizardState {
         });
     }
 
-    fn prepare_form_submission(
-        &self,
-        service: &PublishService,
-        kind: &str,
-    ) -> Result<ConfigValues, PublishError> {
+    fn prepare_form_submission(&self) -> Result<ConfigValues, PublishError> {
         let Some(form) = self.form.as_ref() else {
             return Ok(ConfigValues::new());
         };
-        let values = form.validate(kind, service.context().credentials.as_ref())?;
-        form.persist_secrets(kind, service.context().credentials.as_ref())
-            .map_err(|err| PublishError::Temporary(std::io::Error::other(err)))?;
-        Ok(values)
+        Ok(form.validate()?)
     }
 
     fn begin_pending(
@@ -1474,12 +1388,11 @@ impl PublishWizardState {
                     self.error = None;
                     if let Some(form) = self.form.as_mut() {
                         form.clear_one_shots();
-                        form.clear_secrets();
                     }
                     let valid_url = receipt.url.clone().filter(|u| is_site_link(u));
                     let msg = if receipt.outcome == Outcome::NothingToPublish {
                         i18n::tr("site_publish.up_to_date")
-                    } else if receipt.notes.contains(&ReceiptNote::NotRemembered) {
+                    } else if receipt.not_remembered {
                         i18n::tr("site_publish.save_failed")
                     } else {
                         valid_url
@@ -1487,7 +1400,7 @@ impl PublishWizardState {
                             .unwrap_or_else(|| i18n::tr("tasks.succeeded"))
                     };
                     self.notices.push(PublishNotice {
-                        kind: if receipt.notes.contains(&ReceiptNote::NotRemembered) {
+                        kind: if receipt.not_remembered {
                             PublishNoticeKind::Warning
                         } else {
                             PublishNoticeKind::Success
@@ -1886,7 +1799,7 @@ impl PublishWizardState {
                         .description(crate::text_bounds::soft_break_unbreakable(&summary))
                         .build(&kit),
                 );
-                if receipt.notes.contains(&ReceiptNote::NotRemembered) {
+                if receipt.not_remembered {
                     body = body.child(
                         Callout::warning()
                             .description(i18n::tr("site_publish.save_failed"))
@@ -1944,19 +1857,8 @@ impl PublishWizardState {
                     .gap(4.0)
                     .child(text(label.clone()).font(theme.ui).color(theme.ink))
                     .child(
-                        TextInput::new(edit)
+                        TextInput::new(edit.as_ref())
                             .label(label)
-                            .width(None)
-                            .on_edit(move |s: &mut S| a_field(s).field_edit_mut(key))
-                            .build(&kit),
-                    ),
-                FormFieldValue::Secret(edit) => col()
-                    .gap(4.0)
-                    .child(text(label.clone()).font(theme.ui).color(theme.ink))
-                    .child(
-                        TextInput::new(edit)
-                            .label(label)
-                            .secure()
                             .width(None)
                             .on_edit(move |s: &mut S| a_field(s).field_edit_mut(key))
                             .build(&kit),
@@ -2079,17 +1981,16 @@ mod tests {
     use pica_export::{BundledEnvironment, ExportEnvironment};
     use pica_git::GitConfig;
     use pica_publish::{
-        Capabilities, Changes, CredentialStore, GIT_REMOTE_KIND, Initial, MemoryCredentials,
-        PlanHandle, PublishContext, PublishTarget, Run, ThemeSupport,
+        Capabilities, Changes, GIT_REMOTE_KIND, Initial, PlanHandle, PublishContext, PublishTarget,
+        Run, ThemeSupport,
     };
     use rune::{App, AppSpec, Env};
-    use secrecy::ExposeSecret;
 
     use super::*;
 
     type PublishGate = Arc<(Mutex<bool>, Condvar)>;
 
-    const SECRET_TARGET_KIND: &str = "secret-test-target";
+    const CUSTOM_TARGET_KIND: &str = "custom-test-target";
     const TEST_CHOICES: &[Choice] = &[
         Choice {
             value: "light",
@@ -2101,12 +2002,12 @@ mod tests {
         },
     ];
 
-    struct SecretTestTarget {
+    struct CustomTestTarget {
         replaces_history: bool,
         gate: Option<PublishGate>,
     }
 
-    impl SecretTestTarget {
+    impl CustomTestTarget {
         fn new() -> Self {
             Self {
                 replaces_history: false,
@@ -2115,9 +2016,9 @@ mod tests {
         }
     }
 
-    impl PublishTarget for SecretTestTarget {
+    impl PublishTarget for CustomTestTarget {
         fn kind(&self) -> &'static str {
-            SECRET_TARGET_KIND
+            CUSTOM_TARGET_KIND
         }
         fn name(&self) -> &'static str {
             "publish_center.target_git_remote"
@@ -2125,7 +2026,6 @@ mod tests {
         fn capabilities(&self) -> Capabilities {
             Capabilities {
                 whole_site: true,
-                single_note: false,
                 can_update: true,
                 uploads_media: true,
                 themes: ThemeSupport::Local,
@@ -2139,10 +2039,8 @@ mod tests {
                     Field::text("title", "site_publish.site_title")
                         .required()
                         .initial(Initial::Text("我的文档")),
+                    Field::text("remote", "site_publish.remote").required(),
                     Field::text("url", "site_publish.url").kind(FieldKind::Url),
-                    Field::text("api_token", "site_publish.remote")
-                        .kind(FieldKind::Secret)
-                        .required(),
                     Field::text("theme", "site_publish.theme")
                         .kind(FieldKind::Choice(TEST_CHOICES))
                         .initial(Initial::Text("light")),
@@ -2155,7 +2053,7 @@ mod tests {
             }
         }
         fn describe(&self, values: &ConfigValues) -> String {
-            format!("secret:{}", values.text("title"))
+            format!("custom:{}", values.text("title"))
         }
         fn preview(&self, run: &Run<'_>, values: &ConfigValues) -> Result<Preview, PublishError> {
             run.progress.report(Step::CollectPages);
@@ -2180,11 +2078,11 @@ mod tests {
                     removed: Vec::new(),
                 },
                 replaces_history: self.replaces_history || values.flag("replace"),
-                kind: SECRET_TARGET_KIND,
+                kind: CUSTOM_TARGET_KIND,
                 handle: PlanHandle::new(()),
             })
         }
-        fn publish(&self, run: &Run<'_>, plan: &PublishPlan) -> Result<Receipt, PublishError> {
+        fn publish(&self, run: &Run<'_>, _plan: &PublishPlan) -> Result<Receipt, PublishError> {
             run.progress.report(Step::Upload);
             if let Some(gate) = &self.gate {
                 let (lock, cv) = &**gate;
@@ -2202,25 +2100,11 @@ mod tests {
             if run.cancel.is_cancelled() {
                 return Err(PublishError::Cancelled);
             }
-            assert!(
-                plan.values.get("api_token").is_none(),
-                "secret must never be present in ConfigValues"
-            );
-            let token = run
-                .context
-                .credentials
-                .get(SECRET_TARGET_KIND, "api_token")
-                .unwrap();
-            assert!(
-                token.is_some(),
-                "secret must be readable from CredentialStore"
-            );
             Ok(Receipt {
                 outcome: Outcome::Published,
                 url: Some("https://docs.example.com/笔记/".to_owned()),
                 detail: Some("commit abc123".to_owned()),
-                items: Vec::new(),
-                notes: Vec::new(),
+                not_remembered: false,
             })
         }
     }
@@ -2240,13 +2124,12 @@ mod tests {
     fn test_service(
         root: &std::path::Path,
         extra: Option<Arc<dyn PublishTarget>>,
-    ) -> (PublishService, Arc<MemoryCredentials>) {
+    ) -> PublishService {
         let mut registry = Registry::builtin();
         if let Some(target) = extra {
             registry.register(target).unwrap();
         }
-        let creds = Arc::new(MemoryCredentials::new());
-        let service = PublishService::new(
+        PublishService::new(
             Arc::new(registry),
             PublishContext {
                 root: root.to_path_buf(),
@@ -2254,10 +2137,8 @@ mod tests {
                 environment: Arc::new(BundledEnvironment::installed())
                     as Arc<dyn ExportEnvironment>,
                 git: GitConfig::system(),
-                credentials: Arc::clone(&creds) as Arc<dyn CredentialStore>,
             },
-        );
-        (service, creds)
+        )
     }
 
     #[test]
@@ -2292,7 +2173,6 @@ mod tests {
                         url: Some("javascript:alert(1)".to_owned()),
                         message: "ok".to_owned(),
                     },
-                    &[],
                 );
                 // Invalid stored target (bad theme choice).
                 let mut bad = ConfigValues::new();
@@ -2346,7 +2226,7 @@ mod tests {
     #[test]
     fn guided_github_pages_target_emits_handoff_action_from_step_one() {
         let temp = tempfile::tempdir().unwrap();
-        let (service, _) = test_service(temp.path(), None);
+        let service = test_service(temp.path(), None);
         let mut wizard = PublishWizardState::new();
         wizard.open(service, WizardLaunch::default());
         assert!(matches!(wizard.step(), WizardStep::SelectTarget));
@@ -2360,28 +2240,28 @@ mod tests {
     }
 
     #[test]
-    fn schema_form_validates_all_field_kinds_keeps_secrets_only_in_credentials_and_runs_5_steps() {
+    fn schema_form_validates_all_field_kinds_and_runs_5_steps() {
         let temp = tempfile::tempdir().unwrap();
-        let (service, creds) = test_service(temp.path(), Some(Arc::new(SecretTestTarget::new())));
+        let service = test_service(temp.path(), Some(Arc::new(CustomTestTarget::new())));
         let mut wizard = PublishWizardState::new();
         wizard.open(service, WizardLaunch::default());
 
         // Step 1 -> Step 2
-        wizard.choose_target(SECRET_TARGET_KIND, None);
+        wizard.choose_target(CUSTOM_TARGET_KIND, None);
         assert!(matches!(wizard.step(), WizardStep::ConfigureForm));
 
-        // Missing required secret fails validation before preview.
+        // Missing required field fails validation before preview.
         wizard.start_preview(None);
         assert!(matches!(
             wizard.error(),
-            Some(PublishError::Config(ConfigError::Missing { key })) if key == "api_token"
+            Some(PublishError::Config(ConfigError::Missing { key })) if key == "remote"
         ));
 
         // Invalid URL rejected by schema.
         wizard
             .form_mut()
             .unwrap()
-            .set_text_value("api_token", "tok_super_secret_123");
+            .set_text_value("remote", "https://github.com/octo/site.git");
         wizard
             .form_mut()
             .unwrap()
@@ -2404,24 +2284,6 @@ mod tests {
         wait_wizard(&mut wizard, |w| {
             matches!(w.step(), WizardStep::OfflinePreview(_))
         });
-
-        // Secret stored ONLY in MemoryCredentials, NEVER in ConfigValues or state.json!
-        assert_eq!(
-            creds
-                .get(SECRET_TARGET_KIND, "api_token")
-                .unwrap()
-                .unwrap()
-                .expose_secret(),
-            "tok_super_secret_123"
-        );
-        assert!(
-            wizard
-                .form()
-                .unwrap()
-                .config_values()
-                .get("api_token")
-                .is_none()
-        );
 
         // Step 3 -> Step 4 (Read-only Plan).
         wizard.start_plan();
@@ -2446,26 +2308,22 @@ mod tests {
         ));
         assert!(!wizard.is_busy());
 
-        // Second click runs Step 5 (Confirmed Publish) & persists state.json without the secret.
+        // Second click runs Step 5 (Confirmed Publish) & persists state.json without the one-shot flag.
         wizard.confirm_publish();
         wait_wizard(&mut wizard, |w| {
             matches!(w.step(), WizardStep::Completed(_))
         });
         assert!(wizard.take_actions().iter().any(|a| matches!(
             a,
-            PublishHostAction::TargetPublished { kind, .. } if kind == SECRET_TARGET_KIND
+            PublishHostAction::TargetPublished { kind, .. } if kind == CUSTOM_TARGET_KIND
         )));
 
-        // Verify state.json contains NO secret string and NO one-shot flag!
+        // Verify state.json contains NO one-shot flag!
         let state_file = temp.path().join(".pica-publish/state.json");
         let raw = std::fs::read_to_string(&state_file).unwrap();
         assert!(
-            !raw.contains("tok_super_secret_123"),
-            "secret leaked to state.json!"
-        );
-        assert!(
-            !raw.contains("api_token"),
-            "secret key leaked to state.json!"
+            !raw.contains("\"replace\""),
+            "one-shot flag leaked to state.json!"
         );
     }
 
@@ -2473,18 +2331,18 @@ mod tests {
     fn busy_close_guard_blocks_dismissal_and_cancellation_stops_publish() {
         let temp = tempfile::tempdir().unwrap();
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
-        let target = SecretTestTarget {
+        let target = CustomTestTarget {
             replaces_history: false,
             gate: Some(Arc::clone(&gate)),
         };
-        let (service, _) = test_service(temp.path(), Some(Arc::new(target)));
+        let service = test_service(temp.path(), Some(Arc::new(target)));
         let mut wizard = PublishWizardState::new();
         wizard.open(service, WizardLaunch::default());
-        wizard.choose_target(SECRET_TARGET_KIND, None);
+        wizard.choose_target(CUSTOM_TARGET_KIND, None);
         wizard
             .form_mut()
             .unwrap()
-            .set_text_value("api_token", "secret");
+            .set_text_value("remote", "https://github.com/octo/site.git");
         wizard.start_plan();
         wait_wizard(&mut wizard, |w| {
             matches!(w.step(), WizardStep::ReviewPlan { .. })
@@ -2512,7 +2370,7 @@ mod tests {
             wizard: PublishWizardState,
         }
         let temp = tempfile::tempdir().unwrap();
-        let (service, _) = test_service(temp.path(), Some(Arc::new(SecretTestTarget::new())));
+        let service = test_service(temp.path(), Some(Arc::new(CustomTestTarget::new())));
         let mut sidebar = PublishSidebarState::new(
             temp.path().to_path_buf(),
             WorkspaceConfig::default(),
@@ -2521,7 +2379,7 @@ mod tests {
         sidebar.refresh_sync();
         let mut wizard = PublishWizardState::new();
         wizard.open(service, WizardLaunch::default());
-        wizard.choose_target(SECRET_TARGET_KIND, None);
+        wizard.choose_target(CUSTOM_TARGET_KIND, None);
 
         let mut runtime = App::new(AppSpec::new(
             "publish-panel-smoke",

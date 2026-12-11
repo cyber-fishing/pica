@@ -5,11 +5,9 @@
 //! and scroll anchors through them with [`transform_offset`]
 //! (`docs/architecture.zh-CN.md` §3.1).
 
-use serde::{Deserialize, Serialize};
-
 use crate::bias::Bias;
 use crate::coords::BufferOffset;
-use crate::edit::{EditSpan, InputEdit, TextEdit};
+use crate::edit::{EditSpan, TextEdit};
 
 /// Maps `offset`, a position in the text before `edits`, to the matching
 /// position in the text after them.
@@ -105,55 +103,6 @@ pub(crate) fn map_through_replacement(
         match bias {
             Bias::Left => start,
             Bias::Right => replacement_end,
-        }
-    }
-}
-
-/// A buffer position that remembers which side it sticks to when text is
-/// inserted exactly at it.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-pub struct Anchor {
-    /// The position in the current text.
-    pub offset: BufferOffset,
-    /// How the position resolves when an edit touches it; see
-    /// [`transform_offset`].
-    pub bias: Bias,
-}
-
-impl Anchor {
-    /// Creates an anchor at `offset`.
-    #[must_use]
-    pub const fn new(offset: BufferOffset, bias: Bias) -> Self {
-        Self { offset, bias }
-    }
-
-    /// Returns this anchor mapped through `edits`, keeping its bias.
-    #[must_use]
-    pub fn transform(self, edits: &[TextEdit]) -> Self {
-        Self {
-            offset: transform_offset(self.offset, self.bias, edits),
-            bias: self.bias,
-        }
-    }
-
-    /// Returns this anchor mapped through the change `edit`, keeping its
-    /// bias.
-    #[must_use]
-    pub fn transform_input_edit(self, edit: InputEdit) -> Self {
-        Self {
-            offset: edit.transform_offset(self.offset, self.bias),
-            bias: self.bias,
-        }
-    }
-
-    /// Returns this anchor mapped through `spans`, keeping its bias.
-    #[must_use]
-    pub fn transform_spans(self, spans: &[EditSpan]) -> Self {
-        Self {
-            offset: transform_offset_spans(self.offset, self.bias, spans),
-            bias: self.bias,
         }
     }
 }

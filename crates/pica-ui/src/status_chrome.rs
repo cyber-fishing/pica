@@ -27,8 +27,7 @@ use rune::{
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
-    Spinner, Toast, ToastEffect, ToastEntry, ToastEvent, ToastPage, ToastRegion, ToastStack,
-    glyphs, scrim_tx,
+    Spinner, Toast, ToastEffect, ToastEvent, ToastRegion, ToastStack, glyphs, scrim_tx,
 };
 
 use crate::i18n::{text as i18n_text, tr};
@@ -132,8 +131,6 @@ pub(crate) enum ResultAction {
     OpenDocument(String),
     /// Open the Agent Review Center to inspect pending external Agent edits.
     OpenReview,
-    /// Retry a task of the specified [`TaskKind`].
-    RetryTask(TaskKind),
 }
 
 impl ResultAction {
@@ -145,7 +142,6 @@ impl ResultAction {
             Self::OpenUrl(_) => tr("github.docs_open_site"),
             Self::OpenDocument(_) => tr("status.notice_open_document"),
             Self::OpenReview => tr("status.review_short"),
-            Self::RetryTask(_) => tr("tasks.retry"),
         }
     }
 
@@ -157,7 +153,6 @@ impl ResultAction {
             Self::OpenUrl(_) => &ICON_EXTERNAL_LINK,
             Self::OpenDocument(_) => &glyphs::FILE_TEXT,
             Self::OpenReview => &ICON_BOT,
-            Self::RetryTask(_) => &ICON_REFRESH,
         }
     }
 
@@ -170,7 +165,7 @@ impl ResultAction {
     /// Executes platform-level actions directly on [`Tx`].
     ///
     /// Returns `Ok(true)` when handled on `tx` (`RevealPath` or `OpenUrl`),
-    /// `Ok(false)` for workbench-routed actions (`OpenDocument`, `RetryTask`),
+    /// `Ok(false)` for workbench-routed actions (`OpenDocument`, `OpenReview`),
     /// or `Err` when the path or URL is rejected.
     pub(crate) fn execute_platform(&self, tx: &mut Tx) -> Result<bool, String> {
         match self {
@@ -187,7 +182,7 @@ impl ResultAction {
                     .map(|()| true)
                     .map_err(|e| e.to_string())
             }
-            Self::OpenDocument(_) | Self::OpenReview | Self::RetryTask(_) => Ok(false),
+            Self::OpenDocument(_) | Self::OpenReview => Ok(false),
         }
     }
 }
@@ -215,15 +210,6 @@ impl TaskActionPayload {
         }
     }
 
-    /// Creates an action payload with an explicit button label.
-    #[must_use]
-    pub(crate) fn with_label(label: impl Into<String>, action: ResultAction) -> Self {
-        Self {
-            label: Some(label.into()),
-            action,
-        }
-    }
-
     /// Convenience payload for `"Reveal in file manager"`.
     #[must_use]
     pub(crate) fn reveal(path: PathBuf) -> Self {
@@ -246,12 +232,6 @@ impl TaskActionPayload {
     #[must_use]
     pub(crate) fn open_review() -> Self {
         Self::new(ResultAction::OpenReview)
-    }
-
-    /// Convenience payload for retrying a failed task kind.
-    #[must_use]
-    pub(crate) fn retry(kind: TaskKind) -> Self {
-        Self::new(ResultAction::RetryTask(kind))
     }
 
     /// Effective button label shown to the user.
@@ -511,11 +491,6 @@ impl TaskCenterHost {
         self.retire_matching(Scope::Plugin(plugin_id), None)
     }
 
-    /// Cancels or retires all active tasks matching `kind` and `scope`.
-    pub(crate) fn retire_scope(&mut self, kind: TaskKind, scope: Scope) -> usize {
-        self.retire_matching(scope, Some(kind))
-    }
-
     fn retire_matching(&mut self, scope: Scope, kind: Option<TaskKind>) -> usize {
         let matching: Vec<_> = self
             .registry
@@ -553,18 +528,10 @@ impl TaskCenterHost {
     }
 
     /// Number of currently active tasks.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn active_count(&self) -> usize {
         self.registry.active().len()
-    }
-
-    /// Whether an active task of `kind` and `scope` is currently registered.
-    #[must_use]
-    pub(crate) fn has_active(&self, kind: TaskKind, scope: Scope) -> bool {
-        self.registry
-            .active()
-            .iter()
-            .any(|t| t.kind == kind && t.scope == scope)
     }
 
     /// Whether the unseen-result attention indicator dot is lit.
@@ -785,25 +752,22 @@ impl ToastHost {
         }
     }
 
-    /// Queued toasts, oldest first (last is newest/front).
-    #[must_use]
-    pub(crate) fn entries(&self) -> &[ToastEntry<ToastItem>] {
-        self.stack.entries()
-    }
-
     /// Number of currently visible/queued toasts.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn len(&self) -> usize {
         self.stack.entries().len()
     }
 
     /// Whether there are no active toasts.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn is_empty(&self) -> bool {
         self.stack.entries().is_empty()
     }
 
     /// Next logical clock timestamp when a running toast auto-dismisses.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn next_due(&self) -> Option<f64> {
         self.stack.next_due()
@@ -899,15 +863,6 @@ impl ToastHost {
         self.push(None, item, now, tx)
     }
 
-    /// Whether a top-center micro-toast is currently active in this host.
-    #[must_use]
-    pub(crate) fn has_top_center(&self) -> bool {
-        self.stack
-            .entries()
-            .iter()
-            .any(|e| e.options.placement() == ToastPlacement::TopCenter)
-    }
-
     /// Whether any bottom-right warning/error toast is currently active in this host.
     #[must_use]
     pub(crate) fn has_bottom_right(&self) -> bool {
@@ -991,6 +946,7 @@ impl ToastHost {
     }
 
     /// Dismisses every queued toast.
+    #[cfg(test)]
     pub(crate) fn dismiss_all(&mut self, now: f64, tx: Option<&mut Tx>) {
         self.step(ToastEvent::Dismissed { id: None, now }, now, tx);
     }
@@ -1003,16 +959,6 @@ impl ToastHost {
             ToastEvent::PointerLeft { now }
         };
         self.step(ev, now, tx);
-    }
-
-    /// Pauses timers when the host window is hidden/minimized and resumes on reveal.
-    pub(crate) fn set_window_visible(&mut self, visible: bool, now: f64, tx: Option<&mut Tx>) {
-        let page = if visible {
-            ToastPage::Shown
-        } else {
-            ToastPage::Hidden
-        };
-        self.step(ToastEvent::Page { page, now }, now, tx);
     }
 
     /// Advances toast timers at `now` and schedules `tx.wake_at` for the next expiry.
@@ -1044,6 +990,7 @@ impl ToastHost {
     /// Workbench overlays prefer calling [`Self::top_center_view`] and
     /// [`bottom_right_status_stack_view`] separately so active long-running task
     /// progress cards share the bottom-right stack cleanly.
+    #[cfg(test)]
     pub(crate) fn view<S: 'static>(
         &self,
         theme: WorkbenchTheme,
@@ -1184,6 +1131,7 @@ impl ToastHost {
     }
 
     /// Renders only the bottom-right alert toasts (`Warning` & `Error`).
+    #[cfg(test)]
     pub(crate) fn bottom_right_view<S: 'static>(
         &self,
         theme: WorkbenchTheme,
@@ -1413,6 +1361,7 @@ impl NotificationCenterHost {
     }
 
     /// Upserts a general informational notice.
+    #[cfg(test)]
     pub(crate) fn show_notice(&mut self, text: impl Into<String>) -> u64 {
         let message = text.into();
         self.upsert(NoticeDraft::general(
@@ -1470,15 +1419,6 @@ impl NotificationCenterHost {
         cleared
     }
 
-    /// Clears every notice of `kind` associated with `document`.
-    pub(crate) fn clear_kind(&mut self, document: DocumentId, kind: NoticeKind) -> bool {
-        let cleared = self.notices.clear_kind(document, kind);
-        if cleared && self.notices.is_empty() {
-            self.open = false;
-        }
-        cleared
-    }
-
     /// Dismisses the single entry identified by `generation`; auto-closes when empty.
     pub(crate) fn dismiss(&mut self, generation: u64) -> bool {
         let removed = self.notices.dismiss(generation);
@@ -1500,12 +1440,6 @@ impl NotificationCenterHost {
     #[must_use]
     pub(crate) fn entries(&self) -> &[NoticeEntry<DocumentId>] {
         self.notices.entries()
-    }
-
-    /// Most recently added or updated notice.
-    #[must_use]
-    pub(crate) fn latest(&self) -> Option<&NoticeEntry<DocumentId>> {
-        self.notices.latest()
     }
 
     /// Highest-severity notice (breaking ties by newest generation) shown in the status bar.
@@ -1620,13 +1554,6 @@ impl PdfStatusInfo {
                 &format!("{percent}%"),
             ),
         }
-    }
-
-    /// Formats the localized `Page X / Y · Z%` status button label.
-    #[must_use]
-    #[allow(dead_code)]
-    pub(crate) fn label(&self) -> String {
-        format!("{} · {}", self.page_label(), self.zoom_label())
     }
 }
 
@@ -3913,7 +3840,7 @@ mod tests {
             Completion::Failed,
             "Publish failed",
             vec!["Old site still live".to_owned()],
-            [TaskActionPayload::retry(TaskKind::Publish)],
+            [],
         ));
 
         let mut notices = NotificationCenterHost::new();

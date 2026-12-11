@@ -212,8 +212,6 @@ pub(crate) enum ResourceFailure {
     UnsupportedCodec(String),
     /// Opening the media stream failed or the file is damaged.
     Corrupt(String),
-    /// Content is not a recognized audio or video stream.
-    Unrecognised,
     /// Resource-level classification error or policy gate.
     Unsupported(UnsupportedReason),
 }
@@ -227,7 +225,6 @@ impl ResourceFailure {
             Self::PlatformNotSupported => "media.platform",
             Self::UnsupportedCodec(_) => "media.unsupported",
             Self::Corrupt(_) => "media.corrupt",
-            Self::Unrecognised => "media.unrecognised",
             Self::Unsupported(reason) => reason.locale_key(),
         }
     }
@@ -260,7 +257,7 @@ impl ResourceFailure {
     pub(crate) const fn can_retry(&self) -> bool {
         match self {
             Self::ImageDecode(_) | Self::UnsupportedCodec(_) | Self::Corrupt(_) => true,
-            Self::PlatformNotSupported | Self::Unrecognised => false,
+            Self::PlatformNotSupported => false,
             Self::Unsupported(reason) => reason.can_retry(),
         }
     }
@@ -484,47 +481,8 @@ impl ResourceTabState {
         )
     }
 
-    /// Creates a tab from an already-completed [`ClassifiedResource`],
-    /// optionally restoring `saved_position_secs` across split/session snapshots.
-    #[must_use]
-    pub(crate) fn from_classified(
-        workspace_root: PathBuf,
-        config: WorkspaceConfig,
-        classified: ClassifiedResource,
-        media_preview_enabled: bool,
-        visible: bool,
-        saved_position_secs: Option<f64>,
-    ) -> Self {
-        let mut state = Self::new_skeleton(
-            workspace_root,
-            config,
-            classified.path.clone(),
-            classified.real.clone(),
-            ResourceKind::Loading,
-            media_preview_enabled,
-            visible,
-        );
-        if let Some(secs) = saved_position_secs.filter(|s| s.is_finite() && *s > 0.0) {
-            state.saved_position_secs = secs;
-            state.pending_seek_secs = Some(secs);
-        }
-        let adjacent_images = if matches!(classified.class, ResourceClass::Image(_)) {
-            MediaProber::new(state.workspace_root.clone(), state.config)
-                .adjacent_images(&state.path)
-        } else {
-            [None, None]
-        };
-        let generation = state.generation;
-        state.apply_classification(ClassifyOutcome {
-            generation,
-            retried: false,
-            result: Ok(classified),
-            adjacent_images,
-        });
-        state
-    }
-
     /// Creates a tab directly in a known [`UnsupportedReason`] state.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn unsupported(
         workspace_root: PathBuf,
@@ -607,22 +565,12 @@ impl ResourceTabState {
         self.waker = Some(waker);
     }
 
-    #[must_use]
-    pub(crate) fn path(&self) -> &WorkspacePath {
-        &self.path
-    }
-    #[must_use]
-    pub(crate) fn abs_path(&self) -> &PathBuf {
-        &self.abs_path
-    }
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn kind(&self) -> &ResourceKind {
         &self.kind
     }
-    #[must_use]
-    pub(crate) fn probe(&self) -> Option<&MediaProbe> {
-        self.probe.as_ref()
-    }
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn has_loaded_image(&self) -> bool {
         self.image_cache.is_some() && self.decoded_image.is_some()
@@ -632,6 +580,7 @@ impl ResourceTabState {
         self.player.is_some() || self.audio_clip_player.is_some()
     }
 
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn is_loading(&self) -> bool {
         matches!(self.kind, ResourceKind::Loading)
@@ -649,19 +598,12 @@ impl ResourceTabState {
     }
 
     #[must_use]
-    pub(crate) fn resource_media_kind(&self) -> Option<MediaKind> {
-        match &self.kind {
-            ResourceKind::Image => Some(MediaKind::Image),
-            _ => self.media_kind(),
-        }
-    }
-
-    #[must_use]
     pub(crate) fn position(&self) -> Option<Duration> {
         self.media_kind()
             .map(|_| secs_to_duration(self.current_position_secs()))
     }
 
+    #[cfg(test)]
     pub(crate) fn set_adjacent_images(&mut self, images: Vec<WorkspacePath>) {
         self.adjacent_images = images;
     }
@@ -672,13 +614,8 @@ impl ResourceTabState {
         }
     }
 
-    pub(crate) fn set_scale_factor(&mut self, scale: f32) {
-        if scale.is_finite() && scale > 0.0 {
-            self.scale_factor = scale.clamp(1.0, 4.0);
-        }
-    }
-
     /// Pops the next queued shell action (such as [`ResourceAction::ReopenAsText`]).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn take_action(&mut self) -> Option<ResourceAction> {
         (!self.pending_actions.is_empty()).then(|| self.pending_actions.remove(0))
@@ -691,6 +628,7 @@ impl ResourceTabState {
     }
 
     /// Stable locale key summarizing loading or failure status (GPUI parity).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn status_locale_key(&self) -> Option<&'static str> {
         match &self.kind {
@@ -800,6 +738,7 @@ impl ResourceTabState {
     }
 
     /// Updates the resource path after a workspace rename, keeping playback position.
+    #[cfg(test)]
     pub(crate) fn renamed(&mut self, new_path: WorkspacePath) {
         self.capture_position();
         self.path = new_path;
@@ -829,6 +768,7 @@ impl ResourceTabState {
     }
 
     /// Navigates to an explicit playback offset without inheriting live playback.
+    #[cfg(test)]
     pub(crate) fn navigate_to(&mut self, position_secs: Option<f64>) {
         self.pending_play = false;
         self.pause_media();
@@ -1221,6 +1161,7 @@ impl ResourceTabState {
     }
 
     /// Routes keyboard events for image zoom/fit/prev/next and media controls.
+    #[cfg(test)]
     pub(crate) fn handle_key(&mut self, event: &KeyEvent, tx: &mut Tx) -> Option<ResourceAction> {
         self.handle_key_event(event, tx).action
     }
