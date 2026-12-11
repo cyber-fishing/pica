@@ -5,6 +5,44 @@ use super::{
     commands_nav::*, ipc_save::*, mode_dock::*, session_recovery::*, subsystems_dispatch::*, *,
 };
 
+#[derive(Default)]
+struct PollDeferred {
+    sync_actions: Vec<SyncHostAction>,
+    feishu_actions: Vec<FeishuHostAction>,
+    publish_actions: Vec<PublishHostAction>,
+    res_actions: Vec<ResourceAction>,
+    toasts: Vec<ToastItem>,
+    mutated_docs: Vec<DocumentId>,
+    plugin_transition: Option<PluginTransition>,
+}
+
+fn push_simple_toast(toasts: &mut Vec<ToastItem>, severity: ToastSeverity, title: String) {
+    toasts.push(ToastItem {
+        severity,
+        title,
+        description: None,
+        action: None,
+        duration_secs: None,
+    });
+}
+
+fn fnv1a_bytes(sig: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *sig ^= u64::from(b);
+        *sig = sig.wrapping_mul(0x0100_0000_01b3);
+    }
+}
+
+fn collect_open_doc_texts(workspace: &LiveWorkspace) -> Vec<(WorkspacePath, String)> {
+    workspace
+        .open_documents()
+        .filter_map(|(id, path)| {
+            let doc = workspace.document(id)?;
+            Some((path.clone(), doc.text().to_string()))
+        })
+        .collect()
+}
+
 /// Polls all app-wide and per-window background hosts for `window_key`.
 pub(crate) fn poll_all(
     state: &mut WorkbenchState,
@@ -17,27 +55,120 @@ pub(crate) fn poll_all(
     // 0. Run deferred post-first-frame startup once after Frame 1 (`tx.instant()`).
     if window_key == crate::state::MAIN_WINDOW_KEY
         && state
-            .windows
-            .get(window_key)
-            .is_some_and(|w| !w.sub.startup_ready_done)
+            .with_window(window_key, |w| !w.sub.startup_ready_done)
+            .unwrap_or(false)
     {
-        if let Some(w) = state.windows.get_mut(window_key) {
-            w.sub.startup_ready_done = true;
-        }
+        state.with_window_mut(window_key, |w| w.sub.startup_ready_done = true);
         on_app_ready(state, tx);
         changed = true;
     }
 
-    // 1. Poll shared app-level hosts (islands, GitHub, IPC/MCP).
+    // 1. Poll shared app-level hosts (islands, GitHub, filesystem watcher, IPC/MCP, appearance).
+    let (islands_changed, scale) = poll_islands_and_scroll(state, window_key, now, tx);
+    changed |= islands_changed;
+
+    let mut deferred = PollDeferred::default();
+    let (gh_fs_changed, gh_actions) = poll_github_and_fs(state, window_key, now, tx, &mut deferred);
+    changed |= gh_fs_changed;
+
+    changed |= poll_ipc_and_appearance(state, window_key, tx);
+
+    // 2. Poll window-scoped hosts via a single split-borrowed WindowCtx.
+    if let Some(mut ctx) = state.window_ctx(window_key) {
+        let now_inst = Instant::now();
+        ctx.app.usage_tracker.tick_activity(now_inst, false);
+        changed |= ctx.window.search_host.drain(ctx.workspace);
+        changed |= ctx.window.settings_panel.poll();
+        if let Some(ws_stats) = ctx.window.sub.workspace_stats.poll().cloned() {
+            ctx.app
+                .usage_tracker
+                .record_workspace_scan(ctx.workspace.root(), &ws_stats);
+            changed = true;
+        }
+        if let Some(transition) = ctx.window.settings_panel.take_plugin_transition() {
+            deferred.plugin_transition = Some(transition);
+            changed = true;
+        }
+        let applied = ctx.applied_settings();
+        changed |= poll_desktop_chrome_and_probes(&mut ctx, &applied);
+        ctx.window
+            .sub
+            .folder_browser
+            .set_open_gesture(applied.files.open_gesture);
+
+        let active_id = ctx.active_doc_id();
+        let active_path = active_id
+            .and_then(|id| ctx.workspace.document_path(id))
+            .cloned();
+        let active_rev = active_id
+            .and_then(|id| ctx.workspace.document(id))
+            .map(|doc| doc.revision());
+
+        changed |= poll_active_doc_and_channels(
+            &mut ctx,
+            active_id,
+            active_path.as_ref(),
+            active_rev,
+            now,
+        );
+        changed |= poll_backup_and_workspace_stats(
+            &mut ctx,
+            &applied,
+            now_inst,
+            active_id,
+            active_path.as_ref(),
+            active_rev,
+            &mut deferred,
+        );
+        changed |= poll_visible_media_and_math(&mut ctx, &applied, scale, active_id, active_rev);
+        changed |= poll_caret_blink_and_surface_sync(
+            &mut ctx,
+            &applied,
+            now,
+            tx,
+            active_id,
+            active_path.as_ref(),
+        );
+        changed |= poll_panels_exports_and_tasks(&mut ctx, &applied, now, tx, &mut deferred);
+        changed |= poll_saves_recovery_and_media_import(
+            &mut ctx,
+            &applied,
+            now,
+            now_inst,
+            tx,
+            active_id,
+            &mut deferred,
+        );
+    }
+
+    for doc_id in &deferred.mutated_docs {
+        state.notify_document_mutated(window_key, *doc_id);
+    }
+
+    // 3. Drain tray actions, async staged opens, session restore/flush, plugin transitions & actions.
+    changed |= poll_tray_actions(state, window_key, tx);
+    changed |= poll_staged_opens(state, window_key, now, tx);
+    changed |= poll_session_restore_and_flush(state, window_key, now, tx);
+    apply_deferred_transitions_and_actions(state, window_key, deferred, gh_actions, tx);
+    sync_native_menu(state, window_key);
+    changed
+}
+
+fn poll_islands_and_scroll(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    now: f64,
+    tx: &mut Tx,
+) -> (bool, f32) {
     // Track document scroll motion so background RaTeX math / Tree-sitter highlight
     // completions coalesce into minimal commits:
     // - Off-screen prefetch/warmup fills the math cache silently with ZERO commits.
     // - During continuous scrolling, allow at most one coalesced visible-math batch every
-    //   220ms (~4.5 Hz, well under Rune's 25% scroll-commit budget) so newly scrolled-to
-    //   formulas appear quickly instead of waiting until inertial scroll ends.
+    //   220ms (~4.5 Hz, well under Rune's 25% scroll-commit budget).
     // - Once scrolling pauses for 45ms, commit all pending ready islands immediately.
     const SCROLL_SETTLE_DELAY_SECS: f64 = 0.045;
     const SCROLL_PERIODIC_COMMIT_SECS: f64 = 0.22;
+    let mut changed = false;
     let mut scroll_settle_deadline = 0.0_f64;
     for w in state.windows.values_mut() {
         let tick = w.scroll_tick.get();
@@ -49,30 +180,26 @@ pub(crate) fn poll_all(
     }
     let scroll_settling = now < scroll_settle_deadline;
     let last_scroll_commit = state
-        .windows
-        .get(window_key)
-        .map_or(0.0, |w| w.sub.last_scroll_commit_at);
+        .with_window(window_key, |w| w.sub.last_scroll_commit_at)
+        .unwrap_or(0.0);
     let periodic_math_flush = scroll_settling
         && state.app.islands.math.has_deferred_ready()
         && (now - last_scroll_commit) >= SCROLL_PERIODIC_COMMIT_SECS;
     let allow_island_commit = !scroll_settling || periodic_math_flush;
 
     let scale = tx.scale().max(1.0);
-    if let Some(w) = state.windows.get_mut(window_key)
-        && (w.display_scale - scale).abs() > f32::EPSILON
-    {
-        w.display_scale = scale;
-        changed = true;
-    }
+    state.with_window_mut(window_key, |w| {
+        if (w.display_scale - scale).abs() > f32::EPSILON {
+            w.display_scale = scale;
+            changed = true;
+        }
+    });
     let islands_changed = state
         .app
         .islands
         .poll_deferred(scale, now, allow_island_commit);
-    if islands_changed
-        && scroll_settling
-        && let Some(w) = state.windows.get_mut(window_key)
-    {
-        w.sub.last_scroll_commit_at = now;
+    if islands_changed && scroll_settling {
+        state.with_window_mut(window_key, |w| w.sub.last_scroll_commit_at = now);
     }
     changed |= islands_changed;
     if scroll_settling && state.app.islands.has_deferred_work() {
@@ -81,29 +208,40 @@ pub(crate) fn poll_all(
         } else {
             f64::INFINITY
         };
-        let next_wake = (scroll_settle_deadline + 0.005).min(periodic_due);
-        tx.wake_at(next_wake);
+        tx.wake_at((scroll_settle_deadline + 0.005).min(periodic_due));
     }
     if state.app.islands.media.has_active_player() {
         let any_focused = state.windows.values().any(|w| w.window_focused);
         let cadence = if any_focused { 1.0 / 30.0 } else { 1.0 / 15.0 };
         tx.wake_at(now + cadence);
     }
-    changed |= state.app.github.poll(now, Some(tx));
-    let gh_notices = state.app.github.take_notices();
+    (changed, scale)
+}
+
+fn poll_github_and_fs(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    now: f64,
+    tx: &mut Tx,
+    deferred: &mut PollDeferred,
+) -> (bool, Vec<GitHubHostAction>) {
+    let mut changed = state.app.github.poll(now, Some(tx));
+    for notice in state.app.github.take_notices() {
+        push_simple_toast(&mut deferred.toasts, notice.kind, notice.message);
+    }
     let gh_actions = state.app.github.take_actions();
 
-    // Poll workspace filesystem watcher once per frame.
     let fs_update = state.workspace.poll_file_events();
     if let Some(reason) = fs_update.degraded {
         let should_report = state
-            .windows
-            .get(window_key)
-            .is_some_and(|w| w.sub.watch_degraded_reported.as_deref() != Some(reason.as_str()));
+            .with_window(window_key, |w| {
+                w.sub.watch_degraded_reported.as_deref() != Some(reason.as_str())
+            })
+            .unwrap_or(false);
         if should_report {
             changed = true;
             let msg = crate::i18n::tr_fmt!("disk.watch_degraded", reason => reason.clone());
-            if let Some(window) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |window| {
                 window.sub.watch_degraded_reported = Some(reason);
                 window.sub.notifications.show_global(
                     pica_workbench::NoticeKind::Watch,
@@ -112,7 +250,7 @@ pub(crate) fn poll_all(
                     msg.clone(),
                 );
                 window.sub.toasts.push_warning(msg, now, Some(tx));
-            }
+            });
         }
     }
     if !fs_update.changes.is_none() {
@@ -125,12 +263,14 @@ pub(crate) fn poll_all(
                 .any(|p| pica_workspace::is_glossary_vault_rel(p.as_str())),
         };
         let glossary_root = glossary_changed.then(|| state.workspace.root().to_path_buf());
-        let glossary_global = state.windows.get(window_key).and_then(|w| {
-            w.settings_panel
-                .applied_settings()
-                .glossary
-                .global_dir_path()
-        });
+        let glossary_global = state
+            .with_window(window_key, |w| {
+                w.settings_panel
+                    .applied_settings()
+                    .glossary
+                    .global_dir_path()
+            })
+            .flatten();
         for window in state.windows.values_mut() {
             window
                 .sub
@@ -148,13 +288,12 @@ pub(crate) fn poll_all(
         }
         reconcile_open_documents(state, window_key, tx);
     }
+    (changed, gh_actions)
+}
 
-    // Poll Unix single-instance & CLI control-plane IPC.
-    let applied_settings = state
-        .windows
-        .get(window_key)
-        .map(|w| w.settings_panel.applied_settings())
-        .unwrap_or_default();
+fn poll_ipc_and_appearance(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    let applied_settings = state.applied_settings(window_key);
     state
         .workspace
         .mcp_mut()
@@ -163,6 +302,7 @@ pub(crate) fn poll_all(
         .workspace
         .mcp_mut()
         .set_agent_review(applied_settings.mcp.allow_agent_review);
+
     let ipc_events = state
         .app
         .single_instance
@@ -172,9 +312,7 @@ pub(crate) fn poll_all(
     for event in ipc_events {
         changed = true;
         match event {
-            IpcEvent::Activate => {
-                tx.focus_window(window_key);
-            }
+            IpcEvent::Activate => tx.focus_window(window_key),
             IpcEvent::OpenPath(path) => {
                 open_recent_path(state, window_key, &path, tx);
                 tx.focus_window(window_key);
@@ -206,7 +344,6 @@ pub(crate) fn poll_all(
         }
     }
 
-    // Check locale synchronization, custom font families & theme epoch invalidation.
     if state.app.locale.apply(applied_settings.general.language) {
         changed = true;
     }
@@ -229,1496 +366,1442 @@ pub(crate) fn poll_all(
         state.app.last_font_families = Some(desired_fonts);
         changed = true;
     }
+
     let theme_key = {
         use std::hash::{Hash as _, Hasher as _};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        let (sys_dark, settings_rev) = state.windows.get(window_key).map_or((false, 0), |w| {
-            (
-                w.last_system_dark.get(),
-                w.settings_panel.applied_revision(),
-            )
-        });
+        let (sys_dark, settings_rev) = state
+            .with_window(window_key, |w| {
+                (
+                    w.last_system_dark.get(),
+                    w.settings_panel.applied_revision(),
+                )
+            })
+            .unwrap_or((false, 0));
         crate::settings::resolved_dark(applied_settings.appearance.theme, sys_dark).hash(&mut h);
         settings_rev.hash(&mut h);
         h.finish()
     };
-    if let Some(window) = state.windows.get_mut(window_key)
-        && window.sub.last_theme_key != Some(theme_key)
-    {
-        window.sub.last_theme_key = Some(theme_key);
-        window.sub.theme_epoch = window.sub.theme_epoch.saturating_add(1);
-        state.app.islands.sync_theme_epoch(window.sub.theme_epoch);
-    }
-
-    // 2. Poll window-scoped hosts.
-    let mut deferred_sync_actions = Vec::new();
-    let mut deferred_feishu_actions = Vec::new();
-    let mut deferred_publish_actions = Vec::new();
-    let mut deferred_res_actions = Vec::new();
-    let mut deferred_toasts: Vec<ToastItem> = Vec::new();
-    let mut mutated_docs: Vec<DocumentId> = Vec::new();
-    let mut plugin_transition: Option<PluginTransition> = None;
-
-    for notice in gh_notices {
-        deferred_toasts.push(ToastItem {
-            severity: notice.kind,
-            title: notice.message,
-            description: None,
-            action: None,
-            duration_secs: None,
-        });
-    }
-
-    if let Some(window) = state.windows.get_mut(window_key) {
-        let now_inst = Instant::now();
-        state.app.usage_tracker.tick_activity(now_inst, false);
-        changed |= window.search_host.drain(&state.workspace);
-        changed |= window.settings_panel.poll();
-        if let Some(ws_stats) = window.sub.workspace_stats.poll().cloned() {
-            state
-                .app
-                .usage_tracker
-                .record_workspace_scan(state.workspace.root(), &ws_stats);
-            changed = true;
+    state.with_window_ctx(window_key, |ctx| {
+        if ctx.window.sub.last_theme_key != Some(theme_key) {
+            ctx.window.sub.last_theme_key = Some(theme_key);
+            ctx.window.sub.theme_epoch = ctx.window.sub.theme_epoch.saturating_add(1);
+            ctx.app.islands.sync_theme_epoch(ctx.window.sub.theme_epoch);
         }
-        if let Some(transition) = window.settings_panel.take_plugin_transition() {
-            plugin_transition = Some(transition);
-            changed = true;
+    });
+    changed
+}
+
+fn poll_desktop_chrome_and_probes(ctx: &mut WindowCtx<'_>, applied: &Settings) -> bool {
+    if ctx.isolated {
+        return false;
+    }
+    let mut changed = false;
+    let pending_attention =
+        ctx.app.inline_review.total_count() > 0 || ctx.window.sub.review.pending_count() > 0;
+    if ctx.app.last_app_icon_state != Some(pending_attention) {
+        ctx.app.last_app_icon_state = Some(pending_attention);
+        crate::app_icon::apply_runtime_app_icon_async(pending_attention);
+    }
+    if ctx.app.last_color_scheme != Some(applied.appearance.theme) {
+        ctx.app.last_color_scheme = Some(applied.appearance.theme);
+        if let Some(handle) = ctx.app.app_handle.borrow().as_ref() {
+            let scheme = match applied.appearance.theme {
+                pica_settings::ThemeSetting::System => rune::ColorScheme::System,
+                pica_settings::ThemeSetting::Light => rune::ColorScheme::Light,
+                pica_settings::ThemeSetting::Dark => rune::ColorScheme::Dark,
+            };
+            handle.set_color_scheme(scheme);
         }
-        let applied = window.settings_panel.applied_settings();
-        if !state.isolated {
-            let pending_attention =
-                state.app.inline_review.total_count() > 0 || window.sub.review.pending_count() > 0;
-            if state.app.last_app_icon_state != Some(pending_attention) {
-                state.app.last_app_icon_state = Some(pending_attention);
-                crate::app_icon::apply_runtime_app_icon_async(pending_attention);
+    }
+    if ctx.window.sub.startup_ready_done {
+        let mut probe_sig: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut probe_targets: Vec<(PathBuf, bool)> = Vec::new();
+        for p in ctx.window.sub.session_persistence.pinned_workspaces() {
+            fnv1a_bytes(&mut probe_sig, p.to_string_lossy().as_bytes());
+            probe_targets.push((p.clone(), true));
+        }
+        for entry in ctx
+            .window
+            .sub
+            .session_persistence
+            .app_state
+            .recent_workspaces()
+        {
+            fnv1a_bytes(&mut probe_sig, entry.path.to_string_lossy().as_bytes());
+            probe_targets.push((entry.path.clone(), true));
+        }
+        for entry in ctx.window.sub.session_persistence.app_state.recent_files() {
+            fnv1a_bytes(&mut probe_sig, entry.path.to_string_lossy().as_bytes());
+            probe_targets.push((entry.path.clone(), false));
+        }
+        if ctx.window.sub.last_path_probe_sig != probe_sig {
+            ctx.window.sub.last_path_probe_sig = probe_sig;
+            let probe_all = |targets: Vec<(PathBuf, bool)>| -> BTreeMap<PathBuf, bool> {
+                targets
+                    .into_iter()
+                    .map(|(p, expect_dir)| {
+                        let ok = if expect_dir { p.is_dir() } else { p.is_file() };
+                        (p, ok)
+                    })
+                    .collect()
+            };
+            if ctx.isolated || cfg!(test) || rune::is_headless() {
+                ctx.window.sub.path_exists_cache = probe_all(probe_targets);
+            } else {
+                let (ptx, prx) = std::sync::mpsc::channel();
+                ctx.window.sub.path_probe_rx = Some(prx);
+                let waker = ctx.window.sub.waker.clone();
+                let _ = rune::task::spawn("pica-path-probe", move || {
+                    let _ = ptx.send(probe_all(probe_targets));
+                    if let Some(w) = waker {
+                        w();
+                    }
+                });
             }
-            if state.app.last_color_scheme != Some(applied.appearance.theme) {
-                state.app.last_color_scheme = Some(applied.appearance.theme);
-                if let Some(handle) = state.app.app_handle.borrow().as_ref() {
-                    let scheme = match applied.appearance.theme {
-                        pica_settings::ThemeSetting::System => rune::ColorScheme::System,
-                        pica_settings::ThemeSetting::Light => rune::ColorScheme::Light,
-                        pica_settings::ThemeSetting::Dark => rune::ColorScheme::Dark,
-                    };
-                    handle.set_color_scheme(scheme);
-                }
+        }
+        if let Some(rx) = &ctx.window.sub.path_probe_rx
+            && let Ok(map) = rx.try_recv()
+        {
+            ctx.window.sub.path_probe_rx = None;
+            if ctx.window.sub.path_exists_cache != map {
+                ctx.window.sub.path_exists_cache = map;
+                ctx.window.sub.last_tray_sig = 0;
+                changed = true;
             }
-            if window.sub.startup_ready_done {
-                let mut probe_sig: u64 = 0xcbf2_9ce4_8422_2325;
-                let mut probe_targets: Vec<(PathBuf, bool)> = Vec::new();
-                for p in window.sub.session_persistence.pinned_workspaces() {
-                    for &b in p.to_string_lossy().as_bytes() {
-                        probe_sig ^= u64::from(b);
-                        probe_sig = probe_sig.wrapping_mul(0x0100_0000_01b3);
-                    }
-                    probe_targets.push((p.clone(), true));
-                }
-                for entry in window.sub.session_persistence.app_state.recent_workspaces() {
-                    for &b in entry.path.to_string_lossy().as_bytes() {
-                        probe_sig ^= u64::from(b);
-                        probe_sig = probe_sig.wrapping_mul(0x0100_0000_01b3);
-                    }
-                    probe_targets.push((entry.path.clone(), true));
-                }
-                for entry in window.sub.session_persistence.app_state.recent_files() {
-                    for &b in entry.path.to_string_lossy().as_bytes() {
-                        probe_sig ^= u64::from(b);
-                        probe_sig = probe_sig.wrapping_mul(0x0100_0000_01b3);
-                    }
-                    probe_targets.push((entry.path.clone(), false));
-                }
-                if window.sub.last_path_probe_sig != probe_sig {
-                    window.sub.last_path_probe_sig = probe_sig;
-                    if state.isolated || cfg!(test) || rune::is_headless() {
-                        let mut map = BTreeMap::new();
-                        for (p, expect_dir) in probe_targets {
-                            let ok = if expect_dir { p.is_dir() } else { p.is_file() };
-                            map.insert(p, ok);
-                        }
-                        window.sub.path_exists_cache = map;
-                    } else {
-                        let (ptx, prx) = std::sync::mpsc::channel();
-                        window.sub.path_probe_rx = Some(prx);
-                        let waker = window.sub.waker.clone();
-                        let _ = rune::task::spawn("pica-path-probe", move || {
-                            let mut map = BTreeMap::new();
-                            for (p, expect_dir) in probe_targets {
-                                let ok = if expect_dir { p.is_dir() } else { p.is_file() };
-                                map.insert(p, ok);
-                            }
-                            let _ = ptx.send(map);
-                            if let Some(w) = waker {
-                                w();
-                            }
-                        });
-                    }
-                }
-                if let Some(rx) = &window.sub.path_probe_rx
-                    && let Ok(map) = rx.try_recv()
+        }
+    }
+    if ctx.window_key == crate::state::MAIN_WINDOW_KEY {
+        let locale_tag = ctx.app.locale.tag().to_owned();
+        let mut tray_sig: u64 = ctx.window.sub.last_path_probe_sig
+            ^ u64::from(applied.general.show_tray_icon)
+            ^ (ctx.window.sub.path_exists_cache.len() as u64).wrapping_mul(31);
+        fnv1a_bytes(&mut tray_sig, locale_tag.as_bytes());
+        if ctx.window.sub.last_tray_sig != tray_sig {
+            ctx.window.sub.last_tray_sig = tray_sig;
+            let mut tray_workspaces: Vec<(PathBuf, bool)> = Vec::new();
+            for p in ctx.window.sub.session_persistence.pinned_workspaces() {
+                if ctx.window.sub.cached_path_exists(p)
+                    && !tray_workspaces.iter().any(|(x, _)| x == p)
                 {
-                    window.sub.path_probe_rx = None;
-                    if window.sub.path_exists_cache != map {
-                        window.sub.path_exists_cache = map;
-                        window.sub.last_tray_sig = 0;
-                        changed = true;
-                    }
+                    tray_workspaces.push((p.clone(), true));
                 }
             }
-            if window_key == crate::state::MAIN_WINDOW_KEY {
-                let locale_tag = state.app.locale.tag().to_owned();
-                let mut tray_sig: u64 = window.sub.last_path_probe_sig
-                    ^ u64::from(applied.general.show_tray_icon)
-                    ^ (window.sub.path_exists_cache.len() as u64).wrapping_mul(31);
-                for &b in locale_tag.as_bytes() {
-                    tray_sig ^= u64::from(b);
-                    tray_sig = tray_sig.wrapping_mul(0x0100_0000_01b3);
+            for entry in ctx
+                .window
+                .sub
+                .session_persistence
+                .app_state
+                .recent_workspaces()
+            {
+                if ctx.window.sub.cached_path_exists(&entry.path)
+                    && !tray_workspaces.iter().any(|(x, _)| x == &entry.path)
+                {
+                    tray_workspaces.push((entry.path.clone(), false));
                 }
-                if window.sub.last_tray_sig != tray_sig {
-                    window.sub.last_tray_sig = tray_sig;
-                    let mut tray_workspaces: Vec<(PathBuf, bool)> = Vec::new();
-                    for p in window.sub.session_persistence.pinned_workspaces() {
-                        if window.sub.cached_path_exists(p)
-                            && !tray_workspaces.iter().any(|(x, _)| x == p)
-                        {
-                            tray_workspaces.push((p.clone(), true));
-                        }
-                    }
-                    for entry in window.sub.session_persistence.app_state.recent_workspaces() {
-                        if window.sub.cached_path_exists(&entry.path)
-                            && !tray_workspaces.iter().any(|(x, _)| x == &entry.path)
-                        {
-                            tray_workspaces.push((entry.path.clone(), false));
-                        }
-                    }
-                    state.app.tray.sync(
-                        applied.general.show_tray_icon,
-                        state.isolated,
-                        &locale_tag,
-                        &tray_workspaces,
-                    );
+            }
+            ctx.app.tray.sync(
+                applied.general.show_tray_icon,
+                ctx.isolated,
+                &locale_tag,
+                &tray_workspaces,
+            );
+        }
+    }
+    changed
+}
+
+fn poll_active_doc_and_channels(
+    ctx: &mut WindowCtx<'_>,
+    active_id: Option<DocumentId>,
+    active_path: Option<&WorkspacePath>,
+    active_rev: Option<pica_buffer::Revision>,
+    now: f64,
+) -> bool {
+    let mut changed =
+        ctx.window
+            .search_host
+            .schedule_outline(ctx.workspace, active_path, active_rev);
+
+    // Keep cached active document word/line stats warm and record edit deltas.
+    if let Some(id) = active_id
+        && let Some(rev) = active_rev
+        && ctx.window.sub.doc_word_stats.peek(id, rev).is_none()
+        && let Some(doc) = ctx.workspace.document(id)
+    {
+        let is_large = doc.text().len() > 64 * 1024;
+        let has_baseline = ctx.window.sub.doc_word_stats.peek_latest(id).is_some();
+        let debounced = is_large
+            && has_baseline
+            && ctx
+                .window
+                .sub
+                .last_word_stats_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(400));
+        if !debounced {
+            let stats = ctx
+                .window
+                .sub
+                .doc_word_stats
+                .get_or_compute_rope(id, rev, doc.text());
+            ctx.window.sub.last_word_stats_at = Some(Instant::now());
+            let (cur_lines, cur_words) = (stats.lines as u64, stats.words as u64);
+            if let Some((prev_lines, prev_words)) = ctx
+                .window
+                .sub
+                .doc_line_word_watermarks
+                .insert(id, (cur_lines, cur_words))
+            {
+                let dl = cur_lines.saturating_sub(prev_lines);
+                let dw = cur_words.saturating_sub(prev_words);
+                if dl > 0 || dw > 0 {
+                    ctx.app.usage_tracker.record_edit_delta(dl, dw);
                 }
             }
         }
-        window
+    }
+
+    if let Some(rx) = &ctx.window.sub.empty_stage_rx
+        && let Ok(notes) = rx.try_recv()
+    {
+        ctx.window.sub.empty_stage_recent_notes = notes;
+        ctx.window.sub.empty_stage_rx = None;
+        changed = true;
+    }
+    if let Some(rx) = &ctx.window.sub.glossary_rx
+        && let Ok((entries, records)) = rx.try_recv()
+    {
+        ctx.window.sub.workspace_glossary = entries;
+        ctx.window.sub.workspace_glossary_records = records;
+        ctx.window.sub.glossary_epoch = ctx.window.sub.glossary_epoch.wrapping_add(1);
+        ctx.window.sub.glossary_rx = None;
+        changed = true;
+    }
+    if let Some(rx) = &ctx.window.sub.custom_syntax_rx
+        && let Ok(rules) = rx.try_recv()
+    {
+        ctx.window.sub.workspace_custom_syntax = rules;
+        ctx.window.sub.custom_syntax_rx = None;
+        changed = true;
+    }
+    changed |= ctx.window.sub.files_panel.poll_note_titles();
+    let (site_vis_changed, site_vis_err) = ctx.window.sub.site_visibility.poll();
+    changed |= site_vis_changed;
+    if let Some(err) = site_vis_err {
+        ctx.toast_error(err, now, None);
+        changed = true;
+    }
+    if let Some(rx) = &ctx.window.sub.location_siblings_titles_rx
+        && let Ok((dir_key, batch)) = rx.try_recv()
+    {
+        ctx.window.sub.location_siblings_titles_rx = None;
+        if let Some(pop) = ctx.window.sub.location_siblings.as_mut()
+            && pop.dir == dir_key
+        {
+            for (rel, title) in batch {
+                if let Some(item) = pop.entries.iter_mut().find(|e| e.rel_path == rel)
+                    && item.title != title
+                {
+                    item.title = title;
+                    changed = true;
+                }
+            }
+        }
+    }
+    // Track whether an active Quick Note has been touched so empty ones clean up silently.
+    if let WindowSessionMode::QuickNote { touched, .. } = &mut ctx.window.sub.session_mode
+        && !*touched
+        && let Some(id) = active_id
+        && let Some(doc) = ctx.workspace.document(id)
+        && (pica_buffer::TextSource::end(doc.text()).get() > 0 || doc.is_dirty())
+    {
+        *touched = true;
+    }
+    changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn poll_backup_and_workspace_stats(
+    ctx: &mut WindowCtx<'_>,
+    applied: &Settings,
+    now_inst: Instant,
+    active_id: Option<DocumentId>,
+    active_path: Option<&WorkspacePath>,
+    active_rev: Option<pica_buffer::Revision>,
+    deferred: &mut PollDeferred,
+) -> bool {
+    let mut changed = false;
+    let backup_plugin_enabled = ctx
+        .window
+        .settings_panel
+        .draft()
+        .plugins
+        .enabled(plugin_ids::BACKUP_SYNC);
+    let backup_settings_visible = backup_plugin_enabled
+        && ctx.window.settings_panel.is_open()
+        && matches!(
+            ctx.window.settings_panel.active_section(),
+            None | Some(crate::settings_sections::SettingsSection::Backup)
+        );
+    ctx.window
+        .sub
+        .sync_panel
+        .set_visible(backup_settings_visible);
+    if ctx.window.sub.session_mode.is_workspace()
+        && applied.plugins.enabled(plugin_ids::BACKUP_SYNC)
+    {
+        ctx.window
+            .sub
+            .sync_panel
+            .tick_auto_backup(now_inst, !ctx.isolated);
+    }
+
+    let stats_visible = ctx.window.settings_panel.is_open()
+        && matches!(
+            ctx.window.settings_panel.active_section(),
+            None | Some(crate::settings_sections::SettingsSection::Statistics)
+        );
+    if ctx.window.settings_panel.take_stats_refresh_requested()
+        && ctx.window.sub.session_mode.is_workspace()
+    {
+        ctx.app.usage_tracker.tick_activity(now_inst, true);
+        ctx.window.sub.workspace_stats.refresh();
+        changed = true;
+    }
+    if ctx.window.settings_panel.take_media_vault_gc_requested()
+        && ctx.window.sub.session_mode.is_workspace()
+    {
+        let open_docs = collect_open_doc_texts(ctx.workspace);
+        ctx.window.sub.workspace_stats.start_media_gc(
+            pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+            open_docs,
+            0,
+            true,
+        );
+        changed = true;
+    }
+    if ctx.window.settings_panel.take_clean_empty_dirs_requested()
+        && ctx.window.sub.session_mode.is_workspace()
+    {
+        ctx.window.sub.workspace_stats.start_clean_empty_dirs();
+        changed = true;
+    }
+    if let Some(disposition) = ctx.window.settings_panel.take_media_collect_requested()
+        && ctx.window.sub.session_mode.is_workspace()
+    {
+        let open_docs = collect_open_doc_texts(ctx.workspace);
+        ctx.window.sub.workspace_stats.start_media_collect(
+            pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+            open_docs,
+            disposition,
+        );
+        changed = true;
+    }
+
+    changed |= ctx.window.sub.workspace_stats.poll_collect_progress();
+    if let Some(collect_result) = ctx.window.sub.workspace_stats.poll_media_collect() {
+        changed = true;
+        handle_media_collect_result(ctx, collect_result, deferred);
+    }
+    if let Some(final_report) = ctx.window.sub.workspace_stats.poll_finalize_originals() {
+        changed = true;
+        ctx.window.sub.files_panel.refresh(ctx.workspace);
+        ctx.window.sub.folder_browser.refresh(ctx.workspace);
+        ctx.window.sub.workspace_stats.refresh();
+        deferred
+            .toasts
+            .push(media_collect_completion_toast(&final_report));
+    }
+    if let Some(empty_outcome) = ctx.window.sub.workspace_stats.poll_clean_empty_dirs() {
+        changed = true;
+        handle_clean_empty_dirs_result(ctx, empty_outcome, &mut deferred.toasts);
+    }
+    if let Some(gc_outcome) = ctx.window.sub.workspace_stats.poll_media_gc() {
+        changed = true;
+        ctx.window.sub.workspace_stats.refresh();
+        if gc_outcome.notify_user {
+            match gc_outcome.result {
+                Ok(report) if report.removed_files > 0 => {
+                    let msg = crate::i18n::tr_fmt!("media_vault.gc_toast_cleaned", count => report.removed_files, size => crate::usage_stats::format_bytes(report.reclaimed_bytes));
+                    push_simple_toast(&mut deferred.toasts, ToastSeverity::Success, msg);
+                }
+                Ok(_) => push_simple_toast(
+                    &mut deferred.toasts,
+                    ToastSeverity::Info,
+                    crate::i18n::tr("media_vault.gc_toast_none"),
+                ),
+                Err(err) => push_simple_toast(&mut deferred.toasts, ToastSeverity::Error, err),
+            }
+        }
+    }
+    if stats_visible {
+        ctx.window.sub.workspace_stats.ensure_scanned();
+        let active_doc_name = active_path.map(|p| p.file_name().to_owned());
+        let active_doc_stats = active_id
+            .zip(active_rev)
+            .and_then(|(id, rev)| ctx.window.sub.doc_word_stats.peek(id, rev));
+        let snap = ctx.app.usage_tracker.snapshot(
+            ctx.window.sub.workspace_stats.latest().cloned(),
+            ctx.window.sub.workspace_stats.is_scanning(),
+            ctx.window.sub.workspace_stats.is_gc_running(),
+            ctx.window.sub.workspace_stats.is_collect_running(),
+            ctx.window.sub.workspace_stats.is_empty_clean_running(),
+            ctx.window.sub.workspace_stats.collect_progress().cloned(),
+            ctx.window.settings_panel.media_collect_keep_originals(),
+            active_doc_name,
+            active_doc_stats,
+        );
+        changed |= ctx.window.settings_panel.set_usage_insights(snap);
+    }
+    changed
+}
+
+fn handle_media_collect_result(
+    ctx: &mut WindowCtx<'_>,
+    collect_result: Result<pica_workspace::MediaCollectReport, String>,
+    deferred: &mut PollDeferred,
+) {
+    let mut report = match collect_result {
+        Ok(report) => report,
+        Err(err) => {
+            push_simple_toast(&mut deferred.toasts, ToastSeverity::Error, err);
+            return;
+        }
+    };
+    let mut conflicted_sources: BTreeSet<String> = BTreeSet::new();
+    let mut conflicted_notes = 0usize;
+    let open_updates = std::mem::take(&mut report.updated_open_notes);
+    for note in open_updates {
+        let doc_id = ctx
+            .workspace
+            .open_documents()
+            .find(|(_, p)| *p == &note.path)
+            .map(|(id, _)| id);
+        let mut applied = false;
+        if let Some(id) = doc_id {
+            let pane_id = ctx.window.active_pane_id(id);
+            let was_dirty = ctx
+                .workspace
+                .document(id)
+                .is_some_and(pica_editor::DocumentSession::is_dirty);
+            let matches_snapshot = ctx
+                .workspace
+                .document(id)
+                .is_some_and(|d| d.text().to_string() == note.expected_original);
+            if matches_snapshot && let Some(doc) = ctx.workspace.document_mut(id) {
+                let end = doc.text().end();
+                let rev = doc.revision();
+                let tx_edit = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
+                    pica_buffer::BufferOffset::ZERO..end,
+                    note.updated_text,
+                )])
+                .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
+                if doc
+                    .commit(
+                        pane_id,
+                        &tx_edit,
+                        Some(rev),
+                        crate::state::monotonic_now_timestamp(),
+                    )
+                    .is_ok()
+                {
+                    doc.break_undo_step();
+                    applied = true;
+                    if !was_dirty {
+                        let _ = ctx.workspace.save_document(id);
+                    } else if !deferred.mutated_docs.contains(&id) {
+                        deferred.mutated_docs.push(id);
+                    }
+                }
+            }
+        }
+        if !applied {
+            conflicted_notes += 1;
+            report.rewritten_notes = report.rewritten_notes.saturating_sub(1);
+            report.rewritten_links = report.rewritten_links.saturating_sub(note.rewritten_links);
+            conflicted_sources.extend(note.source_paths);
+        }
+    }
+    if conflicted_notes > 0 {
+        let warn_msg =
+            crate::i18n::tr_fmt!("media_vault.collect_toast_conflict", count => conflicted_notes);
+        push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, warn_msg);
+    }
+    let ready_originals: Vec<String> = std::mem::take(&mut report.pending_open_originals)
+        .into_iter()
+        .filter(|src| !conflicted_sources.contains(src))
+        .collect();
+    let protected_originals: Vec<String> = conflicted_sources.into_iter().collect();
+    if !ready_originals.is_empty()
+        && report.disposition != pica_workspace::CollectDisposition::KeepOriginals
+    {
+        let disp = report.disposition;
+        ctx.window.sub.workspace_stats.start_finalize_originals(
+            ready_originals,
+            protected_originals,
+            disp,
+            report,
+        );
+    } else {
+        if report.disposition == pica_workspace::CollectDisposition::KeepOriginals {
+            ctx.window.sub.scattered_media_banner_dismissed = true;
+        }
+        ctx.window.sub.files_panel.refresh(ctx.workspace);
+        ctx.window.sub.folder_browser.refresh(ctx.workspace);
+        ctx.window.sub.workspace_stats.refresh();
+        deferred
+            .toasts
+            .push(media_collect_completion_toast(&report));
+    }
+}
+
+fn handle_clean_empty_dirs_result(
+    ctx: &mut WindowCtx<'_>,
+    empty_outcome: Result<pica_workspace::EmptyDirsReport, String>,
+    toasts: &mut Vec<ToastItem>,
+) {
+    ctx.window.sub.files_panel.refresh(ctx.workspace);
+    let cur_folder = ctx.window.sub.folder_browser.folder.clone();
+    if !cur_folder.is_empty() && !ctx.workspace.root().join(&cur_folder).is_dir() {
+        let mut surviving = cur_folder.as_str();
+        while !surviving.is_empty() && !ctx.workspace.root().join(surviving).is_dir() {
+            surviving = surviving.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+        ctx.window
             .sub
             .folder_browser
-            .set_open_gesture(applied.files.open_gesture);
-
-        // Outline sync for active document.
-        let active_id = window.pane.tabs().active();
-        let active_path = active_id
-            .and_then(|id| state.workspace.document_path(id))
-            .cloned();
-        let active_rev = active_id
-            .and_then(|id| state.workspace.document(id))
-            .map(|doc| doc.revision());
-        changed |=
-            window
-                .search_host
-                .schedule_outline(&state.workspace, active_path.as_ref(), active_rev);
-
-        // Keep cached active document word/line stats warm and record edit deltas.
-        // For large documents (> 64 KiB) that already have a baseline readout, debounce
-        // full-Rope scans during rapid typing so keystrokes stay O(1) on the UI thread.
-        if let Some(id) = active_id
-            && let Some(rev) = active_rev
-            && window.sub.doc_word_stats.peek(id, rev).is_none()
-            && let Some(doc) = state.workspace.document(id)
-        {
-            let is_large = doc.text().len() > 64 * 1024;
-            let has_baseline = window.sub.doc_word_stats.peek_latest(id).is_some();
-            let debounced = is_large
-                && has_baseline
-                && window
-                    .sub
-                    .last_word_stats_at
-                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
-            if !debounced {
-                let stats = window
-                    .sub
-                    .doc_word_stats
-                    .get_or_compute_rope(id, rev, doc.text());
-                window.sub.last_word_stats_at = Some(Instant::now());
-                let cur_lines = stats.lines as u64;
-                let cur_words = stats.words as u64;
-                if let Some((prev_lines, prev_words)) = window
-                    .sub
-                    .doc_line_word_watermarks
-                    .insert(id, (cur_lines, cur_words))
-                {
-                    let dl = cur_lines.saturating_sub(prev_lines);
-                    let dw = cur_words.saturating_sub(prev_words);
-                    if dl > 0 || dw > 0 {
-                        state.app.usage_tracker.record_edit_delta(dl, dw);
-                    }
-                }
-            }
-        }
-
-        if let Some(rx) = &window.sub.empty_stage_rx
-            && let Ok(notes) = rx.try_recv()
-        {
-            window.sub.empty_stage_recent_notes = notes;
-            window.sub.empty_stage_rx = None;
-            changed = true;
-        }
-        if let Some(rx) = &window.sub.glossary_rx
-            && let Ok((entries, records)) = rx.try_recv()
-        {
-            window.sub.workspace_glossary = entries;
-            window.sub.workspace_glossary_records = records;
-            window.sub.glossary_epoch = window.sub.glossary_epoch.wrapping_add(1);
-            window.sub.glossary_rx = None;
-            changed = true;
-        }
-        if let Some(rx) = &window.sub.custom_syntax_rx
-            && let Ok(rules) = rx.try_recv()
-        {
-            window.sub.workspace_custom_syntax = rules;
-            window.sub.custom_syntax_rx = None;
-            changed = true;
-        }
-        if window.sub.files_panel.poll_note_titles() {
-            changed = true;
-        }
-        let (site_vis_changed, site_vis_err) = window.sub.site_visibility.poll();
-        changed |= site_vis_changed;
-        if let Some(err) = site_vis_err {
-            window.sub.toasts.push_error(err, now, None);
-            changed = true;
-        }
-        if let Some(rx) = &window.sub.location_siblings_titles_rx
-            && let Ok((dir_key, batch)) = rx.try_recv()
-        {
-            window.sub.location_siblings_titles_rx = None;
-            if let Some(pop) = window.sub.location_siblings.as_mut()
-                && pop.dir == dir_key
-            {
-                for (rel, title) in batch {
-                    if let Some(item) = pop.entries.iter_mut().find(|e| e.rel_path == rel)
-                        && item.title != title
-                    {
-                        item.title = title;
-                        changed = true;
-                    }
-                }
-            }
-        }
-        // Track whether an active Quick Note has been touched (typed/edited) so
-        // untouched empty quick notes can be cleaned up silently on close/switch.
-        if let WindowSessionMode::QuickNote { touched, .. } = &mut window.sub.session_mode
-            && !*touched
-            && let Some(id) = window.pane.tabs().active()
-            && let Some(doc) = state.workspace.document(id)
-            && (pica_buffer::TextSource::end(doc.text()).get() > 0 || doc.is_dirty())
-        {
-            *touched = true;
-        }
-        // Keep Settings -> Backup & Sync loaded when visible and drive quiet background auto-backup
-        // only in full Workspace mode (never auto-backup Desktop/Downloads in Single-File mode).
-        let backup_plugin_enabled = window
-            .settings_panel
-            .draft()
-            .plugins
-            .enabled(plugin_ids::BACKUP_SYNC);
-        let backup_settings_visible = backup_plugin_enabled
-            && window.settings_panel.is_open()
-            && matches!(
-                window.settings_panel.active_section(),
-                None | Some(crate::settings_sections::SettingsSection::Backup)
-            );
-        window.sub.sync_panel.set_visible(backup_settings_visible);
-        if window.sub.session_mode.is_workspace()
-            && applied.plugins.enabled(plugin_ids::BACKUP_SYNC)
-        {
-            window
-                .sub
-                .sync_panel
-                .tick_auto_backup(now_inst, !state.isolated);
-        }
-
-        // Keep Settings -> Statistics snapshot fresh while Statistics (or All) is visible.
-        let stats_visible = window.settings_panel.is_open()
-            && matches!(
-                window.settings_panel.active_section(),
-                None | Some(crate::settings_sections::SettingsSection::Statistics)
-            );
-        if window.settings_panel.take_stats_refresh_requested()
-            && window.sub.session_mode.is_workspace()
-        {
-            state.app.usage_tracker.tick_activity(now_inst, true);
-            window.sub.workspace_stats.refresh();
-            changed = true;
-        }
-        if window.settings_panel.take_media_vault_gc_requested()
-            && window.sub.session_mode.is_workspace()
-        {
-            let open_docs: Vec<(WorkspacePath, String)> = state
-                .workspace
-                .open_documents()
-                .filter_map(|(id, path)| {
-                    let doc = state.workspace.document(id)?;
-                    Some((path.clone(), doc.text().to_string()))
-                })
-                .collect();
-            window.sub.workspace_stats.start_media_gc(
-                pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
-                open_docs,
-                0,
-                true,
-            );
-            changed = true;
-        }
-        if window.settings_panel.take_clean_empty_dirs_requested()
-            && window.sub.session_mode.is_workspace()
-        {
-            window.sub.workspace_stats.start_clean_empty_dirs();
-            changed = true;
-        }
-        if let Some(disposition) = window.settings_panel.take_media_collect_requested()
-            && window.sub.session_mode.is_workspace()
-        {
-            let open_docs: Vec<(WorkspacePath, String)> = state
-                .workspace
-                .open_documents()
-                .filter_map(|(id, path)| {
-                    let doc = state.workspace.document(id)?;
-                    Some((path.clone(), doc.text().to_string()))
-                })
-                .collect();
-            window.sub.workspace_stats.start_media_collect(
-                pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
-                open_docs,
-                disposition,
-            );
-            changed = true;
-        }
-        changed |= window.sub.workspace_stats.poll_collect_progress();
-        if let Some(collect_result) = window.sub.workspace_stats.poll_media_collect() {
-            changed = true;
-            match collect_result {
-                Ok(mut report) => {
-                    let mut conflicted_sources: std::collections::BTreeSet<String> =
-                        std::collections::BTreeSet::new();
-                    let mut conflicted_notes = 0usize;
-                    let open_updates = std::mem::take(&mut report.updated_open_notes);
-                    for note in open_updates {
-                        let doc_id = state
-                            .workspace
-                            .open_documents()
-                            .find(|(_, p)| *p == &note.path)
-                            .map(|(id, _)| id);
-                        let mut applied = false;
-                        if let Some(id) = doc_id {
-                            let pane_id = window.active_pane_id(id);
-                            let was_dirty = state
-                                .workspace
-                                .document(id)
-                                .is_some_and(pica_editor::DocumentSession::is_dirty);
-                            let matches_snapshot = state
-                                .workspace
-                                .document(id)
-                                .is_some_and(|d| d.text().to_string() == note.expected_original);
-                            if matches_snapshot && let Some(doc) = state.workspace.document_mut(id)
-                            {
-                                let end = doc.text().end();
-                                let rev = doc.revision();
-                                let tx_edit = pica_buffer::Transaction::new(vec![
-                                    pica_buffer::TextEdit::replace(
-                                        pica_buffer::BufferOffset::ZERO..end,
-                                        note.updated_text,
-                                    ),
-                                ])
-                                .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
-                                if doc
-                                    .commit(
-                                        pane_id,
-                                        &tx_edit,
-                                        Some(rev),
-                                        crate::state::monotonic_now_timestamp(),
-                                    )
-                                    .is_ok()
-                                {
-                                    doc.break_undo_step();
-                                    applied = true;
-                                    // Preserve undo stack AND keep previously clean notes cleanly saved on disk!
-                                    if !was_dirty {
-                                        let _ = state.workspace.save_document(id);
-                                    } else if !mutated_docs.contains(&id) {
-                                        mutated_docs.push(id);
-                                    }
-                                }
-                            }
-                        }
-                        if !applied {
-                            conflicted_notes += 1;
-                            report.rewritten_notes = report.rewritten_notes.saturating_sub(1);
-                            report.rewritten_links =
-                                report.rewritten_links.saturating_sub(note.rewritten_links);
-                            for src in note.source_paths {
-                                conflicted_sources.insert(src);
-                            }
-                        }
-                    }
-                    if conflicted_notes > 0 {
-                        let warn_msg = crate::i18n::tr_fmt!("media_vault.collect_toast_conflict", count => conflicted_notes);
-                        deferred_toasts.push(ToastItem {
-                            severity: ToastSeverity::Warning,
-                            title: warn_msg,
-                            description: None,
-                            action: None,
-                            duration_secs: None,
-                        });
-                    }
-                    let ready_originals: Vec<String> =
-                        std::mem::take(&mut report.pending_open_originals)
-                            .into_iter()
-                            .filter(|src| !conflicted_sources.contains(src))
-                            .collect();
-                    let protected_originals: Vec<String> = conflicted_sources.into_iter().collect();
-                    if !ready_originals.is_empty()
-                        && report.disposition != pica_workspace::CollectDisposition::KeepOriginals
-                    {
-                        let disp = report.disposition;
-                        window.sub.workspace_stats.start_finalize_originals(
-                            ready_originals,
-                            protected_originals,
-                            disp,
-                            report,
-                        );
-                    } else {
-                        if report.disposition == pica_workspace::CollectDisposition::KeepOriginals {
-                            window.sub.scattered_media_banner_dismissed = true;
-                        }
-                        window.sub.files_panel.refresh(&state.workspace);
-                        window.sub.folder_browser.refresh(&state.workspace);
-                        window.sub.workspace_stats.refresh();
-                        deferred_toasts.push(media_collect_completion_toast(&report));
-                    }
-                }
-                Err(err) => {
-                    deferred_toasts.push(ToastItem {
-                        severity: ToastSeverity::Error,
-                        title: err,
-                        description: None,
-                        action: None,
-                        duration_secs: None,
-                    });
-                }
-            }
-        }
-        if let Some(final_report) = window.sub.workspace_stats.poll_finalize_originals() {
-            changed = true;
-            window.sub.files_panel.refresh(&state.workspace);
-            window.sub.folder_browser.refresh(&state.workspace);
-            window.sub.workspace_stats.refresh();
-            deferred_toasts.push(media_collect_completion_toast(&final_report));
-        }
-        if let Some(empty_outcome) = window.sub.workspace_stats.poll_clean_empty_dirs() {
-            changed = true;
-            window.sub.files_panel.refresh(&state.workspace);
-            let cur_folder = window.sub.folder_browser.folder.clone();
-            if !cur_folder.is_empty() && !state.workspace.root().join(&cur_folder).is_dir() {
-                let mut surviving = cur_folder.as_str();
-                while !surviving.is_empty() && !state.workspace.root().join(surviving).is_dir() {
-                    surviving = surviving.rsplit_once('/').map_or("", |(parent, _)| parent);
-                }
-                window
-                    .sub
-                    .folder_browser
-                    .open_folder(&state.workspace, surviving);
-            } else {
-                window.sub.folder_browser.refresh(&state.workspace);
-            }
-            window.sub.workspace_stats.refresh();
-            match empty_outcome {
-                Ok(report) if !report.removed_dirs.is_empty() => {
-                    let msg = crate::i18n::tr_fmt!("workspace_clean.toast_done", count => report.removed_dirs.len());
-                    let description = if report.warnings.is_empty() {
-                        None
-                    } else {
-                        Some(report.warnings.join(" · "))
-                    };
-                    deferred_toasts.push(ToastItem {
-                        severity: if report.warnings.is_empty() {
-                            ToastSeverity::Success
-                        } else {
-                            ToastSeverity::Warning
-                        },
-                        title: msg,
-                        description,
-                        action: None,
-                        duration_secs: None,
-                    });
-                }
-                Ok(_) => {
-                    deferred_toasts.push(ToastItem {
-                        severity: ToastSeverity::Info,
-                        title: crate::i18n::tr("workspace_clean.toast_none"),
-                        description: None,
-                        action: None,
-                        duration_secs: None,
-                    });
-                }
-                Err(err) => {
-                    deferred_toasts.push(ToastItem {
-                        severity: ToastSeverity::Error,
-                        title: err,
-                        description: None,
-                        action: None,
-                        duration_secs: None,
-                    });
-                }
-            }
-        }
-        if let Some(gc_outcome) = window.sub.workspace_stats.poll_media_gc() {
-            changed = true;
-            window.sub.workspace_stats.refresh();
-            if gc_outcome.notify_user {
-                match gc_outcome.result {
-                    Ok(report) if report.removed_files > 0 => {
-                        let msg = crate::i18n::tr_fmt!("media_vault.gc_toast_cleaned", count => report.removed_files, size => crate::usage_stats::format_bytes(report.reclaimed_bytes));
-                        deferred_toasts.push(ToastItem {
-                            severity: ToastSeverity::Success,
-                            title: msg,
-                            description: None,
-                            action: None,
-                            duration_secs: None,
-                        });
-                    }
-                    Ok(_) => {
-                        deferred_toasts.push(ToastItem {
-                            severity: ToastSeverity::Info,
-                            title: crate::i18n::tr("media_vault.gc_toast_none"),
-                            description: None,
-                            action: None,
-                            duration_secs: None,
-                        });
-                    }
-                    Err(err) => {
-                        deferred_toasts.push(ToastItem {
-                            severity: ToastSeverity::Error,
-                            title: err,
-                            description: None,
-                            action: None,
-                            duration_secs: None,
-                        });
-                    }
-                }
-            }
-        }
-        if stats_visible {
-            window.sub.workspace_stats.ensure_scanned();
-            let active_doc_name = active_path.as_ref().map(|p| p.file_name().to_owned());
-            let active_doc_stats = active_id
-                .zip(active_rev)
-                .and_then(|(id, rev)| window.sub.doc_word_stats.peek(id, rev));
-            let snap = state.app.usage_tracker.snapshot(
-                window.sub.workspace_stats.latest().cloned(),
-                window.sub.workspace_stats.is_scanning(),
-                window.sub.workspace_stats.is_gc_running(),
-                window.sub.workspace_stats.is_collect_running(),
-                window.sub.workspace_stats.is_empty_clean_running(),
-                window.sub.workspace_stats.collect_progress().cloned(),
-                window.settings_panel.media_collect_keep_originals(),
-                active_doc_name,
-                active_doc_stats,
-            );
-            changed |= window.settings_panel.set_usage_insights(snap);
-        }
-
-        // Synchronize visible document media embeds, prune hidden-tab snapshot caches,
-        // schedule off-thread math CST pre-warming, and update Feishu link badge off-view
-        // so `view()` performs zero filesystem or scan I/O.
-        let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
-        let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
-        let doc_surface_visible =
-            crate::workbench_chrome::effective_surface(window) == ActiveSurface::Document;
-        let mut visible_doc_panes: Vec<(DocumentId, pica_editor::PaneId)> = Vec::new();
-        if doc_surface_visible {
-            for dock_pane in window.sub.dock.panes.values() {
-                if let Some(PaneTab::Document(doc_id)) = dock_pane.active_tab()
-                    && let Some(pane_id) = dock_pane
-                        .editor_panes
-                        .get(doc_id)
-                        .copied()
-                        .or_else(|| window.active_pane_id(*doc_id))
-                    && !visible_doc_panes
-                        .iter()
-                        .any(|&(d, p)| d == *doc_id && p == pane_id)
-                {
-                    visible_doc_panes.push((*doc_id, pane_id));
-                }
-            }
-            if let Some(id) = active_id
-                && let Some(pane_id) = window.active_pane_id(id)
-                && !visible_doc_panes
-                    .iter()
-                    .any(|&(d, p)| d == id && p == pane_id)
-            {
-                visible_doc_panes.push((id, pane_id));
-            }
-            // Drop cached derived snapshots for hidden background tabs while keeping
-            // every visible split pane hot.
-            let visible_pane_ids: BTreeSet<pica_editor::PaneId> =
-                visible_doc_panes.iter().map(|&(_, pid)| pid).collect();
-            if window.snapshot_cache.borrow().len() > visible_pane_ids.len() {
-                window
-                    .snapshot_cache
-                    .borrow_mut()
-                    .retain(|pid, _| visible_pane_ids.contains(pid));
-            }
-        }
-        if note_media_enabled && doc_surface_visible {
-            let decode_box_pt =
-                crate::rich_islands::decode_box_for_column(applied.typography.max_line_width);
-            let decode_box_bits = decode_box_pt.to_bits();
-            let mut sync_entries: Vec<(DocumentId, u64, pica_editor::ProjectionPolicy, u32)> =
-                Vec::new();
-            let mut visible_paths: BTreeSet<String> = BTreeSet::new();
-            for &(doc_id, pane_id) in &visible_doc_panes {
-                if let Some(doc) = state.workspace.document(doc_id)
-                    && let Some(pane) = doc.pane(pane_id)
-                    && let Some(path) = state.workspace.document_path(doc_id)
-                {
-                    sync_entries.push((
-                        doc_id,
-                        doc.revision().get(),
-                        pane.projection(),
-                        decode_box_bits,
-                    ));
-                    visible_paths.insert(path.as_str().to_owned());
-                }
-            }
-            let any_large_doc = visible_doc_panes.iter().any(|&(doc_id, _)| {
-                state
-                    .workspace
-                    .document(doc_id)
-                    .is_some_and(|doc| doc.text().len() > 64 * 1024)
-            });
-            let structure_same = window.sub.last_media_sync.as_ref().is_some_and(|prev| {
-                prev.len() == sync_entries.len()
-                    && prev
-                        .iter()
-                        .zip(&sync_entries)
-                        .all(|(a, b)| a.0 == b.0 && a.2 == b.2 && a.3 == b.3)
-            });
-            let revision_debounced = any_large_doc
-                && structure_same
-                && window
-                    .sub
-                    .last_media_sync_at
-                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
-            if window.sub.last_media_sync.as_ref() != Some(&sync_entries) && !revision_debounced {
-                window.sub.last_media_sync = Some(sync_entries);
-                window.sub.last_media_sync_at = Some(Instant::now());
-                changed |= state
-                    .app
-                    .islands
-                    .media
-                    .retain_window_documents(window_key, &visible_paths);
-                let mut embeds_by_doc: BTreeMap<DocumentId, Vec<crate::rich_islands::MediaEmbed>> =
-                    BTreeMap::new();
-                for &(doc_id, pane_id) in &visible_doc_panes {
-                    if let Some(doc) = state.workspace.document(doc_id)
-                        && let Some(pane) = doc.pane(pane_id)
-                    {
-                        let detected = crate::rich_islands::media::detect_media_embeds(doc, pane);
-                        embeds_by_doc.entry(doc_id).or_default().extend(detected);
-                    }
-                }
-                for (doc_id, embeds) in embeds_by_doc {
-                    if let Some(doc) = state.workspace.document(doc_id)
-                        && let Some(path) = state.workspace.document_path(doc_id)
-                    {
-                        changed |= state.app.islands.media.sync_media(
-                            window_key,
-                            path.as_str(),
-                            doc.revision(),
-                            &state.workspace.media_files(path),
-                            &embeds,
-                            decode_box_pt,
-                        );
-                    }
-                }
-            }
-        } else if window.sub.last_media_sync.take().is_some() {
-            changed |= state
-                .app
-                .islands
-                .media
-                .retain_window_documents(window_key, &BTreeSet::new());
-        }
-        if !math_enabled {
-            window.sub.last_math_warmup = None;
-            window.sub.last_math_prefetch = None;
-        }
-        if let Some(id) = active_id
-            && active_rev.is_some()
-        {
-            if let Some(doc) = state.workspace.document(id)
-                && let Some(pane_id) = window.active_pane_id(id)
-                && let Some(pane) = doc.pane(pane_id)
-                && math_enabled
-                && pane.projection().is_rendered()
-            {
-                let warmup_key = (id, window.sub.theme_epoch, scale.to_bits());
-                if window.sub.last_math_warmup != Some(warmup_key) {
-                    window.sub.last_math_warmup = Some(warmup_key);
-                    window.sub.last_math_prefetch = None;
-                    let block_count = doc.syntax().top_level_count();
-                    if block_count > 0 {
-                        let sys_dark = window.last_system_dark.get();
-                        let math_theme =
-                            crate::settings_host::theme_for_settings(&applied, sys_dark);
-                        let math_sheet =
-                            crate::settings_host::stylesheet_for_settings(&applied, sys_dark);
-                        state.app.islands.math.schedule_cst_prefetch(
-                            doc.text().clone(),
-                            doc.syntax().clone(),
-                            0..block_count,
-                            math_theme,
-                            math_sheet,
-                            scale,
-                            crate::rich_islands::MathPriority::Warmup,
-                            crate::rich_islands::MAX_WARMUP_SCAN_KEYS,
-                            false,
-                        );
-                    }
-                }
-            }
-            window.sub.cached_feishu_status =
-                match window.sub.feishu.link_status(&state.workspace, Some(id)) {
-                    crate::feishu_panel::FeishuLinkStatus::Unlinked => None,
-                    crate::feishu_panel::FeishuLinkStatus::Synced => {
-                        Some(crate::status_chrome::FeishuSyncBadge::Synced)
-                    }
-                    crate::feishu_panel::FeishuLinkStatus::LocalChanges => {
-                        Some(crate::status_chrome::FeishuSyncBadge::LocalChanges)
-                    }
-                    crate::feishu_panel::FeishuLinkStatus::RemoteUpdated => {
-                        Some(crate::status_chrome::FeishuSyncBadge::RemoteUpdated)
-                    }
-                    crate::feishu_panel::FeishuLinkStatus::Conflict => {
-                        Some(crate::status_chrome::FeishuSyncBadge::Conflict)
-                    }
-                };
-        } else {
-            window.sub.cached_feishu_status = None;
-        }
-
-        // Keep inline active-document diagnostics synchronized with tab switches.
-        if window.sub.problems.active_document() != active_id {
-            window
-                .sub
-                .problems
-                .set_active_document(active_id, &state.workspace);
-            changed = true;
-        }
-
-        // Keep Files sidebar active highlight synchronized with the active document tab.
-        if window.sub.active_surface == ActiveSurface::Document
-            && window.sub.files_panel.active_path() != active_path.as_ref()
-        {
-            window
-                .sub
-                .files_panel
-                .set_active_in_session(active_path.clone(), &state.workspace);
-            changed = true;
-        }
-
-        // Caret blink cadence via `Live<Color>` so blinking never rebuilds `view()`,
-        // never triggers idle-poll streaks, and pauses offscreen / unfocused / after 60s idle.
-        let caret_accent =
-            crate::settings_host::theme_for_settings(&applied, window.last_system_dark.get())
-                .accent;
-        const BLINK_PERIOD: f64 = 0.55;
-        const BLINK_IDLE_LIMIT_SECS: f64 = 60.0;
-        let elapsed = (now - window.caret_activity_at).max(0.0);
-        if window.window_focused
-            && window.editor_focused
-            && window.caret_onscreen.get()
-            && !rune::is_headless()
-            && window.sub.active_surface == ActiveSurface::Document
-            && active_id.is_some()
-            && elapsed < BLINK_IDLE_LIMIT_SECS
-        {
-            let step = (elapsed / BLINK_PERIOD).floor();
-            let visible = (step as u64).is_multiple_of(2);
-            window.caret_blink_visible = visible;
-            let target_color = if visible {
-                caret_accent
-            } else {
-                rune::Color::TRANSPARENT
-            };
-            if window.caret_fill.get() != target_color {
-                window.caret_fill.set(target_color);
-            }
-            let next_edge = window.caret_activity_at + (step + 1.0) * BLINK_PERIOD;
-            if next_edge - window.caret_activity_at < BLINK_IDLE_LIMIT_SECS {
-                tx.wake_at(next_edge.max(now + 0.05));
-            }
-        } else {
-            window.caret_blink_visible = true;
-            if window.caret_fill.get() != caret_accent {
-                window.caret_fill.set(caret_accent);
-            }
-        }
-
-        if let Some((_, _, until)) = window.copied_code_block {
-            if now >= until {
-                window.copied_code_block = None;
-                changed = true;
-            } else {
-                tx.wake_at(until);
-            }
-        }
-
-        if window.settings_panel.take_style_sidebar_request() {
-            window.sub.active_surface = ActiveSurface::Document;
-            window.style_studio_sidebar_open = true;
-            window.style_studio_show_sample_doc = true;
-            changed = true;
-        }
-        // Quick Open, Folder Browser, Problems, Review.
-        changed |= window.sub.quick_open.poll();
-        changed |= window.sub.folder_browser.poll();
-        changed |= window.sub.problems.poll(&state.workspace);
-        let review_actions = window.sub.review.poll(state.workspace.mcp_mut());
-        if !review_actions.is_empty() {
-            changed = true;
-            for action in review_actions {
-                if let ReviewAction::Notice(msg) = action {
-                    deferred_toasts.push(ToastItem {
-                        severity: ToastSeverity::Info,
-                        title: msg,
-                        description: None,
-                        action: None,
-                        duration_secs: None,
-                    });
-                }
-            }
-        }
-
-        // Backup & Sync, Publish, Export, Site Export, Feishu.
-        let (sync_changed, sync_actions) = window.sub.sync_panel.poll();
-        if sync_changed {
-            changed = true;
-        }
-        deferred_sync_actions.extend(sync_actions);
-        changed |= window.sub.publish_sidebar.poll();
-        deferred_publish_actions.extend(window.sub.publish_sidebar.take_actions());
-        changed |= window.sub.publish_wizard.poll(now, Some(tx));
-        deferred_publish_actions.extend(window.sub.publish_wizard.take_actions());
-        for notice in window.sub.publish_wizard.take_notices() {
-            deferred_toasts.push(ToastItem {
-                severity: notice.kind,
-                title: notice.message,
-                description: None,
+            .open_folder(ctx.workspace, surviving);
+    } else {
+        ctx.window.sub.folder_browser.refresh(ctx.workspace);
+    }
+    ctx.window.sub.workspace_stats.refresh();
+    match empty_outcome {
+        Ok(report) if !report.removed_dirs.is_empty() => {
+            let msg = crate::i18n::tr_fmt!("workspace_clean.toast_done", count => report.removed_dirs.len());
+            let description = (!report.warnings.is_empty()).then(|| report.warnings.join(" · "));
+            toasts.push(ToastItem {
+                severity: if report.warnings.is_empty() {
+                    ToastSeverity::Success
+                } else {
+                    ToastSeverity::Warning
+                },
+                title: msg,
+                description,
                 action: None,
                 duration_secs: None,
             });
         }
+        Ok(_) => push_simple_toast(
+            toasts,
+            ToastSeverity::Info,
+            crate::i18n::tr("workspace_clean.toast_none"),
+        ),
+        Err(err) => push_simple_toast(toasts, ToastSeverity::Error, err),
+    }
+}
 
-        let mut emit_export_terminal =
-            |kind: TaskKind,
-             plugin: &'static str,
-             completion: Completion,
-             toast: crate::ui_kit::RevealToast| {
-                let action = toast.reveal_path.map(|path| {
-                    let mut payload = TaskActionPayload::reveal(path);
-                    if let Some(label) = toast.reveal_label {
-                        payload.label = Some(label);
-                    }
-                    payload
-                });
-                let tok =
-                    take_tracked_task(&mut window.sub.tracked_tasks, kind).unwrap_or_else(|| {
-                        window.sub.tasks.begin_with_actor(
-                            kind,
-                            TaskScope::Plugin(plugin),
-                            pica_workbench::tasks::TaskActor::Exporter,
-                            toast.message.clone(),
-                        )
-                    });
-                window.sub.tasks.finish(
-                    tok,
-                    completion,
-                    toast.message.clone(),
-                    Vec::new(),
-                    action.clone().into_iter().collect::<Vec<_>>(),
+fn poll_visible_media_and_math(
+    ctx: &mut WindowCtx<'_>,
+    applied: &Settings,
+    scale: f32,
+    active_id: Option<DocumentId>,
+    active_rev: Option<pica_buffer::Revision>,
+) -> bool {
+    let mut changed = false;
+    let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
+    let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
+    let doc_surface_visible =
+        crate::workbench_chrome::effective_surface(ctx.window) == ActiveSurface::Document;
+    let mut visible_doc_panes: Vec<(DocumentId, pica_editor::PaneId)> = Vec::new();
+    if doc_surface_visible {
+        for dock_pane in ctx.window.sub.dock.panes.values() {
+            if let Some(PaneTab::Document(doc_id)) = dock_pane.active_tab()
+                && let Some(pane_id) = dock_pane
+                    .editor_panes
+                    .get(doc_id)
+                    .copied()
+                    .or_else(|| ctx.window.active_pane_id(*doc_id))
+                && !visible_doc_panes
+                    .iter()
+                    .any(|&(d, p)| d == *doc_id && p == pane_id)
+            {
+                visible_doc_panes.push((*doc_id, pane_id));
+            }
+        }
+        if let Some(id) = active_id
+            && let Some(pane_id) = ctx.window.active_pane_id(id)
+            && !visible_doc_panes
+                .iter()
+                .any(|&(d, p)| d == id && p == pane_id)
+        {
+            visible_doc_panes.push((id, pane_id));
+        }
+        let visible_pane_ids: BTreeSet<pica_editor::PaneId> =
+            visible_doc_panes.iter().map(|&(_, pid)| pid).collect();
+        if ctx.window.snapshot_cache.borrow().len() > visible_pane_ids.len() {
+            ctx.window
+                .snapshot_cache
+                .borrow_mut()
+                .retain(|pid, _| visible_pane_ids.contains(pid));
+        }
+    }
+
+    if note_media_enabled && doc_surface_visible {
+        let decode_box_pt =
+            crate::rich_islands::decode_box_for_column(applied.typography.max_line_width);
+        let decode_box_bits = decode_box_pt.to_bits();
+        let mut sync_entries = Vec::new();
+        let mut visible_paths = BTreeSet::new();
+        for &(doc_id, pane_id) in &visible_doc_panes {
+            if let Some(doc) = ctx.workspace.document(doc_id)
+                && let Some(pane) = doc.pane(pane_id)
+                && let Some(path) = ctx.workspace.document_path(doc_id)
+            {
+                sync_entries.push((
+                    doc_id,
+                    doc.revision().get(),
+                    pane.projection(),
+                    decode_box_bits,
+                ));
+                visible_paths.insert(path.as_str().to_owned());
+            }
+        }
+        let any_large_doc = visible_doc_panes.iter().any(|&(doc_id, _)| {
+            ctx.workspace
+                .document(doc_id)
+                .is_some_and(|doc| doc.text().len() > 64 * 1024)
+        });
+        let structure_same = ctx.window.sub.last_media_sync.as_ref().is_some_and(|prev| {
+            prev.len() == sync_entries.len()
+                && prev
+                    .iter()
+                    .zip(&sync_entries)
+                    .all(|(a, b)| a.0 == b.0 && a.2 == b.2 && a.3 == b.3)
+        });
+        let revision_debounced = any_large_doc
+            && structure_same
+            && ctx
+                .window
+                .sub
+                .last_media_sync_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(400));
+        if ctx.window.sub.last_media_sync.as_ref() != Some(&sync_entries) && !revision_debounced {
+            ctx.window.sub.last_media_sync = Some(sync_entries);
+            ctx.window.sub.last_media_sync_at = Some(Instant::now());
+            changed |= ctx
+                .app
+                .islands
+                .media
+                .retain_window_documents(ctx.window_key, &visible_paths);
+            let mut embeds_by_doc: BTreeMap<DocumentId, Vec<crate::rich_islands::MediaEmbed>> =
+                BTreeMap::new();
+            for &(doc_id, pane_id) in &visible_doc_panes {
+                if let Some(doc) = ctx.workspace.document(doc_id)
+                    && let Some(pane) = doc.pane(pane_id)
+                {
+                    embeds_by_doc
+                        .entry(doc_id)
+                        .or_default()
+                        .extend(crate::rich_islands::media::detect_media_embeds(doc, pane));
+                }
+            }
+            for (doc_id, embeds) in embeds_by_doc {
+                if let Some(doc) = ctx.workspace.document(doc_id)
+                    && let Some(path) = ctx.workspace.document_path(doc_id)
+                {
+                    changed |= ctx.app.islands.media.sync_media(
+                        ctx.window_key,
+                        path.as_str(),
+                        doc.revision(),
+                        &ctx.workspace.media_files(path),
+                        &embeds,
+                        decode_box_pt,
+                    );
+                }
+            }
+        }
+    } else if ctx.window.sub.last_media_sync.take().is_some() {
+        changed |= ctx
+            .app
+            .islands
+            .media
+            .retain_window_documents(ctx.window_key, &BTreeSet::new());
+    }
+
+    if !math_enabled {
+        ctx.window.sub.last_math_warmup = None;
+        ctx.window.sub.last_math_prefetch = None;
+    }
+    if let Some(id) = active_id
+        && active_rev.is_some()
+        && let Some(doc) = ctx.workspace.document(id)
+        && let Some(pane_id) = ctx.window.active_pane_id(id)
+        && let Some(pane) = doc.pane(pane_id)
+        && math_enabled
+        && pane.projection().is_rendered()
+    {
+        let warmup_key = (id, ctx.window.sub.theme_epoch, scale.to_bits());
+        if ctx.window.sub.last_math_warmup != Some(warmup_key) {
+            ctx.window.sub.last_math_warmup = Some(warmup_key);
+            ctx.window.sub.last_math_prefetch = None;
+            let block_count = doc.syntax().top_level_count();
+            if block_count > 0 {
+                let sys_dark = ctx.window.last_system_dark.get();
+                let math_theme = crate::settings_host::theme_for_settings(applied, sys_dark);
+                let math_sheet = crate::settings_host::stylesheet_for_settings(applied, sys_dark);
+                ctx.app.islands.math.schedule_cst_prefetch(
+                    doc.text().clone(),
+                    doc.syntax().clone(),
+                    0..block_count,
+                    math_theme,
+                    math_sheet,
+                    scale,
+                    crate::rich_islands::MathPriority::Warmup,
+                    crate::rich_islands::MAX_WARMUP_SCAN_KEYS,
+                    false,
                 );
-                deferred_toasts.push(ToastItem {
-                    severity: toast.kind,
-                    title: toast.message,
-                    description: None,
-                    action,
-                    duration_secs: None,
-                });
-            };
-
-        let export_poll = window.sub.export_panel.poll();
-        changed |= export_poll.changed;
-        for event in export_poll.events {
-            let toast = window.sub.export_panel.toast_for(&event);
-            let completion = match &event {
-                ExportTerminalEvent::Succeeded { .. } => Completion::Succeeded,
-                ExportTerminalEvent::Cancelled => Completion::Cancelled,
-                ExportTerminalEvent::Failed { .. } => Completion::Failed,
-            };
-            emit_export_terminal(
-                TaskKind::Export,
-                plugin_ids::DOCUMENT_EXPORT,
-                completion,
-                toast,
-            );
+            }
         }
+    }
+    changed
+}
 
-        let site_poll = window.sub.site_export.poll();
-        changed |= site_poll.changed;
-        for event in site_poll.events {
-            let toast = crate::site_export::terminal_toast(&event);
-            let completion = match &event {
-                SiteExportTerminalEvent::Succeeded { .. } => Completion::Succeeded,
-                SiteExportTerminalEvent::Cancelled => Completion::Cancelled,
-                SiteExportTerminalEvent::Failed { .. } => Completion::Failed,
-            };
-            emit_export_terminal(
-                TaskKind::SiteExport,
-                plugin_ids::SITE_PUBLISHING,
-                completion,
-                toast,
-            );
+fn poll_caret_blink_and_surface_sync(
+    ctx: &mut WindowCtx<'_>,
+    applied: &Settings,
+    now: f64,
+    tx: &mut Tx,
+    active_id: Option<DocumentId>,
+    active_path: Option<&WorkspacePath>,
+) -> bool {
+    let mut changed = false;
+    ctx.window.sub.cached_feishu_status = active_id
+        .filter(|&id| ctx.workspace.document(id).is_some())
+        .and_then(|id| {
+            use crate::feishu_panel::FeishuLinkStatus as S;
+            use crate::status_chrome::FeishuSyncBadge as B;
+            match ctx.window.sub.feishu.link_status(ctx.workspace, Some(id)) {
+                S::Unlinked => None,
+                S::Synced => Some(B::Synced),
+                S::LocalChanges => Some(B::LocalChanges),
+                S::RemoteUpdated => Some(B::RemoteUpdated),
+                S::Conflict => Some(B::Conflict),
+            }
+        });
+
+    if ctx.window.sub.problems.active_document() != active_id {
+        ctx.window
+            .sub
+            .problems
+            .set_active_document(active_id, ctx.workspace);
+        changed = true;
+    }
+    if ctx.window.sub.active_surface == ActiveSurface::Document
+        && ctx.window.sub.files_panel.active_path() != active_path
+    {
+        ctx.window
+            .sub
+            .files_panel
+            .set_active_in_session(active_path.cloned(), ctx.workspace);
+        changed = true;
+    }
+
+    // Caret blink cadence via `Live<Color>` so blinking never rebuilds `view()`.
+    let caret_accent =
+        crate::settings_host::theme_for_settings(applied, ctx.window.last_system_dark.get()).accent;
+    const BLINK_PERIOD: f64 = 0.55;
+    const BLINK_IDLE_LIMIT_SECS: f64 = 60.0;
+    let elapsed = (now - ctx.window.caret_activity_at).max(0.0);
+    if ctx.window.window_focused
+        && ctx.window.editor_focused
+        && ctx.window.caret_onscreen.get()
+        && !rune::is_headless()
+        && ctx.window.sub.active_surface == ActiveSurface::Document
+        && active_id.is_some()
+        && elapsed < BLINK_IDLE_LIMIT_SECS
+    {
+        let step = (elapsed / BLINK_PERIOD).floor();
+        let visible = (step as u64).is_multiple_of(2);
+        ctx.window.caret_blink_visible = visible;
+        let target_color = if visible {
+            caret_accent
+        } else {
+            rune::Color::TRANSPARENT
+        };
+        if ctx.window.caret_fill.get() != target_color {
+            ctx.window.caret_fill.set(target_color);
         }
+        let next_edge = ctx.window.caret_activity_at + (step + 1.0) * BLINK_PERIOD;
+        if next_edge - ctx.window.caret_activity_at < BLINK_IDLE_LIMIT_SECS {
+            tx.wake_at(next_edge.max(now + 0.05));
+        }
+    } else {
+        ctx.window.caret_blink_visible = true;
+        if ctx.window.caret_fill.get() != caret_accent {
+            ctx.window.caret_fill.set(caret_accent);
+        }
+    }
 
-        // Keep live cancellable Task Center entries & bottom-right progress cards
-        // synchronized with active background jobs, with explicit actor attribution.
-        sync_tracked_task(
-            &mut window.sub.tasks,
-            &mut window.sub.tracked_tasks,
+    if let Some((_, _, until)) = ctx.window.copied_code_block {
+        if now >= until {
+            ctx.window.copied_code_block = None;
+            changed = true;
+        } else {
+            tx.wake_at(until);
+        }
+    }
+    if ctx.window.settings_panel.take_style_sidebar_request() {
+        ctx.window.sub.active_surface = ActiveSurface::Document;
+        ctx.window.style_studio_sidebar_open = true;
+        ctx.window.style_studio_show_sample_doc = true;
+        changed = true;
+    }
+    changed
+}
+
+fn emit_export_terminal(
+    sub: &mut WindowSubsystems,
+    deferred_toasts: &mut Vec<ToastItem>,
+    kind: TaskKind,
+    plugin: &'static str,
+    completion: Completion,
+    toast: crate::ui_kit::RevealToast,
+) {
+    let action = toast.reveal_path.map(|path| {
+        let mut payload = TaskActionPayload::reveal(path);
+        if let Some(label) = toast.reveal_label {
+            payload.label = Some(label);
+        }
+        payload
+    });
+    let tok = take_tracked_task(&mut sub.tracked_tasks, kind).unwrap_or_else(|| {
+        sub.tasks.begin_with_actor(
+            kind,
+            TaskScope::Plugin(plugin),
+            pica_workbench::tasks::TaskActor::Exporter,
+            toast.message.clone(),
+        )
+    });
+    sub.tasks.finish(
+        tok,
+        completion,
+        toast.message.clone(),
+        Vec::new(),
+        action.clone().into_iter().collect::<Vec<_>>(),
+    );
+    deferred_toasts.push(ToastItem {
+        severity: toast.kind,
+        title: toast.message,
+        description: None,
+        action,
+        duration_secs: None,
+    });
+}
+
+fn sync_all_tracked_tasks(window: &mut crate::state::WindowState) {
+    use pica_workbench::tasks::TaskActor;
+
+    let feishu_only = window.sub.feishu.is_busy() && !window.sub.sync_panel.is_running();
+    let collect_progress = window.sub.workspace_stats.collect_progress().cloned();
+    let is_collect = collect_progress.is_some();
+    let media_active = window.sub.media_import.is_busy() || is_collect;
+    let media_progress = match collect_progress {
+        Some(pica_workspace::CollectProgress::Scanning {
+            done_notes,
+            total_notes,
+        }) => TaskProgress::Count {
+            label: "tasks.discover",
+            done: done_notes,
+            total: total_notes,
+        },
+        Some(pica_workspace::CollectProgress::Importing {
+            done_files,
+            total_files,
+            ..
+        }) => TaskProgress::Count {
+            label: "tasks.import_files",
+            done: done_files,
+            total: total_files,
+        },
+        Some(pica_workspace::CollectProgress::Rewriting {
+            done_notes,
+            total_notes,
+        }) => TaskProgress::Count {
+            label: "tasks.rename_references",
+            done: done_notes,
+            total: total_notes,
+        },
+        Some(_) | None => TaskProgress::Indeterminate,
+    };
+
+    let specs = [
+        (
             TaskKind::Export,
             TaskScope::Plugin(plugin_ids::DOCUMENT_EXPORT),
-            pica_workbench::tasks::TaskActor::Exporter,
+            TaskActor::Exporter,
             window.sub.export_panel.is_running(),
-            || crate::i18n::tr("menu.export"),
+            "menu.export",
             TaskProgress::Indeterminate,
-        );
-        sync_tracked_task(
-            &mut window.sub.tasks,
-            &mut window.sub.tracked_tasks,
+        ),
+        (
             TaskKind::SiteExport,
             TaskScope::Plugin(plugin_ids::SITE_PUBLISHING),
-            pica_workbench::tasks::TaskActor::Exporter,
+            TaskActor::Exporter,
             window.sub.site_export.is_active(),
-            || crate::i18n::tr("site_export.exporting"),
+            "site_export.exporting",
             TaskProgress::Indeterminate,
-        );
-        sync_tracked_task(
-            &mut window.sub.tasks,
-            &mut window.sub.tracked_tasks,
+        ),
+        (
             TaskKind::Publish,
             TaskScope::Plugin(plugin_ids::SITE_PUBLISHING),
-            pica_workbench::tasks::TaskActor::Publisher,
+            TaskActor::Publisher,
             window.sub.publish_wizard.is_busy(),
-            || crate::i18n::tr("site_publish.title"),
+            "site_publish.title",
             TaskProgress::Indeterminate,
-        );
-        let feishu_only = window.sub.feishu.is_busy() && !window.sub.sync_panel.is_running();
-        sync_tracked_task(
-            &mut window.sub.tasks,
-            &mut window.sub.tracked_tasks,
+        ),
+        (
             TaskKind::Sync,
             TaskScope::Workspace,
             if feishu_only {
-                pica_workbench::tasks::TaskActor::Feishu
+                TaskActor::Feishu
             } else {
-                pica_workbench::tasks::TaskActor::Backup
+                TaskActor::Backup
             },
             window.sub.sync_panel.is_running() || window.sub.feishu.is_busy(),
-            || {
-                if feishu_only {
-                    crate::i18n::tr("settings.plugin_feishu")
-                } else {
-                    crate::i18n::tr("sync.panel")
-                }
+            if feishu_only {
+                "settings.plugin_feishu"
+            } else {
+                "sync.panel"
             },
             TaskProgress::Indeterminate,
-        );
-        sync_tracked_task(
-            &mut window.sub.tasks,
-            &mut window.sub.tracked_tasks,
+        ),
+        (
             TaskKind::Check,
             TaskScope::Plugin(plugin_ids::MARKDOWN_CHECKS),
-            pica_workbench::tasks::TaskActor::Core,
+            TaskActor::Core,
             window.sub.problems.is_scanning(),
-            || crate::i18n::tr("status.workspace_problems"),
+            "status.workspace_problems",
             TaskProgress::Indeterminate,
-        );
-        sync_tracked_task(
-            &mut window.sub.tasks,
-            &mut window.sub.tracked_tasks,
+        ),
+        (
             TaskKind::Search,
             TaskScope::Workspace,
-            pica_workbench::tasks::TaskActor::Core,
+            TaskActor::Core,
             window.search_host.is_searching(),
-            || crate::i18n::tr("search.in_workspace"),
+            "search.in_workspace",
             TaskProgress::Indeterminate,
-        );
-        let collect_progress = window.sub.workspace_stats.collect_progress().cloned();
-        let media_active = window.sub.media_import.is_busy() || collect_progress.is_some();
-        let is_collect = collect_progress.is_some();
-        let media_progress = match collect_progress {
-            Some(pica_workspace::CollectProgress::Scanning {
-                done_notes,
-                total_notes,
-            }) => TaskProgress::Count {
-                label: "tasks.discover",
-                done: done_notes,
-                total: total_notes,
+        ),
+        (
+            TaskKind::Import,
+            TaskScope::Workspace,
+            TaskActor::Media,
+            media_active,
+            if is_collect {
+                "tasks.media_collect_title"
+            } else {
+                "menu.insert_image"
             },
-            Some(pica_workspace::CollectProgress::Importing {
-                done_files,
-                total_files,
-                ..
-            }) => TaskProgress::Count {
-                label: "tasks.import_files",
-                done: done_files,
-                total: total_files,
-            },
-            Some(pica_workspace::CollectProgress::Rewriting {
-                done_notes,
-                total_notes,
-            }) => TaskProgress::Count {
-                label: "tasks.rename_references",
-                done: done_notes,
-                total: total_notes,
-            },
-            Some(_) | None => TaskProgress::Indeterminate,
-        };
+            media_progress,
+        ),
+    ];
+
+    for (kind, scope, actor, active, title_key, progress) in specs {
         sync_tracked_task(
             &mut window.sub.tasks,
             &mut window.sub.tracked_tasks,
-            TaskKind::Import,
-            TaskScope::Workspace,
-            pica_workbench::tasks::TaskActor::Media,
-            media_active,
-            || {
-                if is_collect {
-                    crate::i18n::tr("tasks.media_collect_title")
-                } else {
-                    crate::i18n::tr("menu.insert_image")
-                }
-            },
-            media_progress,
+            kind,
+            scope,
+            actor,
+            active,
+            || crate::i18n::tr(title_key),
+            progress,
         );
+    }
+}
 
-        if window.sub.comparison.poll() {
-            changed = true;
-        }
-        if window.sub.feishu.poll_links(&state.workspace) {
-            changed = true;
-        }
-        let feishu_actions = window
-            .sub
-            .feishu
-            .drain(&mut state.workspace, &applied.feishu.cli_path);
-        if !feishu_actions.is_empty() {
-            changed = true;
-            deferred_feishu_actions.extend(feishu_actions);
-        }
-
-        // PDF & Resource tabs polling.
-        for pdf in window.sub.pdf_tabs.values_mut() {
-            changed |= pdf.poll_tx(tx);
-        }
-        for res in window.sub.resource_tabs.values_mut() {
-            changed |= res.poll(now, tx);
-            deferred_res_actions.extend(res.drain_actions());
-        }
-
-        // Files panel hover-expand & dirty sync.
-        if window
-            .sub
-            .files_panel
-            .poll_hover_expand(now, &state.workspace)
-        {
-            changed = true;
-        }
-
-        // Drain off-thread Local History worker updates (never blocks or calls waker).
-        let history_updates = window.sub.local_history.drain_updates();
-        if !history_updates.is_empty()
-            && window.sub.history_ui.open
-            && let Some(active_id) = window.active_document_id()
-            && let Some(active_rel) = state.workspace.document_path(active_id)
-        {
-            let active_rel_str = active_rel.as_str();
-            for (rel_path, select_id) in &history_updates {
-                if rel_path == active_rel_str {
-                    if let Some(id) = select_id {
-                        window.sub.history_ui.selected_id = Some(*id);
-                    } else if window.sub.history_ui.selected_id.is_none() {
-                        window.sub.history_ui.selected_id = window
-                            .sub
-                            .local_history
-                            .snapshots(active_rel_str)
-                            .first()
-                            .map(|s| s.id);
-                    }
-                }
+fn poll_panels_exports_and_tasks(
+    ctx: &mut WindowCtx<'_>,
+    applied: &Settings,
+    now: f64,
+    tx: &mut Tx,
+    deferred: &mut PollDeferred,
+) -> bool {
+    let mut changed = false;
+    changed |= ctx.window.sub.quick_open.poll();
+    changed |= ctx.window.sub.folder_browser.poll();
+    changed |= ctx.window.sub.problems.poll(ctx.workspace);
+    let review_actions = ctx.window.sub.review.poll(ctx.workspace.mcp_mut());
+    if !review_actions.is_empty() {
+        changed = true;
+        for action in review_actions {
+            if let ReviewAction::Notice(msg) = action {
+                push_simple_toast(&mut deferred.toasts, ToastSeverity::Info, msg);
             }
-            changed = true;
         }
+    }
 
-        // Non-blocking saves, autosave, recovery snapshots.
-        let completed_saves = window.sub.save_flow.drain(&mut state.workspace);
-        for (doc_id, outcome) in completed_saves {
-            changed = true;
-            match outcome {
-                Ok(pica_workspace::SaveOutcome::Saved) => {
-                    window.sub.autosave.clear_conflict(doc_id);
-                    window.sub.autosave.clear_failure(doc_id);
-                    window.sub.save_errors.remove(&doc_id);
-                    window.sub.hidden_conflict_docs.remove(&doc_id);
-                    let path_label = state
-                        .workspace
-                        .document_path(doc_id)
-                        .map_or_else(|| format!("document {doc_id:?}"), |p| p.as_str().to_owned());
-                    window.status = Some(format!("Saved {path_label}"));
-                    if window.notice.is_some() {
-                        let dirty_paths: Vec<String> = window
-                            .pane
-                            .tabs()
-                            .tabs()
-                            .iter()
-                            .copied()
-                            .filter(|&id| {
-                                state
-                                    .workspace
-                                    .document(id)
-                                    .is_some_and(pica_editor::DocumentSession::is_dirty)
-                            })
-                            .map(|id| {
-                                state
-                                    .workspace
-                                    .document_path(id)
-                                    .map_or_else(|| format!("{id:?}"), |p| p.as_str().to_owned())
-                            })
-                            .collect();
-                        window.notice = (!dirty_paths.is_empty()).then(|| {
-                            format!(
-                                "Save unsaved changes in {} before closing this window.",
-                                dirty_paths.join(", ")
-                            )
-                        });
-                    }
-                    let flash_until = now + DOC_FLASH_SECS;
-                    window.sub.toasts.dismiss_top_center(now, Some(tx));
-                    window.sub.doc_flash = Some(DocActionFlash {
-                        doc_id,
-                        kind: DocFlashKind::Saved,
-                        expires_at: Some(flash_until),
-                    });
-                    tx.wake_at(flash_until);
-                    let notice_gen = window
+    let (sync_changed, sync_actions) = ctx.window.sub.sync_panel.poll();
+    changed |= sync_changed;
+    deferred.sync_actions.extend(sync_actions);
+    changed |= ctx.window.sub.publish_sidebar.poll();
+    deferred
+        .publish_actions
+        .extend(ctx.window.sub.publish_sidebar.take_actions());
+    changed |= ctx.window.sub.publish_wizard.poll(now, Some(tx));
+    deferred
+        .publish_actions
+        .extend(ctx.window.sub.publish_wizard.take_actions());
+    for notice in ctx.window.sub.publish_wizard.take_notices() {
+        push_simple_toast(&mut deferred.toasts, notice.kind, notice.message);
+    }
+
+    let export_poll = ctx.window.sub.export_panel.poll();
+    changed |= export_poll.changed;
+    for event in export_poll.events {
+        let toast = ctx.window.sub.export_panel.toast_for(&event);
+        let completion = match &event {
+            ExportTerminalEvent::Succeeded { .. } => Completion::Succeeded,
+            ExportTerminalEvent::Cancelled => Completion::Cancelled,
+            ExportTerminalEvent::Failed { .. } => Completion::Failed,
+        };
+        emit_export_terminal(
+            &mut ctx.window.sub,
+            &mut deferred.toasts,
+            TaskKind::Export,
+            plugin_ids::DOCUMENT_EXPORT,
+            completion,
+            toast,
+        );
+    }
+
+    let site_poll = ctx.window.sub.site_export.poll();
+    changed |= site_poll.changed;
+    for event in site_poll.events {
+        let toast = crate::site_export::terminal_toast(&event);
+        let completion = match &event {
+            SiteExportTerminalEvent::Succeeded { .. } => Completion::Succeeded,
+            SiteExportTerminalEvent::Cancelled => Completion::Cancelled,
+            SiteExportTerminalEvent::Failed { .. } => Completion::Failed,
+        };
+        emit_export_terminal(
+            &mut ctx.window.sub,
+            &mut deferred.toasts,
+            TaskKind::SiteExport,
+            plugin_ids::SITE_PUBLISHING,
+            completion,
+            toast,
+        );
+    }
+
+    sync_all_tracked_tasks(ctx.window);
+
+    changed |= ctx.window.sub.comparison.poll();
+    changed |= ctx.window.sub.feishu.poll_links(ctx.workspace);
+    let feishu_actions = ctx
+        .window
+        .sub
+        .feishu
+        .drain(ctx.workspace, &applied.feishu.cli_path);
+    if !feishu_actions.is_empty() {
+        changed = true;
+        deferred.feishu_actions.extend(feishu_actions);
+    }
+
+    for pdf in ctx.window.sub.pdf_tabs.values_mut() {
+        changed |= pdf.poll_tx(tx);
+    }
+    for res in ctx.window.sub.resource_tabs.values_mut() {
+        changed |= res.poll(now, tx);
+        deferred.res_actions.extend(res.drain_actions());
+    }
+    changed |= ctx
+        .window
+        .sub
+        .files_panel
+        .poll_hover_expand(now, ctx.workspace);
+
+    let history_updates = ctx.window.sub.local_history.drain_updates();
+    if !history_updates.is_empty()
+        && ctx.window.sub.history_ui.open
+        && let Some(active_id) = ctx.window.active_document_id()
+        && let Some(active_rel) = ctx.workspace.document_path(active_id)
+    {
+        let active_rel_str = active_rel.as_str();
+        for (rel_path, select_id) in &history_updates {
+            if rel_path == active_rel_str {
+                if let Some(id) = select_id {
+                    ctx.window.sub.history_ui.selected_id = Some(*id);
+                } else if ctx.window.sub.history_ui.selected_id.is_none() {
+                    ctx.window.sub.history_ui.selected_id = ctx
+                        .window
                         .sub
-                        .notifications
-                        .generation(doc_id, pica_workbench::NoticeKind::Save);
-                    window.sub.notifications.clear_for(
-                        doc_id,
-                        pica_workbench::NoticeKind::Save,
-                        notice_gen,
-                    );
-                    window.sub.files_panel.sync_open_documents(&state.workspace);
-                    if let Some(rel) = state.workspace.document_path(doc_id).cloned() {
-                        window.sub.recovery.discard(state.workspace.root(), &rel);
-                        if let Some(doc) = state.workspace.document(doc_id) {
-                            // O(1) CoW Rope clone handed to the off-thread FIFO history worker:
-                            // zero `to_string()`, zero `chars().count()`, zero JSON on UI thread!
-                            window.sub.local_history.record_rope_async(
-                                rel.as_str(),
-                                doc.text().clone(),
-                                crate::local_history::HistoryReason::Saved,
-                                false,
-                            );
-                        }
-                    }
-                }
-                Ok(pica_workspace::SaveOutcome::Superseded) => {
-                    window.sub.autosave.mark_conflict(doc_id);
-                }
-                Err(pica_workspace::WorkspaceError::DiskChanged { .. }) => {
-                    window.sub.autosave.mark_conflict(doc_id);
-                    window.sub.save_errors.remove(&doc_id);
-                    let path_str = state
-                        .workspace
-                        .document_path(doc_id)
-                        .map(|p| p.as_str().to_owned());
-                    window
-                        .sub
-                        .notifications
-                        .show_document(pica_workbench::NoticeDraft {
-                            document: Some(doc_id),
-                            kind: pica_workbench::NoticeKind::Conflict,
-                            severity: pica_workbench::NoticeSeverity::Warning,
-                            path: path_str,
-                            summary: crate::i18n::tr("save_state.conflict"),
-                            detail: crate::i18n::tr("save_state.conflict"),
-                        });
-                    deferred_toasts.push(ToastItem {
-                        severity: ToastSeverity::Warning,
-                        title: crate::i18n::tr("save_state.conflict"),
-                        description: None,
-                        action: None,
-                        duration_secs: None,
-                    });
-                }
-                Err(error) => {
-                    let err_text = error.to_string();
-                    window.sub.save_errors.insert(doc_id, err_text.clone());
-                    let path_str = state
-                        .workspace
-                        .document_path(doc_id)
-                        .map(|p| p.as_str().to_owned());
-                    window
-                        .sub
-                        .notifications
-                        .show_document(pica_workbench::NoticeDraft {
-                            document: Some(doc_id),
-                            kind: pica_workbench::NoticeKind::Save,
-                            severity: pica_workbench::NoticeSeverity::Error,
-                            path: path_str,
-                            summary: crate::i18n::tr("save_state.failed"),
-                            detail: err_text.clone(),
-                        });
-                    let kind = match &error {
-                        pica_workspace::WorkspaceError::Io { source, .. } => source.kind(),
-                        _ => std::io::ErrorKind::Other,
-                    };
-                    if window.sub.autosave.should_report_failure(doc_id, kind) {
-                        deferred_toasts.push(ToastItem {
-                            severity: ToastSeverity::Error,
-                            title: err_text,
-                            description: None,
-                            action: None,
-                            duration_secs: None,
-                        });
-                    }
+                        .local_history
+                        .snapshots(active_rel_str)
+                        .first()
+                        .map(|s| s.id);
                 }
             }
         }
-        let composing_doc = window.composition_doc();
-        let due_autosave = window
-            .sub
-            .autosave
-            .take_due(&applied.files, now_inst, composing_doc);
-        for doc_id in due_autosave {
-            let _ = window.sub.save_flow.start(&mut state.workspace, doc_id);
-        }
-        if window.sub.recovery.poll_scan() {
-            changed = true;
-        }
-        if state.has_workspace
-            && window
-                .sub
-                .recovery
-                .take_startup_notice_pending(state.workspace.root())
-        {
-            changed = true;
-            let summary = crate::i18n::tr("status.notice_kind_recovery");
-            let detail = crate::i18n::tr("shell.recovery_notice");
-            window.sub.notifications.show_global(
-                pica_workbench::NoticeKind::Recovery,
-                pica_workbench::NoticeSeverity::Warning,
-                summary,
-                detail,
-            );
-        }
-        if window.sub.recovery.flush_due(&state.workspace, now_inst) > 0 {
-            changed = true;
-        }
+        changed = true;
+    }
+    changed
+}
 
-        // Background media import completions (deferred cleanly while IME preedit is active).
-        let mut ready_batches = Vec::new();
-        if window.composition_doc().is_none() {
-            ready_batches.extend(window.sub.media_import.take_deferred());
-        }
-        for event in window.sub.media_import.drain() {
-            changed = true;
-            if let ImportEvent::Finished(batch) = event {
-                if window.composition_doc() == Some(batch.document) {
-                    window.sub.media_import.defer_insertion(batch);
-                } else {
-                    ready_batches.push(batch);
-                }
-            }
-        }
-        for batch in ready_batches {
-            changed = true;
-            let ts = crate::state::monotonic_now_timestamp();
-            let target_still_active = window.active_document_id() == Some(batch.document)
-                && window.active_pane_id(batch.document) == Some(batch.pane);
-            let target_editable = target_still_active
-                && state
-                    .workspace
-                    .document(batch.document)
-                    .and_then(|d| d.pane(batch.pane))
-                    .is_some_and(|p| !p.projection().is_read_only());
-            if !target_editable {
-                if let Some(doc) = state.workspace.document_mut(batch.document) {
-                    doc.untrack(batch.track);
-                }
-            } else if let Some(doc) = state.workspace.document_mut(batch.document) {
-                match commit_imported_references(doc, batch.pane, batch.track, &batch.stored, ts) {
-                    Ok(true) => {
-                        if !mutated_docs.contains(&batch.document) {
-                            mutated_docs.push(batch.document);
-                        }
-                    }
-                    Ok(false) => {}
-                    Err(err) => {
-                        deferred_toasts.push(ToastItem {
-                            severity: ToastSeverity::Warning,
-                            title: err,
-                            description: None,
-                            action: None,
-                            duration_secs: None,
-                        });
-                    }
-                }
-            }
-            for err in batch.errors {
-                deferred_toasts.push(ToastItem {
-                    severity: ToastSeverity::Error,
-                    title: err,
-                    description: None,
-                    action: None,
-                    duration_secs: None,
+fn handle_save_outcome(
+    ctx: &mut WindowCtx<'_>,
+    doc_id: DocumentId,
+    outcome: Result<pica_workspace::SaveOutcome, pica_workspace::WorkspaceError>,
+    now: f64,
+    tx: &mut Tx,
+    toasts: &mut Vec<ToastItem>,
+) {
+    match outcome {
+        Ok(pica_workspace::SaveOutcome::Saved) => {
+            ctx.window.sub.autosave.clear_conflict(doc_id);
+            ctx.window.sub.autosave.clear_failure(doc_id);
+            ctx.window.sub.save_errors.remove(&doc_id);
+            ctx.window.sub.hidden_conflict_docs.remove(&doc_id);
+            let path_label = ctx
+                .workspace
+                .document_path(doc_id)
+                .map_or_else(|| format!("document {doc_id:?}"), |p| p.as_str().to_owned());
+            ctx.window.status = Some(format!("Saved {path_label}"));
+            if ctx.window.notice.is_some() {
+                let dirty_paths: Vec<String> = ctx
+                    .window
+                    .pane
+                    .tabs()
+                    .tabs()
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        ctx.workspace
+                            .document(id)
+                            .is_some_and(pica_editor::DocumentSession::is_dirty)
+                    })
+                    .map(|id| {
+                        ctx.workspace
+                            .document_path(id)
+                            .map_or_else(|| format!("{id:?}"), |p| p.as_str().to_owned())
+                    })
+                    .collect();
+                ctx.window.notice = (!dirty_paths.is_empty()).then(|| {
+                    format!(
+                        "Save unsaved changes in {} before closing this window.",
+                        dirty_paths.join(", ")
+                    )
                 });
             }
-        }
-
-        // Prune expired 5s Agent edit highlights and schedule wake for the next expiry.
-        if window.sub.agent_decorations.prune_expired_in_workspace(
-            &mut state.workspace,
-            active_id,
-            now_inst,
-        ) {
-            changed = true;
-        }
-        if let Some(expiry) = window.sub.agent_decorations.next_expiry() {
-            let remaining = expiry.saturating_duration_since(now_inst).as_secs_f64();
-            tx.wake_at(now + remaining.max(0.01));
-        }
-
-        // Promote pending top-of-document action toast & expire elapsed ones.
-        if let Some(flash) = window.sub.doc_flash.as_mut() {
-            match flash.expires_at {
-                None => {
-                    let until = now + DOC_FLASH_SECS;
-                    flash.expires_at = Some(until);
-                    tx.wake_at(until);
-                }
-                Some(until) if now >= until => {
-                    window.sub.doc_flash = None;
-                    if window
-                        .status
-                        .as_deref()
-                        .is_some_and(|s| s.starts_with("Saved "))
-                    {
-                        window.status = None;
-                    }
-                    changed = true;
-                }
-                Some(until) => {
-                    tx.wake_at(until);
+            let flash_until = now + DOC_FLASH_SECS;
+            ctx.window.sub.toasts.dismiss_top_center(now, Some(tx));
+            ctx.window.sub.doc_flash = Some(DocActionFlash {
+                doc_id,
+                kind: DocFlashKind::Saved,
+                expires_at: Some(flash_until),
+            });
+            tx.wake_at(flash_until);
+            let notice_gen = ctx
+                .window
+                .sub
+                .notifications
+                .generation(doc_id, pica_workbench::NoticeKind::Save);
+            ctx.window.sub.notifications.clear_for(
+                doc_id,
+                pica_workbench::NoticeKind::Save,
+                notice_gen,
+            );
+            ctx.window
+                .sub
+                .files_panel
+                .sync_open_documents(ctx.workspace);
+            if let Some(rel) = ctx.workspace.document_path(doc_id).cloned() {
+                ctx.window.sub.recovery.discard(ctx.workspace.root(), &rel);
+                if let Some(doc) = ctx.workspace.document(doc_id) {
+                    ctx.window.sub.local_history.record_rope_async(
+                        rel.as_str(),
+                        doc.text().clone(),
+                        crate::local_history::HistoryReason::Saved,
+                        false,
+                    );
                 }
             }
         }
-
-        // Drain Toast timers.
-        changed |= window.sub.toasts.poll(now, tx);
-
-        for toast in deferred_toasts {
-            if toast.placement() == crate::status_chrome::ToastPlacement::TopCenter {
-                window.sub.doc_flash = None;
+        Ok(pica_workspace::SaveOutcome::Superseded) => {
+            ctx.window.sub.autosave.mark_conflict(doc_id);
+        }
+        Err(pica_workspace::WorkspaceError::DiskChanged { .. }) => {
+            ctx.window.sub.autosave.mark_conflict(doc_id);
+            ctx.window.sub.save_errors.remove(&doc_id);
+            let path_str = ctx
+                .workspace
+                .document_path(doc_id)
+                .map(|p| p.as_str().to_owned());
+            ctx.window
+                .sub
+                .notifications
+                .show_document(pica_workbench::NoticeDraft {
+                    document: Some(doc_id),
+                    kind: pica_workbench::NoticeKind::Conflict,
+                    severity: pica_workbench::NoticeSeverity::Warning,
+                    path: path_str,
+                    summary: crate::i18n::tr("save_state.conflict"),
+                    detail: crate::i18n::tr("save_state.conflict"),
+                });
+            push_simple_toast(
+                toasts,
+                ToastSeverity::Warning,
+                crate::i18n::tr("save_state.conflict"),
+            );
+        }
+        Err(error) => {
+            let err_text = error.to_string();
+            ctx.window.sub.save_errors.insert(doc_id, err_text.clone());
+            let path_str = ctx
+                .workspace
+                .document_path(doc_id)
+                .map(|p| p.as_str().to_owned());
+            ctx.window
+                .sub
+                .notifications
+                .show_document(pica_workbench::NoticeDraft {
+                    document: Some(doc_id),
+                    kind: pica_workbench::NoticeKind::Save,
+                    severity: pica_workbench::NoticeSeverity::Error,
+                    path: path_str,
+                    summary: crate::i18n::tr("save_state.failed"),
+                    detail: err_text.clone(),
+                });
+            let kind = match &error {
+                pica_workspace::WorkspaceError::Io { source, .. } => source.kind(),
+                _ => std::io::ErrorKind::Other,
+            };
+            if ctx.window.sub.autosave.should_report_failure(doc_id, kind) {
+                push_simple_toast(toasts, ToastSeverity::Error, err_text);
             }
-            window.sub.toasts.push(None, toast, now, Some(tx));
-            changed = true;
         }
     }
+}
 
-    for doc_id in mutated_docs {
-        state.notify_document_mutated(window_key, doc_id);
-    }
-
-    // Drain native menu bar / system tray actions on the main window.
-    if window_key == crate::state::MAIN_WINDOW_KEY {
-        for action in state.app.tray.drain() {
-            changed = true;
-            match action {
-                crate::tray_host::TrayAction::NewQuickNote => {
-                    start_quick_note(state, window_key, tx);
-                    tx.focus_window(window_key);
-                }
-                crate::tray_host::TrayAction::OpenWorkspace(path) => {
-                    open_recent_path(state, window_key, &path, tx);
-                    tx.focus_window(window_key);
-                }
-                crate::tray_host::TrayAction::OpenFolderDialog => {
-                    tx.focus_window(window_key);
-                    dispatch_command_effect(state, window_key, CommandEffect::OpenFolder, tx);
-                }
-                crate::tray_host::TrayAction::OpenFileDialog => {
-                    tx.focus_window(window_key);
-                    dispatch_menu_command(state, window_key, MenuCommand::OpenFile, tx);
-                }
-                crate::tray_host::TrayAction::OpenLauncher => {
-                    show_workspace_launcher(state, window_key, tx);
-                    tx.focus_window(window_key);
-                }
-                crate::tray_host::TrayAction::FocusApp => {
-                    tx.focus_window(window_key);
-                }
-                crate::tray_host::TrayAction::Quit => {
-                    crate::window::request_workspace_quit(state, tx);
-                }
-            }
-        }
-    }
-
-    // Drain completed off-thread StagedOpen loads (`>= 128 KiB` Markdown files).
-    let staged_outcomes = state
-        .windows
-        .get_mut(window_key)
-        .map(|w| w.sub.staged_open.drain())
-        .unwrap_or_default();
-    for outcome in staged_outcomes {
+#[allow(clippy::too_many_arguments)]
+fn poll_saves_recovery_and_media_import(
+    ctx: &mut WindowCtx<'_>,
+    applied: &Settings,
+    now: f64,
+    now_inst: Instant,
+    tx: &mut Tx,
+    active_id: Option<DocumentId>,
+    deferred: &mut PollDeferred,
+) -> bool {
+    let mut changed = false;
+    for (doc_id, outcome) in ctx.window.sub.save_flow.drain(ctx.workspace) {
         changed = true;
-        let pending_restore = state
-            .windows
-            .get_mut(window_key)
-            .and_then(|w| w.sub.pending_tab_restores.remove(&outcome.generation));
-        let token = state.windows.get_mut(window_key).and_then(|w| {
+        handle_save_outcome(ctx, doc_id, outcome, now, tx, &mut deferred.toasts);
+    }
+
+    let composing_doc = ctx.window.composition_doc();
+    let due_autosave = ctx
+        .window
+        .sub
+        .autosave
+        .take_due(&applied.files, now_inst, composing_doc);
+    for doc_id in due_autosave {
+        let _ = ctx.window.sub.save_flow.start(ctx.workspace, doc_id);
+    }
+    changed |= ctx.window.sub.recovery.poll_scan();
+    if ctx.has_workspace
+        && ctx
+            .window
+            .sub
+            .recovery
+            .take_startup_notice_pending(ctx.workspace.root())
+    {
+        changed = true;
+        ctx.window.sub.notifications.show_global(
+            pica_workbench::NoticeKind::Recovery,
+            pica_workbench::NoticeSeverity::Warning,
+            crate::i18n::tr("status.notice_kind_recovery"),
+            crate::i18n::tr("shell.recovery_notice"),
+        );
+    }
+    if ctx.window.sub.recovery.flush_due(ctx.workspace, now_inst) > 0 {
+        changed = true;
+    }
+
+    let mut ready_batches = Vec::new();
+    if ctx.window.composition_doc().is_none() {
+        ready_batches.extend(ctx.window.sub.media_import.take_deferred());
+    }
+    for event in ctx.window.sub.media_import.drain() {
+        changed = true;
+        if let ImportEvent::Finished(batch) = event {
+            if ctx.window.composition_doc() == Some(batch.document) {
+                ctx.window.sub.media_import.defer_insertion(batch);
+            } else {
+                ready_batches.push(batch);
+            }
+        }
+    }
+    for batch in ready_batches {
+        changed = true;
+        let ts = crate::state::monotonic_now_timestamp();
+        let target_still_active = ctx.window.active_document_id() == Some(batch.document)
+            && ctx.window.active_pane_id(batch.document) == Some(batch.pane);
+        let target_editable = target_still_active
+            && ctx
+                .workspace
+                .document(batch.document)
+                .and_then(|d| d.pane(batch.pane))
+                .is_some_and(|p| !p.projection().is_read_only());
+        if !target_editable {
+            if let Some(doc) = ctx.workspace.document_mut(batch.document) {
+                doc.untrack(batch.track);
+            }
+        } else if let Some(doc) = ctx.workspace.document_mut(batch.document) {
+            match commit_imported_references(doc, batch.pane, batch.track, &batch.stored, ts) {
+                Ok(true) if !deferred.mutated_docs.contains(&batch.document) => {
+                    deferred.mutated_docs.push(batch.document);
+                }
+                Ok(_) => {}
+                Err(err) => push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, err),
+            }
+        }
+        for err in batch.errors {
+            push_simple_toast(&mut deferred.toasts, ToastSeverity::Error, err);
+        }
+    }
+
+    if ctx.window.sub.agent_decorations.prune_expired_in_workspace(
+        ctx.workspace,
+        active_id,
+        now_inst,
+    ) {
+        changed = true;
+    }
+    if let Some(expiry) = ctx.window.sub.agent_decorations.next_expiry() {
+        let remaining = expiry.saturating_duration_since(now_inst).as_secs_f64();
+        tx.wake_at(now + remaining.max(0.01));
+    }
+
+    if let Some(flash) = ctx.window.sub.doc_flash.as_mut() {
+        match flash.expires_at {
+            None => {
+                let until = now + DOC_FLASH_SECS;
+                flash.expires_at = Some(until);
+                tx.wake_at(until);
+            }
+            Some(until) if now >= until => {
+                ctx.window.sub.doc_flash = None;
+                if ctx
+                    .window
+                    .status
+                    .as_deref()
+                    .is_some_and(|s| s.starts_with("Saved "))
+                {
+                    ctx.window.status = None;
+                }
+                changed = true;
+            }
+            Some(until) => tx.wake_at(until),
+        }
+    }
+
+    changed |= ctx.window.sub.toasts.poll(now, tx);
+    for toast in std::mem::take(&mut deferred.toasts) {
+        if toast.placement() == crate::status_chrome::ToastPlacement::TopCenter {
+            ctx.window.sub.doc_flash = None;
+        }
+        ctx.window.sub.toasts.push(None, toast, now, Some(tx));
+        changed = true;
+    }
+    changed
+}
+
+fn poll_tray_actions(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) -> bool {
+    if window_key != crate::state::MAIN_WINDOW_KEY {
+        return false;
+    }
+    let mut changed = false;
+    for action in state.app.tray.drain() {
+        changed = true;
+        match action {
+            crate::tray_host::TrayAction::NewQuickNote => {
+                start_quick_note(state, window_key, tx);
+                tx.focus_window(window_key);
+            }
+            crate::tray_host::TrayAction::OpenWorkspace(path) => {
+                open_recent_path(state, window_key, &path, tx);
+                tx.focus_window(window_key);
+            }
+            crate::tray_host::TrayAction::OpenFolderDialog => {
+                tx.focus_window(window_key);
+                dispatch_command_effect(state, window_key, CommandEffect::OpenFolder, tx);
+            }
+            crate::tray_host::TrayAction::OpenFileDialog => {
+                tx.focus_window(window_key);
+                dispatch_menu_command(state, window_key, MenuCommand::OpenFile, tx);
+            }
+            crate::tray_host::TrayAction::OpenLauncher => {
+                show_workspace_launcher(state, window_key, tx);
+                tx.focus_window(window_key);
+            }
+            crate::tray_host::TrayAction::FocusApp => tx.focus_window(window_key),
+            crate::tray_host::TrayAction::Quit => crate::window::request_workspace_quit(state, tx),
+        }
+    }
+    changed
+}
+
+fn finish_staged_open_error(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    token: Option<TaskToken>,
+    msg: String,
+    now: f64,
+    tx: &mut Tx,
+) {
+    state.with_window_mut(window_key, |w| {
+        if let Some(tok) = token {
             w.sub
-                .staged_open_tokens
-                .remove(&outcome.generation)
-                .or_else(|| {
-                    pending_restore
-                        .is_none()
-                        .then(|| w.sub.staged_open_token.take())
-                        .flatten()
-                })
-        });
+                .tasks
+                .finish(tok, Completion::Failed, msg.clone(), Vec::new(), Vec::new());
+        }
+        w.sub.toasts.push_error(msg, now, Some(tx));
+    });
+}
+
+fn poll_staged_opens(state: &mut WorkbenchState, window_key: &str, now: f64, tx: &mut Tx) -> bool {
+    let staged_outcomes = state
+        .with_window_mut(window_key, |w| w.sub.staged_open.drain())
+        .unwrap_or_default();
+    if staged_outcomes.is_empty() {
+        return false;
+    }
+    for outcome in staged_outcomes {
+        let (pending_restore, token) = state
+            .with_window_mut(window_key, |w| {
+                let pending = w.sub.pending_tab_restores.remove(&outcome.generation);
+                let tok = w
+                    .sub
+                    .staged_open_tokens
+                    .remove(&outcome.generation)
+                    .or_else(|| {
+                        pending
+                            .is_none()
+                            .then(|| w.sub.staged_open_token.take())
+                            .flatten()
+                    });
+                (pending, tok)
+            })
+            .unwrap_or((None, None));
         match outcome.result {
             Ok(Some(loaded)) => match state.workspace.finish_open(loaded) {
                 Ok(id) => {
                     let attach_res = if let Some(pending) = pending_restore {
                         let user_switched = state
-                            .windows
-                            .get(window_key)
-                            .is_some_and(|w| w.sub.restore_nav_gen != pending.user_nav_gen);
+                            .with_window(window_key, |w| {
+                                w.sub.restore_nav_gen != pending.user_nav_gen
+                            })
+                            .unwrap_or(false);
                         let make_active = !user_switched && pending.make_active;
                         let focus_slot = !user_switched && pending.is_active_pane && make_active;
                         finish_attaching_restored_markdown_doc(
@@ -1747,96 +1830,83 @@ pub(crate) fn poll_all(
                     };
                     match attach_res {
                         Ok(()) => {
-                            if let (Some(tok), Some(w)) = (token, state.windows.get_mut(window_key))
-                            {
-                                w.sub.tasks.finish(
-                                    tok,
-                                    Completion::Succeeded,
-                                    outcome.path.file_name(),
-                                    Vec::new(),
-                                    Vec::new(),
-                                );
-                            }
-                        }
-                        Err(err) => {
-                            let msg = err.to_string();
-                            if let Some(w) = state.windows.get_mut(window_key) {
-                                if let Some(tok) = token {
+                            if let Some(tok) = token {
+                                state.with_window_mut(window_key, |w| {
                                     w.sub.tasks.finish(
                                         tok,
-                                        Completion::Failed,
-                                        msg.clone(),
+                                        Completion::Succeeded,
+                                        outcome.path.file_name(),
                                         Vec::new(),
                                         Vec::new(),
                                     );
-                                }
-                                w.sub.toasts.push_error(msg, now, Some(tx));
+                                });
                             }
+                        }
+                        Err(err) => {
+                            finish_staged_open_error(
+                                state,
+                                window_key,
+                                token,
+                                err.to_string(),
+                                now,
+                                tx,
+                            );
                         }
                     }
                 }
                 Err(err) => {
-                    let msg = err.to_string();
-                    if let Some(w) = state.windows.get_mut(window_key) {
-                        if let Some(tok) = token {
-                            w.sub.tasks.finish(
-                                tok,
-                                Completion::Failed,
-                                msg.clone(),
-                                Vec::new(),
-                                Vec::new(),
-                            );
-                        }
-                        w.sub.toasts.push_error(msg, now, Some(tx));
-                    }
+                    finish_staged_open_error(state, window_key, token, err.to_string(), now, tx);
                 }
             },
             Ok(None) => {
-                if let (Some(tok), Some(w)) = (token, state.windows.get_mut(window_key)) {
-                    w.sub.tasks.finish(
-                        tok,
-                        Completion::Cancelled,
-                        crate::i18n::tr("tasks.cancelled"),
-                        Vec::new(),
-                        Vec::new(),
-                    );
+                if let Some(tok) = token {
+                    state.with_window_mut(window_key, |w| {
+                        w.sub.tasks.finish(
+                            tok,
+                            Completion::Cancelled,
+                            crate::i18n::tr("tasks.cancelled"),
+                            Vec::new(),
+                            Vec::new(),
+                        );
+                    });
                 }
             }
             Err(err) => {
                 let msg = crate::i18n::tr_fmt!("documents.cannot_open", path => outcome.path.as_str(), error => err);
-                if let Some(w) = state.windows.get_mut(window_key) {
-                    if let Some(tok) = token {
-                        w.sub.tasks.finish(
-                            tok,
-                            Completion::Failed,
-                            msg.clone(),
-                            Vec::new(),
-                            Vec::new(),
-                        );
-                    }
-                    w.sub.toasts.push_error(msg, now, Some(tx));
-                }
+                finish_staged_open_error(state, window_key, token, msg, now, tx);
             }
         }
     }
+    true
+}
 
-    // Drain completed off-thread startup session restore.
-    let prepared_restore = state.windows.get_mut(window_key).and_then(|w| {
-        w.sub
-            .pending_session_restore_rx
-            .as_ref()
-            .and_then(|rx| rx.try_recv().ok())
-            .inspect(|_| {
-                w.sub.pending_session_restore_rx = None;
-            })
-    });
+fn poll_session_restore_and_flush(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    now: f64,
+    tx: &mut Tx,
+) -> bool {
+    let mut changed = false;
+    let prepared_restore = state
+        .with_window_mut(window_key, |w| {
+            w.sub
+                .pending_session_restore_rx
+                .as_ref()
+                .and_then(|rx| rx.try_recv().ok())
+                .inspect(|_| {
+                    w.sub.pending_session_restore_rx = None;
+                })
+        })
+        .flatten();
     if let Some(prepared) = prepared_restore {
         changed = true;
-        let has_open_tab = state.windows.get(window_key).is_some_and(|w| {
-            w.pane.tabs().active().is_some()
-                || !w.sub.pdf_tabs.is_empty()
-                || !w.sub.resource_tabs.is_empty()
-        });
+        let has_open_tab = state
+            .with_window(window_key, |w| {
+                w.pane.tabs().active().is_some()
+                    || !w.sub.pdf_tabs.is_empty()
+                    || !w.sub.resource_tabs.is_empty()
+            })
+            .unwrap_or(false);
         if !has_open_tab {
             for loaded in prepared.loaded_markdown {
                 let _ = state.workspace.finish_open(loaded);
@@ -1852,36 +1922,39 @@ pub(crate) fn poll_all(
         }
     }
 
-    // Flush debounced workspace session and OS window frame persistence off the main thread.
     let now_flush = Instant::now();
-    let session_due = state.has_workspace
+    if state.has_workspace
         && state
-            .windows
-            .get(window_key)
-            .is_some_and(|w| w.sub.session_persistence.is_due(now_flush));
-    if session_due {
+            .with_window(window_key, |w| w.sub.session_persistence.is_due(now_flush))
+            .unwrap_or(false)
+    {
         flush_session_async(state, window_key);
     }
-    if state.has_workspace
-        && let Some(window) = state.windows.get_mut(window_key)
-        && let Some((due, frame)) = window.sub.pending_frame_save
-        && due <= now_flush
-    {
-        window.sub.pending_frame_save = None;
-        window.sub.session_persistence.set_window_frame(frame);
+    if state.has_workspace {
+        state.with_window_mut(window_key, |window| {
+            if let Some((due, frame)) = window.sub.pending_frame_save
+                && due <= now_flush
+            {
+                window.sub.pending_frame_save = None;
+                window.sub.session_persistence.set_window_frame(frame);
+            }
+        });
     }
 
-    // Keep OS window title and compact Launcher <-> full Workbench geometry synchronized.
     sync_window_title(state, window_key, tx);
     crate::window::sync_launcher_window_size(state, window_key, tx);
+    changed
+}
 
-    // Apply plugin transitions across app + all windows.
-    if let Some(transition) = plugin_transition {
-        let applied = state
-            .windows
-            .get(window_key)
-            .map(|w| w.settings_panel.applied_settings())
-            .unwrap_or_default();
+fn apply_deferred_transitions_and_actions(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    deferred: PollDeferred,
+    gh_actions: Vec<GitHubHostAction>,
+    tx: &mut Tx,
+) {
+    if let Some(transition) = deferred.plugin_transition {
+        let applied = state.applied_settings(window_key);
         state.app.islands.apply_plugin_transition(&transition);
         state
             .app
@@ -1897,23 +1970,19 @@ pub(crate) fn poll_all(
         }
     }
 
-    // Dispatch deferred cross-subsystem actions.
     for action in gh_actions {
         dispatch_github_action(state, window_key, action, tx);
     }
-    for action in deferred_sync_actions {
+    for action in deferred.sync_actions {
         dispatch_sync_action(state, window_key, action, tx);
     }
-    for action in deferred_feishu_actions {
+    for action in deferred.feishu_actions {
         dispatch_feishu_action(state, window_key, action, tx);
     }
-    for action in deferred_publish_actions {
+    for action in deferred.publish_actions {
         dispatch_publish_action(state, window_key, action, tx);
     }
-    for action in deferred_res_actions {
+    for action in deferred.res_actions {
         dispatch_resource_action(state, window_key, action, tx);
     }
-
-    sync_native_menu(state, window_key);
-    changed
 }

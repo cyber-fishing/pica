@@ -241,20 +241,20 @@ fn activate_launcher_action(
 }
 
 fn open_relocate_workspace_dialog(window_key: &str, old_path: std::path::PathBuf, tx: &mut Tx) {
-    let win = window_key.to_owned();
+    let win = WinKey::new(window_key);
     let options = rune::FileDialogOptions {
         title: crate::i18n::tr("welcome.relocate"),
         ..rune::FileDialogOptions::default()
     };
     tx.open_folder(options, move |host: &mut WorkbenchState, res, tx| {
         if let Ok(Some(new_path)) = res {
-            if let Some(w) = host.windows.get_mut(&win) {
+            host.with_window_mut(&win, |w| {
                 w.sub.session_persistence.relocate_recent(
                     &old_path,
                     new_path.clone(),
                     pica_settings::RecentKind::Folder,
                 );
-            }
+            });
             crate::workbench_host::open_recent_path(host, &win, &new_path, tx);
         }
     });
@@ -460,7 +460,7 @@ type LauncherPressHandler = Box<dyn Fn(&mut WorkbenchState, &mut Tx)>;
 
 #[derive(Clone, Copy)]
 struct LauncherCtx<'a> {
-    window_key: &'a str,
+    wk: &'a WinKey,
     theme: WorkbenchTheme,
     kit: &'a rune_kit::Kit,
 }
@@ -624,7 +624,6 @@ impl LauncherCtx<'_> {
             .and_then(|n| n.to_str())
             .map_or_else(|| path.display().to_string(), str::to_owned);
         let parent_text = path.parent().map_or_else(String::new, display_compact_path);
-        let k_fgt = self.window_key.to_owned();
         let fgt_path = path.to_path_buf();
 
         let mut trailing = row().shrink_by(0.0).gap(4.0).items_center();
@@ -640,16 +639,14 @@ impl LauncherCtx<'_> {
             crate::i18n::tr("welcome.forget"),
             22.0,
             self.theme,
-            move |s: &mut WorkbenchState| {
-                if let Some(w) = s.windows.get_mut(&k_fgt) {
-                    w.sub.session_persistence.forget_recent(&fgt_path);
-                    if also_unpin && w.sub.session_persistence.is_workspace_pinned(&fgt_path) {
-                        w.sub
-                            .session_persistence
-                            .toggle_pinned_workspace(fgt_path.clone());
-                    }
+            self.wk.on_win(move |w| {
+                w.sub.session_persistence.forget_recent(&fgt_path);
+                if also_unpin && w.sub.session_persistence.is_workspace_pinned(&fgt_path) {
+                    w.sub
+                        .session_persistence
+                        .toggle_pinned_workspace(fgt_path.clone());
                 }
-            },
+            }),
         ));
 
         self.option_row(
@@ -685,7 +682,6 @@ impl LauncherCtx<'_> {
     ) -> El {
         let theme = self.theme;
         let extra = if exists {
-            let k_pin = self.window_key.to_owned();
             let pin_path = path.to_path_buf();
             crate::ui_kit::button_base(
                 format!("welcome-pin-{ws_idx}"),
@@ -699,13 +695,11 @@ impl LauncherCtx<'_> {
             .size(22.0, 22.0)
             .center()
             .radius(5.0)
-            .on_press(move |s: &mut WorkbenchState| {
-                if let Some(w) = s.windows.get_mut(&k_pin) {
-                    w.sub
-                        .session_persistence
-                        .toggle_pinned_workspace(pin_path.clone());
-                }
-            })
+            .on_press(self.wk.on_win(move |w| {
+                w.sub
+                    .session_persistence
+                    .toggle_pinned_workspace(pin_path.clone());
+            }))
             .child(
                 text(if pinned { "★" } else { "☆" })
                     .font(theme.detail)
@@ -713,7 +707,7 @@ impl LauncherCtx<'_> {
                     .a11y_hidden(),
             )
         } else {
-            let k_rel = self.window_key.to_owned();
+            let wk_rel = self.wk.clone();
             let rel_path = path.to_path_buf();
             row()
                 .shrink_by(0.0)
@@ -729,18 +723,17 @@ impl LauncherCtx<'_> {
                         .variant(rune_kit::ButtonVariant::Outline)
                         .control_size(rune_kit::ControlSize::Small)
                         .on_press_tx(move |_s: &mut WorkbenchState, tx| {
-                            open_relocate_workspace_dialog(&k_rel, rel_path.clone(), tx);
+                            open_relocate_workspace_dialog(&wk_rel, rel_path.clone(), tx);
                         })
                         .build(self.kit)
                         .key(format!("welcome-relocate-{ws_idx}")),
                 )
         };
         let on_press: Option<LauncherPressHandler> = exists.then(|| {
-            let k_open = self.window_key.to_owned();
             let open_path = path.to_path_buf();
-            Box::new(move |s: &mut WorkbenchState, tx: &mut Tx| {
-                crate::workbench_host::open_recent_path(s, &k_open, &open_path, tx);
-            }) as LauncherPressHandler
+            Box::new(self.wk.on_tx(move |s, k, tx| {
+                crate::workbench_host::open_recent_path(s, k, &open_path, tx);
+            })) as LauncherPressHandler
         });
         let icon_color = if exists && (is_selected || pinned) {
             theme.accent
@@ -774,11 +767,10 @@ impl LauncherCtx<'_> {
         is_selected: bool,
     ) -> El {
         let on_press: Option<LauncherPressHandler> = exists.then(|| {
-            let k_open = self.window_key.to_owned();
             let open_p = path.to_path_buf();
-            Box::new(move |s: &mut WorkbenchState, tx: &mut Tx| {
-                crate::workbench_host::open_single_file_mode(s, &k_open, open_p.clone(), tx);
-            }) as LauncherPressHandler
+            Box::new(self.wk.on_tx(move |s, k, tx| {
+                crate::workbench_host::open_single_file_mode(s, k, open_p.clone(), tx);
+            })) as LauncherPressHandler
         });
         let icon_color = if is_selected {
             self.theme.accent
@@ -804,7 +796,6 @@ impl LauncherCtx<'_> {
     fn titlebar(&self, cx: &Cx<WorkbenchState>, settings_open: bool) -> El {
         let mut chrome_insets = cx.chrome_insets();
         chrome_insets.leading = chrome_insets.leading.max(cx.titlebar_inset());
-        let k_settings_btn = self.window_key.to_owned();
         rune_kit::WindowTitlebar::from_insets(chrome_insets)
             .key("workspace-titlebar")
             .height(crate::window::titlebar_band_height(chrome_insets))
@@ -824,26 +815,24 @@ impl LauncherCtx<'_> {
                         .pressed(settings_open)
                         .label(crate::i18n::tr("settings.title"))
                         .help(crate::i18n::tr("settings.title"))
-                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                            let is_open = s
-                                .windows
-                                .get(&k_settings_btn)
-                                .is_some_and(|w| w.settings_panel.is_open());
-                            if is_open {
-                                if let Some(w) = s.windows.get_mut(&k_settings_btn) {
+                        .on_press_tx(self.wk.on_tx(|s, k, tx| {
+                            if s.with_window(k, |w| w.settings_panel.is_open())
+                                .unwrap_or(false)
+                            {
+                                s.with_window_mut(k, |w| {
                                     w.settings_panel.set_open(false);
                                     w.sub.active_surface = ActiveSurface::Document;
-                                }
-                                crate::window::sync_launcher_window_size(s, &k_settings_btn, tx);
+                                });
+                                crate::window::sync_launcher_window_size(s, k, tx);
                             } else {
                                 crate::workbench_host::dispatch_command_effect(
                                     s,
-                                    &k_settings_btn,
+                                    k,
                                     crate::commands::CommandEffect::Settings,
                                     tx,
                                 );
                             }
-                        })
+                        }))
                         .build(self.kit)
                         .key("welcome-settings-btn"),
                 ),
@@ -853,8 +842,6 @@ impl LauncherCtx<'_> {
 
     fn search_bar(&self, window_view: &WindowView<'_>, filter_active: bool) -> El {
         let theme = self.theme;
-        let k_filter = self.window_key.to_owned();
-        let k_clear_filter = self.window_key.to_owned();
         let mut bar = row()
             .key("welcome-search-bar")
             .w_full()
@@ -888,14 +875,7 @@ impl LauncherCtx<'_> {
                     .px(2.0)
                     .py(2.0)
                     .fill(Color::TRANSPARENT)
-                    .on_edit(move |s: &mut WorkbenchState| {
-                        &mut s
-                            .windows
-                            .get_mut(&k_filter)
-                            .unwrap_or_else(|| unreachable!("window exists"))
-                            .sub
-                            .launcher_filter
-                    }),
+                    .on_edit(self.wk.lens(|w| &mut w.sub.launcher_filter)),
             );
         if filter_active {
             bar = bar.child(
@@ -907,13 +887,11 @@ impl LauncherCtx<'_> {
                 .size(22.0, 22.0)
                 .center()
                 .radius(5.0)
-                .on_press(move |s: &mut WorkbenchState| {
-                    if let Some(w) = s.windows.get_mut(&k_clear_filter) {
-                        w.sub.launcher_filter = rune::TextEdit::default();
-                        w.sub.launcher_last_filter.clear();
-                        w.sub.launcher_selected = 0;
-                    }
-                })
+                .on_press(self.wk.on_win(|w| {
+                    w.sub.launcher_filter = rune::TextEdit::default();
+                    w.sub.launcher_last_filter.clear();
+                    w.sub.launcher_selected = 0;
+                }))
                 .child(
                     rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
                         .color(theme.muted)
@@ -953,7 +931,6 @@ impl LauncherCtx<'_> {
             match &item.action {
                 LauncherAction::QuickNote => {
                     has_primary = true;
-                    let k = self.window_key.to_owned();
                     primary_rows = primary_rows.child(self.command_row(
                         item.key.clone(),
                         is_selected,
@@ -965,12 +942,11 @@ impl LauncherCtx<'_> {
                         Some(crate::i18n::tr("welcome.quick_note_hint")),
                         8.0,
                         &format!("{mod_key}N"),
-                        move |s, tx| crate::workbench_host::start_quick_note(s, &k, tx),
+                        self.wk.on_tx(crate::workbench_host::start_quick_note),
                     ));
                 }
                 LauncherAction::OpenWorkspace => {
                     has_primary = true;
-                    let k = self.window_key.to_owned();
                     primary_rows = primary_rows.child(self.command_row(
                         item.key.clone(),
                         is_selected,
@@ -982,14 +958,14 @@ impl LauncherCtx<'_> {
                         Some(crate::i18n::tr("welcome.open_workspace_hint")),
                         8.0,
                         &format!("{mod_key}O"),
-                        move |s, tx| {
+                        self.wk.on_tx(|s, k, tx| {
                             crate::workbench_host::dispatch_command_effect(
                                 s,
-                                &k,
+                                k,
                                 crate::commands::CommandEffect::OpenFolder,
                                 tx,
                             );
-                        },
+                        }),
                     ));
                 }
                 LauncherAction::RecentWorkspace {
@@ -1009,7 +985,6 @@ impl LauncherCtx<'_> {
                     ));
                 }
                 LauncherAction::OpenSingleFile => {
-                    let k = self.window_key.to_owned();
                     single_file_open_row = Some(self.command_row(
                         item.key.clone(),
                         is_selected,
@@ -1025,14 +1000,14 @@ impl LauncherCtx<'_> {
                         None,
                         6.5,
                         &format!("{shift_mod_key}O"),
-                        move |s, tx| {
+                        self.wk.on_tx(|s, k, tx| {
                             crate::workbench_host::dispatch_menu_command(
                                 s,
-                                &k,
+                                k,
                                 crate::menus::MenuCommand::OpenFile,
                                 tx,
                             );
-                        },
+                        }),
                     ));
                 }
                 LauncherAction::RecentFile {
@@ -1067,7 +1042,6 @@ impl LauncherCtx<'_> {
             list_body = list_body.child(primary_rows);
         }
         if has_recent_ws || !filter_active {
-            let k_clear = self.window_key.to_owned();
             let mut ws_header =
                 launcher_section_header(crate::i18n::tr("welcome.recent_workspaces_title"), theme);
             if has_recents {
@@ -1078,12 +1052,10 @@ impl LauncherCtx<'_> {
                     false,
                     false,
                     theme,
-                    move |s: &mut WorkbenchState| {
-                        if let Some(w) = s.windows.get_mut(&k_clear) {
-                            w.sub.session_persistence.clear_recents();
-                            w.sub.launcher_selected = 0;
-                        }
-                    },
+                    self.wk.on_win(|w| {
+                        w.sub.session_persistence.clear_recents();
+                        w.sub.launcher_selected = 0;
+                    }),
                 ));
             }
             list_body = list_body.child(ws_header);
@@ -1149,15 +1121,13 @@ fn launcher_settings_view(
     state: &WorkbenchState,
     window_view: &WindowView<'_>,
     cx: &mut Cx<WorkbenchState>,
-    window_key: &str,
+    wk: &WinKey,
     titlebar: El,
     theme: WorkbenchTheme,
     overlays: &mut Vec<El>,
 ) -> El {
-    let menubar = menubar_section(state, window_key, theme, overlays);
-    let key_layout = window_key.to_owned();
-    let settings_body =
-        crate::settings_host::panel_view_with_backup(window_view, cx, window_key, None);
+    let menubar = menubar_section(state, wk, theme, overlays);
+    let settings_body = crate::settings_host::panel_view_with_backup(window_view, cx, wk, None);
     let root_el = col()
         .key("workbench")
         .label("Pica settings")
@@ -1165,9 +1135,7 @@ fn launcher_settings_view(
         .h_full()
         .fill(theme.canvas)
         .on_key(input::key::<WorkbenchState>)
-        .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
-            record_launcher_layout(s, &key_layout, rect, tx);
-        })
+        .on_layout_tx(wk.on_action_tx(record_launcher_layout))
         .child(
             col()
                 .key("workspace-chrome")
@@ -1237,25 +1205,18 @@ pub(super) fn welcome_window_view(
     overlays: &mut Vec<El>,
 ) -> El {
     let kit = theme.kit();
+    let wk = WinKey::new(window_key);
     mount_overlays(state, window_view, cx, window_key, theme, overlays);
 
     let lctx = LauncherCtx {
-        window_key,
+        wk: &wk,
         theme,
         kit: &kit,
     };
     let settings_open = window_view.window.settings_panel.is_open();
     let titlebar = lctx.titlebar(cx, settings_open);
     if settings_open {
-        return launcher_settings_view(
-            state,
-            window_view,
-            cx,
-            window_key,
-            titlebar,
-            theme,
-            overlays,
-        );
+        return launcher_settings_view(state, window_view, cx, &wk, titlebar, theme, overlays);
     }
 
     let items = launcher_items_from_window(window_view.window);
@@ -1305,10 +1266,9 @@ pub(super) fn welcome_window_view(
                 )),
         );
 
-    let key_layout = window_key.to_owned();
-    let key_drop = window_key.to_owned();
-    let key_prev = window_key.to_owned();
-    let key_fallback = window_key.to_owned();
+    let wk_prev = wk.clone();
+    let wk_fallback = wk.clone();
+    let wk_drop = wk.clone();
     let root_el = col()
         .key("workbench")
         .label("Pica launcher")
@@ -1316,17 +1276,15 @@ pub(super) fn welcome_window_view(
         .h_full()
         .fill(theme.canvas)
         .on_key_preview(move |s: &mut WorkbenchState, ev, tx| {
-            handle_launcher_key(s, &key_prev, ev, tx)
+            handle_launcher_key(s, &wk_prev, ev, tx)
         })
-        .on_key(move |s: &mut WorkbenchState, ev, tx| handle_launcher_key(s, &key_fallback, ev, tx))
+        .on_key(move |s: &mut WorkbenchState, ev, tx| handle_launcher_key(s, &wk_fallback, ev, tx))
         .on_drop_files(move |s: &mut WorkbenchState, paths, tx| {
             if let Some(first) = paths.first() {
-                crate::workbench_host::open_recent_path(s, &key_drop, first, tx);
+                crate::workbench_host::open_recent_path(s, &wk_drop, first, tx);
             }
         })
-        .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
-            record_launcher_layout(s, &key_layout, rect, tx);
-        })
+        .on_layout_tx(wk.on_action_tx(record_launcher_layout))
         .child(
             col()
                 .key("workspace-chrome")
@@ -1383,8 +1341,7 @@ pub(crate) fn workspace_empty_stage_view(
     theme: WorkbenchTheme,
 ) -> El {
     let kit = theme.kit();
-    let k_new = window_key.to_owned();
-    let k_quick = window_key.to_owned();
+    let wk = WinKey::new(window_key);
     let recent_notes = &window_view.window.sub.empty_stage_recent_notes;
 
     let mut stage = col()
@@ -1418,11 +1375,9 @@ pub(crate) fn workspace_empty_stage_view(
                 .child(
                     rune_kit::Button::new(crate::i18n::tr("welcome.new_blank_note"))
                         .variant(rune_kit::ButtonVariant::Submit)
-                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                            crate::workbench_host::create_quick_blank_note_in_workspace(
-                                s, &k_new, tx,
-                            );
-                        })
+                        .on_press_tx(
+                            wk.on_tx(crate::workbench_host::create_quick_blank_note_in_workspace),
+                        )
                         .build(&kit)
                         .key("empty-stage-new-note"),
                 )
@@ -1437,14 +1392,14 @@ pub(crate) fn workspace_empty_stage_view(
                         }
                     ))
                     .variant(rune_kit::ButtonVariant::Outline)
-                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    .on_press_tx(wk.on_tx(|s, k, tx| {
                         crate::workbench_host::dispatch_command_effect(
                             s,
-                            &k_quick,
+                            k,
                             crate::commands::CommandEffect::QuickOpen,
                             tx,
                         );
-                    })
+                    }))
                     .build(&kit)
                     .key("empty-stage-quick-open"),
                 ),
@@ -1462,7 +1417,6 @@ pub(crate) fn workspace_empty_stage_view(
                 .color(theme.muted),
         );
         for (idx, note) in recent_notes.iter().enumerate() {
-            let k_open = window_key.to_owned();
             let rel = note.rel_path.clone();
             list = list.child(
                 crate::ui_kit::button_base(
@@ -1478,11 +1432,11 @@ pub(crate) fn workspace_empty_stage_view(
                 .items_center()
                 .radius(6.0)
                 .fill(theme.raised)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                .on_press_tx(wk.on_tx(move |s, k, tx| {
                     let _ = crate::workbench_host::open_workspace_path_interactive(
-                        s, &k_open, &rel, false, tx,
+                        s, k, &rel, false, tx,
                     );
-                })
+                }))
                 .child(rune::icon(&rune_kit::glyphs::FILE, 13.5).color(theme.muted))
                 .child(
                     col()

@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::{dock_view::*, overlays::*, *};
+use crate::state::WinKey;
 
 /// Renders the workspace-top Crash Recovery banner listing any unreviewed drafts
 /// preserved from an earlier session, with Compare, Restore, and Discard actions.
@@ -19,6 +20,7 @@ pub(crate) fn recovery_banner_view(
     if drafts.is_empty() {
         return el().key("crash-recovery-banner-empty");
     }
+    let wk = WinKey::new(window_key);
     let kit = theme.kit();
     let rows = col()
         .key("crash-recovery-banner")
@@ -53,9 +55,6 @@ pub(crate) fn recovery_banner_view(
     for (idx, draft) in drafts.into_iter().enumerate() {
         let rel = draft.path.as_str().to_owned();
         let meta = crate::i18n::tr_fmt!("recovery.draft_metadata", updated => draft.updated_at_ms, base_bytes => draft.base.len, checksum => format!("{:016x}", draft.base.checksum), bytes => draft.content.len());
-        let k_cmp = window_key.to_owned();
-        let k_res = window_key.to_owned();
-        let k_dis = window_key.to_owned();
         let rel_cmp = rel.clone();
         let rel_res = rel.clone();
         let draft_dis = draft.clone();
@@ -83,35 +82,33 @@ pub(crate) fn recovery_banner_view(
                         .child(
                             Button::new(tr("save_state.compare_versions"))
                                 .variant(ButtonVariant::Outline)
-                                .on_press(move |s: &mut WorkbenchState| {
-                                    crate::workbench_host::compare_recovery_draft(
-                                        s, &k_cmp, &rel_cmp,
-                                    );
-                                })
+                                .on_press(wk.on_state(move |s, k| {
+                                    crate::workbench_host::compare_recovery_draft(s, k, &rel_cmp);
+                                }))
                                 .build(&kit)
                                 .key(format!("recovery-compare-{idx}")),
                         )
                         .child(
                             Button::new(tr("shell.restore"))
                                 .variant(ButtonVariant::Submit)
-                                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                                .on_press_tx(wk.on_tx(move |s, k, tx| {
                                     crate::workbench_host::restore_recovery_draft(
-                                        s, &k_res, &rel_res, tx,
+                                        s, k, &rel_res, tx,
                                     );
-                                })
+                                }))
                                 .build(&kit)
                                 .key(format!("recovery-restore-{idx}")),
                         )
                         .child(
                             Button::new(tr("shell.discard"))
                                 .variant(ButtonVariant::Ghost)
-                                .on_press(move |s: &mut WorkbenchState| {
+                                .on_press(wk.on_state(move |s, k| {
                                     crate::workbench_host::request_discard_recovery_draft(
                                         s,
-                                        &k_dis,
+                                        k,
                                         draft_dis.clone(),
                                     );
-                                })
+                                }))
                                 .build(&kit)
                                 .key(format!("recovery-discard-{idx}")),
                         ),
@@ -129,6 +126,7 @@ pub(super) fn move_to_workspace_modal_view(
     window_key: &str,
     theme: WorkbenchTheme,
 ) -> El {
+    let wk = WinKey::new(window_key);
     let kit = theme.kit();
     let current_root = state.workspace.root().to_path_buf();
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
@@ -161,7 +159,6 @@ pub(super) fn move_to_workspace_modal_view(
         let parent_str = path
             .parent()
             .map_or_else(String::new, |p| p.display().to_string());
-        let k_sel = window_key.to_owned();
         let chosen = path.clone();
         ws_list = ws_list.child(
             button_base(format!("move-ws-choice-{idx}"), name.clone(), theme)
@@ -177,14 +174,12 @@ pub(super) fn move_to_workspace_modal_view(
                 } else {
                     theme.raised
                 })
-                .on_press(move |s: &mut WorkbenchState| {
-                    if let Some(w) = s.windows.get_mut(&k_sel)
-                        && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
-                    {
+                .on_press(wk.on_win(move |w| {
+                    if let Some(m) = w.sub.move_to_workspace_modal.as_mut() {
                         m.target_workspace = Some(chosen.clone());
                         m.error = None;
                     }
-                })
+                }))
                 .child(icon(&glyphs::FOLDER, 14.0).color(if selected {
                     theme.accent
                 } else {
@@ -206,7 +201,7 @@ pub(super) fn move_to_workspace_modal_view(
         );
     }
 
-    let k_browse = window_key.to_owned();
+    let k_browse = wk.clone();
     let browse_btn = Button::new(tr("shell.move_modal_choose_workspace"))
         .variant(ButtonVariant::Outline)
         .control_size(rune_kit::ControlSize::Small)
@@ -217,86 +212,68 @@ pub(super) fn move_to_workspace_modal_view(
                 ..rune::FileDialogOptions::default()
             };
             tx.open_folder(options, move |host: &mut WorkbenchState, res, _tx| {
-                if let Ok(Some(folder)) = res
-                    && let Some(w) = host.windows.get_mut(&win)
-                    && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
-                {
-                    m.target_workspace = Some(folder);
-                    m.error = None;
+                if let Ok(Some(folder)) = res {
+                    host.with_window_mut(&win, |w| {
+                        if let Some(m) = w.sub.move_to_workspace_modal.as_mut() {
+                            m.target_workspace = Some(folder);
+                            m.error = None;
+                        }
+                    });
                 }
             });
         })
         .build(&kit)
         .key("move-ws-browse");
 
-    let k_sub_edit = window_key.to_owned();
     let subfolder_field = labeled_input::<WorkbenchState>(
         "move-ws-subfolder",
         tr("shell.move_modal_subfolder"),
         &modal.subfolder,
         tr("shell.move_modal_subfolder_placeholder"),
         theme,
-        move |s| {
-            &mut s
-                .windows
-                .get_mut(&k_sub_edit)
-                .unwrap_or_else(|| unreachable!("window exists"))
+        wk.lens(|w| {
+            &mut w
                 .sub
                 .move_to_workspace_modal
                 .as_mut()
                 .unwrap_or_else(|| unreachable!("modal exists"))
                 .subfolder
-        },
+        }),
         |_, _| {},
         |_, _| {},
     );
 
-    let k_name_edit = window_key.to_owned();
-    let k_name_submit = window_key.to_owned();
     let filename_field = labeled_input::<WorkbenchState>(
         "move-ws-filename",
         tr("shell.move_modal_filename"),
         &modal.filename,
         "",
         theme,
-        move |s| {
-            &mut s
-                .windows
-                .get_mut(&k_name_edit)
-                .unwrap_or_else(|| unreachable!("window exists"))
+        wk.lens(|w| {
+            &mut w
                 .sub
                 .move_to_workspace_modal
                 .as_mut()
                 .unwrap_or_else(|| unreachable!("modal exists"))
                 .filename
-        },
+        }),
         |_, _| {},
-        move |s, tx| {
-            crate::workbench_host::confirm_move_to_workspace(s, &k_name_submit, tx);
-        },
+        wk.on_tx(crate::workbench_host::confirm_move_to_workspace),
     );
 
-    let k_open_toggle = window_key.to_owned();
-    let open_target = modal.open_target;
     let open_switch = crate::theme::pica_switch(
-        open_target,
+        modal.open_target,
         tr("shell.move_modal_open_target"),
         false,
         false,
         theme,
-        move |s: &mut WorkbenchState| {
-            if let Some(w) = s.windows.get_mut(&k_open_toggle)
-                && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
-            {
+        wk.on_win(|w| {
+            if let Some(m) = w.sub.move_to_workspace_modal.as_mut() {
                 m.open_target = !m.open_target;
             }
-        },
+        }),
     )
     .key("move-ws-open-target");
-
-    let k_cancel = window_key.to_owned();
-    let k_confirm = window_key.to_owned();
-    let k_backdrop = window_key.to_owned();
 
     let mut card = col()
         .key("move-to-workspace-modal")
@@ -393,20 +370,14 @@ pub(super) fn move_to_workspace_modal_view(
             .child(
                 Button::new(tr("files.cancel"))
                     .variant(ButtonVariant::Ghost)
-                    .on_press(move |s: &mut WorkbenchState| {
-                        if let Some(w) = s.windows.get_mut(&k_cancel) {
-                            w.sub.move_to_workspace_modal = None;
-                        }
-                    })
+                    .on_press(wk.on_win(|w| w.sub.move_to_workspace_modal = None))
                     .build(&kit)
                     .key("move-ws-cancel"),
             )
             .child(
                 Button::new(tr("shell.move_modal_confirm"))
                     .variant(ButtonVariant::Submit)
-                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                        crate::workbench_host::confirm_move_to_workspace(s, &k_confirm, tx);
-                    })
+                    .on_press_tx(wk.on_tx(crate::workbench_host::confirm_move_to_workspace))
                     .build(&kit)
                     .key("move-ws-confirm"),
             ),
@@ -418,18 +389,13 @@ pub(super) fn move_to_workspace_modal_view(
         .center()
         .px(24.0)
         .fill(Color::BLACK.alpha(if theme.dark { 0.56 } else { 0.34 }))
-        .on_press(move |s: &mut WorkbenchState| {
-            if let Some(w) = s.windows.get_mut(&k_backdrop) {
-                w.sub.move_to_workspace_modal = None;
-            }
-        })
+        .on_press(wk.on_win(|w| w.sub.move_to_workspace_modal = None))
         .child(card)
 }
 
 /// Renders the calm, dismissible workspace banner when scattered images, audio,
 /// or video are referenced outside `.pica-assets/`, offering one-click
-/// consolidation into the unified media vault (hidden inside Settings to keep
-/// a single information point).
+/// consolidation into the unified media vault.
 pub(crate) fn scattered_media_banner_view(
     window_view: &WindowView<'_>,
     window_key: &str,
@@ -453,6 +419,7 @@ pub(crate) fn scattered_media_banner_view(
         return el().key("scattered-media-banner-empty");
     };
 
+    let wk = WinKey::new(window_key);
     let kit = theme.kit();
     let running = window_view.window.sub.workspace_stats.is_collect_running();
     let progress = window_view.window.sub.workspace_stats.collect_progress();
@@ -473,10 +440,6 @@ pub(crate) fn scattered_media_banner_view(
     } else {
         tr("media_vault.scattered_banner_collect")
     };
-
-    let k_collect = window_key.to_owned();
-    let k_details = window_key.to_owned();
-    let k_dismiss = window_key.to_owned();
 
     let mut container = col()
         .key("scattered-media-banner")
@@ -523,13 +486,13 @@ pub(crate) fn scattered_media_banner_view(
                                 .variant(ButtonVariant::Submit)
                                 .control_size(rune_kit::ControlSize::Small)
                                 .disabled(running)
-                                .on_press(move |s: &mut WorkbenchState| {
+                                .on_press(wk.on_state(|s, k| {
                                     crate::workbench_host::start_media_collection(
                                         s,
-                                        &k_collect,
+                                        k,
                                         pica_workspace::CollectDisposition::TrashOriginals,
                                     );
-                                })
+                                }))
                                 .build(&kit)
                                 .key("scattered-media-collect-btn"),
                         )
@@ -537,11 +500,9 @@ pub(crate) fn scattered_media_banner_view(
                             Button::new(tr("media_vault.scattered_banner_details"))
                                 .variant(ButtonVariant::Ghost)
                                 .control_size(rune_kit::ControlSize::Small)
-                                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                                    crate::workbench_host::open_statistics_section(
-                                        s, &k_details, tx,
-                                    );
-                                })
+                                .on_press_tx(
+                                    wk.on_tx(crate::workbench_host::open_statistics_section),
+                                )
                                 .build(&kit)
                                 .key("scattered-media-details-btn"),
                         )
@@ -549,11 +510,9 @@ pub(crate) fn scattered_media_banner_view(
                             Button::new(tr("media_vault.scattered_banner_dismiss"))
                                 .variant(ButtonVariant::Ghost)
                                 .control_size(rune_kit::ControlSize::Small)
-                                .on_press(move |s: &mut WorkbenchState| {
-                                    if let Some(w) = s.windows.get_mut(&k_dismiss) {
-                                        w.sub.scattered_media_banner_dismissed = true;
-                                    }
-                                })
+                                .on_press(wk.on_win(|w| {
+                                    w.sub.scattered_media_banner_dismissed = true;
+                                }))
                                 .build(&kit)
                                 .key("scattered-media-dismiss-btn"),
                         ),

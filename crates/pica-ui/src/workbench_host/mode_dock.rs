@@ -15,21 +15,13 @@ pub(crate) fn open_recent_path(
 ) {
     if !target.exists() {
         let msg = crate::i18n::tr_fmt!("documents.cannot_open", path => target.display(), error => crate::i18n::tr("links.reason_missing"));
-        if let Some(w) = state.windows.get_mut(window_key) {
-            w.sub.toasts.push_warning(msg, tx.clock(), Some(tx));
-        }
+        state.toast_warning(window_key, msg, tx);
         return;
     }
 
     let canonical = std::fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf());
     if canonical.is_dir() {
-        let already_same_ws = state.has_workspace
-            && state
-                .windows
-                .get(window_key)
-                .is_some_and(|w| w.sub.session_mode.is_workspace())
-            && canonical == state.workspace.root();
-        if already_same_ws {
+        if state.is_workspace_session(window_key) && canonical == state.workspace.root() {
             tx.focus_window(window_key);
             return;
         }
@@ -45,22 +37,13 @@ pub(crate) fn open_recent_path(
         return;
     }
 
-    let in_workspace_mode = state.has_workspace
-        && state
-            .windows
-            .get(window_key)
-            .is_some_and(|w| w.sub.session_mode.is_workspace());
-    if in_workspace_mode
+    if state.is_workspace_session(window_key)
         && let Ok(rel) = canonical.strip_prefix(state.workspace.root())
         && let Some(rel_str) = rel.to_str()
     {
         let normalized = rel_str.replace('\\', "/");
-        if let Err(err) = open_workspace_path(state, window_key, &normalized, false, tx)
-            && let Some(w) = state.windows.get_mut(window_key)
-        {
-            w.sub
-                .toasts
-                .push_error(err.to_string(), tx.clock(), Some(tx));
+        if let Err(err) = open_workspace_path(state, window_key, &normalized, false, tx) {
+            state.toast_error(window_key, err.to_string(), tx);
         }
         return;
     }
@@ -99,14 +82,13 @@ pub(crate) fn promote_single_file_to_workspace(
     window_key: &str,
     tx: &mut Tx,
 ) {
-    let current_rel = state.windows.get(window_key).and_then(|w| {
-        if let WindowSessionMode::SingleFile { file_rel } = &w.sub.session_mode {
-            Some(file_rel.clone())
-        } else {
-            None
-        }
-    });
-    let Some(file_rel) = current_rel else {
+    let Some(file_rel) = state
+        .with_window(window_key, |w| match &w.sub.session_mode {
+            WindowSessionMode::SingleFile { file_rel } => Some(file_rel.clone()),
+            _ => None,
+        })
+        .flatten()
+    else {
         return;
     };
     let root = state.workspace.root().to_path_buf();
@@ -140,23 +122,19 @@ pub(crate) fn create_quick_blank_note_in_workspace(
         suffix += 1;
     }
     if let Err(err) = std::fs::write(root.join(&rel), "") {
-        if let Some(w) = state.windows.get_mut(window_key) {
-            w.sub
-                .toasts
-                .push_error(err.to_string(), tx.clock(), Some(tx));
-        }
+        state.toast_error(window_key, err.to_string(), tx);
         return;
     }
-    if let Some(w) = state.windows.get_mut(window_key) {
-        let site_enabled = w
-            .settings_panel
+    state.with_window_ctx(window_key, |ctx| {
+        let site_enabled = ctx
             .applied_settings()
             .plugins
             .enabled(plugin_ids::SITE_PUBLISHING);
-        w.sub
+        ctx.window
+            .sub
             .files_panel
-            .sync_from_session(&state.workspace, site_enabled);
-    }
+            .sync_from_session(ctx.workspace, site_enabled);
+    });
     if open_workspace_path(state, window_key, &rel, false, tx).is_ok() {
         state.route(window_key, |w| {
             w.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
@@ -173,92 +151,89 @@ pub(crate) fn open_move_to_workspace_modal(
     window_key: &str,
     tx: &mut Tx,
 ) {
-    let Some(window) = state.windows.get(window_key) else {
-        return;
-    };
-    let active_doc = window.pane.tabs().active();
-    let (content, fallback_name) = active_doc
-        .and_then(|id| {
-            let doc = state.workspace.document(id)?;
-            let name = state
-                .workspace
-                .document_path(id)
-                .map(|p| p.file_name().to_owned())
-                .unwrap_or_else(|| "note.md".to_owned());
-            Some((doc.text().to_string(), name))
-        })
-        .unwrap_or_else(|| (String::new(), "note.md".to_owned()));
-    let extracted_title = pica_workspace::extract_markdown_title(&content);
-    let suggested =
-        pica_workspace::suggest_note_filename(extracted_title.as_deref(), &fallback_name);
+    state.with_window_ctx(window_key, |ctx| {
+        let active_doc = ctx.active_doc_id();
+        let (content, fallback_name) = active_doc
+            .and_then(|id| {
+                let doc = ctx.workspace.document(id)?;
+                let name = ctx
+                    .workspace
+                    .document_path(id)
+                    .map(|p| p.file_name().to_owned())
+                    .unwrap_or_else(|| "note.md".to_owned());
+                Some((doc.text().to_string(), name))
+            })
+            .unwrap_or_else(|| (String::new(), "note.md".to_owned()));
+        let extracted_title = pica_workspace::extract_markdown_title(&content);
+        let suggested =
+            pica_workspace::suggest_note_filename(extracted_title.as_deref(), &fallback_name);
 
-    // Pick first existing pinned workspace, else first existing recent workspace.
-    let current_root = state.workspace.root().to_path_buf();
-    let default_target = window
-        .sub
-        .session_persistence
-        .pinned_workspaces()
-        .iter()
-        .chain(
-            window
-                .sub
-                .session_persistence
-                .app_state
-                .recent_workspaces()
-                .map(|e| &e.path),
-        )
-        .find(|p| p.is_dir() && **p != current_root)
-        .cloned();
+        let current_root = ctx.workspace.root().to_path_buf();
+        let default_target = ctx
+            .window
+            .sub
+            .session_persistence
+            .pinned_workspaces()
+            .iter()
+            .chain(
+                ctx.window
+                    .sub
+                    .session_persistence
+                    .app_state
+                    .recent_workspaces()
+                    .map(|e| &e.path),
+            )
+            .find(|p| p.is_dir() && **p != current_root)
+            .cloned();
 
-    if let Some(w) = state.windows.get_mut(window_key) {
-        w.sub.move_to_workspace_modal = Some(MoveToWorkspaceModal {
+        ctx.window.sub.move_to_workspace_modal = Some(MoveToWorkspaceModal {
             target_workspace: default_target,
             subfolder: rune::TextEdit::default(),
             filename: rune::TextEdit::new(suggested),
             open_target: true,
             error: None,
         });
-    }
+    });
     tx.focus_when_shown("move-ws-filename", false);
+}
+
+fn set_move_modal_error(state: &mut WorkbenchState, window_key: &str, msg: String) {
+    state.with_window_mut(window_key, |w| {
+        if let Some(m) = w.sub.move_to_workspace_modal.as_mut() {
+            m.error = Some(msg);
+        }
+    });
 }
 
 /// Executes the confirmed Move-to-Workspace migration (rewriting media losslessly
 /// into the target Workspace's `.pica-assets/`, removing source note, and GC'ing Inbox).
 pub(crate) fn confirm_move_to_workspace(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
-    let (modal, active_doc) = match state.windows.get(window_key) {
-        Some(w) => (
+    let Some((Some(modal), active_doc)) = state.with_window(window_key, |w| {
+        (
             w.sub.move_to_workspace_modal.clone(),
             w.pane.tabs().active(),
-        ),
-        None => return,
-    };
-    let Some(modal) = modal else {
+        )
+    }) else {
         return;
     };
     let Some(target_workspace) = modal.target_workspace.clone().filter(|p| p.is_dir()) else {
-        if let Some(w) = state.windows.get_mut(window_key)
-            && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
-        {
-            m.error = Some(crate::i18n::tr("shell.move_modal_no_workspace"));
-        }
+        set_move_modal_error(
+            state,
+            window_key,
+            crate::i18n::tr("shell.move_modal_no_workspace"),
+        );
         return;
     };
     let Some(doc_id) = active_doc else {
         return;
     };
-    // Ensure the active document is saved to disk before migration so its latest
-    // text and media references are migrated faithfully.
     if state
         .workspace
         .document(doc_id)
         .is_some_and(pica_editor::DocumentSession::is_dirty)
         && let Err(err) = state.workspace.save_document(doc_id)
     {
-        if let Some(w) = state.windows.get_mut(window_key)
-            && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
-        {
-            m.error = Some(err.to_string());
-        }
+        set_move_modal_error(state, window_key, err.to_string());
         return;
     }
     let Some(source_rel) = state
@@ -270,19 +245,17 @@ pub(crate) fn confirm_move_to_workspace(state: &mut WorkbenchState, window_key: 
     };
     let source_root = state.workspace.root().to_path_buf();
     let subfolder_trim = modal.subfolder.text.trim();
-    let desired_filename = modal.filename.text.trim();
-    let desired_filename = if desired_filename.is_empty() {
-        "note.md"
-    } else {
-        desired_filename
+    let desired_filename = match modal.filename.text.trim() {
+        "" => "note.md",
+        name => name,
     };
     let target_rel =
         pica_workspace::unique_target_rel_path(&target_workspace, subfolder_trim, desired_filename);
-
     let is_quick_note = state
-        .windows
-        .get(window_key)
-        .is_some_and(|w| matches!(w.sub.session_mode, WindowSessionMode::QuickNote { .. }));
+        .with_window(window_key, |w| {
+            matches!(w.sub.session_mode, WindowSessionMode::QuickNote { .. })
+        })
+        .unwrap_or(false);
 
     match pica_workspace::migrate_note_to_workspace_with_options(
         &source_root,
@@ -294,13 +267,12 @@ pub(crate) fn confirm_move_to_workspace(state: &mut WorkbenchState, window_key: 
         is_quick_note,
     ) {
         Ok(report) => {
-            if let Some(w) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |w| {
                 w.sub.move_to_workspace_modal = None;
-                // Mark untouched=false so cleanup won't touch anything; file is already gone.
                 if let WindowSessionMode::QuickNote { touched, .. } = &mut w.sub.session_mode {
                     *touched = true;
                 }
-            }
+            });
             let ws_name = target_workspace
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -324,26 +296,14 @@ pub(crate) fn confirm_move_to_workspace(state: &mut WorkbenchState, window_key: 
                 sync_window_title(state, window_key, tx);
                 crate::window::sync_launcher_window_size(state, window_key, tx);
             }
-            if let Some(w) = state.windows.get_mut(window_key) {
-                w.sub.toasts.push_success(toast_msg, tx.clock(), Some(tx));
-            }
+            state.toast_success(window_key, toast_msg, tx);
         }
-        Err(err) => {
-            if let Some(w) = state.windows.get_mut(window_key)
-                && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
-            {
-                m.error = Some(err.to_string());
-            }
-        }
+        Err(err) => set_move_modal_error(state, window_key, err.to_string()),
     }
 }
 
 pub(super) fn resolve_active_inbox_dir(state: &WorkbenchState, window_key: &str) -> PathBuf {
-    let custom = state
-        .windows
-        .get(window_key)
-        .map(|w| w.settings_panel.applied_settings().general.inbox_directory)
-        .unwrap_or_default();
+    let custom = state.applied_settings(window_key).general.inbox_directory;
     if state.isolated && custom.trim().is_empty() {
         return std::env::temp_dir().join(format!("pica-test-inbox-{}", std::process::id()));
     }
@@ -379,27 +339,27 @@ pub(crate) fn schedule_empty_stage_recent_notes(state: &mut WorkbenchState, wind
     if !state.has_workspace {
         return;
     }
-    let root = state.workspace.root().to_path_buf();
-    let Some(w) = state.windows.get_mut(window_key) else {
-        return;
-    };
-    if !w.sub.session_mode.is_workspace() {
-        return;
-    }
-    if state.isolated || rune::is_headless() {
-        w.sub.empty_stage_recent_notes = scan_workspace_recent_markdown_notes(&root, 5);
-        w.sub.empty_stage_rx = None;
-        return;
-    }
-    let (tx_ch, rx_ch) = std::sync::mpsc::channel();
-    let waker = w.sub.waker.clone();
-    w.sub.empty_stage_rx = Some(rx_ch);
-    let _ = rune::task::spawn("pica-empty-stage-recents", move || {
-        let notes = scan_workspace_recent_markdown_notes(&root, 5);
-        let _ = tx_ch.send(notes);
-        if let Some(wake) = waker {
-            wake();
+    state.with_window_ctx(window_key, |ctx| {
+        if !ctx.window.sub.session_mode.is_workspace() {
+            return;
         }
+        let root = ctx.workspace.root().to_path_buf();
+        if ctx.isolated || rune::is_headless() {
+            ctx.window.sub.empty_stage_recent_notes =
+                scan_workspace_recent_markdown_notes(&root, 5);
+            ctx.window.sub.empty_stage_rx = None;
+            return;
+        }
+        let (tx_ch, rx_ch) = std::sync::mpsc::channel();
+        let waker = ctx.window.sub.waker.clone();
+        ctx.window.sub.empty_stage_rx = Some(rx_ch);
+        let _ = rune::task::spawn("pica-empty-stage-recents", move || {
+            let notes = scan_workspace_recent_markdown_notes(&root, 5);
+            let _ = tx_ch.send(notes);
+            if let Some(wake) = waker {
+                wake();
+            }
+        });
     });
 }
 
@@ -482,12 +442,7 @@ pub(crate) fn open_save_as_dialog(
     doc_override: Option<DocumentId>,
     tx: &mut Tx,
 ) {
-    let Some(doc_id) = doc_override.or_else(|| {
-        state
-            .windows
-            .get(window_key)
-            .and_then(|w| w.pane.tabs().active())
-    }) else {
+    let Some(doc_id) = doc_override.or_else(|| state.active_doc_id(window_key)) else {
         return;
     };
     let default_name = state
@@ -509,9 +464,8 @@ pub(crate) fn open_save_as_dialog(
     tx.save_file(options, move |host: &mut WorkbenchState, result, tx| {
         if let Ok(Some(dest)) = result
             && let Err(err) = save_document_as_path(host, &key, doc_id, &dest, tx)
-            && let Some(w) = host.windows.get_mut(&key)
         {
-            w.sub.toasts.push_error(err, tx.clock(), Some(tx));
+            host.toast_error(&key, err, tx);
         }
     });
 }
@@ -559,9 +513,8 @@ pub(super) fn write_copy_file(
 
     let canonical_dest = std::fs::canonicalize(dest).unwrap_or_else(|_| dest.to_path_buf());
     let is_standalone = state
-        .windows
-        .get(window_key)
-        .is_some_and(|w| !w.sub.session_mode.is_workspace());
+        .with_window(window_key, |w| !w.sub.session_mode.is_workspace())
+        .unwrap_or(false);
     if is_standalone {
         cleanup_untouched_quick_note(state, window_key);
         if let (Some(dest_parent), Some(dest_name)) = (
@@ -596,9 +549,7 @@ pub(super) fn write_copy_file(
         let _ = open_workspace_path(state, window_key, &normalized, false, tx);
     }
     let msg = crate::i18n::tr_fmt!("disk.saved_as", target => dest.display());
-    if let Some(w) = state.windows.get_mut(window_key) {
-        w.sub.toasts.push_success(msg, tx.clock(), Some(tx));
-    }
+    state.toast_success(window_key, msg, tx);
     Ok(())
 }
 
@@ -614,34 +565,31 @@ pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Pica");
-        let item = state.windows.get(window_key).and_then(|w| {
-            let surface = crate::workbench_chrome::effective_surface(w);
-            match surface {
-                ActiveSurface::Document => w.pane.tabs().active().and_then(|id| {
-                    let name = state.workspace.document_path(id)?.file_name();
-                    let dirty = state
-                        .workspace
-                        .document(id)
-                        .is_some_and(pica_editor::DocumentSession::is_dirty);
-                    Some(if dirty {
-                        format!("{name} ●")
-                    } else {
-                        name.to_owned()
-                    })
-                }),
-                ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) => {
-                    Some(p.file_name().to_owned())
-                }
-                ActiveSurface::FolderBrowser => Some(crate::i18n::tr("folders.title")),
-                ActiveSurface::Problems => Some(crate::i18n::tr("panels.problems")),
-                ActiveSurface::Review => Some(crate::i18n::tr("status.agent_review")),
-                ActiveSurface::Settings => Some(crate::i18n::tr("settings.title")),
-            }
-        });
-        let mode = state
-            .windows
-            .get(window_key)
-            .map(|w| w.sub.session_mode.clone())
+        let (mode, item) = state
+            .with_window(window_key, |w| {
+                let item = match crate::workbench_chrome::effective_surface(w) {
+                    ActiveSurface::Document => w.pane.tabs().active().and_then(|id| {
+                        let name = state.workspace.document_path(id)?.file_name();
+                        let dirty = state
+                            .workspace
+                            .document(id)
+                            .is_some_and(pica_editor::DocumentSession::is_dirty);
+                        Some(if dirty {
+                            format!("{name} ●")
+                        } else {
+                            name.to_owned()
+                        })
+                    }),
+                    ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) => {
+                        Some(p.file_name().to_owned())
+                    }
+                    ActiveSurface::FolderBrowser => Some(crate::i18n::tr("folders.title")),
+                    ActiveSurface::Problems => Some(crate::i18n::tr("panels.problems")),
+                    ActiveSurface::Review => Some(crate::i18n::tr("status.agent_review")),
+                    ActiveSurface::Settings => Some(crate::i18n::tr("settings.title")),
+                };
+                (w.sub.session_mode.clone(), item)
+            })
             .unwrap_or_default();
         match (mode, item) {
             (WindowSessionMode::QuickNote { .. }, Some(item)) => {
@@ -659,12 +607,12 @@ pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx
             (WindowSessionMode::Workspace, None) => format!("{ws_name} — Pica"),
         }
     };
-    if let Some(window) = state.windows.get_mut(window_key)
-        && window.last_window_title != title
-    {
-        window.last_window_title = title.clone();
-        tx.set_title(title);
-    }
+    state.with_window_mut(window_key, |window| {
+        if window.last_window_title != title {
+            window.last_window_title = title.clone();
+            tx.set_title(title);
+        }
+    });
 }
 
 // ============================================================================
@@ -673,9 +621,6 @@ pub(crate) fn sync_window_title(state: &mut WorkbenchState, window_key: &str, tx
 // ============================================================================
 
 /// Ensures `doc_id` has an independent [`pica_editor::PaneId`] attached inside `slot`.
-/// If another split pane in the same window already holds `doc_id`, allocates a fresh
-/// `PaneId` on the shared `DocumentSession` so caret, selection, scroll, and Live/Source
-/// projection stay strictly independent across split panes.
 pub(crate) fn attach_document_in_slot(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -684,27 +629,31 @@ pub(crate) fn attach_document_in_slot(
     initial_policy: Option<pica_editor::ProjectionPolicy>,
 ) -> Result<pica_editor::PaneId, WorkbenchError> {
     if let Some(existing) = state
-        .windows
-        .get(window_key)
-        .and_then(|w| w.sub.dock.panes.get(&slot))
-        .and_then(|p| p.editor_panes.get(&doc_id).copied())
+        .with_window(window_key, |w| {
+            w.sub
+                .dock
+                .panes
+                .get(&slot)?
+                .editor_panes
+                .get(&doc_id)
+                .copied()
+        })
+        .flatten()
     {
         return Ok(existing);
     }
 
     let in_window_pane = state
-        .windows
-        .get(window_key)
-        .is_some_and(|w| w.pane.pane(doc_id).is_some());
+        .with_window(window_key, |w| w.pane.pane(doc_id).is_some())
+        .unwrap_or(false);
 
     let pane_id = if !in_window_pane {
         state
             .route(window_key, |w| w.attach_open_document(doc_id))
             .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))??;
         let pid = state
-            .windows
-            .get(window_key)
-            .and_then(|w| w.pane.pane(doc_id))
+            .with_window(window_key, |w| w.pane.pane(doc_id))
+            .flatten()
             .ok_or_else(|| WorkbenchError::Host("pane attach failed".to_owned()))?;
         if let Some(policy) = initial_policy
             && let Some(doc) = state.workspace.document_mut(doc_id)
@@ -714,50 +663,42 @@ pub(crate) fn attach_document_in_slot(
         }
         pid
     } else {
-        // Document is already open in another split pane of this window:
-        // attach a brand-new independent `PaneId` on the canonical `DocumentSession`!
+        let fallback_policy = initial_policy.unwrap_or_else(|| {
+            state
+                .with_window(window_key, |w| {
+                    projection_from_view_mode(
+                        w.settings_panel
+                            .applied_settings()
+                            .editor
+                            .default_markdown_view,
+                    )
+                })
+                .unwrap_or(pica_editor::ProjectionPolicy::RawSource)
+        });
         let doc = state
             .workspace
             .document_mut(doc_id)
             .ok_or(pica_workspace::WorkspaceError::UnknownDocument(doc_id))?;
         let pid = doc.attach_pane();
-        let policy = initial_policy.unwrap_or_else(|| {
-            state
-                .windows
-                .get(window_key)
-                .map(|w| {
-                    match w
-                        .settings_panel
-                        .applied_settings()
-                        .editor
-                        .default_markdown_view
-                    {
-                        MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
-                        MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
-                        MarkdownViewMode::Reading => pica_editor::ProjectionPolicy::Reading,
-                    }
-                })
-                .unwrap_or(pica_editor::ProjectionPolicy::RawSource)
-        });
         if let Some(pane) = doc.pane_mut(pid) {
-            pane.set_projection(policy);
+            pane.set_projection(fallback_policy);
         }
         pid
     };
 
-    if let Some(window) = state.windows.get_mut(window_key)
-        && let Some(dock_pane) = window.sub.dock.panes.get_mut(&slot)
-    {
-        dock_pane.editor_panes.insert(doc_id, pane_id);
-        if let Some(policy) = state
-            .workspace
-            .document(doc_id)
-            .and_then(|d| d.pane(pane_id))
-            .map(|p| p.projection())
-        {
-            dock_pane.projections.insert(doc_id, policy);
+    state.with_window_ctx(window_key, |ctx| {
+        if let Some(dock_pane) = ctx.window.sub.dock.panes.get_mut(&slot) {
+            dock_pane.editor_panes.insert(doc_id, pane_id);
+            if let Some(policy) = ctx
+                .workspace
+                .document(doc_id)
+                .and_then(|d| d.pane(pane_id))
+                .map(|p| p.projection())
+            {
+                dock_pane.projections.insert(doc_id, policy);
+            }
         }
-    }
+    });
     Ok(pane_id)
 }
 
@@ -776,19 +717,19 @@ pub(super) fn is_document_last_pane_if_slot_closed(
     if total_panes <= 1 {
         return true;
     }
-    // If another split pane in THIS window or another window still holds `doc_id`, it is NOT the last pane.
-    let other_slot_holds = state.windows.get(window_key).is_some_and(|w| {
-        w.sub
-            .dock
-            .panes
-            .iter()
-            .any(|(&s, p)| s != slot && p.contains(&PaneTab::Document(doc_id)))
-    });
+    let other_slot_holds = state
+        .with_window(window_key, |w| {
+            w.sub
+                .dock
+                .panes
+                .iter()
+                .any(|(&s, p)| s != slot && p.contains(&PaneTab::Document(doc_id)))
+        })
+        .unwrap_or(false);
     !other_slot_holds && total_panes <= 1
 }
 
-/// Closes a single `tab` in `slot` with full dirty-guard protection (only prompting if closing
-/// the last open pane of a dirty document).
+/// Closes a single `tab` in `slot` with full dirty-guard protection.
 pub(crate) fn close_pane_tab_guarded(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -835,9 +776,10 @@ pub(crate) fn close_split_pane_guarded(
     tx: &mut Tx,
 ) {
     let can_close = state
-        .windows
-        .get(window_key)
-        .is_some_and(|w| w.sub.dock.pane_count() > 1 && w.sub.dock.panes.contains_key(&slot));
+        .with_window(window_key, |w| {
+            w.sub.dock.pane_count() > 1 && w.sub.dock.panes.contains_key(&slot)
+        })
+        .unwrap_or(false);
     if !can_close {
         return;
     }
@@ -846,7 +788,7 @@ pub(crate) fn close_split_pane_guarded(
 }
 
 /// Closes `doc_id` inside `slot` only: if another split pane in the same window still displays
-/// `doc_id`, detaches only `slot`'s `PaneId` and leaves the other split pane untouched!
+/// `doc_id`, detaches only `slot`'s `PaneId` and leaves the other split pane untouched.
 pub(super) fn close_document_in_slot(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -854,52 +796,57 @@ pub(super) fn close_document_in_slot(
     doc_id: DocumentId,
     force: bool,
 ) {
-    let surviving_pane_id = state.windows.get(window_key).and_then(|w| {
-        w.sub.dock.panes.iter().find_map(|(&other_slot, pane)| {
-            if other_slot != slot && pane.contains(&PaneTab::Document(doc_id)) {
-                pane.editor_panes.get(&doc_id).copied()
-            } else {
-                None
-            }
+    let surviving_pane_id = state
+        .with_window(window_key, |w| {
+            w.sub.dock.panes.iter().find_map(|(&other_slot, pane)| {
+                (other_slot != slot && pane.contains(&PaneTab::Document(doc_id)))
+                    .then(|| pane.editor_panes.get(&doc_id).copied())
+                    .flatten()
+            })
         })
-    });
+        .flatten();
 
     if let Some(surviving_pid) = surviving_pane_id {
         let removed_pid = state
-            .windows
-            .get_mut(window_key)
-            .and_then(|w| w.sub.dock.panes.get_mut(&slot))
-            .and_then(|p| {
-                p.close_tab(&PaneTab::Document(doc_id));
-                p.editor_panes.remove(&doc_id)
-            });
-        let path = state
-            .workspace
-            .document_path(doc_id)
-            .map(|p| p.as_str().to_owned());
-        let projection = removed_pid
-            .and_then(|pid| state.workspace.document(doc_id)?.pane(pid))
-            .map_or(pica_editor::ProjectionPolicy::RawSource, |p| p.projection());
-        if let Some(window) = state.windows.get_mut(window_key) {
-            if window.pane.pane(doc_id) == removed_pid {
-                window.pane.replace_pane_id(doc_id, surviving_pid);
-            }
-            if let Some(pid) = removed_pid {
-                window.snapshot_cache.borrow_mut().remove(&pid);
-                window.sub.mermaid_zoom.remove_pane(doc_id, pid);
-            }
-            window.sub.saved_doc_scroll_anchors.remove(&(slot, doc_id));
-            window.virtual_height_table.borrow_mut().remove_doc(doc_id);
-            if let Some(path) = path {
-                window.sub.dock.closed.push(crate::dock::ClosedTab {
-                    pane: slot,
-                    target: ClosedTabTarget::Path(path),
-                    projection,
+            .with_window_ctx(window_key, |ctx| {
+                let removed = ctx.window.sub.dock.panes.get_mut(&slot).and_then(|p| {
+                    p.close_tab(&PaneTab::Document(doc_id));
+                    p.editor_panes.remove(&doc_id)
                 });
-            }
-            sync_active_surface_from_dock(window);
-            window.sub.sync_visibility(&mut state.workspace);
-        }
+                let path = ctx
+                    .workspace
+                    .document_path(doc_id)
+                    .map(|p| p.as_str().to_owned());
+                let projection = removed
+                    .and_then(|pid| ctx.workspace.document(doc_id)?.pane(pid))
+                    .map_or(pica_editor::ProjectionPolicy::RawSource, |p| p.projection());
+                if ctx.window.pane.pane(doc_id) == removed {
+                    ctx.window.pane.replace_pane_id(doc_id, surviving_pid);
+                }
+                if let Some(pid) = removed {
+                    ctx.window.snapshot_cache.borrow_mut().remove(&pid);
+                    ctx.window.sub.mermaid_zoom.remove_pane(doc_id, pid);
+                }
+                ctx.window
+                    .sub
+                    .saved_doc_scroll_anchors
+                    .remove(&(slot, doc_id));
+                ctx.window
+                    .virtual_height_table
+                    .borrow_mut()
+                    .remove_doc(doc_id);
+                if let Some(path) = path {
+                    ctx.window.sub.dock.closed.push(crate::dock::ClosedTab {
+                        pane: slot,
+                        target: ClosedTabTarget::Path(path),
+                        projection,
+                    });
+                }
+                sync_active_surface_from_dock(ctx.window);
+                ctx.window.sub.sync_visibility(ctx.workspace);
+                removed
+            })
+            .flatten();
         if let Some(pid) = removed_pid
             && pid != surviving_pid
             && let Some(doc) = state.workspace.document_mut(doc_id)
@@ -928,9 +875,9 @@ pub(super) fn close_tab_in_slot_unchecked(
         | PaneTab::Review
         | PaneTab::Folders => {
             close_pane_tab(state, window_key, slot, tab);
-            if let Some(w) = state.windows.get_mut(window_key) {
-                w.sub.sync_visibility(&mut state.workspace);
-            }
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.window.sub.sync_visibility(ctx.workspace);
+            });
         }
     }
 }
@@ -942,32 +889,86 @@ pub(super) fn close_split_pane_unchecked(
     force: bool,
 ) {
     let tabs: Vec<PaneTab> = state
-        .windows
-        .get(window_key)
-        .and_then(|w| w.sub.dock.panes.get(&slot))
-        .map(crate::dock::DockPane::all_tabs)
+        .with_window(window_key, |w| {
+            w.sub
+                .dock
+                .panes
+                .get(&slot)
+                .map(crate::dock::DockPane::all_tabs)
+        })
+        .flatten()
         .unwrap_or_default();
     for tab in tabs {
         close_tab_in_slot_unchecked(state, window_key, slot, &tab, force);
     }
-    if let Some(w) = state.windows.get_mut(window_key) {
-        if w.sub.dock.close_pane(slot).is_some() {
-            w.sub.remove_pdf_slot(slot);
-            sync_active_surface_from_dock(w);
-            w.sub.sync_visibility(&mut state.workspace);
+    state.with_window_ctx(window_key, |ctx| {
+        if ctx.window.sub.dock.close_pane(slot).is_some() {
+            ctx.window.sub.remove_pdf_slot(slot);
+            sync_active_surface_from_dock(ctx.window);
+            ctx.window.sub.sync_visibility(ctx.workspace);
         }
-        if w.sub.tab_overflow_open == Some(slot) {
-            w.sub.tab_overflow_open = None;
+        if ctx.window.sub.tab_overflow_open == Some(slot) {
+            ctx.window.sub.tab_overflow_open = None;
         }
-        if w.sub
+        if ctx
+            .window
+            .sub
             .tab_context_menu
             .as_ref()
             .is_some_and(|m| m.slot == slot)
         {
-            w.sub.tab_context_menu = None;
+            ctx.window.sub.tab_context_menu = None;
+        }
+    });
+    mark_session_dirty(state, window_key);
+}
+
+fn switch_active_pane_tab(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    persist_layout: bool,
+    tx: &mut Tx,
+    switch: impl FnOnce(&mut crate::dock::DockPane) -> bool,
+) {
+    let active_doc_of = |w: &crate::state::WindowState| {
+        w.sub.dock.active_tab().and_then(|t| match t {
+            PaneTab::Document(id) => Some(*id),
+            _ => None,
+        })
+    };
+    let outcome = state.with_window_ctx(window_key, |ctx| {
+        let slot = ctx.window.sub.dock.active_pane;
+        let out_doc = active_doc_of(ctx.window);
+        let switched = ctx.window.sub.dock.active_mut().is_some_and(switch);
+        if !switched {
+            return None;
+        }
+        sync_active_surface_from_dock(ctx.window);
+        if persist_layout {
+            ctx.window.settings_panel.persist_layout(
+                ctx.window.sub.sidebar_width,
+                ctx.window.sub.sidebar_collapsed,
+            );
+        }
+        ctx.window.sub.sync_visibility(ctx.workspace);
+        let is_doc = matches!(ctx.window.sub.active_surface, ActiveSurface::Document);
+        Some((slot, out_doc, active_doc_of(ctx.window), is_doc))
+    });
+    if let Some(Some((slot, out_doc, in_doc, is_doc))) = outcome {
+        if let Some(out_id) = out_doc
+            && in_doc != Some(out_id)
+        {
+            capture_outgoing_doc_scroll(state, window_key, slot, out_id, tx);
+        }
+        if let Some(in_id) = in_doc
+            && out_doc != Some(in_id)
+        {
+            restore_incoming_doc_scroll(state, window_key, slot, in_id, tx);
+        }
+        if is_doc {
+            tx.focus(crate::view::EDITOR_KEY, false);
         }
     }
-    mark_session_dirty(state, window_key);
 }
 
 /// Switches the active pane's tab by 1-based digit (`Mod+1..8`, `Mod+9` = last tab) across
@@ -978,54 +979,7 @@ pub(crate) fn activate_pane_digit(
     digit: u8,
     tx: &mut Tx,
 ) {
-    let before = state.windows.get(window_key).map(|w| {
-        let slot = w.sub.dock.active_pane;
-        let doc = w.sub.dock.active_tab().and_then(|t| match t {
-            PaneTab::Document(id) => Some(*id),
-            _ => None,
-        });
-        (slot, doc)
-    });
-    let mut is_doc = false;
-    let mut switched: Option<(
-        crate::dock::PaneSlotId,
-        Option<DocumentId>,
-        Option<DocumentId>,
-    )> = None;
-    if let Some(window) = state.windows.get_mut(window_key) {
-        let activated = window
-            .sub
-            .dock
-            .active_mut()
-            .is_some_and(|p| p.activate_digit(digit));
-        if activated {
-            sync_active_surface_from_dock(window);
-            window.sub.sync_visibility(&mut state.workspace);
-            is_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
-            if let Some((slot, out_doc)) = before {
-                let in_doc = window.sub.dock.active_tab().and_then(|t| match t {
-                    PaneTab::Document(id) => Some(*id),
-                    _ => None,
-                });
-                switched = Some((slot, out_doc, in_doc));
-            }
-        }
-    }
-    if let Some((slot, out_doc, in_doc)) = switched {
-        if let Some(out_id) = out_doc
-            && in_doc != Some(out_id)
-        {
-            capture_outgoing_doc_scroll(state, window_key, slot, out_id, tx);
-        }
-        if let Some(in_id) = in_doc
-            && out_doc != Some(in_id)
-        {
-            restore_incoming_doc_scroll(state, window_key, slot, in_id, tx);
-        }
-    }
-    if is_doc {
-        tx.focus(crate::view::EDITOR_KEY, false);
-    }
+    switch_active_pane_tab(state, window_key, false, tx, |p| p.activate_digit(digit));
 }
 
 /// Cycles `PrevTab` (`-1`) or `NextTab` (`+1`) across ALL tab kinds in the focused split pane.
@@ -1035,53 +989,9 @@ pub(crate) fn cycle_active_pane_tab(
     delta: isize,
     tx: &mut Tx,
 ) {
-    let before = state.windows.get(window_key).map(|w| {
-        let slot = w.sub.dock.active_pane;
-        let doc = w.sub.dock.active_tab().and_then(|t| match t {
-            PaneTab::Document(id) => Some(*id),
-            _ => None,
-        });
-        (slot, doc)
+    switch_active_pane_tab(state, window_key, true, tx, |p| {
+        p.cycle_tab(delta).is_some()
     });
-    let mut is_doc = false;
-    let mut switched: Option<(
-        crate::dock::PaneSlotId,
-        Option<DocumentId>,
-        Option<DocumentId>,
-    )> = None;
-    if let Some(window) = state.windows.get_mut(window_key)
-        && let Some(pane) = window.sub.dock.active_mut()
-        && pane.cycle_tab(delta).is_some()
-    {
-        sync_active_surface_from_dock(window);
-        window
-            .settings_panel
-            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
-        window.sub.sync_visibility(&mut state.workspace);
-        is_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
-        if let Some((slot, out_doc)) = before {
-            let in_doc = window.sub.dock.active_tab().and_then(|t| match t {
-                PaneTab::Document(id) => Some(*id),
-                _ => None,
-            });
-            switched = Some((slot, out_doc, in_doc));
-        }
-    }
-    if let Some((slot, out_doc, in_doc)) = switched {
-        if let Some(out_id) = out_doc
-            && in_doc != Some(out_id)
-        {
-            capture_outgoing_doc_scroll(state, window_key, slot, out_id, tx);
-        }
-        if let Some(in_id) = in_doc
-            && out_doc != Some(in_id)
-        {
-            restore_incoming_doc_scroll(state, window_key, slot, in_id, tx);
-        }
-    }
-    if is_doc {
-        tx.focus(crate::view::EDITOR_KEY, false);
-    }
 }
 
 /// Opens the right-click context menu for `tab` in `slot` at window position `pos`.
@@ -1092,17 +1002,15 @@ pub(crate) fn open_tab_context_menu(
     tab: PaneTab,
     pos: [f32; 2],
 ) {
-    if let Some(window) = state.windows.get_mut(window_key) {
+    state.with_window_mut(window_key, |window| {
         window.sub.tab_overflow_open = None;
         window.sub.tab_context_menu = Some(TabContextMenuState { slot, tab, pos });
-    }
+    });
 }
 
 /// Closes any open tab context menu.
 pub(crate) fn close_tab_context_menu(state: &mut WorkbenchState, window_key: &str) {
-    if let Some(window) = state.windows.get_mut(window_key) {
-        window.sub.tab_context_menu = None;
-    }
+    state.with_window_mut(window_key, |w| w.sub.tab_context_menu = None);
 }
 
 /// Promotes a temporary preview tab to permanent ("Keep Open").
@@ -1112,11 +1020,11 @@ pub(crate) fn keep_preview_tab(
     slot: crate::dock::PaneSlotId,
     tab: &PaneTab,
 ) {
-    if let Some(window) = state.windows.get_mut(window_key)
-        && let Some(pane) = window.sub.dock.panes.get_mut(&slot)
-    {
-        pane.keep_preview(tab);
-    }
+    state.with_window_mut(window_key, |window| {
+        if let Some(pane) = window.sub.dock.panes.get_mut(&slot) {
+            pane.keep_preview(tab);
+        }
+    });
 }
 
 /// Reorders `tab` before `before` (or to the end when `None`) inside `slot`.
@@ -1128,10 +1036,14 @@ pub(crate) fn reorder_tab_before(
     before: Option<&PaneTab>,
 ) -> bool {
     let moved = state
-        .windows
-        .get_mut(window_key)
-        .and_then(|w| w.sub.dock.panes.get_mut(&slot))
-        .is_some_and(|p| p.reorder_tab(tab, before));
+        .with_window_mut(window_key, |w| {
+            w.sub
+                .dock
+                .panes
+                .get_mut(&slot)
+                .is_some_and(|p| p.reorder_tab(tab, before))
+        })
+        .unwrap_or(false);
     if moved {
         mark_session_dirty(state, window_key);
     }
@@ -1148,51 +1060,40 @@ pub(crate) fn move_or_split_tab(
     edge: Option<rune_kit::DockEdge>,
     tx: &mut Tx,
 ) -> bool {
-    if let Some(split_edge) = edge {
+    let dest_slot = if let Some(split_edge) = edge {
         if tab.is_singleton() {
             return false;
         }
-        let new_slot = state
-            .windows
-            .get_mut(window_key)
-            .and_then(|w| w.sub.dock.split_pane(to_slot, split_edge));
-        let Some(dest_slot) = new_slot else {
-            if let Some(w) = state.windows.get_mut(window_key) {
-                w.sub
-                    .toasts
-                    .push_info(crate::i18n::tr("shell.pane_limit"), tx.clock(), Some(tx));
-            }
+        let Some(new_slot) = state
+            .with_window_mut(window_key, |w| w.sub.dock.split_pane(to_slot, split_edge))
+            .flatten()
+        else {
+            state.toast_info(window_key, crate::i18n::tr("shell.pane_limit"), tx);
             return false;
         };
-        let moved = state
-            .windows
-            .get_mut(window_key)
-            .is_some_and(|w| w.sub.dock.move_tab(tab.clone(), from_slot, dest_slot));
-        if moved {
-            if let Some(w) = state.windows.get_mut(window_key) {
-                if let PaneTab::Pdf(ref pdf_path) = tab {
-                    w.sub.move_pdf_tab(from_slot, dest_slot, pdf_path);
-                }
-                sync_active_surface_from_dock(w);
-                w.sub.sync_visibility(&mut state.workspace);
-            }
-            mark_session_dirty(state, window_key);
-        }
-        return moved;
-    }
+        new_slot
+    } else {
+        to_slot
+    };
 
     let moved = state
-        .windows
-        .get_mut(window_key)
-        .is_some_and(|w| w.sub.dock.move_tab(tab.clone(), from_slot, to_slot));
-    if moved {
-        if let Some(w) = state.windows.get_mut(window_key) {
-            if let PaneTab::Pdf(ref pdf_path) = tab {
-                w.sub.move_pdf_tab(from_slot, to_slot, pdf_path);
+        .with_window_ctx(window_key, |ctx| {
+            let moved = ctx
+                .window
+                .sub
+                .dock
+                .move_tab(tab.clone(), from_slot, dest_slot);
+            if moved {
+                if let PaneTab::Pdf(ref pdf_path) = tab {
+                    ctx.window.sub.move_pdf_tab(from_slot, dest_slot, pdf_path);
+                }
+                sync_active_surface_from_dock(ctx.window);
+                ctx.window.sub.sync_visibility(ctx.workspace);
             }
-            sync_active_surface_from_dock(w);
-            w.sub.sync_visibility(&mut state.workspace);
-        }
+            moved
+        })
+        .unwrap_or(false);
+    if moved {
         mark_session_dirty(state, window_key);
     }
     moved
@@ -1204,24 +1105,23 @@ pub(crate) fn open_export_for_document(
     window_key: &str,
     doc_id: DocumentId,
 ) {
-    let target = state
-        .workspace
-        .document_path(doc_id)
-        .filter(|rel| rel.is_markdown())
-        .map(|rel| ExportTarget {
-            doc: doc_id,
-            source: state.workspace.absolute(rel),
-            workspace_root: state.workspace.root().to_path_buf(),
-        })
-        .ok_or(pica_workbench::export_model::Unavailable::NoDocument);
-    if let Some(window) = state.windows.get_mut(window_key) {
-        window.sub.export_panel.open(target);
-        window.sub.export_panel.refresh_pdf_emoji(&state.workspace);
-    }
+    state.with_window_ctx(window_key, |ctx| {
+        let target = ctx
+            .workspace
+            .document_path(doc_id)
+            .filter(|rel| rel.is_markdown())
+            .map(|rel| ExportTarget {
+                doc: doc_id,
+                source: ctx.workspace.absolute(rel),
+                workspace_root: ctx.workspace.root().to_path_buf(),
+            })
+            .ok_or(pica_workbench::export_model::Unavailable::NoDocument);
+        ctx.window.sub.export_panel.open(target);
+        ctx.window.sub.export_panel.refresh_pdf_emoji(ctx.workspace);
+    });
 }
 
-/// Handles external OS files dropped onto any non-editor pane body or empty workspace:
-/// opens workspace files as tabs in the target pane, or switches workspace for external folders/files.
+/// Handles external OS files dropped onto any non-editor pane body or empty workspace.
 pub(crate) fn handle_pane_file_drop(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -1229,11 +1129,12 @@ pub(crate) fn handle_pane_file_drop(
     paths: &[PathBuf],
     tx: &mut Tx,
 ) {
-    if let Some(slot) = target_slot
-        && let Some(w) = state.windows.get_mut(window_key)
-        && w.sub.dock.panes.contains_key(&slot)
-    {
-        w.sub.dock.active_pane = slot;
+    if let Some(slot) = target_slot {
+        state.with_window_mut(window_key, |w| {
+            if w.sub.dock.panes.contains_key(&slot) {
+                w.sub.dock.active_pane = slot;
+            }
+        });
     }
     for path in paths {
         open_recent_path(state, window_key, path, tx);
@@ -1255,11 +1156,9 @@ pub(crate) fn rebase_renamed_path(state: &mut WorkbenchState, from: &str, to: &s
     };
 
     for window in state.windows.values_mut() {
-        // 1. Re-key open PDF tabs
-        let pdf_entries: Vec<((crate::dock::PaneSlotId, WorkspacePath), PdfTabState)> =
-            std::mem::take(&mut window.sub.pdf_tabs)
-                .into_iter()
-                .collect();
+        let pdf_entries: Vec<_> = std::mem::take(&mut window.sub.pdf_tabs)
+            .into_iter()
+            .collect();
         for ((slot, old_path), mut pdf) in pdf_entries {
             if let Some(next_path) = rewrite(&old_path) {
                 pdf.rebase_path(next_path.clone());
@@ -1269,11 +1168,9 @@ pub(crate) fn rebase_renamed_path(state: &mut WorkbenchState, from: &str, to: &s
             }
         }
 
-        // 2. Re-key open Resource tabs
-        let res_entries: Vec<(WorkspacePath, ResourceTabState)> =
-            std::mem::take(&mut window.sub.resource_tabs)
-                .into_iter()
-                .collect();
+        let res_entries: Vec<_> = std::mem::take(&mut window.sub.resource_tabs)
+            .into_iter()
+            .collect();
         for (old_path, mut res) in res_entries {
             if let Some(next_path) = rewrite(&old_path) {
                 res.rebase_path(next_path.clone());
@@ -1283,20 +1180,13 @@ pub(crate) fn rebase_renamed_path(state: &mut WorkbenchState, from: &str, to: &s
             }
         }
 
-        // 3. Active surface
-        match &mut window.sub.active_surface {
-            ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) => {
-                if let Some(next) = rewrite(p) {
-                    *p = next;
-                }
-            }
-            _ => {}
+        if let ActiveSurface::Pdf(p) | ActiveSurface::Resource(p) = &mut window.sub.active_surface
+            && let Some(next) = rewrite(p)
+        {
+            *p = next;
         }
 
-        // 4. Dock panes, return origins, history, and closed stack
         window.sub.dock.rebase_path(&state.workspace, from, to);
-
-        // 5. Folder Browser, Files panel, Feishu links, and session dirty flag
         window.sub.folder_browser.rebase_path(from, to);
         window.sub.folder_browser.refresh(&state.workspace);
         window.sub.files_panel.sync_open_documents(&state.workspace);

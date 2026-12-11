@@ -127,8 +127,6 @@ fn try_render_custom_block(ctx: &BlockRenderCtx<'_>, block: &BlockSnapshot) -> O
         return Some(el().key(root_block_key).w_full().h(0.0));
     }
     let doc_id = ctx.id;
-    let wkey_tog = ctx.window_key.to_owned();
-    let wkey_edit = ctx.window_key.to_owned();
     let default_collapsed = custom_match.effective_rule.collapsible.unwrap_or(false)
         && custom_match
             .effective_rule
@@ -158,12 +156,12 @@ fn try_render_custom_block(ctx: &BlockRenderCtx<'_>, block: &BlockSnapshot) -> O
         &ctx.sheet,
         math_ctx,
         Some(make_follow_link_callback()),
-        move |s, blk_idx, _| {
-            if let Some(w) = s.windows.get_mut(&wkey_tog) {
+        ctx.wk.on_action_tx(move |s, k, blk_idx, _| {
+            s.with_window_mut(k, |w| {
                 toggle_doc_block_flag(&mut w.sub.toggled_custom_blocks, doc_id, blk_idx);
-            }
-        },
-        move |s, offset, tx| focus_fixed_offset(s, &wkey_edit, offset, tx),
+            });
+        }),
+        ctx.wk.on_action_tx(focus_fixed_offset),
     );
     Some(col().key(root_block_key).w_full().min_w(0.0).child(card))
 }
@@ -403,9 +401,6 @@ fn render_glossary_leaf_card(
     gl_block: &pica_markdown::GlossaryBlock,
 ) -> El {
     let doc_id = ctx.id;
-    let wkey_tog = ctx.window_key.to_owned();
-    let wkey_edit = ctx.window_key.to_owned();
-    let wkey_vault = ctx.window_key.to_owned();
     let expanded = ctx
         .state
         .window
@@ -417,15 +412,15 @@ fn render_glossary_leaf_card(
         expanded,
         ctx.policy.is_read_only(),
         ctx.theme,
-        move |s, blk_idx, _| {
-            if let Some(w) = s.windows.get_mut(&wkey_tog) {
+        ctx.wk.on_action_tx(move |s, k, blk_idx, _| {
+            s.with_window_mut(k, |w| {
                 toggle_doc_block_flag(&mut w.sub.expanded_glossary_blocks, doc_id, blk_idx);
-            }
-        },
-        move |s, offset, tx| focus_fixed_offset(s, &wkey_edit, offset, tx),
-        move |s, _| {
+            });
+        }),
+        ctx.wk.on_action_tx(focus_fixed_offset),
+        ctx.wk.on_tx(|s, k, _| {
             let root = s.workspace.root().to_path_buf();
-            if let Some(w) = s.windows.get_mut(&wkey_vault) {
+            s.with_window_mut(k, |w| {
                 let gdir = w
                     .settings_panel
                     .applied_settings()
@@ -433,8 +428,8 @@ fn render_glossary_leaf_card(
                     .global_dir_path();
                 w.sub.reload_glossary_now(&root, gdir.as_deref());
                 w.sub.glossary_browser.open_modal();
-            }
-        },
+            });
+        }),
     )
 }
 
@@ -467,7 +462,6 @@ fn render_math_block_leaf(
         "{}math-capture-b{}-{}",
         ctx.key_prefix, block.index, leaf.index
     );
-    let export_wkey = ctx.window_key.to_owned();
     let export_cap_key = capture_key.clone();
     let export_name = format!("formula-{}.png", block.index + 1);
     let math_inner = block_math_element_styled_numbered(
@@ -495,14 +489,14 @@ fn render_math_block_leaf(
     .shrink_by(0.0)
     .items_center()
     .radius(4.0)
-    .on_press_tx(move |_s: &mut WorkbenchState, tx| {
+    .on_press_tx(ctx.wk.on_tx(move |_s, k, tx| {
         crate::native_export::export_subtree_as_png(
             export_cap_key.clone(),
             export_name.clone(),
-            export_wkey.clone(),
+            k.to_owned(),
             tx,
         );
-    })
+    }))
     .child(
         text("PNG")
             .font(theme.mono_xs)
@@ -537,7 +531,7 @@ fn render_mermaid_leaf(ctx: &BlockRenderCtx<'_>, block: &BlockSnapshot, leaf: &L
     let pane_id = ctx.pane_id;
     let diagram_offset = leaf.content_range.start.get();
     let dkey = crate::rich_islands::MermaidZoomMap::diagram_key(doc_id, pane_id, diagram_offset);
-    let wkey_z = ctx.window_key.to_owned();
+    let zoom_lens = ctx.wk.lens(|w| &mut w.sub.mermaid_zoom);
     let current_zoom = ctx.state.window.sub.mermaid_zoom.get(&dkey);
     let blk_idx = block.index;
     let rel_off = leaf
@@ -546,7 +540,6 @@ fn render_mermaid_leaf(ctx: &BlockRenderCtx<'_>, block: &BlockSnapshot, leaf: &L
         .get()
         .saturating_sub(block.range.start.get());
     let export_cap_key = format!("{dkey}-capture");
-    let export_wkey = ctx.window_key.to_owned();
     let export_name = format!("diagram-{}.png", block.index + 1);
     ctx.host
         .app
@@ -558,25 +551,18 @@ fn render_mermaid_leaf(ctx: &BlockRenderCtx<'_>, block: &BlockSnapshot, leaf: &L
             ctx.theme,
             ctx.avail_width,
             current_zoom,
-            move |s| {
-                s.windows
-                    .get_mut(&wkey_z)
-                    .unwrap_or_else(|| unreachable!("window exists"))
-                    .sub
-                    .mermaid_zoom
-                    .get_mut_for(doc_id, pane_id, diagram_offset)
-            },
+            move |s| zoom_lens(s).get_mut_for(doc_id, pane_id, diagram_offset),
             Some(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
                 focus_block_offset(s, tx, blk_idx, rel_off);
             }),
-            Some(move |_s: &mut WorkbenchState, tx: &mut rune::Tx| {
+            Some(ctx.wk.on_tx(move |_s, k, tx| {
                 crate::native_export::export_subtree_as_png(
                     export_cap_key.clone(),
                     export_name.clone(),
-                    export_wkey.clone(),
+                    k.to_owned(),
                     tx,
                 );
-            }),
+            })),
         )
 }
 
@@ -614,7 +600,7 @@ fn try_render_table_leaf(
         &proj_runs,
         ctx.document.revision(),
     );
-    let callbacks = make_table_callbacks(ctx.window_key, ctx.id);
+    let callbacks = make_table_callbacks(ctx.wk, ctx.id);
     let table_math = ctx
         .math_enabled
         .then_some(crate::rich_islands::TableMathContext {
@@ -800,7 +786,6 @@ fn collect_leaf_inline_extras(
                 "{}footnote-ref-b{}-l{}-{fn_idx}",
                 ctx.key_prefix, block.index, leaf.index
             );
-            let wkey_fn = ctx.window_key.to_owned();
             let doc_id_fn = ctx.id;
             if let Some((w, h, baseline, pill)) =
                 crate::definitions::footnote_chip_for_raw::<WorkbenchState>(
@@ -809,9 +794,9 @@ fn collect_leaf_inline_extras(
                     Some(ctx.glossary),
                     host_font_sz,
                     theme,
-                    move |s, pop, _| {
-                        open_definition_popover(s, &wkey_fn, doc_id_fn, pop);
-                    },
+                    ctx.wk.on_action_tx(move |s, k, pop, _| {
+                        open_definition_popover(s, k, doc_id_fn, pop);
+                    }),
                 )
             {
                 inline_replacements.push((fn_range, w, h, baseline, pill));
@@ -924,7 +909,7 @@ fn render_default_leaf(
         block_is_quote,
         ctx.caret.clone(),
         leaf_diags,
-        Some(ctx.window_key),
+        Some(ctx.wk.as_str()),
         (ctx.id, ctx.pane_id),
         code_copy_info,
         code_lang_picker,
@@ -1001,7 +986,6 @@ fn render_callout_title_row(
     if callout_fold.is_some() {
         let doc_id_fold = ctx.id;
         let blk_idx_fold = block.index;
-        let wkey_fold = ctx.window_key.to_owned();
         let chevron = if callout_is_collapsed { "▸" } else { "▾" };
         let toggle_btn = crate::ui_kit::button_base(
             format!("{}callout-fold-b{blk_idx_fold}", ctx.key_prefix),
@@ -1015,11 +999,9 @@ fn render_callout_title_row(
         .size(22.0, 22.0)
         .center()
         .radius(4.0)
-        .on_press_tx(move |s: &mut WorkbenchState, _| {
-            if let Some(w) = s.windows.get_mut(&wkey_fold) {
-                toggle_doc_block_flag(&mut w.sub.toggled_callouts, doc_id_fold, blk_idx_fold);
-            }
-        })
+        .on_press_tx(ctx.wk.on_win_tx(move |w, _| {
+            toggle_doc_block_flag(&mut w.sub.toggled_callouts, doc_id_fold, blk_idx_fold);
+        }))
         .child(
             text(chevron)
                 .font(theme.label_sm)
@@ -1276,7 +1258,7 @@ fn render_semantic_leaf(
         ctx.id,
         block.index,
         ctx.key_prefix,
-        ctx.window_key,
+        ctx.wk.as_str(),
     ));
     let custom_inline_for_leaf = (is_live
         && !leaf_revealed
@@ -1744,8 +1726,7 @@ pub(super) fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<W
     let doc_rev = ctx.document.revision();
     let retry_path = ctx.doc_path.cloned();
     let editable = !ctx.policy.is_read_only();
-    let wkey_resize = ctx.window_key.to_owned();
-    let wkey_reveal = ctx.window_key.to_owned();
+    let wk_resize = ctx.wk.clone();
     MediaCallbacks::<WorkbenchState> {
         on_toggle_play: Rc::new(|s, doc, dest, _| {
             if let Some(player) = s.app.islands.media.player(&doc, &dest) {
@@ -1819,31 +1800,22 @@ pub(super) fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<W
                       live_px: Option<f32>,
                       _tx: &mut rune::Tx| {
                     if let Some(px) = live_px {
-                        if let Some(w) = s.windows.get_mut(&wkey_resize) {
+                        s.with_window_mut(&wk_resize, |w| {
                             w.image_resize_preview = Some((doc_id, node_range, px));
-                        }
+                        });
                         return;
                     }
-                    if let Some(w) = s.windows.get_mut(&wkey_resize) {
-                        w.image_resize_preview = None;
-                    }
-                    let _ = commit_image_width_resize(
-                        s,
-                        &wkey_resize,
-                        doc_id,
-                        pane_id,
-                        node_range,
-                        spec,
-                    );
+                    s.with_window_mut(&wk_resize, |w| w.image_resize_preview = None);
+                    let _ =
+                        commit_image_width_resize(s, &wk_resize, doc_id, pane_id, node_range, spec);
                 },
             );
             cb
         }),
         on_reveal_source: editable.then(|| {
             let cb: crate::rich_islands::media::MediaRevealSourceCb<WorkbenchState> = Rc::new(
-                move |s: &mut WorkbenchState, at: BufferOffset, tx: &mut rune::Tx| {
-                    focus_fixed_offset(s, &wkey_reveal, at, tx);
-                },
+                ctx.wk
+                    .on_action_tx(|s, k, at: BufferOffset, tx| focus_fixed_offset(s, k, at, tx)),
             );
             cb
         }),
@@ -2329,8 +2301,6 @@ fn render_html_details_card(
     let theme = ctx.theme;
     let doc_id = ctx.id;
     let start_idx = details.start_block_index;
-    let wkey_tog = ctx.window_key.to_owned();
-    let wkey_edit = ctx.window_key.to_owned();
     let edit_offset = BufferOffset::new(details.opener_byte_range.start);
     let summary_text = if details.summary.trim().is_empty() {
         crate::i18n::tr("editor.details_default_summary")
@@ -2347,11 +2317,9 @@ fn render_html_details_card(
     .min_w(0.0)
     .items_center()
     .gap(8.0)
-    .on_press_tx(move |s: &mut WorkbenchState, _| {
-        if let Some(w) = s.windows.get_mut(&wkey_tog) {
-            toggle_doc_block_flag(&mut w.sub.toggled_details_blocks, doc_id, start_idx);
-        }
-    })
+    .on_press_tx(ctx.wk.on_win_tx(move |w, _| {
+        toggle_doc_block_flag(&mut w.sub.toggled_details_blocks, doc_id, start_idx);
+    }))
     .child(
         text(chevron)
             .shrink_by(0.0)
@@ -2392,9 +2360,9 @@ fn render_html_details_card(
             .px(6.0)
             .py(2.0)
             .radius(4.0)
-            .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                focus_fixed_offset(s, &wkey_edit, edit_offset, tx);
-            })
+            .on_press_tx(ctx.wk.on_tx(move |s, k, tx| {
+                focus_fixed_offset(s, k, edit_offset, tx);
+            }))
             .child(text(edit_label).font(theme.micro).color(theme.muted)),
         );
     }

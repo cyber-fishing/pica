@@ -84,6 +84,114 @@ pub(crate) use self::{
     subsystems_dispatch::*,
 };
 
+/// Split-borrowed per-window host context allowing simultaneous mutable access
+/// to the target window, shared workspace, and app subsystems without repeated
+/// `state.windows.get_mut(window_key)` lookups.
+pub(crate) struct WindowCtx<'a> {
+    pub(crate) window_key: &'a str,
+    pub(crate) window: &'a mut crate::state::WindowState,
+    pub(crate) workspace: &'a mut LiveWorkspace,
+    pub(crate) app: &'a mut AppSubsystems,
+    pub(crate) has_workspace: bool,
+    pub(crate) isolated: bool,
+}
+
+impl WindowCtx<'_> {
+    #[must_use]
+    pub(crate) fn applied_settings(&self) -> Settings {
+        self.window.settings_panel.applied_settings()
+    }
+
+    #[must_use]
+    pub(crate) fn active_doc_id(&self) -> Option<DocumentId> {
+        self.window.pane.tabs().active()
+    }
+
+    pub(crate) fn toast_error(&mut self, msg: String, now: f64, tx: Option<&mut Tx>) {
+        self.window.sub.toasts.push_error(msg, now, tx);
+    }
+}
+
+impl WorkbenchState {
+    /// Returns a split-borrowed [`WindowCtx`] for `window_key`, if open.
+    pub(crate) fn window_ctx<'a>(&'a mut self, window_key: &'a str) -> Option<WindowCtx<'a>> {
+        let window = self.windows.get_mut(window_key)?;
+        Some(WindowCtx {
+            window_key,
+            window,
+            workspace: &mut self.workspace,
+            app: &mut self.app,
+            has_workspace: self.has_workspace,
+            isolated: self.isolated,
+        })
+    }
+
+    /// Runs `f` with a split-borrowed [`WindowCtx`] for `window_key` when present.
+    pub(crate) fn with_window_ctx<R>(
+        &mut self,
+        window_key: &str,
+        f: impl FnOnce(&mut WindowCtx<'_>) -> R,
+    ) -> Option<R> {
+        let mut ctx = self.window_ctx(window_key)?;
+        Some(f(&mut ctx))
+    }
+
+    /// True when the workbench has an open workspace AND `window_key` is in full Workspace mode.
+    #[must_use]
+    pub(crate) fn is_workspace_session(&self, window_key: &str) -> bool {
+        self.has_workspace
+            && self
+                .windows
+                .get(window_key)
+                .is_some_and(|w| w.sub.session_mode.is_workspace())
+    }
+
+    /// Returns the active document tab in `window_key`, if any.
+    #[must_use]
+    pub(crate) fn active_doc_id(&self, window_key: &str) -> Option<DocumentId> {
+        self.windows
+            .get(window_key)
+            .and_then(|w| w.pane.tabs().active())
+    }
+
+    /// Returns the applied [`Settings`] snapshot for `window_key`.
+    #[must_use]
+    pub(crate) fn applied_settings(&self, window_key: &str) -> Settings {
+        self.windows
+            .get(window_key)
+            .map(|w| w.settings_panel.applied_settings())
+            .unwrap_or_default()
+    }
+
+    /// Pushes an info toast to `window_key`.
+    pub(crate) fn toast_info(&mut self, window_key: &str, msg: String, tx: &mut Tx) {
+        if let Some(w) = self.windows.get_mut(window_key) {
+            w.sub.toasts.push_info(msg, tx.clock(), Some(tx));
+        }
+    }
+
+    /// Pushes a success toast to `window_key`.
+    pub(crate) fn toast_success(&mut self, window_key: &str, msg: String, tx: &mut Tx) {
+        if let Some(w) = self.windows.get_mut(window_key) {
+            w.sub.toasts.push_success(msg, tx.clock(), Some(tx));
+        }
+    }
+
+    /// Pushes a warning toast to `window_key`.
+    pub(crate) fn toast_warning(&mut self, window_key: &str, msg: String, tx: &mut Tx) {
+        if let Some(w) = self.windows.get_mut(window_key) {
+            w.sub.toasts.push_warning(msg, tx.clock(), Some(tx));
+        }
+    }
+
+    /// Pushes an error toast to `window_key`.
+    pub(crate) fn toast_error(&mut self, window_key: &str, msg: String, tx: &mut Tx) {
+        if let Some(w) = self.windows.get_mut(window_key) {
+            w.sub.toasts.push_error(msg, tx.clock(), Some(tx));
+        }
+    }
+}
+
 /// Auto-dismiss duration for the top-of-document action micro-toast (seconds).
 pub(crate) const DOC_FLASH_SECS: f64 = 2.0;
 
@@ -976,6 +1084,11 @@ impl WindowSubsystems {
 
     /// Installs the Rune [`Waker`] into every background host owned by this window.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
+        macro_rules! fan_out_waker {
+            ($w:expr; $($field:expr => $method:ident),* $(,)?) => {
+                $( $field.$method($w.clone()); )*
+            };
+        }
         self.waker = Some(waker.clone());
         self.files_panel.install_waker(waker.clone());
         if self.session_mode.is_workspace() && !(cfg!(test) || rune::is_headless()) {
@@ -984,24 +1097,26 @@ impl WindowSubsystems {
                 self.glossary_global_dir.clone(),
             );
         }
-        self.quick_open.install_waker(waker.clone());
-        self.folder_browser.install_waker(waker.clone());
-        self.problems.install_waker(waker.clone());
-        self.review.install_waker(waker.clone());
-        self.sync_panel.install_waker(waker.clone());
-        self.publish_sidebar.set_waker(waker.clone());
-        self.publish_wizard.set_waker(waker.clone());
-        self.export_panel.install_waker(waker.clone());
-        self.site_export.install_waker(waker.clone());
-        self.site_visibility.install_waker(waker.clone());
-        self.feishu.install_waker(waker.clone());
-        self.comparison.install_waker(waker.clone());
-        self.save_flow.install_waker(waker.clone());
-        self.local_history.install_waker(waker.clone());
-        self.recovery.start_async_scan(waker.clone());
-        self.staged_open.install_waker(waker.clone());
-        self.media_import.install_waker(waker.clone());
-        self.workspace_stats.install_waker(waker.clone());
+        fan_out_waker!(waker;
+            self.quick_open => install_waker,
+            self.folder_browser => install_waker,
+            self.problems => install_waker,
+            self.review => install_waker,
+            self.sync_panel => install_waker,
+            self.publish_sidebar => set_waker,
+            self.publish_wizard => set_waker,
+            self.export_panel => install_waker,
+            self.site_export => install_waker,
+            self.site_visibility => install_waker,
+            self.feishu => install_waker,
+            self.comparison => install_waker,
+            self.save_flow => install_waker,
+            self.local_history => install_waker,
+            self.recovery => start_async_scan,
+            self.staged_open => install_waker,
+            self.media_import => install_waker,
+            self.workspace_stats => install_waker,
+        );
         for pdf in self.pdf_tabs.values_mut() {
             pdf.install_waker(waker.clone());
         }

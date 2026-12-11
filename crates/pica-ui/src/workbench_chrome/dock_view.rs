@@ -2,6 +2,7 @@
 
 #[allow(unused_imports)]
 use super::{modals::*, overlays::*, *};
+use crate::state::WinKey;
 
 /// Renders the active main-pane surface — using `rune_kit::Dock` when multiple
 /// split panes are open, or a direct surface when single-pane.
@@ -14,17 +15,12 @@ pub(crate) fn main_surface_view(
     overlays: &mut Vec<El>,
 ) -> El {
     let window = window_view.window;
+    let wk = WinKey::new(window_key);
     if super::style_studio_sidebar_visible(window)
         && (window.style_studio_show_sample_doc || window.pane.tabs().active().is_none())
     {
-        let k_lens = window_key.to_owned();
-        let lens: crate::settings::PanelLens<WorkbenchState> = Rc::new(move |s| {
-            &mut s
-                .windows
-                .get_mut(&k_lens)
-                .unwrap_or_else(|| unreachable!("window exists"))
-                .settings_panel
-        });
+        let lens: crate::settings::PanelLens<WorkbenchState> =
+            wk.rc_lens(|w| &mut w.settings_panel);
         let applied = window.settings_panel.applied_settings();
         let stage_w = (window.sub.viewport_width
             - 42.0
@@ -87,12 +83,11 @@ pub(crate) fn main_surface_view(
         let mut rendered: std::collections::BTreeMap<crate::dock::PaneSlotId, El> =
             std::collections::BTreeMap::new();
         for slot in pane_slots {
-            let pane_el =
-                render_dock_pane(state, window_view, cx, window_key, slot, theme, overlays);
+            let pane_el = render_dock_pane(state, window_view, cx, &wk, slot, theme, overlays);
             rendered.insert(slot, pane_el);
         }
         let cells = std::cell::RefCell::new(rendered);
-        let k_ratio = window_key.to_owned();
+        let k_ratio = wk.clone();
         return rune_kit::Dock::new(&window.sub.dock.layout, move |slot| {
             cells
                 .borrow_mut()
@@ -106,9 +101,7 @@ pub(crate) fn main_surface_view(
         .divider_color(theme.rule)
         .active_divider_color(theme.accent)
         .on_ratio_change(move |s: &mut WorkbenchState, path, ratio| {
-            if let Some(w) = s.windows.get_mut(&k_ratio) {
-                w.sub.dock.set_split_ratio(&path, ratio);
-            }
+            s.with_window_mut(&k_ratio, |w| w.sub.dock.set_split_ratio(&path, ratio));
         })
         .build(&kit);
     }
@@ -117,7 +110,7 @@ pub(crate) fn main_surface_view(
         state,
         window_view,
         cx,
-        window_key,
+        &wk,
         &effective_surface(window),
         window_view.active_document(),
         None,
@@ -131,7 +124,7 @@ pub(super) fn render_dock_pane(
     state: &WorkbenchState,
     window_view: &WindowView<'_>,
     cx: &mut Cx<WorkbenchState>,
-    window_key: &str,
+    wk: &WinKey,
     slot: crate::dock::PaneSlotId,
     theme: WorkbenchTheme,
     overlays: &mut Vec<El>,
@@ -160,10 +153,8 @@ pub(super) fn render_dock_pane(
             let tab_ctx = tab.clone();
             let tab_drag = tab.clone();
             let tab_drop = tab.clone();
-            let k_act = window_key.to_owned();
-            let k_cls = window_key.to_owned();
-            let k_ctx = window_key.to_owned();
-            let k_drag = window_key.to_owned();
+            let k_drag = wk.clone();
+            let k_ctx = wk.clone();
             let mut label_row = row()
                 .role("tab")
                 .checked(is_tab_active)
@@ -171,17 +162,15 @@ pub(super) fn render_dock_pane(
                 .min_w(0.0)
                 .gap(5.0)
                 .items_center()
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                    // If a tab drag is in progress, clicking/dropping onto this tab reorders it!
+                .on_press_tx(wk.on_tx(move |s, k, tx| {
                     let dragged = s
-                        .windows
-                        .get_mut(&k_act)
-                        .and_then(|w| w.sub.dragging_tab.take());
+                        .with_window_mut(k, |w| w.sub.dragging_tab.take())
+                        .flatten();
                     if let Some((from_slot, dragged_tab)) = dragged {
                         if from_slot == slot && dragged_tab != tab_drop {
                             crate::workbench_host::reorder_tab_before(
                                 s,
-                                &k_act,
+                                k,
                                 slot,
                                 &dragged_tab,
                                 Some(&tab_drop),
@@ -189,7 +178,7 @@ pub(super) fn render_dock_pane(
                         } else if from_slot != slot {
                             crate::workbench_host::move_or_split_tab(
                                 s,
-                                &k_act,
+                                k,
                                 from_slot,
                                 dragged_tab,
                                 slot,
@@ -200,15 +189,15 @@ pub(super) fn render_dock_pane(
                         return;
                     }
                     if is_tab_active && is_preview {
-                        crate::workbench_host::keep_preview_tab(s, &k_act, slot, &tab_click);
+                        crate::workbench_host::keep_preview_tab(s, k, slot, &tab_click);
                     }
-                    crate::workbench_host::activate_pane_tab(s, &k_act, slot, &tab_click, tx);
-                })
+                    crate::workbench_host::activate_pane_tab(s, k, slot, &tab_click, tx);
+                }))
                 .on_drag(move |s: &mut WorkbenchState, drag, _tx| {
-                    if (drag.dx.abs() > 6.0 || drag.dy.abs() > 6.0)
-                        && let Some(w) = s.windows.get_mut(&k_drag)
-                    {
-                        w.sub.dragging_tab = Some((slot, tab_drag.clone()));
+                    if drag.dx.abs() > 6.0 || drag.dy.abs() > 6.0 {
+                        s.with_window_mut(&k_drag, |w| {
+                            w.sub.dragging_tab = Some((slot, tab_drag.clone()));
+                        });
                     }
                 })
                 .on_secondary_press(move |s: &mut WorkbenchState, pos, _tx| {
@@ -255,11 +244,9 @@ pub(super) fn render_dock_pane(
                     .shrink_by(0.0)
                     .center()
                     .radius(3.5)
-                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                        crate::workbench_host::close_pane_tab_guarded(
-                            s, &k_cls, slot, &tab_close, tx,
-                        );
-                    })
+                    .on_press_tx(wk.on_tx(move |s, k, tx| {
+                        crate::workbench_host::close_pane_tab_guarded(s, k, slot, &tab_close, tx);
+                    }))
                     .child(
                         rune::icon(&glyphs::CLOSE, 10.5)
                             .color(tc.close_icon)
@@ -274,10 +261,6 @@ pub(super) fn render_dock_pane(
         }
     }
 
-    let k_ov = window_key.to_owned();
-    let k_close_pane = window_key.to_owned();
-    let k_focus_pane = window_key.to_owned();
-    let k_drop_pane = window_key.to_owned();
     let pane_header = row()
         .w_full()
         .h(32.0)
@@ -296,16 +279,14 @@ pub(super) fn render_dock_pane(
             tr("shell.tab_overflow"),
             22.0,
             theme,
-            move |s: &mut WorkbenchState| {
-                if let Some(w) = s.windows.get_mut(&k_ov) {
-                    w.sub.tab_context_menu = None;
-                    w.sub.tab_overflow_open = if w.sub.tab_overflow_open == Some(slot) {
-                        None
-                    } else {
-                        Some(slot)
-                    };
-                }
-            },
+            wk.on_win(move |w| {
+                w.sub.tab_context_menu = None;
+                w.sub.tab_overflow_open = if w.sub.tab_overflow_open == Some(slot) {
+                    None
+                } else {
+                    Some(slot)
+                };
+            }),
         ))
         .child(icon_button_tx(
             format!("{}-close-pane", slot.key()),
@@ -313,86 +294,44 @@ pub(super) fn render_dock_pane(
             tr("menu.close_pane"),
             22.0,
             theme,
-            move |s: &mut WorkbenchState, tx| {
-                crate::workbench_host::close_split_pane_guarded(s, &k_close_pane, slot, tx);
-            },
+            wk.on_tx(move |s, k, tx| {
+                crate::workbench_host::close_split_pane_guarded(s, k, slot, tx);
+            }),
         ));
 
     let body = match active_tab {
-        Some(crate::dock::PaneTab::Document(doc_id)) => render_surface(
-            state,
-            window_view,
-            cx,
-            window_key,
-            &ActiveSurface::Document,
-            Some(doc_id),
-            Some(slot),
-            theme,
-            overlays,
-        ),
-        Some(crate::dock::PaneTab::Pdf(path)) => render_surface(
-            state,
-            window_view,
-            cx,
-            window_key,
-            &ActiveSurface::Pdf(path),
-            None,
-            Some(slot),
-            theme,
-            overlays,
-        ),
-        Some(crate::dock::PaneTab::Resource(path)) => render_surface(
-            state,
-            window_view,
-            cx,
-            window_key,
-            &ActiveSurface::Resource(path),
-            None,
-            Some(slot),
-            theme,
-            overlays,
-        ),
-        Some(crate::dock::PaneTab::Folders) => render_surface(
-            state,
-            window_view,
-            cx,
-            window_key,
-            &ActiveSurface::FolderBrowser,
-            None,
-            Some(slot),
-            theme,
-            overlays,
-        ),
-        Some(crate::dock::PaneTab::Problems) => render_surface(
-            state,
-            window_view,
-            cx,
-            window_key,
-            &ActiveSurface::Problems,
-            None,
-            Some(slot),
-            theme,
-            overlays,
-        ),
-        Some(crate::dock::PaneTab::Review) => render_surface(
-            state,
-            window_view,
-            cx,
-            window_key,
-            &ActiveSurface::Review,
-            None,
-            Some(slot),
-            theme,
-            overlays,
-        ),
         Some(crate::dock::PaneTab::Settings) => {
-            let backup_card = build_backup_settings_card(window_view, window_key, theme);
-            crate::settings_host::panel_view_with_backup(window_view, cx, window_key, backup_card)
+            let backup_card = build_backup_settings_card(window_view, wk, theme);
+            crate::settings_host::panel_view_with_backup(window_view, cx, wk, backup_card)
         }
-        None => crate::view::workspace_empty_stage_view(state, window_view, window_key, theme),
+        None => crate::view::workspace_empty_stage_view(state, window_view, wk, theme),
+        Some(tab) => {
+            let (surface, doc_override) = match tab {
+                crate::dock::PaneTab::Document(doc_id) => (ActiveSurface::Document, Some(doc_id)),
+                crate::dock::PaneTab::Pdf(path) => (ActiveSurface::Pdf(path), None),
+                crate::dock::PaneTab::Resource(path) => (ActiveSurface::Resource(path), None),
+                crate::dock::PaneTab::Folders => (ActiveSurface::FolderBrowser, None),
+                crate::dock::PaneTab::Problems => (ActiveSurface::Problems, None),
+                crate::dock::PaneTab::Review => (ActiveSurface::Review, None),
+                crate::dock::PaneTab::Settings => unreachable!("handled above"),
+            };
+            render_surface(
+                state,
+                window_view,
+                cx,
+                wk,
+                &surface,
+                doc_override,
+                Some(slot),
+                theme,
+                overlays,
+            )
+        }
     };
 
-    let k_layout_pane = window_key.to_owned();
+    let k_layout = wk.clone();
+    let k_focus = wk.clone();
+    let k_drop = wk.clone();
     col()
         .key(format!("{}-content", slot.key()))
         .w_full()
@@ -400,37 +339,43 @@ pub(super) fn render_dock_pane(
         .min_w(0.0)
         .min_h(0.0)
         .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
-            let mut changed = false;
-            if let Some(w) = s.windows.get_mut(&k_layout_pane) {
-                let prev = w
-                    .sub
-                    .dock
-                    .measured_pane_widths
-                    .insert(slot, rect[2])
-                    .unwrap_or(0.0);
-                changed = (prev - rect[2]).abs() > 1.0;
-            }
+            let changed = s
+                .with_window_mut(&k_layout, |w| {
+                    let prev = w
+                        .sub
+                        .dock
+                        .measured_pane_widths
+                        .insert(slot, rect[2])
+                        .unwrap_or(0.0);
+                    (prev - rect[2]).abs() > 1.0
+                })
+                .unwrap_or(false);
             if !changed {
                 tx.live_only();
             }
         })
         .on_any_press(move |s: &mut WorkbenchState, _btn, ev, tx| {
-            if ev.x >= 0.0
+            let switched = ev.x >= 0.0
                 && ev.y >= 0.0
                 && ev.x <= ev.w
                 && ev.y <= ev.h
-                && let Some(w) = s.windows.get_mut(&k_focus_pane)
-                && w.sub.dock.active_pane != slot
-            {
-                w.sub.dock.active_pane = slot;
-                crate::workbench_host::sync_active_surface_from_dock(w);
-                w.sub.sync_visibility(&mut s.workspace);
-            } else {
+                && s.with_window_ctx(&k_focus, |ctx| {
+                    if ctx.window.sub.dock.active_pane != slot {
+                        ctx.window.sub.dock.active_pane = slot;
+                        crate::workbench_host::sync_active_surface_from_dock(ctx.window);
+                        ctx.window.sub.sync_visibility(ctx.workspace);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !switched {
                 tx.live_only();
             }
         })
         .on_drop_files(move |s: &mut WorkbenchState, paths, tx| {
-            crate::workbench_host::handle_pane_file_drop(s, &k_drop_pane, Some(slot), paths, tx);
+            crate::workbench_host::handle_pane_file_drop(s, &k_drop, Some(slot), paths, tx);
         })
         .child(pane_header)
         .child(body)
@@ -456,7 +401,7 @@ pub(super) fn render_surface(
     state: &WorkbenchState,
     window_view: &WindowView<'_>,
     _cx: &mut Cx<WorkbenchState>,
-    window_key: &str,
+    wk: &WinKey,
     surface: &ActiveSurface,
     doc_override: Option<DocumentId>,
     pane_slot: Option<crate::dock::PaneSlotId>,
@@ -464,40 +409,22 @@ pub(super) fn render_surface(
     overlays: &mut Vec<El>,
 ) -> El {
     let window = window_view.window;
-    let k_empty_drop = window_key.to_owned();
-    let empty_with_drop = move || {
-        let k = k_empty_drop.clone();
-        crate::view::workspace_empty_stage_view(state, window_view, window_key, theme)
-            .on_drop_files(move |s: &mut WorkbenchState, paths, tx| {
+    let empty_with_drop = || {
+        let k = wk.clone();
+        crate::view::workspace_empty_stage_view(state, window_view, wk, theme).on_drop_files(
+            move |s: &mut WorkbenchState, paths, tx| {
                 crate::workbench_host::handle_pane_file_drop(s, &k, pane_slot, paths, tx);
-            })
+            },
+        )
     };
     match surface {
-        ActiveSurface::FolderBrowser => {
-            let k_read = window_key.to_owned();
-            let k_write = window_key.to_owned();
-            let k_act = window_key.to_owned();
-            crate::folders::view::<WorkbenchState>(
-                state,
-                theme,
-                move |s| {
-                    &s.windows
-                        .get(&k_read)
-                        .unwrap_or_else(|| unreachable!("window exists"))
-                        .sub
-                        .folder_browser
-                },
-                move |s| {
-                    &mut s
-                        .windows
-                        .get_mut(&k_write)
-                        .unwrap_or_else(|| unreachable!("window exists"))
-                        .sub
-                        .folder_browser
-                },
-                move |s, action, tx| dispatch_folder_action(s, &k_act, action, tx),
-            )
-        }
+        ActiveSurface::FolderBrowser => crate::folders::view::<WorkbenchState>(
+            state,
+            theme,
+            wk.read(|w| &w.sub.folder_browser),
+            wk.lens(|w| &mut w.sub.folder_browser),
+            wk.on_action_tx(dispatch_folder_action),
+        ),
         ActiveSurface::Pdf(path) => {
             let slot = pane_slot.unwrap_or(window.sub.dock.active_pane);
             let Some(pdf) = window.sub.pdf_tab(slot, path) else {
@@ -505,12 +432,11 @@ pub(super) fn render_surface(
             };
             let p_get = path.clone();
             let p_mut = path.clone();
-            let k_get = window_key.to_owned();
-            let k_mut = window_key.to_owned();
-            let k_act = window_key.to_owned();
+            let k_get = wk.clone();
+            let k_mut = wk.clone();
             let loc = location_bar_for_path(
                 state,
-                window_key,
+                wk,
                 path.as_str(),
                 None,
                 false,
@@ -528,17 +454,17 @@ pub(super) fn render_surface(
                     theme,
                     move |s| {
                         s.windows
-                            .get(&k_get)
+                            .get(k_get.as_str())
                             .and_then(|w| w.sub.pdf_tab(slot, &p_get))
                             .unwrap_or_else(|| unreachable!("pdf tab exists"))
                     },
                     move |s| {
                         s.windows
-                            .get_mut(&k_mut)
+                            .get_mut(k_mut.as_str())
                             .and_then(|w| w.sub.pdf_tab_mut(slot, &p_mut))
                             .unwrap_or_else(|| unreachable!("pdf tab exists"))
                     },
-                    move |s, action, tx| dispatch_pdf_action(s, &k_act, action, tx),
+                    wk.on_action_tx(dispatch_pdf_action),
                 ))
         }
         ActiveSurface::Resource(path) => {
@@ -546,11 +472,10 @@ pub(super) fn render_surface(
                 return empty_with_drop();
             };
             let p_mut = path.clone();
-            let k_mut = window_key.to_owned();
-            let k_act = window_key.to_owned();
+            let k_mut = wk.clone();
             let loc = location_bar_for_path(
                 state,
-                window_key,
+                wk,
                 path.as_str(),
                 None,
                 false,
@@ -568,54 +493,26 @@ pub(super) fn render_surface(
                     theme,
                     move |s| {
                         s.windows
-                            .get_mut(&k_mut)
+                            .get_mut(k_mut.as_str())
                             .and_then(|w| w.sub.resource_tabs.get_mut(&p_mut))
                             .unwrap_or_else(|| unreachable!("resource tab exists"))
                     },
-                    move |s, action, tx| dispatch_resource_action(s, &k_act, action, tx),
+                    wk.on_action_tx(dispatch_resource_action),
                 ))
         }
-        ActiveSurface::Problems => {
-            let k_get = window_key.to_owned();
-            let k_cmd = window_key.to_owned();
-            crate::problems::view::<WorkbenchState>(
-                state,
-                theme,
-                move |s| {
-                    &s.windows
-                        .get(&k_get)
-                        .unwrap_or_else(|| unreachable!("window exists"))
-                        .sub
-                        .problems
-                },
-                move |s, cmd, tx| dispatch_problems_command(s, &k_cmd, cmd, tx),
-            )
-        }
-        ActiveSurface::Review => {
-            let k_get = window_key.to_owned();
-            let k_mut = window_key.to_owned();
-            let k_cmd = window_key.to_owned();
-            crate::review::view::<WorkbenchState>(
-                state,
-                theme,
-                move |s| {
-                    &s.windows
-                        .get(&k_get)
-                        .unwrap_or_else(|| unreachable!("window exists"))
-                        .sub
-                        .review
-                },
-                move |s| {
-                    &mut s
-                        .windows
-                        .get_mut(&k_mut)
-                        .unwrap_or_else(|| unreachable!("window exists"))
-                        .sub
-                        .review
-                },
-                move |s, cmd, tx| dispatch_review_command(s, &k_cmd, cmd, tx),
-            )
-        }
+        ActiveSurface::Problems => crate::problems::view::<WorkbenchState>(
+            state,
+            theme,
+            wk.read(|w| &w.sub.problems),
+            wk.on_action_tx(dispatch_problems_command),
+        ),
+        ActiveSurface::Review => crate::review::view::<WorkbenchState>(
+            state,
+            theme,
+            wk.read(|w| &w.sub.review),
+            wk.lens(|w| &mut w.sub.review),
+            wk.on_action_tx(dispatch_review_command),
+        ),
         ActiveSurface::Document | ActiveSurface::Settings => {
             let active = doc_override.or_else(|| window_view.active_document());
             let Some(doc_id) = active else {
@@ -642,7 +539,6 @@ pub(super) fn render_surface(
                 .document_path(doc_id)
                 .is_some_and(|p| p.is_markdown());
             let projection_slot = if is_md {
-                let is_focused = pane_slot.is_none_or(|s| s == window.sub.dock.active_pane);
                 let pfx = match pane_slot {
                     Some(slot) if !is_focused => format!("{}-", slot.key()),
                     _ => String::new(),
@@ -652,8 +548,7 @@ pub(super) fn render_surface(
                     .map(|(_, pane, _)| pane.projection())
                     .or_else(|| window_view.projection())
                     .unwrap_or(pica_editor::ProjectionPolicy::RawSource);
-                let proj_ctrl =
-                    crate::view::projection_control(window_key, pane_slot, &pfx, proj, theme);
+                let proj_ctrl = crate::view::projection_control(wk, pane_slot, &pfx, proj, theme);
                 if is_focused {
                     let compact_actions = estimated_pane_width(window, pane_slot) < 560.0;
                     let formatter_enabled = window
@@ -664,27 +559,24 @@ pub(super) fn render_surface(
                     let is_read_only = matches!(proj, pica_editor::ProjectionPolicy::Reading);
                     let mut right_tools = row().shrink_by(0.0).items_center().gap(4.0);
                     if formatter_enabled && !is_read_only {
-                        let k_fmt = window_key.to_owned();
                         let fmt_label = tr("shell.format_short");
                         let fmt_shortcut = if cfg!(target_os = "macos") {
                             "⌥⇧F"
                         } else {
                             "Alt+Shift+F"
                         };
-                        let fmt_tip = format!("{fmt_label} ({fmt_shortcut})");
                         right_tools = right_tools.child(location_tool_btn(
                             "format-doc-btn",
                             &glyphs::SPARKLE,
-                            fmt_label,
-                            fmt_tip,
+                            fmt_label.clone(),
+                            format!("{fmt_label} ({fmt_shortcut})"),
                             compact_actions,
                             theme,
-                            move |s, tx| {
-                                format_active_document_with_feedback(s, &k_fmt, tx);
-                            },
+                            wk.on_tx(|s, k, tx| {
+                                format_active_document_with_feedback(s, k, tx);
+                            }),
                         ));
                     }
-                    let k_hist = window_key.to_owned();
                     let hist_label = tr("history.button");
                     let hist_btn = location_tool_btn(
                         "history-open-btn",
@@ -693,9 +585,7 @@ pub(super) fn render_surface(
                         hist_label,
                         compact_actions,
                         theme,
-                        move |s, tx| {
-                            crate::workbench_host::open_local_history_dialog(s, &k_hist, tx);
-                        },
+                        wk.on_tx(crate::workbench_host::open_local_history_dialog),
                     );
                     Some(right_tools.child(hist_btn).child(proj_ctrl))
                 } else {
@@ -706,7 +596,7 @@ pub(super) fn render_surface(
             };
             let loc = location_bar_for_path(
                 state,
-                window_key,
+                wk,
                 rel_path,
                 save_state,
                 is_md,
@@ -714,8 +604,7 @@ pub(super) fn render_surface(
                 pane_slot,
                 theme,
             );
-            let conflict_banner =
-                disk_conflict_banner_view(state, window_view, window_key, doc_id, theme);
+            let conflict_banner = disk_conflict_banner_view(state, window_view, wk, doc_id, theme);
             col()
                 .key("document-surface-col")
                 .w_full()
@@ -726,7 +615,7 @@ pub(super) fn render_surface(
                 .child(crate::view::document_view(
                     state,
                     window_view,
-                    window_key,
+                    wk,
                     doc_id,
                     pane_slot,
                     theme,
@@ -780,7 +669,7 @@ pub(super) fn doc_action_toast_view(
         }
         DocFlashKind::ReadOnly => (&glyphs::LOCK, theme.warning, tr("shell.format_read_only")),
     };
-    let k_dismiss = window_key.to_owned();
+    let wk = WinKey::new(window_key);
     let pill = crate::theme::frosted_surface(
         row()
             .key("doc-action-toast")
@@ -795,9 +684,7 @@ pub(super) fn doc_action_toast_view(
             .gap(7.0)
             .items_center()
             .hover_fill(theme.raised.alpha(if theme.dark { 0.96 } else { 0.98 }))
-            .on_press(move |s: &mut WorkbenchState| {
-                dismiss_doc_flash(s, &k_dismiss);
-            })
+            .on_press(wk.on_state(dismiss_doc_flash))
             .child(icon(glyph, 13.0).color(tone).shrink_by(0.0))
             .child(
                 text(label)
@@ -845,7 +732,7 @@ pub(super) fn estimated_pane_width(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn location_bar_for_path(
     state: &WorkbenchState,
-    window_key: &str,
+    wk: &WinKey,
     relative_path: &str,
     save_state: Option<DocumentSaveState>,
     _is_markdown: bool,
@@ -853,7 +740,7 @@ pub(super) fn location_bar_for_path(
     pane_slot: Option<crate::dock::PaneSlotId>,
     theme: WorkbenchTheme,
 ) -> El {
-    let Some(window) = state.windows.get(window_key) else {
+    let Some(window) = state.windows.get(wk.as_str()) else {
         return el();
     };
     let workspace_name = state
@@ -890,14 +777,11 @@ pub(super) fn location_bar_for_path(
         pane_width,
         mode,
     };
-    let k_act = window_key.to_owned();
     crate::document_location::view_with_projection::<WorkbenchState>(
         &props,
         projection_slot,
         theme,
-        move |s, action, tx| {
-            dispatch_location_action(s, &k_act, action, tx);
-        },
+        wk.on_action_tx(dispatch_location_action),
     )
 }
 
@@ -906,7 +790,7 @@ pub(super) fn location_bar_for_path(
 pub(super) fn disk_conflict_banner_view(
     _state: &WorkbenchState,
     window_view: &WindowView<'_>,
-    window_key: &str,
+    wk: &WinKey,
     doc_id: DocumentId,
     theme: WorkbenchTheme,
 ) -> El {
@@ -921,10 +805,6 @@ pub(super) fn disk_conflict_banner_view(
         .map_or("Document", |p| p.file_name());
     let msg = crate::i18n::tr_fmt!("shell.disk_conflict", name => name);
     let kit = theme.kit();
-    let k_cmp = window_key.to_owned();
-    let k_load = window_key.to_owned();
-    let k_save = window_key.to_owned();
-    let k_hide = window_key.to_owned();
 
     row()
         .key("disk-conflict-banner")
@@ -960,41 +840,36 @@ pub(super) fn disk_conflict_banner_view(
                 .child(
                     Button::new(tr("save_state.compare_versions"))
                         .variant(ButtonVariant::Submit)
-                        .on_press(move |s: &mut WorkbenchState| {
-                            crate::workbench_host::open_disk_comparison_for(s, &k_cmp, doc_id);
-                        })
+                        .on_press(wk.on_state(move |s, k| {
+                            crate::workbench_host::open_disk_comparison_for(s, k, doc_id);
+                        }))
                         .build(&kit)
                         .key("disk-conflict-compare"),
                 )
                 .child(
                     Button::new(tr("shell.load_disk"))
                         .variant(ButtonVariant::Neutral)
-                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                            crate::workbench_host::load_disk_for_conflict(s, &k_load, doc_id, tx);
-                        })
+                        .on_press_tx(wk.on_tx(move |s, k, tx| {
+                            crate::workbench_host::load_disk_for_conflict(s, k, doc_id, tx);
+                        }))
                         .build(&kit)
                         .key("disk-conflict-load-disk"),
                 )
                 .child(
                     Button::new(tr("shell.save_as"))
                         .variant(ButtonVariant::Outline)
-                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                            crate::workbench_host::open_save_as_dialog(
-                                s,
-                                &k_save,
-                                Some(doc_id),
-                                tx,
-                            );
-                        })
+                        .on_press_tx(wk.on_tx(move |s, k, tx| {
+                            crate::workbench_host::open_save_as_dialog(s, k, Some(doc_id), tx);
+                        }))
                         .build(&kit)
                         .key("disk-conflict-save-as"),
                 )
                 .child(
                     Button::new(tr("shell.hide_conflict_notice"))
                         .variant(ButtonVariant::Ghost)
-                        .on_press(move |s: &mut WorkbenchState| {
-                            crate::workbench_host::hide_conflict_banner(s, &k_hide, doc_id);
-                        })
+                        .on_press(wk.on_state(move |s, k| {
+                            crate::workbench_host::hide_conflict_banner(s, k, doc_id);
+                        }))
                         .build(&kit)
                         .key("disk-conflict-hide"),
                 ),
@@ -1017,17 +892,10 @@ pub(super) fn build_backup_settings_card(
     {
         return None;
     }
-    let k_sync = window_key.to_owned();
+    let wk = WinKey::new(window_key);
     Some(crate::sync_panel::settings_card_view::<WorkbenchState>(
         &window.sub.sync_panel,
         theme,
-        move |s| {
-            &mut s
-                .windows
-                .get_mut(&k_sync)
-                .unwrap_or_else(|| unreachable!("window exists"))
-                .sub
-                .sync_panel
-        },
+        wk.lens(|w| &mut w.sub.sync_panel),
     ))
 }

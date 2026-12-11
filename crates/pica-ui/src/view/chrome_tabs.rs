@@ -484,7 +484,8 @@ pub(super) fn tab_view(
     let dirty = state.document_is_dirty(id).unwrap_or(false);
     let tc = theme.tab_chrome(active);
     let title_font = theme.tab_label_font(active, is_preview);
-    let k_ctx = window_key.to_owned();
+    let wk = WinKey::new(window_key);
+    let wk_ctx = wk.clone();
     let close_btn = tab_close_button(
         close_key(id),
         format!("Close {path}"),
@@ -541,7 +542,7 @@ pub(super) fn tab_view(
         .on_secondary_press(move |s: &mut WorkbenchState, pos, _tx| {
             crate::workbench_host::open_tab_context_menu(
                 s,
-                &k_ctx,
+                &wk_ctx,
                 slot,
                 crate::dock::PaneTab::Document(id),
                 [pos.x, pos.y],
@@ -611,14 +612,12 @@ pub(super) fn surface_tab_view(
     let title = pane_tab_title(state, tab);
     let tc = theme.tab_chrome(active);
     let title_font = theme.tab_label_font(active, is_preview);
+    let wk = WinKey::new(window_key);
     let tab_act = tab.clone();
     let tab_cls = tab.clone();
     let tab_mid = tab.clone();
     let tab_ctx = tab.clone();
-    let k_act = window_key.to_owned();
-    let k_cls = window_key.to_owned();
-    let k_mid = window_key.to_owned();
-    let k_ctx = window_key.to_owned();
+    let wk_ctx = wk.clone();
     let mut pill = row()
         .key(format!("surface-tab-{}", tab.tab_key()))
         .w(TAB_ITEM_WIDTH)
@@ -633,17 +632,17 @@ pub(super) fn surface_tab_view(
         .cursor(Cursor::Pointer)
         .fill(tc.fill)
         .hover(tc.hover)
-        .on_middle_press(move |s: &mut WorkbenchState, tx| {
-            crate::workbench_host::close_pane_tab_guarded(s, &k_mid, slot, &tab_mid, tx);
-        })
+        .on_middle_press(wk.on_tx(move |s, k, tx| {
+            crate::workbench_host::close_pane_tab_guarded(s, k, slot, &tab_mid, tx);
+        }))
         .child(tab_close_button(
             format!("close-surface-tab-{}", tab.tab_key()),
             "Close tab".to_owned(),
             tc.close_icon,
             theme,
-            move |s, tx| {
-                crate::workbench_host::close_pane_tab_guarded(s, &k_cls, slot, &tab_cls, tx);
-            },
+            wk.on_tx(move |s, k, tx| {
+                crate::workbench_host::close_pane_tab_guarded(s, k, slot, &tab_cls, tx);
+            }),
         ))
         .child(
             row()
@@ -659,16 +658,16 @@ pub(super) fn surface_tab_view(
                 .items_center()
                 .clip_rounded(0.0)
                 .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                .on_press_tx(wk.on_tx(move |s, k, tx| {
                     if active && is_preview {
-                        crate::workbench_host::keep_preview_tab(s, &k_act, slot, &tab_act);
+                        crate::workbench_host::keep_preview_tab(s, k, slot, &tab_act);
                     }
-                    crate::workbench_host::activate_pane_tab(s, &k_act, slot, &tab_act, tx);
-                })
+                    crate::workbench_host::activate_pane_tab(s, k, slot, &tab_act, tx);
+                }))
                 .on_secondary_press(move |s: &mut WorkbenchState, pos, _tx| {
                     crate::workbench_host::open_tab_context_menu(
                         s,
-                        &k_ctx,
+                        &wk_ctx,
                         slot,
                         tab_ctx.clone(),
                         [pos.x, pos.y],

@@ -319,7 +319,8 @@ pub(crate) fn document_view(
     let (horiz_pad, outer_max_w, avail_content_w) =
         compute_page_column_geometry(main_w, &typography);
 
-    let drop_key = window_key.to_owned();
+    let wk = WinKey::new(window_key);
+    let wk_drop = wk.clone();
     let editor_cursor = if is_focused_pane && state.window.mod_hovering_link {
         Cursor::Pointer
     } else {
@@ -342,7 +343,7 @@ pub(crate) fn document_view(
         .cursor(editor_cursor)
         .focus_ring(0.0, 0.0, Color::TRANSPARENT)
         .on_drop_files(move |state: &mut WorkbenchState, paths, tx| {
-            let target_read_only = state.windows.get(&drop_key).is_some_and(|w| {
+            let target_read_only = state.windows.get(wk_drop.as_str()).is_some_and(|w| {
                 w.pane_id_for_slot(pane_slot, id)
                     .and_then(|pid| state.workspace.document(id)?.pane(pid))
                     .is_some_and(|pane| pane.projection().is_read_only())
@@ -351,13 +352,13 @@ pub(crate) fn document_view(
                 return;
             }
             if let Some(slot) = pane_slot
-                && let Some(w) = state.windows.get_mut(&drop_key)
+                && let Some(w) = state.windows.get_mut(wk_drop.as_str())
                 && w.sub.dock.active_pane != slot
             {
                 w.sub.dock.active_pane = slot;
                 crate::workbench_host::sync_active_surface_from_dock(w);
             }
-            handle_editor_file_drop(state, &drop_key, paths, tx);
+            handle_editor_file_drop(state, &wk_drop, paths, tx);
         });
     if is_focused_pane {
         editor = editor
@@ -410,7 +411,7 @@ pub(crate) fn document_view(
             .pb(240.0)
             .child(body);
         let build_margin_handle = |side_key: &'static str, sign: f32| -> El {
-            let wkey_drag = window_key.to_owned();
+            let wk_drag = wk.clone();
             let key = format!("{key_prefix}document-margin-drag-{side_key}");
             el().key(key)
                 .role("separator")
@@ -421,7 +422,7 @@ pub(crate) fn document_view(
                 .cursor(Cursor::ResizeEw)
                 .hover(theme.accent.alpha(0.26))
                 .on_drag(move |s: &mut WorkbenchState, drag, tx| {
-                    let Some(w) = s.windows.get_mut(&wkey_drag) else {
+                    let Some(w) = s.windows.get_mut(wk_drag.as_str()) else {
                         return;
                     };
                     match drag.phase {
@@ -502,7 +503,6 @@ pub(crate) fn document_view(
         editor.child(reading_col.self_center())
     };
 
-    let scroll_layout_key = window_key.to_owned();
     let scroll_y_cell = pane_slot
         .and_then(|slot| state.window.sub.dock.panes.get(&slot))
         .map_or_else(
@@ -540,29 +540,29 @@ pub(crate) fn document_view(
                 active_cell.set(pos.offset[1]);
             }
         })
-        .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
+        .on_layout_tx(wk.on_action_tx(move |s, k, rect: [f32; 4], tx| {
             if let Some(ref cell) = scroll_rect_cell {
                 cell.set(Some(rect));
             }
-            if is_focused_pane && let Some(w) = s.windows.get_mut(&scroll_layout_key) {
-                w.editor_scroll_rect = Some(rect);
+            if is_focused_pane {
+                s.with_window_mut(k, |w| w.editor_scroll_rect = Some(rect));
             }
             // `view()` never reads `editor_scroll_rect` (only pointer/keyboard handlers do),
             // so layout changes during live sidebar dragging need zero `view()` commits.
             tx.live_only();
-        });
+        }));
     if is_focused_pane {
         scroll_viewport = scroll_viewport
             .on_any_press(crate::pointer::press::<WorkbenchState>)
             .on_pointer_move_local(crate::pointer::drag::<WorkbenchState>);
     } else if let Some(slot) = pane_slot {
-        let press_wkey = window_key.to_owned();
+        let wk_press = wk.clone();
         scroll_viewport =
             scroll_viewport.on_any_press(move |s: &mut WorkbenchState, btn, ev, tx| {
                 let inside = (0.0..=ev.w).contains(&ev.x) && (0.0..=ev.h).contains(&ev.y);
                 if inside
                     && btn == rune::PointerButton::Primary
-                    && let Some(w) = s.windows.get_mut(&press_wkey)
+                    && let Some(w) = s.windows.get_mut(wk_press.as_str())
                     && w.sub.dock.active_pane != slot
                 {
                     w.sub.dock.active_pane = slot;
@@ -628,8 +628,7 @@ pub(super) fn build_inline_review_bar(
         ));
     }
 
-    let prev_wkey = window_key.to_owned();
-    let next_wkey = window_key.to_owned();
+    let wk = WinKey::new(window_key);
     let active_mode = host.app.inline_review.view_mode();
     let mut mode_switcher = row()
         .key("agent-inline-mode-group")
@@ -659,7 +658,6 @@ pub(super) fn build_inline_review_bar(
     ] {
         let selected = active_mode == mode;
         let label = crate::i18n::tr(label_key);
-        let mode_wkey = window_key.to_owned();
         mode_switcher = mode_switcher.child(
             row()
                 .key(format!("agent-inline-mode-{slug}"))
@@ -679,11 +677,9 @@ pub(super) fn build_inline_review_bar(
                     Color::TRANSPARENT
                 })
                 .hover(if selected { theme.raised } else { theme.hover })
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                    crate::workbench_host::inline_review_set_mode_and_center(
-                        s, &mode_wkey, mode, tx,
-                    );
-                })
+                .on_press_tx(wk.on_tx(move |s, k, tx| {
+                    crate::workbench_host::inline_review_set_mode_and_center(s, k, mode, tx);
+                }))
                 .child(
                     text(label)
                         .font(if selected {
@@ -709,9 +705,9 @@ pub(super) fn build_inline_review_bar(
                 crate::i18n::tr("review.inline_prev"),
                 22.0,
                 theme,
-                move |s: &mut WorkbenchState, tx| {
-                    crate::workbench_host::inline_review_navigate(s, &prev_wkey, false, tx);
-                },
+                wk.on_tx(|s, k, tx| {
+                    crate::workbench_host::inline_review_navigate(s, k, false, tx);
+                }),
             )
             .preserve_focus_on_press(true)
             .fill(theme.hover),
@@ -723,9 +719,9 @@ pub(super) fn build_inline_review_bar(
                 crate::i18n::tr("review.inline_next"),
                 22.0,
                 theme,
-                move |s: &mut WorkbenchState, tx| {
-                    crate::workbench_host::inline_review_navigate(s, &next_wkey, true, tx);
-                },
+                wk.on_tx(|s, k, tx| {
+                    crate::workbench_host::inline_review_navigate(s, k, true, tx);
+                }),
             )
             .preserve_focus_on_press(true)
             .fill(theme.hover),
@@ -855,7 +851,7 @@ pub(super) fn projection_button(
 ) -> El {
     let active = policy == current;
     let is_reading = policy.is_read_only();
-    let wkey = window_key.to_owned();
+    let wk = WinKey::new(window_key);
     let mut btn = crate::ui_kit::button_base(
         key,
         if active {
@@ -890,10 +886,10 @@ pub(super) fn projection_button(
     } else {
         theme.hover
     })
-    .on_press_tx(move |state: &mut WorkbenchState, tx| {
+    .on_press_tx(wk.on_tx(move |state, wkey, tx| {
         let key = WorkbenchState::event_key(tx).to_owned();
         if let Some(slot) = pane_slot
-            && let Some(w) = state.windows.get_mut(&wkey)
+            && let Some(w) = state.windows.get_mut(wkey)
             && w.sub.dock.active_pane != slot
         {
             w.sub.dock.active_pane = slot;
@@ -903,7 +899,7 @@ pub(super) fn projection_button(
             state.set_projection(policy);
         });
         crate::workbench_host::mark_session_dirty(state, &key);
-    });
+    }));
     if is_reading {
         btn = btn.child(
             rune::icon(&rune_kit::glyphs::EYE, 11.5)
@@ -1088,11 +1084,10 @@ pub(super) fn make_table_callbacks(
     window_key: &str,
     doc_id: DocumentId,
 ) -> TableCallbacks<WorkbenchState> {
-    let wkey_t1 = window_key.to_owned();
-    let wkey_t2 = window_key.to_owned();
-    let wkey_t3 = window_key.to_owned();
-    let wkey_t4 = window_key.to_owned();
-    let wkey_def = window_key.to_owned();
+    let wk = WinKey::new(window_key);
+    let wk_t1 = wk.clone();
+    let wk_t3 = wk.clone();
+    let wk_t4 = wk.clone();
     TableCallbacks::<WorkbenchState> {
         on_cell_click: Rc::new(move |s, table_range, r, c, tx| {
             let k = WorkbenchState::event_key(tx).to_owned();
@@ -1126,7 +1121,7 @@ pub(super) fn make_table_callbacks(
             tx.focus(EDITOR_KEY, false);
         }),
         on_toggle_menu: Rc::new(move |s, range, cell, _| {
-            let _ = s.route(&wkey_t1, |w| {
+            let _ = s.route(&wk_t1, |w| {
                 if w.is_read_only() {
                     w.window.sub.table_menu.close();
                     return;
@@ -1134,14 +1129,10 @@ pub(super) fn make_table_callbacks(
                 w.window.sub.table_menu.toggle_for(range, cell);
             });
         }),
-        on_close_menu: Rc::new(move |s, _| {
-            if let Some(w) = s.windows.get_mut(&wkey_t2) {
-                w.sub.table_menu.close();
-            }
-        }),
+        on_close_menu: Rc::new(wk.on_win_tx(|w, _| w.sub.table_menu.close())),
         on_hover_op: Rc::new(move |s, op, tx| {
             let mut is_ro = false;
-            let _ = s.route(&wkey_t3, |w| {
+            let _ = s.route(&wk_t3, |w| {
                 if w.is_read_only() {
                     w.window.sub.table_menu.close();
                     is_ro = true;
@@ -1150,7 +1141,7 @@ pub(super) fn make_table_callbacks(
             if is_ro {
                 return;
             }
-            if let Some(w) = s.windows.get_mut(&wkey_t3) {
+            if let Some(w) = s.windows.get_mut(wk_t3.as_str()) {
                 if w.sub.table_menu.hovered_op == op {
                     tx.live_only();
                     return;
@@ -1159,9 +1150,7 @@ pub(super) fn make_table_callbacks(
             }
         }),
         on_apply_op: Rc::new(move |s, range, op, tx| {
-            if let Some(w) = s.windows.get_mut(&wkey_t4) {
-                w.sub.table_menu.close();
-            }
+            s.with_window_mut(&wk_t4, |w| w.sub.table_menu.close());
             let k = WorkbenchState::event_key(tx).to_owned();
             s.route(&k, |w| {
                 if w.is_read_only() {
@@ -1176,9 +1165,9 @@ pub(super) fn make_table_callbacks(
                 }
             });
         }),
-        on_open_definition: Some(Rc::new(move |s, pop, _| {
-            open_definition_popover(s, &wkey_def, doc_id, pop);
-        })),
+        on_open_definition: Some(Rc::new(wk.on_action_tx(move |s, k, pop, _| {
+            open_definition_popover(s, k, doc_id, pop);
+        }))),
         on_follow_link: Some(Rc::new(move |s, dest, tx| {
             s.follow_link(dest, tx);
         })),
@@ -1323,7 +1312,8 @@ pub(super) fn virtualized_document(
     };
 
     let est_h = shared_meta.sheet.virtual_row_height_estimate();
-    let wkey_build = window_key.to_owned();
+    let wk = WinKey::new(window_key);
+    let wk_build = wk.clone();
     let pfx_key = key_prefix.to_owned();
     let pfx_build = key_prefix.to_owned();
     let doc_key_id = document_key(id);
@@ -1357,7 +1347,7 @@ pub(super) fn virtualized_document(
             &runs,
             document.revision(),
         );
-        let cbs = make_table_callbacks(window_key, id);
+        let cbs = make_table_callbacks(&wk, id);
         mount_active_table_menu_overlay(
             &model,
             &state.window.sub.table_menu,
@@ -1409,7 +1399,7 @@ pub(super) fn virtualized_document(
             let ctx = BlockRenderCtx::from_shared(
                 host,
                 state,
-                window_key,
+                &wk,
                 id,
                 pane_id,
                 document,
@@ -1429,12 +1419,12 @@ pub(super) fn virtualized_document(
             }
         }
     }
-    let wkey_vis = window_key.to_owned();
+    let wk_vis = wk.clone();
     let shared_meta_vis = shared_meta.sheet;
     let shared_for_build = Rc::clone(&shared_meta);
     let math_prefetch_enabled = is_live && shared_meta.math_enabled;
 
-    let wkey_est = window_key.to_owned();
+    let wk_est = wk.clone();
     let est_avail_w = shared_meta.avail_width;
     let est_sheet = shared_meta.sheet;
     let est_width_bucket = (est_avail_w / 16.0).round() as i32;
@@ -1477,7 +1467,7 @@ pub(super) fn virtualized_document(
                 if let Some(measured) = height_table_est.borrow().get(id, height_stamp, index) {
                     return Some(measured);
                 }
-                let wv = s.view(Some(&wkey_est))?;
+                let wv = s.view(Some(&wk_est))?;
                 let (doc, _, _) = wv.document_and_pane_in_slot(pane_slot, id)?;
                 Some(estimate_virtual_block_height(
                     doc,
@@ -1488,7 +1478,7 @@ pub(super) fn virtualized_document(
                 ))
             })
             .on_visible_rows(move |s: &mut WorkbenchState, range| {
-                if is_focused_pane && let Some(w) = s.windows.get_mut(&wkey_vis) {
+                if is_focused_pane && let Some(w) = s.windows.get_mut(wk_vis.as_str()) {
                     w.sub.last_visible_row_range = Some(range.clone());
                     if let Some(cb) = caret_block_idx
                         && !range.contains(&cb)
@@ -1496,7 +1486,7 @@ pub(super) fn virtualized_document(
                         w.caret_onscreen.set(false);
                     }
                 }
-                if math_prefetch_enabled && let Some(w) = s.windows.get_mut(&wkey_vis) {
+                if math_prefetch_enabled && let Some(w) = s.windows.get_mut(wk_vis.as_str()) {
                     let prev_start = w.sub.last_visible_row_start;
                     w.sub.last_visible_row_start = range.start;
                     let bucket = range.start / 8;
@@ -1540,7 +1530,7 @@ pub(super) fn virtualized_document(
                     }
                 },
                 move |s: &WorkbenchState, index: usize| {
-                    let Some(wv) = s.view(Some(&wkey_build)) else {
+                    let Some(wv) = s.view(Some(&wk_build)) else {
                         return col().w_full();
                     };
                     if index == block_count {
@@ -1637,7 +1627,7 @@ pub(super) fn virtualized_document(
                         let ctx = BlockRenderCtx::from_shared(
                             s,
                             &wv,
-                            &wkey_build,
+                            &wk_build,
                             id,
                             pane_id,
                             doc,
@@ -1890,10 +1880,11 @@ pub(super) fn semantic_document(
         snapshot.policy,
         reveal,
     );
+    let wk = WinKey::new(window_key);
     let ctx = BlockRenderCtx::from_shared(
         host,
         state,
-        window_key,
+        &wk,
         id,
         pane_id,
         document,

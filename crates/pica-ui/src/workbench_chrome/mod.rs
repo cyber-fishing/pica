@@ -24,7 +24,7 @@ use crate::i18n::tr;
 use crate::menus::{MenuSnapshot, menubar_view};
 use crate::site_export::SiteExportActions;
 use crate::site_visibility::SiteVisibilityActions;
-use crate::state::{WindowView, WorkbenchRead, WorkbenchState};
+use crate::state::{WinKey, WindowView, WorkbenchRead, WorkbenchState};
 use crate::status_chrome::{
     ActiveTargetStatus, PdfStatusInfo, PdfZoomDisplay, StatusBarProps, status_bar_view,
 };
@@ -128,9 +128,9 @@ pub(crate) fn menubar_section(
         };
         let keybindings = window.settings_panel.keybindings();
         let kit = theme.kit();
-        let key_open = window_key.to_owned();
-        let key_sub = window_key.to_owned();
-        let key_cmd = window_key.to_owned();
+        let wk = WinKey::new(window_key);
+        let k_open = wk.clone();
+        let k_sub = wk.clone();
         row()
             .key("workbench-menubar-bar")
             .w_full()
@@ -143,16 +143,12 @@ pub(crate) fn menubar_section(
                 &kit,
                 overlays,
                 move |s, open| {
-                    if let Some(w) = s.windows.get_mut(&key_open) {
-                        w.sub.open_menu = open;
-                    }
+                    s.with_window_mut(&k_open, |w| w.sub.open_menu = open);
                 },
                 move |s, sub| {
-                    if let Some(w) = s.windows.get_mut(&key_sub) {
-                        w.sub.open_submenu = sub;
-                    }
+                    s.with_window_mut(&k_sub, |w| w.sub.open_submenu = sub);
                 },
-                move |s, cmd, tx| dispatch_menu_command(s, &key_cmd, cmd, tx),
+                wk.on_action_tx(dispatch_menu_command),
             ))
     }
 }
@@ -207,6 +203,7 @@ pub(crate) fn activity_bar_view(
     let settings_open = window.settings_panel.is_open();
     let has_publish = plugins.enabled(plugin_ids::SITE_PUBLISHING);
 
+    let wk = WinKey::new(window_key);
     let top_sig = (
         state.app.locale.epoch(),
         theme.cache_signature(),
@@ -225,8 +222,8 @@ pub(crate) fn activity_bar_view(
             tr("panels.files"),
             !collapsed && active_tab == SidebarTab::Files,
             theme,
-            window_key,
-            |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Files, tx),
+            &wk,
+            |s, key, tx| toggle_or_select_sidebar(s, key, SidebarTab::Files, tx),
         ));
         top = top.child(activity_btn(
             ACTIVITY_SEARCH_KEY,
@@ -234,8 +231,8 @@ pub(crate) fn activity_bar_view(
             tr("panels.search"),
             !collapsed && (active_tab == SidebarTab::Search || window.search_open),
             theme,
-            window_key,
-            |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Search, tx),
+            &wk,
+            |s, key, tx| toggle_or_select_sidebar(s, key, SidebarTab::Search, tx),
         ));
 
         if has_publish {
@@ -246,8 +243,8 @@ pub(crate) fn activity_bar_view(
                 tr("publish_center.panel"),
                 !collapsed && active_tab == SidebarTab::Publish,
                 theme,
-                window_key,
-                |s, key, tx| toggle_or_select_sidebar(s, &key, SidebarTab::Publish, tx),
+                &wk,
+                |s, key, tx| toggle_or_select_sidebar(s, key, SidebarTab::Publish, tx),
             ));
         }
         top
@@ -267,9 +264,9 @@ pub(crate) fn activity_bar_view(
         tr("settings.syntax_styles_title"),
         !settings_open && window.style_studio_sidebar_open,
         theme,
-        window_key,
+        &wk,
         |s, key, _tx| {
-            if let Some(w) = s.windows.get_mut(&key) {
+            s.with_window_mut(key, |w| {
                 if w.settings_panel.is_open() {
                     w.settings_panel.set_open(false);
                     w.sub.active_surface = ActiveSurface::Document;
@@ -277,7 +274,7 @@ pub(crate) fn activity_bar_view(
                 } else {
                     w.style_studio_sidebar_open = !w.style_studio_sidebar_open;
                 }
-            }
+            });
         },
     ));
     bottom = bottom.child(activity_btn(
@@ -286,21 +283,20 @@ pub(crate) fn activity_bar_view(
         tr("settings.title"),
         settings_open,
         theme,
-        window_key,
+        &wk,
         |s, key, tx| {
             let currently_open = s
-                .windows
-                .get(&key)
-                .is_some_and(|w| w.settings_panel.is_open());
+                .with_window(key, |w| w.settings_panel.is_open())
+                .unwrap_or(false);
             if currently_open {
-                if let Some(w) = s.windows.get_mut(&key) {
+                s.with_window_mut(key, |w| {
                     w.settings_panel.set_open(false);
                     w.sub.active_surface = ActiveSurface::Document;
-                }
+                });
             } else {
                 crate::workbench_host::dispatch_command_effect(
                     s,
-                    &key,
+                    key,
                     crate::commands::CommandEffect::Settings,
                     tx,
                 );
@@ -356,10 +352,9 @@ fn activity_btn(
     label: String,
     active: bool,
     theme: WorkbenchTheme,
-    window_key: &str,
-    on_press: impl Fn(&mut WorkbenchState, String, &mut Tx) + 'static,
+    wk: &WinKey,
+    on_press: impl Fn(&mut WorkbenchState, &str, &mut Tx) + Clone + 'static,
 ) -> El {
-    let wkey = window_key.to_owned();
     let btn = button_base(key, label.clone(), theme)
         .help(label)
         .checked(active)
@@ -371,7 +366,7 @@ fn activity_btn(
         } else {
             Color::TRANSPARENT
         })
-        .on_press_tx(move |s: &mut WorkbenchState, tx| on_press(s, wkey.clone(), tx))
+        .on_press_tx(wk.on_tx(on_press))
         .child(icon(glyph, 16.0).color(if active {
             theme.ink
         } else {
@@ -420,6 +415,7 @@ pub(crate) fn sidebar_view(
         window.sub.sidebar_tab
     };
 
+    let wk = WinKey::new(window_key);
     let body = match effective_tab {
         SidebarTab::Files => {
             let pinned_notes = window
@@ -440,24 +436,23 @@ pub(crate) fn sidebar_view(
                 pinned_notes,
                 recent_notes,
             };
-            let k_read = window_key.to_owned();
-            let k_edit = window_key.to_owned();
-            let k_act = window_key.to_owned();
+            let k_read = wk.clone();
+            let k_edit = wk.clone();
             let files_el = crate::files_panel::view::<WorkbenchState>(
                 &window.sub.files_panel,
                 files_cfg,
                 overlays,
-                move |s| s.windows.get(&k_read).map(|w| &w.sub.files_panel),
+                move |s| s.windows.get(k_read.as_str()).map(|w| &w.sub.files_panel),
                 move |s| {
                     let panel = &mut s
                         .windows
-                        .get_mut(&k_edit)
+                        .get_mut(k_edit.as_str())
                         .unwrap_or_else(|| unreachable!("window exists"))
                         .sub
                         .files_panel;
                     (panel, &mut s.workspace)
                 },
-                move |s, action, tx| dispatch_files_action(s, &k_act, action, tx),
+                wk.on_action_tx(dispatch_files_action),
             );
             // Dedicated full-height Files panel — Outline lives cleanly in its own
             // resizable right-side Inspector rail.
@@ -469,25 +464,16 @@ pub(crate) fn sidebar_view(
                 .child(files_el)
         }
         SidebarTab::Search => crate::view::search_section(window_view, cx, window_key),
-        SidebarTab::Publish => {
-            let k_pub = window_key.to_owned();
-            window
-                .sub
-                .publish_sidebar
-                .view::<WorkbenchState, _>(theme, overlays, move |s| {
-                    &mut s
-                        .windows
-                        .get_mut(&k_pub)
-                        .unwrap_or_else(|| unreachable!("window exists"))
-                        .sub
-                        .publish_sidebar
-                })
-        }
+        SidebarTab::Publish => window.sub.publish_sidebar.view::<WorkbenchState, _>(
+            theme,
+            overlays,
+            wk.lens(|w| &mut w.sub.publish_sidebar),
+        ),
     };
 
-    let k_read = window_key.to_owned();
-    let k_live = window_key.to_owned();
-    let k_commit = window_key.to_owned();
+    let k_read = wk.clone();
+    let k_live = wk.clone();
+    let k_commit = wk.clone();
     let resize_handle = crate::ui_kit::resize_handle::<WorkbenchState>(
         "sidebar-resize-handle",
         "Resize sidebar",
@@ -496,21 +482,21 @@ pub(crate) fn sidebar_view(
         pica_settings::SIDEBAR_WIDTH_DEFAULT,
         1.0,
         theme,
-        move |s| s.windows.get(&k_read).map(|w| w.sub.sidebar_width),
+        move |s| s.with_window(&k_read, |w| w.sub.sidebar_width),
         move |s, next| {
-            if let Some(w) = s.windows.get_mut(&k_live)
-                && (w.sidebar_width_live.get() - next).abs() > 0.01
-            {
-                w.sidebar_width_live.set(next);
-            }
+            s.with_window_mut(&k_live, |w| {
+                if (w.sidebar_width_live.get() - next).abs() > 0.01 {
+                    w.sidebar_width_live.set(next);
+                }
+            });
         },
         move |s, final_w| {
-            if let Some(w) = s.windows.get_mut(&k_commit) {
+            s.with_window_mut(&k_commit, |w| {
                 w.sub.sidebar_width = final_w;
                 w.sidebar_width_live.set(final_w);
                 w.settings_panel
                     .persist_layout(final_w, w.sub.sidebar_collapsed);
-            }
+            });
         },
     );
 
@@ -592,20 +578,12 @@ pub(crate) fn outline_inspector_view(
     theme: WorkbenchTheme,
 ) -> El {
     let window = window_view.window;
+    let wk = WinKey::new(window_key);
     if style_studio_sidebar_visible(window) {
-        let k_lens = window_key.to_owned();
-        let k_close = window_key.to_owned();
-        let k_sample = window_key.to_owned();
-        let k_note = window_key.to_owned();
         let show_sample = window.style_studio_show_sample_doc;
         let has_open_note = window.pane.tabs().active().is_some();
-        let lens: crate::settings::PanelLens<WorkbenchState> = Rc::new(move |s| {
-            &mut s
-                .windows
-                .get_mut(&k_lens)
-                .unwrap_or_else(|| unreachable!("window exists"))
-                .settings_panel
-        });
+        let lens: crate::settings::PanelLens<WorkbenchState> =
+            wk.rc_lens(|w| &mut w.settings_panel);
         let mode_switch = row()
             .w_full()
             .min_w(0.0)
@@ -632,11 +610,7 @@ pub(crate) fn outline_inspector_view(
                     } else {
                         Color::TRANSPARENT
                     })
-                    .on_press_tx(move |s: &mut WorkbenchState, _tx| {
-                        if let Some(w) = s.windows.get_mut(&k_sample) {
-                            w.style_studio_show_sample_doc = true;
-                        }
-                    })
+                    .on_press(wk.on_win(|w| w.style_studio_show_sample_doc = true))
                     .child(
                         text(tr("settings.preview"))
                             .font(theme.caption_strong)
@@ -672,11 +646,11 @@ pub(crate) fn outline_inspector_view(
                     } else {
                         Color::TRANSPARENT
                     })
-                    .on_press_tx(move |s: &mut WorkbenchState, _tx| {
-                        if has_open_note && let Some(w) = s.windows.get_mut(&k_note) {
+                    .on_press(wk.on_win(move |w| {
+                        if has_open_note {
                             w.style_studio_show_sample_doc = false;
                         }
-                    })
+                    }))
                     .child(
                         text(if crate::i18n::current_locale() == "zh-CN" {
                             "当前打开笔记".to_owned()
@@ -727,11 +701,7 @@ pub(crate) fn outline_inspector_view(
                         .shrink_by(0.0)
                         .center()
                         .radius(4.0)
-                        .on_press_tx(move |s: &mut WorkbenchState, _tx| {
-                            if let Some(w) = s.windows.get_mut(&k_close) {
-                                w.style_studio_sidebar_open = false;
-                            }
-                        })
+                        .on_press(wk.on_win(|w| w.style_studio_sidebar_open = false))
                         .child(icon(&glyphs::CLOSE, 11.0).color(theme.muted).a11y_hidden()),
                     ),
             )
@@ -781,9 +751,9 @@ pub(crate) fn outline_inspector_view(
     let width = window
         .outline_inspector_width
         .clamp(OUTLINE_INSPECTOR_MIN_W, OUTLINE_INSPECTOR_MAX_W);
-    let k_read = window_key.to_owned();
-    let k_live = window_key.to_owned();
-    let k_commit = window_key.to_owned();
+    let k_read = wk.clone();
+    let k_live = wk.clone();
+    let k_commit = wk.clone();
     let resize_handle = crate::ui_kit::resize_handle::<WorkbenchState>(
         "outline-resize-handle",
         "Resize outline panel",
@@ -792,19 +762,19 @@ pub(crate) fn outline_inspector_view(
         OUTLINE_INSPECTOR_DEFAULT_W,
         -1.0,
         theme,
-        move |s| s.windows.get(&k_read).map(|w| w.outline_inspector_width),
+        move |s| s.with_window(&k_read, |w| w.outline_inspector_width),
         move |s, next| {
-            if let Some(w) = s.windows.get_mut(&k_live)
-                && (w.outline_width_live.get() - next).abs() > 0.01
-            {
-                w.outline_width_live.set(next);
-            }
+            s.with_window_mut(&k_live, |w| {
+                if (w.outline_width_live.get() - next).abs() > 0.01 {
+                    w.outline_width_live.set(next);
+                }
+            });
         },
         move |s, final_w| {
-            if let Some(w) = s.windows.get_mut(&k_commit) {
+            s.with_window_mut(&k_commit, |w| {
                 w.outline_inspector_width = final_w;
                 w.outline_width_live.set(final_w);
-            }
+            });
         },
     );
     row()
@@ -932,7 +902,7 @@ pub(crate) fn status_bar_section(
         target,
     };
 
-    let k_act = window_key.to_owned();
+    let wk = WinKey::new(window_key);
     let perf_pill = crate::perf_monitor::perf_hud_pill(&state.app.perf_monitor, theme);
     let popovers_open = window.sub.tasks.is_open()
         || window.sub.notifications.is_open()
@@ -1019,7 +989,7 @@ pub(crate) fn status_bar_section(
                     &window.sub.notifications,
                     theme,
                     &mut empty_ov,
-                    move |s, action, tx| dispatch_status_action(s, &k_act, action, tx),
+                    wk.on_action_tx(dispatch_status_action),
                 ))
             },
         )
@@ -1030,7 +1000,7 @@ pub(crate) fn status_bar_section(
             &window.sub.notifications,
             theme,
             overlays,
-            move |s, action, tx| dispatch_status_action(s, &k_act, action, tx),
+            wk.on_action_tx(dispatch_status_action),
         );
         if let Some(pill) = perf_pill {
             row()

@@ -964,6 +964,14 @@ fn format_timestamp(secs: u64) -> String {
         .unwrap_or_else(|| secs.to_string())
 }
 
+fn on_sync<S: 'static>(
+    lens: &(impl Fn(&mut S) -> &mut SyncPanelState + Clone + 'static),
+    f: impl Fn(&mut SyncPanelState) + 'static,
+) -> impl Fn(&mut S) + 'static {
+    let l = lens.clone();
+    move |s: &mut S| f(l(s))
+}
+
 /// Renders Backup & Sync natively inside **Settings → Backup & Sync**
 /// (`max_w(720.0)` settings card), including Automatic Background Backup
 /// controls, storage backend configuration, and snapshot history.
@@ -977,7 +985,6 @@ pub(crate) fn settings_card_view<S: 'static>(
 
     let mut header_actions = row().gap(4.0).items_center();
     if panel.config.is_some() && !panel.editing_config {
-        let l_ref = lens.clone();
         header_actions = header_actions
             .child(
                 row()
@@ -990,11 +997,10 @@ pub(crate) fn settings_card_view<S: 'static>(
                     .radius(5.0)
                     .hover(theme.hover)
                     .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut S| l_ref(s).refresh())
+                    .on_press(on_sync(&lens, SyncPanelState::refresh))
                     .child(icon(&ICON_REFRESH, 13.0).color(theme.muted).a11y_hidden()),
             )
-            .child({
-                let l_cfg = lens.clone();
+            .child(
                 row()
                     .key("sync-edit-config-btn")
                     .role("button")
@@ -1005,15 +1011,14 @@ pub(crate) fn settings_card_view<S: 'static>(
                     .radius(5.0)
                     .hover(theme.hover)
                     .cursor(Cursor::Pointer)
-                    .on_press(move |s: &mut S| {
-                        let p = l_cfg(s);
+                    .on_press(on_sync(&lens, |p| {
                         if let Some(cfg) = p.config.clone() {
                             p.populate_form_from_config(&cfg);
                         }
                         p.editing_config = true;
-                    })
-                    .child(icon(&ICON_SLIDERS, 13.0).color(theme.muted).a11y_hidden())
-            });
+                    }))
+                    .child(icon(&ICON_SLIDERS, 13.0).color(theme.muted).a11y_hidden()),
+            );
     }
 
     let header = row()
@@ -1048,7 +1053,6 @@ pub(crate) fn settings_card_view<S: 'static>(
             c.auto_backup_interval_mins
         })
         .max(5);
-    let l_auto_toggle = lens.clone();
     let mut auto_card = col()
         .key("sync-auto-backup-card")
         .w_full()
@@ -1091,7 +1095,7 @@ pub(crate) fn settings_card_view<S: 'static>(
                         false,
                         busy,
                         theme,
-                        move |s: &mut S| l_auto_toggle(s).set_auto_backup_enabled(!auto_enabled),
+                        on_sync(&lens, move |p| p.set_auto_backup_enabled(!auto_enabled)),
                     )
                     .key("sync-auto-backup-switch"),
                 ),
@@ -1127,7 +1131,6 @@ pub(crate) fn settings_card_view<S: 'static>(
                     &format!("{mins} min"),
                 )
             };
-            let l_int = lens.clone();
             pills = pills.child(
                 row()
                     .key(format!("sync-auto-interval-{mins}"))
@@ -1146,7 +1149,7 @@ pub(crate) fn settings_card_view<S: 'static>(
                         Color::TRANSPARENT
                     })
                     .hover(theme.hover)
-                    .on_press(move |s: &mut S| l_int(s).set_auto_backup_interval(mins))
+                    .on_press(on_sync(&lens, move |p| p.set_auto_backup_interval(mins)))
                     .child(
                         text(label)
                             .font(TextStyle::new(11.0, if active { 540.0 } else { 420.0 }).lh(14.0))
@@ -1268,7 +1271,6 @@ fn config_form_view<S: 'static>(
         .fill(theme.sunken);
     for (choice, key, label) in tabs {
         let active = panel.backend_choice == choice;
-        let l = lens.clone();
         selector = selector.child(
             row()
                 .key(key)
@@ -1288,9 +1290,7 @@ fn config_form_view<S: 'static>(
                     Color::TRANSPARENT
                 })
                 .hover(if active { theme.raised } else { theme.hover })
-                .on_press(move |s: &mut S| {
-                    l(s).backend_choice = choice;
-                })
+                .on_press(on_sync(&lens, move |p| p.backend_choice = choice))
                 .child(
                     text(label)
                         .font(TextStyle::new(11.5, if active { 560.0 } else { 440.0 }).lh(15.0))
@@ -1302,139 +1302,105 @@ fn config_form_view<S: 'static>(
     }
     form = form.child(selector);
 
+    type FieldSpec<'a> = (
+        &'static str,
+        String,
+        &'a TextEdit,
+        bool,
+        fn(&mut SyncPanelState) -> &mut TextEdit,
+    );
+
     match panel.backend_choice {
         BackendChoice::S3 => {
-            form = form
-                .child(field_box(
+            let fields: [FieldSpec<'_>; 6] = [
+                (
                     "sync-s3-endpoint",
                     tr("sync.s3_endpoint"),
                     &panel.s3_endpoint,
                     false,
-                    theme,
-                    kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).s3_endpoint
-                    },
-                ))
-                .child(field_box(
+                    |p| &mut p.s3_endpoint,
+                ),
+                (
                     "sync-s3-bucket",
                     tr("sync.s3_bucket"),
                     &panel.s3_bucket,
                     false,
-                    theme,
-                    kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).s3_bucket
-                    },
-                ))
-                .child(field_box(
+                    |p| &mut p.s3_bucket,
+                ),
+                (
                     "sync-s3-region",
                     tr("sync.s3_region"),
                     &panel.s3_region,
                     false,
-                    theme,
-                    kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).s3_region
-                    },
-                ))
-                .child(field_box(
+                    |p| &mut p.s3_region,
+                ),
+                (
                     "sync-s3-prefix",
                     tr("sync.s3_prefix"),
                     &panel.s3_prefix,
                     false,
-                    theme,
-                    kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).s3_prefix
-                    },
-                ))
-                .child(field_box(
+                    |p| &mut p.s3_prefix,
+                ),
+                (
                     "sync-s3-access-key",
                     tr("sync.s3_access_key"),
                     &panel.s3_access_key,
                     false,
-                    theme,
-                    kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).s3_access_key
-                    },
-                ))
-                .child(field_box(
+                    |p| &mut p.s3_access_key,
+                ),
+                (
                     "sync-s3-secret-key",
                     tr("sync.s3_secret_key"),
                     &panel.s3_secret_key,
                     true,
+                    |p| &mut p.s3_secret_key,
+                ),
+            ];
+            for (key, label, edit, secret, proj) in fields {
+                form = form.child(field_box(key, label, edit, secret, theme, kit, &lens, proj));
+            }
+            form = form.child(
+                crate::theme::pica_switch(
+                    panel.s3_path_style,
+                    tr("sync.s3_path_style"),
+                    true,
+                    false,
                     theme,
-                    kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).s3_secret_key
-                    },
-                ))
-                .child({
-                    let l = lens.clone();
-                    crate::theme::pica_switch(
-                        panel.s3_path_style,
-                        tr("sync.s3_path_style"),
-                        true,
-                        false,
-                        theme,
-                        move |s: &mut S| {
-                            let p = l(s);
-                            p.s3_path_style = !p.s3_path_style;
-                        },
-                    )
-                    .key("sync-s3-path-style")
-                });
+                    on_sync(&lens, |p| p.s3_path_style = !p.s3_path_style),
+                )
+                .key("sync-s3-path-style"),
+            );
         }
         BackendChoice::WebDav => {
-            form = form
-                .child(field_box(
+            let fields: [FieldSpec<'_>; 3] = [
+                (
                     "sync-webdav-url",
                     tr("sync.webdav_url"),
                     &panel.webdav_url,
                     false,
-                    theme,
-                    kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).webdav_url
-                    },
-                ))
-                .child(field_box(
+                    |p| &mut p.webdav_url,
+                ),
+                (
                     "sync-webdav-user",
                     tr("sync.webdav_user"),
                     &panel.webdav_user,
                     false,
-                    theme,
-                    kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).webdav_user
-                    },
-                ))
-                .child(field_box(
+                    |p| &mut p.webdav_user,
+                ),
+                (
                     "sync-webdav-pass",
                     tr("sync.webdav_password"),
                     &panel.webdav_password,
                     true,
-                    theme,
-                    kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).webdav_password
-                    },
-                ));
+                    |p| &mut p.webdav_password,
+                ),
+            ];
+            for (key, label, edit, secret, proj) in fields {
+                form = form.child(field_box(key, label, edit, secret, theme, kit, &lens, proj));
+            }
         }
         BackendChoice::LocalDir => {
             let l_browse = lens.clone();
-            let l_reset = lens.clone();
             form = form
                 .child(field_box(
                     "sync-local-path",
@@ -1443,10 +1409,8 @@ fn config_form_view<S: 'static>(
                     false,
                     theme,
                     kit,
-                    {
-                        let l = lens.clone();
-                        move |s: &mut S| &mut l(s).local_path
-                    },
+                    &lens,
+                    |p| &mut p.local_path,
                 ))
                 .child(
                     row()
@@ -1476,15 +1440,14 @@ fn config_form_view<S: 'static>(
                             Button::new(tr("sync.reset_default_local"))
                                 .variant(ButtonVariant::Ghost)
                                 .control_size(ControlSize::Small)
-                                .on_press(move |s: &mut S| {
-                                    let p = l_reset(s);
+                                .on_press(on_sync(&lens, |p| {
                                     if let BackendConfig::LocalDir { path } =
                                         p.default_local_config().backend
                                     {
                                         p.local_path =
                                             TextEdit::new(path.to_string_lossy().into_owned());
                                     }
-                                })
+                                }))
                                 .build(kit)
                                 .key("sync-local-default-btn"),
                         ),
@@ -1501,8 +1464,6 @@ fn config_form_view<S: 'static>(
         );
     }
 
-    let l_save = lens.clone();
-    let l_test = lens.clone();
     let mut actions = row()
         .w_full()
         .gap(6.0)
@@ -1512,12 +1473,11 @@ fn config_form_view<S: 'static>(
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
-                .on_press(move |s: &mut S| {
-                    let p = l_save(s);
+                .on_press(on_sync(&lens, |p| {
                     if let Err(err) = p.save_form() {
                         p.notice = Some((true, err));
                     }
-                })
+                }))
                 .build(kit)
                 .key("sync-save-config-btn"),
         )
@@ -1526,20 +1486,17 @@ fn config_form_view<S: 'static>(
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
-                .on_press(move |s: &mut S| l_test(s).test_form_connection())
+                .on_press(on_sync(&lens, SyncPanelState::test_form_connection))
                 .build(kit)
                 .key("sync-test-btn"),
         );
 
     if panel.config.is_some() {
-        let l_cancel = lens.clone();
         actions = actions.child(
             Button::new(tr("sync.cancel"))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
-                .on_press(move |s: &mut S| {
-                    l_cancel(s).editing_config = false;
-                })
+                .on_press(on_sync(&lens, |p| p.editing_config = false))
                 .build(kit)
                 .key("sync-cancel-edit-btn"),
         );
@@ -1603,9 +1560,6 @@ fn dashboard_view<S: 'static>(
                 .wrap_anywhere(),
         );
 
-    let l_backup = lens.clone();
-    let l_sync = lens.clone();
-    let l_gc = lens.clone();
     let primary_actions = row()
         .w_full()
         .gap(6.0)
@@ -1615,7 +1569,7 @@ fn dashboard_view<S: 'static>(
                 .variant(ButtonVariant::Submit)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
-                .on_press(move |s: &mut S| l_backup(s).request_backup())
+                .on_press(on_sync(&lens, SyncPanelState::request_backup))
                 .build(kit)
                 .key("sync-backup-now-btn"),
         )
@@ -1624,7 +1578,7 @@ fn dashboard_view<S: 'static>(
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(busy)
-                .on_press(move |s: &mut S| l_sync(s).request_sync())
+                .on_press(on_sync(&lens, SyncPanelState::request_sync))
                 .build(kit)
                 .key("sync-sync-now-btn"),
         );
@@ -1634,7 +1588,7 @@ fn dashboard_view<S: 'static>(
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
             .disabled(busy)
-            .on_press(move |s: &mut S| l_gc(s).request_gc())
+            .on_press(on_sync(&lens, SyncPanelState::request_gc))
             .build(kit)
             .key("sync-gc-btn"),
     );
@@ -1715,15 +1669,14 @@ fn dashboard_view<S: 'static>(
                                 .truncate(),
                         )
                         .child({
-                            let l = lens.clone();
                             let id_click = snap_id.clone();
                             Button::new(tr("sync.restore"))
                                 .variant(ButtonVariant::Ghost)
                                 .control_size(ControlSize::Small)
                                 .disabled(busy)
-                                .on_press(move |s: &mut S| {
-                                    l(s).confirm_restore_id = Some(id_click.clone());
-                                })
+                                .on_press(on_sync(&lens, move |p| {
+                                    p.confirm_restore_id = Some(id_click.clone());
+                                }))
                                 .build(kit)
                                 .key(format!("sync-restore-ask-{idx}"))
                         }),
@@ -1736,8 +1689,6 @@ fn dashboard_view<S: 'static>(
                 );
 
             if confirming {
-                let l_go = lens.clone();
-                let l_no = lens.clone();
                 let id_go = snap_id.clone();
                 card = card.child(
                     col()
@@ -1759,9 +1710,9 @@ fn dashboard_view<S: 'static>(
                                         .variant(ButtonVariant::Submit)
                                         .control_size(ControlSize::Small)
                                         .disabled(busy)
-                                        .on_press(move |s: &mut S| {
-                                            l_go(s).request_restore(id_go.clone());
-                                        })
+                                        .on_press(on_sync(&lens, move |p| {
+                                            p.request_restore(id_go.clone());
+                                        }))
                                         .build(kit)
                                         .key(format!("sync-restore-go-{idx}")),
                                 )
@@ -1769,9 +1720,9 @@ fn dashboard_view<S: 'static>(
                                     Button::new(tr("sync.cancel"))
                                         .variant(ButtonVariant::Ghost)
                                         .control_size(ControlSize::Small)
-                                        .on_press(move |s: &mut S| {
-                                            l_no(s).confirm_restore_id = None;
-                                        })
+                                        .on_press(on_sync(&lens, |p| {
+                                            p.confirm_restore_id = None;
+                                        }))
                                         .build(kit)
                                         .key(format!("sync-restore-cancel-{idx}")),
                                 ),
@@ -1792,6 +1743,7 @@ fn dashboard_view<S: 'static>(
         .child(snap_section)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn field_box<S: 'static>(
     key: &'static str,
     label: String,
@@ -1799,12 +1751,14 @@ fn field_box<S: 'static>(
     secret: bool,
     theme: WorkbenchTheme,
     kit: &rune_kit::Kit,
-    mut_edit: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
+    lens: &(impl Fn(&mut S) -> &mut SyncPanelState + Clone + 'static),
+    field: fn(&mut SyncPanelState) -> &mut TextEdit,
 ) -> El {
+    let l = lens.clone();
     let mut input = TextInput::new(edit)
         .label(label.clone())
         .width(None)
-        .on_edit(mut_edit);
+        .on_edit(move |s: &mut S| field(l(s)));
     if secret {
         input = input.secure();
     }

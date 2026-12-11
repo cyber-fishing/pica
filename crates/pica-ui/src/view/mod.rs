@@ -48,7 +48,7 @@ use crate::rich_islands::table::{
     mount_active_table_menu_overlay, table_island_view_with_edit,
 };
 use crate::state::{
-    CachedSnapshot, WindowHost, WindowView, WorkbenchError, WorkbenchRead, WorkbenchState,
+    CachedSnapshot, WinKey, WindowHost, WindowView, WorkbenchError, WorkbenchRead, WorkbenchState,
 };
 use crate::theme::{CalloutFamily, WorkbenchTheme, focus_color};
 use crate::ui_kit::{button_base, icon_button};
@@ -134,10 +134,7 @@ impl CaretDisplay {
 
 /// Builds one native window from the shared workspace and its local pane.
 pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
-    let window_key = cx
-        .window_key()
-        .unwrap_or(crate::state::MAIN_WINDOW_KEY)
-        .to_owned();
+    let window_key = WinKey::new(cx.window_key().unwrap_or(crate::state::MAIN_WINDOW_KEY));
     let Some(window_view) = state.view(Some(&window_key)) else {
         return text("This window is no longer part of the workspace.");
     };
@@ -305,7 +302,6 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     tab_order_idx += 1;
                 }
                 if has_any_tabs {
-                    let k_ov = window_key.clone();
                     row()
                         .grow(1.0)
                         .min_w(0.0)
@@ -318,17 +314,15 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                             crate::i18n::tr("shell.tab_overflow"),
                             24.0,
                             theme,
-                            move |s: &mut WorkbenchState| {
-                                if let Some(w) = s.windows.get_mut(&k_ov) {
-                                    w.sub.tab_context_menu = None;
-                                    w.sub.tab_overflow_open =
-                                        if w.sub.tab_overflow_open == Some(active_slot) {
-                                            None
-                                        } else {
-                                            Some(active_slot)
-                                        };
-                                }
-                            },
+                            window_key.on_win(move |w| {
+                                w.sub.tab_context_menu = None;
+                                w.sub.tab_overflow_open =
+                                    if w.sub.tab_overflow_open == Some(active_slot) {
+                                        None
+                                    } else {
+                                        Some(active_slot)
+                                    };
+                            }),
                         ))
                 } else {
                     strip
@@ -398,7 +392,6 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .gap(8.0)
         .fill(theme.titlebar_bg())
         .leading({
-            let k_launcher = window_key.clone();
             let launcher_label = crate::i18n::tr("shell.open_launcher");
             if hide_ws_chrome {
                 row()
@@ -410,9 +403,9 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                             .px(8.0)
                             .py(4.0)
                             .radius(5.0)
-                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                                crate::workbench_host::show_workspace_launcher(s, &k_launcher, tx);
-                            })
+                            .on_press_tx(
+                                window_key.on_tx(crate::workbench_host::show_workspace_launcher),
+                            )
                             .child(
                                 text(format!("← {launcher_label}"))
                                     .font(theme.detail)
@@ -433,9 +426,9 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                             .size(26.0, 26.0)
                             .center()
                             .radius(5.0)
-                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                                crate::workbench_host::show_workspace_launcher(s, &k_launcher, tx);
-                            })
+                            .on_press_tx(
+                                window_key.on_tx(crate::workbench_host::show_workspace_launcher),
+                            )
                             .child(
                                 rune::icon(&rune_kit::glyphs::FOLDER, 13.5)
                                     .color(theme.muted)
@@ -462,16 +455,14 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         })
         .build(&kit);
 
-    let key_layout = window_key.clone();
-    let key_focus = window_key.clone();
     let workbench = col()
         .key("workbench")
         .label("Pica writing workspace")
         .w_full()
         .h_full()
         .fill(theme.canvas)
-        .on_window_focus(move |s: &mut WorkbenchState, focused, tx| {
-            if let Some(w) = s.windows.get_mut(&key_focus) {
+        .on_window_focus(window_key.on_action_tx(|s, k, focused: bool, tx| {
+            s.with_window_mut(k, |w| {
                 w.window_focused = focused;
                 if focused {
                     let now = tx.clock();
@@ -481,14 +472,14 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                 } else {
                     w.caret_blink_visible = true;
                 }
-            }
+            });
             if focused {
-                crate::workbench_host::sync_native_menu(s, &key_focus);
+                crate::workbench_host::sync_native_menu(s, k);
             }
             tx.live_only();
-        })
-        .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
-            if let Some(w) = s.windows.get_mut(&key_layout) {
+        }))
+        .on_layout_tx(window_key.on_action_tx(|s, k, rect: [f32; 4], tx| {
+            if let Some(w) = s.windows.get_mut(k) {
                 crate::workbench_host::schedule_window_frame_save(w, rect[2], rect[3]);
                 if (w.sub.viewport_width - rect[2]).abs() <= 0.5 {
                     tx.live_only();
@@ -501,7 +492,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     }
                 }
             }
-        })
+        }))
         .on_key(input::key::<WorkbenchState>)
         .child(col().key("workspace-chrome").w_full().child(titlebar))
         .child(menubar)
@@ -576,7 +567,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
 struct BlockRenderCtx<'a> {
     host: &'a WorkbenchState,
     state: &'a WindowView<'a>,
-    window_key: &'a str,
+    wk: &'a WinKey,
     id: DocumentId,
     pane_id: pica_editor::PaneId,
     document: &'a pica_editor::DocumentSession,
@@ -972,7 +963,7 @@ impl<'a> BlockRenderCtx<'a> {
     fn from_shared(
         host: &'a WorkbenchState,
         state: &'a WindowView<'a>,
-        window_key: &'a str,
+        wk: &'a WinKey,
         id: DocumentId,
         pane_id: pica_editor::PaneId,
         document: &'a pica_editor::DocumentSession,
@@ -1009,7 +1000,7 @@ impl<'a> BlockRenderCtx<'a> {
         Self {
             host,
             state,
-            window_key,
+            wk,
             id,
             pane_id,
             document,

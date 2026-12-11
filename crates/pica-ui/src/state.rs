@@ -595,6 +595,169 @@ impl Drop for WorkbenchState {
     }
 }
 
+/// Shared `Rc`-wrapped `Tx` callback type for UI components that accept cloned callbacks.
+pub(crate) type SharedTxCallback = std::rc::Rc<dyn Fn(&mut WorkbenchState, &mut rune::Tx)>;
+
+/// Cheaply cloneable (`Rc<str>`) window key for Rune UI closures and state lenses,
+/// avoiding repetitive `window_key.to_owned()` allocations and `windows.get_mut(&k)` noise.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct WinKey(std::rc::Rc<str>);
+
+impl WinKey {
+    /// Wraps a borrowed window key into a shared `Rc<str>` handle.
+    #[must_use]
+    pub(crate) fn new(key: &str) -> Self {
+        Self(std::rc::Rc::from(key))
+    }
+
+    /// Returns the underlying window key string slice.
+    #[must_use]
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Builds a read-only lens `&WorkbenchState -> &T` scoped to this window.
+    pub(crate) fn read<T: 'static>(
+        &self,
+        proj: fn(&WindowState) -> &T,
+    ) -> impl for<'a> Fn(&'a WorkbenchState) -> &'a T + Clone + 'static {
+        let key = self.clone();
+        move |s: &WorkbenchState| {
+            proj(
+                s.windows
+                    .get(key.as_str())
+                    .unwrap_or_else(|| unreachable!("window exists")),
+            )
+        }
+    }
+
+    /// Builds a mutable lens `&mut WorkbenchState -> &mut T` scoped to this window.
+    pub(crate) fn lens<T: 'static>(
+        &self,
+        proj: fn(&mut WindowState) -> &mut T,
+    ) -> impl for<'a> Fn(&'a mut WorkbenchState) -> &'a mut T + Clone + 'static {
+        let key = self.clone();
+        move |s: &mut WorkbenchState| {
+            proj(
+                s.windows
+                    .get_mut(key.as_str())
+                    .unwrap_or_else(|| unreachable!("window exists")),
+            )
+        }
+    }
+
+    /// Builds an `Rc`-wrapped mutable lens (`PanelLens`, etc.) scoped to this window.
+    pub(crate) fn rc_lens<T: 'static>(
+        &self,
+        proj: fn(&mut WindowState) -> &mut T,
+    ) -> std::rc::Rc<dyn for<'a> Fn(&'a mut WorkbenchState) -> &'a mut T> {
+        std::rc::Rc::new(self.lens(proj))
+    }
+
+    /// Builds a UI callback mutating this window when present.
+    pub(crate) fn on_win(
+        &self,
+        f: impl Fn(&mut WindowState) + Clone + 'static,
+    ) -> impl Fn(&mut WorkbenchState) + Clone + 'static {
+        let key = self.clone();
+        move |s: &mut WorkbenchState| {
+            if let Some(w) = s.windows.get_mut(key.as_str()) {
+                f(w);
+            }
+        }
+    }
+
+    /// Builds a `Tx` UI callback mutating this window when present.
+    pub(crate) fn on_win_tx(
+        &self,
+        f: impl Fn(&mut WindowState, &mut rune::Tx) + Clone + 'static,
+    ) -> impl Fn(&mut WorkbenchState, &mut rune::Tx) + Clone + 'static {
+        let key = self.clone();
+        move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+            if let Some(w) = s.windows.get_mut(key.as_str()) {
+                f(w, tx);
+            }
+        }
+    }
+
+    /// Builds a UI callback forwarding `(&mut WorkbenchState, &str)`.
+    pub(crate) fn on_state(
+        &self,
+        f: impl Fn(&mut WorkbenchState, &str) + Clone + 'static,
+    ) -> impl Fn(&mut WorkbenchState) + Clone + 'static {
+        let key = self.clone();
+        move |s: &mut WorkbenchState| f(s, key.as_str())
+    }
+
+    /// Builds a `Tx` UI callback forwarding `(&mut WorkbenchState, &str, &mut Tx)`.
+    pub(crate) fn on_tx(
+        &self,
+        f: impl Fn(&mut WorkbenchState, &str, &mut rune::Tx) + Clone + 'static,
+    ) -> impl Fn(&mut WorkbenchState, &mut rune::Tx) + Clone + 'static {
+        let key = self.clone();
+        move |s: &mut WorkbenchState, tx: &mut rune::Tx| f(s, key.as_str(), tx)
+    }
+
+    /// Builds a `Tx` action callback forwarding `(&mut WorkbenchState, &str, A, &mut Tx)`.
+    pub(crate) fn on_action_tx<A>(
+        &self,
+        f: impl Fn(&mut WorkbenchState, &str, A, &mut rune::Tx) + Clone + 'static,
+    ) -> impl Fn(&mut WorkbenchState, A, &mut rune::Tx) + Clone + 'static {
+        let key = self.clone();
+        move |s: &mut WorkbenchState, action: A, tx: &mut rune::Tx| {
+            f(s, key.as_str(), action, tx);
+        }
+    }
+
+    /// Builds an `Rc`-wrapped `Tx` callback forwarding `(&mut WorkbenchState, &str, &mut Tx)`.
+    pub(crate) fn rc_on_tx(
+        &self,
+        f: impl Fn(&mut WorkbenchState, &str, &mut rune::Tx) + Clone + 'static,
+    ) -> SharedTxCallback {
+        std::rc::Rc::new(self.on_tx(f))
+    }
+}
+
+impl std::ops::Deref for WinKey {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl AsRef<str> for WinKey {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for WinKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl WorkbenchState {
+    /// Borrows the window keyed by `window_key` immutably and runs `f`.
+    pub(crate) fn with_window<R>(
+        &self,
+        window_key: &str,
+        f: impl FnOnce(&WindowState) -> R,
+    ) -> Option<R> {
+        self.windows.get(window_key).map(f)
+    }
+
+    /// Borrows the window keyed by `window_key` mutably and runs `f`.
+    pub(crate) fn with_window_mut<R>(
+        &mut self,
+        window_key: &str,
+        f: impl FnOnce(&mut WindowState) -> R,
+    ) -> Option<R> {
+        self.windows.get_mut(window_key).map(f)
+    }
+}
+
 /// Read-only state selected by Rune's native window key.
 pub(crate) struct WindowView<'a> {
     pub(crate) workspace: &'a WorkspaceSession,

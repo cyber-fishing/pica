@@ -3,6 +3,23 @@
 #[allow(unused_imports)]
 use super::{ipc_save::*, mode_dock::*, poll::*, session_recovery::*, subsystems_dispatch::*, *};
 
+fn active_doc_edit_flags(
+    state: &WorkbenchState,
+    window: &crate::state::WindowState,
+) -> (bool, bool, bool) {
+    let active_doc = window.pane.tabs().active();
+    let (can_undo, can_redo) = active_doc
+        .and_then(|id| state.workspace.document(id))
+        .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
+    let is_read_only = active_doc
+        .and_then(|id| {
+            let pid = window.active_pane_id(id)?;
+            state.workspace.document(id)?.pane(pid)
+        })
+        .is_some_and(|p| p.projection().is_read_only());
+    (is_read_only, can_undo, can_redo)
+}
+
 /// Captures a [`crate::menus::MenuSnapshot`] for `window_key`.
 pub(crate) fn build_menu_snapshot(
     state: &WorkbenchState,
@@ -27,16 +44,7 @@ pub(crate) fn build_menu_snapshot(
             sidebar_visible: true,
         };
     };
-    let active_doc = window.pane.tabs().active();
-    let (can_undo, can_redo) = active_doc
-        .and_then(|id| state.workspace.document(id))
-        .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
-    let is_read_only = active_doc
-        .and_then(|id| {
-            let pid = window.active_pane_id(id)?;
-            state.workspace.document(id)?.pane(pid)
-        })
-        .is_some_and(|p| p.projection().is_read_only());
+    let (is_read_only, can_undo, can_redo) = active_doc_edit_flags(state, window);
     crate::menus::MenuSnapshot {
         open_menu: window.sub.open_menu.clone(),
         open_submenu: window.sub.open_submenu.clone(),
@@ -77,76 +85,76 @@ fn hash_action_target(
     }
 }
 
-fn hash_plugin_flags(plugins: &pica_settings::PluginSettings, hasher: &mut impl std::hash::Hasher) {
-    use std::hash::Hash as _;
+#[allow(clippy::too_many_arguments)]
+fn hash_menu_signature_fields(
+    state: &WorkbenchState,
+    window_key: &str,
+    is_ws: bool,
+    plugins: &pica_settings::PluginSettings,
+    target: &pica_workbench::actions::ActionTarget,
+    recents: &[pica_settings::RecentEntry],
+    flags: [bool; 9],
+) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    window_key.hash(&mut hasher);
+    state.has_workspace.hash(&mut hasher);
+    is_ws.hash(&mut hasher);
+    state.app.locale.epoch().hash(&mut hasher);
+    state
+        .app
+        .keybindings
+        .borrow()
+        .generation()
+        .hash(&mut hasher);
     for desc in pica_workbench::plugins::OFFICIAL_PLUGINS {
-        plugins.enabled(desc.id).hash(hasher);
+        plugins.enabled(desc.id).hash(&mut hasher);
     }
+    hash_action_target(target, &mut hasher);
+    recents.len().hash(&mut hasher);
+    for recent in recents.iter().take(10) {
+        recent.path.hash(&mut hasher);
+    }
+    for flag in flags {
+        flag.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// Computes the zero-allocation native-menu fingerprint directly from borrowed state so
 /// `sync_native_menu` avoids cloning `Settings`/`recents` or `format!("{:?}")` on idle ticks.
 fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
-    use std::hash::{Hash as _, Hasher as _};
-    let kb_gen = state.app.keybindings.borrow().generation();
-    let locale_epoch = state.app.locale.epoch();
     let target = crate::workbench_chrome::active_action_target(state, window_key);
-    let is_ws = state
-        .windows
-        .get(window_key)
-        .is_some_and(|w| w.sub.session_mode.is_workspace());
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    window_key.hash(&mut hasher);
-    state.has_workspace.hash(&mut hasher);
-    is_ws.hash(&mut hasher);
-    locale_epoch.hash(&mut hasher);
-    kb_gen.hash(&mut hasher);
-    if let Some(window) = state.windows.get(window_key) {
-        window
-            .settings_panel
-            .with_applied(|s| hash_plugin_flags(&s.plugins, &mut hasher));
-    } else {
-        hash_plugin_flags(&pica_settings::PluginSettings::default(), &mut hasher);
-    }
-    hash_action_target(&target, &mut hasher);
-    if let Some(window) = state.windows.get(window_key) {
-        let recents = window.sub.session_persistence.app_state.recents();
-        recents.len().hash(&mut hasher);
-        for recent in recents.iter().take(10) {
-            recent.path.hash(&mut hasher);
-        }
-        let active_doc = window.pane.tabs().active();
-        let (can_undo, can_redo) = active_doc
-            .and_then(|id| state.workspace.document(id))
-            .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
-        let is_read_only = active_doc
-            .and_then(|id| {
-                let pid = window.active_pane_id(id)?;
-                state.workspace.document(id)?.pane(pid)
-            })
-            .is_some_and(|p| p.projection().is_read_only());
-        is_read_only.hash(&mut hasher);
-        can_undo.hash(&mut hasher);
-        can_redo.hash(&mut hasher);
-        window.sub.dock.history.has_previous().hash(&mut hasher);
-        window.sub.dock.history.has_next().hash(&mut hasher);
-        (!window.sub.dock.closed.is_empty()).hash(&mut hasher);
-        window.sub.dock.can_split().hash(&mut hasher);
-        (window.sub.dock.pane_count() > 1).hash(&mut hasher);
-        (is_ws && !window.sub.sidebar_collapsed).hash(&mut hasher);
-    } else {
-        0_usize.hash(&mut hasher);
-        false.hash(&mut hasher);
-        false.hash(&mut hasher);
-        false.hash(&mut hasher);
-        false.hash(&mut hasher);
-        false.hash(&mut hasher);
-        false.hash(&mut hasher);
-        true.hash(&mut hasher);
-        false.hash(&mut hasher);
-        true.hash(&mut hasher);
-    }
-    hasher.finish()
+    let Some(window) = state.windows.get(window_key) else {
+        return hash_menu_signature_fields(
+            state,
+            window_key,
+            false,
+            &pica_settings::PluginSettings::default(),
+            &target,
+            &[],
+            [false, false, false, false, false, false, true, false, true],
+        );
+    };
+    let is_ws = window.sub.session_mode.is_workspace();
+    let (is_read_only, can_undo, can_redo) = active_doc_edit_flags(state, window);
+    let flags = [
+        is_read_only,
+        can_undo,
+        can_redo,
+        window.sub.dock.history.has_previous(),
+        window.sub.dock.history.has_next(),
+        !window.sub.dock.closed.is_empty(),
+        window.sub.dock.can_split(),
+        window.sub.dock.pane_count() > 1,
+        is_ws && !window.sub.sidebar_collapsed,
+    ];
+    let recents = window.sub.session_persistence.app_state.recents();
+    window.settings_panel.with_applied(|s| {
+        hash_menu_signature_fields(
+            state, window_key, is_ws, &s.plugins, &target, recents, flags,
+        )
+    })
 }
 
 /// Computes the menu fingerprint used to deduplicate [`rune::AppHandle::set_menu`] calls.
@@ -155,36 +163,29 @@ pub(crate) fn menu_snapshot_signature(
     window_key: &str,
     snapshot: &crate::menus::MenuSnapshot,
 ) -> u64 {
-    use std::hash::{Hash as _, Hasher as _};
-    let kb_gen = state.app.keybindings.borrow().generation();
-    let locale_epoch = state.app.locale.epoch();
     let is_ws = state
-        .windows
-        .get(window_key)
-        .is_some_and(|w| w.sub.session_mode.is_workspace());
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    window_key.hash(&mut hasher);
-    state.has_workspace.hash(&mut hasher);
-    is_ws.hash(&mut hasher);
-    locale_epoch.hash(&mut hasher);
-    kb_gen.hash(&mut hasher);
-    hash_plugin_flags(&snapshot.plugins, &mut hasher);
-    hash_action_target(&snapshot.target, &mut hasher);
-    snapshot.recents.len().hash(&mut hasher);
-    for recent in snapshot.recents.iter().take(10) {
-        recent.path.hash(&mut hasher);
-    }
-    snapshot.is_read_only.hash(&mut hasher);
-    snapshot.can_undo.hash(&mut hasher);
-    snapshot.can_redo.hash(&mut hasher);
-    snapshot.can_go_back.hash(&mut hasher);
-    snapshot.can_go_forward.hash(&mut hasher);
-    snapshot.has_closed_tab.hash(&mut hasher);
-    snapshot.can_split.hash(&mut hasher);
-    snapshot.can_close_pane.hash(&mut hasher);
-    snapshot.sidebar_visible.hash(&mut hasher);
-    hasher.finish()
+        .with_window(window_key, |w| w.sub.session_mode.is_workspace())
+        .unwrap_or(false);
+    let flags = [
+        snapshot.is_read_only,
+        snapshot.can_undo,
+        snapshot.can_redo,
+        snapshot.can_go_back,
+        snapshot.can_go_forward,
+        snapshot.has_closed_tab,
+        snapshot.can_split,
+        snapshot.can_close_pane,
+        snapshot.sidebar_visible,
+    ];
+    hash_menu_signature_fields(
+        state,
+        window_key,
+        is_ws,
+        &snapshot.plugins,
+        &snapshot.target,
+        &snapshot.recents,
+        flags,
+    )
 }
 
 /// Rebuilds the native OS menu bar via [`rune::AppHandle::set_menu`] whenever
@@ -206,6 +207,31 @@ pub(crate) fn sync_native_menu(state: &mut WorkbenchState, window_key: &str) {
     });
     drop(kb);
     let _ = handle.set_menu(items);
+}
+
+/// Cleans up per-pane PDF or Mermaid zoom caches when opening a tab evicts a preview tab.
+pub(super) fn cleanup_evicted_tab(
+    window: &mut crate::state::WindowState,
+    slot: crate::dock::PaneSlotId,
+    evicted: Option<PaneTab>,
+) {
+    match evicted {
+        Some(PaneTab::Pdf(old_pdf)) => window.sub.remove_pdf_tab(slot, &old_pdf),
+        Some(PaneTab::Document(old_doc)) => {
+            let evicted_pid = window
+                .sub
+                .dock
+                .panes
+                .get(&slot)
+                .and_then(|p| p.editor_panes.get(&old_doc).copied());
+            if let Some(pid) = evicted_pid {
+                window.sub.mermaid_zoom.remove_pane(old_doc, pid);
+            } else {
+                window.sub.mermaid_zoom.remove_document(old_doc);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Smart workspace path router: opens directories in Folder Browser, Markdown
@@ -244,19 +270,15 @@ pub(super) fn open_workspace_path_inner(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let resolved = state.workspace.resolve(relative)?;
-    if let Some(window) = state.windows.get_mut(window_key) {
-        window.sub.restore_nav_gen = window.sub.restore_nav_gen.wrapping_add(1);
-    }
+    state.with_window_mut(window_key, |w| {
+        w.sub.restore_nav_gen = w.sub.restore_nav_gen.wrapping_add(1);
+    });
     let abs = state.workspace.absolute(&resolved);
     if abs.is_dir() {
         open_folder_browser(state, window_key, Some(resolved.as_str()));
         return Ok(());
     }
-    let applied = state
-        .windows
-        .get(window_key)
-        .map(|w| w.settings_panel.applied_settings())
-        .unwrap_or_default();
+    let applied = state.applied_settings(window_key);
 
     if resolved.is_markdown() {
         let already_in_window = state
@@ -265,13 +287,12 @@ pub(super) fn open_workspace_path_inner(
             .find_map(|(doc_id, path)| (path == &resolved).then_some(doc_id))
             .is_some_and(|doc_id| {
                 state
-                    .windows
-                    .get(window_key)
-                    .is_some_and(|w| w.pane.tabs().contains(doc_id))
+                    .with_window(window_key, |w| w.pane.tabs().contains(doc_id))
+                    .unwrap_or(false)
             });
         match state.workspace.begin_open(&resolved)? {
             OpenStart::Ready(id) => {
-                finish_attaching_markdown_doc(
+                return finish_attaching_markdown_doc(
                     state,
                     window_key,
                     id,
@@ -280,13 +301,12 @@ pub(super) fn open_workspace_path_inner(
                     already_in_window,
                     reuse_existing_pane,
                     tx,
-                )?;
-                return Ok(());
+                );
             }
             OpenStart::Load(staged) => {
                 let large = staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES;
                 if large || prefer_async_markdown {
-                    if let Some(window) = state.windows.get_mut(window_key) {
+                    state.with_window_mut(window_key, |window| {
                         if let Some(prev_tok) = window.sub.staged_open_token.take() {
                             window.sub.tasks.finish(
                                 prev_tok,
@@ -303,9 +323,8 @@ pub(super) fn open_workspace_path_inner(
                                     .sub
                                     .tasks
                                     .begin(TaskKind::Open, TaskScope::Workspace, title);
-                            let task_id = tok.id;
                             let cancel =
-                                window.sub.staged_open.start(staged, preview, Some(task_id));
+                                window.sub.staged_open.start(staged, preview, Some(tok.id));
                             let running_tok = window
                                 .sub
                                 .tasks
@@ -322,12 +341,12 @@ pub(super) fn open_workspace_path_inner(
                         } else {
                             let _ = window.sub.staged_open.start(staged, preview, None);
                         }
-                    }
+                    });
                     return Ok(());
                 }
                 let loaded = staged.load()?;
                 let id = state.workspace.finish_open(loaded)?;
-                finish_attaching_markdown_doc(
+                return finish_attaching_markdown_doc(
                     state,
                     window_key,
                     id,
@@ -336,8 +355,7 @@ pub(super) fn open_workspace_path_inner(
                     already_in_window,
                     reuse_existing_pane,
                     tx,
-                )?;
-                return Ok(());
+                );
             }
         }
     }
@@ -345,51 +363,42 @@ pub(super) fn open_workspace_path_inner(
     if resolved.is_pdf() && applied.plugins.enabled(plugin_ids::PDF_READER) {
         let root = state.workspace.root().to_path_buf();
         let pdf_budget = state.app.islands.budget.clone();
-        if let Some(window) = state.windows.get_mut(window_key) {
+        state.with_window_ctx(window_key, |ctx| {
             let tab = PaneTab::Pdf(resolved.clone());
             if reuse_existing_pane
-                && let Some(existing_slot) = window.sub.dock.pane_containing(&tab)
+                && let Some(existing_slot) = ctx.window.sub.dock.pane_containing(&tab)
             {
-                window.sub.dock.active_pane = existing_slot;
+                ctx.window.sub.dock.active_pane = existing_slot;
             }
-            let target_slot = window.sub.dock.active_pane;
-            window
+            let target_slot = ctx.window.sub.dock.active_pane;
+            ctx.window
                 .sub
                 .open_pdf_in_slot(target_slot, root, resolved.clone(), &pdf_budget);
-            window.settings_panel.set_open(false);
-            window.sub.active_surface = ActiveSurface::Pdf(resolved.clone());
-            let evicted = window
+            ctx.window.settings_panel.set_open(false);
+            ctx.window.sub.active_surface = ActiveSurface::Pdf(resolved.clone());
+            let evicted = ctx
+                .window
                 .sub
                 .dock
                 .active_mut()
                 .and_then(|pane| pane.open_tab(tab, preview, None));
-            if let Some(PaneTab::Pdf(old_pdf)) = evicted {
-                window.sub.remove_pdf_tab(target_slot, &old_pdf);
-            } else if let Some(PaneTab::Document(old_doc)) = evicted {
-                let evicted_pid = window
+            cleanup_evicted_tab(ctx.window, target_slot, evicted);
+            if !ctx.window.sub.navigating_history {
+                ctx.window
                     .sub
                     .dock
-                    .panes
-                    .get(&target_slot)
-                    .and_then(|p| p.editor_panes.get(&old_doc).copied());
-                if let Some(pid) = evicted_pid {
-                    window.sub.mermaid_zoom.remove_pane(old_doc, pid);
-                } else {
-                    window.sub.mermaid_zoom.remove_document(old_doc);
-                }
+                    .history
+                    .visit(crate::dock::NavPlace::Pdf {
+                        path: resolved.as_str().to_owned(),
+                        page: 1,
+                    });
             }
-            if !window.sub.navigating_history {
-                window.sub.dock.history.visit(crate::dock::NavPlace::Pdf {
-                    path: resolved.as_str().to_owned(),
-                    page: 1,
-                });
-            }
-            window
+            ctx.window
                 .sub
                 .session_persistence
-                .record_recent(abs.clone(), pica_settings::RecentKind::File);
-            window.sub.sync_visibility(&mut state.workspace);
-        }
+                .record_recent(abs.clone(), RecentKind::File);
+            ctx.window.sub.sync_visibility(ctx.workspace);
+        });
         mark_session_dirty(state, window_key);
         return Ok(());
     }
@@ -398,15 +407,16 @@ pub(super) fn open_workspace_path_inner(
     let root = state.workspace.root().to_path_buf();
     let ws_cfg = *state.workspace.config();
     let media_enabled = applied.plugins.enabled(plugin_ids::MEDIA_PREVIEW);
-    if let Some(window) = state.windows.get_mut(window_key) {
+    state.with_window_ctx(window_key, |ctx| {
         let res_tab = PaneTab::Resource(resolved.clone());
         if reuse_existing_pane
-            && let Some(existing_slot) = window.sub.dock.pane_containing(&res_tab)
+            && let Some(existing_slot) = ctx.window.sub.dock.pane_containing(&res_tab)
         {
-            window.sub.dock.active_pane = existing_slot;
+            ctx.window.sub.dock.active_pane = existing_slot;
         }
-        let waker = window.sub.waker.clone();
-        let tab = window
+        let waker = ctx.window.sub.waker.clone();
+        let tab = ctx
+            .window
             .sub
             .resource_tabs
             .entry(resolved.clone())
@@ -421,31 +431,18 @@ pub(super) fn open_workspace_path_inner(
                 )
             });
         tab.set_media_preview_enabled(media_enabled);
-        window.settings_panel.set_open(false);
-        window.sub.active_surface = ActiveSurface::Resource(resolved.clone());
-        let target_slot = window.sub.dock.active_pane;
-        let evicted = window
+        ctx.window.settings_panel.set_open(false);
+        ctx.window.sub.active_surface = ActiveSurface::Resource(resolved.clone());
+        let target_slot = ctx.window.sub.dock.active_pane;
+        let evicted = ctx
+            .window
             .sub
             .dock
             .active_mut()
             .and_then(|pane| pane.open_tab(res_tab, preview, None));
-        if let Some(PaneTab::Pdf(old_pdf)) = evicted {
-            window.sub.remove_pdf_tab(target_slot, &old_pdf);
-        } else if let Some(PaneTab::Document(old_doc)) = evicted {
-            let evicted_pid = window
-                .sub
-                .dock
-                .panes
-                .get(&target_slot)
-                .and_then(|p| p.editor_panes.get(&old_doc).copied());
-            if let Some(pid) = evicted_pid {
-                window.sub.mermaid_zoom.remove_pane(old_doc, pid);
-            } else {
-                window.sub.mermaid_zoom.remove_document(old_doc);
-            }
-        }
-        if !window.sub.navigating_history {
-            window
+        cleanup_evicted_tab(ctx.window, target_slot, evicted);
+        if !ctx.window.sub.navigating_history {
+            ctx.window
                 .sub
                 .dock
                 .history
@@ -453,17 +450,33 @@ pub(super) fn open_workspace_path_inner(
                     path: resolved.as_str().to_owned(),
                 });
         }
-        window
+        ctx.window
             .sub
             .session_persistence
-            .record_recent(abs, pica_settings::RecentKind::File);
-        window
-            .settings_panel
-            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
-        window.sub.sync_visibility(&mut state.workspace);
-    }
+            .record_recent(abs, RecentKind::File);
+        ctx.window.settings_panel.persist_layout(
+            ctx.window.sub.sidebar_width,
+            ctx.window.sub.sidebar_collapsed,
+        );
+        ctx.window.sub.sync_visibility(ctx.workspace);
+    });
     mark_session_dirty(state, window_key);
     Ok(())
+}
+
+fn open_singleton_surface(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    surface: ActiveSurface,
+    tab: PaneTab,
+    settings_open: bool,
+) {
+    state.with_window_ctx(window_key, |ctx| {
+        ctx.window.settings_panel.set_open(settings_open);
+        ctx.window.sub.active_surface = surface;
+        ctx.window.sub.dock.open_singleton(tab);
+        ctx.window.sub.sync_visibility(ctx.workspace);
+    });
 }
 
 /// Opens the Folder Browser surface at `folder` (`None` = workspace root).
@@ -472,19 +485,20 @@ pub(crate) fn open_folder_browser(
     window_key: &str,
     folder: Option<&str>,
 ) {
-    if let Some(window) = state.windows.get_mut(window_key) {
-        window.settings_panel.set_open(false);
-        window
+    state.with_window_ctx(window_key, |ctx| {
+        ctx.window.settings_panel.set_open(false);
+        ctx.window
             .sub
             .folder_browser
-            .open_folder(&state.workspace, folder.unwrap_or(""));
-        window.sub.active_surface = ActiveSurface::FolderBrowser;
-        window.sub.dock.open_singleton(PaneTab::Folders);
-        window
-            .settings_panel
-            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
-        window.sub.sync_visibility(&mut state.workspace);
-    }
+            .open_folder(ctx.workspace, folder.unwrap_or(""));
+        ctx.window.sub.active_surface = ActiveSurface::FolderBrowser;
+        ctx.window.sub.dock.open_singleton(PaneTab::Folders);
+        ctx.window.settings_panel.persist_layout(
+            ctx.window.sub.sidebar_width,
+            ctx.window.sub.sidebar_collapsed,
+        );
+        ctx.window.sub.sync_visibility(ctx.workspace);
+    });
 }
 
 /// Switches the active sidebar tab (expanding sidebar if collapsed).
@@ -494,19 +508,20 @@ pub(crate) fn select_sidebar_tab(
     tab: SidebarTab,
     tx: &mut Tx,
 ) {
-    if let Some(window) = state.windows.get_mut(window_key) {
-        if window.sub.sidebar_tab == tab && !window.sub.sidebar_collapsed {
-            window.sub.sidebar_collapsed = true;
+    state.with_window_ctx(window_key, |ctx| {
+        if ctx.window.sub.sidebar_tab == tab && !ctx.window.sub.sidebar_collapsed {
+            ctx.window.sub.sidebar_collapsed = true;
         } else {
-            window.sub.sidebar_tab = tab;
-            window.sub.sidebar_collapsed = false;
-            window.search_open = tab == SidebarTab::Search;
+            ctx.window.sub.sidebar_tab = tab;
+            ctx.window.sub.sidebar_collapsed = false;
+            ctx.window.search_open = tab == SidebarTab::Search;
         }
-        window
-            .settings_panel
-            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
-        window.sub.sync_visibility(&mut state.workspace);
-    }
+        ctx.window.settings_panel.persist_layout(
+            ctx.window.sub.sidebar_width,
+            ctx.window.sub.sidebar_collapsed,
+        );
+        ctx.window.sub.sync_visibility(ctx.workspace);
+    });
     if tab == SidebarTab::Search {
         tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
     }
@@ -522,11 +537,13 @@ pub(crate) fn dispatch_command_effect(
     match effect {
         CommandEffect::NewWindow => crate::window::open_workspace_window(state, tx),
         CommandEffect::Find => {
-            let find_input_key = state.windows.get_mut(window_key).and_then(|window| {
-                let pdf = window.sub.active_pdf_tab_mut()?;
-                pdf.open_find(Some(tx));
-                Some(pdf.find_input_key())
-            });
+            let find_input_key = state
+                .with_window_mut(window_key, |window| {
+                    let pdf = window.sub.active_pdf_tab_mut()?;
+                    pdf.open_find(Some(tx));
+                    Some(pdf.find_input_key())
+                })
+                .flatten();
             if let Some(find_key) = find_input_key {
                 tx.focus_when_shown(find_key, false);
             } else {
@@ -536,52 +553,50 @@ pub(crate) fn dispatch_command_effect(
         }
         CommandEffect::Quit => crate::window::request_workspace_quit(state, tx),
         CommandEffect::WorkspaceSearch => {
-            if !state.has_workspace
-                || state
-                    .windows
-                    .get(window_key)
-                    .is_none_or(|w| !w.sub.session_mode.is_workspace())
-            {
+            if !state.is_workspace_session(window_key) {
                 return;
             }
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.search_open = true;
-                window.sub.sidebar_collapsed = false;
-                window.sub.sidebar_tab = SidebarTab::Search;
-                window.sub.sync_visibility(&mut state.workspace);
-            }
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.window.search_open = true;
+                ctx.window.sub.sidebar_collapsed = false;
+                ctx.window.sub.sidebar_tab = SidebarTab::Search;
+                ctx.window.sub.sync_visibility(ctx.workspace);
+            });
             tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
         }
         CommandEffect::Settings => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.settings_panel.set_open(true);
-                window.sub.active_surface = ActiveSurface::Settings;
-                window.sub.dock.open_singleton(PaneTab::Settings);
-                window.sub.sync_visibility(&mut state.workspace);
-            }
+            open_singleton_surface(
+                state,
+                window_key,
+                ActiveSurface::Settings,
+                PaneTab::Settings,
+                true,
+            );
             crate::window::sync_launcher_window_size(state, window_key, tx);
         }
         CommandEffect::QuickOpen => {
-            if !state.has_workspace
-                || state
-                    .windows
-                    .get(window_key)
-                    .is_none_or(|w| !w.sub.session_mode.is_workspace())
-            {
+            if !state.is_workspace_session(window_key) {
                 return;
             }
-            if let Some(window) = state.windows.get_mut(window_key) {
-                let recents = window.sub.session_persistence.app_state.recents().to_vec();
-                let starred = window
+            state.with_window_ctx(window_key, |ctx| {
+                let recents = ctx
+                    .window
                     .sub
                     .session_persistence
-                    .pinned_notes(state.workspace.root())
+                    .app_state
+                    .recents()
                     .to_vec();
-                window
+                let starred = ctx
+                    .window
+                    .sub
+                    .session_persistence
+                    .pinned_notes(ctx.workspace.root())
+                    .to_vec();
+                ctx.window
                     .sub
                     .quick_open
-                    .open_with_starred(&state.workspace, &recents, &starred);
-            }
+                    .open_with_starred(ctx.workspace, &recents, &starred);
+            });
             tx.focus_when_shown(crate::quick_open::QUICK_OPEN_QUERY_KEY, false);
         }
         CommandEffect::OpenFolder => {
@@ -608,149 +623,68 @@ pub(crate) fn dispatch_command_effect(
                     Err(err) => {
                         let msg =
                             crate::i18n::tr_fmt!("documents.cannot_open_folder", error => err);
-                        if let Some(w) = host.windows.get_mut(&key) {
-                            w.sub.toasts.push_error(msg, tx.clock(), Some(tx));
-                        }
+                        host.toast_error(&key, msg, tx);
                     }
                 },
             );
         }
         CommandEffect::NewNote => {
-            let is_non_workspace = !state.has_workspace
-                || state
-                    .windows
-                    .get(window_key)
-                    .is_some_and(|w| !w.sub.session_mode.is_workspace());
-            if is_non_workspace {
+            if !state.is_workspace_session(window_key) {
                 start_quick_note(state, window_key, tx);
             } else {
-                if let Some(window) = state.windows.get_mut(window_key) {
+                state.with_window_mut(window_key, |window| {
                     window.sub.sidebar_collapsed = false;
                     window.sub.sidebar_tab = SidebarTab::Files;
                     window
                         .sub
                         .files_panel
                         .start_create_in_selection(crate::files_panel::CreateKind::MarkdownFile);
-                }
+                });
                 tx.focus_when_shown(crate::files_panel::FILES_DIALOG_INPUT_KEY, false);
             }
         }
-        CommandEffect::SplitRight => {
-            let source_info = state.windows.get(window_key).map(|w| {
-                let current_tab = w
-                    .sub
-                    .dock
-                    .active_tab()
-                    .cloned()
-                    .or_else(|| w.pane.tabs().active().map(PaneTab::Document));
-                let active_slot = w.sub.dock.active_pane;
-                let source_proj = match &current_tab {
-                    Some(PaneTab::Document(id)) => w
-                        .pane_id_for_slot(Some(active_slot), *id)
-                        .and_then(|pid| state.workspace.document(*id)?.pane(pid))
-                        .map(|p| p.projection()),
-                    _ => None,
-                };
-                (active_slot, current_tab, source_proj)
-            });
-            if let Some((active_slot, current_tab, source_proj)) = source_info {
-                let new_slot = state.windows.get_mut(window_key).and_then(|w| {
-                    w.sub
-                        .dock
-                        .split_pane(active_slot, rune_kit::DockEdge::Right)
-                });
-                if let Some(new_slot) = new_slot {
-                    if let Some(tab) = current_tab
-                        && !tab.is_singleton()
-                    {
-                        match &tab {
-                            PaneTab::Document(doc_id) => {
-                                let _ = attach_document_in_slot(
-                                    state,
-                                    window_key,
-                                    new_slot,
-                                    *doc_id,
-                                    source_proj,
-                                );
-                            }
-                            PaneTab::Pdf(pdf_path) => {
-                                let root = state.workspace.root().to_path_buf();
-                                let budget = state.app.islands.budget.clone();
-                                if let Some(w) = state.windows.get_mut(window_key) {
-                                    w.sub.split_pdf_to_slot(
-                                        active_slot,
-                                        new_slot,
-                                        root,
-                                        pdf_path.clone(),
-                                        &budget,
-                                    );
-                                }
-                            }
-                            _ => {}
-                        }
-                        if let Some(w) = state.windows.get_mut(window_key) {
-                            if let Some(pane) = w.sub.dock.panes.get_mut(&new_slot) {
-                                pane.open_tab(tab, false, None);
-                            }
-                            sync_active_surface_from_dock(w);
-                            w.sub.sync_visibility(&mut state.workspace);
-                        }
-                    }
-                    mark_session_dirty(state, window_key);
-                } else if let Some(w) = state.windows.get_mut(window_key) {
-                    w.sub.toasts.push_info(
-                        crate::i18n::tr("shell.pane_limit"),
-                        tx.clock(),
-                        Some(tx),
-                    );
-                }
-            }
-        }
+        CommandEffect::SplitRight => dispatch_split_right(state, window_key, tx),
         CommandEffect::FocusNextPane => {
-            let mut focused_doc = false;
-            if let Some(window) = state.windows.get_mut(window_key)
-                && window.sub.dock.focus_next_pane()
-            {
-                sync_active_surface_from_dock(window);
-                window.sub.sync_visibility(&mut state.workspace);
-                focused_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
-            }
+            let focused_doc = state
+                .with_window_ctx(window_key, |ctx| {
+                    if ctx.window.sub.dock.focus_next_pane() {
+                        sync_active_surface_from_dock(ctx.window);
+                        ctx.window.sub.sync_visibility(ctx.workspace);
+                        matches!(ctx.window.sub.active_surface, ActiveSurface::Document)
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
             if focused_doc {
                 tx.focus(crate::view::EDITOR_KEY, false);
             }
         }
         CommandEffect::ReopenClosedTab => {
             let target = state
-                .windows
-                .get_mut(window_key)
-                .and_then(|w| w.sub.dock.closed.pop_usable(|_| true))
-                .map(|closed| closed.target);
-            if let Some(target) = target {
-                match target {
-                    ClosedTabTarget::Path(path) => {
-                        let _ = open_workspace_path(state, window_key, &path, false, tx);
-                    }
-                }
+                .with_window_mut(window_key, |w| {
+                    w.sub.dock.closed.pop_usable(|_| true).map(|c| c.target)
+                })
+                .flatten();
+            if let Some(ClosedTabTarget::Path(path)) = target {
+                let _ = open_workspace_path(state, window_key, &path, false, tx);
             }
         }
         CommandEffect::ToggleSidebar => {
-            if !state.has_workspace {
+            if !state.is_workspace_session(window_key) {
                 return;
             }
-            if let Some(window) = state.windows.get_mut(window_key)
-                && window.sub.session_mode.is_workspace()
-            {
-                window.sub.sidebar_collapsed = !window.sub.sidebar_collapsed;
-                window
-                    .settings_panel
-                    .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
-                window.sub.sync_visibility(&mut state.workspace);
-            }
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.window.sub.sidebar_collapsed = !ctx.window.sub.sidebar_collapsed;
+                ctx.window.settings_panel.persist_layout(
+                    ctx.window.sub.sidebar_width,
+                    ctx.window.sub.sidebar_collapsed,
+                );
+                ctx.window.sub.sync_visibility(ctx.workspace);
+            });
         }
         CommandEffect::ToggleNotifications => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.notifications.toggle();
-            }
+            state.with_window_mut(window_key, |w| w.sub.notifications.toggle());
         }
         CommandEffect::PrintDocument => {
             crate::native_export::print_active_surface(state, window_key, tx);
@@ -762,170 +696,268 @@ pub(crate) fn dispatch_command_effect(
             } else {
                 crate::i18n::tr("editor.perf_monitor_disabled")
             };
-            if let Some(window) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |window| {
                 window.status = Some(msg.clone());
                 window.status_is_error = false;
                 window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
-            }
+            });
         }
         CommandEffect::OpenCodeLanguagePicker => {
             open_code_lang_popover_at_caret(state, window_key, tx);
         }
-        CommandEffect::OpenFolders => {
-            if state.has_workspace
-                && state
-                    .windows
-                    .get(window_key)
-                    .is_some_and(|w| w.sub.session_mode.is_workspace())
-            {
-                open_folder_browser(state, window_key, None);
-            }
+        CommandEffect::OpenFolders if state.is_workspace_session(window_key) => {
+            open_folder_browser(state, window_key, None);
         }
-        CommandEffect::OpenProblems => {
-            if state.has_workspace
-                && let Some(window) = state.windows.get_mut(window_key)
-                && window.sub.session_mode.is_workspace()
-            {
-                window.settings_panel.set_open(false);
-                window.sub.active_surface = ActiveSurface::Problems;
-                window.sub.dock.open_singleton(PaneTab::Problems);
-                window.sub.sync_visibility(&mut state.workspace);
-            }
+        CommandEffect::OpenProblems if state.is_workspace_session(window_key) => {
+            open_singleton_surface(
+                state,
+                window_key,
+                ActiveSurface::Problems,
+                PaneTab::Problems,
+                false,
+            );
         }
-        CommandEffect::OpenGlossaryBrowser => {
-            if state.has_workspace {
-                let root = state.workspace.root().to_path_buf();
-                if let Some(window) = state.windows.get_mut(window_key)
-                    && window.sub.session_mode.is_workspace()
-                {
-                    let global_dir = window
-                        .settings_panel
-                        .applied_settings()
-                        .glossary
-                        .global_dir_path();
-                    window.sub.reload_glossary_now(&root, global_dir.as_deref());
-                    window.sub.glossary_browser.open_modal();
-                }
-            }
+        CommandEffect::OpenGlossaryBrowser if state.is_workspace_session(window_key) => {
+            state.with_window_ctx(window_key, |ctx| {
+                let root = ctx.workspace.root().to_path_buf();
+                let global_dir = ctx.applied_settings().glossary.global_dir_path();
+                ctx.window
+                    .sub
+                    .reload_glossary_now(&root, global_dir.as_deref());
+                ctx.window.sub.glossary_browser.open_modal();
+            });
         }
-        CommandEffect::OpenReview => {
-            if state.has_workspace
-                && let Some(window) = state.windows.get_mut(window_key)
-                && window.sub.session_mode.is_workspace()
-            {
-                window.settings_panel.set_open(false);
-                window.sub.active_surface = ActiveSurface::Review;
-                window.sub.dock.open_singleton(PaneTab::Review);
-                window.sub.sync_visibility(&mut state.workspace);
-            }
+        CommandEffect::OpenReview if state.is_workspace_session(window_key) => {
+            open_singleton_surface(
+                state,
+                window_key,
+                ActiveSurface::Review,
+                PaneTab::Review,
+                false,
+            );
         }
-        CommandEffect::OpenSync => {
-            if state.has_workspace
-                && state
-                    .windows
-                    .get(window_key)
-                    .is_some_and(|w| w.sub.session_mode.is_workspace())
-            {
-                open_backup_section(state, window_key, tx);
-            }
+        CommandEffect::OpenSync if state.is_workspace_session(window_key) => {
+            open_backup_section(state, window_key, tx);
         }
-        CommandEffect::OpenPublish => {
-            if state.has_workspace
-                && state
-                    .windows
-                    .get(window_key)
-                    .is_some_and(|w| w.sub.session_mode.is_workspace())
-            {
-                select_sidebar_tab(state, window_key, SidebarTab::Publish, tx);
-            }
+        CommandEffect::OpenPublish if state.is_workspace_session(window_key) => {
+            select_sidebar_tab(state, window_key, SidebarTab::Publish, tx);
         }
-        CommandEffect::InsertMedia => {
-            open_insert_media_dialog(state, window_key, tx);
+        CommandEffect::InsertMedia => open_insert_media_dialog(state, window_key, tx),
+        CommandEffect::CollectMedia if state.is_workspace_session(window_key) => {
+            open_statistics_section(state, window_key, tx);
         }
-        CommandEffect::CollectMedia => {
-            if state.has_workspace
-                && state
-                    .windows
-                    .get(window_key)
-                    .is_some_and(|w| w.sub.session_mode.is_workspace())
-            {
-                open_statistics_section(state, window_key, tx);
-            }
-        }
-        CommandEffect::CleanEmptyFolders => {
-            if state.has_workspace
-                && let Some(window) = state.windows.get_mut(window_key)
-                && window.sub.session_mode.is_workspace()
-            {
-                window.sub.workspace_stats.start_clean_empty_dirs();
-            }
+        CommandEffect::CleanEmptyFolders if state.is_workspace_session(window_key) => {
+            state.with_window_mut(window_key, |w| {
+                w.sub.workspace_stats.start_clean_empty_dirs();
+            });
         }
         CommandEffect::ExportDocument => open_export_for_active(state, window_key),
-        CommandEffect::ExportSite => {
-            if state.has_workspace
-                && state
-                    .windows
-                    .get(window_key)
-                    .is_some_and(|w| w.sub.session_mode.is_workspace())
-            {
-                start_site_export(state, window_key, tx);
-            }
+        CommandEffect::ExportSite if state.is_workspace_session(window_key) => {
+            start_site_export(state, window_key, tx);
         }
-        CommandEffect::ManageSiteVisibility => {
-            if !state.has_workspace
-                || state
-                    .windows
-                    .get(window_key)
-                    .is_none_or(|w| !w.sub.session_mode.is_workspace())
-            {
-                return;
-            }
-            let root = state.workspace.root().to_path_buf();
-            let config = *state.workspace.config();
-            if let Some(window) = state.windows.get_mut(window_key)
-                && let Err(err) = window.sub.site_visibility.open_async(root, config)
-            {
-                window.sub.toasts.push_error(err, tx.clock(), Some(tx));
-            }
+        CommandEffect::ManageSiteVisibility if state.is_workspace_session(window_key) => {
+            state.with_window_ctx(window_key, |ctx| {
+                let root = ctx.workspace.root().to_path_buf();
+                let config = *ctx.workspace.config();
+                if let Err(err) = ctx.window.sub.site_visibility.open_async(root, config) {
+                    ctx.toast_error(err, tx.clock(), Some(tx));
+                }
+            });
         }
-        CommandEffect::PublishSite => {
-            if state.has_workspace
-                && state
-                    .windows
-                    .get(window_key)
-                    .is_some_and(|w| w.sub.session_mode.is_workspace())
-            {
-                open_publish_wizard(state, window_key, None);
-            }
+        CommandEffect::PublishSite if state.is_workspace_session(window_key) => {
+            open_publish_wizard(state, window_key, None);
         }
-        CommandEffect::PublishGitHubDocs => {
-            if state.has_workspace
-                && state
-                    .windows
-                    .get(window_key)
-                    .is_some_and(|w| w.sub.session_mode.is_workspace())
-            {
-                start_github_docs_publish(state, window_key);
-            }
+        CommandEffect::PublishGitHubDocs if state.is_workspace_session(window_key) => {
+            start_github_docs_publish(state, window_key);
         }
-        CommandEffect::GitHubSignIn => {
-            state.app.github.start_sign_in(None);
-        }
-        CommandEffect::GitHubCreateRepo => {
-            if !state.has_workspace
-                || state
-                    .windows
-                    .get(window_key)
-                    .is_none_or(|w| !w.sub.session_mode.is_workspace())
-            {
-                return;
-            }
+        CommandEffect::GitHubSignIn => state.app.github.start_sign_in(None),
+        CommandEffect::GitHubCreateRepo if state.is_workspace_session(window_key) => {
             let root = state.workspace.root().to_path_buf();
             let folder = crate::github_panel::folder_name(&root);
             state.app.github.open_create_repo(root, folder);
         }
         CommandEffect::Feishu(cmd) => dispatch_feishu_command(state, window_key, cmd, None, tx),
+        // Workspace-only commands invoked outside Workspace mode are deliberate no-ops.
+        CommandEffect::OpenFolders
+        | CommandEffect::OpenProblems
+        | CommandEffect::OpenGlossaryBrowser
+        | CommandEffect::OpenReview
+        | CommandEffect::OpenSync
+        | CommandEffect::OpenPublish
+        | CommandEffect::CollectMedia
+        | CommandEffect::CleanEmptyFolders
+        | CommandEffect::ExportSite
+        | CommandEffect::ManageSiteVisibility
+        | CommandEffect::PublishSite
+        | CommandEffect::PublishGitHubDocs
+        | CommandEffect::GitHubCreateRepo => {}
     }
+}
+
+fn dispatch_split_right(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    let source_info = state.with_window(window_key, |w| {
+        let current_tab = w
+            .sub
+            .dock
+            .active_tab()
+            .cloned()
+            .or_else(|| w.pane.tabs().active().map(PaneTab::Document));
+        let active_slot = w.sub.dock.active_pane;
+        let source_proj = match &current_tab {
+            Some(PaneTab::Document(id)) => w
+                .pane_id_for_slot(Some(active_slot), *id)
+                .and_then(|pid| state.workspace.document(*id)?.pane(pid))
+                .map(|p| p.projection()),
+            _ => None,
+        };
+        (active_slot, current_tab, source_proj)
+    });
+    let Some((active_slot, current_tab, source_proj)) = source_info else {
+        return;
+    };
+    let new_slot = state
+        .with_window_mut(window_key, |w| {
+            w.sub
+                .dock
+                .split_pane(active_slot, rune_kit::DockEdge::Right)
+        })
+        .flatten();
+    let Some(new_slot) = new_slot else {
+        state.toast_info(window_key, crate::i18n::tr("shell.pane_limit"), tx);
+        return;
+    };
+    if let Some(tab) = current_tab
+        && !tab.is_singleton()
+    {
+        match &tab {
+            PaneTab::Document(doc_id) => {
+                let _ = attach_document_in_slot(state, window_key, new_slot, *doc_id, source_proj);
+            }
+            PaneTab::Pdf(pdf_path) => {
+                let root = state.workspace.root().to_path_buf();
+                let budget = state.app.islands.budget.clone();
+                state.with_window_mut(window_key, |w| {
+                    w.sub
+                        .split_pdf_to_slot(active_slot, new_slot, root, pdf_path.clone(), &budget);
+                });
+            }
+            _ => {}
+        }
+        state.with_window_ctx(window_key, |ctx| {
+            if let Some(pane) = ctx.window.sub.dock.panes.get_mut(&new_slot) {
+                pane.open_tab(tab, false, None);
+            }
+            sync_active_surface_from_dock(ctx.window);
+            ctx.window.sub.sync_visibility(ctx.workspace);
+        });
+    }
+    mark_session_dirty(state, window_key);
+}
+
+const fn menu_to_command_effect(command: &MenuCommand) -> Option<CommandEffect> {
+    match command {
+        MenuCommand::Quit => Some(CommandEffect::Quit),
+        MenuCommand::OpenFolder => Some(CommandEffect::OpenFolder),
+        MenuCommand::NewFile => Some(CommandEffect::NewNote),
+        MenuCommand::PrintDocument => Some(CommandEffect::PrintDocument),
+        MenuCommand::Find => Some(CommandEffect::Find),
+        MenuCommand::ToggleSidebar => Some(CommandEffect::ToggleSidebar),
+        MenuCommand::QuickOpen => Some(CommandEffect::QuickOpen),
+        MenuCommand::SplitRight => Some(CommandEffect::SplitRight),
+        MenuCommand::FocusNextPane => Some(CommandEffect::FocusNextPane),
+        MenuCommand::ReopenClosedTab => Some(CommandEffect::ReopenClosedTab),
+        MenuCommand::ToggleNotifications => Some(CommandEffect::ToggleNotifications),
+        _ => None,
+    }
+}
+
+/// Dispatches Markdown inline/block formatting menu commands (`#492`), returning
+/// `true` when `command` was handled (always re-focusing the editor afterward).
+fn dispatch_editor_format_menu(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    command: &MenuCommand,
+    tx: &mut Tx,
+) -> bool {
+    use pica_editor::commands::InlineFormat;
+
+    let inline = match command {
+        MenuCommand::ToggleBold => Some(InlineFormat::Strong),
+        MenuCommand::ToggleItalic => Some(InlineFormat::Emphasis),
+        MenuCommand::ToggleCode => Some(InlineFormat::Code),
+        MenuCommand::ToggleStrikethrough => Some(InlineFormat::Strikethrough),
+        MenuCommand::ToggleHighlight => Some(InlineFormat::Highlight),
+        _ => None,
+    };
+    if let Some(fmt) = inline {
+        state.route(window_key, |w| {
+            let _ = w.toggle_inline(fmt);
+        });
+        tx.focus(crate::view::EDITOR_KEY, false);
+        return true;
+    }
+
+    match command {
+        MenuCommand::InsertLink => {
+            state.route(window_key, |w| {
+                let _ = w.insert_link_template();
+            });
+        }
+        MenuCommand::SetHeadingLevel(level) => {
+            let level = *level;
+            state.route(window_key, |w| {
+                let _ = w.set_heading_level(level);
+            });
+        }
+        MenuCommand::ToggleUnorderedList => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_unordered_list();
+            });
+        }
+        MenuCommand::ToggleOrderedList => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_ordered_list();
+            });
+        }
+        MenuCommand::ToggleTaskList => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_task_list();
+            });
+        }
+        MenuCommand::ToggleTaskCheckbox => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_task_at_caret();
+            });
+        }
+        MenuCommand::ToggleBlockquote => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_blockquote();
+            });
+        }
+        MenuCommand::InsertTable => {
+            state.route(window_key, |w| {
+                let _ = w.insert_table(2, 3);
+            });
+        }
+        MenuCommand::InsertCodeBlock => {
+            state.route(window_key, |w| {
+                let _ = w.insert_code_block("");
+            });
+        }
+        MenuCommand::InsertMathBlock => {
+            state.route(window_key, |w| {
+                let _ = w.insert_math_block();
+            });
+        }
+        MenuCommand::InsertHorizontalRule => {
+            state.route(window_key, |w| {
+                let _ = w.insert_horizontal_rule();
+            });
+        }
+        _ => return false,
+    }
+    tx.focus(crate::view::EDITOR_KEY, false);
+    true
 }
 
 /// Dispatches native macOS / in-window [`MenuCommand`]s into the active window.
@@ -935,24 +967,24 @@ pub(crate) fn dispatch_menu_command(
     command: MenuCommand,
     tx: &mut Tx,
 ) {
+    if let Some(effect) = menu_to_command_effect(&command) {
+        dispatch_command_effect(state, window_key, effect, tx);
+        return;
+    }
+    if dispatch_editor_format_menu(state, window_key, &command, tx) {
+        return;
+    }
+
     match command {
-        MenuCommand::Action(action_id) => {
-            dispatch_action_id(state, window_key, action_id, tx);
-        }
-        MenuCommand::OpenStatistics => {
-            open_statistics_section(state, window_key, tx);
-        }
+        MenuCommand::Action(action_id) => dispatch_action_id(state, window_key, action_id, tx),
+        MenuCommand::OpenStatistics => open_statistics_section(state, window_key, tx),
         MenuCommand::About => {
-            if let Some(window) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |window| {
                 window
                     .settings_panel
                     .set_active_section(Some(crate::settings_sections::SettingsSection::About));
-            }
+            });
             dispatch_command_effect(state, window_key, CommandEffect::Settings, tx);
-        }
-        MenuCommand::Quit => crate::window::request_workspace_quit(state, tx),
-        MenuCommand::OpenFolder => {
-            dispatch_command_effect(state, window_key, CommandEffect::OpenFolder, tx);
         }
         MenuCommand::OpenFile => {
             let key = window_key.to_owned();
@@ -963,59 +995,39 @@ pub(crate) fn dispatch_menu_command(
             tx.open_file(
                 options,
                 move |host: &mut WorkbenchState, result, tx| match result {
-                    Ok(Some(file_path)) => {
-                        open_recent_path(host, &key, &file_path, tx);
-                    }
+                    Ok(Some(file_path)) => open_recent_path(host, &key, &file_path, tx),
                     Ok(None) => {}
-                    Err(err) => {
-                        if let Some(w) = host.windows.get_mut(&key) {
-                            w.sub
-                                .toasts
-                                .push_error(err.to_string(), tx.clock(), Some(tx));
-                        }
-                    }
+                    Err(err) => host.toast_error(&key, err.to_string(), tx),
                 },
             );
         }
-        MenuCommand::OpenRecent(path) => {
-            open_recent_path(state, window_key, Path::new(&path), tx);
-        }
+        MenuCommand::OpenRecent(path) => open_recent_path(state, window_key, Path::new(&path), tx),
         MenuCommand::ClearRecents => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.session_persistence.clear_recents();
-            }
+            state.with_window_mut(window_key, |w| w.sub.session_persistence.clear_recents());
         }
-        MenuCommand::NewFile => {
-            dispatch_command_effect(state, window_key, CommandEffect::NewNote, tx);
-        }
-        MenuCommand::Save => {
-            save_active_document_with_feedback(state, window_key, tx);
-        }
-        MenuCommand::SaveAs => {
-            open_save_as_dialog(state, window_key, None, tx);
-        }
-        MenuCommand::PrintDocument => {
-            crate::native_export::print_active_surface(state, window_key, tx);
-        }
+        MenuCommand::Save => save_active_document_with_feedback(state, window_key, tx),
+        MenuCommand::SaveAs => open_save_as_dialog(state, window_key, None, tx),
         MenuCommand::RenameEntry => {
-            if let Some(window) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |window| {
                 window.sub.sidebar_collapsed = false;
                 window.sub.sidebar_tab = SidebarTab::Files;
                 window.sub.files_panel.start_rename_selected();
-            }
+            });
             tx.focus_when_shown(crate::files_panel::FILES_DIALOG_INPUT_KEY, false);
         }
         MenuCommand::CloseTab => {
-            let target = state.windows.get(window_key).and_then(|w| {
-                let slot = w.sub.dock.active_pane;
-                let tab = w
-                    .sub
-                    .dock
-                    .active_tab()
-                    .cloned()
-                    .or_else(|| w.pane.tabs().active().map(PaneTab::Document))?;
-                Some((slot, tab))
-            });
+            let target = state
+                .with_window(window_key, |w| {
+                    let slot = w.sub.dock.active_pane;
+                    let tab = w
+                        .sub
+                        .dock
+                        .active_tab()
+                        .cloned()
+                        .or_else(|| w.pane.tabs().active().map(PaneTab::Document))?;
+                    Some((slot, tab))
+                })
+                .flatten();
             if let Some((slot, tab)) = target {
                 close_pane_tab_guarded(state, window_key, slot, &tab, tx);
             }
@@ -1040,141 +1052,36 @@ pub(crate) fn dispatch_menu_command(
                 let _ = w.copy_clipboard(tx);
             });
         }
-        MenuCommand::Paste => {
-            tx.request_paste();
-        }
+        MenuCommand::Paste => tx.request_paste(),
         MenuCommand::SelectAll => {
             state.route(window_key, |w| {
                 let _ = w.select_all();
             });
         }
-        MenuCommand::ToggleBold => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Strong);
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::ToggleItalic => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Emphasis);
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::ToggleCode => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Code);
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::ToggleStrikethrough => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Strikethrough);
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::ToggleHighlight => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Highlight);
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::InsertLink => {
-            state.route(window_key, |w| {
-                let _ = w.insert_link_template();
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::SetHeadingLevel(level) => {
-            state.route(window_key, |w| {
-                let _ = w.set_heading_level(level);
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::ToggleUnorderedList => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_unordered_list();
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::ToggleOrderedList => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_ordered_list();
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::ToggleTaskList => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_task_list();
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::ToggleTaskCheckbox => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_task_at_caret();
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::ToggleBlockquote => {
-            state.route(window_key, |w| {
-                let _ = w.toggle_blockquote();
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::InsertTable => {
-            state.route(window_key, |w| {
-                let _ = w.insert_table(2, 3);
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::InsertCodeBlock => {
-            state.route(window_key, |w| {
-                let _ = w.insert_code_block("");
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::InsertMathBlock => {
-            state.route(window_key, |w| {
-                let _ = w.insert_math_block();
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::InsertHorizontalRule => {
-            state.route(window_key, |w| {
-                let _ = w.insert_horizontal_rule();
-            });
-            tx.focus(crate::view::EDITOR_KEY, false);
-        }
-        MenuCommand::Find => {
-            dispatch_command_effect(state, window_key, CommandEffect::Find, tx);
-        }
-        MenuCommand::ToggleSidebar => {
-            dispatch_command_effect(state, window_key, CommandEffect::ToggleSidebar, tx);
-        }
-        MenuCommand::QuickOpen => {
-            dispatch_command_effect(state, window_key, CommandEffect::QuickOpen, tx);
-        }
         MenuCommand::ToggleTheme => {
-            if let Some(window) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |window| {
                 let next = match window.settings_panel.draft().appearance.theme {
                     pica_settings::ThemeSetting::Dark => pica_settings::ThemeSetting::Light,
                     _ => pica_settings::ThemeSetting::Dark,
                 };
                 window.settings_panel.set_theme(next);
                 let _ = window.settings_panel.save();
-            }
+            });
         }
         MenuCommand::ZoomIn | MenuCommand::ZoomOut | MenuCommand::ZoomReset => {
-            let handled_pdf = state.windows.get_mut(window_key).is_some_and(|window| {
-                let Some(pdf) = window.sub.active_pdf_tab_mut() else {
-                    return false;
-                };
-                match command {
-                    MenuCommand::ZoomIn => pdf.zoom_in(Some(tx)),
-                    MenuCommand::ZoomOut => pdf.zoom_out(Some(tx)),
-                    _ => pdf.set_zoom(crate::pdf_viewer::PdfZoomMode::FitWidth, Some(tx)),
-                }
-                true
-            });
+            let handled_pdf = state
+                .with_window_mut(window_key, |window| {
+                    let Some(pdf) = window.sub.active_pdf_tab_mut() else {
+                        return false;
+                    };
+                    match command {
+                        MenuCommand::ZoomIn => pdf.zoom_in(Some(tx)),
+                        MenuCommand::ZoomOut => pdf.zoom_out(Some(tx)),
+                        _ => pdf.set_zoom(PdfZoomMode::FitWidth, Some(tx)),
+                    }
+                    true
+                })
+                .unwrap_or(false);
             if handled_pdf {
                 mark_session_dirty(state, window_key);
                 return;
@@ -1184,7 +1091,7 @@ pub(crate) fn dispatch_menu_command(
                 MenuCommand::ZoomOut => pica_settings::ZoomStep::Out,
                 _ => pica_settings::ZoomStep::Reset,
             };
-            if let Some(window) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |window| {
                 let current = window.settings_panel.draft().typography.font_size;
                 let next = pica_settings::zoomed_font_size(current, step);
                 window
@@ -1193,53 +1100,32 @@ pub(crate) fn dispatch_menu_command(
                     .replace_text(format!("{next}"));
                 window.settings_panel.preview_draft();
                 let _ = window.settings_panel.save();
-            }
+            });
         }
-        MenuCommand::GoBack => {
+        MenuCommand::GoBack | MenuCommand::GoForward => {
+            let is_back = matches!(command, MenuCommand::GoBack);
             let place = state
-                .windows
-                .get_mut(window_key)
-                .and_then(|w| w.sub.dock.history.back(|_| true));
+                .with_window_mut(window_key, |w| {
+                    if is_back {
+                        w.sub.dock.history.back(|_| true)
+                    } else {
+                        w.sub.dock.history.forward(|_| true)
+                    }
+                })
+                .flatten();
             if let Some(place) = place {
                 navigate_to_place(state, window_key, place, tx);
             }
-        }
-        MenuCommand::GoForward => {
-            let place = state
-                .windows
-                .get_mut(window_key)
-                .and_then(|w| w.sub.dock.history.forward(|_| true));
-            if let Some(place) = place {
-                navigate_to_place(state, window_key, place, tx);
-            }
-        }
-        MenuCommand::SplitRight => {
-            dispatch_command_effect(state, window_key, CommandEffect::SplitRight, tx);
         }
         MenuCommand::ClosePane => {
-            if let Some(active) = state
-                .windows
-                .get(window_key)
-                .map(|w| w.sub.dock.active_pane)
-            {
+            if let Some(active) = state.with_window(window_key, |w| w.sub.dock.active_pane) {
                 close_split_pane_guarded(state, window_key, active, tx);
             }
         }
-        MenuCommand::FocusNextPane => {
-            dispatch_command_effect(state, window_key, CommandEffect::FocusNextPane, tx);
-        }
-        MenuCommand::PrevTab => {
-            cycle_active_pane_tab(state, window_key, -1, tx);
-        }
-        MenuCommand::NextTab => {
-            cycle_active_pane_tab(state, window_key, 1, tx);
-        }
-        MenuCommand::ReopenClosedTab => {
-            dispatch_command_effect(state, window_key, CommandEffect::ReopenClosedTab, tx);
-        }
-        MenuCommand::ToggleNotifications => {
-            dispatch_command_effect(state, window_key, CommandEffect::ToggleNotifications, tx);
-        }
+        MenuCommand::PrevTab => cycle_active_pane_tab(state, window_key, -1, tx),
+        MenuCommand::NextTab => cycle_active_pane_tab(state, window_key, 1, tx),
+        // Already handled by `menu_to_command_effect` or `dispatch_editor_format_menu`.
+        _ => {}
     }
 }
 
@@ -1250,9 +1136,7 @@ pub(super) fn navigate_to_place(
     tx: &mut Tx,
 ) {
     use crate::dock::NavPlace;
-    if let Some(w) = state.windows.get_mut(window_key) {
-        w.sub.navigating_history = true;
-    }
+    state.with_window_mut(window_key, |w| w.sub.navigating_history = true);
     match place {
         NavPlace::Document { path, offset } => {
             if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
@@ -1265,20 +1149,45 @@ pub(super) fn navigate_to_place(
         NavPlace::Pdf { path, page } => {
             if open_workspace_path(state, window_key, &path, false, tx).is_ok()
                 && let Ok(rel) = state.workspace.resolve(&path)
-                && let Some(window) = state.windows.get_mut(window_key)
-                && let Some(pdf) = window.sub.pdf_tab_mut(window.sub.dock.active_pane, &rel)
             {
-                let _ = pdf.jump_to_page_tx(page, tx);
+                state.with_window_mut(window_key, |window| {
+                    if let Some(pdf) = window.sub.pdf_tab_mut(window.sub.dock.active_pane, &rel) {
+                        let _ = pdf.jump_to_page_tx(page, tx);
+                    }
+                });
             }
         }
         NavPlace::Resource { path } => {
             let _ = open_workspace_path(state, window_key, &path, false, tx);
         }
     }
-    if let Some(w) = state.windows.get_mut(window_key) {
-        w.sub.navigating_history = false;
-    }
+    state.with_window_mut(window_key, |w| w.sub.navigating_history = false);
 }
+
+const ACTION_EFFECT_TABLE: &[(&str, CommandEffect)] = {
+    use pica_workbench::actions;
+    &[
+        (actions::OPEN_SETTINGS_ID, CommandEffect::Settings),
+        (actions::NEW_WINDOW_ID, CommandEffect::NewWindow),
+        (actions::WORKSPACE_SEARCH_ID, CommandEffect::WorkspaceSearch),
+        (actions::INSERT_MEDIA_ID, CommandEffect::InsertMedia),
+        (actions::EXPORT_DOCUMENT_ID, CommandEffect::ExportDocument),
+        (
+            actions::SITE_TOGGLE_VISIBILITY_ID,
+            CommandEffect::ManageSiteVisibility,
+        ),
+        (actions::SITE_PUBLISH_ID, CommandEffect::PublishSite),
+        (
+            actions::SITE_PUBLISH_GITHUB_DOCS_ID,
+            CommandEffect::PublishGitHubDocs,
+        ),
+        (actions::GITHUB_SIGN_IN_ID, CommandEffect::GitHubSignIn),
+        (
+            actions::GITHUB_CREATE_REPOSITORY_ID,
+            CommandEffect::GitHubCreateRepo,
+        ),
+    ]
+};
 
 /// Dispatches any registered product action ID from `pica_workbench::actions`.
 pub(crate) fn dispatch_action_id(
@@ -1288,21 +1197,15 @@ pub(crate) fn dispatch_action_id(
     tx: &mut Tx,
 ) {
     use pica_workbench::actions;
+    if let Some(&(_, effect)) = ACTION_EFFECT_TABLE.iter().find(|&&(id, _)| id == action_id) {
+        dispatch_command_effect(state, window_key, effect, tx);
+        return;
+    }
+
     match action_id {
-        actions::OPEN_SETTINGS_ID => {
-            dispatch_command_effect(state, window_key, CommandEffect::Settings, tx);
-        }
-        actions::NEW_WINDOW_ID => {
-            dispatch_command_effect(state, window_key, CommandEffect::NewWindow, tx);
-        }
         actions::SHOW_COMMAND_PALETTE_ID => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.palette.open();
-            }
+            state.with_window_mut(window_key, |w| w.palette.open());
             tx.focus(crate::commands::QUERY_KEY, false);
-        }
-        actions::WORKSPACE_SEARCH_ID => {
-            dispatch_command_effect(state, window_key, CommandEffect::WorkspaceSearch, tx);
         }
         actions::TOGGLE_PROJECTION_ID => {
             state.route(window_key, |w| {
@@ -1328,57 +1231,32 @@ pub(crate) fn dispatch_action_id(
             });
         }
         actions::TABLE_OPERATIONS_ID => {
-            let mut inside_table = false;
-            if let Some(window) = state.windows.get_mut(window_key) {
-                if let Some(id) = window.active_document_id()
-                    && let Some(pane_id) = window.active_pane_id(id)
-                    && let Some(doc) = state.workspace.document(id)
-                    && let Some(pane) = doc.pane(pane_id)
-                {
-                    window.sub.table_menu.sync_from_pane(doc, pane);
-                }
-                if let (Some(range), Some(cell)) = (
-                    window.sub.table_menu.table_range.clone(),
-                    window.sub.table_menu.active_cell,
-                ) {
-                    window.sub.table_menu.toggle_for(range, cell);
-                    inside_table = true;
-                } else {
-                    window.sub.table_menu.close();
-                }
-            }
-            if !inside_table && let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.toasts.push_info(
-                    crate::i18n::tr("table.current_scope"),
-                    tx.clock(),
-                    Some(tx),
-                );
+            let inside_table = state
+                .with_window_ctx(window_key, |ctx| {
+                    if let Some(id) = ctx.window.active_document_id()
+                        && let Some(pane_id) = ctx.window.active_pane_id(id)
+                        && let Some(doc) = ctx.workspace.document(id)
+                        && let Some(pane) = doc.pane(pane_id)
+                    {
+                        ctx.window.sub.table_menu.sync_from_pane(doc, pane);
+                    }
+                    if let (Some(range), Some(cell)) = (
+                        ctx.window.sub.table_menu.table_range.clone(),
+                        ctx.window.sub.table_menu.active_cell,
+                    ) {
+                        ctx.window.sub.table_menu.toggle_for(range, cell);
+                        true
+                    } else {
+                        ctx.window.sub.table_menu.close();
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if !inside_table {
+                state.toast_info(window_key, crate::i18n::tr("table.current_scope"), tx);
             }
         }
-        actions::INSERT_MEDIA_ID => {
-            open_insert_media_dialog(state, window_key, tx);
-        }
-        actions::EXPORT_DOCUMENT_ID => {
-            dispatch_command_effect(state, window_key, CommandEffect::ExportDocument, tx);
-        }
-        actions::SITE_TOGGLE_VISIBILITY_ID => {
-            dispatch_command_effect(state, window_key, CommandEffect::ManageSiteVisibility, tx);
-        }
-        actions::SITE_PUBLISH_ID => {
-            dispatch_command_effect(state, window_key, CommandEffect::PublishSite, tx);
-        }
-        actions::SITE_PUBLISH_GITHUB_DOCS_ID => {
-            dispatch_command_effect(state, window_key, CommandEffect::PublishGitHubDocs, tx);
-        }
-        actions::GITHUB_SIGN_IN_ID => {
-            dispatch_command_effect(state, window_key, CommandEffect::GitHubSignIn, tx);
-        }
-        actions::GITHUB_SIGN_OUT_ID => {
-            state.app.github.sign_out();
-        }
-        actions::GITHUB_CREATE_REPOSITORY_ID => {
-            dispatch_command_effect(state, window_key, CommandEffect::GitHubCreateRepo, tx);
-        }
+        actions::GITHUB_SIGN_OUT_ID => state.app.github.sign_out(),
         other => {
             if let Some(cmd) = FeishuCommand::from_id(other) {
                 dispatch_feishu_command(state, window_key, cmd, None, tx);
@@ -1396,10 +1274,8 @@ pub(crate) fn dispatch_files_action(
 ) {
     match action {
         FilesAction::OpenFile(path) => {
-            let open_new_window = state.windows.get(window_key).is_some_and(|w| {
-                w.settings_panel.applied_settings().files.open_location
-                    == pica_settings::FileOpenLocation::NewWindow
-            });
+            let open_new_window = state.applied_settings(window_key).files.open_location
+                == pica_settings::FileOpenLocation::NewWindow;
             if open_new_window {
                 crate::window::open_workspace_window_with_path(state, Some(&path), tx);
             } else {
@@ -1410,13 +1286,13 @@ pub(crate) fn dispatch_files_action(
             let _ = open_workspace_path_interactive(state, window_key, &path, true, tx);
         }
         FilesAction::OpenSplit(path) => {
-            if let Some(window) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |window| {
                 let active = window.sub.dock.active_pane;
                 let _ = window
                     .sub
                     .dock
                     .split_pane(active, rune_kit::DockEdge::Right);
-            }
+            });
             let prefer_async = !state.isolated && !rune::is_headless();
             let _ =
                 open_workspace_path_inner(state, window_key, &path, false, prefer_async, false, tx);
@@ -1427,10 +1303,12 @@ pub(crate) fn dispatch_files_action(
         FilesAction::PlayMedia(path) => {
             if open_workspace_path(state, window_key, &path, false, tx).is_ok()
                 && let Ok(rel) = state.workspace.resolve(&path)
-                && let Some(window) = state.windows.get_mut(window_key)
-                && let Some(tab) = window.sub.resource_tabs.get_mut(&rel)
             {
-                tab.start_playback();
+                state.with_window_mut(window_key, |w| {
+                    if let Some(tab) = w.sub.resource_tabs.get_mut(&rel) {
+                        tab.start_playback();
+                    }
+                });
             }
         }
         FilesAction::OpenFolderBrowser(folder) => {
@@ -1443,17 +1321,18 @@ pub(crate) fn dispatch_files_action(
         }
         FilesAction::ExportSite => start_site_export(state, window_key, tx),
         FilesAction::CleanEmptyFolders => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.workspace_stats.start_clean_empty_dirs();
-            }
+            state.with_window_mut(window_key, |w| {
+                w.sub.workspace_stats.start_clean_empty_dirs();
+            });
         }
         FilesAction::PublishSite => open_publish_wizard(state, window_key, None),
         FilesAction::PublishGitHubDocs => start_github_docs_publish(state, window_key),
         FilesAction::ToggleSiteVisibility(_) | FilesAction::FilesMutated => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.folder_browser.refresh(&state.workspace);
-                let root = state.workspace.root().to_path_buf();
-                let stale: Vec<String> = window
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.window.sub.folder_browser.refresh(ctx.workspace);
+                let root = ctx.workspace.root().to_path_buf();
+                let stale: Vec<String> = ctx
+                    .window
                     .sub
                     .session_persistence
                     .pinned_notes(&root)
@@ -1462,12 +1341,12 @@ pub(crate) fn dispatch_files_action(
                     .cloned()
                     .collect();
                 for rel in stale {
-                    window
+                    ctx.window
                         .sub
                         .session_persistence
                         .remove_pinned_note(&root, &rel);
                 }
-            }
+            });
         }
         FilesAction::FeishuAction(action_id, target) => {
             if let Some(cmd) = FeishuCommand::from_id(action_id) {
@@ -1476,38 +1355,34 @@ pub(crate) fn dispatch_files_action(
             }
         }
         FilesAction::GitIgnoreVisibilityChanged(show) => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.session_persistence.show_gitignored = show;
-                window
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.window.sub.session_persistence.show_gitignored = show;
+                ctx.window
                     .sub
                     .folder_browser
-                    .set_show_gitignored(&state.workspace, show);
-            }
+                    .set_show_gitignored(ctx.workspace, show);
+            });
             mark_session_dirty(state, window_key);
         }
         FilesAction::Renamed { from, to, .. } => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.session_persistence.rename_pinned_note(
-                    state.workspace.root(),
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.window.sub.session_persistence.rename_pinned_note(
+                    ctx.workspace.root(),
                     &from,
                     &to,
                 );
-            }
+            });
             rebase_renamed_path(state, &from, &to);
         }
         FilesAction::ToggleStar(rel) => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.window
                     .sub
                     .session_persistence
-                    .toggle_pinned_note(state.workspace.root(), &rel);
-            }
+                    .toggle_pinned_note(ctx.workspace.root(), &rel);
+            });
         }
-        FilesAction::ShowNotice(msg) => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
-            }
-        }
+        FilesAction::ShowNotice(msg) => state.toast_info(window_key, msg, tx),
     }
 }
 
@@ -1520,55 +1395,49 @@ pub(crate) fn dispatch_folder_action(
 ) {
     match action {
         FolderAction::OpenFolder(folder) => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.window
                     .sub
                     .folder_browser
-                    .open_folder(&state.workspace, &folder);
-            }
+                    .open_folder(ctx.workspace, &folder);
+            });
         }
         FolderAction::OpenFile { path, preview } => {
             let open_new_window = !preview
-                && state.windows.get(window_key).is_some_and(|w| {
-                    w.settings_panel.applied_settings().files.open_location
-                        == pica_settings::FileOpenLocation::NewWindow
-                });
+                && state.applied_settings(window_key).files.open_location
+                    == pica_settings::FileOpenLocation::NewWindow;
             if open_new_window {
                 crate::window::open_workspace_window_with_path(state, Some(&path), tx);
                 return;
             }
-            let folder = state
-                .windows
-                .get(window_key)
-                .map(|w| w.sub.folder_browser.folder.clone())
-                .unwrap_or_default();
-            if let Some(window) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |window| {
+                let folder = window.sub.folder_browser.folder.clone();
                 window.sub.return_origin = Some(ReturnOrigin::Folder { folder });
-            }
+            });
             let _ = open_workspace_path_interactive(state, window_key, &path, preview, tx);
         }
         FolderAction::NewNoteInFolder(folder) => {
             let dir = (!folder.is_empty())
                 .then(|| state.workspace.resolve(&folder).ok())
                 .flatten();
-            if let Some(window) = state.windows.get_mut(window_key) {
+            state.with_window_mut(window_key, |window| {
                 window.sub.sidebar_collapsed = false;
                 window.sub.sidebar_tab = SidebarTab::Files;
                 window
                     .sub
                     .files_panel
                     .start_create(crate::files_panel::CreateKind::MarkdownFile, dir);
-            }
+            });
             tx.focus_when_shown(crate::files_panel::FILES_DIALOG_INPUT_KEY, false);
         }
         FolderAction::ToggleGitIgnored => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                let next = !window.sub.folder_browser.show_gitignored;
-                window
+            state.with_window_ctx(window_key, |ctx| {
+                let next = !ctx.window.sub.folder_browser.show_gitignored;
+                ctx.window
                     .sub
                     .folder_browser
-                    .set_show_gitignored(&state.workspace, next);
-            }
+                    .set_show_gitignored(ctx.workspace, next);
+            });
         }
     }
 }
@@ -1580,21 +1449,19 @@ pub(crate) fn dispatch_quick_open_action(
     action: QuickOpenAction,
     tx: &mut Tx,
 ) {
-    if let Some(window) = state.windows.get_mut(window_key) {
-        window.sub.quick_open.close();
-    }
+    state.with_window_mut(window_key, |w| w.sub.quick_open.close());
     match action {
         QuickOpenAction::OpenPath(path) => {
             let _ = open_workspace_path_interactive(state, window_key, &path, false, tx);
         }
         QuickOpenAction::SearchWorkspace(query) => {
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.search_open = true;
-                window.sub.sidebar_collapsed = false;
-                window.sub.sidebar_tab = SidebarTab::Search;
-                window.search_host.search_mut().set_query(query);
-                window.search_host.schedule_search(&state.workspace);
-            }
+            state.with_window_ctx(window_key, |ctx| {
+                ctx.window.search_open = true;
+                ctx.window.sub.sidebar_collapsed = false;
+                ctx.window.sub.sidebar_tab = SidebarTab::Search;
+                ctx.window.search_host.search_mut().set_query(query);
+                ctx.window.search_host.schedule_search(ctx.workspace);
+            });
             tx.focus(crate::workspace_search::SEARCH_FIELD_KEY, false);
         }
     }
@@ -1611,43 +1478,30 @@ pub(crate) fn dispatch_pdf_action(
         PdfAction::OpenExternalUrl(url) => {
             let _ = tx.open_url(&url);
         }
-        PdfAction::CopyText(content) => {
-            tx.copy(content);
-        }
+        PdfAction::CopyText(content) => tx.copy(content),
         PdfAction::InsertPageLink { path, page } => {
             let mut inserted = false;
-            if let Some(active_id) = state
-                .windows
-                .get(window_key)
-                .and_then(|w| w.pane.tabs().active())
+            if let Some(active_id) = state.active_doc_id(window_key)
                 && let Some(from) = state.workspace.document_path(active_id).cloned()
                 && from.is_markdown()
+                && let Some(link) =
+                    pica_workbench::links::relative_pdf_link(&from, &path, page, path.file_name())
             {
-                let name = path.file_name();
-                if let Some(link) =
-                    pica_workbench::links::relative_pdf_link(&from, &path, page, name)
-                {
-                    state.route(window_key, |w| {
-                        inserted = w.insert_text(&link);
-                    });
-                }
+                state.route(window_key, |w| {
+                    inserted = w.insert_text(&link);
+                });
             }
-            if let Some(window) = state.windows.get_mut(window_key) {
-                if inserted {
-                    let msg = crate::i18n::tr_fmt!("shell.pdf_link_inserted", page => page);
-                    window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
-                } else {
-                    window.sub.toasts.push_warning(
-                        crate::i18n::tr("shell.pdf_link_no_note"),
-                        tx.clock(),
-                        Some(tx),
-                    );
-                }
+            if inserted {
+                state.toast_info(
+                    window_key,
+                    crate::i18n::tr_fmt!("shell.pdf_link_inserted", page => page),
+                    tx,
+                );
+            } else {
+                state.toast_warning(window_key, crate::i18n::tr("shell.pdf_link_no_note"), tx);
             }
         }
-        PdfAction::JumpedToPage(_) => {
-            mark_session_dirty(state, window_key);
-        }
+        PdfAction::JumpedToPage(_) => mark_session_dirty(state, window_key),
         PdfAction::RetryLoad => {}
     }
 }
@@ -1664,12 +1518,8 @@ pub(crate) fn dispatch_resource_action(
             let _ = open_workspace_path(state, window_key, path.as_str(), false, tx);
         }
         ResourceAction::ReopenAsText(path) => {
-            if let Err(err) = open_source_text_path(state, window_key, &path, false, tx)
-                && let Some(w) = state.windows.get_mut(window_key)
-            {
-                w.sub
-                    .toasts
-                    .push_error(err.to_string(), tx.clock(), Some(tx));
+            if let Err(err) = open_source_text_path(state, window_key, &path, false, tx) {
+                state.toast_error(window_key, err.to_string(), tx);
             }
         }
         ResourceAction::OpenExternally(abs) => {
@@ -1700,18 +1550,18 @@ pub(crate) fn open_source_text_path(
     state.route(window_key, |window| {
         window.set_projection(pica_editor::ProjectionPolicy::RawSource);
     });
-    if let Some(window) = state.windows.get_mut(window_key) {
-        window.sub.resource_tabs.remove(resolved);
-        for pane in window.sub.dock.panes.values_mut() {
+    state.with_window_ctx(window_key, |ctx| {
+        ctx.window.sub.resource_tabs.remove(resolved);
+        for pane in ctx.window.sub.dock.panes.values_mut() {
             pane.close_tab(&PaneTab::Resource(resolved.clone()));
         }
-        window.settings_panel.set_open(false);
-        window.sub.active_surface = ActiveSurface::Document;
-        if let Some(pane) = window.sub.dock.active_mut() {
+        ctx.window.settings_panel.set_open(false);
+        ctx.window.sub.active_surface = ActiveSurface::Document;
+        if let Some(pane) = ctx.window.sub.dock.active_mut() {
             pane.open_tab(PaneTab::Document(id), preview, None);
         }
-        if !window.sub.navigating_history {
-            window
+        if !ctx.window.sub.navigating_history {
+            ctx.window
                 .sub
                 .dock
                 .history
@@ -1720,23 +1570,24 @@ pub(crate) fn open_source_text_path(
                     offset: 0,
                 });
         }
-        window
+        ctx.window
             .sub
             .session_persistence
-            .record_recent(abs, pica_settings::RecentKind::File);
-        window
+            .record_recent(abs, RecentKind::File);
+        ctx.window
             .sub
             .files_panel
-            .follow_active(Some(resolved), &state.workspace);
-        window
+            .follow_active(Some(resolved), ctx.workspace);
+        ctx.window
             .sub
             .problems
-            .set_active_document(Some(id), &state.workspace);
-        window
-            .settings_panel
-            .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
-        window.sub.sync_visibility(&mut state.workspace);
-    }
+            .set_active_document(Some(id), ctx.workspace);
+        ctx.window.settings_panel.persist_layout(
+            ctx.window.sub.sidebar_width,
+            ctx.window.sub.sidebar_collapsed,
+        );
+        ctx.window.sub.sync_visibility(ctx.workspace);
+    });
     tx.focus(crate::view::EDITOR_KEY, false);
     Ok(())
 }
@@ -1748,57 +1599,58 @@ pub(crate) fn open_code_lang_popover_at_caret(
     window_key: &str,
     tx: &mut Tx,
 ) {
-    let found = state.windows.get(window_key).and_then(|w| {
-        let doc_id = w.pane.tabs().active()?;
-        let pid = w.active_pane_id(doc_id)?;
-        let doc = state.workspace.document(doc_id)?;
-        let pane = doc.pane(pid)?;
-        if pane.projection().is_read_only() {
-            return None;
-        }
-        let head = pane.selections().primary().head;
-        let block_index = doc.syntax().top_level_index_at(head)?;
-        let block_node = doc.syntax().top_level_block(block_index)?;
-        let block_start = block_node.range().start.get();
-        // Walk down to the innermost FencedCodeBlock covering `head`.
-        let mut cur = block_node;
-        let mut fence_node = None;
-        loop {
-            if cur.kind() == pica_markdown::SyntaxKind::FencedCodeBlock {
-                fence_node = Some(cur.clone());
+    let found = state
+        .with_window(window_key, |w| {
+            let doc_id = w.pane.tabs().active()?;
+            let pid = w.active_pane_id(doc_id)?;
+            let doc = state.workspace.document(doc_id)?;
+            let pane = doc.pane(pid)?;
+            if pane.projection().is_read_only() {
+                return None;
             }
-            let next = cur
+            let head = pane.selections().primary().head;
+            let block_index = doc.syntax().top_level_index_at(head)?;
+            let block_node = doc.syntax().top_level_block(block_index)?;
+            let block_start = block_node.range().start.get();
+            let mut cur = block_node;
+            let mut fence_node = None;
+            loop {
+                if cur.kind() == pica_markdown::SyntaxKind::FencedCodeBlock {
+                    fence_node = Some(cur.clone());
+                }
+                let next = cur
+                    .child_nodes()
+                    .find(|c| c.range().start <= head && head <= c.range().end);
+                match next {
+                    Some(n) => cur = n,
+                    None => break,
+                }
+            }
+            let fence = fence_node?;
+            let rel_offset = fence.range().start.get().saturating_sub(block_start);
+            let current_language = fence
                 .child_nodes()
-                .find(|c| c.range().start <= head && head <= c.range().end);
-            match next {
-                Some(n) => cur = n,
-                None => break,
-            }
-        }
-        let fence = fence_node?;
-        let rel_offset = fence.range().start.get().saturating_sub(block_start);
-        let current_language = fence
-            .child_nodes()
-            .find(|c| c.kind() == pica_markdown::SyntaxKind::InfoString)
-            .map(|ci| {
-                use pica_buffer::TextSource as _;
-                let raw = doc.text().slice(ci.range());
-                raw.split_whitespace().next().unwrap_or("").to_owned()
-            })
-            .unwrap_or_default();
-        Some((doc_id, block_index, rel_offset, current_language))
-    });
-    if let Some((doc_id, block_index, rel_offset, current_language)) = found
-        && let Some(w) = state.windows.get_mut(window_key)
-    {
-        w.sub.code_lang_popover = Some(CodeLanguagePopover {
-            doc_id,
-            block_index,
-            rel_offset,
-            anchor_key: crate::view::EDITOR_KEY.to_owned(),
-            current_language,
-            filter: rune::TextEdit::default(),
+                .find(|c| c.kind() == pica_markdown::SyntaxKind::InfoString)
+                .map(|ci| {
+                    use pica_buffer::TextSource as _;
+                    let raw = doc.text().slice(ci.range());
+                    raw.split_whitespace().next().unwrap_or("").to_owned()
+                })
+                .unwrap_or_default();
+            Some((doc_id, block_index, rel_offset, current_language))
+        })
+        .flatten();
+    if let Some((doc_id, block_index, rel_offset, current_language)) = found {
+        state.with_window_mut(window_key, |w| {
+            w.sub.code_lang_popover = Some(CodeLanguagePopover {
+                doc_id,
+                block_index,
+                rel_offset,
+                anchor_key: crate::view::EDITOR_KEY.to_owned(),
+                current_language,
+                filter: rune::TextEdit::default(),
+            });
+            tx.focus("code-lang-filter-input", false);
         });
-        tx.focus("code-lang-filter-input", false);
     }
 }
