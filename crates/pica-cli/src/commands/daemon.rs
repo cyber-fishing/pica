@@ -1,15 +1,14 @@
 //! Persistent background workspace daemon (`pica daemon start|status|stop|serve`).
 //!
-//! Keeps warm [`WorkspaceSession`]s, parsed [`SyntaxTree`]s, [`WorkspaceIndex`]es,
-//! and native file watchers in memory over the current-user `daemon` IPC endpoint
+//! Keeps warm [`WorkspaceSession`]s, parsed CSTs, [`WorkspaceIndex`]es, and
+//! native file watchers in memory over the current-user `daemon` IPC endpoint
 //! (`daemon.sock` on Unix, authenticated `127.0.0.1` loopback on Windows) so
 //! consecutive `pica doc search` / `pica doc outline` / `pica doc ...` commands
-//! execute without cold-scanning disk.
+//! execute without cold-scanning disk while sharing the exact `pica-mcp` pure
+//! outline and structured-search engines.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::fs;
 use std::io::Write;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -18,21 +17,18 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pica_buffer::{BufferOffset, Rope, TextSource};
-use pica_editor::{FindOptions, FindState};
 use pica_ipc::{ClientKind, Endpoint, IpcClient, IpcError, Request, Response, SingleInstance};
-use pica_markdown::cst::{child_of_kind, link_target, text_without_prefixes};
-use pica_markdown::{
-    DialectFlags, OutlineItem, RedElement, RedNode, SyntaxKind, SyntaxTree, outline,
-};
-use pica_mcp::{McpServer, ServerConfig, WriteMode};
+use pica_mcp::{McpServer, ParsedSearchDoc, ServerConfig, WriteMode, search_structured_in_memory};
 use pica_workspace::{
-    FileChanges, WorkspaceConfig, WorkspaceIndex, WorkspacePath, WorkspaceSession,
+    DiskState, FileChanges, WorkspaceConfig, WorkspaceIndex, WorkspacePath, WorkspaceSession,
 };
 use serde_json::{Value, json};
 
 use crate::cli::{DaemonAction, DaemonArgs, ModeArg};
 use crate::commands::Outcome;
+pub(crate) use crate::commands::control::{
+    canonical_dir, resolve_endpoint as resolve_base_endpoint,
+};
 use crate::error::CliError;
 use crate::output::write_json_pretty;
 
@@ -41,19 +37,6 @@ const MAX_WARM_BYTES: usize = 64 << 20;
 const MAX_DAEMON_EVENTS: usize = 256;
 const STARTUP_WAIT: Duration = Duration::from_secs(5);
 const STOP_WAIT: Duration = Duration::from_secs(3);
-
-/// Resolves the user's base IPC directory (`--ipc-dir`, `PICA_IPC_DIR`, or `Endpoint::user()`).
-pub(crate) fn resolve_base_endpoint(ipc_dir: Option<&Path>) -> Result<Endpoint, CliError> {
-    if let Some(dir) = ipc_dir {
-        return Ok(Endpoint::new(dir.to_path_buf()));
-    }
-    if let Some(env_dir) = std::env::var_os("PICA_IPC_DIR")
-        && !env_dir.is_empty()
-    {
-        return Ok(Endpoint::new(PathBuf::from(env_dir)));
-    }
-    Endpoint::user().map_err(CliError::Ipc)
-}
 
 /// Resolves the background daemon endpoint (`daemon.*` inside the private IPC dir).
 pub(crate) fn resolve_daemon_endpoint(ipc_dir: Option<&Path>) -> Result<Endpoint, CliError> {
@@ -100,10 +83,6 @@ pub fn run(args: &DaemonArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
             run_serve(args.ipc_dir.as_deref(), workspace.as_deref())
         }
     }
-}
-
-fn canonical_dir(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn run_start(
@@ -616,25 +595,11 @@ struct DaemonEvent {
     payload: Value,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct FileStamp {
-    modified: Option<SystemTime>,
-    len: u64,
-}
-
-struct WarmDoc {
-    rope: Rope,
-    syntax: SyntaxTree,
-    headings: Vec<OutlineItem>,
-    sections: Vec<Range<BufferOffset>>,
-    stamp: Option<FileStamp>,
-}
-
 struct WarmWorkspace {
     root: PathBuf,
     mcp: McpServer,
     index: WorkspaceIndex,
-    cached_docs: BTreeMap<WorkspacePath, WarmDoc>,
+    cached_docs: BTreeMap<WorkspacePath, ParsedSearchDoc>,
     cached_bytes: usize,
     events: VecDeque<DaemonEvent>,
     latest_seq: u64,
@@ -648,6 +613,7 @@ impl WarmWorkspace {
             session,
             ServerConfig {
                 mode: WriteMode::AutoApply,
+                max_cached_documents: MAX_WARM_DOCS,
                 ..ServerConfig::default()
             },
         );
@@ -677,62 +643,36 @@ impl WarmWorkspace {
     }
 
     fn refresh_cached_doc(&mut self, path: &WorkspacePath) {
-        let full = self.root.join(path.as_str());
-        let stamp = fs::metadata(&full).ok().map(|m| FileStamp {
-            modified: m.modified().ok(),
-            len: m.len(),
-        });
-        let raw = if let Some(id) = self.mcp.workspace().find_open(path)
-            && let Some(doc) = self.mcp.workspace().document(id)
-        {
-            let rope = doc.text().clone();
-            let syntax = doc.syntax().clone();
-            let headings = outline(&syntax, &rope);
-            let secs = compute_section_ranges(&headings, rope.end());
-            let bytes = rope.len();
+        let existing = self.mcp.workspace().find_open(path);
+        let opened = match self.mcp.workspace_mut().open_document(path) {
+            Ok(id) => match self.mcp.workspace_mut().reconcile_with_disk(id) {
+                Ok(DiskState::Unchanged | DiskState::Diverged) => Some(id),
+                Ok(DiskState::Reloaded(fresh)) => Some(fresh),
+                Err(_) => {
+                    let _ = self.mcp.workspace_mut().close_document(id);
+                    None
+                }
+            },
+            Err(_) => {
+                if let Some(id) = existing {
+                    let _ = self.mcp.workspace_mut().close_document(id);
+                }
+                None
+            }
+        };
+        let Some(doc) = opened.and_then(|id| self.mcp.workspace().document(id)) else {
             if let Some(old) = self.cached_docs.remove(path) {
                 self.cached_bytes = self.cached_bytes.saturating_sub(old.rope.len());
             }
-            self.cached_bytes = self.cached_bytes.saturating_add(bytes);
-            self.cached_docs.insert(
-                path.clone(),
-                WarmDoc {
-                    rope,
-                    syntax,
-                    headings,
-                    sections: secs,
-                    stamp,
-                },
-            );
             return;
-        } else {
-            let Ok(raw) = fs::read_to_string(&full) else {
-                if let Some(old) = self.cached_docs.remove(path) {
-                    self.cached_bytes = self.cached_bytes.saturating_sub(old.rope.len());
-                }
-                return;
-            };
-            raw
         };
-        let rope = Rope::from(raw.as_str());
-        let syntax = SyntaxTree::parse(&rope, DialectFlags::pica());
-        let headings = outline(&syntax, &rope);
-        let secs = compute_section_ranges(&headings, rope.end());
-        let bytes = rope.len();
+        let parsed = ParsedSearchDoc::from_parts(doc.text().clone(), doc.syntax().clone());
+        let bytes = parsed.rope.len();
         if let Some(old) = self.cached_docs.remove(path) {
             self.cached_bytes = self.cached_bytes.saturating_sub(old.rope.len());
         }
         self.cached_bytes = self.cached_bytes.saturating_add(bytes);
-        self.cached_docs.insert(
-            path.clone(),
-            WarmDoc {
-                rope,
-                syntax,
-                headings,
-                sections: secs,
-                stamp,
-            },
-        );
+        self.cached_docs.insert(path.clone(), parsed);
     }
 
     fn push_event(&mut self, event_name: &str, extra: Value) {
@@ -796,22 +736,29 @@ impl WarmWorkspace {
         client: &str,
         mode: Option<&str>,
     ) -> Response {
-        // Hot warm-memory fast paths for search & outline (zero cold disk scan!).
+        // Hot warm-memory fast path for structured search delegating directly to
+        // `pica-mcp`'s shared pure search & enrichment implementation.
         if command == "workspace_search_structured" && self.cached_docs.len() == self.index.len() {
-            match self.fast_structured_search(&args) {
-                Ok(data) => return Response::CommandResult { data },
-                Err((code, message)) => return Response::Error { code, message },
-            }
-        }
-        if command == "doc_outline"
-            && let Some(path_str) = args.get("path").and_then(Value::as_str)
-            && let Ok(rel) = self.mcp.workspace().resolve(path_str)
-            && let Some(data) = self.fast_doc_outline(&rel)
-        {
-            return Response::CommandResult { data };
+            return match search_structured_in_memory(
+                &self.root,
+                &self.cached_docs,
+                &self.index.skipped,
+                &args,
+            ) {
+                Ok(mut data) => {
+                    if let Some(obj) = data.as_object_mut() {
+                        obj.insert("cached".to_owned(), Value::Bool(true));
+                    }
+                    Response::CommandResult { data }
+                }
+                Err(failure) => Response::Error {
+                    code: failure.code.as_str().to_owned(),
+                    message: failure.message,
+                },
+            };
         }
 
-        let effective_mode = mode.and_then(parse_write_mode);
+        let effective_mode = mode.and_then(WriteMode::parse);
         let is_dry_run = args
             .get("dry_run")
             .and_then(Value::as_bool)
@@ -846,7 +793,15 @@ impl WarmWorkspace {
             .mcp
             .execute_command(client, command, args, effective_mode)
         {
-            Ok(data) => {
+            Ok(mut data) => {
+                if command == "doc_outline"
+                    && let Some(ref p) = affected_path
+                    && let Ok(rel) = self.mcp.workspace().resolve(p)
+                    && self.cached_docs.contains_key(&rel)
+                    && let Some(obj) = data.as_object_mut()
+                {
+                    obj.insert("cached".to_owned(), Value::Bool(true));
+                }
                 if !is_dry_run && is_write_command(command) {
                     if command == "doc_rename" {
                         let snapshot = self.mcp.workspace().snapshot();
@@ -887,185 +842,6 @@ impl WarmWorkspace {
             },
         }
     }
-
-    fn fast_doc_outline(&mut self, path: &WorkspacePath) -> Option<Value> {
-        // Refresh this single file if disk metadata changed (1 stat syscall, ~5us).
-        let full = self.root.join(path.as_str());
-        let current_stamp = fs::metadata(&full).ok().map(|m| FileStamp {
-            modified: m.modified().ok(),
-            len: m.len(),
-        });
-        let needs_refresh = self
-            .cached_docs
-            .get(path)
-            .is_none_or(|doc| doc.stamp != current_stamp);
-        if needs_refresh {
-            self.refresh_cached_doc(path);
-        }
-        let doc = self.cached_docs.get(path)?;
-        let headings: Vec<Value> = doc
-            .headings
-            .iter()
-            .zip(&doc.sections)
-            .map(|(h, sec)| {
-                let start_line =
-                    u64::from(doc.rope.offset_to_point(h.range.start).row).saturating_add(1);
-                let end_line = if sec.end > sec.start {
-                    u64::from(doc.rope.offset_to_point(sec.end.saturating_sub(1)).row)
-                        .saturating_add(1)
-                } else {
-                    start_line
-                };
-                json!({
-                    "level": h.level,
-                    "text": h.title,
-                    "slug": h.slug,
-                    "range": { "start": h.range.start.get(), "end": h.range.end.get() },
-                    "section_range": { "start": sec.start.get(), "end": sec.end.get() },
-                    "line": start_line,
-                    "end_line": end_line,
-                })
-            })
-            .collect();
-        Some(json!({
-            "path": path.as_str(),
-            "headings": headings,
-            "cached": true,
-        }))
-    }
-
-    fn fast_structured_search(&self, args: &Value) -> Result<Value, (String, String)> {
-        let query = args
-            .get("query")
-            .and_then(Value::as_str)
-            .ok_or_else(|| ("invalid_argument".to_owned(), "missing query".to_owned()))?;
-        let regex = args.get("regex").and_then(Value::as_bool).unwrap_or(false);
-        let case_sensitive = args
-            .get("case_sensitive")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let whole_word = args
-            .get("whole_word")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(30);
-        if !(1..=200).contains(&limit) {
-            return Err((
-                "invalid_argument".to_owned(),
-                "limit must be between 1 and 200".to_owned(),
-            ));
-        }
-        let limit_usize = usize::try_from(limit).unwrap_or(200);
-
-        let mut finder = FindState::new();
-        finder
-            .set_query(
-                query,
-                FindOptions {
-                    case_sensitive,
-                    whole_word,
-                    regex,
-                },
-            )
-            .map_err(|err| ("invalid_argument".to_owned(), err.to_string()))?;
-        let job = finder.job();
-
-        let mut hits = Vec::new();
-        let mut truncated = false;
-        let mut section_img_cache: HashMap<(String, usize, usize), Vec<Value>> = HashMap::new();
-
-        'docs: for (path, doc) in &self.cached_docs {
-            let mut stop = false;
-            job.visit_matches(
-                &doc.rope,
-                || false,
-                |range| {
-                    if hits.len() >= limit_usize {
-                        truncated = true;
-                        stop = true;
-                        return false;
-                    }
-                    let line_row = doc.rope.offset_to_point(range.start).row;
-                    let line_range = doc
-                        .rope
-                        .line_range(line_row)
-                        .unwrap_or_else(|| range.clone());
-                    let preview = doc
-                        .rope
-                        .slice(line_range)
-                        .trim_end_matches(['\r', '\n'])
-                        .chars()
-                        .take(200)
-                        .collect::<String>();
-
-                    let chain = warm_heading_chain(&doc.headings, &doc.sections, range.start);
-                    let heading_path: Vec<String> = chain.iter().map(|h| h.title.clone()).collect();
-                    let section_slug = chain.last().map(|h| h.slug.clone());
-                    let sec_range = doc
-                        .headings
-                        .iter()
-                        .zip(&doc.sections)
-                        .rfind(|(h, s)| h.range.start <= range.start && range.start < s.end)
-                        .map(|(_, s)| s.clone())
-                        .unwrap_or_else(|| BufferOffset::ZERO..doc.rope.end());
-                    let block_kind = doc
-                        .syntax
-                        .top_level_index_at(range.start)
-                        .and_then(|idx| doc.syntax.top_level_block(idx))
-                        .map_or("block", |b| warm_block_label(b.kind()));
-                    let img_key = (
-                        path.as_str().to_owned(),
-                        sec_range.start.get(),
-                        sec_range.end.get(),
-                    );
-                    let section_images = section_img_cache
-                        .entry(img_key)
-                        .or_insert_with(|| {
-                            collect_warm_section_images(&doc.rope, &doc.syntax, &sec_range)
-                        })
-                        .clone();
-
-                    hits.push(json!({
-                        "path": path.as_str(),
-                        "line": u64::from(line_row) + 1,
-                        "range": { "start": range.start.get(), "end": range.end.get() },
-                        "preview": preview,
-                        "heading_path": heading_path,
-                        "section_slug": section_slug,
-                        "block_kind": block_kind,
-                        "section_images": section_images,
-                    }));
-                    true
-                },
-            );
-            if stop {
-                break 'docs;
-            }
-        }
-
-        let skipped: Vec<&str> = self
-            .index
-            .skipped
-            .iter()
-            .map(WorkspacePath::as_str)
-            .collect();
-        Ok(json!({
-            "hits": hits,
-            "truncated": truncated,
-            "skipped": skipped,
-            "cached": true,
-        }))
-    }
-}
-
-fn parse_write_mode(raw: &str) -> Option<WriteMode> {
-    match raw {
-        "read-only" | "read_only" => Some(WriteMode::ReadOnly),
-        "inline-review" | "inline_review" => Some(WriteMode::InlineReview),
-        "review-required" | "review_required" => Some(WriteMode::ReviewRequired),
-        "auto-apply" | "auto_apply" => Some(WriteMode::AutoApply),
-        _ => None,
-    }
 }
 
 fn is_write_command(command: &str) -> bool {
@@ -1081,143 +857,4 @@ fn is_write_command(command: &str) -> bool {
             | "doc_rename"
             | "workspace_apply_safe_fixes"
     )
-}
-
-fn compute_section_ranges(
-    items: &[OutlineItem],
-    document_end: BufferOffset,
-) -> Vec<Range<BufferOffset>> {
-    let mut ends = vec![document_end; items.len()];
-    let mut open: Vec<(usize, u8)> = Vec::new();
-    for (idx, item) in items.iter().enumerate() {
-        while let Some(&(top, level)) = open.last() {
-            if level < item.level {
-                break;
-            }
-            if let Some(end) = ends.get_mut(top) {
-                *end = item.range.start;
-            }
-            open.pop();
-        }
-        open.push((idx, item.level));
-    }
-    items
-        .iter()
-        .zip(ends)
-        .map(|(item, end)| item.range.start..end)
-        .collect()
-}
-
-fn warm_heading_chain<'a>(
-    items: &'a [OutlineItem],
-    secs: &[Range<BufferOffset>],
-    offset: BufferOffset,
-) -> Vec<&'a OutlineItem> {
-    let mut chain: Vec<&OutlineItem> = Vec::new();
-    for (item, sec) in items.iter().zip(secs) {
-        if item.range.start <= offset && offset < sec.end {
-            while let Some(last) = chain.last() {
-                if last.level >= item.level {
-                    chain.pop();
-                } else {
-                    break;
-                }
-            }
-            chain.push(item);
-        }
-    }
-    chain
-}
-
-fn warm_block_label(kind: SyntaxKind) -> &'static str {
-    match kind {
-        SyntaxKind::Heading => "heading",
-        SyntaxKind::Paragraph => "paragraph",
-        SyntaxKind::List | SyntaxKind::ListItem => "list",
-        SyntaxKind::Table => "table",
-        SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock => "code_block",
-        SyntaxKind::BlockQuote => "quote",
-        SyntaxKind::Callout => "callout",
-        SyntaxKind::MathBlock => "math_block",
-        SyntaxKind::FootnoteDefinition => "footnote",
-        SyntaxKind::Frontmatter => "frontmatter",
-        SyntaxKind::HtmlBlock => "html_block",
-        SyntaxKind::ThematicBreak => "thematic_break",
-        SyntaxKind::LinkReferenceDefinition => "link_definition",
-        SyntaxKind::BlankLines => "blank",
-        _ => "block",
-    }
-}
-
-fn collect_warm_section_images(
-    text: &Rope,
-    syntax: &SyntaxTree,
-    range: &Range<BufferOffset>,
-) -> Vec<Value> {
-    let mut out = Vec::new();
-    for block in syntax.root().child_nodes() {
-        let br = block.range();
-        if br.end <= range.start || br.start >= range.end {
-            continue;
-        }
-        walk_warm_images(text, syntax, &block, range, &mut out);
-    }
-    out
-}
-
-fn walk_warm_images(
-    text: &Rope,
-    syntax: &SyntaxTree,
-    node: &RedNode,
-    clip: &Range<BufferOffset>,
-    out: &mut Vec<Value>,
-) {
-    let nr = node.range();
-    if nr.end <= clip.start || nr.start >= clip.end {
-        return;
-    }
-    let effective = if node.kind() == SyntaxKind::InlineContent {
-        syntax.inline(text, node)
-    } else {
-        node.clone()
-    };
-    match effective.kind() {
-        SyntaxKind::Image => {
-            if let Some(target) = link_target(text, syntax, &effective)
-                && !target.destination.is_empty()
-            {
-                let alt = child_of_kind(&effective, SyntaxKind::LinkText)
-                    .map(|lt| {
-                        let s = text_without_prefixes(text, &lt);
-                        s.strip_prefix('[')
-                            .and_then(|x| x.strip_suffix(']'))
-                            .unwrap_or(&s)
-                            .trim()
-                            .to_owned()
-                    })
-                    .unwrap_or_default();
-                out.push(json!({
-                    "kind": "image",
-                    "alt": alt,
-                    "src": target.destination,
-                    "range": {
-                        "start": effective.range().start.get(),
-                        "end": effective.range().end.get(),
-                    },
-                }));
-            }
-            return;
-        }
-        SyntaxKind::FencedCodeBlock
-        | SyntaxKind::IndentedCodeBlock
-        | SyntaxKind::CodeSpan
-        | SyntaxKind::MathBlock
-        | SyntaxKind::InlineMath => return,
-        _ => {}
-    }
-    for child in effective.children() {
-        if let RedElement::Node(child_node) = child {
-            walk_warm_images(text, syntax, &child_node, clip, out);
-        }
-    }
 }

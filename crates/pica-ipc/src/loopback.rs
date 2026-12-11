@@ -1,62 +1,75 @@
 //! Local loopback TCP transport (`127.0.0.1:<ephemeral-port>`) with a
 //! per-user discovery file and per-instance random handshake token.
-//!
-//! Used directly on Windows as the primary [`crate::SingleInstance`] /
-//! [`crate::IpcClient`] transport, and compiled on all platforms so the full
-//! protocol, single-instance lock, and token-authentication test suite runs
-//! everywhere without `unsafe` code.
 
 use std::collections::hash_map::RandomState;
+use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::hash::{BuildHasher, Hasher};
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::deadline::DeadlineReader;
-use crate::protocol::{ClientKind, Handshake, LEGACY_VERSION, PROTOCOL_VERSION, Request, Response};
+use crate::framing::{FramedConnection, FramedStream};
+use crate::protocol::{ClientKind, Handshake, PROTOCOL_VERSION, Request, Response};
+use crate::redaction::{REDACTED_PLACEHOLDER, Redacted, constant_time_str_eq};
 use crate::transport::{
-    Endpoint, FRAME_TIMEOUT, IpcError, MAX_HANDSHAKE_BYTES, MAX_MESSAGE_BYTES, REQUEST_TIMEOUT,
+    Endpoint, FRAME_TIMEOUT, IpcError, MAX_HANDSHAKE_BYTES, prepare_private_directory,
 };
-use crate::{read_json, write_json};
 
 const DISCOVERY_VERSION: u32 = 1;
 const TOKEN_BYTES: usize = 32;
 
-/// Discovery payload persisted to `<name>.ipc.json` inside the private user
-/// IPC directory.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DiscoveryRecord {
     version: u32,
     host: String,
     port: u16,
     pid: u32,
-    token: String,
+    token: Redacted<String>,
 }
+
+impl fmt::Debug for DiscoveryRecord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscoveryRecord")
+            .field("version", &self.version)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("pid", &self.pid)
+            .field("token", &REDACTED_PLACEHOLDER)
+            .finish()
+    }
+}
+
+/// An accepted, loopback-verified, token-authenticated local connection.
+pub type LoopbackConnection = FramedConnection<TcpStream>;
 
 /// A loopback single-instance listener strictly bound to `127.0.0.1:<ephemeral>`.
 pub struct LoopbackInstance {
     endpoint: Endpoint,
     listener: TcpListener,
-    token: String,
-    /// Holds the exclusive kernel file lock for the lifetime of this instance.
+    token: Redacted<String>,
     _lock: File,
+}
+
+impl fmt::Debug for LoopbackInstance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoopbackInstance")
+            .field("endpoint", &self.endpoint)
+            .field("port", &self.port())
+            .field("token", &REDACTED_PLACEHOLDER)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LoopbackInstance {
     /// Acquires the exclusive lock and binds a `127.0.0.1:0` loopback socket
-    /// with a fresh 256-bit random auth token, or returns `Ok(None)` if a live
-    /// primary already holds the lock.
-    ///
-    /// # Errors
-    ///
-    /// Returns directory, lock, RNG, socket, or discovery-file I/O errors.
+    /// with a fresh 256-bit random auth token, or `Ok(None)` if already owned.
     pub fn acquire(endpoint: Endpoint) -> Result<Option<Self>, IpcError> {
-        prepare_loopback_directory(endpoint.directory())?;
+        prepare_private_directory(endpoint.directory())?;
         let mut lock = open_private_file(&endpoint.lock_path(), true)?;
         match lock.try_lock() {
             Ok(()) => {}
@@ -72,7 +85,7 @@ impl LoopbackInstance {
         let bind_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
         let listener = TcpListener::bind(bind_addr)?;
         let local_addr = listener.local_addr()?;
-        let token = generate_auth_token()?;
+        let token = Redacted::new(generate_auth_token()?);
 
         let record = DiscoveryRecord {
             version: DISCOVERY_VERSION,
@@ -81,7 +94,7 @@ impl LoopbackInstance {
             pid,
             token: token.clone(),
         };
-        write_discovery_file(&endpoint.loopback_info_path(), &record)?;
+        write_private_json_atomic(&endpoint.loopback_info_path(), &record)?;
         listener.set_nonblocking(true)?;
 
         Ok(Some(Self {
@@ -117,10 +130,6 @@ impl LoopbackInstance {
     }
 
     /// Polls one pending connection and completes the authenticated handshake.
-    ///
-    /// # Errors
-    ///
-    /// Returns accept, timeout, framing, version, or auth failures.
     pub fn try_accept(&self) -> Result<Option<LoopbackConnection>, IpcError> {
         self.try_accept_pending()?
             .map(LoopbackPending::handshake)
@@ -128,10 +137,6 @@ impl LoopbackInstance {
     }
 
     /// Polls one TCP socket without reading peer-controlled bytes.
-    ///
-    /// # Errors
-    ///
-    /// Returns socket accept errors.
     pub fn try_accept_pending(&self) -> Result<Option<LoopbackPending>, IpcError> {
         match self.listener.accept() {
             Ok((stream, _)) => Ok(Some(LoopbackPending {
@@ -144,20 +149,12 @@ impl LoopbackInstance {
     }
 
     /// Switches the listener between non-blocking and blocking accept mode.
-    ///
-    /// # Errors
-    ///
-    /// Returns socket configuration errors.
     pub fn set_nonblocking(&self, nonblocking: bool) -> Result<(), IpcError> {
         self.listener.set_nonblocking(nonblocking)?;
         Ok(())
     }
 
     /// Blocks until a peer connects on loopback.
-    ///
-    /// # Errors
-    ///
-    /// Returns socket accept errors.
     pub fn accept_blocking(&self) -> Result<LoopbackPending, IpcError> {
         let (stream, _) = self.listener.accept()?;
         Ok(LoopbackPending {
@@ -183,7 +180,7 @@ impl Drop for LoopbackInstance {
     fn drop(&mut self) {
         let info_path = self.endpoint.loopback_info_path();
         if let Ok(record) = read_discovery_file(&info_path)
-            && constant_time_str_eq(&record.token, &self.token)
+            && constant_time_str_eq(record.token.expose(), self.token.expose())
         {
             let _ = std::fs::remove_file(&info_path);
             let _ = std::fs::remove_file(self.endpoint.lock_path());
@@ -194,169 +191,44 @@ impl Drop for LoopbackInstance {
 /// An accepted loopback socket that has not completed token handshake yet.
 pub struct LoopbackPending {
     stream: TcpStream,
-    expected_token: String,
+    expected_token: Redacted<String>,
 }
 
-impl LoopbackPending {
-    /// Performs the bounded, token-authenticated handshake.
-    ///
-    /// # Errors
-    ///
-    /// Returns timeout, framing, version, non-loopback peer, or auth failures.
-    pub fn handshake(self) -> Result<LoopbackConnection, IpcError> {
-        self.stream.set_nonblocking(false)?;
-        let _ = self.stream.set_nodelay(true);
-        LoopbackConnection::accept(self.stream, &self.expected_token)
+impl fmt::Debug for LoopbackPending {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LoopbackPending")
+            .field("expected_token", &REDACTED_PLACEHOLDER)
+            .finish_non_exhaustive()
     }
 }
 
-/// An accepted, loopback-verified, token-authenticated local connection.
-pub struct LoopbackConnection {
-    stream: TcpStream,
-    kind: ClientKind,
-    workspace: Option<PathBuf>,
-}
-
-impl LoopbackConnection {
-    fn accept(mut stream: TcpStream, expected_token: &str) -> Result<Self, IpcError> {
-        let peer_ip = stream.peer_addr()?.ip();
-        if !peer_ip.is_loopback() {
+impl LoopbackPending {
+    /// Performs the bounded, loopback-verified, token-authenticated handshake.
+    pub fn handshake(self) -> Result<LoopbackConnection, IpcError> {
+        self.stream.set_nonblocking(false)?;
+        let _ = self.stream.set_nodelay(true);
+        if !self.stream.peer_addr()?.ip().is_loopback() {
             return Err(IpcError::Protocol(
                 "rejected non-loopback IPC peer".to_owned(),
             ));
         }
-        stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
-        stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
-        let handshake = read_json::<Handshake>(
-            &mut DeadlineReader::new(&stream, FRAME_TIMEOUT),
-            MAX_HANDSHAKE_BYTES,
-        )
-        .map_err(|error| match error {
-            IpcError::Protocol(_) => IpcError::Protocol("invalid handshake".to_owned()),
-            other => other,
-        })?
-        .ok_or_else(|| IpcError::Protocol("missing handshake".to_owned()))?;
-
-        let token_ok = handshake
-            .auth_token
-            .as_deref()
-            .is_some_and(|presented| constant_time_str_eq(presented, expected_token));
-        if !token_ok {
-            let _ = write_json(
-                &mut stream,
-                &Response::Error {
-                    code: "unauthorized".to_owned(),
-                    message: "invalid or missing loopback IPC auth token".to_owned(),
-                },
-                MAX_HANDSHAKE_BYTES,
-            );
-            return Err(IpcError::Protocol(
-                "invalid or missing loopback IPC auth token".to_owned(),
-            ));
-        }
-
-        if !matches!(handshake.version, LEGACY_VERSION | PROTOCOL_VERSION) {
-            let peer = handshake.version;
-            write_json(
-                &mut stream,
-                &Response::Error {
-                    code: "version_mismatch".to_owned(),
-                    message: format!(
-                        "host supports IPC protocols {LEGACY_VERSION} and {PROTOCOL_VERSION}"
-                    ),
-                },
-                MAX_HANDSHAKE_BYTES,
-            )?;
-            return Err(IpcError::VersionMismatch {
-                local: PROTOCOL_VERSION,
-                peer,
-            });
-        }
-
-        write_json(
-            &mut stream,
-            &Response::Ready {
-                version: handshake.version,
-            },
-            MAX_HANDSHAKE_BYTES,
-        )?;
-        Ok(Self {
-            stream,
-            kind: handshake.kind,
-            workspace: handshake.workspace,
-        })
-    }
-
-    /// The role negotiated during the handshake.
-    #[must_use]
-    pub const fn kind(&self) -> ClientKind {
-        self.kind
-    }
-
-    /// The canonical workspace requested by a CLI client.
-    #[must_use]
-    pub fn workspace(&self) -> Option<&Path> {
-        self.workspace.as_deref()
-    }
-
-    /// Receives one request, or `None` after clean EOF.
-    ///
-    /// # Errors
-    ///
-    /// Returns timeout, framing, or protocol failures.
-    pub fn receive(&mut self) -> Result<Option<Request>, IpcError> {
-        self.stream.set_read_timeout(None)?;
-        let mut first = [0_u8; 1];
-        let count = loop {
-            match self.stream.read(&mut first) {
-                Ok(count) => break count,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) => return Err(error.into()),
-            }
-        };
-        if count == 0 {
-            return Ok(None);
-        }
-        read_json(
-            &mut first
-                .as_slice()
-                .chain(DeadlineReader::new(&self.stream, FRAME_TIMEOUT)),
-            MAX_MESSAGE_BYTES,
-        )
-    }
-
-    /// Sends one response.
-    ///
-    /// # Errors
-    ///
-    /// Returns timeout, framing, or I/O failures.
-    pub fn respond(&mut self, response: &Response) -> Result<(), IpcError> {
-        write_json(&mut self.stream, response, MAX_MESSAGE_BYTES)
+        FramedConnection::accept(self.stream, Some(self.expected_token.expose()))
     }
 }
 
 /// A connected loopback TCP client.
 #[derive(Debug)]
 pub struct LoopbackClient {
-    stream: TcpStream,
-    frame_timeout: Duration,
+    framed: FramedStream<TcpStream>,
 }
 
 impl LoopbackClient {
     /// Connects and performs the authenticated handshake.
-    ///
-    /// # Errors
-    ///
-    /// Returns discovery, connection, timeout, version, or auth failures.
     pub fn connect(endpoint: &Endpoint, kind: ClientKind) -> Result<Self, IpcError> {
         Self::connect_with_handshake(endpoint, Handshake::new(kind))
     }
 
     /// Connects a `pica` CLI client with long request timeout.
-    ///
-    /// # Errors
-    ///
-    /// Returns discovery, connection, timeout, version, or auth failures.
     pub fn connect_cli(endpoint: &Endpoint, workspace: Option<PathBuf>) -> Result<Self, IpcError> {
         let mut handshake = Handshake::new(ClientKind::Cli);
         handshake.version = PROTOCOL_VERSION;
@@ -366,11 +238,6 @@ impl LoopbackClient {
         Ok(client)
     }
 
-    /// Connects with an explicit handshake (attaching the discovery token automatically).
-    ///
-    /// # Errors
-    ///
-    /// Returns discovery, connection, timeout, version, or auth failures.
     pub(crate) fn connect_with_handshake(
         endpoint: &Endpoint,
         mut handshake: Handshake,
@@ -382,73 +249,32 @@ impl LoopbackClient {
             ));
         }
         if handshake.auth_token.is_none() {
-            handshake.auth_token = Some(record.token);
+            handshake.auth_token = Some(record.token.into_inner());
         }
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), record.port);
-        let mut stream = TcpStream::connect_timeout(&addr, FRAME_TIMEOUT)?;
+        let stream = TcpStream::connect_timeout(&addr, FRAME_TIMEOUT)?;
         let _ = stream.set_nodelay(true);
-        stream.set_read_timeout(Some(FRAME_TIMEOUT))?;
-        stream.set_write_timeout(Some(FRAME_TIMEOUT))?;
-        let version_requested = handshake.version;
-        write_json(&mut stream, &handshake, MAX_HANDSHAKE_BYTES)?;
-        match read_json::<Response>(
-            &mut DeadlineReader::new(&stream, FRAME_TIMEOUT),
-            MAX_HANDSHAKE_BYTES,
-        )? {
-            Some(Response::Ready { version }) if version == version_requested => Ok(Self {
-                stream,
-                frame_timeout: FRAME_TIMEOUT,
-            }),
-            Some(Response::Ready { version }) => Err(IpcError::VersionMismatch {
-                local: version_requested,
-                peer: version,
-            }),
-            Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
-            Some(_) => Err(IpcError::Protocol(
-                "expected a handshake response".to_owned(),
-            )),
-            None => Err(IpcError::Protocol(
-                "host closed during the handshake".to_owned(),
-            )),
-        }
+        Ok(Self {
+            framed: FramedStream::connect_handshake(stream, &handshake)?,
+        })
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn into_framed(self) -> FramedStream<TcpStream> {
+        self.framed
     }
 
     /// Extends the per-request I/O bound for long-running operations.
-    ///
-    /// # Errors
-    ///
-    /// Returns socket configuration errors.
     pub fn use_long_request_timeout(&mut self) -> Result<(), IpcError> {
-        self.frame_timeout = REQUEST_TIMEOUT;
-        self.stream.set_read_timeout(Some(REQUEST_TIMEOUT))?;
-        self.stream.set_write_timeout(Some(REQUEST_TIMEOUT))?;
-        Ok(())
+        self.framed.use_long_request_timeout()
     }
 
     /// Sends one request and waits for its bounded response.
-    ///
-    /// # Errors
-    ///
-    /// Returns connection, timeout, protocol, or remote-host errors.
     pub fn request(&mut self, request: &Request) -> Result<Response, IpcError> {
-        write_json(&mut self.stream, request, MAX_MESSAGE_BYTES)?;
-        match read_json::<Response>(
-            &mut DeadlineReader::new(&self.stream, self.frame_timeout),
-            MAX_MESSAGE_BYTES,
-        )? {
-            Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
-            Some(response) => Ok(response),
-            None => Err(IpcError::Protocol(
-                "host closed before responding".to_owned(),
-            )),
-        }
+        self.framed.request(request)
     }
 
     /// Sends one structured control-plane command and returns its JSON payload.
-    ///
-    /// # Errors
-    ///
-    /// Returns connection, timeout, protocol, or remote-host failures.
     pub fn command(
         endpoint: &Endpoint,
         workspace: Option<PathBuf>,
@@ -458,46 +284,26 @@ impl LoopbackClient {
         mode: Option<String>,
     ) -> Result<serde_json::Value, IpcError> {
         let mut client = Self::connect_cli(endpoint, workspace.clone())?;
-        match client.request(&Request::Command {
-            workspace,
-            command: command.into(),
-            args,
-            client: client_name,
-            mode,
-        })? {
-            Response::CommandResult { data } => Ok(data),
-            _ => Err(IpcError::Protocol(
-                "expected a command_result response".to_owned(),
-            )),
-        }
+        client
+            .framed
+            .command_request(workspace, command, args, client_name, mode)
     }
 }
 
-fn constant_time_str_eq(a: &str, b: &str) -> bool {
-    let a = a.as_bytes();
-    let b = b.as_bytes();
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0_u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    std::hint::black_box(diff) == 0
-}
-
-fn generate_auth_token() -> Result<String, IpcError> {
+/// Generates a fresh 256-bit (64 hex char) random authentication token without `unsafe`.
+pub(crate) fn generate_auth_token() -> Result<String, IpcError> {
     let mut raw = [0_u8; TOKEN_BYTES];
     #[cfg(unix)]
-    let filled_from_os = File::open("/dev/urandom")
-        .and_then(|mut file| file.read_exact(&mut raw))
-        .is_ok();
+    let filled_from_os = {
+        use std::io::Read as _;
+        File::open("/dev/urandom")
+            .and_then(|mut file| file.read_exact(&mut raw))
+            .is_ok()
+    };
     #[cfg(not(unix))]
     let filled_from_os = false;
 
     if !filled_from_os {
-        // `RandomState::new()` draws fresh OS CSPRNG entropy (e.g. BCryptGenRandom
-        // on Windows) for every instance; mix four independent states across 32 bytes.
         let pid = std::process::id();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -520,35 +326,8 @@ fn generate_auth_token() -> Result<String, IpcError> {
     Ok(hex)
 }
 
-fn prepare_loopback_directory(path: &Path) -> Result<(), IpcError> {
-    if let Ok(metadata) = std::fs::symlink_metadata(path)
-        && metadata.file_type().is_symlink()
-    {
-        return Err(IpcError::Protocol(format!(
-            "IPC directory must not be a symlink: {}",
-            path.display()
-        )));
-    }
-    std::fs::create_dir_all(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-        let metadata = std::fs::symlink_metadata(path)?;
-        if !metadata.is_dir()
-            || metadata.uid() != rustix::process::getuid().as_raw()
-            || metadata.mode() & 0o077 != 0
-        {
-            return Err(IpcError::Protocol(format!(
-                "IPC directory is not private to the current user: {}",
-                path.display()
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn open_private_file(path: &Path, create: bool) -> Result<File, IpcError> {
+/// Opens a current-user-only (`0600` on Unix) file.
+pub(crate) fn open_private_file(path: &Path, create: bool) -> Result<File, IpcError> {
     let mut opts = OpenOptions::new();
     opts.read(true).write(true).create(create).truncate(false);
     #[cfg(unix)]
@@ -565,7 +344,11 @@ fn open_private_file(path: &Path, create: bool) -> Result<File, IpcError> {
     Ok(file)
 }
 
-fn write_discovery_file(path: &Path, record: &DiscoveryRecord) -> Result<(), IpcError> {
+/// Atomically writes a JSON discovery record to a `0600` private file.
+pub(crate) fn write_private_json_atomic<T: Serialize>(
+    path: &Path,
+    record: &T,
+) -> Result<(), IpcError> {
     let payload = serde_json::to_vec(record).map_err(|err| IpcError::Protocol(err.to_string()))?;
     let tmp_name = format!(
         ".{}.tmp-{}",
@@ -716,15 +499,15 @@ mod tests {
     fn loopback_rejects_non_loopback_discovery_host() {
         let dir = tempfile::tempdir().expect("temp dir");
         let endpoint = Endpoint::new(dir.path().join("ipc"));
-        prepare_loopback_directory(endpoint.directory()).expect("dir");
+        prepare_private_directory(endpoint.directory()).expect("dir");
         let record = DiscoveryRecord {
             version: DISCOVERY_VERSION,
             host: "192.168.1.10".to_owned(),
             port: 12345,
             pid: 1,
-            token: "aa".repeat(TOKEN_BYTES),
+            token: Redacted::new("aa".repeat(TOKEN_BYTES)),
         };
-        write_discovery_file(&endpoint.loopback_info_path(), &record).expect("write");
+        write_private_json_atomic(&endpoint.loopback_info_path(), &record).expect("write");
         let err = LoopbackClient::connect(&endpoint, ClientKind::Cli).err();
         assert!(matches!(err, Some(IpcError::Protocol(_))), "{err:?}");
     }
@@ -741,7 +524,11 @@ mod tests {
             let endpoint = endpoint.clone();
             move || {
                 let mut client = LoopbackClient::connect_cli(&endpoint, None).expect("connect");
-                client.stream.write_all(&[0, 0]).expect("partial prefix");
+                client
+                    .framed
+                    .get_mut()
+                    .write_all(&[0, 0])
+                    .expect("partial prefix");
                 let _ = release.recv();
             }
         });
@@ -756,5 +543,18 @@ mod tests {
         );
         drop(stalled);
         worker.join().expect("join");
+    }
+
+    #[test]
+    fn loopback_debug_output_redacts_tokens() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let endpoint = Endpoint::new(dir.path().join("ipc"));
+        let primary = LoopbackInstance::acquire(endpoint)
+            .expect("acquire")
+            .expect("primary");
+        let raw_token = primary.token.expose().clone();
+        let dbg = format!("{primary:?}");
+        assert!(dbg.contains("[redacted]"), "{dbg}");
+        assert!(!dbg.contains(&raw_token), "{dbg}");
     }
 }

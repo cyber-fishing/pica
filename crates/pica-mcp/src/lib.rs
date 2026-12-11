@@ -51,4 +51,6 @@ pub use proposal::{
     RenameUpdateOutcome,
 };
 pub use revision::RevisionToken;
+pub use sections::{Section, sections};
 pub use server::{DEFAULT_MAX_RESPONSE_CHARS, McpServer, ServerConfig, WriteMode};
+pub use tools::workspace_search_structured::{ParsedSearchDoc, search_structured_in_memory};

@@ -158,7 +158,7 @@ enum LiveDispatchError {
     Remote { code: String, message: String },
 }
 
-fn resolve_endpoint(ipc_dir: Option<&Path>) -> Result<Endpoint, CliError> {
+pub(crate) fn resolve_endpoint(ipc_dir: Option<&Path>) -> Result<Endpoint, CliError> {
     if let Some(dir) = ipc_dir {
         return Ok(Endpoint::new(dir.to_path_buf()));
     }

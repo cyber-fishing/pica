@@ -39,13 +39,13 @@ impl TrackedBlockRef {
 
 /// The extent of one heading's section.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Section {
+pub struct Section {
     /// From the heading's start to the start of the next heading of the same
     /// or a higher level, or to the end of the document.
-    pub(crate) range: Range<BufferOffset>,
+    pub range: Range<BufferOffset>,
     /// The end of the heading itself (its line ending included): where the
     /// section's body starts.
-    pub(crate) heading_end: BufferOffset,
+    pub heading_end: BufferOffset,
 }
 
 /// Computes the section of every heading; the result is index-aligned with
@@ -53,7 +53,8 @@ pub(crate) struct Section {
 ///
 /// A section contains the sections of its deeper headings. `document_end` is
 /// the end of the last section.
-pub(crate) fn sections(items: &[OutlineItem], document_end: BufferOffset) -> Vec<Section> {
+#[must_use]
+pub fn sections(items: &[OutlineItem], document_end: BufferOffset) -> Vec<Section> {
     let mut ends = vec![document_end; items.len()];
     // Headings whose section is still open, as (index, level).
     let mut open: Vec<(usize, u8)> = Vec::new();

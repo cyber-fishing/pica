@@ -719,3 +719,133 @@ fn watch_streams_ndjson_file_change_event_with_once_and_timeout() {
     );
     assert!(ev["timestamp_ms"].as_u64().unwrap_or(0) > 0);
 }
+
+#[test]
+fn daemon_and_headless_outline_and_structured_search_match_field_for_field() {
+    let long_prefix = "prefix ".repeat(40);
+    let note_body = format!(
+        "---\ntitle: Parity Note\n---\n\n# 架构总览\n\n## 图表节\n\n{long_prefix}needle_token_中文🙂 suffix text.\n\n![Architecture Diagram](img/diagram.png)\n\n<img src=\"img/diagram.png\" alt=\"HTML图\" />\n\n### 子节\n\nAnother needle_token_中文🙂 inside subsection.\n"
+    );
+    let dir = workspace(&[("parity.md", note_body.as_bytes())]);
+    fs::create_dir_all(dir.path().join("img")).unwrap();
+    fs::write(dir.path().join("img/diagram.png"), tiny_png()).unwrap();
+    let ipc_dir = tempfile::tempdir().unwrap();
+    let pica_bin = env!("CARGO_BIN_EXE_pica");
+    let ws = s(dir.path());
+    let ipc = s(ipc_dir.path());
+
+    // Start warm daemon against this workspace.
+    let start_out = Command::new(pica_bin)
+        .args([
+            "daemon",
+            "--ipc-dir",
+            ipc,
+            "--json",
+            "start",
+            "--workspace",
+            ws,
+        ])
+        .output()
+        .expect("spawn pica daemon start");
+    assert!(
+        start_out.status.success(),
+        "daemon start failed: {}",
+        String::from_utf8_lossy(&start_out.stderr)
+    );
+    struct StopGuard<'a>(&'a str, &'a str);
+    impl Drop for StopGuard<'_> {
+        fn drop(&mut self) {
+            let _ = Command::new(self.0)
+                .args(["daemon", "--ipc-dir", self.1, "--json", "stop"])
+                .output();
+        }
+    }
+    let _guard = StopGuard(pica_bin, ipc);
+
+    // 1. Compare `pica doc outline parity.md --json` between daemon and headless.
+    let daemon_outline = run(&[
+        "doc",
+        "--workspace",
+        ws,
+        "--ipc-dir",
+        ipc,
+        "--json",
+        "outline",
+        "parity.md",
+    ]);
+    assert_eq!(daemon_outline.result.unwrap(), Outcome::Success);
+    let mut daemon_outline_json: Value = serde_json::from_str(&daemon_outline.stdout).unwrap();
+    assert_eq!(daemon_outline_json["cached"], true);
+    daemon_outline_json
+        .as_object_mut()
+        .unwrap()
+        .remove("cached");
+
+    let headless_outline = run(&[
+        "doc",
+        "--workspace",
+        ws,
+        "--ipc-dir",
+        ipc,
+        "--headless",
+        "--json",
+        "outline",
+        "parity.md",
+    ]);
+    assert_eq!(headless_outline.result.unwrap(), Outcome::Success);
+    let headless_outline_json: Value = serde_json::from_str(&headless_outline.stdout).unwrap();
+
+    assert_eq!(daemon_outline_json["path"], headless_outline_json["path"]);
+    assert_eq!(
+        daemon_outline_json["headings"], headless_outline_json["headings"],
+        "daemon and headless doc_outline headings must match field-for-field"
+    );
+    assert_eq!(
+        daemon_outline_json["blocks"], headless_outline_json["blocks"],
+        "daemon and headless doc_outline blocks must match field-for-field"
+    );
+    assert!(daemon_outline_json["revision"].as_u64().unwrap_or(0) >= 1);
+
+    // 2. Compare `pica doc search needle_token_中文🙂 --json` between daemon and headless.
+    let daemon_search = run(&[
+        "doc",
+        "--workspace",
+        ws,
+        "--ipc-dir",
+        ipc,
+        "--json",
+        "search",
+        "needle_token_中文🙂",
+    ]);
+    assert_eq!(daemon_search.result.unwrap(), Outcome::Success);
+    let mut daemon_search_json: Value = serde_json::from_str(&daemon_search.stdout).unwrap();
+    assert_eq!(daemon_search_json["cached"], true);
+    daemon_search_json.as_object_mut().unwrap().remove("cached");
+
+    let headless_search = run(&[
+        "doc",
+        "--workspace",
+        ws,
+        "--ipc-dir",
+        ipc,
+        "--headless",
+        "--json",
+        "search",
+        "needle_token_中文🙂",
+    ]);
+    assert_eq!(headless_search.result.unwrap(), Outcome::Success);
+    let headless_search_json: Value = serde_json::from_str(&headless_search.stdout).unwrap();
+
+    assert_eq!(
+        daemon_search_json, headless_search_json,
+        "daemon and headless workspace_search_structured must match field-for-field"
+    );
+    // Confirm both Markdown image and HTML <img> were enriched identically.
+    let first_hit_images = daemon_search_json["hits"][0]["section_images"]
+        .as_array()
+        .unwrap();
+    assert_eq!(first_hit_images.len(), 2, "{first_hit_images:?}");
+    assert_eq!(first_hit_images[0]["resolved_path"], "img/diagram.png");
+    assert_eq!(first_hit_images[0]["mime"], "image/png");
+    assert_eq!(first_hit_images[1]["alt"], "HTML图");
+}

@@ -188,6 +188,70 @@ impl SettingsStore {
     }
 }
 
+/// Platform default user configuration directory, ignoring `PICA_CONFIG_DIR`.
+pub(crate) fn default_user_config_dir_with(
+    lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = lookup("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = lookup("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .map(|home| home.join("Library").join("Application Support"));
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let base = lookup("XDG_CONFIG_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            lookup("HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .map(|home| home.join(".config"))
+        });
+    base.unwrap_or_default().join("pica")
+}
+
+/// Platform default user configuration directory (ignoring `PICA_CONFIG_DIR`).
+#[must_use]
+pub fn default_user_config_dir() -> PathBuf {
+    default_user_config_dir_with(&|k| std::env::var_os(k))
+}
+
+/// Platform default user data directory, ignoring `PICA_DATA_DIR`.
+pub(crate) fn default_user_data_dir_with(
+    lookup: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = lookup("LOCALAPPDATA")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    #[cfg(target_os = "macos")]
+    let base = lookup("HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .map(|home| home.join("Library").join("Application Support"));
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    let base = lookup("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            lookup("HOME")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .map(|home| home.join(".local").join("share"))
+        });
+    base.unwrap_or_default().join("pica")
+}
+
+/// Platform default user data directory (ignoring `PICA_DATA_DIR`).
+#[must_use]
+pub fn default_user_data_dir() -> PathBuf {
+    default_user_data_dir_with(&|k| std::env::var_os(k))
+}
+
 /// The platform user configuration file. `PICA_CONFIG_DIR` is an explicit
 /// directory override for portable launches and integration tests.
 #[must_use]
@@ -195,21 +259,7 @@ pub fn user_config_path() -> PathBuf {
     if let Some(directory) = std::env::var_os("PICA_CONFIG_DIR") {
         return PathBuf::from(directory).join("settings.toml");
     }
-    #[cfg(target_os = "windows")]
-    let base = std::env::var_os("APPDATA").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|home| home.join("Library").join("Application Support"));
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".config"))
-        });
-    base.unwrap_or_default().join("pica").join("settings.toml")
+    default_user_config_dir().join("settings.toml")
 }
 
 /// The platform user data directory for local crash drafts and caches.
@@ -219,21 +269,7 @@ pub fn user_data_dir() -> PathBuf {
     if let Some(directory) = std::env::var_os("PICA_DATA_DIR") {
         return PathBuf::from(directory);
     }
-    #[cfg(target_os = "windows")]
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .map(|home| home.join("Library").join("Application Support"));
-    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .map(PathBuf::from)
-                .map(|home| home.join(".local").join("share"))
-        });
-    base.unwrap_or_default().join("pica")
+    default_user_data_dir()
 }
 
 /// Trusted storage for workspace site cache digests and application-wide HTML.

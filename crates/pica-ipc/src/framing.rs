@@ -1,15 +1,20 @@
-//! Length-prefixed JSON frames with an allocation limit before reading.
+//! Length-prefixed JSON frames and shared [`FramedStream`] / [`FramedConnection`] RPC layer.
 
+use std::fmt;
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::transport::IpcError;
+use crate::deadline::{DeadlineReader, StreamTimeout};
+use crate::protocol::{ClientKind, Handshake, LEGACY_VERSION, PROTOCOL_VERSION, Request, Response};
+use crate::redaction::constant_time_str_eq;
+use crate::transport::{
+    FRAME_TIMEOUT, IpcError, MAX_HANDSHAKE_BYTES, MAX_MESSAGE_BYTES, REQUEST_TIMEOUT,
+};
 
-/// A serialization sink that refuses to grow past `limit` bytes, so an
-/// oversized value fails while it is being encoded instead of after it has been
-/// allocated in full.
 struct BoundedBuffer {
     bytes: Vec<u8>,
     limit: usize,
@@ -32,13 +37,7 @@ impl Write for BoundedBuffer {
     }
 }
 
-/// Writes one big-endian-length-prefixed JSON value.
-///
-/// # Errors
-///
-/// Returns [`IpcError::FrameTooLarge`] before writing if the encoded value
-/// exceeds `max_bytes` (encoding stops at the limit), [`IpcError::Protocol`]
-/// for serialization failures, or the underlying I/O error.
+/// Writes one big-endian-length-prefixed JSON value bounded by `max_bytes`.
 pub fn write_json<T: Serialize>(
     output: &mut impl Write,
     value: &T,
@@ -63,15 +62,10 @@ pub fn write_json<T: Serialize>(
     Ok(())
 }
 
-/// Reads one big-endian-length-prefixed JSON value.
+/// Reads one big-endian-length-prefixed JSON value bounded by `max_bytes`.
 ///
-/// `Ok(None)` is a clean EOF before the next length prefix. An EOF in the
-/// middle of a frame, an overlong frame, malformed JSON, and an incorrect JSON
-/// shape are errors. The announced length is checked before allocating.
-///
-/// # Errors
-///
-/// Returns [`IpcError::FrameTooLarge`], [`IpcError::Protocol`], or an I/O error.
+/// `Ok(None)` signals clean EOF before the next frame header; truncated or
+/// oversized frames return an error before allocating.
 pub fn read_json<T: DeserializeOwned>(
     input: &mut impl Read,
     max_bytes: usize,
@@ -98,9 +92,280 @@ pub fn read_json<T: DeserializeOwned>(
     }
     let mut bytes = vec![0; length];
     input.read_exact(&mut bytes)?;
-    let value =
-        serde_json::from_slice(&bytes).map_err(|error| IpcError::Protocol(error.to_string()))?;
-    Ok(Some(value))
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| IpcError::Protocol(error.to_string()))
+}
+
+/// Shared length-prefixed JSON stream over any `Read + Write` transport.
+pub struct FramedStream<S> {
+    stream: S,
+    frame_timeout: Duration,
+}
+
+impl<S> fmt::Debug for FramedStream<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FramedStream")
+            .field("frame_timeout", &self.frame_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S> FramedStream<S> {
+    /// Wraps `stream` with the default per-frame timeout.
+    #[must_use]
+    pub const fn new(stream: S) -> Self {
+        Self {
+            stream,
+            frame_timeout: FRAME_TIMEOUT,
+        }
+    }
+
+    /// Borrows the underlying stream.
+    #[must_use]
+    pub const fn get_ref(&self) -> &S {
+        &self.stream
+    }
+
+    /// Mutably borrows the underlying stream.
+    pub const fn get_mut(&mut self) -> &mut S {
+        &mut self.stream
+    }
+
+    /// Unwraps and returns the underlying stream.
+    #[must_use]
+    pub fn into_inner(self) -> S {
+        self.stream
+    }
+}
+
+impl<S: Read + Write> FramedStream<S> {
+    /// Writes one bounded JSON frame.
+    pub fn write_frame<T: Serialize>(
+        &mut self,
+        value: &T,
+        max_bytes: usize,
+    ) -> Result<(), IpcError> {
+        write_json(&mut self.stream, value, max_bytes)
+    }
+
+    /// Reads one bounded JSON frame directly without modifying socket timeouts.
+    pub fn read_frame<T: DeserializeOwned>(
+        &mut self,
+        max_bytes: usize,
+    ) -> Result<Option<T>, IpcError> {
+        read_json(&mut self.stream, max_bytes)
+    }
+}
+
+impl<S: Read + Write + StreamTimeout> FramedStream<S> {
+    /// Sets both read and write socket timeouts and updates the frame deadline.
+    pub fn set_timeouts(&mut self, timeout: Duration) -> Result<(), IpcError> {
+        self.frame_timeout = timeout;
+        self.stream.set_stream_read_timeout(Some(timeout))?;
+        self.stream.set_stream_write_timeout(Some(timeout))?;
+        Ok(())
+    }
+
+    /// Extends the per-request I/O bound for long-running operations.
+    pub fn use_long_request_timeout(&mut self) -> Result<(), IpcError> {
+        self.set_timeouts(REQUEST_TIMEOUT)
+    }
+
+    /// Reads one bounded JSON frame within a total monotonic `budget`.
+    pub fn read_frame_with_deadline<T: DeserializeOwned>(
+        &self,
+        budget: Duration,
+        max_bytes: usize,
+    ) -> Result<Option<T>, IpcError> {
+        read_json(&mut DeadlineReader::new(&self.stream, budget), max_bytes)
+    }
+
+    /// Performs the server-side bounded handshake and optional constant-time token verification.
+    pub fn accept_handshake(
+        stream: S,
+        expected_token: Option<&str>,
+    ) -> Result<(Self, Handshake), IpcError> {
+        let mut framed = Self::new(stream);
+        framed.set_timeouts(FRAME_TIMEOUT)?;
+        let handshake = framed
+            .read_frame_with_deadline::<Handshake>(FRAME_TIMEOUT, MAX_HANDSHAKE_BYTES)
+            .map_err(|error| match error {
+                IpcError::Protocol(_) => IpcError::Protocol("invalid handshake".to_owned()),
+                other => other,
+            })?
+            .ok_or_else(|| IpcError::Protocol("missing handshake".to_owned()))?;
+
+        if let Some(expected) = expected_token {
+            let token_ok = handshake
+                .auth_token
+                .as_deref()
+                .is_some_and(|presented| constant_time_str_eq(presented, expected));
+            if !token_ok {
+                let _ = framed.write_frame(
+                    &Response::Error {
+                        code: "unauthorized".to_owned(),
+                        message: "invalid or missing loopback IPC auth token".to_owned(),
+                    },
+                    MAX_HANDSHAKE_BYTES,
+                );
+                return Err(IpcError::Protocol(
+                    "invalid or missing loopback IPC auth token".to_owned(),
+                ));
+            }
+        }
+
+        if !matches!(handshake.version, LEGACY_VERSION | PROTOCOL_VERSION) {
+            let peer = handshake.version;
+            framed.write_frame(
+                &Response::Error {
+                    code: "version_mismatch".to_owned(),
+                    message: format!(
+                        "host supports IPC protocols {LEGACY_VERSION} and {PROTOCOL_VERSION}"
+                    ),
+                },
+                MAX_HANDSHAKE_BYTES,
+            )?;
+            return Err(IpcError::VersionMismatch {
+                local: PROTOCOL_VERSION,
+                peer,
+            });
+        }
+
+        framed.write_frame(
+            &Response::Ready {
+                version: handshake.version,
+            },
+            MAX_HANDSHAKE_BYTES,
+        )?;
+        Ok((framed, handshake))
+    }
+
+    /// Performs the client-side bounded handshake over `stream`.
+    pub fn connect_handshake(stream: S, handshake: &Handshake) -> Result<Self, IpcError> {
+        let mut framed = Self::new(stream);
+        framed.set_timeouts(FRAME_TIMEOUT)?;
+        let version_requested = handshake.version;
+        framed.write_frame(handshake, MAX_HANDSHAKE_BYTES)?;
+        match framed.read_frame_with_deadline::<Response>(FRAME_TIMEOUT, MAX_HANDSHAKE_BYTES)? {
+            Some(Response::Ready { version }) if version == version_requested => Ok(framed),
+            Some(Response::Ready { version }) => Err(IpcError::VersionMismatch {
+                local: version_requested,
+                peer: version,
+            }),
+            Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
+            Some(_) => Err(IpcError::Protocol(
+                "expected a handshake response".to_owned(),
+            )),
+            None => Err(IpcError::Protocol(
+                "host closed during the handshake".to_owned(),
+            )),
+        }
+    }
+
+    /// Receives one server-side request (indefinite idle wait, bounded mid-frame).
+    pub fn receive_request(&mut self) -> Result<Option<Request>, IpcError> {
+        self.stream.set_stream_read_timeout(None)?;
+        let mut first = [0_u8; 1];
+        let count = loop {
+            match self.stream.read(&mut first) {
+                Ok(count) => break count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.into()),
+            }
+        };
+        if count == 0 {
+            return Ok(None);
+        }
+        read_json(
+            &mut first
+                .as_slice()
+                .chain(DeadlineReader::new(&self.stream, FRAME_TIMEOUT)),
+            MAX_MESSAGE_BYTES,
+        )
+    }
+
+    /// Sends one server-side response.
+    pub fn respond(&mut self, response: &Response) -> Result<(), IpcError> {
+        self.write_frame(response, MAX_MESSAGE_BYTES)
+    }
+
+    /// Sends one client-side request and waits for its bounded response.
+    pub fn request(&mut self, request: &Request) -> Result<Response, IpcError> {
+        self.write_frame(request, MAX_MESSAGE_BYTES)?;
+        match self.read_frame_with_deadline::<Response>(self.frame_timeout, MAX_MESSAGE_BYTES)? {
+            Some(Response::Error { code, message }) => Err(IpcError::Remote { code, message }),
+            Some(response) => Ok(response),
+            None => Err(IpcError::Protocol(
+                "host closed before responding".to_owned(),
+            )),
+        }
+    }
+
+    /// Sends a [`Request::Command`] and unwraps its JSON result payload.
+    pub fn command_request(
+        &mut self,
+        workspace: Option<PathBuf>,
+        command: impl Into<String>,
+        args: serde_json::Value,
+        client_name: Option<String>,
+        mode: Option<String>,
+    ) -> Result<serde_json::Value, IpcError> {
+        match self.request(&Request::Command {
+            workspace,
+            command: command.into(),
+            args,
+            client: client_name,
+            mode,
+        })? {
+            Response::CommandResult { data } => Ok(data),
+            _ => Err(IpcError::Protocol(
+                "expected a command_result response".to_owned(),
+            )),
+        }
+    }
+}
+
+/// An accepted, authenticated local IPC connection over any framed stream.
+#[derive(Debug)]
+pub struct FramedConnection<S> {
+    framed: FramedStream<S>,
+    kind: ClientKind,
+    workspace: Option<PathBuf>,
+}
+
+impl<S: Read + Write + StreamTimeout> FramedConnection<S> {
+    /// Performs server-side handshake and wraps the authenticated connection.
+    pub fn accept(stream: S, expected_token: Option<&str>) -> Result<Self, IpcError> {
+        let (framed, handshake) = FramedStream::accept_handshake(stream, expected_token)?;
+        Ok(Self {
+            framed,
+            kind: handshake.kind,
+            workspace: handshake.workspace,
+        })
+    }
+
+    /// The role negotiated during the handshake.
+    #[must_use]
+    pub const fn kind(&self) -> ClientKind {
+        self.kind
+    }
+
+    /// The canonical workspace requested by a CLI client.
+    #[must_use]
+    pub fn workspace(&self) -> Option<&Path> {
+        self.workspace.as_deref()
+    }
+
+    /// Receives one request, or `None` after clean EOF.
+    pub fn receive(&mut self) -> Result<Option<Request>, IpcError> {
+        self.framed.receive_request()
+    }
+
+    /// Sends one response.
+    pub fn respond(&mut self, response: &Response) -> Result<(), IpcError> {
+        self.framed.respond(response)
+    }
 }
 
 #[cfg(test)]
@@ -121,6 +386,20 @@ mod tests {
         );
         assert_eq!(read_json::<u64>(&mut input, 128).expect("second"), Some(42));
         assert_eq!(read_json::<u64>(&mut input, 128).expect("eof"), None);
+    }
+
+    #[test]
+    fn framed_stream_generic_read_write_round_trips() {
+        let mut framed = FramedStream::new(Cursor::new(Vec::<u8>::new()));
+        framed.write_frame(&"hello-中文", 128).expect("write");
+        framed.write_frame(&99_u32, 128).expect("write");
+        framed.get_mut().set_position(0);
+        assert_eq!(
+            framed.read_frame::<String>(128).expect("read"),
+            Some("hello-中文".to_owned())
+        );
+        assert_eq!(framed.read_frame::<u32>(128).expect("read"), Some(99));
+        assert_eq!(framed.read_frame::<u32>(128).expect("eof"), None);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 mod custom_syntax;
 mod frame;
 mod glossary;
+mod guard;
 mod keybindings;
 mod model;
 /// Layer 0 declarative TOML extension pack schema and validation.
@@ -30,6 +31,10 @@ pub use custom_syntax::{
 };
 pub use frame::{Rect, WindowFrame, WindowMode};
 pub use glossary::{GLOSSARY_GLOBAL_DIR_MAX_BYTES, GlossarySettings};
+pub use guard::{
+    ENV_ALLOW_USER_DATA, ENV_CONFIG_DIR, ENV_DATA_DIR, GuardTrigger, ProfileGuardConfig,
+    ProfileGuardError, check_profile_guard,
+};
 pub use keybindings::{KeybindingsIssue, KeybindingsStore, user_keybindings_path};
 pub use model::{
     AUTO_SAVE_DELAY_DEFAULT, AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AppearanceSettings,
@@ -60,8 +65,8 @@ pub use session::{
 pub use site_publish::SitePublishRecord;
 pub use state::{AppState, RECENT_LIMIT, RecentEntry, RecentKind, user_state_path};
 pub use store::{
-    SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, site_render_cache_dir,
-    user_config_path, user_data_dir,
+    SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, default_user_config_dir,
+    default_user_data_dir, site_render_cache_dir, user_config_path, user_data_dir,
 };
 pub use styles::{
     AccentPalette, BLOCK_BORDER_BOTTOM_MAX, BLOCK_BORDER_LEFT_MAX, BLOCK_FONT_SCALE_MAX,

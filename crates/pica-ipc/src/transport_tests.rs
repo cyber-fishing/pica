@@ -49,7 +49,7 @@ fn one_primary_owns_the_endpoint_and_secondary_open_is_forwarded() {
 fn a_dead_owner_and_stale_socket_are_reclaimed_without_removing_other_files() {
     let dir = tempfile::tempdir().expect("temp dir");
     let endpoint = Endpoint::new(dir.path().join("ipc"));
-    prepare_directory(endpoint.directory()).expect("directory");
+    prepare_private_directory(endpoint.directory()).expect("directory");
     std::fs::write(endpoint.lock_path(), "99999999").expect("stale lock");
     let stale = std::os::unix::net::UnixListener::bind(endpoint.socket_path()).expect("socket");
     drop(stale);
@@ -70,7 +70,7 @@ fn concurrent_starters_over_a_stale_lock_elect_exactly_one_primary() {
     for _ in 0..200 {
         let dir = tempfile::tempdir().expect("temp dir");
         let endpoint = Endpoint::new(dir.path().join("ipc"));
-        prepare_directory(endpoint.directory()).expect("directory");
+        prepare_private_directory(endpoint.directory()).expect("directory");
         std::fs::write(endpoint.lock_path(), "99999999").expect("stale lock");
         let start = std::sync::Arc::new(std::sync::Barrier::new(4));
         let starters: Vec<_> = (0..4)
@@ -285,9 +285,12 @@ fn a_stalled_frame_times_out_as_an_error() {
     let worker = std::thread::spawn({
         let endpoint = endpoint.clone();
         move || {
-            let client = IpcClient::connect_cli(&endpoint, None).expect("connect");
-            let mut stream = &client.stream;
-            stream.write_all(&[0, 0]).expect("half a length prefix");
+            let mut client = IpcClient::connect_cli(&endpoint, None).expect("connect");
+            client
+                .framed
+                .get_mut()
+                .write_all(&[0, 0])
+                .expect("half a length prefix");
             let _ = release.recv();
         }
     });

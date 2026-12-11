@@ -48,6 +48,19 @@ impl WriteMode {
             Self::AutoApply => "auto_apply",
         }
     }
+
+    /// Parses a write mode name in either kebab-case (`inline-review`) or
+    /// snake_case (`inline_review`).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "read-only" | "read_only" => Some(Self::ReadOnly),
+            "inline-review" | "inline_review" => Some(Self::InlineReview),
+            "review-required" | "review_required" => Some(Self::ReviewRequired),
+            "auto-apply" | "auto_apply" => Some(Self::AutoApply),
+            _ => None,
+        }
+    }
 }
 
 /// Default response size budget for MCP `tools/call` outputs (40,000 chars).

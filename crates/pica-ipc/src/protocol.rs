@@ -1,8 +1,11 @@
 //! Wire messages. All fields are bounded by the outer frame limit.
 
+use std::fmt;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use crate::redaction::REDACTED_PLACEHOLDER;
 
 /// Local IPC protocol version for single-instance forwarding and `pica` CLI control-plane commands.
 pub const PROTOCOL_VERSION: u32 = 2;
@@ -19,7 +22,10 @@ pub enum ClientKind {
 }
 
 /// The first frame on every connection.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Implements a custom [`fmt::Debug`] so `auth_token` is always printed as
+/// `"[redacted]"` when present.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Handshake {
     /// The protocol the client understands.
@@ -33,6 +39,20 @@ pub struct Handshake {
     /// transports such as Windows, omitted on filesystem-ACL Unix sockets).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_token: Option<String>,
+}
+
+impl fmt::Debug for Handshake {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Handshake")
+            .field("version", &self.version)
+            .field("kind", &self.kind)
+            .field("workspace", &self.workspace)
+            .field(
+                "auth_token",
+                &self.auth_token.as_ref().map(|_| REDACTED_PLACEHOLDER),
+            )
+            .finish()
+    }
 }
 
 impl Handshake {

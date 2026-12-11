@@ -40,7 +40,7 @@ mod workspace_apply_safe_fixes;
 mod workspace_diagnostics;
 mod workspace_list;
 mod workspace_search;
-mod workspace_search_structured;
+pub(crate) mod workspace_search_structured;
 mod workspace_tags;
 
 /// Whether a tool can change the workspace.

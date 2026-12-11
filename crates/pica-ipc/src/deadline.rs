@@ -6,16 +6,38 @@ use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-/// A stream whose per-call read timeout can be adjusted before reading.
-pub(crate) trait TimeoutStream {
+/// A stream whose per-call read/write timeouts can be adjusted.
+pub trait StreamTimeout {
+    /// Sets the per-read socket timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns operating-system socket configuration errors.
     fn set_stream_read_timeout(&self, dur: Option<Duration>) -> io::Result<()>;
+
+    /// Sets the per-write socket timeout.
+    ///
+    /// # Errors
+    ///
+    /// Returns operating-system socket configuration errors.
+    fn set_stream_write_timeout(&self, dur: Option<Duration>) -> io::Result<()>;
+
+    /// Performs a single read via a shared stream reference.
+    ///
+    /// # Errors
+    ///
+    /// Returns underlying I/O errors.
     fn read_stream(&self, buf: &mut [u8]) -> io::Result<usize>;
 }
 
 #[cfg(unix)]
-impl TimeoutStream for UnixStream {
+impl StreamTimeout for UnixStream {
     fn set_stream_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
         self.set_read_timeout(dur)
+    }
+
+    fn set_stream_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        self.set_write_timeout(dur)
     }
 
     fn read_stream(&self, buf: &mut [u8]) -> io::Result<usize> {
@@ -23,9 +45,13 @@ impl TimeoutStream for UnixStream {
     }
 }
 
-impl TimeoutStream for TcpStream {
+impl StreamTimeout for TcpStream {
     fn set_stream_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
         self.set_read_timeout(dur)
+    }
+
+    fn set_stream_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+        self.set_write_timeout(dur)
     }
 
     fn read_stream(&self, buf: &mut [u8]) -> io::Result<usize> {
@@ -36,12 +62,12 @@ impl TimeoutStream for TcpStream {
 /// Reads from a socket until a monotonic deadline. Each `read` gets only the
 /// time that is left, so a peer that trickles one byte per timeout period
 /// cannot keep a frame open indefinitely.
-pub(crate) struct DeadlineReader<'a, S: TimeoutStream> {
+pub(crate) struct DeadlineReader<'a, S: StreamTimeout> {
     stream: &'a S,
     deadline: Instant,
 }
 
-impl<'a, S: TimeoutStream> DeadlineReader<'a, S> {
+impl<'a, S: StreamTimeout> DeadlineReader<'a, S> {
     /// A reader whose deadline is `budget` from now.
     pub(crate) fn new(stream: &'a S, budget: Duration) -> Self {
         Self {
@@ -51,7 +77,7 @@ impl<'a, S: TimeoutStream> DeadlineReader<'a, S> {
     }
 }
 
-impl<S: TimeoutStream> Read for DeadlineReader<'_, S> {
+impl<S: StreamTimeout> Read for DeadlineReader<'_, S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let remaining = self
             .deadline
