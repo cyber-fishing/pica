@@ -1,23 +1,18 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use rune::{Cx, Env, Runtime};
 
 use super::*;
+use crate::test_support::wait_until;
 
 fn settle_store(store: &MermaidStore) {
-    let start = Instant::now();
-    while !store.is_settled() {
+    wait_until(15, 5, "MermaidStore settle", || {
         store.poll();
-        assert!(
-            start.elapsed() < Duration::from_secs(15),
-            "MermaidStore did not settle in time"
-        );
-        thread::sleep(Duration::from_millis(5));
-    }
+        store.is_settled()
+    });
     store.poll();
 }
 
@@ -226,21 +221,18 @@ fn clear_while_in_flight_allows_same_key_rerender_to_settle_and_wake() {
     );
 
     // Wait for the real G+1 worker to complete and commit.
-    let start = Instant::now();
-    loop {
-        store.poll();
-        if matches!(
-            store.cached_status(src, theme, 640.0),
-            Some(MermaidStatus::Ready { .. })
-        ) {
-            break;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "same-key rerender after clear() stuck in Pending"
-        );
-        thread::sleep(Duration::from_millis(2));
-    }
+    wait_until(
+        10,
+        2,
+        "same-key rerender after clear() stuck in Pending",
+        || {
+            store.poll();
+            matches!(
+                store.cached_status(src, theme, 640.0),
+                Some(MermaidStatus::Ready { .. })
+            )
+        },
+    );
     assert!(wakes.load(Ordering::SeqCst) >= 1);
     assert_eq!(budget.snapshot().mermaid_bytes, store.resident_bytes());
     assert!(store.resident_bytes() > 0);

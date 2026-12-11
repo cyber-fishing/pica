@@ -11,6 +11,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::i18n::LocaleHost;
+use crate::test_support::{minimal_wav_bytes, wait_until};
 
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFF_u32;
@@ -70,23 +71,7 @@ fn tiny_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 
 /// Generates a valid 16-bit PCM mono 8 kHz WAV of `seconds` duration.
 fn silent_wav(seconds: u32) -> Vec<u8> {
-    let sample_rate = 8_000_u32;
-    let data_bytes = sample_rate * seconds * 2;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16_u32.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
-    out.extend_from_slice(&2_u16.to_le_bytes());
-    out.extend_from_slice(&16_u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-    out.resize(44 + data_bytes as usize, 0);
-    out
+    minimal_wav_bytes(8_000, seconds as usize * 8_000)
 }
 
 fn open_workspace() -> (TempDir, WorkspaceSession) {
@@ -96,19 +81,14 @@ fn open_workspace() -> (TempDir, WorkspaceSession) {
 }
 
 fn wait_for_idle(tab: &mut ResourceTabState) {
-    let deadline = Instant::now() + Duration::from_secs(5);
     let mut tx = Tx::default();
     let mut clock = 0.0;
-    while tab.is_loading() && Instant::now() < deadline {
+    wait_until(5, 5, "resource worker", || {
         tab.poll(clock, &mut tx);
         clock += 0.016;
-        thread::sleep(Duration::from_millis(5));
-    }
+        !tab.is_loading()
+    });
     tab.poll(clock, &mut tx);
-    assert!(
-        !tab.is_loading(),
-        "resource worker did not settle within timeout"
-    );
 }
 
 #[test]

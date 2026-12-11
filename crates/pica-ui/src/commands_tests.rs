@@ -1,24 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::fs;
-
 use rune::{ElementInfo, Env, Runtime};
 use tempfile::TempDir;
 
 use super::*;
 use crate::find::FindPanel;
 use crate::state::{WindowView, WindowViewMut, WorkbenchState};
+use crate::test_support::{TestWorkbench, write_workspace_file};
 
 fn workspace() -> (TempDir, WorkbenchState) {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("workspace");
-    fs::create_dir(&root).unwrap();
-    let state = WorkbenchState::open_for_tests(&root).unwrap();
-    (temp, state)
+    TestWorkbench::new().into_state()
 }
 
 fn note(temp: &TempDir, contents: &str) {
-    fs::write(temp.path().join("workspace/note.md"), contents).unwrap();
+    write_workspace_file(&temp.path().join("workspace"), "note.md", contents);
 }
 
 fn ids(palette: &Palette) -> Vec<CommandId> {

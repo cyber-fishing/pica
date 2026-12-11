@@ -8,6 +8,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchState};
+use crate::test_support::{TestWorkbench, live_element};
 
 fn session(source: &str) -> (DocumentSession, PaneId) {
     let mut document = DocumentSession::new(
@@ -41,13 +42,11 @@ fn horizontal(text: &Rope, map: &ViewportProjection, head: usize, motion: Motion
 
 /// A one-file workspace with the only document open.
 fn workspace(source: &str) -> (TempDir, WorkbenchState, DocumentId) {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("workspace");
-    fs::create_dir(&root).unwrap();
-    fs::write(root.join("note.md"), source).unwrap();
-    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
-    let id = state.open_markdown("note.md").unwrap();
-    (temp, state, id)
+    let (temp, state, ids) = TestWorkbench::new()
+        .with_file("note.md", source)
+        .open_markdown("note.md")
+        .into_state_and_ids();
+    (temp, state, ids[0])
 }
 
 fn selection_of(state: &WorkbenchState, id: DocumentId) -> SelectionSet {
@@ -428,12 +427,7 @@ fn visual_motion_lands_on_grapheme_boundaries() {
 }
 
 fn element_rect(runtime: &rune::Runtime<WorkbenchState>, key: &str) -> [f32; 4] {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key))
-        .unwrap_or_else(|| panic!("expected presented element {key:?}"))
-        .rect
+    live_element(runtime, key).rect
 }
 
 #[test]

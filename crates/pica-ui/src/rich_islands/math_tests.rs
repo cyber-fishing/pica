@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use pica_buffer::Rope;
@@ -10,17 +9,13 @@ use pica_markdown::{DialectFlags, SyntaxTree};
 use rune::{Cx, Env, Runtime};
 
 use super::*;
+use crate::test_support::wait_until;
 
 fn settle(store: &MathStore) {
-    let start = Instant::now();
-    while !store.is_settled() {
+    wait_until(10, 2, "math store settle", || {
         store.poll();
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "math store did not settle in time"
-        );
-        thread::sleep(Duration::from_millis(2));
-    }
+        store.is_settled()
+    });
     store.poll();
 }
 
@@ -123,15 +118,13 @@ fn offscreen_prefetch_populates_cache_silently_without_waking_ui() {
         !store.has_visible_work(),
         "off-screen warmup must not advertise visible work"
     );
-    let start = Instant::now();
-    while !store.is_settled() {
+    wait_until(10, 2, "off-screen prefetch settle", || {
         assert!(
             !store.poll(),
             "off-screen prefetch must never trigger a UI commit"
         );
-        assert!(start.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(2));
-    }
+        store.is_settled()
+    });
     assert_eq!(
         wakes.load(Ordering::SeqCst),
         0,
@@ -291,17 +284,13 @@ fn poll_deferred_advances_background_rasterization_without_mid_scroll_commits() 
 
     // While scrolling (`allow_commit = false`), background direct rasterization
     // advances to completion, yet poll_deferred never commits (`false`).
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while Instant::now() < deadline {
+    wait_until(5, 2, "deferred math ready", || {
         assert!(
             !store.poll_deferred(false),
             "deferred poll must never commit view mid-scroll"
         );
-        if store.has_deferred_ready() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(2));
-    }
+        store.has_deferred_ready()
+    });
     assert!(
         store.has_deferred_ready(),
         "background math must become ready while deferred"
@@ -479,12 +468,10 @@ fn immediate_math_raster_accounts_into_shared_budget_and_enforces_fair_eviction(
     // triggers eviction on next poll without needing any unrelated async math job.
     let probe_mermaid = crate::rich_islands::MermaidStore::new();
     let _ = probe_mermaid.render_card("probe", "flowchart LR\n  A --> B", theme, 640.0);
-    let probe_start = Instant::now();
-    while !probe_mermaid.is_settled() {
+    wait_until(10, 2, "probe mermaid settle", || {
         let _ = probe_mermaid.poll();
-        assert!(probe_start.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(2));
-    }
+        probe_mermaid.is_settled()
+    });
     let _ = probe_mermaid.poll();
     let one_mermaid_bytes = probe_mermaid.resident_bytes();
     assert!(one_mermaid_bytes > 0);
@@ -495,12 +482,10 @@ fn immediate_math_raster_accounts_into_shared_budget_and_enforces_fair_eviction(
     let _ = hub
         .mermaid
         .render_card("m1", "flowchart LR\n  A --> B", theme, 640.0);
-    let start = Instant::now();
-    while !hub.mermaid.is_settled() {
+    wait_until(10, 2, "hub mermaid settle", || {
         hub.poll(1.0);
-        assert!(start.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(2));
-    }
+        hub.mermaid.is_settled()
+    });
     hub.poll(1.0);
     let mermaid_before = hub.mermaid.resident_bytes();
     assert_eq!(mermaid_before, one_mermaid_bytes);

@@ -6,32 +6,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use pica_buffer::TextEdit as BufferEdit;
 use pica_markdown::DialectFlags;
-use pica_workspace::WorkspaceConfig;
 use rune::{Cx, Env, Runtime};
 
 use super::*;
-
-fn workspace(files: &[(&str, &str)]) -> (tempfile::TempDir, WorkspaceSession) {
-    let dir = tempfile::tempdir().expect("tempdir");
-    for (rel, body) in files {
-        let full = dir.path().join(rel);
-        if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent).expect("mkdir");
-        }
-        fs::write(full, body).expect("write");
-    }
-    let session = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("open");
-    (dir, session)
-}
+use crate::test_support::{open_workspace_session as workspace, wait_until};
 
 fn drain_scan(state: &mut ProblemsState, workspace: &WorkspaceSession) {
-    for _ in 0..500 {
-        if state.poll(workspace) && !state.is_scanning() {
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    panic!("background workspace diagnostic scan did not finish in time");
+    wait_until(5, 5, "background workspace diagnostic scan", || {
+        state.poll(workspace) && !state.is_scanning()
+    });
 }
 
 #[test]
@@ -297,10 +280,8 @@ fn headless_rune_view_renders_virtual_rows_and_handles_commands() {
 
 #[test]
 fn issue_443_pane_scoped_quickfix_blocks_reading_pane_even_with_live_sibling() {
-    let dir = tempfile::tempdir().expect("dir");
     let source = "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n";
-    fs::write(dir.path().join("fence.md"), source).expect("write");
-    let mut ws = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("open");
+    let (_dir, mut ws) = workspace(&[("fence.md", source)]);
     let path = ws.resolve("fence.md").expect("resolve");
     let doc_id = ws.open_document(&path).expect("open doc");
 
@@ -349,24 +330,19 @@ fn issue_443_pane_scoped_quickfix_blocks_reading_pane_even_with_live_sibling() {
 
 #[test]
 fn issue_443_workspace_problems_command_skips_read_only_open_doc() {
-    let dir = tempfile::tempdir().expect("dir");
     let open_src = "| 名 🙂 | B |\n| --- | --- |\n| 值 |\n";
     let disk_src = "| 甲 | 乙 |\n| --- | --- |\n| 1 |\n";
-    fs::write(dir.path().join("open.md"), open_src).expect("write open");
-    fs::write(dir.path().join("disk.md"), disk_src).expect("write disk");
-
-    let mut ws = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("open");
+    let (dir, mut ws) = workspace(&[("open.md", open_src), ("disk.md", disk_src)]);
     let open_path = ws.resolve("open.md").expect("resolve");
     let open_id = ws.open_document(&open_path).expect("open doc");
     let open_rev = ws.document(open_id).expect("doc").revision();
 
     let mut problems = ProblemsState::new();
     problems.scan_workspace(&ws);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while problems.workspace_report().is_none() && std::time::Instant::now() < deadline {
+    wait_until(5, 5, "workspace report ready", || {
         problems.poll(&ws);
-        std::thread::sleep(Duration::from_millis(5));
-    }
+        problems.workspace_report().is_some()
+    });
 
     let open_file_idx = problems
         .workspace_report()

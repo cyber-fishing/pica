@@ -88,13 +88,7 @@ fn deferred_recovery_scans_off_thread_without_blocking_open() {
     assert!(!ctrl.take_startup_notice_pending(state.workspace.root()));
 }
 
-const TINY_PNG: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
-    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
-    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
-    0x42, 0x60, 0x82,
-];
+use crate::test_support::{MINIMAL_PNG_BYTES as TINY_PNG, TestWorkbench};
 
 fn boot_after_delay_workbench(
     files: &[(&str, &str)],
@@ -107,40 +101,22 @@ fn boot_after_delay_workbench(
     DocumentId,
     rune::Runtime<crate::state::WorkbenchState>,
 ) {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = temp.path().join("ws");
-    let rec_dir = temp.path().join("recovery");
-    std::fs::create_dir_all(&root).expect("mkdir ws");
-    for (rel, content) in files {
-        let full = root.join(rel);
-        if let Some(parent) = full.parent() {
-            std::fs::create_dir_all(parent).expect("mkdir parent");
-        }
-        std::fs::write(&full, content).expect("write note");
-    }
-    let mut state = crate::state::WorkbenchState::open_for_tests(&root).expect("open");
+    let wb = TestWorkbench::new()
+        .with_files(files)
+        .enable_all_plugins()
+        .auto_save(AutoSaveMode::AfterDelay)
+        .open_markdown(active);
+    let root = wb.root().to_path_buf();
+    let rec_dir = root.parent().unwrap().join("recovery");
+    let (temp, mut state, ids) = wb.into_state_and_ids();
+    let doc_id = ids[0];
     {
         let w = state
             .windows
             .get_mut(crate::state::MAIN_WINDOW_KEY)
             .expect("main window");
-        let all = pica_workbench::plugins::all_plugins_enabled();
-        for plugin in pica_workbench::plugins::OFFICIAL_PLUGINS {
-            w.settings_panel
-                .set_plugin_enabled(plugin.id, all.enabled(plugin.id));
-        }
-        w.settings_panel
-            .set_auto_save_mode(AutoSaveMode::AfterDelay);
-        assert!(w.settings_panel.save());
         w.sub.recovery = RecoveryController::open(rec_dir.clone());
-    }
-    let doc_id = state.open_markdown(active).expect("open active");
-    if as_preview {
-        let w = state
-            .windows
-            .get_mut(crate::state::MAIN_WINDOW_KEY)
-            .expect("main window");
-        if let Some(dock_pane) = w.sub.dock.active_mut() {
+        if as_preview && let Some(dock_pane) = w.sub.dock.active_mut() {
             let target = crate::dock::PaneTab::Document(doc_id);
             dock_pane.preview_tab = dock_pane
                 .ordered_tabs()

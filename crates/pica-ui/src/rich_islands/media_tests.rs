@@ -1,55 +1,23 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::fs;
-use std::thread;
-use std::time::{Duration, Instant};
-
 use pica_buffer::{BufferMetadata, Selection, SelectionSet};
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use rune::{Cx, Env, Mods, Runtime};
 use tempfile::TempDir;
 
 use super::*;
-
-/// Valid 1x1 transparent PNG.
-const PNG_1X1: &[u8] = &[
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
-    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xfc, 0xcf, 0xc0, 0x50,
-    0x0f, 0x00, 0x04, 0x85, 0x01, 0x80, 0x84, 0xa9, 0x8c, 0x21, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
-    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
-];
-
-/// Builds a valid 16-bit mono PCM WAV buffer of `duration_secs` seconds at 8 kHz.
-fn wav_bytes(sample_rate: u32, frames: usize) -> Vec<u8> {
-    let data_bytes = (frames * 2) as u32;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16_u32.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&1_u16.to_le_bytes()); // mono
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
-    out.extend_from_slice(&2_u16.to_le_bytes());
-    out.extend_from_slice(&16_u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-    out.resize(44 + data_bytes as usize, 0);
-    out
-}
+use crate::test_support::{
+    MINIMAL_PNG_BYTES as PNG_1X1, TestWorkbench, minimal_wav_bytes as wav_bytes, wait_until,
+    write_workspace_file,
+};
 
 fn workspace(files: &[(&str, &[u8])]) -> (TempDir, WorkspaceSession, MediaFiles) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("workspace");
-    fs::create_dir(&root).unwrap();
-    fs::write(root.join("note.md"), "# note\n").unwrap();
+    std::fs::create_dir(&root).unwrap();
+    write_workspace_file(&root, "note.md", "# note\n");
     for (rel, bytes) in files {
-        let path = root.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
+        write_workspace_file(&root, rel, bytes);
     }
     let session = WorkspaceSession::open(&root, WorkspaceConfig::default()).unwrap();
     let note = session.resolve("note.md").unwrap();
@@ -73,15 +41,10 @@ fn doc_at_end(source: &str) -> (DocumentSession, pica_editor::PaneId) {
 }
 
 fn settle(store: &MediaIslandStore) {
-    let start = Instant::now();
-    while !store.is_settled() {
+    wait_until(10, 4, "media store settle", || {
         store.poll(1.0);
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "media store did not settle"
-        );
-        thread::sleep(Duration::from_millis(4));
-    }
+        store.is_settled()
+    });
     store.poll(1.0);
 }
 
@@ -639,41 +602,20 @@ fn boot_media_workbench(
     files: &[(&str, &[u8])],
     projection: pica_editor::ProjectionPolicy,
 ) -> (TempDir, Runtime<crate::state::WorkbenchState>) {
-    use crate::state::{MAIN_WINDOW_KEY, WindowHost as _, WorkbenchState};
-
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("workspace");
-    fs::create_dir(&root).unwrap();
-    fs::write(root.join("note.md"), note_src).unwrap();
-    for (rel, bytes) in files {
-        let path = root.join(rel);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-    }
-    let mut state = WorkbenchState::open_unwatched_for_tests(&root).unwrap();
-    {
-        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
-        w.settings_panel
-            .set_plugin_enabled(pica_workbench::plugins::ids::NOTE_MEDIA, true);
-        assert!(w.settings_panel.save());
-    }
-    state.open_markdown("note.md").unwrap();
-    let _ = state.route(MAIN_WINDOW_KEY, |w| {
-        w.set_projection(projection);
-    });
+    let (temp, state) = TestWorkbench::new()
+        .with_file("note.md", note_src)
+        .with_binary_files(files)
+        .unwatched()
+        .enable_plugin(pica_workbench::plugins::ids::NOTE_MEDIA)
+        .open_markdown("note.md")
+        .projection(projection)
+        .into_state();
     let rt = crate::window::app(state).headless_runtime((1100.0, 900.0), Env::new(false, 1.0));
     (temp, rt)
 }
 
 fn wait_until_media_settled_without_polling(store: &MediaIslandStore) {
-    let start = Instant::now();
-    while !store.is_settled() {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "background media worker did not settle"
-        );
-        thread::sleep(Duration::from_millis(4));
-    }
+    wait_until(10, 4, "background media worker", || store.is_settled());
 }
 
 fn press_key(rt: &mut Runtime<crate::state::WorkbenchState>, event: KeyEvent) {

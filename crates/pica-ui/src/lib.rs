@@ -64,6 +64,8 @@ mod state;
 mod status_chrome;
 mod style_customizer;
 mod sync_panel;
+#[cfg(test)]
+mod test_support;
 mod text_bounds;
 mod theme;
 mod tray_host;

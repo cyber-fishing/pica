@@ -7,18 +7,16 @@ use pica_editor::ProjectionPolicy;
 use pica_settings::{
     MarkdownViewMode, PaneSession, SessionState, TabSession, TextPosition, ViewPosition,
 };
-use rune::{Env, Runtime};
 use tempfile::TempDir;
 
 use super::*;
 use crate::persistence::StagedOpenOutcome;
 use crate::state::MAIN_WINDOW_KEY;
 
-fn boot(state: WorkbenchState) -> Runtime<WorkbenchState> {
-    let mut rt = crate::window::app(state).headless_runtime((1200.0, 800.0), Env::new(true, 1.0));
-    rt.frame(0.0);
-    rt.frame(1.0 / 60.0);
-    rt
+use crate::test_support::TestRuntime;
+
+fn boot(state: WorkbenchState) -> TestRuntime {
+    TestRuntime::from_state(state, (1200.0, 800.0), true)
 }
 
 fn text_tab(

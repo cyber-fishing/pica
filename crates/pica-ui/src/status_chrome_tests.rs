@@ -2,11 +2,12 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use pica_workbench::plugins::ids::{DOCUMENT_EXPORT, SITE_PUBLISHING};
-use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+use pica_workspace::WorkspaceSession;
 use rune::{Cx, Env, Key, KeyEvent, Mods, PathAction, PathRequest, Runtime};
 use rune_kit::root;
 
 use super::*;
+use crate::test_support::open_workspace_session;
 
 fn settle<S: 'static>(rt: &mut Runtime<S>) {
     rt.frame(0.0);
@@ -15,10 +16,8 @@ fn settle<S: 'static>(rt: &mut Runtime<S>) {
 }
 
 fn open_test_docs() -> (tempfile::TempDir, WorkspaceSession, DocumentId, DocumentId) {
-    let dir = tempfile::tempdir().expect("tempdir");
-    std::fs::write(dir.path().join("alpha.md"), "# Alpha").expect("write a");
-    std::fs::write(dir.path().join("中文🙂.md"), "# 你好").expect("write b");
-    let mut session = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("open");
+    let (dir, mut session) =
+        open_workspace_session(&[("alpha.md", "# Alpha"), ("中文🙂.md", "# 你好")]);
     let p1 = session.resolve("alpha.md").expect("p1");
     let p2 = session.resolve("中文🙂.md").expect("p2");
     let d1 = session.open_document(&p1).expect("d1");

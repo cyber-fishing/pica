@@ -9,288 +9,211 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
-use std::ops::Range;
 
 use pica_buffer::BufferOffset;
 use pica_editor::ProjectionPolicy;
 use pica_workspace::DocumentId;
-use rune::{App, AppSpec, Env, Ime, Key, KeyEvent, Mods, Runtime, Tx, clipboard};
-use tempfile::TempDir;
+use rune::{Ime, Key, KeyEvent, Mods, clipboard};
 
 use crate::input;
-use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchRead, WorkbenchState};
-use crate::view::{self, EDITOR_KEY};
+use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchRead};
+use crate::test_support::{
+    FRAME_DT, TestRuntime, TestWorkbench, cmd_key, cmd_shift_key, shift_key,
+};
+use crate::view::EDITOR_KEY;
 
-struct Fixture {
-    _temp: TempDir,
-    runtime: Runtime<WorkbenchState>,
+fn boot_input_docs(documents: &[(&str, &str)], active: usize) -> (TestRuntime, Vec<DocumentId>) {
+    let mut wb = TestWorkbench::new().with_files(documents);
+    for (rel, _) in documents {
+        wb = wb.open_markdown(rel);
+    }
+    let (temp, mut state, ids) = wb.into_state_and_ids();
+    assert!(state.activate(ids[active]));
+    let mut rt = TestRuntime::boot_ime_app_from(Some(temp), state, (900.0, 650.0), true);
+    // The app runtime must carry a real Rune window key; the fallback in
+    // `WindowHost::event_key` is not what these tests exercise.
+    assert_eq!(rt.window_key(), Some(MAIN_WINDOW_KEY));
+    rt.update(|_, tx| assert_eq!(tx.window_key(), Some(MAIN_WINDOW_KEY)));
+    rt.focus_editor();
+    assert!(rt.element(EDITOR_KEY).focused);
+    (rt, ids)
 }
 
-impl Fixture {
-    fn new(documents: &[(&str, &str)], active: usize) -> (Self, Vec<DocumentId>) {
-        let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("workspace");
-        fs::create_dir(&root).unwrap();
-        for (relative, text) in documents {
-            fs::write(root.join(relative), text).unwrap();
-        }
-        let mut state = WorkbenchState::open_for_tests(&root).unwrap();
-        let ids = documents
-            .iter()
-            .map(|(relative, _)| state.open_markdown(relative).unwrap())
-            .collect::<Vec<_>>();
-        assert!(state.activate(ids[active]));
-        let mut runtime = App::new(AppSpec::new(
-            "Pica input runtime tests",
-            (900.0, 650.0),
-            || unreachable!("App::init installs the workbench fixture"),
-            view::view,
-        ))
-        .init(move || state)
-        .on_ime(input::ime)
-        .args(Vec::<String>::new())
-        .headless_runtime((900.0, 650.0), Env::new(true, 1.0));
-        runtime.frame(0.0);
-        // The app runtime must carry a real Rune window key; the fallback in
-        // `WindowHost::event_key` is not what these tests exercise.
-        assert_eq!(runtime.window_key(), Some(MAIN_WINDOW_KEY));
-        runtime.update(|_, tx| assert_eq!(tx.window_key(), Some(MAIN_WINDOW_KEY)));
-        runtime.update(|_, tx| tx.focus(EDITOR_KEY, false));
-        runtime.frame(0.0);
-        assert!(element(&runtime, EDITOR_KEY).focused);
-        (
-            Self {
-                _temp: temp,
-                runtime,
-            },
-            ids,
-        )
-    }
-
-    fn root(&self) -> std::path::PathBuf {
-        self._temp.path().join("workspace")
-    }
-
-    fn press(&mut self, event: KeyEvent) {
-        self.runtime.key(event);
-        self.runtime.frame(1.0 / 60.0);
-    }
-
-    fn wait_for_saves(&mut self) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while self
-            .runtime
-            .state
-            .windows
-            .values()
-            .any(|w| w.sub.save_flow.has_in_flight())
-            && std::time::Instant::now() < deadline
-        {
-            self.runtime.update(|s, tx| {
-                crate::workbench_host::poll_all(s, MAIN_WINDOW_KEY, tx.clock(), tx);
-            });
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        self.runtime.update(|s, tx| {
-            crate::workbench_host::poll_all(s, MAIN_WINDOW_KEY, tx.clock(), tx);
-        });
-        self.runtime.frame(1.0 / 60.0);
-    }
-
-    fn ime(&mut self, event: Ime) {
-        self.runtime.ime(event);
-        self.runtime.frame(1.0 / 60.0);
-    }
-
-    fn active(&self) -> DocumentId {
-        self.runtime.state.active_document().unwrap()
-    }
-
-    fn text(&self, id: DocumentId) -> String {
-        self.runtime.state.document_text(id).unwrap()
-    }
-
-    fn active_text(&self) -> String {
-        self.text(self.active())
-    }
-
-    fn selection(&self, id: DocumentId) -> (usize, usize) {
-        let (_, pane) = self.runtime.state.document_and_pane(id).unwrap();
-        let selection = pane.selections().primary();
-        (selection.anchor.get(), selection.head.get())
-    }
-
-    fn select(&mut self, range: Range<usize>, extend: bool) {
-        self.runtime.update(|state, _| {
-            let changed = state.select_buffer_range(
-                BufferOffset::new(range.start)..BufferOffset::new(range.end),
-                extend,
-            );
-            assert!(changed);
-        });
-        self.runtime.frame(1.0 / 60.0);
-    }
-
-    /// Opens another native window through the production toolbar button and
-    /// opens `relative` in it through the real navigation rail.
-    fn open_second_window(&mut self, relative: &str) -> String {
-        self.runtime.click(crate::window::NEW_WINDOW_KEY);
-        self.runtime.frame(1.0 / 60.0);
-        let keys = self.runtime.shared_window_keys();
-        assert_eq!(keys.len(), 1, "exactly one secondary window: {keys:?}");
-        let key = keys[0].to_owned();
-        assert_ne!(
-            key, MAIN_WINDOW_KEY,
-            "Rune reports the secondary window's own key"
-        );
-        let row_key =
-            crate::files_panel::row_key(&self.runtime.state.workspace.resolve(relative).unwrap());
-        self.runtime
-            .with_window(&key, |window| {
-                window.click(&row_key);
-            })
-            .expect("secondary window stays open");
-        key
-    }
-
-    fn window_view(&self, key: &str) -> crate::state::WindowView<'_> {
-        self.runtime
-            .state
-            .view(Some(key))
-            .expect("the Rune window key maps to workbench state")
-    }
-
-    fn window_active(&self, key: &str) -> Option<DocumentId> {
-        self.window_view(key).active_document()
-    }
-
-    fn window_selection(&self, key: &str, id: DocumentId) -> (usize, usize) {
-        let view = self.window_view(key);
-        let (_, pane) = view.document_and_pane(id).unwrap();
-        let selection = pane.selections().primary();
-        (selection.anchor.get(), selection.head.get())
-    }
-
-    fn window_composition(&self, key: &str) -> Option<String> {
-        self.window_view(key).composition_text().map(str::to_owned)
-    }
+fn boot_single(source: &str) -> (TestRuntime, DocumentId) {
+    let (rt, ids) = boot_input_docs(&[("note.md", source)], 0);
+    (rt, ids[0])
 }
 
-fn element(runtime: &Runtime<WorkbenchState>, key: &str) -> rune::ElementInfo {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some(key) && !element.exiting)
-        .unwrap_or_else(|| panic!("missing live element {key:?}"))
+fn open_second_window(rt: &mut TestRuntime, relative: &str) -> String {
+    rt.click_frame(crate::window::NEW_WINDOW_KEY);
+    let keys = rt.shared_window_keys();
+    assert_eq!(keys.len(), 1, "exactly one secondary window: {keys:?}");
+    let key = keys[0].to_owned();
+    assert_ne!(
+        key, MAIN_WINDOW_KEY,
+        "Rune reports the secondary window's own key"
+    );
+    let row_key = crate::files_panel::row_key(&rt.state.workspace.resolve(relative).unwrap());
+    rt.with_window(&key, |window| {
+        window.click(&row_key);
+    })
+    .expect("secondary window stays open");
+    key
 }
 
-fn has_live_element(runtime: &Runtime<WorkbenchState>, key: &str) -> bool {
-    runtime
-        .elements()
+fn window_view<'a>(rt: &'a TestRuntime, key: &str) -> crate::state::WindowView<'a> {
+    rt.state
+        .view(Some(key))
+        .expect("the Rune window key maps to workbench state")
+}
+
+fn window_selection(rt: &TestRuntime, key: &str, id: DocumentId) -> (usize, usize) {
+    let view = window_view(rt, key);
+    let (_, pane) = view.document_and_pane(id).unwrap();
+    let sel = pane.selections().primary();
+    (sel.anchor.get(), sel.head.get())
+}
+
+fn window_composition(rt: &TestRuntime, key: &str) -> Option<String> {
+    window_view(rt, key).composition_text().map(str::to_owned)
+}
+
+fn scroll_down_and_settle(rt: &mut TestRuntime, notches: usize, delta_per_notch: f32) -> f32 {
+    rt.scroll_wheel("document-scroll", notches, -delta_per_notch);
+    for _ in 0..50 {
+        rt.frame(0.1);
+    }
+    rt.main_win().editor_scroll_y.get()
+}
+
+fn first_visible_non_blank_block(rt: &TestRuntime, doc_id: DocumentId) -> Option<(String, f32)> {
+    let doc = rt.state.workspace.document(doc_id)?;
+    let elements = rt.elements();
+    let scroll_rect = elements
         .iter()
-        .any(|element| element.key.as_deref() == Some(key) && !element.exiting)
-}
-
-fn pointer_click(runtime: &mut Runtime<WorkbenchState>, key: &str) {
-    let (x, y) = runtime
-        .find(key)
-        .unwrap_or_else(|| panic!("missing pointer target {key:?}"));
-    runtime.pointer_move(x, y);
-    runtime.pointer_down(x, y);
-    runtime.pointer_up(x, y);
-    runtime.frame(1.0 / 60.0);
-}
-
-fn primary() -> Mods {
-    Mods {
-        cmd: true,
-        ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
-        ..Mods::default()
+        .find(|e| e.key.as_deref() == Some("document-scroll"))?
+        .rect;
+    let (top, bottom) = (scroll_rect[1], scroll_rect[1] + scroll_rect[3]);
+    let prefix = if doc.syntax().top_level_count() > 64 {
+        format!("vrow-{doc_id:?}-")
+    } else {
+        format!("block-{doc_id:?}-")
+    };
+    let mut best: Option<(usize, String, f32)> = None;
+    for el in &elements {
+        let Some(key) = el.key.as_deref() else {
+            continue;
+        };
+        let Some(idx) = key
+            .strip_prefix(&prefix)
+            .and_then(|s| s.parse::<usize>().ok())
+        else {
+            continue;
+        };
+        if doc.syntax().top_level_kind(idx) == Some(pica_markdown::SyntaxKind::BlankLines) {
+            continue;
+        }
+        let [_, y, w, h] = el.rect;
+        if w <= 0.0 || h <= 0.0 || y + h <= top + 0.5 || y >= bottom {
+            continue;
+        }
+        if best.as_ref().is_none_or(|(best_idx, _, _)| idx < *best_idx) {
+            best = Some((idx, key.to_owned(), y - top));
+        }
     }
+    best.map(|(_, key, rel_y)| (key, rel_y))
 }
 
-fn command(c: char) -> KeyEvent {
-    KeyEvent {
-        key: Key::Command(c),
-        mods: primary(),
-    }
-}
-
-fn plain(key: Key) -> KeyEvent {
-    key.into()
-}
-
-fn shift(key: Key) -> KeyEvent {
-    KeyEvent {
-        key,
-        mods: Mods {
-            shift: true,
-            ..Mods::default()
-        },
-    }
+fn block_rel_y(rt: &TestRuntime, key: &str) -> Option<f32> {
+    let elements = rt.elements();
+    let scroll_rect = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("document-scroll"))?
+        .rect;
+    let el = elements.iter().find(|e| e.key.as_deref() == Some(key))?;
+    Some(el.rect[1] - scroll_rect[1])
 }
 
 #[test]
 fn focused_editor_routes_typing_arrows_selection_history_and_save() {
-    let (mut fixture, ids) = Fixture::new(&[("note.md", "ac")], 0);
-    let id = ids[0];
+    let (mut rt, id) = boot_single("ac");
 
-    fixture.press(plain(Key::Text("b".to_owned())));
-    assert_eq!(fixture.active_text(), "bac");
-    assert_eq!(fixture.selection(id), (1, 1));
+    rt.press_key(Key::Text("b".to_owned()));
+    assert_eq!(rt.active_text(), "bac");
+    assert_eq!(rt.selection(id), (1, 1));
 
-    fixture.press(plain(Key::Right));
-    fixture.press(plain(Key::Right));
-    fixture.press(plain(Key::Right));
-    assert_eq!(fixture.selection(id), (3, 3));
-    fixture.press(shift(Key::Left));
-    assert_eq!(fixture.selection(id), (3, 2));
-    assert_eq!(fixture.runtime.state.selected_text().as_deref(), Some("c"));
-    assert_eq!(fixture.active_text(), "bac", "selection is not an edit");
+    for _ in 0..3 {
+        rt.press_key(Key::Right);
+    }
+    assert_eq!(rt.selection(id), (3, 3));
+    rt.press(shift_key(Key::Left));
+    assert_eq!(rt.selection(id), (3, 2));
+    assert_eq!(rt.state.selected_text().as_deref(), Some("c"));
+    assert_eq!(rt.active_text(), "bac", "selection is not an edit");
 
-    fixture.press(plain(Key::Right));
-    assert_eq!(fixture.selection(id), (3, 3));
-    assert_eq!(fixture.runtime.state.selected_text(), None);
-    fixture.press(plain(Key::Left));
-    fixture.press(plain(Key::Left));
-    assert_eq!(fixture.selection(id), (1, 1));
+    rt.press_key(Key::Right);
+    assert_eq!(rt.selection(id), (3, 3));
+    assert_eq!(rt.state.selected_text(), None);
+    rt.press_key(Key::Left);
+    rt.press_key(Key::Left);
+    assert_eq!(rt.selection(id), (1, 1));
 
-    fixture.press(shift(Key::Right));
-    assert_eq!(fixture.selection(id), (1, 2));
-    assert_eq!(fixture.runtime.state.selected_text().as_deref(), Some("a"));
-    fixture.press(plain(Key::Left));
-    assert_eq!(fixture.selection(id), (1, 1));
-    assert_eq!(fixture.runtime.state.selected_text(), None);
+    rt.press(shift_key(Key::Right));
+    assert_eq!(rt.selection(id), (1, 2));
+    assert_eq!(rt.state.selected_text().as_deref(), Some("a"));
+    rt.press_key(Key::Left);
+    assert_eq!(rt.selection(id), (1, 1));
+    assert_eq!(rt.state.selected_text(), None);
 
-    fixture.press(command('z'));
-    assert_eq!(fixture.active_text(), "ac");
-    fixture.press(command('y'));
-    assert_eq!(fixture.active_text(), "bac");
-    fixture.press(command('z'));
-    let mut redo = command('z');
-    redo.mods.shift = true;
-    fixture.press(redo);
-    assert_eq!(fixture.active_text(), "bac");
-    assert!(fixture.runtime.state.is_dirty());
+    rt.press_cmd('z');
+    assert_eq!(rt.active_text(), "ac");
+    rt.press_cmd('y');
+    assert_eq!(rt.active_text(), "bac");
+    rt.press_cmd('z');
+    rt.press(cmd_shift_key('z'));
+    assert_eq!(rt.active_text(), "bac");
+    assert!(rt.state.is_dirty());
 
-    fixture.press(command('s'));
-    fixture.wait_for_saves();
-    assert!(!fixture.runtime.state.is_dirty());
+    rt.press_cmd('s');
+    rt.wait_for_saves();
+    assert!(!rt.state.is_dirty());
     assert_eq!(
-        fs::read_to_string(fixture.root().join("note.md")).unwrap(),
+        fs::read_to_string(rt.root().join("note.md")).unwrap(),
         "bac"
     );
-    assert_eq!(fixture.runtime.state.status(), Some("Saved note.md"));
+    assert_eq!(rt.state.status(), Some("Saved note.md"));
     assert_eq!(
-        element(&fixture.runtime, "status-message").text.as_deref(),
+        rt.element("status-message").text.as_deref(),
         Some("Saved note.md")
     );
-    assert!(element(&fixture.runtime, EDITOR_KEY).focused);
+    assert!(rt.element(EDITOR_KEY).focused);
+
+    // Replace all with CJK/emoji, Enter, Backspace, undo/redo, and save UTF-8.
+    rt.state.select_all();
+    rt.press_key(Key::Text("你🙂".to_owned()));
+    assert_eq!(rt.active_text(), "你🙂");
+    rt.press_key(Key::Enter);
+    rt.press_key(Key::Text("next".to_owned()));
+    assert_eq!(rt.active_text(), "你🙂\nnext");
+    rt.press_key(Key::Backspace);
+    assert_eq!(rt.active_text(), "你🙂\nnex");
+    rt.press_cmd('z');
+    assert_eq!(rt.active_text(), "你🙂\nnext");
+    rt.press(cmd_shift_key('z'));
+    assert_eq!(rt.active_text(), "你🙂\nnex");
+    assert!(rt.state.is_dirty());
+    rt.press_cmd('s');
+    rt.wait_for_saves();
+    assert!(!rt.state.is_dirty());
+    assert_eq!(
+        fs::read_to_string(rt.root().join("note.md")).unwrap(),
+        "你🙂\nnex"
+    );
 }
 
 #[test]
 fn runtime_preserves_graphemes_and_crlf_across_editing_and_save() {
-    let (mut fixture, ids) = Fixture::new(
+    let (mut rt, ids) = boot_input_docs(
         &[(
             "unicode.md",
             "中👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n尾🙂",
@@ -298,260 +221,181 @@ fn runtime_preserves_graphemes_and_crlf_across_editing_and_save() {
         0,
     );
     let id = ids[0];
-    let original_revision = fixture.runtime.state.document_revision(id).unwrap();
+    let original_revision = rt.state.document_revision(id).unwrap();
     assert_eq!(original_revision.get(), 0);
 
-    fixture.select(3..28, false);
+    rt.select_range(3..28);
     assert_eq!(
-        fixture.runtime.state.selected_text().as_deref(),
+        rt.state.selected_text().as_deref(),
         Some("👨\u{200d}👩\u{200d}👧\u{200d}👦")
     );
-    fixture.press(plain(Key::Right));
-    assert_eq!(fixture.selection(id), (28, 28));
+    rt.press_key(Key::Right);
+    assert_eq!(rt.selection(id), (28, 28));
 
-    // The next Right crosses e + COMBINING ACUTE ACCENT as one grapheme, then
-    // CRLF as the following display boundary rather than splitting either byte sequence.
-    fixture.press(plain(Key::Right));
-    assert_eq!(fixture.selection(id), (31, 31));
-    fixture.press(plain(Key::Right));
-    assert_eq!(fixture.selection(id), (33, 33));
-    fixture.press(plain(Key::Text("新🙂e\u{301}".to_owned())));
+    // Next Right crosses e + COMBINING ACUTE ACCENT as one grapheme, then CRLF.
+    rt.press_key(Key::Right);
+    assert_eq!(rt.selection(id), (31, 31));
+    rt.press_key(Key::Right);
+    assert_eq!(rt.selection(id), (33, 33));
+    rt.press_key(Key::Text("新🙂e\u{301}".to_owned()));
     assert_eq!(
-        fixture.active_text(),
+        rt.active_text(),
         "中👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n新🙂e\u{301}尾🙂"
     );
 
-    fixture.press(command('z'));
+    rt.press_cmd('z');
     assert_eq!(
-        fixture.active_text(),
+        rt.active_text(),
         "中👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n尾🙂"
     );
     assert_eq!(
-        fixture.runtime.state.document_revision(id),
+        rt.state.document_revision(id),
         Some(original_revision),
         "undo restores the saved snapshot revision, not a newly allocated revision"
     );
-    fixture.press(command('y'));
-    fixture.press(command('s'));
-    fixture.wait_for_saves();
+    rt.press_cmd('y');
+    rt.press_cmd('s');
+    rt.wait_for_saves();
     assert_eq!(
-        fs::read(fixture.root().join("unicode.md")).unwrap(),
+        fs::read(rt.root().join("unicode.md")).unwrap(),
         "中👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n新🙂e\u{301}尾🙂".as_bytes()
     );
 
     // Exercise Enter on the unchanged CRLF buffer after undo restored its revision zero.
-    fixture.press(command('z'));
+    rt.press_cmd('z');
+    assert_eq!(rt.state.document_revision(id), Some(original_revision));
     assert_eq!(
-        fixture.runtime.state.document_revision(id),
-        Some(original_revision)
-    );
-    assert_eq!(
-        fixture.active_text(),
+        rt.active_text(),
         "中👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n尾🙂"
     );
-    fixture.select(3..3, false);
-    fixture.press(plain(Key::Enter));
+    rt.place_caret(3);
+    rt.press_key(Key::Enter);
     assert_eq!(
-        fixture.active_text(),
+        rt.active_text(),
         "中\r\n👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n尾🙂"
     );
-    fixture.press(command('s'));
-    fixture.wait_for_saves();
+    rt.press_cmd('s');
+    rt.wait_for_saves();
     assert_eq!(
-        fs::read(fixture.root().join("unicode.md")).unwrap(),
+        fs::read(rt.root().join("unicode.md")).unwrap(),
         "中\r\n👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n尾🙂".as_bytes()
     );
 }
 
 #[test]
 fn app_runtime_ime_preedit_is_transient_commit_is_single_and_disabled_cancels() {
-    let (mut fixture, ids) = Fixture::new(&[("ime.md", "原🙂")], 0);
+    let (mut rt, ids) = boot_input_docs(&[("ime.md", "原🙂")], 0);
     let id = ids[0];
-    let revision = fixture.runtime.state.document_revision(id).unwrap();
+    let revision = rt.state.document_revision(id).unwrap();
 
-    fixture.ime(Ime::Enabled);
-    fixture.ime(Ime::Preedit("にほ".to_owned(), Some((0, 6)), Vec::new()));
-    assert_eq!(fixture.runtime.state.composition_text(), Some("にほ"));
-    assert_eq!(fixture.active_text(), "原🙂");
-    assert_eq!(fixture.runtime.state.document_revision(id), Some(revision));
-    assert!(!fixture.runtime.state.is_dirty());
+    rt.ime_frame(Ime::Enabled);
+    rt.ime_frame(Ime::Preedit("にほ".to_owned(), Some((0, 6)), Vec::new()));
+    assert_eq!(rt.state.composition_text(), Some("にほ"));
+    assert_eq!(rt.active_text(), "原🙂");
+    assert_eq!(rt.state.document_revision(id), Some(revision));
+    assert!(!rt.state.is_dirty());
     assert_eq!(
-        fixture
-            .runtime
-            .state
-            .document_and_pane(id)
-            .unwrap()
-            .1
-            .marked_range(),
+        rt.state.document_and_pane(id).unwrap().1.marked_range(),
         Some(BufferOffset::ZERO..BufferOffset::ZERO)
     );
-    assert!(
-        fixture
-            .runtime
-            .elements()
-            .iter()
-            .filter_map(|element| element.text.as_deref())
-            .any(|text| text.contains("にほ")),
-        "the real view draws transient preedit"
-    );
+    assert!(rt.has_text("にほ"), "the real view draws transient preedit");
 
     // Rune owns the confirmation key while composing; it must not insert a newline.
-    fixture.press(plain(Key::Enter));
-    assert_eq!(fixture.active_text(), "原🙂");
-    fixture.ime(Ime::Preedit(String::new(), None, Vec::new()));
-    fixture.ime(Ime::Commit(
+    rt.press_key(Key::Enter);
+    assert_eq!(rt.active_text(), "原🙂");
+    rt.ime_frame(Ime::Preedit(String::new(), None, Vec::new()));
+    rt.ime_frame(Ime::Commit(
         "日本👨\u{200d}👩\u{200d}👧\u{200d}👦".to_owned(),
     ));
-    fixture.ime(Ime::Disabled);
-    assert_eq!(fixture.runtime.state.composition_text(), None);
-    assert_eq!(
-        fixture.active_text(),
-        "日本👨\u{200d}👩\u{200d}👧\u{200d}👦原🙂"
-    );
-    let committed_revision = fixture.runtime.state.document_revision(id).unwrap();
+    rt.ime_frame(Ime::Disabled);
+    assert_eq!(rt.state.composition_text(), None);
+    assert_eq!(rt.active_text(), "日本👨\u{200d}👩\u{200d}👧\u{200d}👦原🙂");
+    let committed_revision = rt.state.document_revision(id).unwrap();
     assert_eq!(committed_revision.get(), revision.get() + 1);
     assert_eq!(
-        fixture
-            .runtime
-            .state
-            .document_and_pane(id)
-            .unwrap()
-            .1
-            .marked_range(),
+        rt.state.document_and_pane(id).unwrap().1.marked_range(),
         None
     );
-    assert!(
-        !fixture
-            .runtime
-            .elements()
-            .iter()
-            .filter_map(|element| element.text.as_deref())
-            .any(|text| text.contains("にほ"))
-    );
+    assert!(!rt.has_text("にほ"));
 
-    fixture.ime(Ime::Preedit("草稿e\u{301}".to_owned(), None, Vec::new()));
-    let before_disabled = fixture.runtime.state.document_revision(id).unwrap();
-    // Rune clears app-owned preedit before forwarding Disabled, matching the host contract.
-    fixture.ime(Ime::Disabled);
-    assert_eq!(fixture.runtime.state.composition_text(), None);
+    rt.ime_frame(Ime::Preedit("草稿e\u{301}".to_owned(), None, Vec::new()));
+    let before_disabled = rt.state.document_revision(id).unwrap();
+    rt.ime_frame(Ime::Disabled);
+    assert_eq!(rt.state.composition_text(), None);
+    assert_eq!(rt.state.document_revision(id), Some(before_disabled));
+    assert_eq!(rt.active_text(), "日本👨\u{200d}👩\u{200d}👧\u{200d}👦原🙂");
+    rt.press_key(Key::Text("!".to_owned()));
     assert_eq!(
-        fixture.runtime.state.document_revision(id),
-        Some(before_disabled)
-    );
-    assert_eq!(
-        fixture.active_text(),
-        "日本👨\u{200d}👩\u{200d}👧\u{200d}👦原🙂"
-    );
-    fixture.press(plain(Key::Text("!".to_owned())));
-    assert_eq!(
-        fixture.active_text(),
+        rt.active_text(),
         "日本👨\u{200d}👩\u{200d}👧\u{200d}👦!原🙂",
         "Disabled must not swallow later ordinary typing"
     );
     assert_eq!(
-        fixture.runtime.state.document_revision(id).unwrap().get(),
+        rt.state.document_revision(id).unwrap().get(),
         committed_revision.get() + 1
     );
 }
 
 #[test]
-fn direct_ime_callback_accepts_a_real_tx_without_runtime_focus_state() {
-    // Callback-only boundary check: Runtime::default Tx is not OS IME verification.
-    // The preceding test covers the public App/Runtime injection path.
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("workspace");
-    fs::create_dir(&root).unwrap();
-    fs::write(root.join("ime.md"), "safe").unwrap();
-    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
-    state.open_markdown("ime.md").unwrap();
-    let id = state.active_document().unwrap();
-    let mut tx = Tx::default();
-    let revision = state.document_revision(id).unwrap();
-
-    assert!(input::ime(
-        &mut state,
-        &Ime::Preedit("かな".to_owned(), None, Vec::new()),
-        &mut tx,
-    ));
-    assert_eq!(state.composition_text(), Some("かな"));
-    assert_eq!(state.document_revision(id), Some(revision));
-    assert!(input::ime(
-        &mut state,
-        &Ime::Commit("仮名e\u{301}🙂".to_owned()),
-        &mut tx,
-    ));
-    assert_eq!(
-        state.document_text(id).as_deref(),
-        Some("仮名e\u{301}🙂safe")
-    );
-    assert_eq!(state.composition_text(), None);
-
-    state.ime_preedit("cancel".to_owned());
-    assert!(input::ime(&mut state, &Ime::Disabled, &mut tx));
-    assert_eq!(state.composition_text(), None);
-    assert_eq!(
-        state.document_text(id).as_deref(),
-        Some("仮名e\u{301}🙂safe")
-    );
-}
-
-#[test]
 fn memory_clipboard_copy_cut_and_command_paste_reach_the_root_once() {
-    let (mut fixture, ids) = Fixture::new(&[("clipboard.md", "copy 中文👨\u{200d}👩e\u{301}")], 0);
+    let (mut rt, ids) = boot_input_docs(&[("clipboard.md", "copy 中文👨\u{200d}👩e\u{301}")], 0);
     let id = ids[0];
     let board = clipboard::memory();
-    fixture.runtime.use_clipboard(&board);
-    fixture.press(plain(Key::Right));
-    fixture.press(plain(Key::Right));
-    fixture.press(plain(Key::Right));
-    fixture.press(plain(Key::Right));
-    fixture.press(plain(Key::Right));
-    assert_eq!(fixture.selection(id), (5, 5));
+    rt.use_clipboard(&board);
+    for _ in 0..5 {
+        rt.press_key(Key::Right);
+    }
+    assert_eq!(rt.selection(id), (5, 5));
 
-    fixture.select(5..11, false);
-    assert_eq!(
-        fixture.runtime.state.selected_text().as_deref(),
-        Some("中文")
-    );
-    fixture.press(command('c'));
+    rt.select_range(5..11);
+    assert_eq!(rt.state.selected_text().as_deref(), Some("中文"));
+    rt.press_cmd('c');
     assert_eq!(board.text().as_deref().map(String::as_str), Some("中文"));
-    assert_eq!(fixture.active_text(), "copy 中文👨\u{200d}👩e\u{301}");
+    assert_eq!(rt.active_text(), "copy 中文👨\u{200d}👩e\u{301}");
 
-    fixture.press(plain(Key::Left));
-    assert_eq!(fixture.selection(id), (5, 5));
-    assert_eq!(fixture.runtime.state.selected_text(), None);
-    fixture.select(0..4, false);
-    assert_eq!(
-        fixture.runtime.state.selected_text().as_deref(),
-        Some("copy")
-    );
-    fixture.press(command('x'));
+    rt.press_key(Key::Left);
+    assert_eq!(rt.selection(id), (5, 5));
+    assert_eq!(rt.state.selected_text(), None);
+    rt.select_range(0..4);
+    assert_eq!(rt.state.selected_text().as_deref(), Some("copy"));
+    rt.press_cmd('x');
     assert_eq!(board.text().as_deref().map(String::as_str), Some("copy"));
-    assert_eq!(fixture.active_text(), " 中文👨\u{200d}👩e\u{301}");
+    assert_eq!(rt.active_text(), " 中文👨\u{200d}👩e\u{301}");
 
     board.set_text("粘贴👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}");
-    fixture.press(command('v'));
-    // Native paste is asynchronous; an empty/image clipboard still consumes the
-    // chord, so Rune may need another frame to deliver the in-memory read.
-    fixture.runtime.frame(1.0 / 60.0);
+    rt.press_cmd('v');
+    rt.step();
     assert_eq!(
-        fixture.active_text(),
+        rt.active_text(),
         "粘贴👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301} 中文👨\u{200d}👩e\u{301}"
     );
-    fixture.runtime.frame(1.0 / 60.0);
+    rt.step();
     assert_eq!(
-        fixture.active_text(),
+        rt.active_text(),
         "粘贴👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301} 中文👨\u{200d}👩e\u{301}"
     );
     assert_eq!(
-        fixture.selection(id).0,
+        rt.selection(id).0,
         "粘贴👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}".len()
     );
+
+    // Cmd+A -> Cmd+C -> Cmd+X -> direct root paste replaces full buffer cleanly.
+    rt.press_cmd('a');
+    rt.press_cmd('c');
+    assert_eq!(
+        board.text().as_deref().map(String::as_str),
+        Some("粘贴👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301} 中文👨\u{200d}👩e\u{301}")
+    );
+    rt.press_cmd('x');
+    assert_eq!(rt.active_text(), "");
+    rt.paste("粘贴🙂");
+    rt.step();
+    assert_eq!(rt.active_text(), "粘贴🙂");
 }
 
 #[test]
 fn modifier_chords_never_become_document_text() {
-    let (mut fixture, _) = Fixture::new(&[("chords.md", "same")], 0);
+    let (mut rt, _) = boot_input_docs(&[("chords.md", "same")], 0);
     let modifiers = [
         Mods {
             cmd: true,
@@ -587,10 +431,9 @@ fn modifier_chords_never_become_document_text() {
     ];
     let mac = cfg!(any(target_os = "macos", target_os = "ios"));
     for mods in modifiers {
-        // A word/line motion chord may have moved the caret in the previous
-        // round; restart from a known caret for the no-op assertions below.
-        if fixture.selection(fixture.active()) != (0, 0) {
-            fixture.select(0..0, false);
+        let active = rt.active_doc();
+        if rt.selection(active) != (0, 0) {
+            rt.place_caret(0);
         }
         for key in [
             Key::Text("LEAK".to_owned()),
@@ -598,67 +441,45 @@ fn modifier_chords_never_become_document_text() {
             Key::Backspace,
             Key::Delete,
         ] {
-            fixture.press(KeyEvent { key, mods });
-            assert_eq!(fixture.active_text(), "same", "leaked chord with {mods:?}");
-            assert_eq!(fixture.selection(fixture.active()), (0, 0));
+            rt.press(KeyEvent { key, mods });
+            assert_eq!(rt.active_text(), "same", "leaked chord with {mods:?}");
+            assert_eq!(rt.selection(active), (0, 0));
         }
-        // Mirrors the input.rs motion mapping: Alt, or Ctrl off macOS, is a
-        // word step; Cmd on macOS hops to the row edges. Those chords move
-        // the caret by design, but must still never edit the document.
         let horizontal_motion = mods.alt || (!mac && mods.ctrl) || (mac && mods.cmd);
         for (key, expected) in [
             (Key::Left, (0, 0)),
-            (
-                Key::Right,
-                if horizontal_motion {
-                    ("same".len(), "same".len())
-                } else {
-                    (0, 0)
-                },
-            ),
+            (Key::Right, if horizontal_motion { (4, 4) } else { (0, 0) }),
         ] {
-            fixture.press(KeyEvent { key, mods });
-            assert_eq!(fixture.active_text(), "same", "leaked chord with {mods:?}");
-            assert_eq!(fixture.selection(fixture.active()), expected);
+            rt.press(KeyEvent { key, mods });
+            assert_eq!(rt.active_text(), "same", "leaked chord with {mods:?}");
+            assert_eq!(rt.selection(active), expected);
         }
     }
-    if fixture.selection(fixture.active()) != (0, 0) {
-        fixture.select(0..0, false);
+    let active = rt.active_doc();
+    if rt.selection(active) != (0, 0) {
+        rt.place_caret(0);
     }
-    for event in [
-        KeyEvent {
-            key: Key::Command('q'),
-            mods: primary(),
-        },
-        KeyEvent {
-            key: Key::Command('v'),
-            mods: Mods {
-                shift: true,
-                ..primary()
-            },
-        },
-        plain(Key::Tab),
+    for event in [cmd_key('q'), cmd_shift_key('v'), KeyEvent::from(Key::Tab)] {
+        rt.press(event);
+        assert_eq!(rt.active_text(), "same");
+        assert_eq!(rt.selection(active), (0, 0));
+    }
+    for (key, expected) in [
+        (Key::Up, (0, 0)),
+        (Key::Down, (4, 4)),
+        (Key::Home, (0, 0)),
+        (Key::End, (4, 4)),
     ] {
-        fixture.press(event);
-        assert_eq!(fixture.active_text(), "same");
-        assert_eq!(fixture.selection(fixture.active()), (0, 0));
+        rt.press_key(key);
+        assert_eq!(rt.active_text(), "same");
+        assert_eq!(rt.selection(active), expected);
     }
-    for (event, expected) in [
-        (plain(Key::Up), (0, 0)),
-        (plain(Key::Down), (4, 4)),
-        (plain(Key::Home), (0, 0)),
-        (plain(Key::End), (4, 4)),
-    ] {
-        fixture.press(event);
-        assert_eq!(fixture.active_text(), "same");
-        assert_eq!(fixture.selection(fixture.active()), expected);
-    }
-    assert!(!fixture.runtime.state.is_dirty());
+    assert!(!rt.state.is_dirty());
 }
 
 #[test]
 fn pointer_tab_and_projection_clicks_keep_each_pane_independent() {
-    let (mut fixture, ids) = Fixture::new(
+    let (mut rt, ids) = boot_input_docs(
         &[
             ("first.md", "first *强调🙂*"),
             ("second.md", "second *二层*"),
@@ -671,53 +492,34 @@ fn pointer_tab_and_projection_clicks_keep_each_pane_independent() {
     let tab = |id: DocumentId| format!("tab-{id:?}");
     let close = |id: DocumentId| format!("close-{id:?}");
 
-    fixture.press(command('a'));
-    pointer_click(&mut fixture.runtime, "projection-live");
-    assert_eq!(
-        fixture.runtime.state.projection(),
-        Some(ProjectionPolicy::LiveWysiwyg)
-    );
-    assert_eq!(
-        fixture.runtime.state.selected_text().as_deref(),
-        Some("first *强调🙂*")
-    );
+    rt.press_cmd('a');
+    rt.pointer_click("projection-live");
+    assert_eq!(rt.state.projection(), Some(ProjectionPolicy::LiveWysiwyg));
+    assert_eq!(rt.state.selected_text().as_deref(), Some("first *强调🙂*"));
 
-    pointer_click(&mut fixture.runtime, &tab(second));
-    assert_eq!(fixture.active(), second);
-    assert_eq!(
-        fixture.runtime.state.projection(),
-        Some(ProjectionPolicy::RawSource)
-    );
-    assert_eq!(fixture.runtime.state.selected_text(), None);
-    assert_eq!(fixture.selection(second), (0, 0));
-    assert_eq!(fixture.selection(first).1, fixture.text(first).len());
-    assert!(element(&fixture.runtime, EDITOR_KEY).focused);
+    rt.pointer_click(&tab(second));
+    assert_eq!(rt.active_doc(), second);
+    assert_eq!(rt.state.projection(), Some(ProjectionPolicy::RawSource));
+    assert_eq!(rt.state.selected_text(), None);
+    assert_eq!(rt.selection(second), (0, 0));
+    assert_eq!(rt.selection(first).1, rt.doc_text(first).len());
+    assert!(rt.element(EDITOR_KEY).focused);
 
-    fixture.press(plain(Key::Text("二".to_owned())));
-    assert_eq!(fixture.text(second), "二second *二层*");
-    assert_eq!(fixture.text(first), "first *强调🙂*");
+    rt.press_key(Key::Text("二".to_owned()));
+    assert_eq!(rt.doc_text(second), "二second *二层*");
+    assert_eq!(rt.doc_text(first), "first *强调🙂*");
 
-    pointer_click(&mut fixture.runtime, &tab(first));
-    assert_eq!(fixture.active(), first);
+    rt.pointer_click(&tab(first));
+    assert_eq!(rt.active_doc(), first);
+    assert_eq!(rt.state.projection(), Some(ProjectionPolicy::LiveWysiwyg));
+    assert_eq!(rt.state.selected_text().as_deref(), Some("first *强调🙂*"));
+    assert_eq!(rt.selection(second), (3, 3));
     assert_eq!(
-        fixture.runtime.state.projection(),
-        Some(ProjectionPolicy::LiveWysiwyg)
-    );
-    assert_eq!(
-        fixture.runtime.state.selected_text().as_deref(),
-        Some("first *强调🙂*")
-    );
-    assert_eq!(fixture.selection(second), (3, 3));
-    assert_eq!(
-        element(&fixture.runtime, "projection-live")
-            .label
-            .as_deref(),
+        rt.element("projection-live").label.as_deref(),
         Some("Live preview, selected")
     );
     assert_eq!(
-        fixture
-            .runtime
-            .state
+        rt.state
             .workspace()
             .document(first)
             .unwrap()
@@ -726,9 +528,7 @@ fn pointer_tab_and_projection_clicks_keep_each_pane_independent() {
         1
     );
     assert_eq!(
-        fixture
-            .runtime
-            .state
+        rt.state
             .workspace()
             .document(second)
             .unwrap()
@@ -737,101 +537,85 @@ fn pointer_tab_and_projection_clicks_keep_each_pane_independent() {
         1
     );
 
-    pointer_click(&mut fixture.runtime, &tab(second));
+    rt.pointer_click(&tab(second));
+    assert_eq!(rt.state.projection(), Some(ProjectionPolicy::RawSource));
+    assert_eq!(rt.selection(second), (3, 3));
+    assert_eq!(rt.doc_text(second), "二second *二层*");
     assert_eq!(
-        fixture.runtime.state.projection(),
-        Some(ProjectionPolicy::RawSource)
-    );
-    assert_eq!(fixture.selection(second), (3, 3));
-    assert_eq!(fixture.text(second), "二second *二层*");
-    assert_eq!(
-        element(&fixture.runtime, "projection-raw").label.as_deref(),
+        rt.element("projection-raw").label.as_deref(),
         Some("Source, selected")
     );
-    assert!(has_live_element(&fixture.runtime, &close(first)));
+    assert!(rt.has_key(&close(first)));
 }
 
 #[test]
 fn dirty_close_click_keeps_the_real_view_until_save_then_closes() {
-    let (mut fixture, ids) = Fixture::new(&[("first.md", "first"), ("dirty.md", "saved")], 1);
+    let (mut rt, ids) = boot_input_docs(&[("first.md", "first"), ("dirty.md", "saved")], 1);
     let [first, dirty] = ids[..] else {
         unreachable!()
     };
-    fixture
-        .runtime
-        .state
-        .windows
-        .get_mut(crate::state::MAIN_WINDOW_KEY)
-        .unwrap()
+    rt.main_win_mut()
         .settings_panel
         .set_auto_save_mode(pica_settings::AutoSaveMode::Off);
-    assert!(
-        fixture
-            .runtime
-            .state
-            .windows
-            .get_mut(crate::state::MAIN_WINDOW_KEY)
-            .unwrap()
-            .settings_panel
-            .save()
-    );
+    assert!(rt.main_win_mut().settings_panel.save());
     let tab = format!("tab-{dirty:?}");
     let close = format!("close-{dirty:?}");
 
-    fixture.press(plain(Key::Text("draft".to_owned())));
-    assert!(fixture.runtime.state.is_dirty());
-    pointer_click(&mut fixture.runtime, &close);
-    assert_eq!(fixture.active(), dirty);
-    assert_eq!(fixture.runtime.state.tabs().tabs(), &[first, dirty]);
-    assert_eq!(fixture.text(dirty), "draftsaved");
+    rt.press_key(Key::Text("draft".to_owned()));
+    assert!(rt.state.is_dirty());
+    rt.pointer_click(&close);
+    assert_eq!(rt.active_doc(), dirty);
+    assert_eq!(rt.state.tabs().tabs(), &[first, dirty]);
+    assert_eq!(rt.doc_text(dirty), "draftsaved");
     assert_eq!(
-        fs::read_to_string(fixture.root().join("dirty.md")).unwrap(),
+        fs::read_to_string(rt.root().join("dirty.md")).unwrap(),
         "saved"
     );
     assert_eq!(
-        element(&fixture.runtime, "status-message").text.as_deref(),
+        rt.element("status-message").text.as_deref(),
         Some("save changes before closing: dirty.md")
     );
-    assert!(has_live_element(&fixture.runtime, "unsaved-prompt-cancel"));
-    pointer_click(&mut fixture.runtime, "unsaved-prompt-cancel");
-    assert!(has_live_element(&fixture.runtime, &tab));
-    assert!(has_live_element(&fixture.runtime, EDITOR_KEY));
+    assert_eq!(rt.element("document-status").role, "status");
+    assert!(rt.main_win().sub.unsaved_prompt.is_some());
+    assert!(rt.has_key("unsaved-prompt-cancel"));
+    rt.pointer_click("unsaved-prompt-cancel");
+    assert!(rt.has_key(&tab));
+    assert!(rt.has_key(EDITOR_KEY));
 
-    // The close button took focus. Its tab's actual pointer handler restores editor focus.
-    pointer_click(&mut fixture.runtime, &tab);
-    assert!(element(&fixture.runtime, EDITOR_KEY).focused);
-    fixture.press(command('s'));
-    fixture.wait_for_saves();
-    assert!(!fixture.runtime.state.is_dirty());
+    rt.pointer_click(&tab);
+    assert!(rt.element(EDITOR_KEY).focused);
+    rt.press_cmd('s');
+    rt.wait_for_saves();
+    assert!(!rt.state.is_dirty());
     assert_eq!(
-        fs::read_to_string(fixture.root().join("dirty.md")).unwrap(),
+        fs::read_to_string(rt.root().join("dirty.md")).unwrap(),
         "draftsaved"
     );
-    pointer_click(&mut fixture.runtime, &close);
-    assert_eq!(fixture.active(), first);
-    assert_eq!(fixture.runtime.state.tabs().tabs(), &[first]);
-    assert_eq!(fixture.runtime.state.document_text(dirty), None);
-    fixture.runtime.settle_all();
-    fixture.runtime.frame(1.0 / 60.0);
-    assert!(!has_live_element(&fixture.runtime, &tab));
-    assert!(!has_live_element(&fixture.runtime, &close));
+    rt.pointer_click(&close);
+    assert_eq!(rt.active_doc(), first);
+    assert_eq!(rt.state.tabs().tabs(), &[first]);
+    assert_eq!(rt.state.document_text(dirty), None);
+    rt.settle();
+    assert!(!rt.has_key(&tab));
+    assert!(!rt.has_key(&close));
     assert_eq!(
-        element(&fixture.runtime, "document-title").text.as_deref(),
+        rt.element("document-title").text.as_deref(),
         Some("first.md")
     );
 }
 
 #[test]
 fn secondary_window_keys_ime_and_paste_edit_only_the_emitting_window() {
-    let (mut fixture, ids) = Fixture::new(&[("shared.md", "start")], 0);
+    let (mut rt, ids) = boot_input_docs(&[("shared.md", "start")], 0);
     let id = ids[0];
-    let key = fixture.open_second_window("shared.md");
-    assert_eq!(fixture.window_active(MAIN_WINDOW_KEY), Some(id));
-    assert_eq!(fixture.window_active(&key), Some(id));
+    let key = open_second_window(&mut rt, "shared.md");
     assert_eq!(
-        fixture
-            .runtime
-            .state
+        window_view(&rt, MAIN_WINDOW_KEY).active_document(),
+        Some(id)
+    );
+    assert_eq!(window_view(&rt, &key).active_document(), Some(id));
+    assert_eq!(
+        rt.state
             .workspace()
             .document(id)
             .unwrap()
@@ -841,79 +625,64 @@ fn secondary_window_keys_ime_and_paste_edit_only_the_emitting_window() {
         "both native windows attach their own pane to the shared session"
     );
 
-    // Park the primary caret at the end of the document so a misrouted edit
-    // would land visibly in the wrong place (and give the primary pane the
-    // committing pane's selection).
     for _ in 0..5 {
-        fixture.press(plain(Key::Right));
+        rt.press_key(Key::Right);
     }
-    assert_eq!(fixture.selection(id), (5, 5));
-    assert_eq!(fixture.window_selection(&key, id), (0, 0));
+    assert_eq!(rt.selection(id), (5, 5));
+    assert_eq!(window_selection(&rt, &key, id), (0, 0));
 
-    // Keyboard events inside the secondary Rune window route to its own pane.
-    fixture
-        .runtime
-        .with_window(&key, |window| {
-            window.click(EDITOR_KEY);
-            assert_eq!(window.window_key(), Some(key.as_str()));
-            window.update(|_, tx| assert_eq!(tx.window_key(), Some(key.as_str())));
-            window.key(plain(Key::Text("副🙂".to_owned())));
-            window.frame(1.0 / 60.0);
-        })
-        .expect("secondary window stays open");
-    assert_eq!(fixture.text(id), "副🙂start");
-    assert_eq!(fixture.window_selection(&key, id), (7, 7));
+    rt.with_window(&key, |window| {
+        window.click(EDITOR_KEY);
+        assert_eq!(window.window_key(), Some(key.as_str()));
+        window.update(|_, tx| assert_eq!(tx.window_key(), Some(key.as_str())));
+        window.key(Key::Text("副🙂".to_owned()).into());
+        window.frame(FRAME_DT);
+    })
+    .expect("secondary window stays open");
+    assert_eq!(rt.doc_text(id), "副🙂start");
+    assert_eq!(window_selection(&rt, &key, id), (7, 7));
     assert_eq!(
-        fixture.selection(id),
+        rt.selection(id),
         (12, 12),
         "the primary pane only maps through the peer edit; it does not become the committing pane"
     );
-    assert_eq!(fixture.window_view(&key).document_is_dirty(id), Some(true));
+    assert_eq!(window_view(&rt, &key).document_is_dirty(id), Some(true));
 
-    // IME preedit and commit in the secondary window stay in its pane.
-    fixture
-        .runtime
-        .with_window(&key, |window| {
-            window.ime(Ime::Preedit("かな".to_owned(), None, Vec::new()));
-            window.frame(1.0 / 60.0);
-        })
-        .expect("secondary window stays open");
-    assert_eq!(fixture.window_composition(&key).as_deref(), Some("かな"));
-    assert_eq!(fixture.window_composition(MAIN_WINDOW_KEY), None);
-    assert_eq!(fixture.text(id), "副🙂start");
-    fixture
-        .runtime
-        .with_window(&key, |window| {
-            window.ime(Ime::Commit("仮名e\u{301}".to_owned()));
-            window.frame(1.0 / 60.0);
-        })
-        .expect("secondary window stays open");
-    assert_eq!(fixture.window_composition(&key), None);
-    assert_eq!(fixture.text(id), "副🙂仮名e\u{301}start");
-    assert_eq!(fixture.window_selection(&key, id), (16, 16));
-    assert_eq!(fixture.selection(id), (21, 21));
+    rt.with_window(&key, |window| {
+        window.ime(Ime::Preedit("かな".to_owned(), None, Vec::new()));
+        window.frame(FRAME_DT);
+    })
+    .expect("secondary window stays open");
+    assert_eq!(window_composition(&rt, &key).as_deref(), Some("かな"));
+    assert_eq!(window_composition(&rt, MAIN_WINDOW_KEY), None);
+    assert_eq!(rt.doc_text(id), "副🙂start");
+    rt.with_window(&key, |window| {
+        window.ime(Ime::Commit("仮名e\u{301}".to_owned()));
+        window.frame(FRAME_DT);
+    })
+    .expect("secondary window stays open");
+    assert_eq!(window_composition(&rt, &key), None);
+    assert_eq!(rt.doc_text(id), "副🙂仮名e\u{301}start");
+    assert_eq!(window_selection(&rt, &key, id), (16, 16));
+    assert_eq!(rt.selection(id), (21, 21));
 
-    // The root paste hook follows the same window key.
-    fixture
-        .runtime
-        .with_window(&key, |window| {
-            window.paste("贴🙂");
-            window.frame(1.0 / 60.0);
-            window.frame(1.0 / 60.0);
-        })
-        .expect("secondary window stays open");
-    assert_eq!(fixture.text(id), "副🙂仮名e\u{301}贴🙂start");
-    assert_eq!(fixture.window_selection(&key, id), (23, 23));
-    assert_eq!(fixture.selection(id), (28, 28));
+    rt.with_window(&key, |window| {
+        window.paste("贴🙂");
+        window.frame(FRAME_DT);
+        window.frame(FRAME_DT);
+    })
+    .expect("secondary window stays open");
+    assert_eq!(rt.doc_text(id), "副🙂仮名e\u{301}贴🙂start");
+    assert_eq!(window_selection(&rt, &key, id), (23, 23));
+    assert_eq!(rt.selection(id), (28, 28));
 
-    // The primary window's own input still edits the primary pane only.
-    fixture.runtime.click(EDITOR_KEY);
-    assert!(element(&fixture.runtime, EDITOR_KEY).focused);
-    fixture.press(plain(Key::Text("主".to_owned())));
-    assert_eq!(fixture.text(id), "副🙂仮名e\u{301}贴🙂start主");
-    assert_eq!(fixture.selection(id), (31, 31));
+    rt.click(EDITOR_KEY);
+    assert!(rt.element(EDITOR_KEY).focused);
+    rt.press_key(Key::Text("主".to_owned()));
+    assert_eq!(rt.doc_text(id), "副🙂仮名e\u{301}贴🙂start主");
+    assert_eq!(rt.selection(id), (31, 31));
     assert_eq!(
-        fixture.window_selection(&key, id),
+        window_selection(&rt, &key, id),
         (23, 23),
         "the secondary pane keeps its own caret"
     );
@@ -921,21 +690,17 @@ fn secondary_window_keys_ime_and_paste_edit_only_the_emitting_window() {
 
 #[test]
 fn unknown_window_keys_are_refused_instead_of_falling_back_to_main() {
-    let (mut fixture, ids) = Fixture::new(&[("note.md", "safe")], 0);
+    let (mut rt, ids) = boot_input_docs(&[("note.md", "safe")], 0);
     let id = ids[0];
-    let key = fixture.open_second_window("note.md");
-    let before = fixture.runtime.state.document_revision(id);
-    assert_eq!(fixture.selection(id), (0, 0));
-    // Put the secondary caret after the primary's so that the control probe
-    // below leaves the primary caret at its mapped position.
-    fixture.runtime.state.route(&key, |window| {
+    let key = open_second_window(&mut rt, "note.md");
+    let before = rt.state.document_revision(id);
+    assert_eq!(rt.selection(id), (0, 0));
+    rt.state.route(&key, |window| {
         assert!(window.select_buffer_range(BufferOffset::new(4)..BufferOffset::new(4), false));
     });
-    assert_eq!(fixture.window_selection(&key, id), (4, 4));
+    assert_eq!(window_selection(&rt, &key, id), (4, 4));
     assert_eq!(
-        fixture
-            .runtime
-            .state
+        rt.state
             .workspace()
             .document(id)
             .unwrap()
@@ -944,126 +709,520 @@ fn unknown_window_keys_are_refused_instead_of_falling_back_to_main() {
         2
     );
 
-    fixture
-        .runtime
-        .with_window(&key, |window| {
-            // A Rune window's key that has no workbench state must not be
-            // rerouted to the primary window: `WindowHost::route` returns
-            // `None`, so every input handler reports the event unhandled.
-            window.set_window_key(Some("missing-window"));
-            window.update(|state, tx| {
-                assert_eq!(tx.window_key(), Some("missing-window"));
-                assert!(!input::key(state, &plain(Key::Text("泄漏".to_owned())), tx));
-                assert!(!input::ime(
-                    state,
-                    &Ime::Preedit("もれ".to_owned(), None, Vec::new()),
-                    tx
-                ));
-                assert!(!input::ime(state, &Ime::Commit("漏れ".to_owned()), tx));
-                input::paste(state, "貼れ", tx);
-            });
-            // Rendering the unkeyed window clears editor focus, so the probe
-            // below cannot pass merely because `Tx::text_focused` is set.
-            window.frame(1.0 / 60.0);
-            assert_eq!(window.state.document_revision(id), before);
-            assert_eq!(window.state.document_text(id).as_deref(), Some("safe"));
-            assert_eq!(window.state.composition_text(), None);
+    rt.with_window(&key, |window| {
+        window.set_window_key(Some("missing-window"));
+        window.update(|state, tx| {
+            assert_eq!(tx.window_key(), Some("missing-window"));
+            assert!(!input::key(state, &Key::Text("泄漏".to_owned()).into(), tx));
+            assert!(!input::ime(
+                state,
+                &Ime::Preedit("もれ".to_owned(), None, Vec::new()),
+                tx
+            ));
+            assert!(!input::ime(state, &Ime::Commit("漏れ".to_owned()), tx));
+            input::paste(state, "貼れ", tx);
+        });
+        window.frame(FRAME_DT);
+        assert_eq!(window.state.document_revision(id), before);
+        assert_eq!(window.state.document_text(id).as_deref(), Some("safe"));
+        assert_eq!(window.state.composition_text(), None);
 
-            // Control probe: the same handlers with the window's real key are
-            // focused and do perform the edit, so the refusal is routing.
-            window.set_window_key(Some(key.as_str()));
-            window.update(|state, tx| {
-                assert!(!tx.text_focused());
-                assert!(input::key(state, &plain(Key::Text("X".to_owned())), tx));
-            });
-            window.frame(1.0 / 60.0);
-        })
-        .expect("secondary window stays open");
-    assert_eq!(fixture.text(id), "safeX");
-    assert_eq!(fixture.window_selection(&key, id), (5, 5));
+        window.set_window_key(Some(key.as_str()));
+        window.update(|state, tx| {
+            assert!(!tx.text_focused());
+            assert!(input::key(state, &Key::Text("X".to_owned()).into(), tx));
+        });
+        window.frame(FRAME_DT);
+    })
+    .expect("secondary window stays open");
+    assert_eq!(rt.doc_text(id), "safeX");
+    assert_eq!(window_selection(&rt, &key, id), (5, 5));
     assert_eq!(
-        fixture.selection(id),
+        rt.selection(id),
         (0, 0),
         "the primary pane is not the committing pane and its caret maps through only"
     );
-    assert_eq!(fixture.window_composition(&key), None);
-    assert_eq!(fixture.window_composition(MAIN_WINDOW_KEY), None);
-    assert_ne!(fixture.runtime.state.document_revision(id), before);
+    assert_eq!(window_composition(&rt, &key), None);
+    assert_eq!(window_composition(&rt, MAIN_WINDOW_KEY), None);
+    assert_ne!(rt.state.document_revision(id), before);
 }
 
 #[test]
 fn runtime_key_text_during_active_ime_preedit_freezes_smart_pair_and_commits_once() {
-    for policy in [
-        pica_editor::ProjectionPolicy::RawSource,
-        pica_editor::ProjectionPolicy::LiveWysiwyg,
-    ] {
-        let (mut fixture, ids) = Fixture::new(&[("ime_pair.md", "()")], 0);
+    for policy in [ProjectionPolicy::RawSource, ProjectionPolicy::LiveWysiwyg] {
+        let (mut rt, ids) = boot_input_docs(&[("ime_pair.md", "()")], 0);
         let id = ids[0];
-        fixture.runtime.state.set_projection(policy);
-        fixture.select(1..1, false);
+        rt.set_projection(policy);
+        rt.place_caret(1);
 
-        // Interleave active CJK/emoji preedit with delimiter `Key::Text("(")`.
-        fixture.ime(Ime::Enabled);
-        fixture.ime(Ime::Preedit("か🙂".to_owned(), Some((0, 7)), Vec::new()));
-        assert_eq!(fixture.runtime.state.composition_text(), Some("か🙂"));
+        rt.ime_frame(Ime::Enabled);
+        rt.ime_frame(Ime::Preedit("か🙂".to_owned(), Some((0, 7)), Vec::new()));
+        assert_eq!(rt.state.composition_text(), Some("か🙂"));
         assert_eq!(
-            fixture
-                .runtime
-                .state
-                .document_and_pane(id)
-                .unwrap()
-                .1
-                .marked_range(),
+            rt.state.document_and_pane(id).unwrap().1.marked_range(),
             Some(BufferOffset::new(1)..BufferOffset::new(1))
         );
 
-        fixture.press(plain(Key::Text("(".to_owned())));
+        rt.press_key(Key::Text("(".to_owned()));
         assert_eq!(
-            fixture.active_text(),
+            rt.active_text(),
             "(()",
             "{policy:?}: Key::Text delimiter during active IME preedit must not auto-pair"
         );
-        assert_eq!(fixture.runtime.state.composition_text(), None);
+        assert_eq!(rt.state.composition_text(), None);
         assert_eq!(
-            fixture
-                .runtime
-                .state
-                .document_and_pane(id)
-                .unwrap()
-                .1
-                .marked_range(),
+            rt.state.document_and_pane(id).unwrap().1.marked_range(),
             None
         );
 
-        // Markdown delimiter `*` during active preedit inserts literal `*` once.
-        fixture.ime(Ime::Preedit("星".to_owned(), None, Vec::new()));
-        fixture.press(plain(Key::Text("*".to_owned())));
+        rt.ime_frame(Ime::Preedit("星".to_owned(), None, Vec::new()));
+        rt.press_key(Key::Text("*".to_owned()));
         assert_eq!(
-            fixture.active_text(),
+            rt.active_text(),
             "((*)",
             "{policy:?}: Markdown delimiter during active IME preedit must not auto-pair"
         );
-        assert_eq!(fixture.runtime.state.composition_text(), None);
+        assert_eq!(rt.state.composition_text(), None);
 
-        // Disabled cancels preedit cleanly, after which ordinary typing resumes auto-pair.
-        fixture.ime(Ime::Preedit("消".to_owned(), None, Vec::new()));
-        fixture.ime(Ime::Disabled);
-        assert_eq!(fixture.runtime.state.composition_text(), None);
-        assert_eq!(fixture.active_text(), "((*)");
-        fixture.press(plain(Key::Text("[".to_owned())));
+        rt.ime_frame(Ime::Preedit("消".to_owned(), None, Vec::new()));
+        rt.ime_frame(Ime::Disabled);
+        assert_eq!(rt.state.composition_text(), None);
+        assert_eq!(rt.active_text(), "((*)");
+        rt.press_key(Key::Text("[".to_owned()));
         assert_eq!(
-            fixture.active_text(),
+            rt.active_text(),
             "((*[])",
             "{policy:?}: after Disabled cancels IME, normal auto-pair resumes"
         );
 
-        // Escape routed directly into `input::key` also cancels preedit without mutating text.
-        fixture.ime(Ime::Preedit("取".to_owned(), None, Vec::new()));
-        assert_eq!(fixture.runtime.state.composition_text(), Some("取"));
-        fixture.runtime.update(|state, tx| {
-            assert!(input::key(state, &plain(Key::Escape), tx));
+        rt.ime_frame(Ime::Preedit("取".to_owned(), None, Vec::new()));
+        assert_eq!(rt.state.composition_text(), Some("取"));
+        rt.update(|state, tx| {
+            assert!(input::key(state, &KeyEvent::from(Key::Escape), tx));
         });
-        assert_eq!(fixture.runtime.state.composition_text(), None);
-        assert_eq!(fixture.active_text(), "((*[])");
+        assert_eq!(rt.state.composition_text(), None);
+        assert_eq!(rt.active_text(), "((*[])");
     }
+}
+
+#[test]
+fn motion_keys_move_logical_rows_and_words_without_splitting_unicode() {
+    let (mut rt, id) = boot_single("alpha🙂\n短\nlast");
+    rt.press_key(Key::Text("尾".to_owned()));
+    rt.press_key(Key::Down);
+    assert_eq!(rt.state.selected_text(), None);
+    assert!(
+        rt.settle_pick(|r| r
+            .state
+            .document_and_pane(id)
+            .unwrap()
+            .1
+            .selections()
+            .primary()
+            .head
+            .get()
+            == 16),
+        "Down never landed at byte 16"
+    );
+    rt.press(KeyEvent {
+        key: Key::Right,
+        mods: Mods {
+            ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
+            alt: cfg!(any(target_os = "macos", target_os = "ios")),
+            shift: true,
+            ..Mods::default()
+        },
+    });
+    assert_eq!(rt.state.selected_text().as_deref(), Some("\nlast"));
+    rt.press_key(Key::Home);
+    rt.press(shift_key(Key::End));
+    assert_eq!(rt.state.selected_text().as_deref(), Some("last"));
+    rt.press(KeyEvent {
+        key: Key::Up,
+        mods: Mods {
+            cmd: cfg!(any(target_os = "macos", target_os = "ios")),
+            ctrl: !cfg!(any(target_os = "macos", target_os = "ios")),
+            ..Mods::default()
+        },
+    });
+    rt.press_key(Key::Right);
+    rt.press_key(Key::Backspace);
+    assert_eq!(rt.active_text(), "alpha🙂\n短\nlast");
+}
+
+#[test]
+fn raw_source_up_down_in_regular_and_ragged_table_moves_visually_without_mutating() {
+    let source =
+        "| A | B | C |\n| --- | --- | --- |\n| 1 |\n\n| X | Y |\n| --- | --- |\n| p | q |\n";
+    let mut rt = TestWorkbench::new()
+        .with_file("note.md", source)
+        .open_markdown("note.md")
+        .source()
+        .boot_ime_app((900.0, 650.0), true);
+    rt.focus_editor();
+    let doc_id = rt.active_doc();
+    let col_c = source.find('C').unwrap();
+    rt.place_caret(col_c);
+    assert_eq!(rt.state.projection(), Some(ProjectionPolicy::RawSource));
+
+    let rev_before = rt.state.workspace.document(doc_id).unwrap().revision();
+    let delim_start = source.find("| --- | --- | --- |").unwrap();
+    let delim_end = delim_start + "| --- | --- | --- |".len();
+    let body_start = source.find("| 1 |").unwrap();
+    let body_end = body_start + "| 1 |".len();
+
+    let assert_unchanged = |rt: &TestRuntime| {
+        let doc = rt.state.workspace.document(doc_id).unwrap();
+        assert_eq!(doc.text().to_string(), source);
+        assert_eq!(doc.revision(), rev_before);
+        assert!(!doc.can_undo());
+    };
+
+    rt.press_key(Key::Down);
+    assert!(
+        rt.settle_pick(|r| {
+            let h = r
+                .state
+                .document_and_pane(doc_id)
+                .unwrap()
+                .1
+                .selections()
+                .primary()
+                .head
+                .get();
+            (delim_start..=delim_end).contains(&h)
+        }),
+        "Down in Raw Source must move visually onto the delimiter line"
+    );
+    rt.step();
+    assert_unchanged(&rt);
+    assert!(!rt.state.is_dirty());
+
+    rt.press_key(Key::Down);
+    let landed_body = rt.settle_pick(|r| {
+        let h = r
+            .state
+            .document_and_pane(doc_id)
+            .unwrap()
+            .1
+            .selections()
+            .primary()
+            .head
+            .get();
+        (body_start..=body_end).contains(&h)
+    });
+    assert!(
+        landed_body,
+        "Second Down in Raw Source must move visually onto the body line ({body_start}..={body_end}), got {}",
+        rt.caret_head(doc_id)
+    );
+    rt.step();
+    assert_unchanged(&rt);
+
+    rt.press_key(Key::Up);
+    assert!(
+        rt.settle_pick(|r| {
+            let h = r
+                .state
+                .document_and_pane(doc_id)
+                .unwrap()
+                .1
+                .selections()
+                .primary()
+                .head
+                .get();
+            (delim_start..=delim_end).contains(&h)
+        }),
+        "Up in Raw Source must move visually back onto the delimiter line"
+    );
+    rt.step();
+    assert_eq!(
+        rt.state.workspace.document(doc_id).unwrap().revision(),
+        rev_before
+    );
+
+    // Regular complete table in Raw Source also moves visually onto delimiter line.
+    let reg_delim_start = source.find("| --- | --- |\n| p").unwrap();
+    let reg_delim_end = reg_delim_start + "| --- | --- |".len();
+    rt.place_caret(source.find('Y').unwrap());
+    rt.press_key(Key::Down);
+    assert!(
+        rt.settle_pick(|r| {
+            let h = r
+                .state
+                .document_and_pane(doc_id)
+                .unwrap()
+                .1
+                .selections()
+                .primary()
+                .head
+                .get();
+            (reg_delim_start..=reg_delim_end).contains(&h)
+        }),
+        "Down in Raw Source regular table must land on delimiter line"
+    );
+    assert_unchanged(&rt);
+
+    // Reading mode remains strictly read-only on ragged tables.
+    rt.set_projection(ProjectionPolicy::Reading);
+    rt.place_caret(col_c);
+    assert_eq!(rt.state.projection(), Some(ProjectionPolicy::Reading));
+    rt.press_key(Key::Down);
+    assert_unchanged(&rt);
+
+    // Live Preview keeps other focused Rune text inputs (Command Palette) un-hijacked,
+    // and retains explicit ragged-row Fill + single-step undo when editor is focused.
+    rt.set_projection(ProjectionPolicy::LiveWysiwyg);
+    rt.place_caret(col_c);
+    assert_eq!(rt.state.projection(), Some(ProjectionPolicy::LiveWysiwyg));
+
+    rt.with_tx(|s, tx| {
+        s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().palette.open();
+        tx.focus(crate::commands::QUERY_KEY, false);
+    });
+    assert!(rt.element(crate::commands::QUERY_KEY).focused);
+    rt.press_key(Key::Down);
+    assert_unchanged(&rt);
+    rt.press_key(Key::Escape);
+    rt.focus_editor();
+
+    rt.press_key(Key::Down);
+    assert_ne!(rt.doc_text(doc_id), source);
+    assert!(rt.state.workspace.document(doc_id).unwrap().can_undo());
+    rt.press_cmd('z');
+    assert_eq!(rt.doc_text(doc_id), source);
+    assert_eq!(
+        rt.state.workspace.document(doc_id).unwrap().revision(),
+        rev_before
+    );
+}
+
+#[test]
+fn format_document_all_four_entrypoints_do_not_jump_back_to_offscreen_caret() {
+    let mut body = String::from("# Top Heading\n\n");
+    for i in 0..35 {
+        body.push_str(&format!(
+            "Paragraph {i} with steady prose for scrolling far below the caret.\n\n"
+        ));
+    }
+    body.push_str("|a|b|\n|-|-|\n|long cell|x|\n");
+
+    #[derive(Clone, Copy)]
+    enum Entrypoint {
+        AltShiftF,
+        Toolbar,
+        MenuAction,
+        CommandPalette,
+    }
+
+    for entry in [
+        Entrypoint::AltShiftF,
+        Entrypoint::Toolbar,
+        Entrypoint::MenuAction,
+        Entrypoint::CommandPalette,
+    ] {
+        let mut rt = TestWorkbench::new()
+            .with_file("note.md", &body)
+            .enable_plugin(pica_workbench::plugins::ids::FORMATTER)
+            .open_markdown("note.md")
+            .boot((900.0, 650.0), true);
+        rt.focus_editor();
+        let doc_id = rt.active_doc();
+        rt.place_caret(0);
+        let before_y = scroll_down_and_settle(&mut rt, 14, 160.0);
+        assert!(
+            before_y > 300.0,
+            "viewport must be scrolled well below the top caret; got {before_y}"
+        );
+        let (anchor_key, anchor_rel_before) =
+            first_visible_non_blank_block(&rt, doc_id).expect("visible non-blank anchor");
+
+        match entry {
+            Entrypoint::AltShiftF => rt.press(KeyEvent {
+                key: Key::Text("f".to_owned()),
+                mods: Mods {
+                    alt: true,
+                    shift: true,
+                    ..Mods::default()
+                },
+            }),
+            Entrypoint::Toolbar => {
+                assert!(
+                    rt.find("format-doc-btn").is_some(),
+                    "format toolbar button must exist"
+                );
+                rt.click("format-doc-btn");
+            }
+            Entrypoint::MenuAction => rt.with_tx(|s, tx| {
+                crate::workbench_host::dispatch_action_id(
+                    s,
+                    MAIN_WINDOW_KEY,
+                    pica_workbench::actions::FORMAT_DOCUMENT_ID,
+                    tx,
+                );
+            }),
+            Entrypoint::CommandPalette => rt.with_tx(|s, tx| {
+                let _ = crate::commands::execute(s, tx, crate::commands::CommandId::FormatDocument);
+            }),
+        }
+        for _ in 0..30 {
+            rt.frame(0.1);
+        }
+
+        let formatted = rt.doc_text(doc_id);
+        assert!(
+            formatted.contains("| a         | b   |")
+                || formatted.contains("| a         |  b  |")
+                || formatted.contains("| a         | b"),
+            "table at bottom must have been formatted"
+        );
+        assert!(
+            formatted.contains("| --------- |"),
+            "delimiter row must have been formatted"
+        );
+        let after_y = rt.main_win().editor_scroll_y.get();
+        assert!(
+            (after_y - before_y).abs() < 40.0 && after_y > 250.0,
+            "Format Document must not yank viewport back to offscreen top caret (before={before_y}, after={after_y})"
+        );
+        let anchor_rel_after = block_rel_y(&rt, &anchor_key).expect("anchor block still mounted");
+        assert!(
+            (anchor_rel_after - anchor_rel_before).abs() < 2.0,
+            "visible anchor {anchor_key} drifted from {anchor_rel_before} to {anchor_rel_after}"
+        );
+    }
+}
+
+#[test]
+fn format_document_preserves_first_visible_non_blank_anchor_when_edits_occur_above_viewport() {
+    for (virtualized, block_pairs) in [(false, 22usize), (true, 55usize)] {
+        let mut body = String::from("#  Heading  \n\n\n\n\n\n\n");
+        for i in 0..block_pairs {
+            if i < 12 {
+                body.push_str(&format!(
+                    "Top section {i} with extra trailing spaces   \n\n\n\n\n\n"
+                ));
+            } else {
+                body.push_str(&format!(
+                    "Lower section {i} paragraph content staying steady in view.\n\n"
+                ));
+            }
+        }
+        for policy in [ProjectionPolicy::RawSource, ProjectionPolicy::LiveWysiwyg] {
+            let mut rt = TestWorkbench::new()
+                .with_file("note.md", &body)
+                .enable_plugin(pica_workbench::plugins::ids::FORMATTER)
+                .open_markdown("note.md")
+                .projection(policy)
+                .boot((900.0, 650.0), true);
+            rt.focus_editor();
+            let doc_id = rt.active_doc();
+            assert_eq!(rt.state.projection(), Some(policy));
+            rt.place_caret(0);
+
+            let block_count = rt
+                .state
+                .workspace
+                .document(doc_id)
+                .unwrap()
+                .syntax()
+                .top_level_count();
+            assert_eq!(block_count > 64, virtualized);
+
+            let scroll_before =
+                scroll_down_and_settle(&mut rt, if virtualized { 20 } else { 12 }, 160.0);
+            assert!(scroll_before > 300.0);
+            let (anchor_key, anchor_rel_before) =
+                first_visible_non_blank_block(&rt, doc_id).expect("visible non-blank anchor");
+
+            rt.press(KeyEvent {
+                key: Key::Text("f".to_owned()),
+                mods: Mods {
+                    alt: true,
+                    shift: true,
+                    ..Mods::default()
+                },
+            });
+            for _ in 0..30 {
+                rt.frame(0.1);
+            }
+
+            let text_after = rt.doc_text(doc_id);
+            assert!(
+                text_after.starts_with("# Heading\n\nTop section 0"),
+                "format edits above viewport must have collapsed blank runs and heading spacing"
+            );
+            let anchor_rel_after = block_rel_y(&rt, &anchor_key)
+                .expect("first visible non-blank anchor must remain visible after format");
+            assert!(
+                (anchor_rel_after - anchor_rel_before).abs() < 2.0,
+                "virtualized={virtualized}, policy={policy:?}: anchor {anchor_key} shifted from {anchor_rel_before} to {anchor_rel_after}"
+            );
+        }
+    }
+}
+
+#[test]
+fn live_preview_arrow_keys_escape_trailing_blocks_and_undo_cleanly() {
+    let cases = [
+        ("```rust\nlet x = 1;\n```", Key::Down),
+        ("```rust\nlet x = 1;\n```", Key::Right),
+        ("> quote tail", Key::Down),
+        ("$$\nx^2 + y^2\n$$", Key::Down),
+        ("| A | B |\n| - | - |\n| 1 | 2 |", Key::Down),
+        ("intro\n\n---", Key::Right),
+    ];
+    for (src, arrow) in cases {
+        let (mut rt, doc_id) = boot_single(src);
+        rt.set_projection(ProjectionPolicy::LiveWysiwyg);
+        rt.place_caret(src.len());
+
+        rt.press_key(arrow.clone());
+        assert_eq!(
+            rt.doc_text(doc_id),
+            format!("{src}\n\n"),
+            "pressing {arrow:?} at end of {src:?} must escape into a trailing paragraph"
+        );
+
+        rt.press_key(Key::Text("out".to_owned()));
+        assert_eq!(rt.doc_text(doc_id), format!("{src}\n\nout"));
+        let doc = rt.state.workspace.document(doc_id).unwrap();
+        let last_idx = doc.syntax().top_level_count() - 1;
+        assert_eq!(
+            doc.syntax().top_level_kind(last_idx),
+            Some(pica_markdown::SyntaxKind::Paragraph)
+        );
+
+        rt.press_cmd('z');
+        rt.press_cmd('z');
+        assert_eq!(rt.doc_text(doc_id), src);
+    }
+
+    // Shift+Down at end of a trailing block must NEVER mutate.
+    let src = "```rust\nlet x = 1;\n```";
+    let (mut rt, doc_id) = boot_single(src);
+    rt.set_projection(ProjectionPolicy::LiveWysiwyg);
+    rt.place_caret(src.len());
+    rt.press(shift_key(Key::Down));
+    assert_eq!(rt.doc_text(doc_id), src);
+}
+
+#[test]
+fn issue_500_key_repeat_does_not_retrigger_one_shot_formatting_toggles() {
+    let (mut rt, doc_id) = boot_single("hello");
+    rt.select_range(0..5);
+
+    rt.press_cmd('b');
+    assert_eq!(rt.doc_text(doc_id), "**hello**");
+
+    rt.repeat_key(cmd_key('b'));
+    rt.step();
+    assert_eq!(
+        rt.doc_text(doc_id),
+        "**hello**",
+        "repeated Cmd/Ctrl+B must not toggle bold back off"
+    );
+
+    rt.press_cmd('b');
+    assert_eq!(rt.doc_text(doc_id), "hello");
 }

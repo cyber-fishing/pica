@@ -3,21 +3,14 @@ use std::fs;
 use tempfile::TempDir;
 
 use super::*;
+use crate::test_support::{TestWorkbench, write_workspace_file};
 
 fn workspace() -> (TempDir, WorkbenchState) {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("workspace");
-    fs::create_dir(&root).unwrap();
-    let state = WorkbenchState::open_for_tests(&root).unwrap();
-    (temp, state)
+    TestWorkbench::new().into_state()
 }
 
 fn write(temp: &TempDir, relative: &str, contents: &str) {
-    let path = temp.path().join("workspace").join(relative);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).unwrap();
-    }
-    fs::write(path, contents).unwrap();
+    write_workspace_file(&temp.path().join("workspace"), relative, contents);
 }
 
 #[test]

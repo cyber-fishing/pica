@@ -69,21 +69,14 @@ fn code_body_range_in_disambiguates_multiple_fences_in_one_container() {
 
 #[cfg(feature = "syntax-highlighting")]
 mod enabled_tests {
-    use std::thread;
-    use std::time::{Duration, Instant};
-
     use super::*;
+    use crate::test_support::wait_until;
 
     fn settle(store: &HighlightStore) {
-        let start = Instant::now();
-        while !store.is_settled() {
+        wait_until(10, 2, "highlight store settle", || {
             store.poll();
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "highlight store did not settle"
-            );
-            thread::sleep(Duration::from_millis(2));
-        }
+            store.is_settled()
+        });
         store.poll();
     }
 

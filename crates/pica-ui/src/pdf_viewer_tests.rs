@@ -85,15 +85,8 @@ fn workspace_pdf_fixture(pages: &[(&str, &str)]) -> (TempDir, PathBuf, Workspace
     (dir, session.root().to_path_buf(), ws_path, bytes)
 }
 
-fn wait_until(mut predicate: impl FnMut() -> bool) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while !predicate() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "timed out waiting for background PDF task"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+fn wait_until(predicate: impl FnMut() -> bool) {
+    crate::test_support::wait_until(5, 5, "background PDF task", predicate);
 }
 
 #[test]

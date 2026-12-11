@@ -8,6 +8,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn is_test_only_source(path: &Path) -> bool {
+    if path.components().any(|c| c.as_os_str() == "layout_audit") {
+        return true;
+    }
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
@@ -15,7 +18,11 @@ fn is_test_only_source(path: &Path) -> bool {
         || name.ends_with("_tests.rs")
         || matches!(
             name,
-            "layout_audit.rs" | "full_parity_tests.rs" | "perf_tests.rs" | "input_runtime.rs"
+            "layout_audit.rs"
+                | "full_parity_tests.rs"
+                | "perf_tests.rs"
+                | "input_runtime.rs"
+                | "test_support.rs"
         )
 }
 

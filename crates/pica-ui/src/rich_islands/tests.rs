@@ -3,8 +3,6 @@
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use pica_buffer::{BufferMetadata, BufferOffset, Revision, Rope, Selection, SelectionSet};
 use pica_editor::DocumentSession;
@@ -13,39 +11,15 @@ use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 
 use super::*;
 use crate::plugins::{PluginTransition, ids};
+use crate::test_support::{minimal_wav_bytes as wav_bytes, wait_until};
 use crate::theme::WorkbenchTheme;
 
 fn settle_hub(hub: &RichIslandHub) {
-    let start = Instant::now();
-    while !hub.is_settled() {
+    wait_until(15, 4, "RichIslandHub settle", || {
         hub.poll(1.0);
-        assert!(
-            start.elapsed() < Duration::from_secs(15),
-            "RichIslandHub did not settle in time"
-        );
-        thread::sleep(Duration::from_millis(4));
-    }
+        hub.is_settled()
+    });
     hub.poll(1.0);
-}
-
-fn wav_bytes(sample_rate: u32, frames: usize) -> Vec<u8> {
-    let data_bytes = (frames * 2) as u32;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    out.extend_from_slice(b"WAVE");
-    out.extend_from_slice(b"fmt ");
-    out.extend_from_slice(&16_u32.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&1_u16.to_le_bytes());
-    out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
-    out.extend_from_slice(&2_u16.to_le_bytes());
-    out.extend_from_slice(&16_u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-    out.resize(44 + data_bytes as usize, 0);
-    out
 }
 
 #[test]

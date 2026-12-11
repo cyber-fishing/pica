@@ -9,30 +9,17 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::state::WorkbenchRead;
+use crate::test_support::TestWorkbench;
 
 fn workspace() -> (TempDir, WorkbenchState) {
-    let temp = tempfile::tempdir().unwrap();
-    let root = temp.path().join("workspace");
-    fs::create_dir(&root).unwrap();
-    fs::write(root.join("first.md"), "first 中文🙂\r\n").unwrap();
-    fs::write(root.join("second.md"), "second\r\n").unwrap();
-    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
-    state
-        .windows
-        .get_mut(MAIN_WINDOW_KEY)
-        .unwrap()
-        .settings_panel
-        .set_auto_save_mode(pica_settings::AutoSaveMode::Off);
-    assert!(
-        state
-            .windows
-            .get_mut(MAIN_WINDOW_KEY)
-            .unwrap()
-            .settings_panel
-            .save()
-    );
-    state.open_markdown("first.md").unwrap();
-    (temp, state)
+    TestWorkbench::new()
+        .with_files(&[
+            ("first.md", "first 中文🙂\r\n"),
+            ("second.md", "second\r\n"),
+        ])
+        .auto_save(pica_settings::AutoSaveMode::Off)
+        .open_markdown("first.md")
+        .into_state()
 }
 
 fn runtime(state: WorkbenchState) -> Runtime<WorkbenchState> {
