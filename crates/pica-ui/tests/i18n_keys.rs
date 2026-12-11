@@ -177,7 +177,7 @@ fn skip_ws_and_comments(bytes: &[u8], mut i: usize) -> usize {
 
 /// Consumes a string literal, raw string literal, char literal, or lifetime starting at `i`.
 /// Returns `(next_index, Some(literal_contents))` for string literals.
-fn read_string_or_char<'a>(src: &'a str, i: usize) -> (usize, Option<&'a str>) {
+fn read_string_or_char(src: &str, i: usize) -> (usize, Option<&str>) {
     let bytes = src.as_bytes();
     if bytes[i] == b'"' {
         let start = i + 1;
