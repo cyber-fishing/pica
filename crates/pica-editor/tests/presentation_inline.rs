@@ -83,6 +83,25 @@ fn footnote_reference() {
 }
 
 #[test]
+fn adjacent_footnote_references_stay_separate_runs() {
+    check(
+        "正文[^a][^b][^a]尾\r\n\r\n[^a]: 一 😀\r\n[^b]: 二",
+        &[
+            "- | Paragraph | _:\"正文\" FOOTNOTE_REF:\"[^a]\" FOOTNOTE_REF:\"[^b]\" FOOTNOTE_REF:\"[^a]\" _:\"尾\"",
+            "- | Blank",
+            "F:a^ | Paragraph | SYNTAX:\"[^a]: \" _:\"一 😀\"",
+            "F:b^ | Paragraph | SYNTAX:\"[^b]: \" _:\"二\"",
+        ],
+        &[
+            "- | Paragraph | _:\"正文\" FOOTNOTE_REF:\"[^a]\" FOOTNOTE_REF:\"[^b]\" FOOTNOTE_REF:\"[^a]\" _:\"尾\"",
+            "- | Blank",
+            "F:a^ | Paragraph | SYNTAX:\"[^a]: \" _:\"一 😀\"",
+            "F:b^ | Paragraph | SYNTAX:\"[^b]: \" _:\"二\"",
+        ],
+    );
+}
+
+#[test]
 fn hard_and_soft_breaks() {
     check(
         "a\\\nb  \nc\nd",

@@ -1164,3 +1164,886 @@ fn sidebar_and_outline_drag_handles_track_cursor_linearly_via_live_width() {
         "committed outline width must increase linearly by +30pt when dragged left: init={initial_outline}, got={committed_out}"
     );
 }
+
+fn enable_all_plugins_and_live(state: &mut WorkbenchState) {
+    let w = state
+        .windows
+        .get_mut(crate::state::MAIN_WINDOW_KEY)
+        .unwrap();
+    let all = pica_workbench::plugins::all_plugins_enabled();
+    for plugin in pica_workbench::plugins::OFFICIAL_PLUGINS {
+        w.settings_panel
+            .set_plugin_enabled(plugin.id, all.enabled(plugin.id));
+    }
+    assert!(w.settings_panel.save());
+    let _ = state.route(crate::state::MAIN_WINDOW_KEY, |w| {
+        w.set_projection(ProjectionPolicy::LiveWysiwyg);
+    });
+}
+
+fn cached_doc_meta(
+    rt: &Runtime<WorkbenchState>,
+    id: DocumentId,
+) -> crate::state::CachedDocMetadata {
+    let w = &rt.state.windows[crate::state::MAIN_WINDOW_KEY];
+    let pid = w.active_pane_id(id).expect("active pane");
+    let map = w.snapshot_cache.borrow();
+    map.get(&pid)
+        .expect("snapshot cache entry")
+        .doc_meta
+        .borrow()
+        .clone()
+        .expect("populated doc_meta")
+}
+
+#[test]
+fn issue_464_doc_meta_cache_invalidates_custom_protected_and_term_refs() {
+    let syntax_toml = r##"
+[[inline]]
+id = "focus-tag"
+name = "Focus"
+start = "@@"
+end = "@@"
+color = "#B45309"
+background = "#FEF3C7"
+icon_prefix = "★ "
+bold = true
+export = "bold"
+
+[[block]]
+id = "fold-block"
+name = "Fold"
+kind = "fenced"
+fence_type = "fold"
+background = "amber"
+border_color = "amber"
+accent_bar_color = "amber"
+collapsible = true
+default_collapsed = true
+export = "html_details"
+"##;
+
+    // 1. Custom block + protected ranges + glossary term_refs across prefix edits,
+    //    same-paragraph replacement, CJK/emoji/CRLF, and Live -> Reading -> Live.
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join(".pica-syntax.toml"), syntax_toml).unwrap();
+    fs::write(
+        root.join(".pica-glossary.md"),
+        "*[Rust]: 内存安全系统编程语言 🦀\r\n*[Python]: 动态解释型语言 🐍\r\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("meta.md"),
+        "前段段落 🙂\r\n\r\n这里引用 [[term:Rust]] 并保护 `@@代码内@@` 与 @@生效@@。\r\n\r\n:::fold 标题\r\n正文\r\n:::\r\n",
+    )
+    .unwrap();
+
+    let mut state = WorkbenchState::open_unwatched_for_tests(&root).unwrap();
+    let id = state.open_markdown("meta.md").unwrap();
+    enable_all_plugins_and_live(&mut state);
+    let mut rt = Runtime::new(state, view, (1080.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+
+    let meta0 = cached_doc_meta(&rt, id);
+    assert_eq!(meta0.custom_blocks.len(), 1);
+    assert_eq!(meta0.custom_blocks[0].start_block_index, 4);
+    assert_eq!(meta0.glossary.term_refs.len(), 1);
+    assert_eq!(meta0.glossary.term_refs[0].term, "Rust");
+    assert_eq!(meta0.protected_ranges.len(), 1);
+    let initial_fold_byte_start = meta0.custom_blocks[0].byte_range.start;
+    let initial_prot_start = meta0.protected_ranges[0].start;
+
+    // Insert a brand-new preceding paragraph with CJK + emoji + CRLF: shifts block index & byte ranges.
+    let prefix = "新增前段 😀\r\n\r\n";
+    rt.update(|s, _| {
+        s.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+        assert!(s.insert_text(prefix));
+    });
+    rt.frame(1.0 / 60.0);
+
+    let meta1 = cached_doc_meta(&rt, id);
+    assert_eq!(
+        meta1.custom_blocks[0].start_block_index, 6,
+        "custom block start_block_index must advance after preceding paragraph insert"
+    );
+    assert_eq!(
+        meta1.custom_blocks[0].byte_range.start,
+        initial_fold_byte_start + prefix.len(),
+        "custom block byte_range must reflect shifted offset"
+    );
+    assert_eq!(
+        meta1.protected_ranges[0].start,
+        initial_prot_start + prefix.len(),
+        "protected_ranges must shift after preceding edit"
+    );
+    assert!(
+        has_key(&rt, "custom-syntax-card-6"),
+        "rendered custom block card must mount at the new block index 6"
+    );
+
+    // Same-paragraph replacement: `[[term:Rust]]` -> `[[term:Python]]`.
+    let text_now = rt.state.document_text(id).unwrap();
+    let rust_start = text_now.find("[[term:Rust]]").unwrap();
+    let rust_end = rust_start + "[[term:Rust]]".len();
+    rt.update(|s, _| {
+        s.select_buffer_range(
+            BufferOffset::new(rust_start)..BufferOffset::new(rust_end),
+            false,
+        );
+        assert!(s.insert_text("[[term:Python]]"));
+    });
+    rt.frame(1.0 / 60.0);
+
+    let meta2 = cached_doc_meta(&rt, id);
+    assert_eq!(meta2.glossary.term_refs.len(), 1);
+    assert_eq!(
+        meta2.glossary.term_refs[0].term, "Python",
+        "term_refs must immediately update to Python instead of reusing stale Rust entry"
+    );
+
+    // Protected range edit: remove backticks around `@@代码内@@` so it is no longer protected.
+    let text_now = rt.state.document_text(id).unwrap();
+    let code_start = text_now.find("`@@代码内@@`").unwrap();
+    let code_end = code_start + "`@@代码内@@`".len();
+    rt.update(|s, _| {
+        s.select_buffer_range(
+            BufferOffset::new(code_start)..BufferOffset::new(code_end),
+            false,
+        );
+        assert!(s.insert_text("@@代码内@@"));
+    });
+    rt.frame(1.0 / 60.0);
+
+    let meta3 = cached_doc_meta(&rt, id);
+    assert!(
+        meta3.protected_ranges.is_empty(),
+        "removing the only inline code span must clear protected_ranges immediately"
+    );
+
+    // Live -> Reading -> Live preserves valid up-to-date metadata.
+    rt.update(|s, _| {
+        assert!(s.set_projection(ProjectionPolicy::Reading));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        cached_doc_meta(&rt, id).glossary.term_refs[0].term,
+        "Python"
+    );
+    rt.update(|s, _| {
+        assert!(s.set_projection(ProjectionPolicy::LiveWysiwyg));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        cached_doc_meta(&rt, id).glossary.term_refs[0].term,
+        "Python"
+    );
+
+    // 2. Verify genuine O(1) reuse still works for safe plain-leaf typing with workspace glossary loaded.
+    fs::write(root.join("plain.md"), "第一段内容\n\n第二段内容\n").unwrap();
+    let mut plain_id_opt = None;
+    rt.update(|s, _| {
+        plain_id_opt = Some(s.open_markdown("plain.md").unwrap());
+        assert!(s.set_projection(ProjectionPolicy::LiveWysiwyg));
+    });
+    let plain_id = plain_id_opt.unwrap();
+    rt.frame(1.0 / 60.0);
+
+    let plain_meta_before = cached_doc_meta(&rt, plain_id);
+    assert!(plain_meta_before.custom_blocks.is_empty());
+    assert!(plain_meta_before.protected_ranges.is_empty());
+    assert!(plain_meta_before.glossary.term_refs.is_empty());
+    assert_eq!(plain_meta_before.glossary.entries.len(), 2);
+
+    rt.update(|s, _| {
+        s.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+        assert!(s.insert_text("普通输入 "));
+    });
+    rt.frame(1.0 / 60.0);
+
+    let plain_meta_after = cached_doc_meta(&rt, plain_id);
+    assert!(
+        std::rc::Rc::ptr_eq(&plain_meta_before.glossary, &plain_meta_after.glossary),
+        "safe plain-leaf typing must preserve O(1) CachedDocMetadata reuse"
+    );
+    assert_eq!(plain_meta_after.glossary.entries.len(), 2);
+}
+
+#[test]
+fn issue_465_memoized_heading_badge_and_footnote_jump_hit_live_offsets() {
+    for is_virtual in [false, true] {
+        let mut md = String::from(
+            "前段 🙂\r\n\r\n## 目标标题\r\n\r\n引用 [^a] 与 术语。\r\n\r\n[^a]: 注释正文 😀\r\n\r\n*[术语]: 术语解释\r\n",
+        );
+        if is_virtual {
+            for i in 0..70 {
+                md.push_str(&format!("\r\n填充段落 {i}\r\n"));
+            }
+        }
+        let (temp, mut state) = workspace();
+        write(&temp, "offsets.md", &md);
+        let id = state.open_markdown("offsets.md").unwrap();
+        enable_all_plugins_and_live(&mut state);
+
+        let mut rt = Runtime::new(state, view, (1120.0, 900.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        if is_virtual {
+            assert!(
+                has_key(&rt, "document-virtual-blocks"),
+                "large doc must exercise virtualized memo path"
+            );
+        }
+
+        // Keep caret at offset 0 so blocks 2 (`## 目标标题`) and 4 (`引用 [^a] 与 术语。`) are memoized.
+        rt.update(|s, _| {
+            s.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+        });
+        rt.frame(1.0 / 60.0);
+
+        // Insert multibyte CJK + emoji text at start of paragraph 0, shifting all later offsets
+        // without changing the hashes of blocks 2 or 4.
+        let inserted = "追加中文前缀😀 ";
+        rt.update(|s, _| {
+            assert!(s.insert_text(inserted));
+        });
+        rt.frame(1.0 / 60.0);
+
+        let text_after_insert = rt.state.document_text(id).unwrap();
+        let expected_heading_start = text_after_insert.find("## 目标标题").unwrap();
+        let expected_fn_def_start = text_after_insert.find("[^a]:").unwrap();
+        let expected_term_def_start = text_after_insert.find("*[术语]:").unwrap();
+
+        // 1. Click memoized heading badge -> caret must land at NEW heading start!
+        rt.click("heading-level-2-0");
+        rt.frame(1.0 / 60.0);
+        let caret_after_heading = rt
+            .state
+            .document_and_pane(id)
+            .unwrap()
+            .1
+            .selections()
+            .primary()
+            .head
+            .get();
+        assert_eq!(
+            caret_after_heading, expected_heading_start,
+            "heading badge (virtual={is_virtual}) must jump to current shifted offset"
+        );
+
+        // Move caret back to 0 so block 4 stays unrevealed/memoized, then click footnote chip.
+        rt.update(|s, _| {
+            s.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+        });
+        rt.frame(1.0 / 60.0);
+
+        rt.click("footnote-ref-b4-l0-0");
+        rt.frame(1.0 / 60.0);
+        let pop = rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+            .sub
+            .definition_popover
+            .clone()
+            .expect("footnote popover must open");
+        match pop.kind {
+            crate::definitions::DefinitionPopoverKind::Footnote {
+                id: fid,
+                def_offset,
+                ..
+            } => {
+                assert_eq!(fid, "a");
+                assert_eq!(
+                    def_offset,
+                    Some(BufferOffset::new(expected_fn_def_start)),
+                    "footnote chip (virtual={is_virtual}) must resolve live shifted def_offset"
+                );
+            }
+            other => panic!("expected Footnote popover, got {other:?}"),
+        }
+
+        // Click glossary trigger on block 4 -> must resolve live shifted glossary def_offset!
+        rt.click("glossary-term-b4-l0-0");
+        rt.frame(1.0 / 60.0);
+        let gpop = rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+            .sub
+            .definition_popover
+            .clone()
+            .expect("glossary popover must open");
+        match gpop.kind {
+            crate::definitions::DefinitionPopoverKind::GlossaryTerm {
+                term, def_offset, ..
+            } => {
+                assert_eq!(term, "术语");
+                assert_eq!(
+                    def_offset,
+                    Some(BufferOffset::new(expected_term_def_start)),
+                    "glossary trigger (virtual={is_virtual}) must resolve live shifted def_offset"
+                );
+            }
+            other => panic!("expected GlossaryTerm popover, got {other:?}"),
+        }
+
+        // Now delete the prefix we inserted and verify heading badge tracks backward shift too.
+        rt.update(|s, _| {
+            s.select_buffer_range(BufferOffset::ZERO..BufferOffset::new(inserted.len()), false);
+            assert!(s.insert_text(""));
+        });
+        rt.frame(1.0 / 60.0);
+        let text_after_delete = rt.state.document_text(id).unwrap();
+        let expected_heading_after_del = text_after_delete.find("## 目标标题").unwrap();
+        rt.click("heading-level-2-0");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state
+                .document_and_pane(id)
+                .unwrap()
+                .1
+                .selections()
+                .primary()
+                .head
+                .get(),
+            expected_heading_after_del,
+            "heading badge (virtual={is_virtual}) must track deletion shift too"
+        );
+    }
+}
+
+#[test]
+fn issue_466_live_to_reading_invalidates_table_memo_and_hides_ops() {
+    for is_virtual in [false, true] {
+        let mut md = String::from("前言段落\n\n| 列A | 列B |\n| --- | --- |\n| 值1 | 值2 |\n");
+        if is_virtual {
+            for i in 0..70 {
+                md.push_str(&format!("\n段落 {i}\n"));
+            }
+        }
+        let (temp, mut state) = workspace();
+        write(&temp, "table_mode.md", &md);
+        let id = state.open_markdown("table_mode.md").unwrap();
+        enable_all_plugins_and_live(&mut state);
+
+        let mut rt = Runtime::new(state, view, (1120.0, 860.0), Env::new(true, 1.0));
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        if is_virtual {
+            assert!(has_key(&rt, "document-virtual-blocks"));
+        }
+
+        // Caret stays at offset 0 (outside the table) so the table block is memoized in Live.
+        rt.update(|s, _| {
+            s.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+        });
+        rt.frame(1.0 / 60.0);
+
+        let corner_ops_key = rt
+            .elements()
+            .into_iter()
+            .filter_map(|e| (!e.exiting).then_some(e.key).flatten())
+            .find(|k| k.ends_with("-corner-ops"))
+            .expect("Live mode table must render corner-ops button");
+
+        // Open the table ops menu in Live, then switch directly Live -> Reading without editing.
+        rt.click(&corner_ops_key);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+                .sub
+                .table_menu
+                .open,
+            "Live click on corner-ops must open table menu"
+        );
+
+        let before_rev = rt.state.workspace.document(id).unwrap().revision();
+        rt.update(|s, _| {
+            assert!(s.set_projection(ProjectionPolicy::Reading));
+        });
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+
+        assert!(
+            !rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+                .sub
+                .table_menu
+                .open,
+            "switching Live -> Reading (virtual={is_virtual}) must close open table menu"
+        );
+        let remaining_corner_ops = rt
+            .elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-corner-ops")));
+        assert!(
+            !remaining_corner_ops,
+            "Reading mode (virtual={is_virtual}) must invalidate table memo and hide corner-ops controls"
+        );
+
+        // Even if a table callback is invoked directly in Reading, it must neither open menu nor mutate doc.
+        let cbs = make_table_callbacks(crate::state::MAIN_WINDOW_KEY, id);
+        let table_start = md.find("| 列A").unwrap();
+        let table_end = md.find("值2 |").unwrap() + "值2 |".len();
+        rt.update(|s, tx| {
+            (cbs.on_toggle_menu)(
+                s,
+                BufferOffset::new(table_start)..BufferOffset::new(table_end),
+                (0, 0),
+                tx,
+            );
+            (cbs.on_apply_op)(
+                s,
+                BufferOffset::new(table_start)..BufferOffset::new(table_end),
+                pica_editor::TableOp::InsertRow { at: 1 },
+                tx,
+            );
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+                .sub
+                .table_menu
+                .open,
+            "on_toggle_menu must be ignored in Reading mode"
+        );
+        assert_eq!(
+            rt.state.workspace.document(id).unwrap().revision(),
+            before_rev,
+            "Reading mode must never mutate the table document"
+        );
+
+        // Switch Reading -> Live -> corner-ops returns cleanly.
+        rt.update(|s, _| {
+            assert!(s.set_projection(ProjectionPolicy::LiveWysiwyg));
+        });
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        let restored_corner_ops = rt
+            .elements()
+            .into_iter()
+            .any(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-corner-ops")));
+        assert!(
+            restored_corner_ops,
+            "Live mode after Reading -> Live (virtual={is_virtual}) must restore corner-ops controls"
+        );
+    }
+}
+
+#[test]
+fn issue_467_virtualized_custom_block_fold_toggle_updates_immediately() {
+    let syntax_toml = r##"
+[[block]]
+id = "fold-block"
+name = "折叠详情"
+kind = "fenced"
+fence_type = "fold"
+background = "amber"
+border_color = "amber"
+accent_bar_color = "amber"
+collapsible = true
+default_collapsed = true
+export = "html_details"
+"##;
+    let mut md = String::from(
+        "开篇段落 🙂\n\n:::fold 第一个折叠块 😀\n第一个隐藏正文内容_UNIQUE_ONE\n:::\n",
+    );
+    for i in 0..70 {
+        md.push_str(&format!("\n普通虚拟化段落 {i}\n"));
+    }
+    md.push_str("\n:::fold 第二个折叠块\n第二个隐藏正文内容_UNIQUE_TWO\n:::\n");
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join(".pica-syntax.toml"), syntax_toml).unwrap();
+    fs::write(root.join("vfold.md"), &md).unwrap();
+
+    let mut state = WorkbenchState::open_unwatched_for_tests(&root).unwrap();
+    let id = state.open_markdown("vfold.md").unwrap();
+    enable_all_plugins_and_live(&mut state);
+
+    let mut rt = Runtime::new(state, view, (1120.0, 860.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_key(&rt, "document-virtual-blocks"),
+        "document with > 64 blocks must use virtual_rows"
+    );
+    assert!(has_key(&rt, "custom-syntax-card-2"));
+
+    let has_body_text = |rt: &Runtime<WorkbenchState>, needle: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains(needle)))
+    };
+    let has_chevron = |rt: &Runtime<WorkbenchState>, glyph: &str| {
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.text.as_deref() == Some(glyph))
+    };
+
+    // Initially collapsed (`default_collapsed = true`): chevron `▸`, body absent.
+    assert!(has_chevron(&rt, "▸"));
+    assert!(!has_body_text(&rt, "第一个隐藏正文内容_UNIQUE_ONE"));
+
+    // Click the collapsible header button (`label == "第一个折叠块 😀"`) to expand!
+    let toggle_btn = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.role == "button" && e.label.as_deref() == Some("第一个折叠块 😀"))
+        .expect("fold toggle button must be rendered");
+    let tx = toggle_btn.rect[0] + toggle_btn.rect[2] * 0.5;
+    let ty = toggle_btn.rect[1] + toggle_btn.rect[3] * 0.5;
+    rt.pointer_down(tx, ty);
+    rt.pointer_up(tx, ty);
+    rt.frame(1.0 / 60.0);
+
+    assert!(
+        rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+            .sub
+            .toggled_custom_blocks
+            .contains(&(id, 2)),
+        "toggled_custom_blocks must record toggle on block 2"
+    );
+    assert!(
+        has_chevron(&rt, "▾") && has_body_text(&rt, "第一个隐藏正文内容_UNIQUE_ONE"),
+        "virtualized custom block must immediately render expanded chevron AND body"
+    );
+
+    // Scroll far down and back up -> expanded state must persist across off-screen unmount/remount.
+    let (sx, sy) = rt.find("document-scroll").unwrap();
+    for _ in 0..12 {
+        rt.wheel(sx, sy, -300.0);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..14 {
+        rt.wheel(sx, sy, 300.0);
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        has_chevron(&rt, "▾") && has_body_text(&rt, "第一个隐藏正文内容_UNIQUE_ONE"),
+        "expanded state must survive scrolling off-screen and back in virtualized doc"
+    );
+
+    // Click again to collapse back.
+    let toggle_btn2 = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.role == "button" && e.label.as_deref() == Some("第一个折叠块 😀"))
+        .expect("fold toggle button after scroll");
+    let tx2 = toggle_btn2.rect[0] + toggle_btn2.rect[2] * 0.5;
+    let ty2 = toggle_btn2.rect[1] + toggle_btn2.rect[3] * 0.5;
+    rt.pointer_down(tx2, ty2);
+    rt.pointer_up(tx2, ty2);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_chevron(&rt, "▸") && !has_body_text(&rt, "第一个隐藏正文内容_UNIQUE_ONE"),
+        "second click must immediately collapse chevron AND hide body"
+    );
+
+    // Edit preceding paragraph to insert a new block before the fold block: custom block must track new index.
+    rt.update(|s, _| {
+        s.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+        assert!(s.insert_text("插入前段\n\n"));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_key(&rt, "custom-syntax-card-4"),
+        "virtualized custom block must update cleanly after preceding block insertion"
+    );
+
+    // External rule change (`default_collapsed = false`) must immediately expand virtualized custom block.
+    rt.update(|s, _| {
+        let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
+        for rule in &mut w.sub.workspace_custom_syntax.block {
+            if rule.id == "fold-block" {
+                rule.default_collapsed = Some(false);
+            }
+        }
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_chevron(&rt, "▾") && has_body_text(&rt, "第一个隐藏正文内容_UNIQUE_ONE"),
+        "external rule change must immediately update virtualized custom block rendering"
+    );
+}
+
+#[test]
+fn issue_468_adjacent_footnote_references_render_separate_chips() {
+    // 1. Unit test: split runs belonging to one CST footnote token still merge, while adjacent
+    //    references stay strictly separate.
+    let make_run = |start: usize, end: usize, text: &str| TextRun {
+        range: BufferOffset::new(start)..BufferOffset::new(end),
+        style: RunStyle::FOOTNOTE_REF,
+        class: TokenClass::Marker,
+        link: None,
+        text: text.to_owned(),
+    };
+    let cst_ranges = vec![
+        BufferOffset::new(0)..BufferOffset::new(4),
+        BufferOffset::new(4)..BufferOffset::new(8),
+    ];
+    let split_adjacent = vec![
+        make_run(0, 2, "[^"),
+        make_run(2, 3, "a"),
+        make_run(3, 4, "]"),
+        make_run(4, 6, "[^"),
+        make_run(6, 7, "b"),
+        make_run(7, 8, "]"),
+    ];
+    let grouped = group_footnote_ref_runs(&split_adjacent, &cst_ranges);
+    assert_eq!(grouped.len(), 2);
+    assert_eq!(
+        grouped[0],
+        (
+            BufferOffset::new(0)..BufferOffset::new(4),
+            "[^a]".to_owned()
+        )
+    );
+    assert_eq!(
+        grouped[1],
+        (
+            BufferOffset::new(4)..BufferOffset::new(8),
+            "[^b]".to_owned()
+        )
+    );
+
+    // 2. Full Live / Reading / RawSource integration test with adjacent, repeated, CJK/emoji/CRLF footnotes.
+    let md = "正文[^a][^b]紧邻[^a][^a]结束\r\n\r\n[^a]: 第一个注释 😀\r\n[^b]: 第二个中文注释\r\n";
+    let (temp, mut state) = workspace();
+    write(&temp, "adjacent_fn.md", md);
+    let id = state.open_markdown("adjacent_fn.md").unwrap();
+    enable_all_plugins_and_live(&mut state);
+
+    // Place caret at the very end (on `[^b]:`) so block 0 is unrevealed in Live mode.
+    let end = state.workspace.document(id).unwrap().text().end();
+    state.select_buffer_range(end..end, false);
+
+    let mut rt = Runtime::new(state, view, (1080.0, 760.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+
+    for (idx, expected_label) in [
+        (0, "Footnote [^a]"),
+        (1, "Footnote [^b]"),
+        (2, "Footnote [^a]"),
+        (3, "Footnote [^a]"),
+    ] {
+        let key = format!("footnote-ref-b0-l0-{idx}");
+        assert_eq!(
+            element(&rt, &key).label.as_deref(),
+            Some(expected_label),
+            "chip {key} must have exact individual footnote ID"
+        );
+    }
+
+    let expected_a_off = md.find("[^a]:").unwrap();
+    let expected_b_off = md.find("[^b]:").unwrap();
+
+    rt.click("footnote-ref-b0-l0-0");
+    rt.frame(1.0 / 60.0);
+    match rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+        .sub
+        .definition_popover
+        .clone()
+        .expect("popover for [^a]")
+        .kind
+    {
+        crate::definitions::DefinitionPopoverKind::Footnote {
+            id: fid,
+            number,
+            body,
+            def_offset,
+        } => {
+            assert_eq!(fid, "a");
+            assert_eq!(number, Some(1));
+            assert!(body.contains("第一个注释 😀"));
+            assert_eq!(def_offset, Some(BufferOffset::new(expected_a_off)));
+        }
+        other => panic!("unexpected popover: {other:?}"),
+    }
+
+    rt.click("footnote-ref-b0-l0-1");
+    rt.frame(1.0 / 60.0);
+    match rt.state.windows[crate::state::MAIN_WINDOW_KEY]
+        .sub
+        .definition_popover
+        .clone()
+        .expect("popover for [^b]")
+        .kind
+    {
+        crate::definitions::DefinitionPopoverKind::Footnote {
+            id: fid,
+            number,
+            body,
+            def_offset,
+        } => {
+            assert_eq!(fid, "b");
+            assert_eq!(number, Some(2));
+            assert!(body.contains("第二个中文注释"));
+            assert_eq!(def_offset, Some(BufferOffset::new(expected_b_off)));
+        }
+        other => panic!("unexpected popover: {other:?}"),
+    }
+
+    // Reading mode preserves all 4 independent chips.
+    rt.update(|s, _| {
+        assert!(s.set_projection(ProjectionPolicy::Reading));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        element(&rt, "footnote-ref-b0-l0-0").label.as_deref(),
+        Some("Footnote [^a]")
+    );
+    assert_eq!(
+        element(&rt, "footnote-ref-b0-l0-1").label.as_deref(),
+        Some("Footnote [^b]")
+    );
+
+    // RawSource mode preserves the exact raw Markdown text.
+    rt.update(|s, _| {
+        assert!(s.set_projection(ProjectionPolicy::RawSource));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.document_text(id).as_deref(), Some(md));
+}
+
+#[test]
+fn issue_469_quoted_and_listed_fenced_code_production_extraction_strips_prefixes() {
+    let cases = [
+        (
+            "quote-crlf-cjk-emoji",
+            "> ```rust\r\n> fn 名() { let s = \"😀\"; }\r\n> ```\r\n",
+            "fn 名() { let s = \"😀\"; }",
+            "名",
+        ),
+        (
+            "list-multiline-indent",
+            "- ```rust\n  fn 主函数() {\n      let msg = \"你好 😀\";\n  }\n  ```\n",
+            "fn 主函数() {\n    let msg = \"你好 😀\";\n}",
+            "主函数",
+        ),
+        (
+            "top-level-crlf",
+            "```rust\r\nfn top() { let x = \"中文\"; }\r\n```\r\n",
+            "fn top() { let x = \"中文\"; }",
+            "top",
+        ),
+    ];
+
+    for (label, md, expected_body, probe_ident) in cases {
+        let (temp, mut state) = workspace();
+        write(&temp, "code.md", md);
+        let id = state.open_markdown("code.md").unwrap();
+        let doc = state.workspace.document(id).unwrap();
+
+        let extract_for_policy = |policy: ProjectionPolicy| {
+            let vp = ViewportProjection::new(doc.text(), doc.syntax(), policy, &[], None);
+            let block = block_snapshot_projected(doc, &vp, 0).expect("block 0");
+            let leaf = block
+                .leaves
+                .iter()
+                .find(|l| matches!(l.kind, LeafKind::CodeBlock { language: Some(_) }))
+                .expect("code leaf");
+            (
+                extract_fenced_code_source(doc, 0, leaf).expect("segmented CodeSource"),
+                extract_code_body_text(doc, 0, leaf),
+            )
+        };
+
+        let (live_src, live_text) = extract_for_policy(ProjectionPolicy::LiveWysiwyg);
+        let (raw_src, raw_text) = extract_for_policy(ProjectionPolicy::RawSource);
+
+        assert_eq!(
+            live_src.content.as_ref(),
+            expected_body,
+            "{label}: live production CodeSource must strip container prefixes and closing fence"
+        );
+        assert_eq!(
+            live_src.content, raw_src.content,
+            "{label}: Live and RawSource must produce identical CodeSource content & cache key"
+        );
+        assert_eq!(live_text, expected_body);
+        assert_eq!(raw_text, expected_body);
+        assert!(
+            !live_src.content.contains("```") && !live_src.content.contains("> "),
+            "{label}: extracted body must never contain container prefixes or closing fences"
+        );
+
+        let pos = live_src.content.find(probe_ident).unwrap();
+        let mapped = live_src.map_scope(
+            &(pos..pos + probe_ident.len()),
+            crate::theme::CodeScope::Function,
+        );
+        assert_eq!(mapped.len(), 1);
+        let expected_buf_start = md.find(probe_ident).unwrap();
+        assert_eq!(mapped[0].range.start.get(), expected_buf_start);
+        assert_eq!(
+            mapped[0].range.end.get(),
+            expected_buf_start + probe_ident.len()
+        );
+    }
+
+    // Multiple fenced code blocks inside ONE blockquote must each map to their own CodeBody,
+    // and empty / oversized quoted fenced code blocks must return `None` cleanly.
+    let multi_md = "> ```rust\n> fn first() {}\n> ```\n>\n> ```rust\n> fn second() {}\n> ```\n>\n> ```rust\n> ```\n";
+    let (temp, mut state) = workspace();
+    write(&temp, "multi.md", multi_md);
+    let id = state.open_markdown("multi.md").unwrap();
+    let doc = state.workspace.document(id).unwrap();
+    let vp = ViewportProjection::new(
+        doc.text(),
+        doc.syntax(),
+        ProjectionPolicy::LiveWysiwyg,
+        &[],
+        None,
+    );
+    let block = block_snapshot_projected(doc, &vp, 0).expect("quote block");
+    let code_leaves: Vec<_> = block
+        .leaves
+        .iter()
+        .filter(|l| matches!(l.kind, LeafKind::CodeBlock { language: Some(_) }))
+        .collect();
+    assert_eq!(code_leaves.len(), 3);
+    assert_eq!(
+        extract_fenced_code_source(doc, 0, code_leaves[0])
+            .expect("first")
+            .content
+            .as_ref(),
+        "fn first() {}"
+    );
+    assert_eq!(
+        extract_fenced_code_source(doc, 0, code_leaves[1])
+            .expect("second")
+            .content
+            .as_ref(),
+        "fn second() {}"
+    );
+    assert!(
+        extract_fenced_code_source(doc, 0, code_leaves[2]).is_none(),
+        "empty quoted fenced code block must cleanly yield None"
+    );
+
+    // Oversized line inside quoted fence must be rejected cleanly by size limits.
+    let huge_line = format!(
+        "> ```rust\n> let x = \"{}\";\n> ```\n",
+        "a".repeat(crate::rich_islands::highlight::MAX_CODE_LINE_BYTES + 16)
+    );
+    write(&temp, "huge.md", &huge_line);
+    let huge_id = state.open_markdown("huge.md").unwrap();
+    let huge_doc = state.workspace.document(huge_id).unwrap();
+    let huge_vp = ViewportProjection::new(
+        huge_doc.text(),
+        huge_doc.syntax(),
+        ProjectionPolicy::LiveWysiwyg,
+        &[],
+        None,
+    );
+    let huge_block = block_snapshot_projected(huge_doc, &huge_vp, 0).expect("huge quote");
+    let huge_leaf = huge_block
+        .leaves
+        .iter()
+        .find(|l| matches!(l.kind, LeafKind::CodeBlock { language: Some(_) }))
+        .expect("huge code leaf");
+    assert!(
+        extract_fenced_code_source(huge_doc, 0, huge_leaf).is_none(),
+        "oversized quoted code line must be rejected cleanly"
+    );
+}

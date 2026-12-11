@@ -73,13 +73,25 @@ impl CodeSource {
     /// [`MAX_CODE_BYTES`] or [`MAX_CODE_LINE_BYTES`].
     #[must_use]
     pub(crate) fn from_runs(text: &Rope, body: &Range<BufferOffset>, runs: &[Run]) -> Option<Self> {
+        Self::from_styled_ranges(text, body, runs.iter().map(|r| (r.range.clone(), r.style)))
+    }
+
+    /// Extracts the code body from arbitrary `(range, style)` runs clipped to a CST
+    /// `CodeBody` range `body`, skipping `SYNTAX` container prefixes and fences while
+    /// preserving per-segment buffer mappings.
+    #[must_use]
+    pub(crate) fn from_styled_ranges(
+        text: &Rope,
+        body: &Range<BufferOffset>,
+        runs: impl IntoIterator<Item = (Range<BufferOffset>, RunStyle)>,
+    ) -> Option<Self> {
         let mut content = String::new();
         let mut segments: Vec<CodeSegment> = Vec::new();
-        for run in runs {
-            if !run.style.contains(RunStyle::CODE) || run.style.contains(RunStyle::SYNTAX) {
+        for (run_range, style) in runs {
+            if !style.contains(RunStyle::CODE) || style.contains(RunStyle::SYNTAX) {
                 continue;
             }
-            let buffer = run.range.start.max(body.start)..run.range.end.min(body.end);
+            let buffer = run_range.start.max(body.start)..run_range.end.min(body.end);
             if buffer.start >= buffer.end {
                 continue;
             }
@@ -178,6 +190,32 @@ pub(crate) fn code_body_range(block: &RedNode) -> Option<Range<BufferOffset>> {
     while let Some(node) = stack.pop() {
         if node.kind() == SyntaxKind::CodeBody {
             return Some(node.range());
+        }
+        let mut children: Vec<_> = node.child_nodes().collect();
+        stack.extend(children.drain(..).rev());
+    }
+    None
+}
+
+/// Finds the literal `SyntaxKind::CodeBody` range beneath `block` that lies within
+/// `leaf_range`, disambiguating containers (blockquotes, lists, callouts) holding
+/// multiple fenced code blocks.
+#[must_use]
+pub(crate) fn code_body_range_in(
+    block: &RedNode,
+    leaf_range: &Range<BufferOffset>,
+) -> Option<Range<BufferOffset>> {
+    let mut stack = vec![block.clone()];
+    while let Some(node) = stack.pop() {
+        let range = node.range();
+        if range.end <= leaf_range.start || range.start >= leaf_range.end {
+            continue;
+        }
+        if node.kind() == SyntaxKind::CodeBody
+            && range.start >= leaf_range.start
+            && range.end <= leaf_range.end
+        {
+            return Some(range);
         }
         let mut children: Vec<_> = node.child_nodes().collect();
         stack.extend(children.drain(..).rev());
@@ -939,6 +977,34 @@ mod tests {
         assert!(CodeSource::from_plain(&long_line, BufferOffset::ZERO).is_none());
         let huge = "a\n".repeat(MAX_CODE_BYTES / 2 + 1);
         assert!(CodeSource::from_plain(&huge, BufferOffset::ZERO).is_none());
+    }
+
+    #[test]
+    fn code_body_range_in_disambiguates_multiple_fences_in_one_container() {
+        let md = "> ```rust\r\n> fn alpha() {}\r\n> ```\r\n>\r\n> ```python\r\n> def beta(): pass\r\n> ```\r\n";
+        let text = Rope::from(md);
+        let tree = SyntaxTree::parse(&text, DialectFlags::pica());
+        let node = tree.top_level_block(0).expect("blockquote");
+        let map = DisplayMap::build(&text, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let block = present_block(&text, &tree, &map, 0).expect("presented block");
+        let code_leaves: Vec<_> = block
+            .leaves
+            .iter()
+            .filter(|l| {
+                matches!(
+                    l.kind,
+                    pica_editor::LeafKind::CodeBlock { language: Some(_) }
+                )
+            })
+            .collect();
+        assert_eq!(code_leaves.len(), 2);
+
+        let b0 = code_body_range_in(&node, &code_leaves[0].content_range).expect("body 0");
+        let b1 = code_body_range_in(&node, &code_leaves[1].content_range).expect("body 1");
+        let s0 = CodeSource::from_runs(&text, &b0, &code_leaves[0].runs).expect("src 0");
+        let s1 = CodeSource::from_runs(&text, &b1, &code_leaves[1].runs).expect("src 1");
+        assert_eq!(s0.content.as_ref(), "fn alpha() {}");
+        assert_eq!(s1.content.as_ref(), "def beta(): pass");
     }
 
     #[cfg(feature = "syntax-highlighting")]

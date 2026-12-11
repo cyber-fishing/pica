@@ -3,11 +3,13 @@
 #[allow(unused_imports)]
 use super::{blocks::*, chrome_tabs::*, launcher::*, leaves::*, *};
 
-/// Returns `true` when incremental CST diff guarantees that neither the
-/// document glossary/footnotes nor display math block numbers could have
-/// changed between `prev_syntax` and `new_syntax`, letting typing reuse
-/// `CachedDocMetadata` in `O(1)` without scanning the whole document.
-fn can_reuse_doc_meta(
+/// Returns `true` when incremental CST diff guarantees that none of the
+/// position-bearing metadata cached in [`CachedDocMetadata`] — footnotes,
+/// glossary blocks/term refs, display math block numbers, custom blocks, or
+/// protected inline ranges — could have changed or shifted between
+/// `prev_syntax` and `new_syntax`, letting safe leaf typing reuse metadata in
+/// `O(1)` without rescanning the document.
+pub(super) fn can_reuse_doc_meta(
     prev_syntax: &pica_markdown::SyntaxTree,
     new_syntax: &pica_markdown::SyntaxTree,
     new_text: &pica_buffer::Rope,
@@ -20,13 +22,18 @@ fn can_reuse_doc_meta(
     }
     if !meta.glossary.footnotes.is_empty()
         || !meta.glossary.blocks.is_empty()
+        || !meta.glossary.term_refs.is_empty()
         || !meta.math_block_numbers.is_empty()
+        || !meta.custom_blocks.is_empty()
+        || !meta.protected_ranges.is_empty()
     {
         return false;
     }
     let Some(change) = new_syntax.changed_blocks_since(prev_syntax.id()) else {
         return false;
     };
+    let has_custom_block_rules = !meta.compiled_custom_syntax.block_rules().is_empty();
+    let has_custom_inline_rules = !meta.compiled_custom_syntax.inline_rules().is_empty();
     let is_safe_leaf = |kind: Option<SyntaxKind>| {
         matches!(
             kind,
@@ -52,11 +59,43 @@ fn can_reuse_doc_meta(
         if !is_safe_leaf(kind) {
             return false;
         }
-        if kind == Some(SyntaxKind::Paragraph)
-            && let Some(range) = new_syntax.top_level_range(idx)
-            && new_text.slice(range).contains("*[")
+        if has_custom_inline_rules
+            && matches!(
+                kind,
+                Some(
+                    SyntaxKind::FencedCodeBlock
+                        | SyntaxKind::IndentedCodeBlock
+                        | SyntaxKind::HtmlBlock
+                )
+            )
         {
             return false;
+        }
+        if matches!(
+            kind,
+            Some(SyntaxKind::Paragraph | SyntaxKind::Heading | SyntaxKind::Table)
+        ) && let Some(range) = new_syntax.top_level_range(idx)
+        {
+            let raw = new_text.slice(range);
+            if kind == Some(SyntaxKind::Paragraph) && raw.contains("*[") {
+                return false;
+            }
+            if raw.contains("[[") {
+                return false;
+            }
+            if has_custom_block_rules
+                && matches!(kind, Some(SyntaxKind::Paragraph | SyntaxKind::Heading))
+                && raw.contains(":::")
+            {
+                return false;
+            }
+            if has_custom_inline_rules
+                && raw
+                    .bytes()
+                    .any(|b| matches!(b, b'`' | b'$' | b'<' | b'\\' | b'@' | b':' | b'.'))
+            {
+                return false;
+            }
         }
     }
     true
@@ -1021,7 +1060,106 @@ pub(super) fn toggle_definition_popover(
     }
 }
 
-pub(super) fn make_table_callbacks(window_key: &str) -> TableCallbacks<WorkbenchState> {
+/// Opens or closes `popover` for `doc_id`, resolving its live `def_offset` and
+/// definition metadata against the document's current revision so memoized blocks
+/// never jump to stale offsets after earlier edits.
+pub(super) fn open_definition_popover(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    mut popover: crate::definitions::DefinitionPopover,
+) {
+    let is_closing = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.sub.definition_popover.as_ref())
+        .is_some_and(|existing| existing.anchor_key == popover.anchor_key);
+    if is_closing {
+        if let Some(w) = state.windows.get_mut(window_key) {
+            w.sub.definition_popover = None;
+        }
+        return;
+    }
+    if let Some(doc) = state.workspace.document(doc_id)
+        && let Some(w) = state.windows.get(window_key)
+    {
+        let rev = doc.revision().get();
+        let ws_glossary_epoch = w.sub.glossary_epoch as usize;
+        let cached_glossary = w.active_pane_id(doc_id).and_then(|pid| {
+            let map = w.snapshot_cache.borrow();
+            let entry = map
+                .get(&pid)
+                .filter(|c| c.id == doc_id && c.revision == rev)?;
+            entry
+                .doc_meta
+                .borrow()
+                .as_ref()
+                .filter(|m| m.ws_glossary_len == ws_glossary_epoch)
+                .map(|m| std::rc::Rc::clone(&m.glossary))
+        });
+        let fresh_glossary;
+        let glossary: &pica_markdown::GlossaryIndex = if let Some(ref cached) = cached_glossary {
+            cached.as_ref()
+        } else {
+            fresh_glossary = pica_markdown::GlossaryIndex::extract(
+                doc.syntax(),
+                doc.text(),
+                &w.sub.workspace_glossary,
+            );
+            &fresh_glossary
+        };
+        match &mut popover.kind {
+            crate::definitions::DefinitionPopoverKind::Footnote {
+                id,
+                number,
+                body,
+                def_offset,
+            } => {
+                if let Some(def) = glossary.footnote(id) {
+                    *number = def.number;
+                    *body = def.body_markdown.clone();
+                    *def_offset = Some(def.range.start);
+                } else {
+                    *number = None;
+                    body.clear();
+                    *def_offset = None;
+                }
+            }
+            crate::definitions::DefinitionPopoverKind::GlossaryTerm {
+                term,
+                aliases,
+                tags,
+                definition,
+                body,
+                mastered,
+                source,
+                def_offset,
+                vault_path,
+            } => {
+                if let Some((_, entry)) = glossary.lookup(term) {
+                    *aliases = entry.aliases.clone();
+                    *tags = entry.tags.clone();
+                    *definition = entry.definition.clone();
+                    *body = entry.body.clone();
+                    *mastered = entry.mastered;
+                    *source = entry.source;
+                    *def_offset = entry.def_range.as_ref().map(|r| r.start);
+                    *vault_path = entry.vault_path.clone();
+                } else {
+                    *def_offset = None;
+                }
+            }
+        }
+    }
+    if let Some(w) = state.windows.get_mut(window_key) {
+        toggle_definition_popover(&mut w.sub.definition_popover, popover);
+    }
+}
+
+pub(super) fn make_table_callbacks(
+    window_key: &str,
+    doc_id: DocumentId,
+) -> TableCallbacks<WorkbenchState> {
     let wkey_t1 = window_key.to_owned();
     let wkey_t2 = window_key.to_owned();
     let wkey_t3 = window_key.to_owned();
@@ -1060,9 +1198,13 @@ pub(super) fn make_table_callbacks(window_key: &str) -> TableCallbacks<Workbench
             tx.focus(EDITOR_KEY, false);
         }),
         on_toggle_menu: Rc::new(move |s, range, cell, _| {
-            if let Some(w) = s.windows.get_mut(&wkey_t1) {
-                w.sub.table_menu.toggle_for(range, cell);
-            }
+            let _ = s.route(&wkey_t1, |w| {
+                if w.is_read_only() {
+                    w.window.sub.table_menu.close();
+                    return;
+                }
+                w.window.sub.table_menu.toggle_for(range, cell);
+            });
         }),
         on_close_menu: Rc::new(move |s, _| {
             if let Some(w) = s.windows.get_mut(&wkey_t2) {
@@ -1070,6 +1212,16 @@ pub(super) fn make_table_callbacks(window_key: &str) -> TableCallbacks<Workbench
             }
         }),
         on_hover_op: Rc::new(move |s, op, tx| {
+            let mut is_ro = false;
+            let _ = s.route(&wkey_t3, |w| {
+                if w.is_read_only() {
+                    w.window.sub.table_menu.close();
+                    is_ro = true;
+                }
+            });
+            if is_ro {
+                return;
+            }
             if let Some(w) = s.windows.get_mut(&wkey_t3) {
                 if w.sub.table_menu.hovered_op == op {
                     tx.live_only();
@@ -1097,9 +1249,7 @@ pub(super) fn make_table_callbacks(window_key: &str) -> TableCallbacks<Workbench
             });
         }),
         on_open_definition: Some(Rc::new(move |s, pop, _| {
-            if let Some(w) = s.windows.get_mut(&wkey_def) {
-                toggle_definition_popover(&mut w.sub.definition_popover, pop);
-            }
+            open_definition_popover(s, &wkey_def, doc_id, pop);
         })),
     }
 }
@@ -1200,8 +1350,6 @@ pub(super) fn virtualized_document(
     };
     let block_count = document.syntax().top_level_count();
     let revision = document.revision().get();
-    let applied = state.window.settings_panel.applied_settings();
-    let plugins = &applied.plugins;
     let is_live = policy.is_rendered();
 
     // Build shared document-level metadata ONCE per frame instead of once per virtual row.
@@ -1250,7 +1398,7 @@ pub(super) fn virtualized_document(
 
     // Mount open TableMenu popup in top-level overlays for virtualized documents.
     if is_live
-        && plugins.enabled(plugin_ids::TABLE_OPERATIONS)
+        && shared_meta.table_ops_enabled
         && state.window.sub.table_menu.open
         && let Some(range) = &state.window.sub.table_menu.table_range
         && let Some(table_view) = TableView::at(document.syntax(), range.start)
@@ -1282,7 +1430,7 @@ pub(super) fn virtualized_document(
             .unwrap_or_default();
         let model =
             TableModel::from_table(document.text(), &table_view, &runs, document.revision());
-        let cbs = make_table_callbacks(window_key);
+        let cbs = make_table_callbacks(window_key, id);
         mount_active_table_menu_overlay(
             &model,
             &state.window.sub.table_menu,
@@ -1587,12 +1735,17 @@ pub(super) fn virtualized_document(
 
                     let is_glossary_block =
                         shared_for_build.glossary.glossary_block_at(index).is_some();
+                    let is_custom_block = shared_for_build
+                        .custom_blocks
+                        .iter()
+                        .any(|cb| index >= cb.start_block_index && index <= cb.end_block_index);
                     if caret_in_block
                         || revealed_in_block
                         || selected_in_block
                         || table_menu_in_block
                         || may_have_media
                         || is_glossary_block
+                        || is_custom_block
                     {
                         return build_row();
                     }
@@ -1611,8 +1764,22 @@ pub(super) fn virtualized_document(
                                 | pica_markdown::SyntaxKind::IndentedCodeBlock
                         )
                     );
-                    let has_code = shared_for_build.highlight_enabled && is_code_block;
-                    let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table));
+                    let is_container_kind = matches!(
+                        kind,
+                        Some(
+                            pica_markdown::SyntaxKind::BlockQuote
+                                | pica_markdown::SyntaxKind::Callout
+                                | pica_markdown::SyntaxKind::List
+                                | pica_markdown::SyntaxKind::FootnoteDefinition
+                        )
+                    );
+                    let has_nested_fence = is_container_kind
+                        && (block_raw.contains("```") || block_raw.contains("~~~"));
+                    let has_code = (shared_for_build.highlight_enabled
+                        || shared_for_build.mermaid_enabled)
+                        && (is_code_block || has_nested_fence);
+                    let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table))
+                        || (is_container_kind && block_bytes.contains(&b'|'));
                     let diag_count = wv
                         .window
                         .sub
@@ -1641,26 +1808,32 @@ pub(super) fn virtualized_document(
                         });
                     // Only blocks whose callbacks or overlays capture absolute buffer
                     // offsets depend on `top_range.start`; ordinary paragraphs, headings,
-                    // inline/block math, quotes, callouts, lists, and code blocks remain
-                    // 100% cache-hit across edits in earlier paragraphs!
+                    // inline/block math, quotes, callouts, and lists resolve offsets at
+                    // click time and remain 100% cache-hit across edits in earlier blocks.
                     let offset_dep = (is_table
                         || is_code_block
                         || diag_count > 0
                         || has_find_overlap
                         || has_agent_overlap)
                         .then_some(top_range.start.get());
-                    let is_copied_code = is_code_block
+                    let is_copied_code = (is_code_block || has_nested_fence)
                         && wv
                             .window
                             .copied_code_block
                             .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == index);
+                    let is_read_only = policy.is_read_only();
                     let width_bucket = (shared_for_build.avail_width / 16.0).round() as i32;
                     let memo_id = format!("{pfx_build}mblk-{}-{index}", document_key(id));
                     let memo_ver = (
                         offset_dep,
                         block_hash,
                         doc.syntax().reference_epoch(),
-                        (is_live, is_copied_code),
+                        (
+                            is_live,
+                            is_read_only,
+                            shared_for_build.table_ops_enabled,
+                            is_copied_code,
+                        ),
                         shared_for_build.theme_epoch,
                         has_math.then_some((
                             shared_for_build.math_epoch,
@@ -1670,7 +1843,10 @@ pub(super) fn virtualized_document(
                             shared_for_build.highlight_epoch,
                             shared_for_build.mermaid_epoch,
                         )),
-                        shared_for_build.glossary_sig,
+                        (
+                            shared_for_build.glossary_sig,
+                            shared_for_build.custom_syntax_sig,
+                        ),
                         diag_count,
                         has_find_overlap.then_some(shared_for_build.find_sig),
                         has_agent_overlap.then_some((
@@ -1807,8 +1983,21 @@ pub(super) fn semantic_document(
                         | pica_markdown::SyntaxKind::IndentedCodeBlock
                 )
             );
-            let has_code = shared.highlight_enabled && is_code_block;
-            let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table));
+            let is_container_kind = matches!(
+                kind,
+                Some(
+                    pica_markdown::SyntaxKind::BlockQuote
+                        | pica_markdown::SyntaxKind::Callout
+                        | pica_markdown::SyntaxKind::List
+                        | pica_markdown::SyntaxKind::FootnoteDefinition
+                )
+            );
+            let has_nested_fence =
+                is_container_kind && (block_raw.contains("```") || block_raw.contains("~~~"));
+            let has_code = (shared.highlight_enabled || shared.mermaid_enabled)
+                && (is_code_block || has_nested_fence);
+            let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table))
+                || (is_container_kind && block_bytes.contains(&b'|'));
             let diag_count = ctx
                 .active_diags
                 .iter()
@@ -1838,18 +2027,24 @@ pub(super) fn semantic_document(
                 || has_find_overlap
                 || has_agent_overlap)
                 .then_some(block.range.start.get());
-            let is_copied_code = is_code_block
+            let is_copied_code = (is_code_block || has_nested_fence)
                 && state
                     .window
                     .copied_code_block
                     .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == block.index);
+            let is_read_only = snapshot.policy.is_read_only();
             let width_bucket = (shared.avail_width / 16.0).round() as i32;
             let memo_id = format!("{key_prefix}{}", block_key(id, block.index));
             let memo_ver = (
                 offset_dep,
                 block_hash,
                 document.syntax().reference_epoch(),
-                (is_live, is_copied_code),
+                (
+                    is_live,
+                    is_read_only,
+                    shared.table_ops_enabled,
+                    is_copied_code,
+                ),
                 shared.theme_epoch,
                 has_math.then_some((shared.math_epoch, shared.math_num_sig)),
                 has_code.then_some((shared.highlight_epoch, shared.mermaid_epoch)),

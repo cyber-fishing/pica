@@ -49,6 +49,7 @@ pub(super) fn into_runs(spans: &[Span], folds: &[Range<BufferOffset>]) -> Vec<Ru
             && run.range.end == range.start
             && !before.line_ending
             && !span.line_ending
+            && before.footnote_node_start == span.footnote_node_start
             && run.style == span.style
             && run.class == span.class
             && run.link.as_ref() == span.link.as_deref()
