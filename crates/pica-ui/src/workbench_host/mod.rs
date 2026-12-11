@@ -939,6 +939,7 @@ impl WindowSubsystems {
         self.site_visibility.install_waker(waker.clone());
         self.feishu.install_waker(waker.clone());
         self.save_flow.install_waker(waker.clone());
+        self.local_history.install_waker(waker.clone());
         self.recovery.start_async_scan(waker.clone());
         self.staged_open.install_waker(waker.clone());
         self.media_import.install_waker(waker.clone());

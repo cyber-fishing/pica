@@ -27,7 +27,7 @@ use rune_kit::ScrollBar as _;
 
 use crate::document::{
     BlockSnapshot, DocumentSnapshot, LeafSnapshot, TextRun, block_snapshot_projected,
-    block_snapshot_projected_for_caret, snapshot,
+    block_snapshot_projected_for_caret,
 };
 use crate::editor_decorations::{QuickFixPopover, diagnostic_squiggle, severity_color};
 use crate::input;
@@ -77,6 +77,7 @@ pub(crate) use self::{chrome_tabs::*, document::*, launcher::*, leaves::*};
 
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
+pub(crate) const TRAILING_CARET_KEY: &str = "document-trailing-caret";
 const VIRTUALIZE_BLOCK_THRESHOLD: usize = 64;
 
 /// Caret mount and blink state for the active editor pane.

@@ -46,6 +46,10 @@ pub(crate) struct SaveFlow {
     rx: mpsc::Receiver<SaveCompletion>,
     waker: Option<Waker>,
     in_flight: BTreeSet<DocumentId>,
+    #[cfg(test)]
+    write_delay_ms: Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(test)]
+    write_gate: Arc<std::sync::Mutex<Option<Arc<std::sync::Barrier>>>>,
 }
 
 impl Default for SaveFlow {
@@ -64,7 +68,32 @@ impl SaveFlow {
             rx,
             waker: None,
             in_flight: BTreeSet::new(),
+            #[cfg(test)]
+            write_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(test)]
+            write_gate: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+
+    /// Configures an artificial delay on background save writes for tests.
+    #[cfg(test)]
+    pub(crate) fn set_write_delay_ms(&self, ms: u64) {
+        self.write_delay_ms.store(ms, Ordering::Relaxed);
+    }
+
+    /// Configures a barrier gate inside background save writes for tests.
+    #[cfg(test)]
+    pub(crate) fn set_write_gate(&self, gate: Option<Arc<std::sync::Barrier>>) {
+        if let Ok(mut slot) = self.write_gate.lock() {
+            *slot = gate;
+        }
+    }
+
+    /// Returns `true` when any background save write is currently in flight.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn has_in_flight(&self) -> bool {
+        !self.in_flight.is_empty()
     }
 
     /// Attaches the Rune waker so completed disk writes wake `poll`.
@@ -92,7 +121,20 @@ impl SaveFlow {
         self.in_flight.insert(document);
         let tx = self.tx.clone();
         let waker = self.waker.clone();
+        #[cfg(test)]
+        let delay_ms = self.write_delay_ms.load(Ordering::Relaxed);
+        #[cfg(test)]
+        let gate = self.write_gate.lock().ok().and_then(|g| g.clone());
         let _ = rune::task::spawn("pica-save-document", move || {
+            #[cfg(test)]
+            {
+                if let Some(barrier) = gate {
+                    barrier.wait();
+                }
+                if delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
+            }
             let result = plan.write();
             let _ = tx.send(SaveCompletion {
                 document,
@@ -2100,5 +2142,195 @@ mod tests {
                 .is_preview(&crate::dock::PaneTab::Document(doc_id))
         );
         assert_autosave_and_recovery_flush(&mut rt, &root, &rec_dir, "feishu.md", doc_id, pulled);
+    }
+
+    #[test]
+    fn keyboard_and_command_palette_save_are_non_blocking_under_slow_disk_and_history() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ws_dir = dir.path().join("ws");
+        let hist_dir = dir.path().join("hist");
+        std::fs::create_dir(&ws_dir).expect("mkdir");
+        std::fs::write(ws_dir.join("note.md"), "initial\n").expect("write");
+
+        let mut state = crate::state::WorkbenchState::open_for_tests(&ws_dir).expect("open");
+        let doc_id = state.open_markdown("note.md").expect("open doc");
+        // Replace with disk-backed LocalHistoryStore + controlled 150ms delays on both
+        // disk SaveFlow and history worker to prove UI handlers & poll never block.
+        let hist = crate::local_history::LocalHistoryStore::new_with_cache_dir(hist_dir, None);
+        hist.stats()
+            .write_delay_ms
+            .store(150, std::sync::atomic::Ordering::Relaxed);
+        let win = state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .expect("main window");
+        win.sub.local_history = hist;
+        win.sub.save_flow.set_write_delay_ms(150);
+
+        // 1. Editor keyboard Cmd/Ctrl+S returns immediately while disk write is in flight.
+        assert!(state.insert_text("kbd "));
+        let mut tx = rune::Tx::default();
+        let save_key = rune::KeyEvent {
+            key: rune::Key::Command('s'),
+            mods: rune::Mods::default(),
+        };
+        let t_kbd = Instant::now();
+        assert!(crate::input::key(&mut state, &save_key, &mut tx));
+        let kbd_elapsed = t_kbd.elapsed();
+        assert!(
+            kbd_elapsed < Duration::from_millis(50),
+            "Cmd/Ctrl+S must return immediately without blocking on slow disk: {kbd_elapsed:?}"
+        );
+        assert!(
+            state.windows[crate::state::MAIN_WINDOW_KEY]
+                .sub
+                .save_flow
+                .is_saving(doc_id),
+            "Cmd/Ctrl+S must run through non-blocking SaveFlow"
+        );
+
+        // Wait for background disk save to finish, then verify poll_all completion callback
+        // itself returns immediately without blocking on the 150ms history worker delay!
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut completion_dt = None;
+        while Instant::now() < deadline {
+            let t_poll = Instant::now();
+            crate::workbench_host::poll_all(
+                &mut state,
+                crate::state::MAIN_WINDOW_KEY,
+                0.0,
+                &mut tx,
+            );
+            let dt = t_poll.elapsed();
+            if !state.windows[crate::state::MAIN_WINDOW_KEY]
+                .sub
+                .save_flow
+                .is_saving(doc_id)
+            {
+                completion_dt = Some(dt);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let completion_dt = completion_dt.expect("async keyboard save must complete");
+        assert!(
+            completion_dt < Duration::from_millis(50),
+            "save completion callback must NOT block on history serialization/disk write: {completion_dt:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("note.md")).expect("read"),
+            "kbd initial\n"
+        );
+        assert_eq!(state.status(), Some("Saved note.md"));
+
+        // 2. Command Palette Save also returns immediately via SaveFlow.
+        assert!(state.insert_text("pal "));
+        let t_pal = Instant::now();
+        assert_eq!(
+            crate::commands::execute(&mut state, &mut tx, crate::commands::CommandId::Save),
+            None
+        );
+        let pal_elapsed = t_pal.elapsed();
+        assert!(
+            pal_elapsed < Duration::from_millis(50),
+            "Command Palette Save must return immediately without blocking on slow disk: {pal_elapsed:?}"
+        );
+        assert!(
+            state.windows[crate::state::MAIN_WINDOW_KEY]
+                .sub
+                .save_flow
+                .is_saving(doc_id),
+            "Command Palette Save must run through non-blocking SaveFlow"
+        );
+
+        let deadline2 = Instant::now() + Duration::from_secs(5);
+        while state.windows[crate::state::MAIN_WINDOW_KEY]
+            .sub
+            .save_flow
+            .is_saving(doc_id)
+            && Instant::now() < deadline2
+        {
+            crate::workbench_host::poll_all(
+                &mut state,
+                crate::state::MAIN_WINDOW_KEY,
+                0.0,
+                &mut tx,
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            std::fs::read_to_string(ws_dir.join("note.md")).expect("read"),
+            "kbd pal initial\n"
+        );
+
+        // Flush background FIFO history worker and confirm both saved versions persisted in order.
+        state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .expect("main")
+            .sub
+            .local_history
+            .flush_for_test();
+        let snaps = state.windows[crate::state::MAIN_WINDOW_KEY]
+            .sub
+            .local_history
+            .snapshots("note.md");
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(snaps[0].content, "kbd pal initial\n");
+        assert_eq!(snaps[1].content, "kbd initial\n");
+
+        // 3. Revision superseded semantics: editing while a save is in flight produces
+        //    SaveOutcome::Superseded and keeps the document dirty.
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let win_mut = state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .expect("main");
+        win_mut.sub.save_flow.set_write_delay_ms(0);
+        win_mut
+            .sub
+            .save_flow
+            .set_write_gate(Some(Arc::clone(&gate)));
+        assert!(state.insert_text("revA "));
+        crate::workbench_host::save_active_document_with_feedback(
+            &mut state,
+            crate::state::MAIN_WINDOW_KEY,
+            &mut tx,
+        );
+        assert!(
+            state.windows[crate::state::MAIN_WINDOW_KEY]
+                .sub
+                .save_flow
+                .is_saving(doc_id)
+        );
+        // Mutate document while worker is paused at barrier.
+        assert!(state.insert_text("revB "));
+        gate.wait();
+        state
+            .windows
+            .get_mut(crate::state::MAIN_WINDOW_KEY)
+            .expect("main")
+            .sub
+            .save_flow
+            .set_write_gate(None);
+        let deadline3 = Instant::now() + Duration::from_secs(5);
+        while state.windows[crate::state::MAIN_WINDOW_KEY]
+            .sub
+            .save_flow
+            .is_saving(doc_id)
+            && Instant::now() < deadline3
+        {
+            crate::workbench_host::poll_all(
+                &mut state,
+                crate::state::MAIN_WINDOW_KEY,
+                0.0,
+                &mut tx,
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            state.workspace.document(doc_id).expect("doc").is_dirty(),
+            "superseded save must leave newer revision dirty"
+        );
     }
 }

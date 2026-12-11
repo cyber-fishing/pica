@@ -5,100 +5,16 @@ use super::{
     commands_nav::*, mode_dock::*, poll::*, session_recovery::*, subsystems_dispatch::*, *,
 };
 
-/// Saves the active document in `window_key` and synchronizes save-error indicators,
-/// [`NotificationCenterHost`], recovery drafts, and Files dirty dots.
+/// Starts a non-blocking atomic save of the active document in `window_key` via
+/// [`SaveFlow`]; completion updates save-error indicators,
+/// [`NotificationCenterHost`], recovery drafts, Files dirty dots, and off-thread
+/// local history inside `poll_all`.
 pub(crate) fn save_active_document_with_feedback(
     state: &mut WorkbenchState,
     window_key: &str,
     tx: &mut Tx,
 ) {
-    let active_doc = state
-        .windows
-        .get(window_key)
-        .and_then(|w| w.active_document_id());
-    let Some(doc_id) = active_doc else {
-        return;
-    };
-    if !(state.isolated || cfg!(test) || rune::is_headless()) {
-        let is_dirty_or_err = state
-            .workspace
-            .document(doc_id)
-            .is_some_and(pica_editor::DocumentSession::is_dirty)
-            || state.windows.get(window_key).is_some_and(|w| {
-                w.sub.autosave.is_conflicted(doc_id) || w.sub.save_errors.contains_key(&doc_id)
-            });
-        if let Some(window) = state.windows.get_mut(window_key) {
-            if !is_dirty_or_err {
-                let flash_until = tx.clock() + DOC_FLASH_SECS;
-                window.sub.toasts.dismiss_top_center(tx.clock(), Some(tx));
-                window.sub.doc_flash = Some(DocActionFlash {
-                    doc_id,
-                    kind: DocFlashKind::Saved,
-                    expires_at: Some(flash_until),
-                });
-                tx.wake_at(flash_until);
-            } else {
-                let _ = window.sub.save_flow.start(&mut state.workspace, doc_id);
-            }
-        }
-        return;
-    }
-    let save_res = state
-        .route(window_key, |w| w.save_active())
-        .unwrap_or(Ok(()));
-    match save_res {
-        Ok(()) => {
-            if let Some(rel) = state.workspace.document_path(doc_id).cloned()
-                && let Some(window) = state.windows.get_mut(window_key)
-            {
-                window.sub.autosave.clear_conflict(doc_id);
-                window.sub.autosave.clear_failure(doc_id);
-                window.sub.save_errors.remove(&doc_id);
-                let flash_until = tx.clock() + DOC_FLASH_SECS;
-                window.sub.toasts.dismiss_top_center(tx.clock(), Some(tx));
-                window.sub.doc_flash = Some(DocActionFlash {
-                    doc_id,
-                    kind: DocFlashKind::Saved,
-                    expires_at: Some(flash_until),
-                });
-                tx.wake_at(flash_until);
-                window.sub.hidden_conflict_docs.remove(&doc_id);
-                let notice_gen = window
-                    .sub
-                    .notifications
-                    .generation(doc_id, pica_workbench::NoticeKind::Save);
-                window.sub.notifications.clear_for(
-                    doc_id,
-                    pica_workbench::NoticeKind::Save,
-                    notice_gen,
-                );
-                window.sub.recovery.discard(state.workspace.root(), &rel);
-                window.sub.files_panel.sync_open_documents(&state.workspace);
-            }
-        }
-        Err(err) => {
-            let err_text = err.to_string();
-            let path_str = state
-                .workspace
-                .document_path(doc_id)
-                .map(|p| p.as_str().to_owned());
-            if let Some(window) = state.windows.get_mut(window_key) {
-                window.sub.save_errors.insert(doc_id, err_text.clone());
-                window
-                    .sub
-                    .notifications
-                    .show_document(pica_workbench::NoticeDraft {
-                        document: Some(doc_id),
-                        kind: pica_workbench::NoticeKind::Save,
-                        severity: pica_workbench::NoticeSeverity::Error,
-                        path: path_str,
-                        summary: crate::i18n::tr("save_state.failed"),
-                        detail: err_text.clone(),
-                    });
-                window.sub.toasts.push_error(err_text, tx.clock(), Some(tx));
-            }
-        }
-    }
+    let _ = state.route(window_key, |w| w.start_save_active(tx));
 }
 
 /// Captures the active Markdown pane's selection state into `LiveWorkspace`
@@ -1563,23 +1479,35 @@ pub(crate) fn open_local_history_dialog(
     else {
         return;
     };
-    let Some(live_text) = state
-        .workspace
-        .document(doc_id)
-        .map(|d| d.text().to_string())
-    else {
+    let Some(live_rope) = state.workspace.document(doc_id).map(|d| d.text().clone()) else {
         return;
     };
     if let Some(window) = state.windows.get_mut(window_key) {
-        window
-            .sub
-            .local_history
-            .ensure_baseline(&rel_path, &live_text);
+        let _ = window.sub.local_history.drain_updates();
+        if window.sub.local_history.is_disk_backed() {
+            if window.sub.local_history.snapshots(&rel_path).is_empty() {
+                window
+                    .sub
+                    .local_history
+                    .ensure_baseline_rope_async(&rel_path, live_rope.clone());
+            } else {
+                window.sub.local_history.request_load_async(&rel_path);
+            }
+        } else {
+            let live_text = live_rope.to_string();
+            window
+                .sub
+                .local_history
+                .ensure_baseline(&rel_path, &live_text);
+        }
         let snaps = window.sub.local_history.snapshots(&rel_path);
         // When the newest snapshot matches the current buffer and an older
         // version exists, pre-select the previous snapshot so the writer
         // immediately sees the diff instead of an empty "no changes" stage.
-        let initial_id = if snaps.len() >= 2 && snaps[0].content == live_text {
+        let initial_id = if snaps.len() >= 2
+            && snaps[0].content.len() == live_rope.len()
+            && snaps[0].content == live_rope.to_string()
+        {
             Some(snaps[1].id)
         } else {
             snaps.first().map(|s| s.id)
@@ -1630,20 +1558,24 @@ pub(crate) fn handle_history_action(
             else {
                 return;
             };
-            let Some(content) = state
-                .workspace
-                .document(doc_id)
-                .map(|d| d.text().to_string())
-            else {
+            let Some(rope) = state.workspace.document(doc_id).map(|d| d.text().clone()) else {
                 return;
             };
-            if let Some(w) = state.windows.get_mut(window_key)
-                && let Some(id) =
+            if let Some(w) = state.windows.get_mut(window_key) {
+                if w.sub.local_history.is_disk_backed() {
+                    w.sub.local_history.record_rope_async(
+                        &rel_path,
+                        rope,
+                        HistoryReason::Manual,
+                        true,
+                    );
+                } else if let Some(id) =
                     w.sub
                         .local_history
-                        .record(&rel_path, &content, HistoryReason::Manual)
-            {
-                w.sub.history_ui.selected_id = Some(id);
+                        .record(&rel_path, &rope.to_string(), HistoryReason::Manual)
+                {
+                    w.sub.history_ui.selected_id = Some(id);
+                }
             }
         }
         HistoryAction::RestoreHunk { live_range, before } => {
@@ -1662,22 +1594,28 @@ pub(crate) fn handle_history_action(
             if read_only {
                 return;
             }
-            if let (Some(rel_path), Some(current_text)) = (
+            if let (Some(rel_path), Some(current_rope)) = (
                 state
                     .workspace
                     .document_path(doc_id)
                     .map(|p| p.as_str().to_owned()),
-                state
-                    .workspace
-                    .document(doc_id)
-                    .map(|d| d.text().to_string()),
+                state.workspace.document(doc_id).map(|d| d.text().clone()),
             ) && let Some(w) = state.windows.get_mut(window_key)
             {
-                let _ = w.sub.local_history.record(
-                    &rel_path,
-                    &current_text,
-                    HistoryReason::BeforeRestore,
-                );
+                if w.sub.local_history.is_disk_backed() {
+                    w.sub.local_history.record_rope_async(
+                        &rel_path,
+                        current_rope,
+                        HistoryReason::BeforeRestore,
+                        false,
+                    );
+                } else {
+                    let _ = w.sub.local_history.record(
+                        &rel_path,
+                        &current_rope.to_string(),
+                        HistoryReason::BeforeRestore,
+                    );
+                }
             }
             let committed = state
                 .workspace
@@ -1719,17 +1657,23 @@ pub(crate) fn handle_history_action(
             else {
                 return;
             };
-            if let Some(current_text) = state
-                .workspace
-                .document(doc_id)
-                .map(|d| d.text().to_string())
+            if let Some(current_rope) = state.workspace.document(doc_id).map(|d| d.text().clone())
                 && let Some(w) = state.windows.get_mut(window_key)
             {
-                let _ = w.sub.local_history.record(
-                    &rel_path,
-                    &current_text,
-                    HistoryReason::BeforeRestore,
-                );
+                if w.sub.local_history.is_disk_backed() {
+                    w.sub.local_history.record_rope_async(
+                        &rel_path,
+                        current_rope,
+                        HistoryReason::BeforeRestore,
+                        false,
+                    );
+                } else {
+                    let _ = w.sub.local_history.record(
+                        &rel_path,
+                        &current_rope.to_string(),
+                        HistoryReason::BeforeRestore,
+                    );
+                }
             }
             let committed = state.workspace.document_mut(doc_id).is_some_and(|doc| {
                 let end = doc.text().end().get();

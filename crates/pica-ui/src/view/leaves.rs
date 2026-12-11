@@ -611,6 +611,7 @@ pub(super) fn leaf_element(
         .font(font)
         .color(text_color)
         .w_full()
+        .min_h(font.line_px())
         .spans(spans)
         .strikes(strikes);
     if !cjk_punct_styles.is_empty() {

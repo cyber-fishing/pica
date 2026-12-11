@@ -190,6 +190,16 @@ pub(crate) struct WindowState {
     /// drag-active marker that keeps a drag starting on empty paper from
     /// extending a stale selection.
     pub(crate) pointer_anchor: Option<pica_buffer::BufferOffset>,
+    /// True while a primary pointer press inside the editor surface is held down
+    /// (cleared on `Phase::Up`, pointer cancel, blur, or keyboard input).
+    pub(crate) pointer_pressing: bool,
+    /// Monotonic generation bumped on every primary press inside the editor so
+    /// delayed async pick reads from a released click cannot arm a stale drag.
+    pub(crate) pointer_press_gen: u64,
+    /// Frozen syntax reveal ranges held from `pointer_down` until `pointer_up`
+    /// so starting or extending a drag selection never expands Markdown syntax
+    /// or shifts glyphs mid-gesture.
+    pub(crate) pointer_reveal_frozen: Option<Vec<Range<BufferOffset>>>,
     /// Tracks recent primary press time, window position, and multi-click count (1..=3).
     pub(crate) last_pointer_press: Option<(std::time::Instant, [f32; 2], u8)>,
     /// Whether the OS window hosting this workbench currently has focus.
@@ -257,6 +267,10 @@ pub(crate) struct WindowState {
     /// Cached derived document snapshots & DisplayMaps keyed by `PaneId` so
     /// split panes showing the same document each maintain independent cache hits.
     pub(crate) snapshot_cache: RefCell<BTreeMap<PaneId, CachedSnapshot>>,
+    /// Number of non-virtualized snapshot cache misses (for regression testing).
+    pub(crate) snapshot_rebuild_count: std::cell::Cell<u64>,
+    /// Total top-level blocks re-projected on non-virtualized cache misses.
+    pub(crate) snapshot_blocks_rebuilt: std::cell::Cell<u64>,
     /// Full-parity workbench subsystems (Files, Folders, PDF, Resource, Problems,
     /// Review, Git, Publish, Export, Site, Feishu, Tasks, Toasts, Persistence, Dock).
     pub(crate) sub: crate::workbench_host::WindowSubsystems,
@@ -311,6 +325,9 @@ impl WindowState {
                 keybindings,
             ),
             pointer_anchor: None,
+            pointer_pressing: false,
+            pointer_press_gen: 0,
+            pointer_reveal_frozen: None,
             last_pointer_press: None,
             window_focused: true,
             editor_focused: true,
@@ -343,10 +360,20 @@ impl WindowState {
             style_studio_sidebar_open: false,
             style_studio_show_sample_doc: true,
             snapshot_cache: RefCell::new(BTreeMap::new()),
+            snapshot_rebuild_count: std::cell::Cell::new(0),
+            snapshot_blocks_rebuilt: std::cell::Cell::new(0),
             sub: crate::workbench_host::WindowSubsystems::new_with_mode(
                 workspace, &applied, isolated, auxiliary, mode,
             ),
         })
+    }
+
+    /// Clears any active pointer press/drag selection gesture and releases
+    /// frozen syntax reveal ranges.
+    pub(crate) fn clear_pointer_gesture(&mut self) {
+        self.pointer_pressing = false;
+        self.pointer_anchor = None;
+        self.pointer_reveal_frozen = None;
     }
 
     /// Document currently holding an active IME preedit, if any.
@@ -1611,11 +1638,18 @@ impl WindowViewMut<'_> {
             self.workspace.document(id),
         ) {
             let rel_path = rel.as_str().to_owned();
-            let content = doc.text().to_string();
-            self.window
-                .sub
-                .local_history
-                .ensure_baseline(&rel_path, &content);
+            if self.window.sub.local_history.is_disk_backed() {
+                self.window
+                    .sub
+                    .local_history
+                    .ensure_baseline_rope_async(&rel_path, doc.text().clone());
+            } else {
+                let content = doc.text().to_string();
+                self.window
+                    .sub
+                    .local_history
+                    .ensure_baseline(&rel_path, &content);
+            }
         }
         self.sync_table_menu(id);
         Ok(id)
@@ -1838,14 +1872,77 @@ impl WindowViewMut<'_> {
         Ok(active)
     }
 
-    /// Saves the active document atomically through the workspace.
+    /// Starts a non-blocking atomic save of the active document through
+    /// [`crate::persistence::SaveFlow`].
     ///
-    /// With no active document this is a successful no-op. A successful save
-    /// clears the previous status; a failure remains visible in [`Self::status`].
+    /// Never executes `SavePlan::write`, `fsync`, or directory `sync_all` on
+    /// the UI thread. When the active document is already clean with no pending
+    /// conflict/error, immediately displays the saved flash without disk I/O.
+    pub(crate) fn start_save_active(&mut self, tx: &mut rune::Tx) -> bool {
+        let Some(id) = self.active_document() else {
+            return false;
+        };
+        let is_dirty_or_err = self
+            .workspace
+            .document(id)
+            .is_some_and(pica_editor::DocumentSession::is_dirty)
+            || self.window.sub.autosave.is_conflicted(id)
+            || self.window.sub.save_errors.contains_key(&id);
+        if !is_dirty_or_err {
+            self.window.status = Some(format!("Saved {}", self.path_text(id)));
+            let flash_until = tx.clock() + crate::workbench_host::DOC_FLASH_SECS;
+            self.window
+                .sub
+                .toasts
+                .dismiss_top_center(tx.clock(), Some(tx));
+            self.window.sub.doc_flash = Some(crate::workbench_host::DocActionFlash {
+                doc_id: id,
+                kind: crate::workbench_host::DocFlashKind::Saved,
+                expires_at: Some(flash_until),
+            });
+            tx.wake_at(flash_until);
+            self.refresh_close_notice();
+            return true;
+        }
+        match self.window.sub.save_flow.start(self.workspace, id) {
+            Ok(_) => true,
+            Err(error) => {
+                let err_text = error.to_string();
+                let path_str = self
+                    .workspace
+                    .document_path(id)
+                    .map(|p| p.as_str().to_owned());
+                self.window.status =
+                    Some(format!("could not save {}: {error}", self.path_text(id)));
+                self.window.sub.save_errors.insert(id, err_text.clone());
+                self.window
+                    .sub
+                    .notifications
+                    .show_document(pica_workbench::NoticeDraft {
+                        document: Some(id),
+                        kind: pica_workbench::NoticeKind::Save,
+                        severity: pica_workbench::NoticeSeverity::Error,
+                        path: path_str,
+                        summary: crate::i18n::tr("save_state.failed"),
+                        detail: err_text.clone(),
+                    });
+                self.window
+                    .sub
+                    .toasts
+                    .push_error(err_text, tx.clock(), Some(tx));
+                true
+            }
+        }
+    }
+
+    /// Saves the active document atomically through the workspace (test-only
+    /// synchronous helper; all production interactive save paths use
+    /// [`Self::start_save_active`] via non-blocking `SaveFlow`).
     ///
     /// # Errors
     ///
     /// Returns the workspace error when the file cannot be saved.
+    #[cfg(test)]
     pub fn save_active(&mut self) -> Result<(), WorkbenchError> {
         let Some(id) = self.active_document() else {
             return Ok(());
@@ -1882,8 +1979,8 @@ impl WindowViewMut<'_> {
         Ok(())
     }
 
-    /// Keeps a refused close's warning in sync with this window's remaining dirty tabs.
-    fn refresh_close_notice(&mut self) {
+    /// Refreshes a refused close's warning in sync with this window's remaining dirty tabs.
+    pub(crate) fn refresh_close_notice(&mut self) {
         if self.window.notice.is_none() {
             return;
         }
@@ -2359,15 +2456,12 @@ impl WindowViewMut<'_> {
         let Some((document, pane)) = self.document_and_pane(id) else {
             return false;
         };
+        let reveal = crate::document::effective_reveal_ranges(pane, pane.projection(), None);
         let projection = ViewportProjection::new(
             document.text(),
             document.syntax(),
             pane.projection(),
-            &pane
-                .selections()
-                .iter()
-                .map(Selection::range)
-                .collect::<Vec<_>>(),
+            &reveal,
             None,
         );
         let selections = pane.selections().clone();

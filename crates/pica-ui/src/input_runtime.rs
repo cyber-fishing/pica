@@ -75,6 +75,27 @@ impl Fixture {
         self.runtime.frame(1.0 / 60.0);
     }
 
+    fn wait_for_saves(&mut self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while self
+            .runtime
+            .state
+            .windows
+            .values()
+            .any(|w| w.sub.save_flow.has_in_flight())
+            && std::time::Instant::now() < deadline
+        {
+            self.runtime.update(|s, tx| {
+                crate::workbench_host::poll_all(s, MAIN_WINDOW_KEY, tx.clock(), tx);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        self.runtime.update(|s, tx| {
+            crate::workbench_host::poll_all(s, MAIN_WINDOW_KEY, tx.clock(), tx);
+        });
+        self.runtime.frame(1.0 / 60.0);
+    }
+
     fn ime(&mut self, event: Ime) {
         self.runtime.ime(event);
         self.runtime.frame(1.0 / 60.0);
@@ -252,6 +273,7 @@ fn focused_editor_routes_typing_arrows_selection_history_and_save() {
     assert!(fixture.runtime.state.is_dirty());
 
     fixture.press(command('s'));
+    fixture.wait_for_saves();
     assert!(!fixture.runtime.state.is_dirty());
     assert_eq!(
         fs::read_to_string(fixture.root().join("note.md")).unwrap(),
@@ -310,6 +332,7 @@ fn runtime_preserves_graphemes_and_crlf_across_editing_and_save() {
     );
     fixture.press(command('y'));
     fixture.press(command('s'));
+    fixture.wait_for_saves();
     assert_eq!(
         fs::read(fixture.root().join("unicode.md")).unwrap(),
         "中👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n新🙂e\u{301}尾🙂".as_bytes()
@@ -332,6 +355,7 @@ fn runtime_preserves_graphemes_and_crlf_across_editing_and_save() {
         "中\r\n👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n尾🙂"
     );
     fixture.press(command('s'));
+    fixture.wait_for_saves();
     assert_eq!(
         fs::read(fixture.root().join("unicode.md")).unwrap(),
         "中\r\n👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}\r\n尾🙂".as_bytes()
@@ -776,6 +800,7 @@ fn dirty_close_click_keeps_the_real_view_until_save_then_closes() {
     pointer_click(&mut fixture.runtime, &tab);
     assert!(element(&fixture.runtime, EDITOR_KEY).focused);
     fixture.press(command('s'));
+    fixture.wait_for_saves();
     assert!(!fixture.runtime.state.is_dirty());
     assert_eq!(
         fs::read_to_string(fixture.root().join("dirty.md")).unwrap(),

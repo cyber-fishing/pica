@@ -246,71 +246,60 @@ pub fn block_snapshot_projected_for_caret(
     })
 }
 
-/// Derives a full semantic snapshot using Pica's existing projection pipeline.
+/// Computes the effective buffer ranges that reveal folded Markdown syntax in
+/// `LiveWysiwyg` mode.
 ///
-/// Selections and the IME marked range reveal their source syntax exactly as
-/// they do in the established editor. `ViewportProjection` still resolves
-/// blocks on demand internally, but this function asks for every block; it is
-/// therefore a correct first Rune slice, not viewport virtualization.
+/// Reveal contract:
+/// - `RawSource` and `Reading` (read-only) never reveal syntax folds (`Vec::new()`).
+/// - In `LiveWysiwyg`, **collapsed carets** and an active **IME marked range**
+///   reveal the syntax nodes they touch so editing delimiters works naturally.
+/// - **Non-empty selections** (pointer drag, double/triple-click, Shift+click,
+///   Shift+Arrow, Select All) do NOT reveal syntax, keeping unedited glyphs and
+///   line wrapping completely stable while selecting.
+/// - While a pointer press/drag gesture holds `frozen_reveal`, those frozen
+///   ranges remain active until release so even `pointer_down` on syntax does
+///   not shift glyphs before drag motion begins.
 #[must_use]
-pub fn snapshot(
-    document: &DocumentSession,
+pub(crate) fn effective_reveal_ranges(
     pane: &PaneState,
     policy: ProjectionPolicy,
-) -> DocumentSnapshot {
-    let mut reveal: Vec<_> = pane
-        .selections()
+    frozen_reveal: Option<&[Range<BufferOffset>]>,
+) -> Vec<Range<BufferOffset>> {
+    if !policy.is_rendered() || policy.is_read_only() {
+        return Vec::new();
+    }
+    if let Some(frozen) = frozen_reveal {
+        return frozen.to_vec();
+    }
+    pane.selections()
         .iter()
+        .filter(|selection| selection.is_empty())
         .map(|selection| selection.range())
-        .collect();
-    reveal.extend(pane.marked_range());
-    let projection =
-        ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
+        .chain(pane.marked_range())
+        .collect()
+}
+
+/// Projects all top-level blocks into a [`DocumentSnapshot`] using an already
+/// built [`ViewportProjection`] (avoiding duplicate projection construction).
+#[must_use]
+pub(crate) fn snapshot_with_viewport(
+    document: &DocumentSession,
+    projection: &ViewportProjection,
+    policy: ProjectionPolicy,
+    primary_caret: BufferOffset,
+) -> DocumentSnapshot {
     let block_count = document.syntax().top_level_count();
-    let primary_caret = pane.selections().primary().head;
     let blocks = (0..block_count)
         .map(|index| {
-            if let Some(top_range) = document.syntax().top_level_range(index)
-                && top_range.end.get().saturating_sub(top_range.start.get()) > OVERSIZED_BLOCK_BYTES
-            {
-                return oversized_block_snapshot(document, index, top_range, Some(primary_caret));
-            }
-            let Some(block) = present_block(document.text(), document.syntax(), &projection, index)
-            else {
+            let Some(block) = block_snapshot_projected_for_caret(
+                document,
+                projection,
+                index,
+                Some(primary_caret),
+            ) else {
                 unreachable!("every top-level CST index is accepted by present_block");
             };
-            debug_assert_eq!(
-                block.range,
-                document.syntax().top_level_range(index).unwrap_or_default()
-            );
-            BlockSnapshot {
-                index,
-                range: block.range,
-                leaves: block
-                    .leaves
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, leaf)| LeafSnapshot {
-                        index,
-                        range: leaf.range,
-                        content_range: leaf.content_range,
-                        kind: leaf.kind,
-                        containers: leaf.containers,
-                        runs: leaf
-                            .runs
-                            .into_iter()
-                            .map(|run| TextRun {
-                                text: source_text(document.text(), &run.range),
-                                range: run.range,
-                                style: run.style,
-                                class: run.class,
-                                link: run.link,
-                            })
-                            .collect(),
-                    })
-                    .collect(),
-                oversized_bytes: None,
-            }
+            block
         })
         .collect();
     DocumentSnapshot {
@@ -322,9 +311,105 @@ pub fn snapshot(
     }
 }
 
+/// Incrementally updates a cached [`DocumentSnapshot`] at the same revision
+/// and policy when only `reveal` changed, re-projecting solely the blocks whose
+/// ranges touch `prev_reveal` or `new_reveal` (plus any oversized block holding
+/// `primary_caret`). Returns `(updated_snapshot, blocks_rebuilt)`.
+#[must_use]
+pub(crate) fn update_snapshot_for_reveal(
+    document: &DocumentSession,
+    projection: &ViewportProjection,
+    prev: &DocumentSnapshot,
+    prev_reveal: &[Range<BufferOffset>],
+    new_reveal: &[Range<BufferOffset>],
+    primary_caret: BufferOffset,
+) -> (DocumentSnapshot, usize) {
+    let touches = |range: &Range<BufferOffset>, list: &[Range<BufferOffset>]| -> bool {
+        list.iter().any(|r| {
+            if r.is_empty() {
+                r.start >= range.start && r.start <= range.end
+            } else {
+                r.start < range.end && r.end > range.start
+            }
+        })
+    };
+    let mut rebuilt = 0usize;
+    let mut blocks = prev.blocks.clone();
+    for (index, slot) in blocks.iter_mut().enumerate() {
+        let range = &slot.range;
+        let is_oversized_caret = slot.oversized_bytes.is_some()
+            && primary_caret >= range.start
+            && primary_caret <= range.end;
+        if (is_oversized_caret || touches(range, prev_reveal) || touches(range, new_reveal))
+            && let Some(fresh) =
+                block_snapshot_projected_for_caret(document, projection, index, Some(primary_caret))
+        {
+            *slot = fresh;
+            rebuilt += 1;
+        }
+    }
+    (
+        DocumentSnapshot {
+            revision: document.revision(),
+            dirty: document.is_dirty(),
+            policy: prev.policy,
+            block_count: prev.block_count,
+            blocks,
+        },
+        rebuilt,
+    )
+}
+
+/// Derives a full semantic snapshot using Pica's existing projection pipeline.
+///
+/// Collapsed carets and the IME marked range reveal their source syntax in
+/// `LiveWysiwyg` mode, while non-empty selections keep glyphs unshifted.
+/// `ViewportProjection` still resolves blocks on demand internally, but this
+/// function asks for every block; it is therefore a correct first Rune slice,
+/// not viewport virtualization.
+#[must_use]
+pub fn snapshot(
+    document: &DocumentSession,
+    pane: &PaneState,
+    policy: ProjectionPolicy,
+) -> DocumentSnapshot {
+    let reveal = effective_reveal_ranges(pane, policy, None);
+    let projection =
+        ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
+    let primary_caret = pane.selections().primary().head;
+    snapshot_with_viewport(document, &projection, policy, primary_caret)
+}
+
 fn source_text(text: &Rope, range: &Range<BufferOffset>) -> String {
     debug_assert!(text.check_range(range).is_ok());
     text.slice(range.clone()).into_owned()
+}
+
+/// Returns `true` when `range` inside `text` is non-empty and ends with a line
+/// ending (`\n` or `\r`).
+#[must_use]
+pub(crate) fn range_ends_with_line_ending(text: &Rope, range: &Range<BufferOffset>) -> bool {
+    if range.end <= range.start || range.end > text.end() {
+        return false;
+    }
+    let prev = BufferOffset::new(range.end.get() - 1);
+    text.is_char_boundary(prev) && matches!(text.slice(prev..range.end).as_ref(), "\n" | "\r")
+}
+
+/// Returns `true` when `text` is non-empty and ends with a line ending
+/// (`\n` or `\r`), meaning `text.end()` begins a distinct trailing empty line
+/// after the final leaf's stripped line ending.
+#[must_use]
+pub(crate) fn ends_with_line_ending(text: &Rope) -> bool {
+    range_ends_with_line_ending(text, &(BufferOffset::ZERO..text.end()))
+}
+
+/// Returns `true` when the document requires a dedicated navigable, hit-testable
+/// trailing empty visual line at `text.end()` (editable Live and Raw Source
+/// modes when the document ends with a line ending; Read-Only stays compact).
+#[must_use]
+pub(crate) fn has_trailing_empty_line(text: &Rope, policy: ProjectionPolicy) -> bool {
+    !policy.is_read_only() && ends_with_line_ending(text)
 }
 
 /// Offset-invariant element key of a document leaf: `leaf-b{block}-{leaf}`.
@@ -506,6 +591,8 @@ mod tests {
         let source = "before *强调🙂* after\n\nnext **other**";
         let (mut document, pane) = session(source);
         let emphasis_start = BufferOffset::new(source.find("强调").unwrap());
+        let emphasis_end = emphasis_start + "强调🙂".len();
+        // Collapsed caret reveals surrounding delimiters for editing.
         document
             .pane_mut(pane)
             .unwrap()
@@ -515,6 +602,23 @@ mod tests {
         assert!(snapshot.visible_text().starts_with("before *强调🙂* after"));
         assert!(snapshot.visible_text().contains("next other"));
         assert_run_sources(&document, &snapshot);
+
+        // Non-empty range selection keeps delimiters folded so glyphs never jump.
+        document
+            .pane_mut(pane)
+            .unwrap()
+            .set_selections(SelectionSet::single(Selection::new(
+                emphasis_start,
+                emphasis_end,
+            )));
+        let selected_snapshot = project(&document, pane, ProjectionPolicy::LiveWysiwyg);
+        assert!(
+            selected_snapshot
+                .visible_text()
+                .starts_with("before 强调🙂 after")
+        );
+        assert!(selected_snapshot.visible_text().contains("next other"));
+        assert_run_sources(&document, &selected_snapshot);
     }
 
     #[test]

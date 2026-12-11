@@ -60,6 +60,21 @@ fn has_key(rt: &Runtime<WorkbenchState>, key: &str) -> bool {
         .any(|el| el.key.as_deref() == Some(key) && !el.exiting)
 }
 
+fn wait_for_saves(rt: &mut Runtime<WorkbenchState>) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while rt
+        .state
+        .windows
+        .values()
+        .any(|w| w.sub.save_flow.has_in_flight())
+        && std::time::Instant::now() < deadline
+    {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    rt.frame(1.0 / 60.0);
+}
+
 #[test]
 fn activity_bar_switches_all_sidebars_and_surfaces_end_to_end() {
     let (_temp, state) = make_workspace();
@@ -1983,9 +1998,10 @@ fn m4_save_failure_retry_notification_files_dirty_and_pdf_zoom_cycle() {
         "failed save state must render Retry Save button"
     );
 
-    // Clicking Retry Save runs save_active_document_with_feedback and clears error!
+    // Clicking Retry Save runs save_active_document_with_feedback via non-blocking SaveFlow and clears error!
     rt.click("location-retry-save");
     rt.frame(3.0 / 60.0);
+    wait_for_saves(&mut rt);
     assert!(
         !rt.state.windows[MAIN_WINDOW_KEY]
             .sub
@@ -2056,7 +2072,7 @@ fn save_uses_compact_corner_badge_without_bottom_bar_and_non_save_pill_is_dismis
     rt.update(|s, tx| {
         crate::workbench_host::save_active_document_with_feedback(s, MAIN_WINDOW_KEY, tx);
     });
-    rt.frame(1.0 / 60.0);
+    wait_for_saves(&mut rt);
 
     assert!(
         has_key(&rt, "doc-action-toast"),

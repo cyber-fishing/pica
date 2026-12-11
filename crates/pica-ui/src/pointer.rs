@@ -44,6 +44,7 @@ use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
 #[derive(Clone, Copy)]
 enum Hit {
     Press {
+        press_gen: u64,
         clicks: u8,
         shift: bool,
         follow_link: bool,
@@ -72,7 +73,7 @@ pub(crate) fn press<S: WindowHost>(
     let inside = (0.0..=event.w).contains(&event.x) && (0.0..=event.h).contains(&event.y);
     if !inside {
         state.route(&key, |window| {
-            window.window.pointer_anchor = None;
+            window.window.clear_pointer_gesture();
         });
         tx.live_only();
         return;
@@ -80,10 +81,21 @@ pub(crate) fn press<S: WindowHost>(
     let now = std::time::Instant::now();
     let pos = [event.window_x, event.window_y];
     let clock = tx.clock();
-    let clicks = state
+    let (clicks, press_gen) = state
         .route(&key, |window| {
             window.touch_caret(clock);
+            let cur_reveal = window
+                .active_document()
+                .and_then(|id| window.document_and_pane(id))
+                .map(|(_, pane)| {
+                    let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
+                    crate::document::effective_reveal_ranges(pane, policy, None)
+                })
+                .unwrap_or_default();
             window.window.pointer_anchor = None;
+            window.window.pointer_pressing = true;
+            window.window.pointer_press_gen = window.window.pointer_press_gen.wrapping_add(1);
+            window.window.pointer_reveal_frozen = Some(cur_reveal);
             let next_clicks = match window.window.last_pointer_press {
                 Some((prev_time, prev_pos, count))
                     if now.duration_since(prev_time) <= std::time::Duration::from_millis(400)
@@ -94,9 +106,9 @@ pub(crate) fn press<S: WindowHost>(
                 _ => 1,
             };
             window.window.last_pointer_press = Some((now, pos, next_clicks));
-            next_clicks
+            (next_clicks, window.window.pointer_press_gen)
         })
-        .unwrap_or(1);
+        .unwrap_or((1, 0));
     let mods = tx.mods();
     let follow_link = if cfg!(any(target_os = "macos", target_os = "ios")) {
         mods.cmd && !mods.ctrl
@@ -108,6 +120,7 @@ pub(crate) fn press<S: WindowHost>(
         event.window_x,
         event.window_y,
         Hit::Press {
+            press_gen,
             clicks,
             shift: mods.shift,
             follow_link,
@@ -115,22 +128,61 @@ pub(crate) fn press<S: WindowHost>(
     );
 }
 
+/// Tracks the primary button release/cancellation on the editor surface so
+/// syntax reveal stays frozen throughout press/drag and unfreezes cleanly on
+/// release (revealing syntax only if the final selection is a collapsed caret).
+pub(crate) fn drag_lifecycle<S: WindowHost>(state: &mut S, drag: &mut rune::Drag, tx: &mut Tx) {
+    if drag.phase != rune::Phase::Up {
+        tx.live_only();
+        return;
+    }
+    let key = S::event_key(tx).to_owned();
+    let reveal_changed = state
+        .route(&key, |window| {
+            let prev_frozen = window.window.pointer_reveal_frozen.take();
+            window.window.pointer_pressing = false;
+            window.window.pointer_anchor = None;
+            let Some(prev) = prev_frozen else {
+                return false;
+            };
+            let new_reveal = window
+                .active_document()
+                .and_then(|id| window.document_and_pane(id))
+                .map(|(_, pane)| {
+                    let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
+                    crate::document::effective_reveal_ranges(pane, policy, None)
+                })
+                .unwrap_or_default();
+            prev != new_reveal
+        })
+        .unwrap_or(false);
+    if reveal_changed {
+        tx.instant();
+    } else {
+        tx.live_only();
+    }
+}
+
 /// The pointer-move handler for the editor column: a held press extends the
 /// selection from its anchor to the hit on every move (with edge autoscroll),
 /// and hovering a link while holding `Mod` (Cmd/Ctrl) switches the cursor to a pointer.
 pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut Tx) {
     let key = S::event_key(tx).to_owned();
-    let (dragging, scroll_rect, scroll_y, was_mod_link) =
-        state
-            .view(Some(key.as_str()))
-            .map_or((false, None, 0.0, false), |view| {
-                (
-                    view.window.pointer_anchor.is_some(),
-                    view.window.editor_scroll_rect,
-                    view.window.editor_scroll_y.get(),
-                    view.window.mod_hovering_link,
-                )
-            });
+    let (dragging, scroll_rect, scroll_y, was_mod_link, had_frozen) = state
+        .view(Some(key.as_str()))
+        .map_or((false, None, 0.0, false, false), |view| {
+            (
+                view.window.pointer_anchor.is_some(),
+                view.window.editor_scroll_rect,
+                view.window.editor_scroll_y.get(),
+                view.window.mod_hovering_link,
+                view.window.pointer_pressing || view.window.pointer_reveal_frozen.is_some(),
+            )
+        });
+    let cleared_frozen = !event.pressing && had_frozen;
+    if cleared_frozen {
+        state.route(&key, |w| w.window.clear_pointer_gesture());
+    }
     if event.pressing && dragging {
         // Auto-scroll when dragging near or beyond the top/bottom edge of the viewport.
         if let Some(rect) = scroll_rect {
@@ -198,7 +250,7 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
         });
     } else if was_mod_link {
         state.route(&key, |w| w.window.mod_hovering_link = false);
-    } else {
+    } else if !cleared_frozen {
         // Plain cursor movement (or dragging a sidebar resize handle) never changes
         // document selection or link-hover state; skip full `view()` rebuilds!
         tx.live_only();
@@ -213,59 +265,76 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
 /// presented text, and [`resolve`] maps that byte offset directly through the
 /// leaf's exact source runs in O(1).
 fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
-    tx.elements_at(x, y, move |_state: &mut S, picks, tx| {
+    tx.elements_at(x, y, move |state: &mut S, picks, tx| {
         let Some((key, leaf_hit)) = pick_target_leaf(&picks) else {
             return;
         };
+        if matches!(leaf_hit, LeafHit::Trailing) {
+            apply_resolved_hit(state, &leaf_hit, 0, mode, tx);
+            return;
+        }
         tx.text_offset_at(key, x, y, move |state: &mut S, at, tx| {
             let Some(at) = at else {
                 return;
             };
-            let wkey = S::event_key(tx).to_owned();
-            let math_ready = resolve_ready_inline_math(state, &wkey, &leaf_hit);
-            let mut link_to_follow: Option<String> = None;
-            state.route(&wkey, |window| match mode {
-                Hit::Press {
-                    clicks,
-                    shift,
-                    follow_link,
-                } => {
-                    let Some(hit) = resolve(window, &leaf_hit, at, &math_ready) else {
-                        return;
-                    };
-                    if follow_link && let Some(target) = link_target_at(window, hit) {
-                        link_to_follow = Some(target);
-                        return;
-                    }
-                    window.window.pointer_anchor = Some(hit);
-                    if clicks >= 3 {
-                        window.select_block_at(hit);
-                    } else if clicks == 2 {
-                        window.select_word_at(hit);
-                    } else {
-                        window.select_buffer_range(hit..hit, shift);
-                    }
-                    tx.focus(crate::view::EDITOR_KEY, false);
-                    tx.instant();
-                }
-                Hit::Drag => {
-                    if window.window.pointer_anchor.is_none() {
-                        return;
-                    }
-                    let Some(hit) = resolve(window, &leaf_hit, at, &math_ready) else {
-                        return;
-                    };
-                    // `extend` keeps the press anchor as the selection's
-                    // anchor and moves only the head, backward drags included.
-                    window.select_buffer_range(hit..hit, true);
-                    tx.instant();
-                }
-            });
-            if let Some(target) = link_to_follow {
-                state.follow_link(&target, tx);
-            }
+            apply_resolved_hit(state, &leaf_hit, at, mode, tx);
         });
     });
+}
+
+fn apply_resolved_hit<S: WindowHost>(
+    state: &mut S,
+    leaf_hit: &LeafHit,
+    at: usize,
+    mode: Hit,
+    tx: &mut Tx,
+) {
+    let wkey = S::event_key(tx).to_owned();
+    let math_ready = resolve_ready_inline_math(state, &wkey, leaf_hit);
+    let mut link_to_follow: Option<String> = None;
+    state.route(&wkey, |window| match mode {
+        Hit::Press {
+            press_gen,
+            clicks,
+            shift,
+            follow_link,
+        } => {
+            let Some(hit) = resolve(window, leaf_hit, at, &math_ready) else {
+                return;
+            };
+            if follow_link && let Some(target) = link_target_at(window, hit) {
+                link_to_follow = Some(target);
+                return;
+            }
+            if window.window.pointer_pressing && window.window.pointer_press_gen == press_gen {
+                window.window.pointer_anchor = Some(hit);
+            }
+            if clicks >= 3 {
+                window.select_block_at(hit);
+            } else if clicks == 2 {
+                window.select_word_at(hit);
+            } else {
+                window.select_buffer_range(hit..hit, shift);
+            }
+            tx.focus(crate::view::EDITOR_KEY, false);
+            tx.instant();
+        }
+        Hit::Drag => {
+            if window.window.pointer_anchor.is_none() {
+                return;
+            }
+            let Some(hit) = resolve(window, leaf_hit, at, &math_ready) else {
+                return;
+            };
+            // `extend` keeps the press anchor as the selection's
+            // anchor and moves only the head, backward drags included.
+            window.select_buffer_range(hit..hit, true);
+            tx.instant();
+        }
+    });
+    if let Some(target) = link_to_follow {
+        state.follow_link(&target, tx);
+    }
 }
 
 /// Parsed identity of a rendered document leaf element.
@@ -280,6 +349,9 @@ enum LeafHit {
         range: Range<BufferOffset>,
         index: usize,
     },
+    /// Dedicated trailing empty visual line at `document.text().end()` after a
+    /// final stripped line ending (or empty document).
+    Trailing,
 }
 
 /// Returns `true` when `key` belongs to an interactive widget or floating
@@ -368,18 +440,15 @@ fn resolve_ready_inline_math<S: WindowHost>(
     let Some(block_idx) = (match leaf_hit {
         LeafHit::Indexed { block, .. } => Some(*block),
         LeafHit::Range { range, .. } => document.syntax().top_level_index_at(range.start),
+        LeafHit::Trailing => None,
     }) else {
         return Vec::new();
     };
-    let reveal: Vec<_> = if policy.is_read_only() {
-        Vec::new()
-    } else {
-        pane.selections()
-            .iter()
-            .map(|s| s.range())
-            .chain(pane.marked_range())
-            .collect()
-    };
+    let reveal = crate::document::effective_reveal_ranges(
+        pane,
+        policy,
+        view.window.pointer_reveal_frozen.as_deref(),
+    );
     if let LeafHit::Range { range, .. } = leaf_hit
         && reveal.iter().any(|r| {
             if r.start == r.end {
@@ -489,6 +558,7 @@ fn find_matching_leaf<'a>(
                     .iter()
                     .find(|l| range.start < l.range.end && range.end > l.range.start)
             }),
+        LeafHit::Trailing => None,
     }
 }
 
@@ -506,10 +576,14 @@ fn resolve(
     if pane.marked_range().is_some() {
         return None;
     }
+    if matches!(leaf_hit, LeafHit::Trailing) {
+        return Some(document.text().end());
+    }
     let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
     let block_idx = match leaf_hit {
         LeafHit::Indexed { block, .. } => *block,
         LeafHit::Range { range, .. } => document.syntax().top_level_index_at(range.start)?,
+        LeafHit::Trailing => unreachable!("handled above"),
     };
     let block = {
         let pane_id = window.window.active_pane_id(id);
@@ -527,15 +601,11 @@ fn resolve(
         if let Some(hit) = cached_block {
             hit
         } else {
-            let reveal: Vec<_> = if policy.is_read_only() {
-                Vec::new()
-            } else {
-                pane.selections()
-                    .iter()
-                    .map(|selection| selection.range())
-                    .chain(pane.marked_range())
-                    .collect()
-            };
+            let reveal = crate::document::effective_reveal_ranges(
+                pane,
+                policy,
+                window.window.pointer_reveal_frozen.as_deref(),
+            );
             let vp =
                 ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
             std::sync::Arc::new(crate::document::block_snapshot_projected(
@@ -547,6 +617,7 @@ fn resolve(
     let clip = match leaf_hit {
         LeafHit::Indexed { .. } => &leaf.range,
         LeafHit::Range { range, .. } => range,
+        LeafHit::Trailing => unreachable!("handled above"),
     };
     let mut emitted = 0usize;
     let mut last_end: Option<BufferOffset> = None;
@@ -592,12 +663,11 @@ fn link_target_at(window: &WindowViewMut<'_>, hit: BufferOffset) -> Option<Strin
     let (document, pane) = window.document_and_pane(id)?;
     let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
     let block_idx = document.syntax().top_level_index_at(hit)?;
-    let reveal: Vec<_> = pane
-        .selections()
-        .iter()
-        .map(|s| s.range())
-        .chain(pane.marked_range())
-        .collect();
+    let reveal = crate::document::effective_reveal_ranges(
+        pane,
+        policy,
+        window.window.pointer_reveal_frozen.as_deref(),
+    );
     let vp = ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
     let block = crate::document::block_snapshot_projected(document, &vp, block_idx)?;
     for leaf in &block.leaves {
@@ -617,6 +687,16 @@ fn link_target_at(window: &WindowViewMut<'_>, hit: BufferOffset) -> Option<Strin
 /// offset-invariant indexed keys (`[pane-N-]leaf-b{block}-{leaf}`) and
 /// range-clipped keys (`[pane-N-]leaf-{start}-{end}-{index}`).
 fn parse_leaf_key(key: &str) -> Option<LeafHit> {
+    let base = key
+        .strip_prefix("pane-")
+        .and_then(|rest| {
+            let (digits, tail) = rest.split_once('-')?;
+            (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(tail)
+        })
+        .unwrap_or(key);
+    if base == crate::view::TRAILING_CARET_KEY {
+        return Some(LeafHit::Trailing);
+    }
     let rest = key
         .strip_prefix("leaf-")
         .or_else(|| key.rsplit_once("-leaf-").map(|(_, tail)| tail))?;
@@ -716,6 +796,17 @@ mod tests {
                     .top_level_range(block)
                     .unwrap();
                 r.start.get()..r.end.get()
+            }
+            LeafHit::Trailing => {
+                let end = runtime
+                    .state
+                    .workspace
+                    .document(id)
+                    .unwrap()
+                    .text()
+                    .end()
+                    .get();
+                end..end
             }
         }
     }
@@ -1099,5 +1190,219 @@ mod tests {
                 "clicking '后' after rendered inline math ({hit:?}) must land on exact byte {suffix_start}, not inside TeX"
             );
         }
+    }
+
+    #[test]
+    fn live_drag_over_emphasis_link_and_cjk_keeps_glyph_geometry_stable_and_avoids_rebuilds() {
+        let (temp, mut state) = workspace();
+        let source = concat!(
+            "intro paragraph\n\n",
+            "before *emphasis* after\n\n",
+            "before [link](https://example.com/very/long/url/that/wraps/narrow) after\n\n",
+            "前缀 *中文强调🙂* 与 [链接说明](https://example.com/中文路径) 后缀\n\n",
+            "tail paragraph one\n\n",
+            "tail paragraph two\n\n",
+            "tail paragraph three\n"
+        );
+        write(&temp, "drag_live.md", source);
+        let id = state.open_markdown("drag_live.md").unwrap();
+        state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        // Narrow viewport so expanding the link URL would force line wrapping.
+        let mut rt = Runtime::new(
+            state,
+            crate::view::view,
+            (520.0, 650.0),
+            Env::new(true, 1.0),
+        );
+        rt.frame(0.0);
+        // Place collapsed caret in intro paragraph so target paragraphs start folded.
+        rt.update(|s, _| {
+            s.route(MAIN_WINDOW_KEY, |w| {
+                w.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+            });
+        });
+        rt.frame(1.0 / 60.0);
+
+        // 1. Forward drag over `*emphasis*`: zero text expansion, zero rect drift, zero snapshot rebuilds.
+        let em_before = leaf(&rt, "before emphasis after");
+        assert_eq!(em_before.text.as_deref(), Some("before emphasis after"));
+        let rebuilds_before_em = rt.state.windows[MAIN_WINDOW_KEY]
+            .snapshot_rebuild_count
+            .get();
+
+        let (ex1, ey) = point(em_before.rect, 40.0, em_before.rect[3] * 0.5);
+        let (ex2, _) = point(em_before.rect, 130.0, em_before.rect[3] * 0.5);
+        rt.pointer_down(ex1, ey);
+        assert!(
+            settle(&mut rt, |r| {
+                r.state.windows[MAIN_WINDOW_KEY].pointer_anchor.is_some()
+            }),
+            "pointer_down on emphasis must arm drag anchor"
+        );
+        // Even while held on pointer_down, `*emphasis*` must NOT expand!
+        let em_on_down = leaf(&rt, "before emphasis after");
+        assert_eq!(em_on_down.text.as_deref(), Some("before emphasis after"));
+        assert!((em_on_down.rect[2] - em_before.rect[2]).abs() < 0.01);
+        assert!((em_on_down.rect[3] - em_before.rect[3]).abs() < 0.01);
+
+        // Drag through multiple intermediate pointer_move steps.
+        for frac in [0.25_f32, 0.5, 0.75, 1.0] {
+            let x = ex1 + (ex2 - ex1) * frac;
+            rt.pointer_move(x, ey);
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+            let em_mid = leaf(&rt, "before emphasis after");
+            assert_eq!(
+                em_mid.text.as_deref(),
+                Some("before emphasis after"),
+                "drag must never expand `*emphasis*` mid-drag"
+            );
+            assert!(
+                (em_mid.rect[2] - em_before.rect[2]).abs() < 0.01
+                    && (em_mid.rect[3] - em_before.rect[3]).abs() < 0.01,
+                "emphasis leaf geometry drifted mid-drag: before={:?} mid={:?}",
+                em_before.rect,
+                em_mid.rect
+            );
+        }
+        assert_eq!(
+            rt.state.windows[MAIN_WINDOW_KEY]
+                .snapshot_rebuild_count
+                .get()
+                - rebuilds_before_em,
+            0,
+            "dragging across folded emphasis must trigger ZERO snapshot rebuilds mid-drag"
+        );
+        let blocks_before_em_up = rt.state.windows[MAIN_WINDOW_KEY]
+            .snapshot_blocks_rebuilt
+            .get();
+        rt.pointer_up(ex2, ey);
+        rt.frame(1.0 / 60.0);
+        let em_after = leaf(&rt, "before emphasis after");
+        assert_eq!(em_after.text.as_deref(), Some("before emphasis after"));
+        assert!((em_after.rect[2] - em_before.rect[2]).abs() < 0.01);
+        let em_sel = primary(&rt, id);
+        assert!(
+            em_sel.anchor < em_sel.head,
+            "forward drag must keep anchor < head"
+        );
+        let em_src_start = source.find("before *emphasis*").unwrap();
+        let em_src_end = em_src_start + "before *emphasis* after".len();
+        assert!(em_sel.anchor.get() >= em_src_start && em_sel.head.get() <= em_src_end);
+        // Unfreezing the prior collapsed caret in block 0 may update at most that 1 block.
+        assert!(
+            rt.state.windows[MAIN_WINDOW_KEY]
+                .snapshot_blocks_rebuilt
+                .get()
+                - blocks_before_em_up
+                <= 1,
+            "unfreezing after drag release must only update the prior caret's block"
+        );
+
+        // 2. Backward drag across `[link](https://...)` in a narrow window: zero URL expansion or reflow.
+        let link_before = leaf(&rt, "before link after");
+        assert_eq!(link_before.text.as_deref(), Some("before link after"));
+        let rebuilds_before_link = rt.state.windows[MAIN_WINDOW_KEY]
+            .snapshot_rebuild_count
+            .get();
+        // Drag backward inside visible `link` (`before ` is ~50px, `link` is ~24px -> 54..70px).
+        let (lx_right, ly) = point(link_before.rect, 70.0, link_before.rect[3] * 0.5);
+        let (lx_left, _) = point(link_before.rect, 54.0, link_before.rect[3] * 0.5);
+        rt.pointer_down(lx_right, ly);
+        assert!(settle(&mut rt, |r| {
+            r.state.windows[MAIN_WINDOW_KEY].pointer_anchor.is_some()
+        }));
+        for frac in [0.3_f32, 0.7, 1.0] {
+            let x = lx_right + (lx_left - lx_right) * frac;
+            rt.pointer_move(x, ly);
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+            let link_mid = leaf(&rt, "before link after");
+            assert_eq!(
+                link_mid.text.as_deref(),
+                Some("before link after"),
+                "drag must never expand link URL mid-drag"
+            );
+            assert!(
+                (link_mid.rect[2] - link_before.rect[2]).abs() < 0.01
+                    && (link_mid.rect[3] - link_before.rect[3]).abs() < 0.01,
+                "narrow-window link paragraph must not reflow during drag: before={:?} mid={:?}",
+                link_before.rect,
+                link_mid.rect
+            );
+        }
+        rt.pointer_up(lx_left, ly);
+        rt.frame(1.0 / 60.0);
+        let link_sel = primary(&rt, id);
+        assert!(
+            link_sel.head < link_sel.anchor,
+            "backward drag must keep head < anchor: {link_sel:?}"
+        );
+        let link_node_start = source.find("[link](").unwrap();
+        let link_url_start = source.find("](https://").unwrap();
+        let selected_link_src = &source[link_sel.start().get()..link_sel.end().get()];
+        assert!(
+            link_sel.start().get() >= link_node_start
+                && link_sel.end().get() <= link_url_start
+                && selected_link_src.contains("li")
+                && !selected_link_src.contains("https://"),
+            "drag inside visible `link` must stay pinned strictly to link text, not URL: {selected_link_src:?}"
+        );
+        assert_eq!(
+            rt.state.windows[MAIN_WINDOW_KEY]
+                .snapshot_rebuild_count
+                .get()
+                - rebuilds_before_link,
+            0,
+            "dragging over folded link must trigger ZERO snapshot rebuilds"
+        );
+
+        // 3. Drag over CJK + emoji syntax keeps geometry stable and lands on valid UTF-8 boundaries.
+        let cjk_before = leaf(&rt, "中文强调🙂");
+        let cjk_text_before = cjk_before.text.clone().unwrap();
+        assert!(!cjk_text_before.contains('*') && !cjk_text_before.contains("https://"));
+        let (cx1, cy) = point(cjk_before.rect, 20.0, cjk_before.rect[3] * 0.5);
+        let (cx2, _) = point(cjk_before.rect, 140.0, cjk_before.rect[3] * 0.5);
+        rt.pointer_down(cx1, cy);
+        assert!(settle(&mut rt, |r| {
+            r.state.windows[MAIN_WINDOW_KEY].pointer_anchor.is_some()
+        }));
+        rt.pointer_move(cx2, cy);
+        assert!(settle(&mut rt, |r| !primary(r, id).is_empty()));
+        let cjk_mid = leaf(&rt, "中文强调🙂");
+        assert_eq!(cjk_mid.text.as_deref(), Some(cjk_text_before.as_str()));
+        assert!((cjk_mid.rect[3] - cjk_before.rect[3]).abs() < 0.01);
+        rt.pointer_up(cx2, cy);
+        rt.frame(1.0 / 60.0);
+        let cjk_sel = primary(&rt, id);
+        assert!(source.is_char_boundary(cjk_sel.anchor.get()));
+        assert!(source.is_char_boundary(cjk_sel.head.get()));
+        assert!(cjk_sel.anchor < cjk_sel.head);
+
+        // 4. Ordinary collapsed click inside `*emphasis*` still reveals syntax after release,
+        //    and only re-projects the affected block(s) (NOT the whole document).
+        let blocks_rebuilt_before_click = rt.state.windows[MAIN_WINDOW_KEY]
+            .snapshot_blocks_rebuilt
+            .get();
+        let em_click_target = leaf(&rt, "before emphasis after");
+        let (kx, ky) = point(em_click_target.rect, 72.0, em_click_target.rect[3] * 0.5);
+        rt.pointer_down(kx, ky);
+        rt.pointer_up(kx, ky);
+        assert!(
+            settle(&mut rt, |r| {
+                r.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("before *emphasis* after"))
+            }),
+            "ordinary collapsed click into `*emphasis*` must reveal source delimiters on release"
+        );
+        let blocks_rebuilt_on_click = rt.state.windows[MAIN_WINDOW_KEY]
+            .snapshot_blocks_rebuilt
+            .get()
+            - blocks_rebuilt_before_click;
+        assert!(
+            blocks_rebuilt_on_click <= 2,
+            "reveal change must only re-project affected block(s), rebuilt {blocks_rebuilt_on_click}"
+        );
     }
 }
