@@ -598,3 +598,118 @@ fn height_sum_tree_is_lazy_until_queried_and_matches_eager_parity() {
         s.text().len()
     );
 }
+
+#[test]
+fn multi_edit_undo_redo_keeps_secondary_pane_between_disjoint_edits() {
+    // 100 ASCII bytes plus CRLF, CJK, and emoji so offsets strictly between the
+    // two disjoint edits are exercised across multi-byte and CRLF boundaries.
+    let text = "0123456789abcdefghij\r\nmiddle 中文 🙂 section 0123456789abcdefghij\r\ntrailing 0123456789abcdefghij\r\n";
+    let mut s = session(text);
+    let pane_a = s.attach_pane();
+    let pane_b = s.attach_pane();
+    let pane_c = s.attach_pane();
+
+    let middle = text.find("中文").unwrap();
+    let emoji = text.find("🙂").unwrap();
+    let after_emoji = emoji + "🙂".len();
+    let second_edit_at = text.find("trailing").unwrap();
+    assert!(10 < middle && after_emoji < second_edit_at);
+
+    // Pane B: caret strictly between the two disjoint edits (right after "中文").
+    let pane_b_caret = offset(middle + "中文".len());
+    s.pane_mut(pane_b)
+        .unwrap()
+        .set_selections(SelectionSet::caret(pane_b_caret));
+
+    // Pane C: reversed selection across "中文 🙂", marked IME range, and scroll anchor.
+    let pane_c_sel = Selection::new(offset(after_emoji), offset(middle));
+    let pane_c_mark = offset(middle)..offset(middle + "中文".len());
+    let pane_c_anchor = ScrollAnchor {
+        offset: offset(middle),
+        viewport_offset_y: Pixels::new(-14.5),
+    };
+    s.pane_mut(pane_c)
+        .unwrap()
+        .set_selections(SelectionSet::single(pane_c_sel));
+    s.pane_mut(pane_c)
+        .unwrap()
+        .set_marked_range(Some(pane_c_mark.clone()));
+    s.pane_mut(pane_c).unwrap().set_scroll_anchor(pane_c_anchor);
+
+    let first_insert = "前🙂\r\n";
+    let second_insert = "后中";
+    let shift = first_insert.len();
+    let tx = Transaction::new(vec![
+        TextEdit::insert(offset(10), first_insert),
+        TextEdit::insert(offset(second_edit_at), second_insert),
+    ])
+    .with_undo_policy(UndoPolicy::Boundary);
+    s.commit(Some(pane_a), &tx, None, at(10)).unwrap();
+    assert_consistent(&s);
+
+    assert_eq!(
+        s.pane(pane_b).unwrap().selections().primary(),
+        Selection::caret(pane_b_caret + shift)
+    );
+    assert_eq!(
+        s.pane(pane_c).unwrap().selections().primary(),
+        Selection::new(offset(after_emoji + shift), offset(middle + shift))
+    );
+    assert_eq!(
+        s.pane(pane_c).unwrap().marked_range(),
+        Some(offset(middle + shift)..offset(middle + "中文".len() + shift))
+    );
+    assert_eq!(
+        s.pane(pane_c).unwrap().scroll_anchor(),
+        ScrollAnchor {
+            offset: offset(middle + shift),
+            viewport_offset_y: Pixels::new(-14.5),
+        }
+    );
+
+    // Undo in Pane A must restore Pane B and Pane C to their exact original
+    // positions instead of snapping them to the end of the covering hull.
+    let undone = s.undo(Some(pane_a)).unwrap().unwrap();
+    assert!(undone.input_edit.is_some());
+    assert_consistent(&s);
+    assert_eq!(
+        s.pane(pane_b).unwrap().selections().primary(),
+        Selection::caret(pane_b_caret)
+    );
+    assert_eq!(s.pane(pane_c).unwrap().selections().primary(), pane_c_sel);
+    assert_eq!(
+        s.pane(pane_c).unwrap().marked_range(),
+        Some(pane_c_mark.clone())
+    );
+    assert_eq!(s.pane(pane_c).unwrap().scroll_anchor(), pane_c_anchor);
+
+    // Redo restores the exact shifted offsets again.
+    s.redo(Some(pane_a)).unwrap().unwrap();
+    assert_consistent(&s);
+    assert_eq!(
+        s.pane(pane_b).unwrap().selections().primary(),
+        Selection::caret(pane_b_caret + shift)
+    );
+    assert_eq!(
+        s.pane(pane_c).unwrap().selections().primary(),
+        Selection::new(offset(after_emoji + shift), offset(middle + shift))
+    );
+    assert_eq!(
+        s.pane(pane_c).unwrap().marked_range(),
+        Some(offset(middle + shift)..offset(middle + "中文".len() + shift))
+    );
+    assert_eq!(
+        s.pane(pane_c).unwrap().scroll_anchor().offset,
+        offset(middle + shift)
+    );
+
+    // Undo once more and type in Pane B at its restored caret: text must land
+    // immediately after "中文" in the original middle section.
+    s.undo(Some(pane_a)).unwrap().unwrap();
+    let caret_now = s.pane(pane_b).unwrap().selections().primary().head;
+    assert_eq!(caret_now, pane_b_caret);
+    s.commit(Some(pane_b), &insert(caret_now.get(), "!"), None, at(20))
+        .unwrap();
+    assert_consistent(&s);
+    assert!(s.text().to_string().contains("middle 中文! 🙂 section"));
+}

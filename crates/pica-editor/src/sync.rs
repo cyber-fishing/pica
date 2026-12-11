@@ -4,34 +4,37 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use pica_buffer::{Bias, BufferOffset, InputEdit, Rope, SelectionSet, TextEdit, transform_offset};
+use pica_buffer::{
+    Bias, BufferOffset, EditSpan, Rope, SelectionSet, TextEdit, transform_offset,
+    transform_offset_spans,
+};
 use pica_markdown::{GreenNode, SyntaxTree};
 
 use crate::height::{BlockHeight, HeightEstimator, HeightState};
 use crate::pane::PaneState;
 
 /// How offsets of the old text map to the new text: through the exact edit
-/// batch of a commit, or through the hull of an undo or redo.
+/// batch of a commit, or through the exact coordinate spans of an undo or redo.
 #[derive(Clone, Copy)]
 pub(crate) enum Mapping<'a> {
     /// The edits of a committed transaction.
     Edits(&'a [TextEdit]),
-    /// The hull of an undo or redo.
-    Hull(InputEdit),
+    /// The exact coordinate spans of an undo or redo.
+    Spans(&'a [EditSpan]),
 }
 
 impl Mapping<'_> {
     fn offset(&self, offset: BufferOffset, bias: Bias) -> BufferOffset {
         match self {
             Self::Edits(edits) => transform_offset(offset, bias, edits),
-            Self::Hull(hull) => hull.transform_offset(offset, bias),
+            Self::Spans(spans) => transform_offset_spans(offset, bias, spans),
         }
     }
 
     pub(crate) fn selections(&self, selections: &SelectionSet) -> SelectionSet {
         match self {
             Self::Edits(edits) => selections.transform(edits),
-            Self::Hull(hull) => selections.transform_input_edit(*hull),
+            Self::Spans(spans) => selections.transform_spans(spans),
         }
     }
 

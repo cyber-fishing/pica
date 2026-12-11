@@ -1566,13 +1566,23 @@ pub(super) fn virtualized_document(
                         // Keep a dedicated outer wrapper so `El::virtual_rows` stamps `vrow-*`
                         // onto the wrapper without overwriting the inner `block-*` element key
                         // when `mt == 0.0 && mb == 0.0` (e.g. Source mode or collapsed blanks).
-                        col().w_full().child(render_semantic_block(
+                        // Skip blank-line separators as scroll anchors so edits collapsing
+                        // blank runs above the viewport keep the first visible non-blank block
+                        // pinned to its relative viewport offset.
+                        let is_blank_block = doc.syntax().top_level_kind(index)
+                            == Some(pica_markdown::SyntaxKind::BlankLines);
+                        let row_wrapper = col().w_full().child(render_semantic_block(
                             &ctx,
                             &block,
                             prev_buf_end,
                             &mut dummy_caret,
                             None,
-                        ))
+                        ));
+                        if is_blank_block {
+                            row_wrapper.no_scroll_anchor()
+                        } else {
+                            row_wrapper
+                        }
                     };
 
                     let is_glossary_block =

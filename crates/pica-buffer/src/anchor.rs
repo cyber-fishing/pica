@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::bias::Bias;
 use crate::coords::BufferOffset;
-use crate::edit::{InputEdit, TextEdit};
+use crate::edit::{EditSpan, InputEdit, TextEdit};
 
 /// Maps `offset`, a position in the text before `edits`, to the matching
 /// position in the text after them.
@@ -36,29 +36,43 @@ use crate::edit::{InputEdit, TextEdit};
 /// ordering contract.
 #[must_use]
 pub fn transform_offset(offset: BufferOffset, bias: Bias, edits: &[TextEdit]) -> BufferOffset {
+    transform_offset_iter(offset, bias, edits.iter().map(EditSpan::from_text_edit))
+}
+
+/// Maps `offset` through a sorted, non-overlapping batch of coordinate-only
+/// [`EditSpan`]s, using the exact same rules as [`transform_offset`].
+#[must_use]
+pub fn transform_offset_spans(
+    offset: BufferOffset,
+    bias: Bias,
+    spans: &[EditSpan],
+) -> BufferOffset {
+    transform_offset_iter(offset, bias, spans.iter().copied())
+}
+
+fn transform_offset_iter(
+    offset: BufferOffset,
+    bias: Bias,
+    spans: impl IntoIterator<Item = EditSpan>,
+) -> BufferOffset {
     let mut removed = 0;
     let mut inserted = 0;
     let mut touched = None;
-    for edit in edits {
-        if edit.range.start > offset {
+    for span in spans {
+        if span.start > offset {
             break;
         }
-        if edit.range.end >= offset {
-            let mapped = map_through_replacement(
-                offset,
-                bias,
-                edit.range.start,
-                edit.range.end,
-                edit.inserted_len(),
-            );
+        if span.old_end >= offset {
+            let mapped =
+                map_through_replacement(offset, bias, span.start, span.old_end, span.new_len);
             let shifted = mapped.saturating_sub(removed) + inserted;
             match bias {
                 Bias::Left => return shifted,
                 Bias::Right => touched = Some(shifted),
             }
         }
-        removed += edit.removed_len();
-        inserted += edit.inserted_len();
+        removed += span.removed_len();
+        inserted += span.inserted_len();
     }
     touched.unwrap_or_else(|| offset.saturating_sub(removed) + inserted)
 }
@@ -130,6 +144,15 @@ impl Anchor {
     pub fn transform_input_edit(self, edit: InputEdit) -> Self {
         Self {
             offset: edit.transform_offset(self.offset, self.bias),
+            bias: self.bias,
+        }
+    }
+
+    /// Returns this anchor mapped through `spans`, keeping its bias.
+    #[must_use]
+    pub fn transform_spans(self, spans: &[EditSpan]) -> Self {
+        Self {
+            offset: transform_offset_spans(self.offset, self.bias, spans),
             bias: self.bias,
         }
     }

@@ -366,6 +366,8 @@ struct VisualLeaf {
     display_end: usize,
     /// Visible content bytes; probes and landings clamp to this.
     len: usize,
+    /// Line box height in points from the leaf's active `TextStyle::line_px()`.
+    line_px: f32,
     /// Whether the leaf's source range ends at the document end.
     last: bool,
 }
@@ -531,25 +533,51 @@ fn prepare_visual(window: &mut WindowViewMut<'_>, up: bool, extend: bool) -> Vis
     let trailing_empty_line =
         crate::document::has_trailing_empty_line(document.text(), pane.projection());
     let snapshot = crate::document::snapshot(document, pane, pane.projection());
+    let is_live = pane.projection().is_rendered();
+    let theme = crate::settings_host::applied_theme(&*window, false);
+    let sheet = crate::settings_host::applied_stylesheet(&*window, false);
     let mut leaves: Vec<VisualLeaf> = Vec::new();
     for block in &snapshot.blocks {
         for leaf in &block.leaves {
+            let in_quote = leaf
+                .containers
+                .iter()
+                .any(|c| matches!(c, pica_editor::Container::Quote));
+            let line_px = if !is_live {
+                theme.source.line_px()
+            } else {
+                match leaf.kind {
+                    pica_editor::LeafKind::Heading { level } => sheet.heading(level).font.line_px(),
+                    pica_editor::LeafKind::CodeBlock { .. }
+                    | pica_editor::LeafKind::Frontmatter
+                    | pica_editor::LeafKind::HtmlBlock => sheet.code_block.font.line_px(),
+                    pica_editor::LeafKind::Paragraph if in_quote => sheet.quote.font.line_px(),
+                    _ => sheet.paragraph.font.line_px(),
+                }
+            };
             leaves.push(VisualLeaf {
                 key: crate::document::indexed_leaf_key(block.index, leaf.index),
                 display_start: map.to_display(leaf.range.start, Bias::Right).get(),
                 display_end: map.to_display(leaf.range.end, Bias::Right).get(),
                 len: leaf.runs.iter().map(|run| run.text.len()).sum(),
+                line_px,
                 last: leaf.range.end == text_end && !trailing_empty_line,
             });
         }
     }
     if trailing_empty_line || leaves.is_empty() {
         let end_display = map.to_display(text_end, Bias::Right).get();
+        let trailing_line_px = if !is_live {
+            theme.source.line_px()
+        } else {
+            sheet.paragraph.font.line_px()
+        };
         leaves.push(VisualLeaf {
             key: crate::view::TRAILING_CARET_KEY.to_owned(),
             display_start: end_display,
             display_end: end_display,
             len: 0,
+            line_px: trailing_line_px,
             last: true,
         });
     }
@@ -634,15 +662,16 @@ fn resolve_geometry<S: WindowHost>(
         legacy_visual(state, prep.up, prep.extend, tx);
         return;
     };
-    let line_px = caret[3];
+    let line_px = prep.leaf.line_px.max(caret[3]);
     if line_px <= 0.0 || leaf[3] <= 0.0 {
         legacy_visual(state, prep.up, prep.extend, tx);
         return;
     }
     let rows = ((leaf[3] / line_px).round() as usize).max(1);
-    // The caret box is one line tall and rows sit on a uniform line grid, so
-    // the caret's row follows from its y position inside the leaf.
-    let row = ((caret[1] + line_px / 2.0 - leaf[1]) / line_px)
+    // Rows sit on a uniform line grid of height `line_px`, while `caret[3]` is
+    // the visual bar height (`~1.2 * font_size`), so locate the caret row from
+    // the caret's vertical midpoint.
+    let row = ((caret[1] + caret[3] / 2.0 - leaf[1]) / line_px)
         .floor()
         .clamp(0.0, rows.saturating_sub(1) as f32) as usize;
     let goal_x = prep.goal.unwrap_or(caret[0] + 1.0);

@@ -821,9 +821,6 @@ pub(crate) fn format_active_document_with_feedback(
         flash.expires_at = Some(until);
         tx.wake_at(until);
     }
-    if changed {
-        tx.scroll_into_view(crate::view::EDITOR_CARET);
-    }
     changed
 }
 

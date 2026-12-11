@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use pica_buffer::{
-    BufferMetadata, BufferOffset, DecodeError, InputEdit, Revision, Rope, SelectionSet, TextEdit,
-    Timestamp, Transaction, TransactionError, TransactionOrigin, UndoHistory, UndoPolicy,
+    BufferMetadata, BufferOffset, DecodeError, EditSpan, InputEdit, Revision, Rope, SelectionSet,
+    TextEdit, Timestamp, Transaction, TransactionError, TransactionOrigin, UndoHistory, UndoPolicy,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -394,8 +394,14 @@ impl DocumentSession {
         let Some(change) = self.history.undo() else {
             return Ok(None);
         };
-        let (edit, selection) = (change.edit, change.snapshot.selection().clone());
-        Ok(Some(self.finish_history_change(pane, edit, selection)))
+        let (edit, spans, selection) = (
+            change.edit,
+            change.edits.to_vec(),
+            change.snapshot.selection().clone(),
+        );
+        Ok(Some(
+            self.finish_history_change(pane, edit, &spans, selection),
+        ))
     }
 
     /// Redoes the last undone step; see [`DocumentSession::undo`].
@@ -408,18 +414,25 @@ impl DocumentSession {
         let Some(change) = self.history.redo() else {
             return Ok(None);
         };
-        let (edit, selection) = (change.edit, change.snapshot.selection().clone());
-        Ok(Some(self.finish_history_change(pane, edit, selection)))
+        let (edit, spans, selection) = (
+            change.edit,
+            change.edits.to_vec(),
+            change.snapshot.selection().clone(),
+        );
+        Ok(Some(
+            self.finish_history_change(pane, edit, &spans, selection),
+        ))
     }
 
     fn finish_history_change(
         &mut self,
         pane: Option<PaneId>,
         edit: InputEdit,
+        spans: &[EditSpan],
         selection: SelectionSet,
     ) -> DocumentChange {
         let committing = pane.map(|id| (id, selection.clip(self.history.text())));
-        let (old_blocks, new_blocks) = self.integrate(&Mapping::Hull(edit), edit, committing);
+        let (old_blocks, new_blocks) = self.integrate(&Mapping::Spans(spans), edit, committing);
         DocumentChange {
             revision: self.history.revision(),
             input_edit: Some(edit),

@@ -115,12 +115,14 @@ pub(super) fn render_semantic_block(
         0.0
     });
     let mut collapsed_blank_only = is_live && !block.leaves.is_empty();
-    let all_blank_leaves = is_live
-        && !block.leaves.is_empty()
-        && block
-            .leaves
-            .iter()
-            .all(|l| matches!(l.kind, LeafKind::Blank));
+    let is_blank_block = ctx.document.syntax().top_level_kind(block.index)
+        == Some(pica_markdown::SyntaxKind::BlankLines)
+        || (!block.leaves.is_empty()
+            && block
+                .leaves
+                .iter()
+                .all(|l| matches!(l.kind, LeafKind::Blank)));
+    let all_blank_leaves = is_live && is_blank_block;
     if let Some(total_bytes) = block.oversized_bytes {
         let kb = total_bytes.div_ceil(1024);
         let notice = crate::i18n::text(
@@ -1057,7 +1059,7 @@ pub(super) fn render_semantic_block(
     } else {
         0.0
     };
-    if mt > 0.0 || mb > 0.0 || !block_level_hunks.is_empty() {
+    let block_root = if mt > 0.0 || mb > 0.0 || !block_level_hunks.is_empty() {
         col()
             .key(root_block_key)
             .w_full()
@@ -1066,6 +1068,11 @@ pub(super) fn render_semantic_block(
             .child(block_element)
     } else {
         block_element.key(root_block_key)
+    };
+    if is_blank_block {
+        block_root.no_scroll_anchor()
+    } else {
+        block_root
     }
 }
 

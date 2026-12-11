@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::edit::InputEdit;
+use crate::edit::{EditSpan, InputEdit};
 use crate::error::TransactionError;
 use crate::rope::Rope;
 use crate::selection::SelectionSet;
@@ -128,13 +128,17 @@ impl Snapshot {
     }
 }
 
-/// A stored state plus the hull between it and its neighbour: for an undo
-/// entry the neighbour is the next newer state, for a redo entry the next
-/// older one, and `edit` always maps the older text to the newer one.
+/// A stored state plus the hull and exact coordinate spans between it and its
+/// neighbour: for an undo entry the neighbour is the next newer state, for a
+/// redo entry the next older one, `edit` and `forward` always map the older
+/// text to the newer one, and `inverse` maps the newer text back to the older
+/// one.
 #[derive(Clone, Debug)]
 struct Step {
     snapshot: Snapshot,
     edit: InputEdit,
+    forward: Vec<EditSpan>,
+    inverse: Vec<EditSpan>,
 }
 
 /// What an undo or redo did.
@@ -145,6 +149,9 @@ pub struct HistoryChange<'a> {
     /// The hull mapping the text before the undo or redo to the restored
     /// text.
     pub edit: InputEdit,
+    /// Exact coordinate edits mapping the text before the undo or redo to the
+    /// restored text, preserving untouched spans between disjoint edits.
+    pub edits: &'a [EditSpan],
 }
 
 /// The text of a document over time, with undo, redo and dirty tracking.
@@ -316,14 +323,20 @@ impl UndoHistory {
             }),
             UndoPolicy::Ignore => self.step_open,
         };
+        let spans = EditSpan::from_batch(&transaction.edits);
         if merges {
             if let Some(step) = self.undo.back_mut() {
                 step.edit = step.edit.then(hull);
+                step.forward = EditSpan::compose_batches(&step.forward, &spans);
+                step.inverse = EditSpan::invert_batch(&step.forward);
             }
         } else {
+            let inverse = EditSpan::invert_batch(&spans);
             self.push_undo(Step {
                 snapshot: previous,
                 edit: hull,
+                forward: spans,
+                inverse,
             });
         }
         self.step_open = true;
@@ -338,34 +351,58 @@ impl UndoHistory {
     /// Returns to the previous state, with its original revision and
     /// selection. Returns `None` when there is nothing to undo.
     pub fn undo(&mut self) -> Option<HistoryChange<'_>> {
-        let Step { snapshot, edit } = self.undo.pop_back()?;
+        let Step {
+            snapshot,
+            edit,
+            forward,
+            inverse,
+        } = self.undo.pop_back()?;
         let current = std::mem::replace(&mut self.current, snapshot);
         self.redo.push(Step {
             snapshot: current,
             edit,
+            forward,
+            inverse,
         });
         self.coalesce_from = None;
         self.step_open = false;
+        let edits = self
+            .redo
+            .last()
+            .map_or(&[][..], |step| step.inverse.as_slice());
         Some(HistoryChange {
             snapshot: &self.current,
             edit: edit.inverse(),
+            edits,
         })
     }
 
     /// Re-applies the most recently undone state, with its original revision
     /// and selection. Returns `None` when there is nothing to redo.
     pub fn redo(&mut self) -> Option<HistoryChange<'_>> {
-        let Step { snapshot, edit } = self.redo.pop()?;
+        let Step {
+            snapshot,
+            edit,
+            forward,
+            inverse,
+        } = self.redo.pop()?;
         let current = std::mem::replace(&mut self.current, snapshot);
         self.undo.push_back(Step {
             snapshot: current,
             edit,
+            forward,
+            inverse,
         });
         self.coalesce_from = None;
         self.step_open = false;
+        let edits = self
+            .undo
+            .back()
+            .map_or(&[][..], |step| step.forward.as_slice());
         Some(HistoryChange {
             snapshot: &self.current,
             edit,
+            edits,
         })
     }
 

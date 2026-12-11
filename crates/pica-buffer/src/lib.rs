@@ -31,10 +31,10 @@ pub mod sum_tree;
 mod text_source;
 mod transaction;
 
-pub use anchor::{Anchor, transform_offset};
+pub use anchor::{Anchor, transform_offset, transform_offset_spans};
 pub use bias::Bias;
 pub use coords::{BufferOffset, OffsetUtf16, Point};
-pub use edit::{InputEdit, TextEdit};
+pub use edit::{EditSpan, InputEdit, TextEdit};
 pub use error::{DecodeError, EditError, RangeError, TransactionError};
 pub use history::{HistoryChange, HistoryConfig, Revision, Snapshot, Timestamp, UndoHistory};
 pub use metadata::{BufferMetadata, LineEnding};
