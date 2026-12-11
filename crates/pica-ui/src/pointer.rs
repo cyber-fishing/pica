@@ -504,29 +504,22 @@ fn resolve_ready_inline_math<S: WindowHost>(
         .collect();
     // Footnote references (`[^id]`) are also replaced inline by superscript pills in
     // unrevealed rendered spans; skip those exact buffer spans so pointer offsets match.
-    let mut fn_run: Option<Range<BufferOffset>> = None;
-    for r in &leaf.runs {
-        if r.style.contains(pica_editor::RunStyle::FOOTNOTE_REF) {
-            match &mut fn_run {
-                Some(cur) if cur.end == r.range.start => cur.end = r.range.end,
-                Some(cur) => {
-                    if policy.is_read_only() || !span_revealed(cur) {
-                        replaced.push(cur.clone());
-                    }
-                    *cur = r.range.clone();
-                }
-                None => fn_run = Some(r.range.clone()),
-            }
-        } else if let Some(cur) = fn_run.take()
-            && (policy.is_read_only() || !span_revealed(&cur))
-        {
-            replaced.push(cur);
-        }
-    }
-    if let Some(cur) = fn_run
-        && (policy.is_read_only() || !span_revealed(&cur))
+    if leaf
+        .runs
+        .iter()
+        .any(|r| r.style.contains(pica_editor::RunStyle::FOOTNOTE_REF))
     {
-        replaced.push(cur);
+        let cst_fn_ranges = crate::view::footnote_ref_node_ranges(
+            document.syntax(),
+            document.text(),
+            block.index,
+            &leaf.range,
+        );
+        for (fn_range, _) in crate::view::group_footnote_ref_runs(&leaf.runs, &cst_fn_ranges) {
+            if policy.is_read_only() || !span_revealed(&fn_range) {
+                replaced.push(fn_range);
+            }
+        }
     }
     replaced.sort_by_key(|r| r.start.get());
     replaced

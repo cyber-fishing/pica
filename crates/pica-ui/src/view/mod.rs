@@ -33,7 +33,7 @@ use crate::editor_decorations::{QuickFixPopover, diagnostic_squiggle, severity_c
 use crate::input;
 use crate::layout_engine::DocumentStyleSheet;
 use crate::rich_islands::frontmatter::{frontmatter_island_view, set_frontmatter_draft};
-use crate::rich_islands::highlight::{CodeSource, HighlightSlot};
+use crate::rich_islands::highlight::{CodeSource, HighlightSlot, code_body_range_in};
 use crate::rich_islands::math::{
     block_math_element_styled_numbered, block_math_preview_immediate, inline_math_box_sized_mode,
     inline_math_spans,
@@ -70,6 +70,7 @@ mod tests;
 #[cfg(test)]
 pub(crate) use self::blocks::commit_image_width_resize;
 use self::blocks::range_touches_reveal;
+pub(crate) use self::blocks::{footnote_ref_node_ranges, group_footnote_ref_runs};
 use self::chrome_tabs::{fast_hash_bytes, surface_tab_view, tab_view};
 use self::launcher::welcome_window_view;
 use self::leaves::collect_math_block_numbers;
@@ -738,25 +739,7 @@ impl SharedDocMeta {
                 document.text(),
                 ws_glossary,
             );
-            let mut g_sig: u64 = 0xcbf2_9ce4_8422_2325;
-            for e in &glossary.entries {
-                g_sig ^= fast_hash_bytes(e.term.as_bytes());
-                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
-                g_sig ^= fast_hash_bytes(e.definition.as_bytes());
-                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
-                g_sig ^= u64::from(e.mastered);
-                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
-                if let Some(vp) = &e.vault_path {
-                    g_sig ^= fast_hash_bytes(vp.as_bytes());
-                    g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
-                }
-            }
-            for (fid, f) in &glossary.footnotes {
-                g_sig ^= fast_hash_bytes(fid.as_bytes());
-                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
-                g_sig ^= fast_hash_bytes(f.body_markdown.as_bytes());
-                g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
-            }
+            let g_sig = compute_glossary_signature(&glossary);
             let math_nums = collect_math_block_numbers(document.text(), document.syntax());
             let mut m_sig = math_nums.len() as u64;
             for (k, v) in &math_nums {
@@ -797,7 +780,7 @@ impl SharedDocMeta {
             compiled_custom_syntax,
             custom_blocks,
             protected_ranges,
-            mut custom_syntax_sig,
+            custom_syntax_sig,
         ) = if is_live {
             if let Some(m) = cached_meta {
                 let (mb, ms) = if plugins.enabled(plugin_ids::MATH_PREVIEW) {
@@ -821,7 +804,7 @@ impl SharedDocMeta {
                     document.text(),
                     ws_glossary,
                 );
-                let g_sig = (g.entries.len() as u64) * 1009 + (g.footnotes.len() as u64) * 31;
+                let g_sig = compute_glossary_signature(&g);
                 let mb = if plugins.enabled(plugin_ids::MATH_PREVIEW) {
                     collect_math_block_numbers(document.text(), document.syntax())
                 } else {
@@ -867,12 +850,6 @@ impl SharedDocMeta {
                 0,
             )
         };
-        for &(doc_id, blk_idx) in &state.window.sub.toggled_custom_blocks {
-            if doc_id == id {
-                custom_syntax_sig ^= (blk_idx as u64).wrapping_add(1);
-                custom_syntax_sig = custom_syntax_sig.wrapping_mul(0x0100_0000_01b3);
-            }
-        }
         for &(doc_id, blk_idx) in &state.window.sub.expanded_glossary_blocks {
             if doc_id == id {
                 glossary_sig ^= (blk_idx as u64).wrapping_add(1);
@@ -1099,4 +1076,46 @@ fn close_key(id: DocumentId) -> String {
 }
 fn block_key(id: DocumentId, index: usize) -> String {
     format!("block-{}-{index}", document_key(id))
+}
+
+/// Computes a deterministic visual signature for `glossary` so memoized blocks
+/// invalidate when entry content, footnote numbering/bodies, or term references
+/// change without churning when earlier edits only shift definition byte offsets
+/// (which popovers resolve live on click).
+fn compute_glossary_signature(glossary: &pica_markdown::GlossaryIndex) -> u64 {
+    let mut g_sig: u64 = 0xcbf2_9ce4_8422_2325;
+    for e in &glossary.entries {
+        g_sig ^= fast_hash_bytes(e.term.as_bytes());
+        g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+        g_sig ^= fast_hash_bytes(e.definition.as_bytes());
+        g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+        g_sig ^= u64::from(e.mastered);
+        g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+        if let Some(vp) = &e.vault_path {
+            g_sig ^= fast_hash_bytes(vp.as_bytes());
+            g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+    let mut footnotes_acc: u64 = 0;
+    for (fid, f) in &glossary.footnotes {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        h ^= fast_hash_bytes(fid.as_bytes());
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        h ^= u64::from(f.number.unwrap_or(0));
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        h ^= fast_hash_bytes(f.body_markdown.as_bytes());
+        h = h.wrapping_mul(0x0100_0000_01b3);
+        footnotes_acc = footnotes_acc.wrapping_add(h);
+    }
+    g_sig ^= footnotes_acc;
+    g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+    for r in &glossary.term_refs {
+        g_sig ^= fast_hash_bytes(r.term.as_bytes());
+        g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+        g_sig ^= fast_hash_bytes(r.display.as_bytes());
+        g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+        g_sig ^= u64::from(r.has_custom_display);
+        g_sig = g_sig.wrapping_mul(0x0100_0000_01b3);
+    }
+    g_sig
 }

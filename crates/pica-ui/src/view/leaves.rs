@@ -21,7 +21,7 @@ pub(super) fn leaf_display(
     code_highlights: Option<&[(Range<BufferOffset>, Color)]>,
     inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
     inline_anchors: Vec<(BufferOffset, f32, El)>,
-    glossary_ctx: Option<(&pica_markdown::GlossaryIndex, usize, &str, &str)>,
+    glossary_ctx: Option<(&pica_markdown::GlossaryIndex, DocumentId, usize, &str, &str)>,
     custom_inline_ctx: Option<(&pica_markdown::CompiledSyntaxRules, &[Range<usize>])>,
     preedit: Option<&str>,
     theme: WorkbenchTheme,
@@ -201,7 +201,7 @@ pub(super) fn leaf_display(
                 let sk_color = sheet.strikethrough.color.unwrap_or(theme.muted);
                 strikes.push((start, end, Some(sk_color)));
             }
-            if let Some((gl, blk_idx, key_pfx, wkey)) = glossary_ctx {
+            if let Some((gl, doc_id, blk_idx, key_pfx, wkey)) = glossary_ctx {
                 let skip_style = RunStyle::CODE
                     | RunStyle::MATH
                     | RunStyle::LINK
@@ -246,9 +246,7 @@ pub(super) fn leaf_display(
                             host_font_sz,
                             theme,
                             move |s, pop, _| {
-                                if let Some(w) = s.windows.get_mut(&wkey_cb) {
-                                    toggle_definition_popover(&mut w.sub.definition_popover, pop);
-                                }
+                                open_definition_popover(s, &wkey_cb, doc_id, pop);
                             },
                         );
                     inline_widgets.push((end, tw, th, th * 0.85, trigger));
@@ -269,19 +267,16 @@ pub(super) fn leaf_display(
                         );
                         glossary_hit_counter += 1;
                         let wkey_cb = wkey.to_owned();
-                        let (tw, th, trigger) = crate::definitions::glossary_trigger_widget::<
-                            WorkbenchState,
-                        >(
-                            anchor,
-                            entry,
-                            host_font_sz,
-                            theme,
-                            move |s, pop, _| {
-                                if let Some(w) = s.windows.get_mut(&wkey_cb) {
-                                    toggle_definition_popover(&mut w.sub.definition_popover, pop);
-                                }
-                            },
-                        );
+                        let (tw, th, trigger) =
+                            crate::definitions::glossary_trigger_widget::<WorkbenchState>(
+                                anchor,
+                                entry,
+                                host_font_sz,
+                                theme,
+                                move |s, pop, _| {
+                                    open_definition_popover(s, &wkey_cb, doc_id, pop);
+                                },
+                            );
                         inline_widgets.push((e_off, tw, th, th * 0.85, trigger));
                     }
                 }
@@ -511,6 +506,7 @@ pub(super) fn build_line_numbers_column(
 pub(super) fn leaf_element(
     key_prefix: &str,
     block_index: usize,
+    block_start: BufferOffset,
     leaf: &LeafSnapshot,
     display: LeafDisplay,
     theme: WorkbenchTheme,
@@ -768,14 +764,20 @@ pub(super) fn leaf_element(
             );
         if let Some(wkey) = window_key {
             let wkey_cb = wkey.to_owned();
-            let focus_off = leaf.content_range.start;
+            let rel_off = leaf
+                .content_range
+                .start
+                .get()
+                .saturating_sub(block_start.get());
             badge_pill = badge_pill
                 .cursor(Cursor::Pointer)
                 .hover(theme.hover)
                 .on_press_tx(move |s: &mut WorkbenchState, tx| {
                     use crate::state::WindowHost as _;
                     let _ = s.route(&wkey_cb, |w| {
-                        w.select_buffer_range(focus_off..focus_off, false);
+                        if let Some(at) = resolve_block_offset(w, block_index, rel_off) {
+                            w.select_buffer_range(at..at, false);
+                        }
                     });
                     tx.focus(EDITOR_KEY, false);
                 });

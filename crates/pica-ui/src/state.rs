@@ -2669,6 +2669,13 @@ impl WindowViewMut<'_> {
         if !policy.is_rendered() {
             self.window.media_player_focus_index = None;
         }
+        if policy.is_read_only() || !policy.is_rendered() {
+            self.window.sub.table_menu.close();
+            self.window.sub.table_menu.table_range = None;
+            self.window.sub.table_menu.active_cell = None;
+        } else {
+            self.sync_table_menu(id);
+        }
         if let Some(dock_pane) = self.window.sub.dock.active_mut() {
             dock_pane.projections.insert(id, policy);
         }

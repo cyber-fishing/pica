@@ -361,6 +361,7 @@ impl<F: FoldSource> Flattener<'_, F> {
             class: TokenClass::Marker,
             link: None,
             line_ending: true,
+            footnote_node_start: None,
         };
         self.record(ending, LeafKind::Blank, Body::Spans(vec![span]));
     }
@@ -486,6 +487,7 @@ impl<F: FoldSource> Flattener<'_, F> {
                 class: TokenClass::Marker,
                 link: None,
                 line_ending: token.kind() == TokenKind::LineEnding,
+                footnote_node_start: None,
             })
             .collect()
     }

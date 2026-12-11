@@ -358,6 +358,12 @@ impl TableMenuState {
 
     /// Synchronizes active table/cell tracking with `pane`'s primary caret.
     pub(crate) fn sync_from_pane(&mut self, document: &DocumentSession, pane: &PaneState) {
+        if pane.projection().is_read_only() || !pane.projection().is_rendered() {
+            self.table_range = None;
+            self.active_cell = None;
+            self.close();
+            return;
+        }
         let primary = pane.selections().primary();
         if primary.anchor != primary.head {
             self.close();
@@ -1311,7 +1317,7 @@ fn build_cell<S: 'static>(
             }
         }
         if let Some(open_def) = &callbacks.on_open_definition {
-            let mut fn_idx = 0_usize;
+            let mut fn_groups: Vec<Range<usize>> = Vec::new();
             for cs in cell_spans {
                 if !cs.style.contains(RunStyle::FOOTNOTE_REF) || cs.range.end > value.len() {
                     continue;
@@ -1322,7 +1328,23 @@ fn build_cell<S: 'static>(
                 {
                     continue;
                 }
-                let raw = &value[cs.range.clone()];
+                let raw_piece = &value[cs.range.clone()];
+                let should_merge = fn_groups.last().is_some_and(|last_r| {
+                    if last_r.end != cs.range.start {
+                        return false;
+                    }
+                    let last_trimmed = value[last_r.clone()].trim();
+                    let last_closed = last_trimmed.starts_with("[^") && last_trimmed.ends_with(']');
+                    !last_closed && !raw_piece.starts_with("[^")
+                });
+                if should_merge && let Some(last_r) = fn_groups.last_mut() {
+                    last_r.end = cs.range.end;
+                } else {
+                    fn_groups.push(cs.range.clone());
+                }
+            }
+            for (fn_idx, fn_range) in fn_groups.into_iter().enumerate() {
+                let raw = &value[fn_range.clone()];
                 let id = raw
                     .trim()
                     .strip_prefix("[^")
@@ -1340,7 +1362,6 @@ fn build_cell<S: 'static>(
                     "footnote-ref-{}-r{row_idx}-c{col_idx}-{fn_idx}",
                     model.element_key()
                 );
-                fn_idx += 1;
                 let cb = Rc::clone(open_def);
                 let (w, h, baseline, pill) = crate::definitions::footnote_chip_widget(
                     anchor_key,
@@ -1352,7 +1373,7 @@ fn build_cell<S: 'static>(
                     theme,
                     move |s, pop, tx| cb(s, pop, tx),
                 );
-                ready_widgets.push((cs.range.clone(), w, h, baseline, pill));
+                ready_widgets.push((fn_range, w, h, baseline, pill));
             }
         }
         ready_widgets.sort_by_key(|(r, ..)| r.start);

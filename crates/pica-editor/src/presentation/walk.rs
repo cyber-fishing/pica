@@ -21,6 +21,9 @@ pub(super) struct Span {
     pub(super) link: Option<Rc<LinkTarget>>,
     /// The span is one line ending.
     pub(super) line_ending: bool,
+    /// Start offset of the enclosing `SyntaxKind::FootnoteRef` CST node, if any,
+    /// so adjacent footnote references (`[^a][^b]`) never merge into one run.
+    pub(super) footnote_node_start: Option<BufferOffset>,
 }
 
 /// What the elements below a node inherit.
@@ -29,6 +32,7 @@ struct Ctx {
     style: RunStyle,
     class: TokenClass,
     link: Option<Rc<LinkTarget>>,
+    footnote_node_start: Option<BufferOffset>,
 }
 
 /// How a leaf is walked.
@@ -49,6 +53,7 @@ impl Walk<'_> {
             style: self.base,
             class: TokenClass::Text,
             link: None,
+            footnote_node_start: None,
         };
         let mut stack: Vec<(RedElement, Ctx)> = roots
             .into_iter()
@@ -67,6 +72,7 @@ impl Walk<'_> {
                             class: ctx.class,
                             link: ctx.link,
                             line_ending: token.kind() == TokenKind::LineEnding,
+                            footnote_node_start: ctx.footnote_node_start,
                         });
                     }
                 }
@@ -87,6 +93,9 @@ impl Walk<'_> {
             SyntaxKind::Link | SyntaxKind::Image | SyntaxKind::Autolink
         ) {
             inner.link = Some(Rc::new(link_target(self.text, self.syntax, node)));
+        }
+        if kind == SyntaxKind::FootnoteRef {
+            inner.footnote_node_start = Some(node.range().start);
         }
         let children: Vec<RedElement> = if kind == SyntaxKind::InlineContent && self.resolve_inline
         {

@@ -448,13 +448,17 @@ pub(super) fn render_semantic_block(
             } = &leaf.kind
             && is_mermaid_language(lang)
         {
-            let (code, _) =
-                extract_fenced_code_body_with_start(ctx.document.text(), &leaf.content_range);
+            let code = extract_code_body_text(ctx.document, block.index, leaf);
             let dkey = format!("mermaid-{:?}-{}", ctx.id, leaf.content_range.start.get());
             let zkey = dkey.clone();
             let wkey_z = ctx.window_key.to_owned();
             let current_zoom = ctx.state.window.sub.mermaid_zoom.get(&dkey);
-            let click_at = leaf.content_range.start;
+            let blk_idx = block.index;
+            let rel_off = leaf
+                .content_range
+                .start
+                .get()
+                .saturating_sub(block.range.start.get());
             let export_cap_key = format!("{dkey}-capture");
             let export_wkey = ctx.window_key.to_owned();
             let export_name = format!("diagram-{}.png", block.index + 1);
@@ -479,7 +483,11 @@ pub(super) fn render_semantic_block(
                     },
                     move |s, tx| {
                         let k = WorkbenchState::event_key(tx).to_owned();
-                        s.route(&k, |w| w.select_buffer_range(click_at..click_at, false));
+                        s.route(&k, |w| {
+                            if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
+                                w.select_buffer_range(at..at, false);
+                            }
+                        });
                         tx.focus(EDITOR_KEY, false);
                     },
                     move |_s, tx| {
@@ -535,7 +543,7 @@ pub(super) fn render_semantic_block(
                     &proj_runs,
                     ctx.document.revision(),
                 );
-                let callbacks = make_table_callbacks(ctx.window_key);
+                let callbacks = make_table_callbacks(ctx.window_key, ctx.id);
                 let table_math =
                     ctx.math_enabled
                         .then_some(crate::rich_islands::TableMathContext {
@@ -568,16 +576,15 @@ pub(super) fn render_semantic_block(
             }
         }
 
-        // Tree-sitter fenced-code highlight spans (when enabled & ready), anchored at
-        // the exact buffer offset right after the opening fence line.
+        // Tree-sitter fenced-code highlight spans (when enabled & ready), using the
+        // CST `CodeBody` + projected non-SYNTAX runs so quote/list container prefixes
+        // and closing fences are excluded and scopes map back segment-by-segment.
         let code_highlights: Option<Vec<(Range<BufferOffset>, Color)>> = if ctx.highlight_enabled
             && let LeafKind::CodeBlock {
                 language: Some(lang),
             } = &leaf.kind
         {
-            let (code, body_start) =
-                extract_fenced_code_body_with_start(ctx.document.text(), &leaf.content_range);
-            CodeSource::from_plain(&code, body_start).and_then(|src| {
+            extract_fenced_code_source(ctx.document, block.index, leaf).and_then(|src| {
                 let (_, slot) =
                     ctx.host
                         .app
@@ -678,20 +685,19 @@ pub(super) fn render_semantic_block(
             } else {
                 Vec::new()
             };
-        if is_live {
-            let mut fn_groups: Vec<(Range<BufferOffset>, String)> = Vec::new();
-            for r in &leaf.runs {
-                if r.style.contains(RunStyle::FOOTNOTE_REF) {
-                    if let Some((last_r, last_txt)) = fn_groups.last_mut()
-                        && last_r.end == r.range.start
-                    {
-                        last_r.end = r.range.end;
-                        last_txt.push_str(&r.text);
-                    } else {
-                        fn_groups.push((r.range.clone(), r.text.clone()));
-                    }
-                }
-            }
+        if is_live
+            && leaf
+                .runs
+                .iter()
+                .any(|r| r.style.contains(RunStyle::FOOTNOTE_REF))
+        {
+            let cst_fn_ranges = footnote_ref_node_ranges(
+                ctx.document.syntax(),
+                ctx.document.text(),
+                block.index,
+                &leaf.range,
+            );
+            let fn_groups = group_footnote_ref_runs(&leaf.runs, &cst_fn_ranges);
             for (fn_idx, (fn_range, fn_raw)) in fn_groups.into_iter().enumerate() {
                 if !ctx.policy.is_read_only() && range_touches_reveal(&fn_range, ctx.reveal) {
                     continue;
@@ -714,6 +720,7 @@ pub(super) fn render_semantic_block(
                     ctx.key_prefix, block.index, leaf.index
                 );
                 let wkey_fn = ctx.window_key.to_owned();
+                let doc_id_fn = ctx.id;
                 let (w, h, baseline, pill) =
                     crate::definitions::footnote_chip_widget::<WorkbenchState>(
                         anchor_key,
@@ -724,9 +731,7 @@ pub(super) fn render_semantic_block(
                         host_font_sz,
                         theme,
                         move |s, pop, _| {
-                            if let Some(w) = s.windows.get_mut(&wkey_fn) {
-                                toggle_definition_popover(&mut w.sub.definition_popover, pop);
-                            }
+                            open_definition_popover(s, &wkey_fn, doc_id_fn, pop);
                         },
                     );
                 inline_replacements.push((fn_range, w, h, baseline, pill));
@@ -762,7 +767,13 @@ pub(super) fn render_semantic_block(
             && !leaf_revealed
             && matches!(leaf.kind, LeafKind::Paragraph)
             && (!ctx.glossary.entries.is_empty() || !ctx.glossary.term_refs.is_empty()))
-        .then_some((ctx.glossary, block.index, ctx.key_prefix, ctx.window_key));
+        .then_some((
+            ctx.glossary,
+            ctx.id,
+            block.index,
+            ctx.key_prefix,
+            ctx.window_key,
+        ));
 
         let custom_inline_for_leaf = (is_live
             && !leaf_revealed
@@ -854,8 +865,7 @@ pub(super) fn render_semantic_block(
             }
         } else {
             let code_copy_info = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
-                let (code_body, _) =
-                    extract_fenced_code_body_with_start(ctx.document.text(), &leaf.content_range);
+                let code_body = extract_code_body_text(ctx.document, block.index, leaf);
                 let copied = ctx
                     .state
                     .window
@@ -870,6 +880,7 @@ pub(super) fn render_semantic_block(
             let mut base = leaf_element(
                 ctx.key_prefix,
                 block.index,
+                block.range.start,
                 leaf,
                 display,
                 theme,
@@ -1865,6 +1876,145 @@ pub(super) fn leaf_touches_reveal(
             sel.start < leaf_range.end && sel.end > leaf_range.start
         }
     })
+}
+
+/// Collects all CST `SyntaxKind::FootnoteRef` node ranges inside `leaf_range`
+/// beneath top-level block `block_index`.
+pub(crate) fn footnote_ref_node_ranges(
+    syntax: &pica_markdown::SyntaxTree,
+    text: &pica_buffer::Rope,
+    block_index: usize,
+    leaf_range: &Range<BufferOffset>,
+) -> Vec<Range<BufferOffset>> {
+    let Some(block) = syntax.top_level_block(block_index) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut stack = vec![block];
+    while let Some(node) = stack.pop() {
+        let range = node.range();
+        if range.end <= leaf_range.start || range.start >= leaf_range.end {
+            continue;
+        }
+        match node.kind() {
+            pica_markdown::SyntaxKind::FootnoteRef => {
+                if range.start >= leaf_range.start && range.end <= leaf_range.end {
+                    out.push(range);
+                }
+            }
+            pica_markdown::SyntaxKind::InlineContent => {
+                let resolved = syntax.inline(text, &node);
+                let mut children: Vec<_> = resolved.child_nodes().collect();
+                stack.extend(children.drain(..).rev());
+            }
+            pica_markdown::SyntaxKind::FencedCodeBlock
+            | pica_markdown::SyntaxKind::IndentedCodeBlock
+            | pica_markdown::SyntaxKind::MathBlock
+            | pica_markdown::SyntaxKind::HtmlBlock
+            | pica_markdown::SyntaxKind::Frontmatter
+            | pica_markdown::SyntaxKind::CodeSpan
+            | pica_markdown::SyntaxKind::InlineMath
+            | pica_markdown::SyntaxKind::InlineHtml
+            | pica_markdown::SyntaxKind::Autolink => {}
+            _ => {
+                let mut children: Vec<_> = node.child_nodes().collect();
+                stack.extend(children.drain(..).rev());
+            }
+        }
+    }
+    out.sort_by_key(|r| r.start);
+    out
+}
+
+/// Groups contiguous `FOOTNOTE_REF` runs that belong to the same CST
+/// `SyntaxKind::FootnoteRef` token while keeping adjacent references
+/// (`[^a][^b]`) strictly separate.
+pub(crate) fn group_footnote_ref_runs(
+    runs: &[TextRun],
+    cst_ranges: &[Range<BufferOffset>],
+) -> Vec<(Range<BufferOffset>, String)> {
+    let enclosing_cst = |range: &Range<BufferOffset>| -> Option<usize> {
+        let idx = cst_ranges.partition_point(|n| n.end <= range.start);
+        cst_ranges
+            .get(idx)
+            .filter(|n| range.start >= n.start && range.end <= n.end)
+            .map(|_| idx)
+    };
+    let mut groups: Vec<(Option<usize>, Range<BufferOffset>, String)> = Vec::new();
+    for r in runs {
+        if !r.style.contains(RunStyle::FOOTNOTE_REF) {
+            continue;
+        }
+        let node_id = enclosing_cst(&r.range);
+        let should_merge = groups.last().is_some_and(|(last_id, last_r, last_txt)| {
+            if last_r.end != r.range.start {
+                return false;
+            }
+            match (last_id, node_id) {
+                (Some(a), Some(b)) => *a == b,
+                (None, None) => {
+                    let trimmed = last_txt.trim();
+                    let last_closed = trimmed.starts_with("[^") && trimmed.ends_with(']');
+                    !last_closed && !r.text.starts_with("[^")
+                }
+                _ => false,
+            }
+        });
+        if should_merge && let Some((_, last_r, last_txt)) = groups.last_mut() {
+            last_r.end = r.range.end;
+            last_txt.push_str(&r.text);
+        } else {
+            groups.push((node_id, r.range.clone(), r.text.clone()));
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(_, range, raw)| (range, raw))
+        .collect()
+}
+
+/// Extracts a segmented [`CodeSource`] for Tree-sitter highlighting from the CST
+/// `CodeBody` node and `leaf`'s projected runs so container prefixes (`> `, list
+/// indents) and closing fences are excluded and scopes map back accurately.
+pub(super) fn extract_fenced_code_source(
+    document: &pica_editor::DocumentSession,
+    block_index: usize,
+    leaf: &LeafSnapshot,
+) -> Option<CodeSource> {
+    let block_node = document.syntax().top_level_block(block_index)?;
+    let body = code_body_range_in(&block_node, &leaf.content_range)
+        .or_else(|| code_body_range_in(&block_node, &leaf.range))?;
+    CodeSource::from_styled_ranges(
+        document.text(),
+        &body,
+        leaf.runs.iter().map(|r| (r.range.clone(), r.style)),
+    )
+}
+
+/// Extracts container-stripped code body text for Mermaid rendering and the
+/// code-block Copy button without enforcing Tree-sitter's per-line size limit.
+pub(super) fn extract_code_body_text(
+    document: &pica_editor::DocumentSession,
+    block_index: usize,
+    leaf: &LeafSnapshot,
+) -> String {
+    if let Some(block_node) = document.syntax().top_level_block(block_index)
+        && let Some(body) = code_body_range_in(&block_node, &leaf.content_range)
+            .or_else(|| code_body_range_in(&block_node, &leaf.range))
+    {
+        let mut content = String::new();
+        for run in &leaf.runs {
+            if !run.style.contains(RunStyle::CODE) || run.style.contains(RunStyle::SYNTAX) {
+                continue;
+            }
+            let buf = run.range.start.max(body.start)..run.range.end.min(body.end);
+            if buf.start < buf.end {
+                content.push_str(&document.text().slice(buf));
+            }
+        }
+        return content.trim_end_matches(['\r', '\n']).to_owned();
+    }
+    extract_fenced_code_body_with_start(document.text(), &leaf.content_range).0
 }
 
 pub(super) fn extract_fenced_code_body_with_start(
