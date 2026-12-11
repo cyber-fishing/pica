@@ -73,6 +73,20 @@ pub(crate) struct Materializer {
     budget: Budget,
 }
 
+pub(crate) fn canonical_workspace_dirs(
+    document_dir: &Path,
+    resource_root: &Path,
+) -> Result<(PathBuf, PathBuf), ExportError> {
+    let base = canonical_directory(document_dir, "document directory")?;
+    let root = canonical_directory(resource_root, "workspace root")?;
+    if !base.starts_with(&root) {
+        return Err(ExportError::invalid_argument(
+            "the document is not inside the workspace root",
+        ));
+    }
+    Ok((base, root))
+}
+
 fn canonical_directory(path: &Path, what: &str) -> Result<PathBuf, ExportError> {
     let real = path
         .canonicalize()
@@ -124,13 +138,7 @@ impl Materializer {
         elements: bool,
         budget: Budget,
     ) -> Result<Self, ExportError> {
-        let base = canonical_directory(document_dir, "document directory")?;
-        let root = canonical_directory(root, "workspace root")?;
-        if !base.starts_with(&root) {
-            return Err(ExportError::invalid_argument(
-                "the document is not inside the workspace root",
-            ));
-        }
+        let (base, root) = canonical_workspace_dirs(document_dir, root)?;
         Ok(Self {
             base,
             root,

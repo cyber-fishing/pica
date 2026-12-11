@@ -28,8 +28,8 @@ mod site;
 pub mod testing;
 
 pub use assets::{
-    ExportTheme, PreparedExport, prepare_export, prepare_export_with_custom_syntax,
-    prepare_export_with_glossary,
+    ExportTheme, PrepareOptions, PreparedExport, prepare_export, prepare_export_with_custom_syntax,
+    prepare_export_with_glossary, prepare_export_with_options,
 };
 pub use ast::{
     AstOptions, GlossaryExportMode, ImagePolicy, MermaidPolicy, PandocDocument, RawHtmlPolicy,

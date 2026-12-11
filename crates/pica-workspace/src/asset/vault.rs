@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::Read as _;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,12 +27,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::kind::AssetKind;
+use crate::cleanup::rel_forward_slash;
 use crate::error::WorkspaceError;
+use crate::link_scan::{collect_html_media_destinations, resolve_local_destination};
 use crate::path::WorkspacePath;
 use crate::resources::{collect_targets_cancellable, resolve_target};
 use crate::scan::ScanCancel;
 use crate::session::WorkspaceConfig;
-use crate::uri::decode_link_component_lossy;
 use crate::{atomic, sandbox, tree};
 
 /// Filename of the unique media provenance ledger inside the managed vault.
@@ -561,7 +562,7 @@ pub(crate) fn collect_workspace_media_references(
 
         // B. Raw HTML `<img src=... srcset=...>`, `<video>`, `<audio>`, `<source>`, `<object>`, `<embed>`
         //    found exclusively inside CST `HtmlBlock` / `InlineHtml` nodes.
-        for html_dest in collect_cst_html_media_destinations(&tree, &rope, source_text) {
+        for html_dest in collect_html_media_destinations(&tree, &rope, source_text) {
             if let Some(resolved) = resolve_local_destination(&note, &html_dest) {
                 refs.entry(resolved.as_str().to_owned())
                     .or_default()
@@ -631,153 +632,6 @@ fn collect_json_strings(value: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-/// Extracts `src="..."` / `poster="..."` attribute values exclusively from CST
-/// `HtmlBlock` and `InlineHtml` nodes (never scanning code blocks or plain text).
-fn collect_cst_html_media_destinations(
-    tree: &SyntaxTree,
-    rope: &Rope,
-    source_text: &str,
-) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop() {
-        match node.kind() {
-            SyntaxKind::HtmlBlock | SyntaxKind::InlineHtml => {
-                let r = node.range();
-                if let Some(raw) = source_text.get(r.start.get()..r.end.get()) {
-                    extract_html_media_attrs(raw, &mut out);
-                }
-            }
-            SyntaxKind::InlineContent => {
-                let resolved = tree.inline(rope, &node);
-                stack.extend(resolved.child_nodes());
-            }
-            SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock | SyntaxKind::CodeSpan => {}
-            _ => stack.extend(node.child_nodes()),
-        }
-    }
-    out
-}
-
-/// Minimal deterministic HTML attribute scanner for `src` and `poster` on
-/// `<img>`, `<video>`, `<audio>`, `<source>` tags inside already-parsed CST HTML nodes.
-fn extract_html_media_attrs(html: &str, out: &mut Vec<String>) {
-    let bytes = html.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'<' {
-            i += 1;
-            continue;
-        }
-        let Some(close_rel) = bytes[i..].iter().position(|&b| b == b'>') else {
-            break;
-        };
-        let tag = &html[i + 1..i + close_rel];
-        i += close_rel + 1;
-        let trimmed = tag.trim_start();
-        let tag_name: String = trimmed
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric())
-            .map(|c| c.to_ascii_lowercase())
-            .collect();
-        if !matches!(
-            tag_name.as_str(),
-            "img" | "video" | "audio" | "source" | "object" | "embed"
-        ) {
-            continue;
-        }
-        let rest = &trimmed[tag_name.len()..];
-        for attr in ["src", "poster", "data", "href"] {
-            if let Some(val) = find_html_attr(rest, attr) {
-                out.push(val);
-            }
-        }
-        if let Some(srcset) = find_html_attr(rest, "srcset") {
-            for descriptor in srcset.split(',') {
-                if let Some(url) = descriptor.split_whitespace().next()
-                    && !url.is_empty()
-                {
-                    out.push(url.to_owned());
-                }
-            }
-        }
-    }
-}
-
-fn find_html_attr(attrs: &str, name: &str) -> Option<String> {
-    let lower = attrs.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let needle = name.as_bytes();
-    let mut pos = 0;
-    while pos + needle.len() < bytes.len() {
-        let found = lower[pos..].find(name)?;
-        let start = pos + found;
-        let boundary_before = start == 0 || bytes[start - 1].is_ascii_whitespace();
-        let after = start + needle.len();
-        pos = after;
-        if !boundary_before {
-            continue;
-        }
-        let mut cursor = after;
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        if cursor >= bytes.len() || bytes[cursor] != b'=' {
-            continue;
-        }
-        cursor += 1;
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        if cursor >= bytes.len() {
-            return None;
-        }
-        let quote = bytes[cursor];
-        if quote == b'"' || quote == b'\'' {
-            let val_start = cursor + 1;
-            let end_rel = attrs[val_start..].find(quote as char)?;
-            return Some(attrs[val_start..val_start + end_rel].trim().to_owned());
-        }
-        let val_end = attrs[cursor..]
-            .find(|c: char| c.is_ascii_whitespace() || c == '/')
-            .map_or(attrs.len(), |off| cursor + off);
-        return Some(attrs[cursor..val_end].trim().to_owned());
-    }
-    None
-}
-
-fn resolve_local_destination(note: &WorkspacePath, destination: &str) -> Option<WorkspacePath> {
-    let stripped = destination.split(['#', '?']).next().unwrap_or("");
-    if stripped.is_empty()
-        || stripped.contains("://")
-        || stripped.starts_with("//")
-        || stripped.contains(['\\', '\0'])
-    {
-        return None;
-    }
-    let decoded = decode_link_component_lossy(stripped);
-    let (mut parts, rel) = if let Some(from_root) = decoded.strip_prefix('/') {
-        (Vec::new(), from_root)
-    } else {
-        let base: Vec<String> = note
-            .parent()
-            .map(|p| p.components().map(str::to_owned).collect())
-            .unwrap_or_default();
-        (base, decoded.as_str())
-    };
-    for component in Path::new(rel).components() {
-        match component {
-            Component::Normal(part) => parts.push(part.to_str()?.to_owned()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                parts.pop()?;
-            }
-            Component::RootDir | Component::Prefix(_) => return None,
-        }
-    }
-    (!parts.is_empty()).then(|| WorkspacePath::from_normalized(parts.join("/")))
-}
-
 fn collect_vault_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, u64, u64)>) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
@@ -814,14 +668,9 @@ fn collect_vault_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, 
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
-        let Ok(rel) = path.strip_prefix(root) else {
+        let Some(rel_str) = rel_forward_slash(root, &path) else {
             continue;
         };
-        let rel_str = rel
-            .components()
-            .map(|c| c.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
         out.push((rel_str, path, meta.len(), modified_secs));
     }
 }

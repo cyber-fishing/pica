@@ -21,6 +21,7 @@ mod glossary;
 mod import;
 mod inbox;
 mod index;
+pub mod link_scan;
 mod media;
 mod media_files;
 mod path;
@@ -57,9 +58,8 @@ pub use asset::{
     MAX_ASSET_DIMENSION, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, MEDIA_LEDGER_FILE,
     MediaCollectPlan, MediaCollectReport, MediaGcReport, MediaVaultReport, RewrittenOpenNote,
     ScatteredMediaItem, StoredAsset, VaultAssetStatus, VaultKindStats, collect_scattered_media,
-    collect_scattered_media_with_progress, finalize_collected_originals,
-    finalize_collected_originals_with_protected, gc_media_vault, is_importable_media_path,
-    plan_media_collection, scan_media_vault,
+    collect_scattered_media_with_progress, finalize_collected_originals_with_protected,
+    gc_media_vault, is_importable_media_path, plan_media_collection, scan_media_vault,
 };
 pub use changes::FileChanges;
 pub use cleanup::{EmptyDirsPlan, EmptyDirsReport, prune_empty_dirs, scan_empty_dirs};
@@ -80,11 +80,11 @@ pub use glossary::{
 pub use import::{ImportOutcome, ImportPlan, ImportRequest, MAX_IMPORT_BYTES, MAX_IMPORT_ENTRIES};
 pub use inbox::{
     NoteMigrationReport, default_inbox_dir, extract_markdown_headings, extract_markdown_preview,
-    extract_markdown_title, migrate_note_to_workspace, migrate_note_to_workspace_with_options,
-    next_quick_note_filename, resolve_inbox_dir, suggest_note_filename, unique_target_rel_path,
+    extract_markdown_title, migrate_note_to_workspace_with_options, next_quick_note_filename,
+    resolve_inbox_dir, suggest_note_filename, unique_target_rel_path,
 };
 pub use index::{IndexedDocument, LinkStatus, WorkspaceIndex, WorkspaceLink};
-pub use media::{MediaProbeError, MediaProber, ResolvedMedia};
+pub use media::{MediaProbeError, MediaProber, ResolvedMedia, sniff_image_header};
 pub use media_files::MediaFiles;
 pub use path::{WorkspacePath, markdown_name_parts};
 pub use publish_state::{MAX_PUBLISH_STATE_BYTES, PUBLISH_STATE_DIR, PUBLISH_STATE_FILE};

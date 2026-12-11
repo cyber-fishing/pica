@@ -12,8 +12,11 @@ use std::path::{Path, PathBuf};
 
 use pica_buffer::{BufferOffset, Rope, TextSource};
 use pica_markdown::cst::{child_of_kind, link_target, text_without_prefixes};
-use pica_markdown::{OutlineItem, RedElement, RedNode, SyntaxKind, SyntaxTree, outline};
-use pica_workspace::WorkspacePath;
+use pica_markdown::{
+    OutlineItem, RedElement, RedNode, SyntaxKind, SyntaxTree, outline, scan_html_img_tags,
+};
+use pica_workspace::uri::decode_link_component_lossy;
+use pica_workspace::{WorkspacePath, sniff_image_header};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -500,12 +503,13 @@ fn collect_images_in_node(
         SyntaxKind::InlineHtml | SyntaxKind::HtmlBlock => {
             let raw = text.slice(effective.range()).to_string();
             let base = effective.range().start.get();
-            for (rel_start, rel_end, src, alt, title) in scan_html_img_tags(&raw) {
+            for tag in scan_html_img_tags(&raw) {
                 out.push(RawImageRef {
-                    range: BufferOffset::new(base + rel_start)..BufferOffset::new(base + rel_end),
-                    alt,
-                    title,
-                    src,
+                    range: BufferOffset::new(base + tag.tag_range.start)
+                        ..BufferOffset::new(base + tag.tag_range.end),
+                    alt: tag.alt,
+                    title: tag.title,
+                    src: tag.src,
                 });
             }
             return;
@@ -522,121 +526,6 @@ fn collect_images_in_node(
             collect_images_in_node(text, syntax, &child_node, clip, out);
         }
     }
-}
-
-/// Scans an HTML fragment (inline tag or `HtmlBlock`) for `<img ...>` elements in
-/// ascending byte order without regex, returning `(rel_start, rel_end, src, alt, title)`.
-fn scan_html_img_tags(raw: &str) -> Vec<(usize, usize, String, String, Option<String>)> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'<' {
-            let start = i;
-            i += 1;
-            let mut in_quote: Option<u8> = None;
-            while i < bytes.len() {
-                let b = bytes[i];
-                if let Some(q) = in_quote {
-                    if b == q {
-                        in_quote = None;
-                    }
-                } else if b == b'"' || b == b'\'' {
-                    in_quote = Some(b);
-                } else if b == b'>' {
-                    let end = i + 1;
-                    if let Some((src, alt, title)) = parse_html_img_tag(&raw[start..end]) {
-                        out.push((start, end, src, alt, title));
-                    }
-                    i = end;
-                    break;
-                }
-                i += 1;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-/// Parses an HTML `<img ...>` tag without regex, returning `(src, alt, title)`.
-fn parse_html_img_tag(raw: &str) -> Option<(String, String, Option<String>)> {
-    let trimmed = raw.trim();
-    if !trimmed.starts_with('<') || !trimmed.ends_with('>') {
-        return None;
-    }
-    let inner = trimmed[1..trimmed.len() - 1].trim();
-    let rest = inner
-        .get(..3)
-        .filter(|prefix| prefix.eq_ignore_ascii_case("img"))
-        .and_then(|_| inner.get(3..))?;
-    if !rest.is_empty() && !rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '/') {
-        return None;
-    }
-    let bytes = rest.as_bytes();
-    let mut i = 0;
-    let mut src = None;
-    let mut alt = String::new();
-    let mut title = None;
-
-    while i < bytes.len() {
-        while i < bytes.len() && (bytes[i].is_ascii_whitespace() || bytes[i] == b'/') {
-            i += 1;
-        }
-        let name_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'/'
-        {
-            i += 1;
-        }
-        if i == name_start {
-            break;
-        }
-        let attr_name = &rest[name_start..i];
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let value = if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let quote = bytes[i];
-            i += 1;
-            let val_start = i;
-            while i < bytes.len() && bytes[i] != quote {
-                i += 1;
-            }
-            let val = &rest[val_start..i];
-            if i < bytes.len() {
-                i += 1;
-            }
-            val
-        } else {
-            let val_start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' {
-                i += 1;
-            }
-            &rest[val_start..i]
-        };
-        if attr_name.eq_ignore_ascii_case("src") && !value.is_empty() {
-            src = Some(value.to_owned());
-        } else if attr_name.eq_ignore_ascii_case("alt") {
-            alt = value.to_owned();
-        } else if attr_name.eq_ignore_ascii_case("title") && !value.is_empty() {
-            title = Some(value.to_owned());
-        }
-    }
-    src.map(|s| (s, alt, title))
 }
 
 fn is_external_uri(src: &str) -> bool {
@@ -658,7 +547,7 @@ fn resolve_sandboxed_image(
     if cleaned.is_empty() {
         return Err(false);
     }
-    let decoded = percent_decode_path(cleaned);
+    let decoded = decode_link_component_lossy(cleaned);
     let candidate = if let Some(rel) = decoded.strip_prefix('/') {
         workspace_root.join(rel)
     } else {
@@ -684,34 +573,6 @@ fn resolve_sandboxed_image(
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|_| cleaned.to_owned());
     Ok((canonical_target, rel))
-}
-
-fn percent_decode_path(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        out.push(bytes[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| raw.to_owned())
-}
-
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 fn inspect_image_json(
@@ -803,120 +664,6 @@ fn inspect_image_json(
     Value::Object(obj)
 }
 
-/// Fast pure-Rust header-only MIME + pixel dimension sniffer (no bitmap decoding).
-fn sniff_image_header(bytes: &[u8], path: &Path) -> (Option<&'static str>, Option<(u32, u32)>) {
-    // PNG: 8-byte signature + IHDR chunk (width @ 16..20, height @ 20..24)
-    if bytes.len() >= 24 && bytes[0..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
-        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
-        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
-        return (Some("image/png"), Some((w, h)));
-    }
-    // GIF: "GIF87a" or "GIF89a" (width @ 6..8, height @ 8..10 LE)
-    if bytes.len() >= 10 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
-        let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
-        let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
-        return (Some("image/gif"), Some((w, h)));
-    }
-    // BMP: "BM" (width @ 18..22, height @ 22..26 signed LE)
-    if bytes.len() >= 26 && &bytes[0..2] == b"BM" {
-        let w = i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs();
-        let h = i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs();
-        return (Some("image/bmp"), Some((w, h)));
-    }
-    // WebP: "RIFF" ... "WEBP"
-    if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        let dims = match &bytes[12..16] {
-            b"VP8X" => {
-                let w = 1
-                    + (u32::from(bytes[24])
-                        | (u32::from(bytes[25]) << 8)
-                        | (u32::from(bytes[26]) << 16));
-                let h = 1
-                    + (u32::from(bytes[27])
-                        | (u32::from(bytes[28]) << 8)
-                        | (u32::from(bytes[29]) << 16));
-                Some((w, h))
-            }
-            b"VP8 " if bytes.len() >= 30 => {
-                let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
-                let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
-                Some((w, h))
-            }
-            b"VP8L" if bytes.len() >= 25 => {
-                let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
-                let w = (bits & 0x3FFF) + 1;
-                let h = ((bits >> 14) & 0x3FFF) + 1;
-                Some((w, h))
-            }
-            _ => None,
-        };
-        return (Some("image/webp"), dims);
-    }
-    // JPEG: SOI (FF D8) + walk markers to SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
-    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
-        let mut i = 2;
-        while i + 3 < bytes.len() {
-            if bytes[i] != 0xFF {
-                i += 1;
-                continue;
-            }
-            while i < bytes.len() && bytes[i] == 0xFF {
-                i += 1;
-            }
-            if i >= bytes.len() {
-                break;
-            }
-            let marker = bytes[i];
-            i += 1;
-            if marker == 0xD9 || marker == 0xDA {
-                break;
-            }
-            if matches!(marker, 0x01 | 0xD0..=0xD7) {
-                continue;
-            }
-            if i + 2 > bytes.len() {
-                break;
-            }
-            let seg_len = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
-            if seg_len < 2 || i + seg_len > bytes.len() {
-                break;
-            }
-            let is_sof = matches!(
-                marker,
-                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
-            );
-            if is_sof && seg_len >= 7 {
-                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
-                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
-                return (Some("image/jpeg"), Some((w, h)));
-            }
-            i += seg_len;
-        }
-        return (Some("image/jpeg"), None);
-    }
-    // SVG text detection
-    if let Ok(head) = std::str::from_utf8(bytes) {
-        let trimmed = head.trim_start_matches('\u{feff}').trim_start();
-        if trimmed.starts_with("<svg") || trimmed.contains("<svg") {
-            return (Some("image/svg+xml"), None);
-        }
-    }
-    // Extension fallback
-    let ext_mime = path.extension().and_then(|e| e.to_str()).and_then(|e| {
-        match e.to_ascii_lowercase().as_str() {
-            "png" => Some("image/png"),
-            "jpg" | "jpeg" => Some("image/jpeg"),
-            "gif" => Some("image/gif"),
-            "webp" => Some("image/webp"),
-            "bmp" => Some("image/bmp"),
-            "svg" => Some("image/svg+xml"),
-            "avif" => Some("image/avif"),
-            _ => None,
-        }
-    });
-    (ext_mime, None)
-}
-
 /// Pure-Rust RFC 4648 base64 encoder.
 fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -966,20 +713,17 @@ fn line_bytes(text: &Rope, lines: &LineRange) -> Range<BufferOffset> {
 
 #[cfg(test)]
 mod utf8_tests {
-    use super::parse_html_img_tag;
+    use pica_markdown::scan_html_img_tags;
 
     #[test]
-    fn parse_html_img_tag_handles_multibyte_utf8_and_mixed_case_safely() {
-        assert_eq!(parse_html_img_tag("<a中>"), None);
-        assert_eq!(parse_html_img_tag("<中>"), None);
-        assert_eq!(parse_html_img_tag("<img中>"), None);
-        assert_eq!(
-            parse_html_img_tag("<ImG src=\"pic.png\" alt=\"图\" title='标题'>"),
-            Some((
-                "pic.png".to_owned(),
-                "图".to_owned(),
-                Some("标题".to_owned())
-            ))
-        );
+    fn scan_html_img_tags_handles_multibyte_utf8_and_mixed_case_safely() {
+        assert!(scan_html_img_tags("<a中>").is_empty());
+        assert!(scan_html_img_tags("<中>").is_empty());
+        assert!(scan_html_img_tags("<img中>").is_empty());
+        let tags = scan_html_img_tags("<ImG src=\"pic.png\" alt=\"图\" title='标题'>");
+        assert_eq!(tags.len(), 1);
+        assert_eq!(tags[0].src, "pic.png");
+        assert_eq!(tags[0].alt, "图");
+        assert_eq!(tags[0].title.as_deref(), Some("标题"));
     }
 }

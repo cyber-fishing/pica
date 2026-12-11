@@ -372,20 +372,12 @@ pub(crate) fn prepare_portable(
     stage: Option<&Path>,
 ) -> Result<PreparedPortable, ExportError> {
     budget.check()?;
-    let degraded_storage: Option<(Rope, SyntaxTree)> = input
-        .custom_syntax
-        .filter(|rules| rules.has_enabled_rules())
-        .map(|rules| {
-            let degraded = pica_markdown::degrade_markdown_for_export(
-                input.tree,
-                input.source,
-                rules,
-                crate::assets::degrade_target_for_format(input.format),
-            );
-            let rope = Rope::from(degraded.as_str());
-            let tree = SyntaxTree::parse(&rope, input.tree.dialect());
-            (rope, tree)
-        });
+    let degraded_storage = crate::assets::degrade_if_enabled(
+        input.tree,
+        input.source,
+        input.custom_syntax,
+        crate::assets::degrade_target_for_format(input.format),
+    );
     let (tree, source) = match &degraded_storage {
         Some((rope, tree)) => (tree, rope),
         None => (input.tree, input.source),
@@ -499,17 +491,7 @@ impl ExportJob {
     ) -> Result<ExportReport, ExportError> {
         validate_file_name(target.file_name)?;
         ensure_free(&self.output)?;
-        let parent = self
-            .output
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        mark_process_start();
-        sweep_stale_staging(parent, &is_export_staging);
-        let stage = tempfile::Builder::new()
-            .prefix(STAGING_PREFIX)
-            .tempdir_in(parent)
-            .map_err(|error| ExportError::io("creating the staging directory", error))?;
+        let stage = create_staging_dir(&self.output, false)?;
         progress(ExportStage::Preparing);
         let prepared = prepare_portable(
             &PortableInput {
@@ -566,6 +548,28 @@ pub(crate) struct PortableTarget<'a> {
     pub resource_root: &'a Path,
 }
 
+/// Creates a staging directory beside `output` after sweeping stale staging
+/// directories left by crashed processes.
+pub(crate) fn create_staging_dir(
+    output: &Path,
+    create_parent: bool,
+) -> Result<TempDir, ExportError> {
+    let parent = output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    if create_parent {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| ExportError::io("creating output parent directory", error))?;
+    }
+    mark_process_start();
+    sweep_stale_staging(parent, &is_export_staging);
+    tempfile::Builder::new()
+        .prefix(STAGING_PREFIX)
+        .tempdir_in(parent)
+        .map_err(|error| ExportError::io("creating the staging directory", error))
+}
+
 /// A staging directory this module creates next to an output: the prefix plus
 /// the six random characters `tempfile` appends.
 pub(crate) fn is_export_staging(name: &str) -> bool {
@@ -575,7 +579,7 @@ pub(crate) fn is_export_staging(name: &str) -> bool {
 }
 
 /// A plain, single-component file name.
-fn validate_file_name(name: &str) -> Result<(), ExportError> {
+pub(crate) fn validate_file_name(name: &str) -> Result<(), ExportError> {
     let plain = !name.is_empty()
         && name.len() <= 255
         && !name.contains(['/', '\\', '\0'])

@@ -34,6 +34,7 @@
 
 mod images;
 mod markup;
+mod media;
 mod policy;
 mod values;
 
@@ -45,6 +46,10 @@ use serde::Serialize;
 
 pub use images::rewrite_html_images;
 use markup::{Markup, Memo, Tag, find_end_tag, is_html_whitespace, parse_markup};
+pub use media::{
+    HtmlImageTag, HtmlMediaAttr, scan_html_img_tags, scan_html_media_attrs,
+    scan_html_media_references,
+};
 use policy::{attribute_issue, is_allowed_tag};
 pub use values::is_safe_url;
 

@@ -113,6 +113,34 @@ pub(crate) fn degrade_target_for_format(format: ExportFormat) -> ExportDegradeTa
     }
 }
 
+/// Degrades active custom syntax rules into a fresh `(Rope, SyntaxTree)` when
+/// any rules are enabled, returning `None` otherwise so callers avoid cloning.
+pub(crate) fn degrade_if_enabled(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    custom_syntax: Option<&CustomSyntaxRuleSet>,
+    target: ExportDegradeTarget,
+) -> Option<(pica_buffer::Rope, SyntaxTree)> {
+    let rules = custom_syntax.filter(|r| r.has_enabled_rules())?;
+    let degraded = degrade_markdown_for_export(tree, source, rules, target);
+    let rope = pica_buffer::Rope::from(degraded.as_str());
+    let parsed = SyntaxTree::parse(&rope, tree.dialect());
+    Some((rope, parsed))
+}
+
+/// Optional parameters customizing [`prepare_export_with_options`].
+#[derive(Clone, Debug, Default)]
+pub struct PrepareOptions<'a> {
+    /// Active custom syntax rules degraded into standard Markdown before AST
+    /// conversion.
+    pub custom_syntax: Option<&'a CustomSyntaxRuleSet>,
+    /// Optional workspace/global glossary vault entries merged with document
+    /// glossary definitions.
+    pub workspace_glossary: &'a [GlossaryEntry],
+    /// How glossary references are rendered in the exported AST.
+    pub glossary_mode: GlossaryExportMode,
+}
+
 /// Converts one CST and materializes all resources Pandoc may read.
 ///
 /// Mermaid uses SVG for HTML and EPUB, and a 2× PNG for DOCX, ODT, RTF,
@@ -135,14 +163,13 @@ pub fn prepare_export(
     format: ExportFormat,
     theme: ExportTheme,
 ) -> Result<PreparedExport, ExportError> {
-    prepare_export_with_glossary(
+    prepare_export_with_options(
         tree,
         source,
         document_dir,
         format,
         theme,
-        &[],
-        GlossaryExportMode::default(),
+        &PrepareOptions::default(),
     )
 }
 
@@ -161,14 +188,16 @@ pub fn prepare_export_with_custom_syntax(
     theme: ExportTheme,
     custom_syntax: &CustomSyntaxRuleSet,
 ) -> Result<PreparedExport, ExportError> {
-    prepare_export_within(
+    prepare_export_with_options(
         tree,
         source,
         document_dir,
         format,
         theme,
-        custom_syntax,
-        &Budget::unbounded(),
+        &PrepareOptions {
+            custom_syntax: Some(custom_syntax),
+            ..PrepareOptions::default()
+        },
     )
 }
 
@@ -188,81 +217,84 @@ pub fn prepare_export_with_glossary(
     workspace_glossary: &[GlossaryEntry],
     glossary_mode: GlossaryExportMode,
 ) -> Result<PreparedExport, ExportError> {
-    prepare_export_within_glossary(
+    prepare_export_with_options(
         tree,
         source,
         document_dir,
         format,
         theme,
-        workspace_glossary,
-        glossary_mode,
+        &PrepareOptions {
+            workspace_glossary,
+            glossary_mode,
+            ..PrepareOptions::default()
+        },
+    )
+}
+
+/// Unified entry point for [`prepare_export`] accepting [`PrepareOptions`].
+///
+/// # Errors
+///
+/// Returns a structured Mermaid rendering error, or an I/O error for temporary
+/// assets and readable local images.
+pub fn prepare_export_with_options(
+    tree: &SyntaxTree,
+    source: &(impl TextSource + ?Sized),
+    document_dir: &Path,
+    format: ExportFormat,
+    theme: ExportTheme,
+    options: &PrepareOptions<'_>,
+) -> Result<PreparedExport, ExportError> {
+    prepare_export_within(
+        tree,
+        source,
+        document_dir,
+        format,
+        theme,
+        options,
         &Budget::unbounded(),
     )
 }
 
-/// [`prepare_export`] that stops with [`ExportError::Cancelled`] or
-/// [`ExportError::Timeout`] once `budget` says so: between the stages, before
-/// and during each Mermaid diagram and before each image. The AST conversion
-/// itself is one uninterruptible call.
+/// [`prepare_export_with_options`] that stops with [`ExportError::Cancelled`]
+/// or [`ExportError::Timeout`] once `budget` says so: between the stages,
+/// before and during each Mermaid diagram and before each image. The AST
+/// conversion itself is one uninterruptible call.
 pub(crate) fn prepare_export_within(
     tree: &SyntaxTree,
     source: &(impl TextSource + ?Sized),
     document_dir: &Path,
     format: ExportFormat,
     theme: ExportTheme,
-    custom_syntax: &CustomSyntaxRuleSet,
+    options: &PrepareOptions<'_>,
     budget: &Budget,
 ) -> Result<PreparedExport, ExportError> {
-    if custom_syntax.has_enabled_rules() {
-        let degraded = degrade_markdown_for_export(
-            tree,
-            source,
-            custom_syntax,
-            degrade_target_for_format(format),
-        );
-        let degraded_rope = pica_buffer::Rope::from(degraded.as_str());
-        let degraded_tree = SyntaxTree::parse(&degraded_rope, tree.dialect());
-        return prepare_export_within_resolved(
+    if let Some((degraded_rope, degraded_tree)) = degrade_if_enabled(
+        tree,
+        source,
+        options.custom_syntax,
+        degrade_target_for_format(format),
+    ) {
+        return prepare_export_core(
             &degraded_tree,
             &degraded_rope,
             document_dir,
             format,
             theme,
+            options,
             budget,
         );
     }
-    prepare_export_within_resolved(tree, source, document_dir, format, theme, budget)
+    prepare_export_core(tree, source, document_dir, format, theme, options, budget)
 }
 
-fn prepare_export_within_resolved(
+fn prepare_export_core(
     tree: &SyntaxTree,
     source: &(impl TextSource + ?Sized),
     document_dir: &Path,
     format: ExportFormat,
     theme: ExportTheme,
-    budget: &Budget,
-) -> Result<PreparedExport, ExportError> {
-    prepare_export_within_glossary(
-        tree,
-        source,
-        document_dir,
-        format,
-        theme,
-        &[],
-        GlossaryExportMode::default(),
-        budget,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn prepare_export_within_glossary(
-    tree: &SyntaxTree,
-    source: &(impl TextSource + ?Sized),
-    document_dir: &Path,
-    format: ExportFormat,
-    theme: ExportTheme,
-    workspace_glossary: &[GlossaryEntry],
-    glossary_mode: GlossaryExportMode,
+    prepare_options: &PrepareOptions<'_>,
     budget: &Budget,
 ) -> Result<PreparedExport, ExportError> {
     budget.check()?;
@@ -292,10 +324,11 @@ fn prepare_export_within_glossary(
     };
     let options = AstOptions {
         mermaid: mermaid_policy,
-        glossary_mode,
+        glossary_mode: prepare_options.glossary_mode,
         ..AstOptions::default()
     };
-    let mut document = to_pandoc_with_glossary(tree, source, &options, workspace_glossary);
+    let mut document =
+        to_pandoc_with_glossary(tree, source, &options, prepare_options.workspace_glossary);
     render_mermaids(
         tree,
         source,

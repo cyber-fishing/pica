@@ -828,9 +828,11 @@ fn plan_and_collect_scattered_media_deduplicates_rewrites_cst_spans_and_cleans_e
     );
 
     // Simulate desktop host applying open-note transaction and then finalizing deferred originals!
-    let (final_cleaned, final_dirs, final_warnings) = finalize_collected_originals(
+    let (final_cleaned, final_dirs, final_warnings) = finalize_collected_originals_with_protected(
         root.path(),
         &report.pending_open_originals,
+        &[],
+        &[],
         CollectDisposition::RemoveOriginals,
     );
     assert_eq!(final_cleaned, 2);

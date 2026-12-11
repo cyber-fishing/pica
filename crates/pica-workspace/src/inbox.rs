@@ -4,7 +4,7 @@
 //! Quick Notes live in a plain user-visible local folder (default
 //! `~/Documents/Pica/Inbox`) structured identically to a Workspace, so pasted
 //! images/audio/video immediately land in `<inbox>/.pica-assets/`. When the
-//! user promotes a note into any Workspace, [`migrate_note_to_workspace`]
+//! user promotes a note into any Workspace, [`migrate_note_to_workspace_with_options`]
 //! walks the lossless `pica-markdown` CST, imports every referenced local
 //! media file into `<target>/.pica-assets/` with SHA-256 deduplication,
 //! rewrites all links relative to the destination note, writes the destination
@@ -15,21 +15,23 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pica_buffer::Rope;
-use pica_markdown::{DialectFlags, SyntaxTree};
+use pica_buffer::{Rope, TextSource};
+use pica_markdown::frontmatter::Frontmatter;
+use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree, outline};
 use serde::{Deserialize, Serialize};
 
-use crate::asset::collect::{
-    DestinationSpan, collect_destination_spans, resolve_local_wp, split_local_destination,
-};
 use crate::asset::{
     AssetImportMeta, AssetOrigin, AssetStore, ImportHooks, is_importable_media_path,
 };
 use crate::error::WorkspaceError;
+use crate::link_scan::{
+    DestinationSpan, apply_span_replacements, collect_destination_spans, resolve_local_wp,
+    split_local_destination,
+};
 use crate::session::WorkspaceConfig;
 use crate::{MANAGED_MEDIA_DIR, atomic, sandbox};
 
-/// Summary returned by [`migrate_note_to_workspace`].
+/// Summary returned by [`migrate_note_to_workspace_with_options`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteMigrationReport {
     /// Final workspace-relative path written inside the target workspace.
@@ -174,196 +176,105 @@ fn unique_markdown_filename(dir: &Path, stem: &str) -> String {
     format!("{base}-copy.md")
 }
 
-/// Extracts the primary display title of a Markdown note: YAML frontmatter
-/// `title:` if present, otherwise the first ATX `# ` heading (`H1`).
+/// Extracts the primary display title of a Markdown note: YAML/TOML frontmatter
+/// `title` if present, otherwise the first level-1 heading (`H1`).
 ///
-/// Fast linear scan (reads only the opening ~4 KiB) so sidebars, launchers,
-/// and Quick Open can display human-readable note titles without full AST parses.
+/// Parses only a bounded opening prefix (~4 KiB) via the canonical
+/// `pica-markdown` CST so sidebars, launchers, and Quick Open stay fast on
+/// large files while honoring Invariant #3.
 #[must_use]
 pub fn extract_markdown_title(content: &str) -> Option<String> {
-    let slice = prefix_at_char_boundary(content, 4096);
-    let mut lines = slice.lines().peekable();
-
-    // 1. Optional YAML frontmatter `title:`
-    if lines.peek().is_some_and(|l| l.trim() == "---") {
-        let _ = lines.next();
-        for line in lines.by_ref() {
-            let trimmed = line.trim();
-            if trimmed == "---" || trimmed == "..." {
-                break;
-            }
-            if let Some(rest) = trimmed.strip_prefix("title:") {
-                let val = rest.trim().trim_matches(|c| c == '"' || c == '\'').trim();
-                if !val.is_empty() {
-                    return Some(val.to_owned());
-                }
-            }
+    let (rope, tree) = parse_bounded_prefix(content, 4096);
+    if let Some(first) = tree.top_level_block(0)
+        && let Some(fm) = Frontmatter::read(&rope, &first)
+        && let Some(map) = fm.metadata()
+        && let Some(title) = map.get("title").and_then(serde_json::Value::as_str)
+    {
+        let trimmed = title.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_owned());
         }
     }
-
-    // 2. First `# H1` heading outside fenced code blocks
-    let mut in_fence = false;
-    for line in lines {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        if let Some(rest) = trimmed.strip_prefix("# ") {
-            let title = clean_heading_text(rest);
-            if !title.is_empty() {
-                return Some(title);
-            }
-        }
-    }
-    None
+    outline(&tree, &rope)
+        .into_iter()
+        .find(|item| item.level == 1 && !item.title.is_empty())
+        .map(|item| item.title)
 }
 
-/// Extracts up to `limit` Markdown headings (`(level 1..=4, title)`) outside
-/// fenced code blocks for Quick Open heading search and preview.
+/// Extracts up to `limit` top-level Markdown headings (`(level 1..=4, title)`)
+/// via a bounded-prefix `pica-markdown` CST parse for Quick Open heading search
+/// and preview.
 #[must_use]
 pub fn extract_markdown_headings(content: &str, limit: usize) -> Vec<(u8, String)> {
-    let mut out = Vec::new();
     if limit == 0 {
-        return out;
+        return Vec::new();
     }
-    let slice = prefix_at_char_boundary(content, 32_768);
-    let mut lines = slice.lines().peekable();
-    if lines.peek().is_some_and(|l| l.trim() == "---") {
-        let _ = lines.next();
-        for line in lines.by_ref() {
-            let t = line.trim();
-            if t == "---" || t == "..." {
-                break;
-            }
-        }
-    }
-    let mut in_fence = false;
-    for line in lines {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
-            continue;
-        }
-        if in_fence {
-            continue;
-        }
-        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=4).contains(&hashes)
-            && trimmed
-                .as_bytes()
-                .get(hashes)
-                .is_some_and(|&b| b == b' ' || b == b'\t')
-        {
-            let title = clean_heading_text(&trimmed[hashes..]);
-            if !title.is_empty() {
-                out.push((hashes as u8, title));
-                if out.len() >= limit {
-                    break;
-                }
-            }
-        }
-    }
-    out
+    let (rope, tree) = parse_bounded_prefix(content, 32_768);
+    outline(&tree, &rope)
+        .into_iter()
+        .filter(|item| (1..=4).contains(&item.level) && !item.title.is_empty())
+        .take(limit)
+        .map(|item| (item.level, item.title))
+        .collect()
 }
 
 /// Extracts a concise plain-text preview snippet (up to `max_lines` non-empty
-/// body lines after optional frontmatter, skipping ATX headings and fenced code
-/// delimiters so Quick Open's preview never triple-duplicates titles).
+/// body lines after optional frontmatter, skipping headings and code blocks so
+/// Quick Open's preview never triple-duplicates titles) via a bounded-prefix
+/// `pica-markdown` CST parse.
 #[must_use]
 pub fn extract_markdown_preview(content: &str, max_lines: usize) -> String {
-    let slice = prefix_at_char_boundary(content, 4096);
-    let mut lines = slice.lines().peekable();
-    if lines.peek().is_some_and(|l| l.trim() == "---") {
-        let _ = lines.next();
-        for line in lines.by_ref() {
-            let t = line.trim();
-            if t == "---" || t == "..." {
-                break;
-            }
-        }
+    if max_lines == 0 {
+        return String::new();
     }
-    let mut collected = Vec::new();
-    let mut in_fence = false;
-    for line in lines {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            in_fence = !in_fence;
+    let (rope, tree) = parse_bounded_prefix(content, 4096);
+    let mut collected: Vec<String> = Vec::new();
+    for index in 0..tree.top_level_count() {
+        let Some(block) = tree.top_level_block(index) else {
             continue;
-        }
-        if in_fence {
-            continue;
-        }
-        let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes)
-            && trimmed
-                .as_bytes()
-                .get(hashes)
-                .is_some_and(|&b| b == b' ' || b == b'\t')
-        {
-            continue;
-        }
-        if trimmed.is_empty() {
-            if !collected.is_empty() && collected.last().is_some_and(|s: &String| !s.is_empty()) {
-                collected.push(String::new());
+        };
+        match block.kind() {
+            SyntaxKind::Frontmatter
+            | SyntaxKind::Heading
+            | SyntaxKind::FencedCodeBlock
+            | SyntaxKind::IndentedCodeBlock => continue,
+            SyntaxKind::BlankLines => {
+                if !collected.is_empty()
+                    && collected.last().is_some_and(|line| !line.is_empty())
+                    && collected.len() < max_lines
+                {
+                    collected.push(String::new());
+                }
+                continue;
             }
-            continue;
+            _ => {}
         }
-        collected.push(trimmed.chars().take(120).collect());
-        if collected.len() >= max_lines {
-            break;
+        let text = rope.slice(block.range());
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                if !collected.is_empty()
+                    && collected.last().is_some_and(|s| !s.is_empty())
+                    && collected.len() < max_lines
+                {
+                    collected.push(String::new());
+                }
+                continue;
+            }
+            collected.push(trimmed.chars().take(120).collect());
+            if collected.len() >= max_lines {
+                return collected.join("\n").trim().to_owned();
+            }
         }
     }
     collected.join("\n").trim().to_owned()
 }
 
-fn clean_heading_text(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('#').trim();
-    // Strip common inline Markdown & balanced inline-LaTeX wrappers so titles read cleanly in navigation.
-    let cleaned = trimmed.replace("**", "").replace("__", "").replace('`', "");
-    strip_inline_math_delimiters(&cleaned).trim().to_owned()
-}
-
-fn strip_inline_math_delimiters(input: &str) -> String {
-    if !input.contains('$') {
-        return input.to_owned();
-    }
-    let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'$' && (i == 0 || bytes[i - 1] != b'\\') {
-            if i + 1 < bytes.len() && bytes[i + 1] == b'$' {
-                // Skip `$$...$$` delimiter tokens while keeping inner formula readable.
-                if let Some(rel_end) = input[i + 2..].find("$$") {
-                    let inner = input[i + 2..i + 2 + rel_end].trim();
-                    out.push_str(inner);
-                    i += 2 + rel_end + 2;
-                    continue;
-                }
-            } else if let Some(rel_end) = input[i + 1..].find('$') {
-                let inner = &input[i + 1..i + 1 + rel_end];
-                if !inner.is_empty()
-                    && !inner.starts_with(char::is_whitespace)
-                    && !inner.ends_with(char::is_whitespace)
-                {
-                    out.push_str(inner);
-                    i += 1 + rel_end + 1;
-                    continue;
-                }
-            }
-        }
-        if let Some(ch) = input[i..].chars().next() {
-            out.push(ch);
-            i += ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    out
+fn parse_bounded_prefix(content: &str, max_bytes: usize) -> (Rope, SyntaxTree) {
+    let slice = prefix_at_char_boundary(content, max_bytes);
+    let rope = Rope::from(slice);
+    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
+    (rope, tree)
 }
 
 fn prefix_at_char_boundary(s: &str, max_bytes: usize) -> &str {
@@ -386,38 +297,15 @@ fn prefix_at_char_boundary(s: &str, max_bytes: usize) -> &str {
 /// - Rewrites every Markdown/HTML media destination span losslessly via the
 ///   `pica-markdown` CST (code blocks & inline code stay untouched).
 /// - Atomically writes the destination note (creating parent directories).
-/// - When `remove_source` is `true`, removes `source_root/<source_rel>` and
-///   runs `gc_media_vault` on `source_root` (0s grace) so no orphaned media
-///   stays behind in the source Inbox.
+/// - When `remove_source` is `true`, removes `source_root/<source_rel>`.
+/// - When `clean_source_vault` is `true` (for Quick-Note Inbox; `false` when
+///   moving a standalone `SingleFile` out of an arbitrary user folder such as
+///   `~/Desktop`), cleans orphaned vault assets inside `source_root/.pica-assets/`.
 ///
 /// # Errors
 ///
 /// Returns [`WorkspaceError`] if source/target paths are invalid, the target
 /// file already exists, media import fails, or writing the destination fails.
-pub fn migrate_note_to_workspace(
-    source_root: &Path,
-    source_rel: &str,
-    markdown_override: Option<&str>,
-    target_root: &Path,
-    target_rel: &str,
-    remove_source: bool,
-) -> Result<NoteMigrationReport, WorkspaceError> {
-    migrate_note_to_workspace_with_options(
-        source_root,
-        source_rel,
-        markdown_override,
-        target_root,
-        target_rel,
-        remove_source,
-        remove_source,
-    )
-}
-
-/// Like [`migrate_note_to_workspace`], allowing callers to control separately
-/// whether orphaned vault assets inside `source_root/.pica-assets/` referenced
-/// by this note are cleaned up (`clean_source_vault` = `true` for Quick-Note
-/// Inbox, `false` when moving a standalone `SingleFile` out of an arbitrary user
-/// folder such as `~/Desktop`).
 pub fn migrate_note_to_workspace_with_options(
     source_root: &Path,
     source_rel: &str,
@@ -529,17 +417,7 @@ pub fn migrate_note_to_workspace_with_options(
     }
 
     // Apply CST span replacements in descending byte order so earlier ranges stay valid.
-    edits.sort_by_key(|a| std::cmp::Reverse(a.0.start));
-    let mut rewritten = source_text;
-    let mut rewritten_links = 0usize;
-    let mut last_start = usize::MAX;
-    for (range, replacement) in edits {
-        if range.end <= last_start && range.end <= rewritten.len() {
-            rewritten.replace_range(range.clone(), &replacement);
-            last_start = range.start;
-            rewritten_links += 1;
-        }
-    }
+    let (rewritten, rewritten_links) = apply_span_replacements(&source_text, &mut edits);
 
     if let Some(parent) = target_abs.parent() {
         std::fs::create_dir_all(parent)
@@ -664,6 +542,16 @@ mod tests {
             extract_markdown_preview(math_title, 4),
             "这里是真正的正文导语。"
         );
+
+        let toml_fm = "+++\ntitle = \"TOML 笔记\"\n+++\n\n    indented code\n\n第一段正文。\n\n第二段正文。\n";
+        assert_eq!(
+            extract_markdown_title(toml_fm).as_deref(),
+            Some("TOML 笔记")
+        );
+        assert_eq!(
+            extract_markdown_preview(toml_fm, 4),
+            "第一段正文。\n\n第二段正文。"
+        );
     }
 
     #[test]
@@ -687,12 +575,13 @@ mod tests {
         );
         std::fs::write(inbox.join("2026-12-10-1830.md"), &md).expect("write note");
 
-        let report = migrate_note_to_workspace(
+        let report = migrate_note_to_workspace_with_options(
             &inbox,
             "2026-12-10-1830.md",
             None,
             &target,
             "10-计算机/notes/随手灵感.md",
+            true,
             true,
         )
         .expect("migrate note");

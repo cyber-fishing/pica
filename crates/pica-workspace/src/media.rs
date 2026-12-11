@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use pica_media::{MediaKind, MediaProbe, is_raster_extension, probe_reader};
+use pica_media::{
+    Container, MediaKind, MediaProbe, is_raster_extension, probe_bytes, probe_reader,
+};
 
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
@@ -188,5 +190,152 @@ impl WorkspaceSession {
     #[must_use]
     pub fn media_prober(&self) -> MediaProber {
         MediaProber::new(self.root().to_path_buf(), *self.config())
+    }
+}
+
+/// Fast header-only MIME + pixel dimension sniffer backed by `pica-media`'s
+/// container probe (never decodes full raster bitmaps). Falls back to
+/// `path`'s extension for formats outside `pica-media::probe_bytes` (such as
+/// AVIF).
+#[must_use]
+pub fn sniff_image_header(bytes: &[u8], path: &Path) -> (Option<&'static str>, Option<(u32, u32)>) {
+    if let Some(probe) = probe_bytes(bytes)
+        && probe.kind == MediaKind::Image
+    {
+        let mime = match probe.container {
+            Container::Png => "image/png",
+            Container::Jpeg => "image/jpeg",
+            Container::Gif => "image/gif",
+            Container::WebP => "image/webp",
+            Container::Bmp => "image/bmp",
+            Container::Svg => "image/svg+xml",
+            _ => return (extension_image_mime(path), None),
+        };
+        let dims = image_header_dimensions(probe.container, bytes);
+        return (Some(mime), dims);
+    }
+    (extension_image_mime(path), None)
+}
+
+fn image_header_dimensions(container: Container, bytes: &[u8]) -> Option<(u32, u32)> {
+    match container {
+        Container::Png if bytes.len() >= 24 => Some((
+            u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]),
+            u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
+        )),
+        Container::Gif if bytes.len() >= 10 => Some((
+            u32::from(u16::from_le_bytes([bytes[6], bytes[7]])),
+            u32::from(u16::from_le_bytes([bytes[8], bytes[9]])),
+        )),
+        Container::Bmp if bytes.len() >= 26 => Some((
+            i32::from_le_bytes([bytes[18], bytes[19], bytes[20], bytes[21]]).unsigned_abs(),
+            i32::from_le_bytes([bytes[22], bytes[23], bytes[24], bytes[25]]).unsigned_abs(),
+        )),
+        Container::WebP => webp_dimensions(bytes),
+        Container::Jpeg => jpeg_dimensions(bytes),
+        _ => None,
+    }
+}
+
+fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    match bytes.get(12..16)? {
+        b"VP8X" if bytes.len() >= 30 => {
+            let w = 1
+                + (u32::from(bytes[24])
+                    | (u32::from(bytes[25]) << 8)
+                    | (u32::from(bytes[26]) << 16));
+            let h = 1
+                + (u32::from(bytes[27])
+                    | (u32::from(bytes[28]) << 8)
+                    | (u32::from(bytes[29]) << 16));
+            Some((w, h))
+        }
+        b"VP8 " if bytes.len() >= 30 => Some((
+            u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF),
+            u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF),
+        )),
+        b"VP8L" if bytes.len() >= 25 => {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))
+        }
+        _ => None,
+    }
+}
+
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut i = 2;
+    while i + 3 < bytes.len() {
+        if bytes[i] != 0xFF {
+            i += 1;
+            continue;
+        }
+        while i < bytes.len() && bytes[i] == 0xFF {
+            i += 1;
+        }
+        let &marker = bytes.get(i)?;
+        i += 1;
+        if marker == 0xD9 || marker == 0xDA {
+            break;
+        }
+        if matches!(marker, 0x01 | 0xD0..=0xD7) {
+            continue;
+        }
+        let seg_len = usize::from(u16::from_be_bytes([*bytes.get(i)?, *bytes.get(i + 1)?]));
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            break;
+        }
+        if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) && seg_len >= 7 {
+            let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+            let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+            return Some((w, h));
+        }
+        i += seg_len;
+    }
+    None
+}
+
+fn extension_image_mime(path: &Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?;
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        "avif" => Some("image/avif"),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sniff_image_header_reads_dimensions_and_falls_back_by_extension() {
+        let png = [
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0,
+            0, 0, 16, 0, 0, 0, 9,
+        ];
+        assert_eq!(
+            sniff_image_header(&png, Path::new("pic.bin")),
+            (Some("image/png"), Some((16, 9)))
+        );
+
+        let gif = [b'G', b'I', b'F', b'8', b'9', b'a', 4, 0, 5, 0];
+        assert_eq!(
+            sniff_image_header(&gif, Path::new("anim.bin")),
+            (Some("image/gif"), Some((4, 5)))
+        );
+
+        assert_eq!(
+            sniff_image_header(b"<svg xmlns='http://www.w3.org/2000/svg'/>", Path::new("x")),
+            (Some("image/svg+xml"), None)
+        );
+        assert_eq!(
+            sniff_image_header(b"unknown", Path::new("photo.avif")),
+            (Some("image/avif"), None)
+        );
     }
 }

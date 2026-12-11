@@ -6,7 +6,7 @@ use std::time::Duration;
 use pica_buffer::{Revision, Rope};
 use pica_markdown::{CustomSyntaxRuleSet, SyntaxTree};
 
-use crate::assets::{ExportTheme, prepare_export_within};
+use crate::assets::{ExportTheme, PrepareOptions, prepare_export_within};
 use crate::budget::Budget;
 use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
@@ -149,7 +149,10 @@ impl ExportJob {
             &self.document_dir,
             self.format,
             self.theme,
-            &self.custom_syntax,
+            &PrepareOptions {
+                custom_syntax: Some(&self.custom_syntax),
+                ..PrepareOptions::default()
+            },
             &budget,
         )?;
         let timeout = budget.remaining()?;

@@ -26,8 +26,7 @@ use pica_media::{RasterDecodeError, copy_hashed, decode_raster, mark_process_sta
 pub use self::collect::{
     CollectDisposition, CollectProgress, MediaCollectPlan, MediaCollectReport, RewrittenOpenNote,
     ScatteredMediaItem, collect_scattered_media, collect_scattered_media_with_progress,
-    finalize_collected_originals, finalize_collected_originals_with_protected,
-    plan_media_collection,
+    finalize_collected_originals_with_protected, plan_media_collection,
 };
 pub use self::kind::{
     AssetKind, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, is_importable_media_path,

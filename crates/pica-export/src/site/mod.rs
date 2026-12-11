@@ -42,7 +42,6 @@ use std::time::Duration;
 
 use pica_buffer::Rope;
 use pica_markdown::SyntaxTree;
-use pica_media::{mark_process_start, sweep_stale_staging};
 use pica_workspace::{PageVisibility, SiteVisibility, page_front_matter_visibility};
 use std::sync::Arc;
 
@@ -53,7 +52,7 @@ use crate::budget::Budget;
 use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
 use crate::pandoc::CancelToken;
-use crate::portable::{STAGING_PREFIX, directory_size, is_export_staging};
+use crate::portable::{create_staging_dir, directory_size};
 use crate::runtime::ReadyRuntime;
 
 pub use self::docs_index::{DocsIndexJob, DocsSite};
@@ -493,19 +492,7 @@ impl SiteJob {
                 render_cache::RenderCache::for_workspace(&self.root, directory)
             }
         };
-        let parent = self
-            .output
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent)
-            .map_err(|error| ExportError::io("creating the output's parent folder", error))?;
-        mark_process_start();
-        sweep_stale_staging(parent, &is_export_staging);
-        let stage = tempfile::Builder::new()
-            .prefix(STAGING_PREFIX)
-            .tempdir_in(parent)
-            .map_err(|error| ExportError::io("creating the staging directory", error))?;
+        let stage = create_staging_dir(&self.output, true)?;
         let build = pages::Build {
             job: self,
             map: &model.map,

@@ -29,16 +29,20 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use pica_buffer::{Revision, Rope};
-use pica_markdown::cst::{child_of_kind, has_token, link_target, text_without_prefixes};
-use pica_markdown::{RedNode, SyntaxKind, SyntaxTree, TokenKind, unescape};
-use pica_media::{MediaKind, copy_hashed, mark_process_start, probe_reader, sweep_stale_staging};
+use pica_markdown::SyntaxTree;
+use pica_media::{MediaKind, copy_hashed, probe_reader};
+use pica_workspace::link_scan::{
+    apply_span_replacements, collect_destination_spans, split_local_destination,
+};
 use pica_workspace::uri::{decode_link_component_lossy, encode_markdown_path};
 use pica_workspace::{AssetLedger, MANAGED_MEDIA_DIR};
 
+use crate::assets::degrade_if_enabled;
 use crate::error::ExportError;
 use crate::job::ExportReport;
+use crate::materialize::canonical_workspace_dirs;
 use crate::portable::{
-    STAGING_PREFIX, directory_size, ensure_free, is_export_staging, publish, safe_extension,
+    create_staging_dir, directory_size, ensure_free, publish, safe_extension, validate_file_name,
 };
 
 /// Parameters for a lossless Markdown + custom-directory media bundle export.
@@ -130,49 +134,17 @@ pub fn export_markdown_bundle(
         }
     }
 
-    let doc_dir = req
-        .document_dir
-        .canonicalize()
-        .map_err(|error| ExportError::io("resolving document directory", error))?;
-    let root = req
-        .resource_root
-        .canonicalize()
-        .map_err(|error| ExportError::io("resolving workspace root", error))?;
-    if !doc_dir.starts_with(&root) {
-        return Err(ExportError::invalid_argument(
-            "the document is not inside the workspace root",
-        ));
-    }
+    let (doc_dir, root) = canonical_workspace_dirs(req.document_dir, req.resource_root)?;
 
     ensure_free(req.output_dir)?;
-    let parent = req
-        .output_dir
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    std::fs::create_dir_all(parent)
-        .map_err(|error| ExportError::io("creating output parent directory", error))?;
-    mark_process_start();
-    sweep_stale_staging(parent, &is_export_staging);
-    let stage = tempfile::Builder::new()
-        .prefix(STAGING_PREFIX)
-        .tempdir_in(parent)
-        .map_err(|error| ExportError::io("creating export staging directory", error))?;
+    let stage = create_staging_dir(req.output_dir, true)?;
 
-    let degraded_storage: Option<(Rope, SyntaxTree)> = req
-        .custom_syntax
-        .filter(|rules| rules.has_enabled_rules())
-        .map(|rules| {
-            let degraded = pica_markdown::degrade_markdown_for_export(
-                req.tree,
-                req.source,
-                rules,
-                pica_markdown::ExportDegradeTarget::Markdown,
-            );
-            let rope = Rope::from(degraded.as_str());
-            let tree = SyntaxTree::parse(&rope, req.tree.dialect());
-            (rope, tree)
-        });
+    let degraded_storage = degrade_if_enabled(
+        req.tree,
+        req.source,
+        req.custom_syntax,
+        pica_markdown::ExportDegradeTarget::Markdown,
+    );
     let (active_tree, active_source) = match &degraded_storage {
         Some((rope, tree)) => (tree, rope),
         None => (req.tree, req.source),
@@ -187,7 +159,7 @@ pub fn export_markdown_bundle(
 
     // 1. Collect every local destination byte span from the lossless CST.
     let mut spans = Vec::new();
-    collect_markdown_destination_spans(active_tree, active_source, &source_text, &mut spans);
+    collect_destination_spans(active_tree, active_source, &source_text, &mut spans);
 
     // 2. Stage referenced local media files & compute exact destination replacements.
     let mut staged_by_real: HashMap<PathBuf, StagedBundleMedia> = HashMap::new();
@@ -243,15 +215,7 @@ pub fn export_markdown_bundle(
     }
 
     // 3. Apply span replacements in reverse byte order (100% lossless outside replaced spans).
-    replacements.sort_by_key(|a| std::cmp::Reverse(a.0.start));
-    let mut output_md = source_text;
-    let mut last_start = usize::MAX;
-    for (range, replacement) in replacements {
-        if range.end <= last_start && range.end <= output_md.len() && range.start <= range.end {
-            output_md.replace_range(range.clone(), &replacement);
-            last_start = range.start;
-        }
-    }
+    let (output_md, _) = apply_span_replacements(&source_text, &mut replacements);
 
     let md_path = stage.path().join(req.file_name);
     std::fs::write(&md_path, output_md.as_bytes())
@@ -396,231 +360,6 @@ fn stage_local_media(
     Ok(Some((StagedBundleMedia { link_url }, created)))
 }
 
-struct DestinationSpan {
-    byte_range: Range<usize>,
-    decoded: String,
-    is_embed: bool,
-}
-
-fn collect_markdown_destination_spans(
-    tree: &SyntaxTree,
-    rope: &Rope,
-    source_text: &str,
-    out: &mut Vec<DestinationSpan>,
-) {
-    let mut stack = vec![tree.root()];
-    while let Some(node) = stack.pop() {
-        match node.kind() {
-            SyntaxKind::InlineContent => {
-                if has_token(&node, TokenKind::OpenBracket) || has_token(&node, TokenKind::LessThan)
-                {
-                    let resolved = tree.inline(rope, &node);
-                    collect_inline_spans(rope, tree, source_text, &resolved, out);
-                }
-            }
-            SyntaxKind::LinkReferenceDefinition => {
-                if let Some(dest) = child_of_kind(&node, SyntaxKind::Destination) {
-                    let raw = text_without_prefixes(rope, &dest);
-                    let trimmed = raw
-                        .strip_prefix('<')
-                        .and_then(|inner| inner.strip_suffix('>'))
-                        .unwrap_or(&raw);
-                    push_markdown_span(&dest, source_text, unescape(trimmed), false, out);
-                }
-            }
-            SyntaxKind::HtmlBlock => {
-                let r = node.range();
-                if let Some(raw) = source_text.get(r.start.get()..r.end.get()) {
-                    collect_html_attr_spans(raw, r.start.get(), out);
-                }
-            }
-            SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock | SyntaxKind::CodeSpan => {}
-            _ => stack.extend(node.child_nodes()),
-        }
-    }
-}
-
-fn collect_inline_spans(
-    rope: &Rope,
-    tree: &SyntaxTree,
-    source_text: &str,
-    root: &RedNode,
-    out: &mut Vec<DestinationSpan>,
-) {
-    let mut stack = vec![root.clone()];
-    while let Some(node) = stack.pop() {
-        match node.kind() {
-            SyntaxKind::Image | SyntaxKind::Link if has_token(&node, TokenKind::OpenParen) => {
-                if let (Some(dest), Some(target)) = (
-                    child_of_kind(&node, SyntaxKind::Destination),
-                    link_target(rope, tree, &node),
-                ) {
-                    push_markdown_span(
-                        &dest,
-                        source_text,
-                        target.destination,
-                        node.kind() == SyntaxKind::Image,
-                        out,
-                    );
-                }
-            }
-            SyntaxKind::InlineHtml => {
-                let r = node.range();
-                if let Some(raw) = source_text.get(r.start.get()..r.end.get()) {
-                    collect_html_attr_spans(raw, r.start.get(), out);
-                }
-            }
-            SyntaxKind::CodeSpan | SyntaxKind::Destination | SyntaxKind::Title => continue,
-            _ => {}
-        }
-        stack.extend(node.child_nodes().filter(|child| {
-            !matches!(
-                child.kind(),
-                SyntaxKind::Destination | SyntaxKind::Title | SyntaxKind::CodeSpan
-            )
-        }));
-    }
-}
-
-fn push_markdown_span(
-    dest: &RedNode,
-    source_text: &str,
-    decoded: String,
-    is_embed: bool,
-    out: &mut Vec<DestinationSpan>,
-) {
-    let r = dest.range();
-    let mut start = r.start.get();
-    let mut end = r.end.get();
-    if let Some(slice) = source_text.get(start..end)
-        && slice.starts_with('<')
-        && slice.ends_with('>')
-        && end - start >= 2
-    {
-        start += 1;
-        end -= 1;
-    }
-    out.push(DestinationSpan {
-        byte_range: start..end,
-        decoded,
-        is_embed,
-    });
-}
-
-fn collect_html_attr_spans(html: &str, base_offset: usize, out: &mut Vec<DestinationSpan>) {
-    let bytes = html.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'<' {
-            i += 1;
-            continue;
-        }
-        let Some(close_rel) = bytes[i..].iter().position(|&b| b == b'>') else {
-            break;
-        };
-        let tag_start = i + 1;
-        let tag = &html[tag_start..i + close_rel];
-        i += close_rel + 1;
-
-        let leading_ws = tag.len() - tag.trim_start().len();
-        let trimmed = &tag[leading_ws..];
-        let name_len = trimmed
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric())
-            .map(char::len_utf8)
-            .sum::<usize>();
-        let tag_name = trimmed[..name_len].to_ascii_lowercase();
-        if !matches!(tag_name.as_str(), "img" | "video" | "audio" | "source") {
-            continue;
-        }
-        let rest_offset = base_offset + tag_start + leading_ws + name_len;
-        let rest = &trimmed[name_len..];
-        for attr in ["src", "poster"] {
-            if let Some((rel_range, val)) = find_html_attr_span(rest, attr) {
-                out.push(DestinationSpan {
-                    byte_range: (rest_offset + rel_range.start)..(rest_offset + rel_range.end),
-                    decoded: val,
-                    is_embed: true,
-                });
-            }
-        }
-    }
-}
-
-fn find_html_attr_span(attrs: &str, name: &str) -> Option<(Range<usize>, String)> {
-    let lower = attrs.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let needle = name.as_bytes();
-    let mut pos = 0;
-    while pos + needle.len() < bytes.len() {
-        let found = lower[pos..].find(name)?;
-        let start = pos + found;
-        let boundary_before = start == 0 || bytes[start - 1].is_ascii_whitespace();
-        let after = start + needle.len();
-        pos = after;
-        if !boundary_before {
-            continue;
-        }
-        let mut cursor = after;
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        if cursor >= bytes.len() || bytes[cursor] != b'=' {
-            continue;
-        }
-        cursor += 1;
-        while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-            cursor += 1;
-        }
-        if cursor >= bytes.len() {
-            return None;
-        }
-        let quote = bytes[cursor];
-        if quote == b'"' || quote == b'\'' {
-            let val_start = cursor + 1;
-            let end_rel = attrs[val_start..].find(quote as char)?;
-            let val_end = val_start + end_rel;
-            return Some((
-                val_start..val_end,
-                attrs[val_start..val_end].trim().to_owned(),
-            ));
-        }
-        let val_end = attrs[cursor..]
-            .find(|c: char| c.is_ascii_whitespace() || c == '/')
-            .map_or(attrs.len(), |off| cursor + off);
-        return Some((cursor..val_end, attrs[cursor..val_end].trim().to_owned()));
-    }
-    None
-}
-
-fn split_local_destination(dest: &str) -> Option<(&str, &str)> {
-    let trimmed = dest.trim();
-    if trimmed.is_empty()
-        || trimmed.contains("://")
-        || trimmed.starts_with("//")
-        || trimmed.starts_with('#')
-        || trimmed.contains(['\\', '\0'])
-    {
-        return None;
-    }
-    let split_at = trimmed.find(['?', '#']).unwrap_or(trimmed.len());
-    let path_part = &trimmed[..split_at];
-    let suffix_part = &trimmed[split_at..];
-    if path_part.is_empty() {
-        return None;
-    }
-    // Reject mailto:/data:/etc. schemes.
-    let head = path_part
-        .trim_start_matches('/')
-        .split('/')
-        .next()
-        .unwrap_or("");
-    if head.contains(':') {
-        return None;
-    }
-    Some((path_part, suffix_part))
-}
-
 fn resolve_local_file(doc_dir: &Path, workspace_root: &Path, raw_path: &str) -> Option<PathBuf> {
     let decoded = decode_link_component_lossy(raw_path);
     let candidate = if let Some(from_root) = decoded.strip_prefix('/') {
@@ -630,21 +369,6 @@ fn resolve_local_file(doc_dir: &Path, workspace_root: &Path, raw_path: &str) -> 
     };
     let real = candidate.canonicalize().ok()?;
     (real.starts_with(workspace_root) && real.is_file()).then_some(real)
-}
-
-fn validate_file_name(name: &str) -> Result<(), ExportError> {
-    let plain = !name.is_empty()
-        && name.len() <= 255
-        && !name.contains(['/', '\\', '\0'])
-        && !name.chars().any(char::is_control)
-        && !matches!(name, "." | "..");
-    if plain {
-        Ok(())
-    } else {
-        Err(ExportError::invalid_argument(
-            "the document file name must be a plain file name",
-        ))
-    }
 }
 
 #[cfg(test)]

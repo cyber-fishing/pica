@@ -287,20 +287,31 @@ fn collect_junk_only_entries(dir: &Path) -> Option<Vec<PathBuf>> {
     Some(junk)
 }
 
-fn is_os_junk_name(name: &str) -> bool {
+/// Removes OS junk files (`.DS_Store`, `Thumbs.db`, `desktop.ini`, `._*`) inside `dir`
+/// ONLY when no other files, symlinks, or subdirectories exist in `dir`. Returns `true`
+/// when `dir` is now completely empty and safe to pass to `std::fs::remove_dir`.
+pub(crate) fn strip_os_junk_if_otherwise_empty(dir: &Path) -> bool {
+    let Some(junk) = collect_junk_only_entries(dir) else {
+        return false;
+    };
+    junk.into_iter()
+        .all(|path| std::fs::remove_file(&path).is_ok())
+}
+
+pub(crate) fn is_os_junk_name(name: &str) -> bool {
     name.eq_ignore_ascii_case(".DS_Store")
         || name.eq_ignore_ascii_case("Thumbs.db")
         || name.eq_ignore_ascii_case("desktop.ini")
         || name.starts_with("._")
 }
 
-fn is_skipped_dir_name(name: &str) -> bool {
+pub(crate) fn is_skipped_dir_name(name: &str) -> bool {
     name.starts_with('.')
         || name.eq_ignore_ascii_case("node_modules")
         || name.eq_ignore_ascii_case("target")
 }
 
-fn rel_forward_slash(root: &Path, path: &Path) -> Option<String> {
+pub(crate) fn rel_forward_slash(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
     let joined = rel
         .components()
