@@ -1452,6 +1452,18 @@ fn land<S: WindowHost>(
                 .abort_if_matching(prep.flight_gen);
             return;
         }
+        if !prep.up
+            && !prep.extend
+            && matches!(target, VisualTarget::Edge)
+            && window.leave_trailing_block(pica_editor::commands::TrailingEscape::VisualBottomEdge)
+        {
+            landed = true;
+            window
+                .window
+                .visual_motion_queue
+                .abort_if_matching(prep.flight_gen);
+            return;
+        }
         let (head, hit_boundary_dir) = {
             let Some((document, pane)) = window.document_and_pane(prep.fence.document) else {
                 window

@@ -36,6 +36,25 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
         }
         let up = matches!(event.key, Key::Up);
         if !event.mods.shift {
+            if !up && !tx.key_repeat() {
+                let clock = tx.clock();
+                let escaped = state
+                    .route(&key, |window| {
+                        if window.leave_trailing_block(pica_editor::commands::TrailingEscape::Down)
+                        {
+                            window.window.cancel_pending_pointer_hits();
+                            window.touch_caret(clock);
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if escaped {
+                    reveal_caret(tx);
+                    return true;
+                }
+            }
             let table_handled = state
                 .route(&key, |window| {
                     if window.projection() != Some(pica_editor::ProjectionPolicy::LiveWysiwyg) {
@@ -266,7 +285,16 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         Key::Left if mac && event.mods.cmd => Some(Motion::LineStart),
         Key::Right if mac && event.mods.cmd => Some(Motion::LineEnd),
         Key::Left if !has_shortcut_modifier => Some(Motion::Left),
-        Key::Right if !has_shortcut_modifier => Some(Motion::Right),
+        Key::Right if !has_shortcut_modifier => {
+            if !event.mods.shift
+                && !tx.key_repeat()
+                && state.leave_trailing_block(pica_editor::commands::TrailingEscape::Right)
+            {
+                reveal_caret(tx);
+                return true;
+            }
+            Some(Motion::Right)
+        }
         Key::Up if mac && event.mods.cmd || !mac && event.mods.ctrl => Some(Motion::DocStart),
         Key::Down if mac && event.mods.cmd || !mac && event.mods.ctrl => Some(Motion::DocEnd),
         // Unmodified Up/Down are claimed by `key` through visual-row motion
@@ -1343,5 +1371,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn live_preview_arrow_keys_escape_trailing_blocks_and_undo_cleanly() {
+        let cases = [
+            ("```rust\nlet x = 1;\n```", Key::Down),
+            ("```rust\nlet x = 1;\n```", Key::Right),
+            ("> quote tail", Key::Down),
+            ("$$\nx^2 + y^2\n$$", Key::Down),
+            ("| A | B |\n| - | - |\n| 1 | 2 |", Key::Down),
+            ("intro\n\n---", Key::Right),
+        ];
+        for (src, arrow) in cases {
+            let (_temp, state) = workspace(src);
+            let mut rt = runtime(state);
+            let doc_id = rt.state.active_document().unwrap();
+            let end = pica_buffer::BufferOffset::new(src.len());
+            rt.update(|s, _| {
+                let _ = s.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+                s.select_buffer_range(end..end, false);
+            });
+            rt.frame(1.0 / 60.0);
+
+            press(&mut rt, KeyEvent::from(arrow.clone()));
+            let after_escape = rt.state.document_text(doc_id).unwrap();
+            assert_eq!(
+                after_escape,
+                format!("{src}\n\n"),
+                "pressing {arrow:?} at end of {src:?} must escape into a trailing paragraph"
+            );
+
+            // Typing immediately enters a standalone Paragraph outside the block.
+            press(&mut rt, Key::Text("out".to_owned()).into());
+            let after_type = rt.state.document_text(doc_id).unwrap();
+            assert_eq!(after_type, format!("{src}\n\nout"));
+            let doc = rt.state.workspace.document(doc_id).unwrap();
+            let last_idx = doc.syntax().top_level_count() - 1;
+            assert_eq!(
+                doc.syntax().top_level_kind(last_idx),
+                Some(pica_markdown::SyntaxKind::Paragraph)
+            );
+
+            // Undo typing + undo escape restores original source cleanly.
+            press(&mut rt, command('z'));
+            press(&mut rt, command('z'));
+            assert_eq!(rt.state.document_text(doc_id).as_deref(), Some(src));
+        }
+
+        // Shift+Down at end of a trailing block must NEVER mutate.
+        let src = "```rust\nlet x = 1;\n```";
+        let (_temp, state) = workspace(src);
+        let mut rt = runtime(state);
+        let doc_id = rt.state.active_document().unwrap();
+        let end = pica_buffer::BufferOffset::new(src.len());
+        rt.update(|s, _| {
+            let _ = s.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+            s.select_buffer_range(end..end, false);
+        });
+        rt.frame(1.0 / 60.0);
+        press(
+            &mut rt,
+            KeyEvent {
+                key: Key::Down,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            },
+        );
+        assert_eq!(rt.state.document_text(doc_id).as_deref(), Some(src));
     }
 }

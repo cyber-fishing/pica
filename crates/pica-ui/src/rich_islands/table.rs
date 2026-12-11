@@ -596,6 +596,9 @@ pub(crate) fn navigate_table(
     else {
         return Ok(false);
     };
+    if matches!(target, TableMove::Caret(dest) if dest == primary.head) {
+        return Ok(false);
+    }
     apply_table_move(document, pane, target)?;
     Ok(true)
 }

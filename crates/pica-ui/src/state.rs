@@ -2156,6 +2156,15 @@ impl WindowViewMut<'_> {
         self.edit(commands::enter)
     }
 
+    /// Escapes a trailing enclosed/structural Markdown block at the end of a
+    /// Live Preview document into a fresh top-level paragraph in one undo step.
+    pub fn leave_trailing_block(&mut self, trigger: commands::TrailingEscape) -> bool {
+        if self.is_read_only() || self.window.composition.is_some() {
+            return false;
+        }
+        self.edit(|doc, pane| commands::leave_trailing_block(doc, pane, trigger))
+    }
+
     /// Applies Pica's pair-aware structure-aware Backspace command.
     pub fn smart_backspace(&mut self) -> bool {
         self.edit(commands::smart_backspace)

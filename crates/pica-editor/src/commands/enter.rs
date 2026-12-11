@@ -1,7 +1,8 @@
 //! The Enter key: fence pairing, list and quote continuation, plain breaks.
 
 use pica_buffer::{
-    Bias, Rope, SelectionSet, TextEdit, TextSource, Transaction, UndoPolicy, transform_offset,
+    Bias, BufferOffset, Rope, SelectionSet, TextEdit, TextSource, Transaction, UndoPolicy,
+    transform_offset,
 };
 use pica_markdown::{RedNode, SyntaxKind, TokenKind};
 
@@ -286,4 +287,291 @@ fn continue_quote(ctx: &Context<'_>) -> Option<Transaction> {
         );
     }
     break_line(ctx)
+}
+
+/// Which navigation trigger is attempting to escape a trailing enclosed block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrailingEscape {
+    /// Unmodified `Right` arrow at the end of the trailing block.
+    Right,
+    /// Unmodified `Down` arrow at the end / last line of the trailing block.
+    Down,
+    /// Visual-line `Down` confirmed at the true bottom visual edge of the document
+    /// (allowing soft-wrapped blockquotes/callouts to finish wrapping first).
+    VisualBottomEdge,
+}
+
+/// Returns `true` when `last_range` is a custom `:::` fenced block parsed as a
+/// top-level paragraph (opening line starts with `:::` and final non-empty line
+/// closes with `:::`).
+fn is_trailing_custom_block(text: &Rope, last_range: &std::ops::Range<BufferOffset>) -> bool {
+    let raw = text.slice(last_range.clone());
+    let mut lines = raw.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    let Some(last) = lines.next_back() else {
+        return false;
+    };
+    first.starts_with(":::") && last == ":::"
+}
+
+/// Escapes a trailing enclosed/structural block at the end of a Live Preview
+/// document by appending a clean blank-line separator so the caret lands in a
+/// brand-new top-level paragraph outside the block in one undo step.
+///
+/// Mirrors Rune's `at_end_of_trailing_block` + `leave_trailing_block`:
+/// - Never runs in Raw Source or Read-Only Reading mode.
+/// - Never runs during IME composition, with multi-caret, or with a non-empty selection.
+/// - Never runs after a plain paragraph or when the document already ends with
+///   a trailing blank-line separator (`SyntaxKind::BlankLines`).
+#[must_use]
+pub fn leave_trailing_block(
+    session: &DocumentSession,
+    pane: &PaneState,
+    trigger: TrailingEscape,
+) -> Option<Transaction> {
+    if pane.marked_range().is_some()
+        || !pane.projection().is_rendered()
+        || pane.projection().is_read_only()
+    {
+        return None;
+    }
+    let selections = snapped_selections(session, pane);
+    let caret = single_caret(&selections)?;
+    let text = session.text();
+    let end = text.end();
+    if end.get() == 0 {
+        return None;
+    }
+    let syntax = session.syntax();
+    let last_idx = syntax.top_level_count().checked_sub(1)?;
+    let last_kind = syntax.top_level_kind(last_idx)?;
+    let last_range = syntax.top_level_range(last_idx)?;
+    let is_enclosed = matches!(
+        last_kind,
+        SyntaxKind::FencedCodeBlock
+            | SyntaxKind::IndentedCodeBlock
+            | SyntaxKind::BlockQuote
+            | SyntaxKind::Callout
+            | SyntaxKind::MathBlock
+            | SyntaxKind::Table
+            | SyntaxKind::ThematicBreak
+            | SyntaxKind::HtmlBlock
+            | SyntaxKind::Frontmatter
+    ) || (last_kind == SyntaxKind::Paragraph
+        && is_trailing_custom_block(text, &last_range));
+    if !is_enclosed || caret < last_range.start {
+        return None;
+    }
+
+    let ends_crlf = end.get() >= 2 && text.slice(BufferOffset::new(end.get() - 2)..end) == "\r\n";
+    let trailing_nl = if ends_crlf {
+        2
+    } else if text.slice(BufferOffset::new(end.get() - 1)..end) == "\n" {
+        1
+    } else {
+        0
+    };
+    let content_end = BufferOffset::new(end.get() - trailing_nl);
+    let tail_has_nl = caret < content_end && text.slice(caret..content_end).contains('\n');
+
+    let at_boundary = match trigger {
+        TrailingEscape::Right => {
+            if caret == end {
+                true
+            } else if !tail_has_nl && last_kind == SyntaxKind::Table {
+                // At the end of the last cell in a Live 2D table (right before optional ` |`).
+                let rest = text.slice(caret..content_end);
+                let mut pipes = 0usize;
+                rest.chars().all(|ch| {
+                    if ch == '|' {
+                        pipes += 1;
+                        pipes <= 1
+                    } else {
+                        ch == ' ' || ch == '\t'
+                    }
+                })
+            } else {
+                false
+            }
+        }
+        TrailingEscape::Down => {
+            if caret == end {
+                true
+            } else if tail_has_nl {
+                false
+            } else if matches!(last_kind, SyntaxKind::BlockQuote | SyntaxKind::Callout) {
+                // Let soft-wrapped quotes step through wrapped lines first; if already at
+                // content_end, escape directly; otherwise VisualBottomEdge catches it.
+                caret >= content_end
+            } else {
+                true
+            }
+        }
+        TrailingEscape::VisualBottomEdge => caret == end || !tail_has_nl,
+    };
+    if !at_boundary {
+        return None;
+    }
+
+    let eol = line_ending_of(session, &last_range).as_str();
+    let insert = if trailing_nl == 0 {
+        format!("{eol}{eol}")
+    } else {
+        eol.to_owned()
+    };
+    let new_end = BufferOffset::new(end.get() + insert.len());
+    finish(
+        vec![TextEdit::replace(end..end, insert)],
+        SelectionSet::caret(new_end),
+        UndoPolicy::Boundary,
+    )
+}
+
+#[cfg(test)]
+mod trailing_escape_tests {
+    use pica_buffer::{BufferMetadata, BufferOffset, Rope, Selection, SelectionSet, Timestamp};
+    use pica_markdown::{DialectFlags, SyntaxKind};
+
+    use super::{TrailingEscape, leave_trailing_block};
+    use crate::{DocumentSession, PaneId, ProjectionPolicy, commands};
+
+    fn make_session(source: &str) -> (DocumentSession, PaneId) {
+        let mut doc = DocumentSession::new(
+            Rope::from(source),
+            BufferMetadata::default(),
+            DialectFlags::pica(),
+        );
+        let pane_id = doc.attach_pane();
+        (doc, pane_id)
+    }
+
+    fn assert_escapes_cleanly(source: &str, caret: usize, trigger: TrailingEscape) {
+        let (mut doc, pane_id) = make_session(source);
+        doc.pane_mut(pane_id)
+            .unwrap()
+            .set_projection(ProjectionPolicy::LiveWysiwyg);
+        doc.pane_mut(pane_id)
+            .unwrap()
+            .set_selections(SelectionSet::caret(BufferOffset::new(caret)));
+
+        let tx = leave_trailing_block(&doc, doc.pane(pane_id).unwrap(), trigger)
+            .unwrap_or_else(|| panic!("expected escape for {source:?} at {caret} ({trigger:?})"));
+        doc.commit(Some(pane_id), &tx, None, Timestamp::from_millis(10))
+            .unwrap();
+
+        let escaped_text = doc.text().to_string();
+        assert!(
+            escaped_text.ends_with("\n\n"),
+            "escaped text must end with blank line separator: {escaped_text:?}"
+        );
+        let escaped_caret = doc.pane(pane_id).unwrap().selections().primary().head;
+        assert_eq!(escaped_caret, doc.text().end());
+
+        // Second escape press must be a no-op (trailing block is now BlankLines).
+        assert!(
+            leave_trailing_block(&doc, doc.pane(pane_id).unwrap(), trigger).is_none(),
+            "second escape press must not insert duplicate blank lines"
+        );
+
+        // Typing into the escaped paragraph must produce a top-level Paragraph outside the block.
+        let type_tx = commands::insert_text(&doc, doc.pane(pane_id).unwrap(), "after").unwrap();
+        doc.commit(Some(pane_id), &type_tx, None, Timestamp::from_millis(20))
+            .unwrap();
+        let last_idx = doc.syntax().top_level_count() - 1;
+        assert_eq!(
+            doc.syntax().top_level_kind(last_idx),
+            Some(SyntaxKind::Paragraph),
+            "typed text after escape must be a top-level Paragraph, got {:?}",
+            doc.text().to_string()
+        );
+
+        // Undo typing, then Undo escape in one step back to original source + caret.
+        doc.undo(Some(pane_id)).unwrap();
+        doc.undo(Some(pane_id)).unwrap();
+        assert_eq!(doc.text().to_string(), source);
+        assert_eq!(
+            doc.pane(pane_id).unwrap().selections().primary().head.get(),
+            caret
+        );
+    }
+
+    #[test]
+    fn escapes_every_trailing_enclosed_block_kind_and_undoes_in_one_step() {
+        let cases: &[(&str, TrailingEscape)] = &[
+            ("```rust\nlet x = 1;\n```", TrailingEscape::Down),
+            ("```rust\nlet x = 1;\n```", TrailingEscape::Right),
+            ("```rust\nlet x = 1;\n```\n", TrailingEscape::Down),
+            ("    indented code", TrailingEscape::Down),
+            ("> quoted line", TrailingEscape::Down),
+            ("> quoted line", TrailingEscape::Right),
+            ("> quoted line\n", TrailingEscape::Right),
+            ("> [!NOTE]\n> callout body", TrailingEscape::Down),
+            ("$$\nx^2 + y^2 = z^2\n$$", TrailingEscape::Down),
+            ("$$\nx^2 + y^2 = z^2\n$$", TrailingEscape::Right),
+            ("| A | B |\n| - | - |\n| 1 | 2 |", TrailingEscape::Down),
+            ("| A | B |\n| - | - |\n| 1 | 2 |", TrailingEscape::Right),
+            ("intro\n\n---", TrailingEscape::Down),
+            ("intro\n\n---", TrailingEscape::Right),
+            ("---\ntitle: hi\n---", TrailingEscape::Down),
+            ("<div>raw html</div>", TrailingEscape::Down),
+            ("::: note\ncustom body\n:::", TrailingEscape::Down),
+        ];
+        for &(src, trigger) in cases {
+            assert_escapes_cleanly(src, src.len(), trigger);
+        }
+        // Table cell right before closing ` |` also escapes on Right and Down.
+        let tbl = "| A | B |\n| - | - |\n| 1 | 2 |";
+        let after_two = tbl.rfind('2').unwrap() + 1;
+        assert_escapes_cleanly(tbl, after_two, TrailingEscape::Right);
+        assert_escapes_cleanly(tbl, after_two, TrailingEscape::Down);
+    }
+
+    #[test]
+    fn does_not_escape_plain_paragraphs_raw_source_reading_or_selections() {
+        // Plain paragraph
+        let (mut doc, p) = make_session("plain paragraph");
+        let doc_end = doc.text().end();
+        doc.pane_mut(p)
+            .unwrap()
+            .set_projection(ProjectionPolicy::LiveWysiwyg);
+        doc.pane_mut(p)
+            .unwrap()
+            .set_selections(SelectionSet::caret(doc_end));
+        assert!(leave_trailing_block(&doc, doc.pane(p).unwrap(), TrailingEscape::Down).is_none());
+
+        // RawSource & Reading on fenced code block
+        let (mut code, cp) = make_session("```rust\nx\n```");
+        let code_end = code.text().end();
+        code.pane_mut(cp)
+            .unwrap()
+            .set_selections(SelectionSet::caret(code_end));
+        code.pane_mut(cp)
+            .unwrap()
+            .set_projection(ProjectionPolicy::RawSource);
+        assert!(
+            leave_trailing_block(&code, code.pane(cp).unwrap(), TrailingEscape::Down).is_none()
+        );
+        code.pane_mut(cp)
+            .unwrap()
+            .set_projection(ProjectionPolicy::Reading);
+        assert!(
+            leave_trailing_block(&code, code.pane(cp).unwrap(), TrailingEscape::Down).is_none()
+        );
+
+        // Non-empty selection in LiveWysiwyg
+        code.pane_mut(cp)
+            .unwrap()
+            .set_projection(ProjectionPolicy::LiveWysiwyg);
+        code.pane_mut(cp)
+            .unwrap()
+            .set_selections(SelectionSet::single(Selection::new(
+                BufferOffset::new(8),
+                code_end,
+            )));
+        assert!(
+            leave_trailing_block(&code, code.pane(cp).unwrap(), TrailingEscape::Down).is_none()
+        );
+    }
 }

@@ -33,7 +33,7 @@ mod url;
 mod verify;
 
 pub use backspace::backspace;
-pub use enter::{enter, soft_enter};
+pub use enter::{TrailingEscape, enter, leave_trailing_block, soft_enter};
 pub use heading::set_heading_level;
 pub use inline::{InlineFormat, toggle_inline};
 pub use link::{insert_link, paste, paste_at, paste_html};
