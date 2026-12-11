@@ -25,6 +25,8 @@ mod lru;
 mod outline;
 mod red;
 mod refs;
+pub mod spell_filter;
+pub mod spell_ranges;
 mod syntax_kind;
 mod text;
 mod tree;
@@ -72,6 +74,16 @@ pub use outline::{OutlineItem, outline, slugify};
 pub use pica_buffer::InputEdit;
 pub use red::{RedElement, RedNode, RedToken};
 pub use refs::{FootnoteEntry, LinkDefinition, ReferenceIndex, ReferenceSnapshot, normalize_label};
+pub use spell_filter::{
+    ENGLISH_ANCHOR_SILENCE_THRESHOLD, damerau_levenshtein_distance, english_anchor_ratio,
+    has_non_latin_prose, is_at_handle, is_code_like_identifier, is_git_sha,
+    is_hex_or_radix_literal, is_ignorable_token, is_local_file_path, is_semver_token,
+    is_technical_compound, is_url_or_email, rank_suggestions, should_silence_non_english_prose,
+};
+pub use spell_ranges::{
+    BlockSpellRanges, DocumentSpellRanges, SpellRangeOptions, extract_block_spell_ranges,
+    extract_spell_ranges, merge_byte_ranges, range_overlaps_any,
+};
 pub use syntax_kind::{SyntaxKind, TokenKind};
 pub use tree::{BlockChange, SyntaxId, SyntaxTree};
 pub use uri::{is_link_scheme_allowed, uri_scheme};

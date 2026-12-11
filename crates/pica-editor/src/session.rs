@@ -13,9 +13,13 @@ use pica_buffer::{
     BufferMetadata, BufferOffset, DecodeError, EditSpan, InputEdit, Revision, Rope, SelectionSet,
     TextEdit, Timestamp, Transaction, TransactionError, TransactionOrigin, UndoHistory, UndoPolicy,
 };
-use pica_markdown::{DialectFlags, SyntaxTree};
+use pica_markdown::{
+    BlockSpellRanges, DialectFlags, DocumentSpellRanges, SpellRangeOptions, SyntaxTree,
+    extract_block_spell_ranges, extract_spell_ranges,
+};
 
 use crate::pane::{PaneId, PaneState};
+use crate::spell_plan::{SpellCheckPlan, SpellCheckWindow};
 use crate::sync::{Mapping, changed_blocks};
 
 /// Why a session operation was rejected. The session is left untouched.
@@ -112,6 +116,40 @@ impl DocumentSession {
     #[must_use]
     pub fn syntax(&self) -> &SyntaxTree {
         &self.syntax
+    }
+
+    /// Builds a revision-stamped, visible-block-prioritized spell/grammar check
+    /// plan for this document using the single lossless CST.
+    #[must_use]
+    pub fn spell_check_plan(
+        &self,
+        window: &SpellCheckWindow,
+        options: &SpellRangeOptions<'_>,
+    ) -> SpellCheckPlan {
+        SpellCheckPlan::build(self, window, options)
+    }
+
+    /// Extracts CST spellcheck skip ranges and natural-language checkable spans
+    /// for a single top-level block in `O(block_len)` time.
+    #[must_use]
+    pub fn block_spell_ranges(
+        &self,
+        block_index: usize,
+        options: &SpellRangeOptions<'_>,
+    ) -> Option<BlockSpellRanges> {
+        extract_block_spell_ranges(
+            &self.syntax,
+            &self.history.text().reader(),
+            block_index,
+            options,
+        )
+    }
+
+    /// Extracts CST spellcheck skip ranges and natural-language checkable spans
+    /// for the whole document.
+    #[must_use]
+    pub fn document_spell_ranges(&self, options: &SpellRangeOptions<'_>) -> DocumentSpellRanges {
+        extract_spell_ranges(&self.syntax, &self.history.text().reader(), options)
     }
 
     /// Returns the file metadata.
