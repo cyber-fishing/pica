@@ -200,7 +200,7 @@ const CASES: &[(&str, &str, Option<&str>)] = &[
     ),
     (
         "---\nkey: v\n----\n",
-        "(Document (Frontmatter[MISSING_CLOSE] OpenFence FrontmatterBody))",
+        "(Document (Frontmatter[MISSING_CLOSE] OpenFence FrontmatterBody) ThematicBreak)",
         Some("(Document ThematicBreak (Heading InlineContent HeadingMarker))"),
     ),
     (
@@ -475,4 +475,100 @@ fn task_markers_can_end_the_first_line_of_an_item() {
             "{source:?}"
         );
     }
+}
+
+#[test]
+fn gfm_table_escaped_pipe_counts_consecutive_backslashes() {
+    use pica_buffer::{BufferOffset, TextEdit};
+    use pica_markdown::{HtmlOptions, InputEdit, render_html};
+
+    let source = concat!(
+        "| Col1 | Col2 |\n",
+        "| --- | --- |\n",
+        "| a \\| b | c |\n",
+        "| path\\\\| next |\n",
+        "| a\\\\\\| b | d |\n",
+        "| 路径\\\\| 备注 |\n",
+    );
+    let tree = SyntaxTree::parse(source, DialectFlags::pica());
+    assert_lossless(&tree, source);
+
+    let table = tree
+        .root()
+        .child_nodes()
+        .find(|n| n.kind() == SyntaxKind::Table)
+        .expect("table");
+    let body_rows: Vec<_> = table
+        .child_nodes()
+        .filter(|n| n.kind() == SyntaxKind::TableBodyRow)
+        .collect();
+    assert_eq!(body_rows.len(), 4);
+    for (idx, row) in body_rows.iter().enumerate() {
+        let cells: Vec<_> = row
+            .child_nodes()
+            .filter(|n| n.kind() == SyntaxKind::TableCell)
+            .collect();
+        assert_eq!(cells.len(), 2, "row {idx} must have 2 cells");
+    }
+
+    let html = render_html(&tree, source, HtmlOptions::default());
+    assert!(html.contains("<td>a | b</td>\n<td>c</td>"), "{html}");
+    assert!(html.contains("<td>path\\</td>\n<td>next</td>"), "{html}");
+    assert!(html.contains("<td>a\\| b</td>\n<td>d</td>"), "{html}");
+    assert!(html.contains("<td>路径\\</td>\n<td>备注</td>"), "{html}");
+
+    // Incremental reparse equivalence when turning `\|` into `\\|` and `\\\|`.
+    let slash_pos = source.find("\\| b").expect("escaped pipe");
+    let mut edited = source.to_owned();
+    edited.insert(slash_pos, '\\');
+    let edit = TextEdit::insert(BufferOffset::new(slash_pos), "\\");
+    let input = InputEdit::covering(std::slice::from_ref(&edit)).unwrap();
+    let inc = tree.reparse(edited.as_str(), input);
+    let full = SyntaxTree::parse(edited.as_str(), DialectFlags::pica());
+    assert_eq!(inc.green(), full.green());
+    assert_lossless(&inc, &edited);
+}
+
+#[test]
+fn unclosed_leading_frontmatter_does_not_swallow_markdown_body() {
+    use pica_buffer::{BufferOffset, TextEdit};
+    use pica_markdown::InputEdit;
+
+    // Typing `---\n` directly above existing heading and paragraph preserves both.
+    let above_heading = "---\n# Heading\n\nParagraph text.\n";
+    let tree = SyntaxTree::parse(above_heading, DialectFlags::pica());
+    assert_lossless(&tree, above_heading);
+    assert_eq!(
+        pica_shape(above_heading),
+        "(Document (Frontmatter[MISSING_CLOSE] OpenFence) (Heading HeadingMarker InlineContent) BlankLines (Paragraph InlineContent))"
+    );
+
+    // Blank line after `---` followed by body is emitted as BlankLines, not swallowed.
+    let with_blank = "---\n\n# 标题 🙂\n\n正文。\n";
+    assert_eq!(
+        pica_shape(with_blank),
+        "(Document (Frontmatter[MISSING_CLOSE] OpenFence) BlankLines (Heading HeadingMarker InlineContent) BlankLines (Paragraph InlineContent))"
+    );
+
+    // YAML header lines stay inside the unclosed frontmatter, stopping at body blocks.
+    let yaml_then_body = "---\ntitle: Demo\ntags:\n  - rust\n\n# Body\n\nHello.\n";
+    assert_eq!(
+        pica_shape(yaml_then_body),
+        "(Document (Frontmatter[MISSING_CLOSE] OpenFence FrontmatterBody) BlankLines (Heading HeadingMarker InlineContent) BlankLines (Paragraph InlineContent))"
+    );
+
+    // Closing the frontmatter later reparses incrementally identically to a full parse.
+    let insert_at = yaml_then_body.find("\n\n# Body").unwrap();
+    let mut closed = yaml_then_body.to_owned();
+    closed.insert_str(insert_at, "\n---");
+    let edit = TextEdit::insert(BufferOffset::new(insert_at), "\n---");
+    let input = InputEdit::covering(std::slice::from_ref(&edit)).unwrap();
+    let base = SyntaxTree::parse(yaml_then_body, DialectFlags::pica());
+    let inc = base.reparse(closed.as_str(), input);
+    let full = SyntaxTree::parse(closed.as_str(), DialectFlags::pica());
+    assert_eq!(inc.green(), full.green());
+    assert_eq!(
+        pica_shape(&closed),
+        "(Document (Frontmatter OpenFence FrontmatterBody CloseFence) BlankLines (Heading HeadingMarker InlineContent) BlankLines (Paragraph InlineContent))"
+    );
 }

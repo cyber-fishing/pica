@@ -34,19 +34,23 @@ fn heading_levels_and_closing_hashes() {
 
 #[test]
 fn setext_headings() {
-    check(
+    check_with_reveal(
         "Setext **b**\n===",
-        &["- | Heading1 | _:\"Setext \" STRONG:\"b\" _:\"\\n\" SYNTAX:\"===\""],
+        2..2,
+        &["- | Heading1 | _:\"Setext \" STRONG:\"b\""],
         &[
             "- | Heading1 | _:\"Setext \" STRONG|SYNTAX:\"**\" STRONG:\"b\" STRONG|SYNTAX:\"**\" _:\"\\n\" SYNTAX:\"===\"",
         ],
+        &["- | Heading1 | _:\"Setext \" STRONG:\"b\" _:\"\\n\" SYNTAX:\"===\""],
     );
 }
 
 #[test]
 fn setext_level_two() {
-    check(
+    check_with_reveal(
         "Sub\n---",
+        1..1,
+        &["- | Heading2 | _:\"Sub\""],
         &["- | Heading2 | _:\"Sub\" _:\"\\n\" SYNTAX:\"---\""],
         &["- | Heading2 | _:\"Sub\" _:\"\\n\" SYNTAX:\"---\""],
     );
@@ -91,8 +95,10 @@ fn fenced_code_without_language_and_unclosed() {
 
 #[test]
 fn indented_code() {
-    check(
+    check_with_reveal(
         "    indented\n    more",
+        6..6,
+        &["- | Code | CODE:\"indented\" CODE:\"\\n\" CODE:\"more\""],
         &["- | Code | CODE:\"    indented\" CODE:\"\\n\" CODE:\"    more\""],
         &["- | Code | CODE:\"    indented\" CODE:\"\\n\" CODE:\"    more\""],
     );
@@ -163,8 +169,10 @@ fn frontmatter() {
 
 #[test]
 fn link_reference_definition() {
-    check(
+    check_with_reveal(
         "[a]: /u \"t\"",
+        3..3,
+        &["- | Definition"],
         &["- | Definition | _:\"[a]: \" _:\"/u\" _:\" \" _:\"\\\"t\\\"\""],
         &["- | Definition | _:\"[a]: \" _:\"/u\" _:\" \" _:\"\\\"t\\\"\""],
     );
@@ -360,10 +368,11 @@ fn callout_in_list() {
 
 #[test]
 fn footnote_definition_with_two_leaves() {
-    check(
+    check_with_reveal(
         "[^1]: foot\n\n    more",
+        7..7,
         &[
-            "F:1^ | Paragraph | SYNTAX:\"[^1]: \" _:\"foot\"",
+            "F:1^ | Paragraph | _:\"foot\"",
             "F:1 | Blank",
             "F:1 | Paragraph | _:\"more\"",
         ],
@@ -371,6 +380,11 @@ fn footnote_definition_with_two_leaves() {
             "F:1^ | Paragraph | SYNTAX:\"[^1]: \" _:\"foot\"",
             "F:1 | Blank",
             "F:1 | Paragraph | SYNTAX:\"    \" _:\"more\"",
+        ],
+        &[
+            "F:1^ | Paragraph | SYNTAX:\"[^1]: \" _:\"foot\"",
+            "F:1 | Blank",
+            "F:1 | Paragraph | _:\"more\"",
         ],
     );
 }
@@ -424,7 +438,7 @@ fn code_in_list_item() {
         &[
             "L:b^ | Code | CODE:\"x\"",
             "L:b | Blank",
-            "L:b | Code | CODE:\"    ind\"",
+            "L:b | Code | CODE:\"ind\"",
         ],
         &[
             "L:b^ | Code | SYNTAX:\"- \" CODE|SYNTAX:\"```\" CODE:\"\\n\" CODE|SYNTAX:\"  \" CODE:\"x\" CODE:\"\\n\" CODE|SYNTAX:\"  \" CODE|SYNTAX:\"```\"",
@@ -492,8 +506,10 @@ fn markers_nested_quote_list() {
 
 #[test]
 fn markers_footnote_definition() {
-    check(
+    check_with_reveal(
         "[^n]: note",
+        7..7,
+        &["F:n^ | Paragraph | _:\"note\""],
         &["F:n^ | Paragraph | SYNTAX:\"[^n]: \" _:\"note\""],
         &["F:n^ | Paragraph | SYNTAX:\"[^n]: \" _:\"note\""],
     );

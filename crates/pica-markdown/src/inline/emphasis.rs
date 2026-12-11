@@ -101,16 +101,12 @@ pub(crate) fn strict_flanking(text: &str, ch: u8, start: usize, end: usize) -> (
 }
 
 /// Flanking under the CJK-friendly amendments
-/// (<https://github.com/tats-u/markdown-cjk-friendly>): `*` and GFM `~`/`~~`
-/// (which the amendment's GFM extension treats the same way) may open and close next
-/// to CJK text that strict CommonMark refuses, and `_` reads "preceded by a
-/// Unicode punctuation sequence" instead of "preceded by a Unicode
-/// punctuation character". The amendments do not cover `^`, which is a Pica
-/// extension, so it keeps the strict rules.
+/// (<https://github.com/tats-u/markdown-cjk-friendly>): `*`, GFM `~`/`~~`,
+/// Pica `^`/`~` (superscript/subscript), and `==` may open and close next
+/// to CJK text and CJK punctuation that strict CommonMark refuses, and `_`
+/// reads "preceded by a Unicode punctuation sequence" instead of "preceded
+/// by a Unicode punctuation character".
 pub(crate) fn cjk_friendly_flanking(text: &str, ch: u8, start: usize, end: usize) -> (bool, bool) {
-    if ch == b'^' {
-        return strict_flanking(text, ch, start, end);
-    }
     let before = char_before(text, start);
     // Only a general-use variation selector needs the character before it,
     // and `classify_before` ignores it otherwise; looking it up is cheap, so
@@ -176,11 +172,7 @@ impl Parser<'_> {
         if !self.run_allowed(ch, len) {
             return;
         }
-        // A single `~` is subscript when Pica's extension is enabled, not
-        // GFM strikethrough; the amendments must not change its flanking.
-        let amended = self.dialect.cjk_friendly_emphasis
-            && !(ch == b'~' && len == 1 && self.dialect.superscript_subscript);
-        let (can_open, can_close) = if amended {
+        let (can_open, can_close) = if self.dialect.cjk_friendly_emphasis {
             cjk_friendly_flanking(self.text, ch, start, end)
         } else {
             strict_flanking(self.text, ch, start, end)

@@ -18,6 +18,7 @@
 //! `None` instead of a transaction that would read back differently.
 
 mod backspace;
+mod block;
 mod context;
 mod edit;
 mod enter;
@@ -33,11 +34,16 @@ mod url;
 mod verify;
 
 pub use backspace::backspace;
+pub use block::{
+    insert_code_block, insert_horizontal_rule, insert_math_block, insert_table,
+    set_code_block_language, set_code_block_language_at, toggle_blockquote, toggle_ordered_list,
+    toggle_task_list, toggle_unordered_list,
+};
 pub use enter::{TrailingEscape, enter, leave_trailing_block, soft_enter};
 pub use heading::set_heading_level;
 pub use inline::{InlineFormat, toggle_inline};
-pub use link::{insert_link, paste, paste_at, paste_html};
+pub use link::{insert_link, insert_link_template, paste, paste_at, paste_html};
 pub use list::{indent, indent_code_block, outdent};
 pub use pair::{SmartInput, smart_backspace, smart_insert_text};
-pub use task::toggle_task;
+pub use task::{toggle_task, toggle_task_at_caret};
 pub use typing::{delete_forward, insert_text};

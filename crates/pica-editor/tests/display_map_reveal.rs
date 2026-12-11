@@ -28,37 +28,43 @@ fn shown_with(text: &str, reveal: &[Range<usize>]) -> String {
 }
 
 #[test]
-fn caret_around_bold_reveals_it_only_when_touching() {
+fn caret_around_bold_reveals_it_only_when_strictly_inside() {
     let text = "x **bold** y\n";
     // x=0 ' '=1 '**'=2..4 'bold'=4..8 '**'=8..10 ' '=10 y=11
-    for at in [0, 1] {
+    // Resting right outside `|**bold**` (2) or `**bold**| ` (10) stays folded
+    // to prevent horizontal reveal jitter while typing plain text.
+    for at in [0, 1, 2, 10, 11, 12, 13] {
         assert_eq!(shown_with(text, &[caret(at)]), "x bold y\n", "caret {at}");
     }
-    for at in [2, 3, 4, 6, 8, 9, 10] {
+    for at in [3, 4, 6, 8, 9] {
         assert_eq!(shown_with(text, &[caret(at)]), text, "caret {at}");
-    }
-    for at in [11, 12, 13] {
-        assert_eq!(shown_with(text, &[caret(at)]), "x bold y\n", "caret {at}");
     }
 }
 
 #[test]
-fn caret_exactly_at_both_edges_of_a_bold_line() {
+fn caret_at_outer_edges_of_bold_line_stays_folded_while_interior_reveals() {
     let text = "**bold**";
-    assert_eq!(shown_with(text, &[caret(0)]), text);
-    assert_eq!(shown_with(text, &[caret(8)]), text);
+    assert_eq!(shown_with(text, &[caret(0)]), "bold");
+    assert_eq!(shown_with(text, &[caret(8)]), "bold");
+    for at in 1..8 {
+        assert_eq!(shown_with(text, &[caret(at)]), text, "caret {at}");
+    }
     assert_eq!(shown_with(text, &[]), "bold");
 }
 
 #[test]
-fn nested_emphasis_reveals_only_the_touched_levels() {
+fn nested_emphasis_reveals_only_the_entered_levels() {
     let text = "*a **b** c*\n";
     // `*`0 a1 ' '2 `**`3..5 b5 `**`6..8 ' '8 c9 `*`10
     assert_eq!(shown_with(text, &[caret(5)]), text);
-    // Inside "a": the emphasis owner is touched, the strong one is not.
+    // Inside "a": the emphasis owner is entered, the strong one is not.
     assert_eq!(shown_with(text, &[caret(1)]), "*a b c*\n");
-    // At the strong start edge both are touched.
-    assert_eq!(shown_with(text, &[caret(3)]), text);
+    // At the outer edge of `**b**` (3 or 8): only outer emphasis reveals, not `**`.
+    assert_eq!(shown_with(text, &[caret(3)]), "*a b c*\n");
+    assert_eq!(shown_with(text, &[caret(8)]), "*a b c*\n");
+    // Inside `**b**`'s delimiter or content (4, 5, 6, 7): both reveal.
+    assert_eq!(shown_with(text, &[caret(4)]), text);
+    assert_eq!(shown_with(text, &[caret(6)]), text);
     // Inside " c": only the emphasis.
     assert_eq!(shown_with(text, &[caret(9)]), "*a b c*\n");
     assert_eq!(shown_with(text, &[caret(12)]), "a b c\n");
@@ -159,19 +165,108 @@ fn code_fences_follow_their_block() {
 }
 
 #[test]
-fn ime_marked_range_keeps_adjacent_delimiters_visible() {
-    // Composition right after the closing delimiter.
+fn ime_marked_range_reveals_only_overlapping_delimiters() {
+    // Composition immediately outside `**a**` stays folded (no jitter when
+    // typing CJK prose right after or before bold text).
     let after = "**a**中";
-    assert_eq!(shown_with(after, &[span(5, 8)]), after);
-    // Composition right before the opening delimiter.
+    assert_eq!(shown_with(after, &[span(5, 8)]), "a中");
     let before = "中**a**";
-    assert_eq!(shown_with(before, &[span(0, 3)]), before);
-    // Composition inside.
+    assert_eq!(shown_with(before, &[span(0, 3)]), "中a");
+    // Composition inside reveals delimiters.
     assert_eq!(shown_with("**中**", &[span(2, 5)]), "**中**");
     // A composition elsewhere does not.
     assert_eq!(shown_with("**a** 中", &[span(6, 9)]), "a 中");
     // Heading marker with composition at the start of the heading text.
     assert_eq!(shown_with("# 中", &[span(2, 5)]), "# 中");
+}
+
+#[test]
+fn setext_definitions_comments_indented_code_and_footnotes_reveal_on_entry_and_stay_folded_in_reading()
+ {
+    // Setext heading expands when caret enters and folds in Reading mode.
+    let setext = "Title\n===\n\nbody\n";
+    assert_eq!(shown_with(setext, &[]), "Title\n\nbody\n");
+    assert_eq!(shown_with(setext, &[caret(2)]), setext);
+    assert_eq!(shown_with(setext, &[caret(12)]), "Title\n\nbody\n");
+
+    // Link reference definition reveals when caret enters.
+    let def = "[a]: https://example.com\n\nbody\n";
+    assert_eq!(shown_with(def, &[]), "\n\nbody\n");
+    assert_eq!(shown_with(def, &[caret(0)]), def);
+    assert_eq!(shown_with(def, &[caret(27)]), "\n\nbody\n");
+
+    // HTML comment block & inline comment reveal on cursor entry.
+    let comment = "<!-- secret -->\n\nHi <!-- note --> ok\n";
+    assert_eq!(shown_with(comment, &[]), "\n\nHi  ok\n");
+    assert_eq!(
+        shown_with(comment, &[caret(0)]),
+        "<!-- secret -->\n\nHi  ok\n"
+    );
+    let inline_mid = comment.find("note").unwrap();
+    assert_eq!(
+        shown_with(comment, &[caret(inline_mid)]),
+        "\n\nHi <!-- note --> ok\n"
+    );
+
+    // 4-space indented code reveals indentation on cursor entry.
+    let indented = "    let x = 1;\n\nbody\n";
+    assert_eq!(shown_with(indented, &[]), "let x = 1;\n\nbody\n");
+    assert_eq!(shown_with(indented, &[caret(6)]), indented);
+
+    // Footnote definition marker reveals when caret is on the first paragraph,
+    // stays folded on continuation paragraphs and outside.
+    let footnote = "[^1]: first\n\n    second\n";
+    assert_eq!(shown_with(footnote, &[]), "first\n\nsecond\n");
+    assert_eq!(shown_with(footnote, &[caret(7)]), "[^1]: first\n\nsecond\n");
+    let second_at = footnote.find("second").unwrap();
+    assert_eq!(
+        shown_with(footnote, &[caret(second_at)]),
+        "first\n\nsecond\n"
+    );
+
+    // Reading mode never reveals even when reveal ranges are passed.
+    let combined = "Title\n===\n\n<!-- c -->\n\n[a]: /u\n\n    code\n\n[^1]: fn\n";
+    let (rope, tree) = parse(combined);
+    let reading = ViewportProjection::new(
+        &rope,
+        &tree,
+        ProjectionPolicy::Reading,
+        &offsets(&[span(0, combined.len())]),
+        None,
+    );
+    assert_eq!(
+        display_text(&rope, &reading),
+        "Title\n\n\n\n\n\ncode\n\nfn\n"
+    );
+}
+
+#[test]
+fn moving_caret_across_blank_lines_changes_no_folds_or_presentation() {
+    let text = "first\n\nsecond\n";
+    let (rope, tree) = parse(text);
+    // Blank line sits at offset 6 (`first\n` = 0..6, `\n` = 6..7, `second\n` = 7..14).
+    let outside = ViewportProjection::new(
+        &rope,
+        &tree,
+        ProjectionPolicy::LiveWysiwyg,
+        &offsets(&[caret(2)]),
+        None,
+    );
+    let on_blank = ViewportProjection::new(
+        &rope,
+        &tree,
+        ProjectionPolicy::LiveWysiwyg,
+        &offsets(&[caret(6)]),
+        None,
+    );
+    assert_same_behaviour(&outside, &on_blank, rope.len());
+    for block in 0..tree.top_level_count() {
+        assert_eq!(
+            pica_editor::present_block(&rope, &tree, &outside, block),
+            pica_editor::present_block(&rope, &tree, &on_blank, block),
+            "block {block} must not bounce when caret crosses blank line"
+        );
+    }
 }
 
 #[test]
@@ -284,7 +379,8 @@ fn reuse_across_a_definition_edit_matches_a_fresh_build() {
         None,
     );
     assert_same_behaviour(&reused, &fresh, after.len());
-    assert_eq!(all_folds(after_rope.len(), &fresh).len(), 4);
+    // 2 folds each for `[a]` and `[b]` inline refs + 1 fold each for `[a]: /one` and `[b]: /two`.
+    assert_eq!(all_folds(after_rope.len(), &fresh).len(), 6);
 }
 
 fn steps(text: &str, from: usize, direction: Direction) -> Vec<usize> {

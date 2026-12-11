@@ -59,14 +59,21 @@ impl BlockCache {
     }
 
     /// Returns the folds left after dropping every candidate whose owner
-    /// `reveal` touches; `base` is the block's absolute start. Owner-less
+    /// `reveal` activates; `base` is the block's absolute start. Owner-less
     /// container markers always stay.
     pub(super) fn folds_without_revealed(&self, base: usize, reveal: &RevealSet) -> FoldList {
         merge(self.candidates.iter().filter(|candidate| {
-            candidate
-                .owner
-                .as_ref()
-                .is_none_or(|span| !reveal.touches(base + span.start, base + span.end))
+            candidate.owner.as_ref().is_none_or(|span| {
+                let start = base + span.start;
+                let end = base + span.end;
+                let revealed = match candidate.kind {
+                    FoldKind::InlineDelimiter | FoldKind::LinkTarget | FoldKind::Escape => {
+                        reveal.touches_inline(start, end)
+                    }
+                    FoldKind::BlockMarker | FoldKind::CodeFence => reveal.touches_block(start, end),
+                };
+                !revealed
+            })
         }))
     }
 }

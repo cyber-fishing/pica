@@ -8,14 +8,18 @@
 //! `“`, `【`, etc.), closing-delimiter skip-over, and paired deletion while
 //! strictly freezing during IME composition (`PaneState::marked_range`).
 
+use std::ops::Range;
+
 use pica_buffer::{
     BufferOffset, Selection, SelectionSet, TextEdit, TextSource, Transaction, UndoPolicy,
 };
+use pica_markdown::SyntaxKind;
 
 use super::backspace::backspace;
-use super::context::snapped_selections;
+use super::context::{Context, snapped_selections};
 use super::edit::finish;
 use super::typing::insert_text;
+use crate::syntax_query::inline_content_containing;
 use crate::{DocumentSession, PaneState};
 
 /// Outcome of an interactive [`smart_insert_text`] keystroke.
@@ -46,8 +50,11 @@ fn selection_wrap_pair(text: &str) -> Option<(&'static str, &'static str)> {
         "=" => Some(("=", "=")),
         "（" => Some(("（", "）")),
         "「" => Some(("「", "」")),
+        "『" => Some(("『", "』")),
         "《" => Some(("《", "》")),
+        "〈" => Some(("〈", "〉")),
         "“" => Some(("“", "”")),
+        "‘" => Some(("‘", "’")),
         "【" => Some(("【", "】")),
         _ => None,
     }
@@ -68,8 +75,11 @@ fn auto_pair_on_caret(text: &str) -> Option<(&'static str, &'static str, bool)> 
         "`" => Some(("`", "`", true)),
         "（" => Some(("（", "）", false)),
         "「" => Some(("「", "」", false)),
+        "『" => Some(("『", "』", false)),
         "《" => Some(("《", "》", false)),
+        "〈" => Some(("〈", "〉", false)),
         "“" => Some(("“", "”", false)),
+        "‘" => Some(("‘", "’", false)),
         "【" => Some(("【", "】", false)),
         _ => None,
     }
@@ -81,7 +91,7 @@ fn auto_pair_on_caret(text: &str) -> Option<(&'static str, &'static str, bool)> 
 fn is_skip_over_closer(text: &str) -> bool {
     matches!(
         text,
-        ")" | "]" | "}" | "\"" | "`" | "）" | "」" | "》" | "”" | "】"
+        ")" | "]" | "}" | "\"" | "`" | "）" | "」" | "』" | "》" | "〉" | "”" | "’" | "】"
     )
 }
 
@@ -98,8 +108,11 @@ fn is_empty_pair(prev: char, next: char) -> bool {
             | ('`', '`')
             | ('（', '）')
             | ('「', '」')
+            | ('『', '』')
             | ('《', '》')
+            | ('〈', '〉')
             | ('“', '”')
+            | ('‘', '’')
             | ('【', '】')
     )
 }
@@ -164,12 +177,171 @@ fn allows_asymmetric_auto_pair_before(next: Option<char>) -> bool {
                         | '：'
                         | '）'
                         | '」'
+                        | '』'
                         | '》'
+                        | '〉'
                         | '”'
+                        | '’'
                         | '】'
                 )
         }
     }
+}
+
+/// Returns `true` when `caret` lies inside a fenced or indented code block.
+fn is_in_code_block(session: &DocumentSession, caret: BufferOffset) -> bool {
+    Context::new(session, caret).leaf().is_some_and(|leaf| {
+        matches!(
+            leaf.kind(),
+            SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock
+        )
+    })
+}
+
+/// Returns `true` when `caret` lies inside a literal block where Markdown
+/// inline formatting delimiters are not parsed.
+fn is_in_literal_block(session: &DocumentSession, caret: BufferOffset) -> bool {
+    let ctx = Context::new(session, caret);
+    let Some(leaf) = ctx.leaf() else {
+        return false;
+    };
+    match leaf.kind() {
+        SyntaxKind::FencedCodeBlock => {
+            // Toggling strikethrough on an empty line produces `~~|~~`, which
+            // temporarily parses as a `~~~~` tilde fence opener; still allow
+            // empty-pair backspace to erase `~~|~~` cleanly.
+            let on_quad_tilde_opener = leaf.child_nodes().any(|child| {
+                child.kind() == SyntaxKind::OpenFence
+                    && child.range().start < caret
+                    && caret < child.range().end
+                    && session.text().slice(child.range()).as_ref() == "~~~~"
+            });
+            !on_quad_tilde_opener
+        }
+        SyntaxKind::MathBlock => {
+            // An empty inline math pair `$|$` on a blank line parses as a `$$`
+            // math fence opener; still allow empty-pair backspace to erase `$|$`.
+            let on_double_dollar_opener = leaf.child_nodes().any(|child| {
+                child.kind() == SyntaxKind::OpenMathFence
+                    && child.range().start < caret
+                    && caret < child.range().end
+                    && session.text().slice(child.range()).as_ref() == "$$"
+            });
+            !on_double_dollar_opener
+        }
+        SyntaxKind::IndentedCodeBlock | SyntaxKind::HtmlBlock | SyntaxKind::Frontmatter => true,
+        _ => false,
+    }
+}
+
+/// Returns `true` when `caret` lies strictly inside an inline `CodeSpan`.
+fn is_in_code_span(session: &DocumentSession, caret: BufferOffset) -> bool {
+    let Some(content) =
+        inline_content_containing(session.syntax(), session.text(), &(caret..caret))
+    else {
+        return false;
+    };
+    let mut stack: Vec<_> = content.child_nodes().collect();
+    while let Some(node) = stack.pop() {
+        let range = node.range();
+        if range.start < caret && caret < range.end {
+            if node.kind() == SyntaxKind::CodeSpan {
+                return true;
+            }
+            stack.extend(node.child_nodes());
+        }
+    }
+    false
+}
+
+/// Returns `true` when `caret` sits right at the boundary of a real parsed
+/// inline formatting node (e.g. `**a**|**b**` or `` `a`|`b` ``), so we never
+/// mistake two adjacent non-empty formatted spans for an empty format pair.
+fn touches_parsed_format_edge(session: &DocumentSession, caret: BufferOffset) -> bool {
+    let Some(content) =
+        inline_content_containing(session.syntax(), session.text(), &(caret..caret))
+    else {
+        return false;
+    };
+    let mut stack: Vec<_> = content.child_nodes().collect();
+    while let Some(node) = stack.pop() {
+        let range = node.range();
+        let is_format = matches!(
+            node.kind(),
+            SyntaxKind::Strong
+                | SyntaxKind::Emphasis
+                | SyntaxKind::Strikethrough
+                | SyntaxKind::Highlight
+                | SyntaxKind::Superscript
+                | SyntaxKind::Subscript
+                | SyntaxKind::CodeSpan
+                | SyntaxKind::InlineMath
+        );
+        if is_format && (range.start == caret || range.end == caret) {
+            return true;
+        }
+        if range.start <= caret && caret <= range.end {
+            stack.extend(node.child_nodes());
+        }
+    }
+    false
+}
+
+/// Returns the full byte range of an empty Markdown inline formatting pair
+/// centred at `caret` (`**|**`, `__|__`, `~~|~~`, `==|==`, `$$|$$`, `*|*`,
+/// `_|_`, `` `|` ``, `$|$`, `^|^`, `~|~`), or `None` when not inside one.
+fn empty_markdown_pair(
+    session: &DocumentSession,
+    caret: BufferOffset,
+) -> Option<Range<BufferOffset>> {
+    if is_in_literal_block(session, caret) {
+        return None;
+    }
+    let text = session.text();
+    let total = text.len();
+    let pos = caret.get();
+    const PAIRS: &[(u8, usize)] = &[
+        (b'*', 2),
+        (b'_', 2),
+        (b'~', 2),
+        (b'=', 2),
+        (b'$', 2),
+        (b'*', 1),
+        (b'_', 1),
+        (b'~', 1),
+        (b'`', 1),
+        (b'$', 1),
+        (b'^', 1),
+    ];
+    for &(byte, len) in PAIRS {
+        if pos < len || pos + len > total {
+            continue;
+        }
+        let left_start = BufferOffset::new(pos - len);
+        let right_end = BufferOffset::new(pos + len);
+        if !text.is_char_boundary(left_start) || !text.is_char_boundary(right_end) {
+            continue;
+        }
+        if !text.slice(left_start..caret).bytes().all(|b| b == byte)
+            || !text.slice(caret..right_end).bytes().all(|b| b == byte)
+        {
+            continue;
+        }
+        // Require exact delimiter run length on both sides so `**a**|*b*` or
+        // `***|***` does not match a shorter pair.
+        let before_same = left_start > BufferOffset::ZERO
+            && char_before(session, left_start).is_some_and(|(_, c)| c == char::from(byte));
+        let after_same = right_end < text.end()
+            && char_after(session, right_end).is_some_and(|(_, c)| c == char::from(byte));
+        if before_same || after_same || is_escaped(session, left_start) {
+            continue;
+        }
+        if touches_parsed_format_edge(session, caret) {
+            return None;
+        }
+        return Some(left_start..right_end);
+    }
+    None
 }
 
 /// Interactive typing handler adding selection wrapping, closing-delimiter
@@ -234,8 +406,12 @@ pub fn smart_insert_text(
         let next_ch = next_info.map(|(_, ch)| ch);
 
         // 2. Skip-over: typing a closing delimiter that is already right after
-        //    the caret advances past it without duplicating.
-        if is_skip_over_closer(text)
+        //    the caret advances past it without duplicating (disabled for
+        //    backticks inside fenced/indented code blocks so literal backticks
+        //    never skip into surrounding code or fences).
+        let suppress_backtick_skip = text == "`" && is_in_code_block(session, caret);
+        if !suppress_backtick_skip
+            && is_skip_over_closer(text)
             && let Some((next_end, ch)) = next_info
             && text.chars().count() == 1
             && text.starts_with(ch)
@@ -248,9 +424,13 @@ pub fn smart_insert_text(
             let should_pair = if symmetric {
                 let prev_word = prev_ch.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
                 let next_word = next_ch.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-                // Don't auto-pair a third backtick when typing ``` code fences.
-                let triple_tick = open == "`" && prev_ch == Some('`');
-                !prev_word && !next_word && !triple_tick
+                // Don't auto-pair backticks when typing ``` fences or inside
+                // code blocks / inline code spans.
+                let backtick_blocked = open == "`"
+                    && (prev_ch == Some('`')
+                        || is_in_code_block(session, caret)
+                        || is_in_code_span(session, caret));
+                !prev_word && !next_word && !backtick_blocked
             } else {
                 allows_asymmetric_auto_pair_before(next_ch)
             };
@@ -270,8 +450,10 @@ pub fn smart_insert_text(
     insert_text(session, pane, text).map(SmartInput::Edit)
 }
 
-/// Interactive backspace handler that deletes both halves of an empty auto-pair
-/// (`(|)`, `[|]`, `{|}`, `"|"`, `` `|` ``, `（|）`, `「|」`, `《|》`, `“|”`,
+/// Interactive backspace handler that deletes both halves of an empty
+/// Markdown format pair (`**|**`, `__|__`, `~~|~~`, `==|==`, `$$|$$`, `*|*`,
+/// `_|_`, `` `|` ``, `$|$`, `^|^`, `~|~`) or empty auto-pair (`(|)`, `[|]`,
+/// `{|}`, `"|"`, `（|）`, `「|」`, `『|』`, `《|》`, `〈|〉`, `“|”`, `‘|’`,
 /// `【|】`) in one stroke before falling back to [`backspace`].
 #[must_use]
 pub fn smart_backspace(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
@@ -281,6 +463,13 @@ pub fn smart_backspace(session: &DocumentSession, pane: &PaneState) -> Option<Tr
     let selections = snapped_selections(session, pane);
     if selections.selections().len() == 1 && selections.primary().is_empty() {
         let caret = selections.primary().head;
+        if let Some(pair) = empty_markdown_pair(session, caret) {
+            return finish(
+                vec![TextEdit::delete(pair.clone())],
+                SelectionSet::caret(pair.start),
+                UndoPolicy::Boundary,
+            );
+        }
         if let Some((prev_start, prev_ch)) = char_before(session, caret)
             && let Some((next_end, next_ch)) = char_after(session, caret)
             && is_empty_pair(prev_ch, next_ch)
@@ -417,5 +606,128 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(doc.text().to_string(), "(()");
+    }
+
+    #[test]
+    fn empty_markdown_format_pairs_delete_atomically_on_backspace() {
+        for (source, caret, expected) in [
+            ("****", 2, ""),
+            ("____", 2, ""),
+            ("~~~~", 2, ""),
+            ("====", 2, ""),
+            ("$$$$", 2, ""),
+            ("**", 1, ""),
+            ("__", 1, ""),
+            ("``", 1, ""),
+            ("$$", 1, ""),
+            ("^^", 1, ""),
+            ("~~", 1, ""),
+            ("a **** b", 4, "a  b"),
+            ("中文____文本", "中文__".len(), "中文文本"),
+        ] {
+            let (mut doc, pane) = doc_with(source, Selection::caret(BufferOffset::new(caret)));
+            let tx = smart_backspace(&doc, doc.pane(pane).unwrap())
+                .unwrap_or_else(|| panic!("expected pair backspace for {source:?}"));
+            doc.commit(Some(pane), &tx, None, Timestamp::from_millis(0))
+                .unwrap();
+            assert_eq!(doc.text().to_string(), expected, "source {source:?}");
+        }
+
+        // Mismatched runs and non-Markdown operators must NOT be eaten as empty pairs.
+        // `**a**|*b*`: mismatched run lengths (2 vs 1) deletes only 1 `*`.
+        let (mut doc, pane) = doc_with("**a***b*", Selection::caret(BufferOffset::new(5)));
+        let tx = smart_backspace(&doc, doc.pane(pane).unwrap()).unwrap();
+        doc.commit(Some(pane), &tx, None, Timestamp::from_millis(0))
+            .unwrap();
+        assert_eq!(doc.text().to_string(), "**a**b*");
+
+        // `a =|= b`: single `=` is not a Markdown format pair, so only 1 `=` deletes.
+        let (mut doc, pane) = doc_with("a == b", Selection::caret(BufferOffset::new(3)));
+        let tx = smart_backspace(&doc, doc.pane(pane).unwrap()).unwrap();
+        doc.commit(Some(pane), &tx, None, Timestamp::from_millis(0))
+            .unwrap();
+        assert_eq!(doc.text().to_string(), "a = b");
+
+        // Inside a fenced code block, `**|**` is literal code, not a Markdown pair.
+        let code = "```py\n****\n```\n";
+        let mid = code.find("****").unwrap() + 2;
+        let (mut doc, pane) = doc_with(code, Selection::caret(BufferOffset::new(mid)));
+        let tx = smart_backspace(&doc, doc.pane(pane).unwrap()).unwrap();
+        doc.commit(Some(pane), &tx, None, Timestamp::from_millis(0))
+            .unwrap();
+        assert_eq!(doc.text().to_string(), "```py\n***\n```\n");
+    }
+
+    #[test]
+    fn backtick_auto_pair_is_suppressed_inside_code_blocks_and_code_spans() {
+        // Inside a fenced code block: typing `` ` `` inserts a single literal backtick.
+        let fenced = "```js\nconst s = \n```\n";
+        let at = fenced.find("= ").unwrap() + 2;
+        let (mut doc, pane) = doc_with(fenced, Selection::caret(BufferOffset::new(at)));
+        apply_smart(&mut doc, pane, "`");
+        assert_eq!(doc.text().to_string(), "```js\nconst s = `\n```\n");
+
+        // Inside an indented code block: single literal backtick.
+        let indented = "    let s = ";
+        let (mut doc, pane) = doc_with(
+            indented,
+            Selection::caret(BufferOffset::new(indented.len())),
+        );
+        apply_smart(&mut doc, pane, "`");
+        assert_eq!(doc.text().to_string(), "    let s = `");
+
+        // Inside an inline double-backtick code span: single literal backtick.
+        let span = "``a b``";
+        let (mut doc, pane) = doc_with(span, Selection::caret(BufferOffset::new(4)));
+        apply_smart(&mut doc, pane, "`");
+        assert_eq!(doc.text().to_string(), "``a `b``");
+
+        // At the closing edge of an inline code span `` `code|` ``: skip-over still exits cleanly!
+        let (mut doc, pane) = doc_with("`code`", Selection::caret(BufferOffset::new(5)));
+        apply_smart(&mut doc, pane, "`");
+        assert_eq!(doc.text().to_string(), "`code`");
+        assert_eq!(
+            doc.pane(pane).unwrap().selections().primary().head,
+            BufferOffset::new(6)
+        );
+    }
+
+    #[test]
+    fn cjk_smart_pairs_cover_double_corner_angle_and_single_quotes() {
+        for (open, close) in [("『", "』"), ("〈", "〉"), ("‘", "’")] {
+            // Auto-pair + skip-over
+            let (mut doc, pane) = doc_with("", Selection::caret(BufferOffset::ZERO));
+            apply_smart(&mut doc, pane, open);
+            assert_eq!(doc.text().to_string(), format!("{open}{close}"));
+            assert_eq!(
+                doc.pane(pane).unwrap().selections().primary().head,
+                BufferOffset::new(open.len())
+            );
+            apply_smart(&mut doc, pane, close);
+            assert_eq!(doc.text().to_string(), format!("{open}{close}"));
+            assert_eq!(
+                doc.pane(pane).unwrap().selections().primary().head,
+                BufferOffset::new(open.len() + close.len())
+            );
+
+            // Empty pair backspace
+            let (mut doc, pane) = doc_with(
+                &format!("{open}{close}"),
+                Selection::caret(BufferOffset::new(open.len())),
+            );
+            let tx = smart_backspace(&doc, doc.pane(pane).unwrap()).expect("pair bs");
+            doc.commit(Some(pane), &tx, None, Timestamp::from_millis(0))
+                .unwrap();
+            assert_eq!(doc.text().to_string(), "");
+
+            // Selection wrapping
+            let phrase = "示例";
+            let (mut doc, pane) = doc_with(
+                phrase,
+                Selection::new(BufferOffset::ZERO, BufferOffset::new(phrase.len())),
+            );
+            apply_smart(&mut doc, pane, open);
+            assert_eq!(doc.text().to_string(), format!("{open}{phrase}{close}"));
+        }
     }
 }

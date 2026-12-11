@@ -2,8 +2,8 @@
 
 /// Escapes `text` for storage in a pipe-table cell.
 ///
-/// * `|` becomes `\|`, unless the previous character is already a backslash
-///   (the block parser treats any pipe preceded by a backslash as escaped);
+/// * `|` becomes `\|`, unless preceded by an odd number of consecutive
+///   backslashes (matching the block parser's escaped-pipe rule);
 /// * line breaks (`\r\n`, `\n`, `\r`) become `<br>`, after a space when the
 ///   text before ends with an odd number of backslashes (otherwise `\<`
 ///   would be an escape);
@@ -22,7 +22,8 @@ pub fn escape_cell_text(text: &str) -> String {
             }
             '\n' => push_break(&mut out, 0),
             '|' => {
-                if !out.ends_with('\\') {
+                let backslashes = out.bytes().rev().take_while(|&b| b == b'\\').count();
+                if backslashes % 2 == 0 {
                     out.push('\\');
                 }
                 out.push('|');
@@ -51,7 +52,13 @@ pub fn escape_cell_insert(text: &str, previous: Option<char>) -> String {
             }
             '\n' => push_break(&mut out, initial_backslashes),
             '|' => {
-                if !out.ends_with('\\') && !(out.is_empty() && previous == Some('\\')) {
+                let own = out.bytes().rev().take_while(|&b| b == b'\\').count();
+                let backslashes = if own == out.len() {
+                    own + initial_backslashes
+                } else {
+                    own
+                };
+                if backslashes % 2 == 0 {
                     out.push('\\');
                 }
                 out.push('|');

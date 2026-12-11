@@ -38,9 +38,9 @@ fn links_images_and_references() {
         &[
             "- | Paragraph | LINK:\"l\"->/u)x _:\" \" IMAGE:\"i \"->/p q STRONG|IMAGE:\"b\"->/p q _:\" \" LINK:\"r\"->/ref_x _:\" \" LINK:\"c\"->/cc _:\" \" LINK:\"s\"-> _:\" [u][nope]\"",
             "- | Blank",
-            "- | Definition | _:\"[a]: \" _:\"/ref\\\\_x\"",
-            "- | Definition | _:\"[c]: \" _:\"/cc\"",
-            "- | Definition | _:\"[s]: \" _:\"<>\" _:\" \" _:\"\\\"t\\\"\"",
+            "- | Definition",
+            "- | Definition",
+            "- | Definition",
         ],
         &[
             "- | Paragraph | LINK|SYNTAX:\"[\"->/u)x LINK:\"l\"->/u)x LINK|SYNTAX:\"](\"->/u)x LINK|SYNTAX:\"/u\\\\)x\"->/u)x LINK|SYNTAX:\" \"->/u)x LINK|SYNTAX:\"\\\"t\\\"\"->/u)x LINK|SYNTAX:\")\"->/u)x _:\" \" IMAGE|SYNTAX:\"![\"->/p q IMAGE:\"i \"->/p q STRONG|IMAGE|SYNTAX:\"**\"->/p q STRONG|IMAGE:\"b\"->/p q STRONG|IMAGE|SYNTAX:\"**\"->/p q IMAGE|SYNTAX:\"](\"->/p q IMAGE|SYNTAX:\"</p q>\"->/p q IMAGE|SYNTAX:\")\"->/p q _:\" \" LINK|SYNTAX:\"[\"->/ref_x LINK:\"r\"->/ref_x LINK|SYNTAX:\"][a]\"->/ref_x _:\" \" LINK|SYNTAX:\"[\"->/cc LINK:\"c\"->/cc LINK|SYNTAX:\"][]\"->/cc _:\" \" LINK|SYNTAX:\"[\"-> LINK:\"s\"-> LINK|SYNTAX:\"]\"-> _:\" [u][nope]\"",
@@ -72,7 +72,7 @@ fn footnote_reference() {
         &[
             "- | Paragraph | _:\"a\" FOOTNOTE_REF:\"[^1]\" _:\" b\"",
             "- | Blank",
-            "F:1^ | Paragraph | SYNTAX:\"[^1]: \" _:\"x\"",
+            "F:1^ | Paragraph | _:\"x\"",
         ],
         &[
             "- | Paragraph | _:\"a\" FOOTNOTE_REF:\"[^1]\" _:\" b\"",
@@ -89,8 +89,8 @@ fn adjacent_footnote_references_stay_separate_runs() {
         &[
             "- | Paragraph | _:\"正文\" FOOTNOTE_REF:\"[^a]\" FOOTNOTE_REF:\"[^b]\" FOOTNOTE_REF:\"[^a]\" _:\"尾\"",
             "- | Blank",
-            "F:a^ | Paragraph | SYNTAX:\"[^a]: \" _:\"一 😀\"",
-            "F:b^ | Paragraph | SYNTAX:\"[^b]: \" _:\"二\"",
+            "F:a^ | Paragraph | _:\"一 😀\"",
+            "F:b^ | Paragraph | _:\"二\"",
         ],
         &[
             "- | Paragraph | _:\"正文\" FOOTNOTE_REF:\"[^a]\" FOOTNOTE_REF:\"[^b]\" FOOTNOTE_REF:\"[^a]\" _:\"尾\"",

@@ -68,8 +68,9 @@ pub(super) fn set_cell(row: &Row, column: usize, text: &str) -> Vec<TextEdit> {
             format!("{pipe}{}", padded(text)),
         )];
     }
-    // A backslash right before the closing pipe would escape it.
-    let guard = text.ends_with('\\') && cell.content.end == cell.range.end;
+    // An odd number of trailing backslashes right before the closing pipe would escape it.
+    let trailing_backslashes = text.bytes().rev().take_while(|&b| b == b'\\').count();
+    let guard = trailing_backslashes % 2 == 1 && cell.content.end == cell.range.end;
     let replacement = if guard {
         format!("{text} ")
     } else {

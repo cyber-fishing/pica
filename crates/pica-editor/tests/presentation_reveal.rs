@@ -106,7 +106,7 @@ fn code_span_and_inline_math() {
 fn escape_revealed() {
     check_with_reveal(
         "a \\* b \\* c",
-        2..2,
+        3..3,
         &["- | Paragraph | _:\"a \" _:\"* b \" _:\"* c\""],
         &["- | Paragraph | _:\"a \" SYNTAX:\"\\\\\" _:\"* b \" SYNTAX:\"\\\\\" _:\"* c\""],
         &["- | Paragraph | _:\"a \" SYNTAX:\"\\\\\" _:\"* b \" _:\"* c\""],
@@ -162,9 +162,11 @@ fn math_and_html_unchanged_by_reveal() {
 
 #[test]
 fn cjk_emoji_revealed() {
+    // Byte 7 is `中文 |**粗体😀**` (immediately outside opening `**`), so byte 9
+    // enters the bold span (`中文 **|粗体😀**`) and reveals its delimiters.
     check_with_reveal(
         "中文 **粗体😀** x\n",
-        7..7,
+        9..9,
         &["- | Paragraph | _:\"中文 \" STRONG:\"粗体😀\" _:\" x\""],
         &[
             "- | Paragraph | _:\"中文 \" STRONG|SYNTAX:\"**\" STRONG:\"粗体😀\" STRONG|SYNTAX:\"**\" _:\" x\"",

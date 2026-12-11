@@ -255,9 +255,12 @@ fn one_diagnostic_for_an_unclosed_fence_followed_by_many_lines() {
     assert_eq!(codes(&text), ["VMD002"]);
     let mut text = String::from("---\n");
     for line in 0..200 {
-        text.push_str(&format!("[a][b] <b onclick=1> line {line}\n"));
+        text.push_str(&format!("key_{line}: [a][b] <b onclick=1>\n"));
     }
     assert_eq!(codes(&text), ["VMD005"]);
+    // Non-YAML Markdown body lines after an unclosed leading `---` are NOT
+    // swallowed: VMD005 still flags line 1 while body blocks parse normally.
+    assert_eq!(codes("---\n# Heading\n\nParagraph text.\n"), ["VMD005"]);
 }
 
 #[test]

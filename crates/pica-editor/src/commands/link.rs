@@ -36,6 +36,58 @@ pub fn insert_link(session: &DocumentSession, pane: &PaneState, url: &str) -> Op
     link_selection(session, single_selection(&selections)?, url)
 }
 
+/// Inserts a Markdown link template (`[selected](|)` with caret inside `()`
+/// when text is selected, or `[|]()` with caret inside `[]` when empty), using
+/// the same CST safety guards as [`insert_link`].
+///
+/// Refuses fenced/indented code blocks, math blocks, HTML blocks, frontmatter,
+/// link reference definitions, inline code spans, inline math, inline HTML,
+/// existing links/autolinks, footnote/term references, multi-block selections,
+/// multi-cursors, and active IME compositions. Unlike [`insert_link`], an empty
+/// caret on an empty document, blank line, or empty container line is permitted
+/// so `Cmd/Ctrl+K` works anywhere in prose.
+#[must_use]
+pub fn insert_link_template(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
+    if pane.marked_range().is_some() {
+        return None;
+    }
+    let selections = snapped_selections(session, pane);
+    let selection = single_selection(&selections)?;
+    let range = selection.range();
+    if let Some(content) = inline_content_containing(session.syntax(), session.text(), &range) {
+        if has_conflict(&content, &range) {
+            return None;
+        }
+    } else if range.is_empty() {
+        let ctx = Context::new(session, range.start);
+        let allowed_empty = matches!(
+            ctx.leaf().map(RedNode::kind),
+            None | Some(SyntaxKind::BlankLines)
+        );
+        if !allowed_empty {
+            return None;
+        }
+    } else {
+        return None;
+    }
+    let (edits, after) = if range.is_empty() {
+        (
+            vec![TextEdit::insert(range.start, "[]()")],
+            SelectionSet::caret(range.start + 1),
+        )
+    } else {
+        (
+            vec![
+                TextEdit::insert(range.start, "["),
+                TextEdit::insert(range.end, "]()"),
+            ],
+            SelectionSet::caret(range.end + 3),
+        )
+    };
+    has_link_node(session, &edits, &(range.start..range.end + 2), false)?;
+    finish(edits, after, UndoPolicy::Boundary)
+}
+
 pub(crate) fn link_selection(
     session: &DocumentSession,
     selection: Selection,
@@ -68,25 +120,31 @@ pub(crate) fn link_selection(
             SelectionSet::single(covering),
         )
     };
-    has_link_text(session, &edits, &(range.start..range.end + 2))?;
+    has_link_node(session, &edits, &(range.start..range.end + 2), true)?;
     finish(edits, after, UndoPolicy::Boundary)
 }
 
 /// Returns `Some` when, after `edits`, the inline content holds a link whose
-/// bracketed text spans exactly `text` and which has a destination.
-fn has_link_text(
+/// bracketed text spans exactly `text` (and, when `require_destination` is
+/// `true`, also carries a `Destination` node).
+fn has_link_node(
     session: &DocumentSession,
     edits: &[TextEdit],
     text: &Range<BufferOffset>,
+    require_destination: bool,
 ) -> Option<()> {
     let preview = Preview::new(session, edits)?;
     let link_text = preview.inline_node(SyntaxKind::LinkText, text)?;
     let link = link_text
         .parent()
         .filter(|parent| parent.kind() == SyntaxKind::Link)?;
-    link.child_nodes()
-        .any(|child| child.kind() == SyntaxKind::Destination)
-        .then_some(())
+    if require_destination {
+        link.child_nodes()
+            .any(|child| child.kind() == SyntaxKind::Destination)
+            .then_some(())
+    } else {
+        Some(())
+    }
 }
 
 /// Returns `true` when a link wrapped around `range` would be invalid
@@ -107,11 +165,13 @@ fn has_conflict(content: &RedNode, range: &Range<BufferOffset>) -> bool {
         let conflict = match node.kind() {
             // A link cannot contain or sit inside another link.
             SyntaxKind::Link | SyntaxKind::Autolink => true,
-            // Literal-content nodes may be wrapped whole, never cut.
+            // Literal-content and atomic inline nodes may be wrapped whole, never cut.
             SyntaxKind::CodeSpan
             | SyntaxKind::InlineMath
             | SyntaxKind::InlineHtml
-            | SyntaxKind::Image => !contains_node,
+            | SyntaxKind::Image
+            | SyntaxKind::FootnoteRef
+            | SyntaxKind::TermRef => !contains_node,
             _ => false,
         };
         if conflict {

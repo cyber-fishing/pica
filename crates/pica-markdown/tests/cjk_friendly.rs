@@ -257,31 +257,35 @@ fn variation_selectors_and_line_edges_classify_as_the_amendment_says() {
 }
 
 #[test]
-fn pica_extensions_keep_strict_flanking_under_the_switch() {
-    // `^` is not part of the amendments, so superscript is unchanged.
-    let mut dialect = DialectFlags::pica();
-    dialect.cjk_friendly_emphasis = true;
-    assert_eq!(
-        html("x^2^ y\n", dialect),
-        html("x^2^ y\n", DialectFlags::pica())
-    );
-    // A `~` run of one is subscript in Pica and strikethrough in GFM; with
-    // the amendments on, GFM's single tilde loosens while Pica's does not
-    // need to, because `can_pair` already refuses whitespace inside.
+fn pica_superscript_and_subscript_follow_cjk_friendly_flanking() {
+    let dialect = DialectFlags::pica();
+    assert_eq!(html("x^2^ y\n", dialect), "<p>x<sup>2</sup> y</p>\n");
     assert_eq!(html("H~2~O\n", dialect), "<p>H<sub>2</sub>O</p>\n");
+    // CJK punctuation directly adjoining `^` (superscript) and single `~` (subscript).
+    assert_eq!(html("水^（1）^\n", dialect), "<p>水<sup>（1）</sup></p>\n");
+    assert_eq!(html("H~（2）~O\n", dialect), "<p>H<sub>（2）</sub>O</p>\n");
     assert_eq!(
-        html("あ~2~あ\n", dialect),
-        html("あ~2~あ\n", DialectFlags::pica())
+        html("参考^「注」^正文\n", dialect),
+        "<p>参考<sup>「注」</sup>正文</p>\n"
     );
-    // This pair would open and close under the amended flanking rules, but in
-    // Pica a single tilde is subscript and must retain its strict reading.
-    assert_eq!(html("甲~（乙）~丙\n", dialect), "<p>甲~（乙）~丙</p>\n");
     assert_eq!(
         html("甲~（乙）~丙\n", dialect),
-        html("甲~（乙）~丙\n", DialectFlags::pica())
+        "<p>甲<sub>（乙）</sub>丙</p>\n"
     );
-    // Without Pica's subscript extension the same single tildes are GFM
-    // strikethrough, to which the amendment does apply.
+    // Double `~~` remains GFM strikethrough alongside CJK punctuation.
+    assert_eq!(
+        html("甲~~（乙）~~丙\n", dialect),
+        "<p>甲<del>（乙）</del>丙</p>\n"
+    );
+    // Whitespace inside super/subscript is still rejected.
+    assert_eq!(html("水^（1 2）^\n", dialect), "<p>水^（1 2）^</p>\n");
+    assert_eq!(html("H~（2 3）~O\n", dialect), "<p>H~（2 3）~O</p>\n");
+    // Turning off `cjk_friendly_emphasis` restores strict flanking for `^` and `~`.
+    let mut strict_pica = DialectFlags::pica();
+    strict_pica.cjk_friendly_emphasis = false;
+    assert_eq!(html("甲~（乙）~丙\n", strict_pica), "<p>甲~（乙）~丙</p>\n");
+    assert_eq!(html("水^（1）^\n", strict_pica), "<p>水^（1）^</p>\n");
+    // Without Pica's subscript extension, single tildes remain GFM strikethrough.
     assert_eq!(
         html("甲~（乙）~丙\n", gfm_cjk_friendly()),
         "<p>甲<del>（乙）</del>丙</p>\n"

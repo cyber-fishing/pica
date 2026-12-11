@@ -2,8 +2,9 @@
 //!
 //! A table starts when a paragraph's last line is a header row and the next
 //! line is a delimiter row with the same number of cells. Cells are split at
-//! the block level on every `|` that is not preceded by a backslash; the
-//! backslash and pipe of `\|` stay inside the cell as tokens.
+//! the block level on every `|` that is not preceded by an odd number of
+//! consecutive backslashes; the backslash and pipe of `\|` stay inside the
+//! cell as tokens.
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -17,6 +18,19 @@ use crate::green::{GreenChild, GreenNode};
 use crate::syntax_kind::SyntaxKind;
 use crate::text::{Cursor, is_blank, slice, sub};
 
+/// Returns `true` when the `|` at `index` is preceded by an odd number of
+/// consecutive backslashes (`\|`, `\\\|`, ...). An even number (`\\|`, ...)
+/// escapes the backslashes themselves, leaving `|` as a real column delimiter.
+fn is_escaped_pipe(bytes: &[u8], index: usize) -> bool {
+    let mut backslashes = 0;
+    let mut cursor = index;
+    while cursor > 0 && bytes.get(cursor - 1) == Some(&b'\\') {
+        backslashes += 1;
+        cursor -= 1;
+    }
+    backslashes % 2 == 1
+}
+
 /// Splits a row (starting at its first non-space character, without the
 /// line ending) into cell byte ranges. Returns `None` when it has no cell.
 pub(super) fn parse_row(row: &str) -> Option<Vec<Range<usize>>> {
@@ -24,9 +38,7 @@ pub(super) fn parse_row(row: &str) -> Option<Vec<Range<usize>>> {
     let pipes: Vec<usize> = bytes
         .iter()
         .enumerate()
-        .filter(|&(index, &byte)| {
-            byte == b'|' && (index == 0 || bytes.get(index - 1) != Some(&b'\\'))
-        })
+        .filter(|&(index, &byte)| byte == b'|' && !is_escaped_pipe(bytes, index))
         .map(|(index, _)| index)
         .collect();
     let (Some(&first), Some(&last)) = (pipes.first(), pipes.last()) else {
@@ -186,6 +198,13 @@ mod tests {
         assert_eq!(cells("| a | b |"), Some(vec![" a ", " b "]));
         assert_eq!(cells("a | b"), Some(vec!["a ", " b"]));
         assert_eq!(cells("| a \\| b |  "), Some(vec![" a \\| b "]));
+        assert_eq!(cells("| a\\\\| b |"), Some(vec![" a\\\\", " b "]));
+        assert_eq!(cells("| a\\\\\\| b |"), Some(vec![" a\\\\\\| b "]));
+        assert_eq!(cells("| a\\\\\\\\| b |"), Some(vec![" a\\\\\\\\", " b "]));
+        assert_eq!(
+            cells("| 路径\\\\| 备注 |"),
+            Some(vec![" 路径\\\\", " 备注 "])
+        );
         assert_eq!(cells("||"), Some(vec![""]));
         assert_eq!(cells("|"), None);
         assert_eq!(cells("|   "), None);

@@ -23,9 +23,13 @@ fn atx_headings() {
 }
 
 #[test]
-fn setext_headings_stay_source() {
-    assert_eq!(shown("Setext\n===\n"), "Setext\n===\n");
-    assert_eq!(shown("Setext\n---\n"), "Setext\n---\n");
+fn setext_headings_fold_their_underline() {
+    assert_eq!(shown("Setext\n===\n"), "Setext\n");
+    assert_eq!(shown("Setext\n---\n"), "Setext\n");
+    assert_eq!(shown("Setext **b**\n==="), "Setext b");
+    assert_eq!(shown("Setext\r\n  ===  \r\n"), "Setext\r\n");
+    assert_eq!(shown("> Setext\n> ===\n"), "Setext\n");
+    assert_eq!(shown("Line 1\nLine 2\n---\n"), "Line 1\nLine 2\n");
 }
 
 #[test]
@@ -38,8 +42,31 @@ fn blocks_without_folds_stay_source() {
     assert_eq!(shown(html), html);
     let frontmatter = "---\ntitle: x\n---\n\n# h\n";
     assert_eq!(shown(frontmatter), "---\ntitle: x\n---\n\nh\n");
-    assert_eq!(shown("[a]: /u \"t\"\n"), "[a]: /u \"t\"\n");
-    assert_eq!(shown("    indented *code*\n"), "    indented *code*\n");
+}
+
+#[test]
+fn link_definitions_html_comments_and_indented_code_fold() {
+    // Link reference definitions hide in Live (unrevealed) and Reading modes.
+    assert_eq!(shown("[a]: /u \"t\"\n"), "\n");
+    assert_eq!(shown("[a]: /u \"t\""), "");
+    assert_eq!(shown("[a]:\n  /u\n  \"t\"\n"), "\n");
+    assert_eq!(shown("> [a]:\n> /u\n"), "\n");
+
+    // Block and inline HTML comments hide; non-comment HTML stays visible.
+    assert_eq!(shown("<!-- hidden -->\n"), "\n");
+    assert_eq!(shown("<!--\nmulti\nline\n-->\n"), "\n");
+    assert_eq!(shown("> <!--\n> quoted\n> -->\n"), "\n");
+    assert_eq!(shown("Hello <!-- note --> world\n"), "Hello  world\n");
+    assert_eq!(shown("<div>\nhi\n</div>\n"), "<div>\nhi\n</div>\n");
+    assert_eq!(shown("a <b>bold</b> c\n"), "a <b>bold</b> c\n");
+
+    // 4-space indented code blocks fold their 4 leading columns, keeping extra indent.
+    assert_eq!(shown("    indented *code*\n"), "indented *code*\n");
+    assert_eq!(
+        shown("    line1\n      nested\n\n    line2\n"),
+        "line1\n  nested\n\nline2\n"
+    );
+    assert_eq!(shown("\ttabbed\n  \tmixed\n"), "tabbed\nmixed\n");
 }
 
 #[test]
@@ -54,9 +81,9 @@ fn thematic_breaks_fold_the_marker_but_preserve_the_line_ending() {
         ("text\n\n---", "text\n\n"),
         ("> ---\n", "\n"),
         ("前🙂\n\n---\n后\n", "前🙂\n\n\n后\n"),
-        // Setext headings, frontmatter and table delimiters are different CST
-        // nodes and must never be folded by the horizontal-rule rule.
-        ("Setext\n---\n", "Setext\n---\n"),
+        // Setext headings fold their underline; frontmatter and table delimiters
+        // are different CST nodes and stay untouched by thematic breaks.
+        ("Setext\n---\n", "Setext\n"),
         ("---\ntitle: x\n---\n", "---\ntitle: x\n---\n"),
         ("a | b\n--- | ---\n", "a | b\n--- | ---\n"),
         ("--\n", "--\n"),
@@ -147,10 +174,7 @@ fn links_and_images() {
     assert_eq!(shown("a [*b*](u) c\n"), "a b c\n");
     assert_eq!(shown("[](u)\n"), "\n");
     assert_eq!(shown("[你好](u) ![😀](p)\r\n"), "你好 😀\r\n");
-    assert_eq!(
-        shown("[r][a] [a][] [a]\n\n[a]: /u \"t\"\n"),
-        "r a a\n\n[a]: /u \"t\"\n"
-    );
+    assert_eq!(shown("[r][a] [a][] [a]\n\n[a]: /u \"t\"\n"), "r a a\n\n\n");
     assert_eq!(shown("[x][missing]\n"), "[x][missing]\n");
     assert_eq!(shown("[![i](p)](u)\n"), "i\n");
 }
@@ -163,11 +187,10 @@ fn escapes() {
 }
 
 #[test]
-fn footnote_definitions_keep_their_marker() {
-    assert_eq!(
-        shown("a[^1]\n\n[^1]: note *e*\n"),
-        "a[^1]\n\n[^1]: note e\n"
-    );
+fn footnote_definitions_fold_their_marker() {
+    assert_eq!(shown("a[^1]\n\n[^1]: note *e*\n"), "a[^1]\n\nnote e\n");
+    assert_eq!(shown("  [^note]: 脚注\n"), "脚注\n");
+    assert_eq!(shown("[^1]: foot\n\n    more\n"), "foot\n\nmore\n");
 }
 
 #[test]

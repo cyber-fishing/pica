@@ -211,3 +211,26 @@ fn outside_a_table_the_backslash_deletes_alone() {
     let after = apply(text, Selection::caret(at(3)), delete_forward);
     assert_eq!(after, "甲|🙂\n");
 }
+
+#[test]
+fn even_backslashes_before_pipe_stay_escaped_on_insert_and_text_escape() {
+    use pica_editor::{escape_cell_insert, escape_cell_text};
+
+    assert_eq!(escape_cell_text("a|b"), "a\\|b");
+    assert_eq!(escape_cell_text("a\\|b"), "a\\|b");
+    assert_eq!(escape_cell_text("a\\\\|b"), "a\\\\\\|b");
+    assert_eq!(escape_cell_text("a\\\\\\|b"), "a\\\\\\|b");
+    assert_eq!(escape_cell_insert("|", None), "\\|");
+    assert_eq!(escape_cell_insert("|", Some('\\')), "|");
+    assert_eq!(escape_cell_insert("\\\\|", None), "\\\\\\|");
+
+    // Typing `|` right after `\\` inside a table cell inserts `\|` so the cell
+    // does not split into two columns.
+    let src = "| a\\\\ | b |\n| --- | --- |\n| 1 | 2 |\n";
+    let pos = src.find("a\\\\").unwrap() + 3;
+    let after = apply(src, Selection::caret(at(pos)), |s, p| {
+        insert_text(s, p, "|")
+    });
+    assert_eq!(after, "| a\\\\\\| | b |\n| --- | --- |\n| 1 | 2 |\n");
+    assert_eq!(shape(&after), shape(src));
+}

@@ -32,21 +32,43 @@ pub fn insert_text(session: &DocumentSession, pane: &PaneState, text: &str) -> O
     let (edits, after) = replace_each(&selections, |selection| {
         if table_cells {
             let start = selection.range().start;
-            let previous = (start > pica_buffer::BufferOffset::ZERO)
-                .then(|| {
-                    session
-                        .text()
-                        .slice(session.text().prev_grapheme_boundary(start)..start)
-                        .chars()
-                        .last()
-                })
-                .flatten();
+            let previous = trailing_backslash_parity(session.text(), start);
             escape_cell_insert(text, previous)
         } else {
             text.to_owned()
         }
     });
     finish(edits, after, policy)
+}
+
+/// Returns `Some('\\')` only when an odd number of consecutive backslashes
+/// immediately precedes `offset` in `text`, so [`escape_cell_insert`] treats
+/// an even run (`\\`) as already escaped and still escapes a typed `|`.
+fn trailing_backslash_parity(
+    text: &pica_buffer::Rope,
+    offset: pica_buffer::BufferOffset,
+) -> Option<char> {
+    if offset == pica_buffer::BufferOffset::ZERO {
+        return None;
+    }
+    let mut backslashes = 0_usize;
+    let mut cursor = offset;
+    while cursor > pica_buffer::BufferOffset::ZERO {
+        let prev = text.prev_grapheme_boundary(cursor);
+        if text.slice(prev..cursor) == "\\" {
+            backslashes += 1;
+            cursor = prev;
+        } else {
+            break;
+        }
+    }
+    if backslashes > 0 {
+        (backslashes % 2 == 1).then_some('\\')
+    } else {
+        text.slice(text.prev_grapheme_boundary(offset)..offset)
+            .chars()
+            .last()
+    }
 }
 
 /// The source cell containing the whole selection, not a table prefix, pipe or

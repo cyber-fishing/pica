@@ -47,6 +47,15 @@ pub(crate) struct Fence {
     pub indent: usize,
     /// The body lines collected so far.
     pub body: Vec<GreenChild>,
+    /// For `FenceKind::Frontmatter`, whether a matching closing fence exists
+    /// later in the document. When `false`, continuation is bounded to
+    /// metadata header lines so an unclosed leading `---` does not swallow the
+    /// document body.
+    pub frontmatter_closed: bool,
+    /// Blank lines buffered while an unclosed frontmatter block is open;
+    /// flushed into `body` if another metadata line follows, otherwise emitted
+    /// as sibling `BlankLines` when the unclosed frontmatter closes.
+    pub pending_blank: Vec<GreenChild>,
 }
 
 /// One line of an open paragraph, as absolute byte offsets.

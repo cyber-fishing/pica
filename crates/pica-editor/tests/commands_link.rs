@@ -4,7 +4,7 @@ mod commands_support;
 
 use commands_support::{check, check_none, commit_and_check_undo, open};
 use pica_buffer::UndoPolicy;
-use pica_editor::commands::{insert_link, paste, paste_html};
+use pica_editor::commands::{insert_link, insert_link_template, paste, paste_html};
 use pica_editor::{DocumentSession, PaneState};
 
 type Tx = Option<pica_buffer::Transaction>;
@@ -108,7 +108,52 @@ fn links_are_refused_where_they_would_break() {
     check_none("«a]b»", &l);
     check_none("«[a»", &l);
     check_none("```\n«x»\n```\n", &l);
+    check_none("```\n|\n```\n", &l);
+    check_none("    «x»\n", &l);
+    check_none("    indented|\n", &l);
+    check_none("$$\n«x»\n$$\n", &l);
+    check_none("$$\n|\n$$\n", &l);
+    check_none("`a|b`", &l);
+    check_none("$a|b$", &l);
+    check_none("\\(a|b\\)", &l);
+    check_none("---\ntitle: «x»\n---\n", &l);
+    check_none("<div>\n«x»\n</div>\n", &l);
+    check_none("a [^|1] b\n\n[^1]: note\n", &l);
+    check_none("a [[term:|foo]] b", &l);
     check_none("«a» ⟦b⟧", &l);
+}
+
+#[test]
+fn insert_link_template_wraps_or_inserts_safely_and_guards_literal_contexts() {
+    check("a «b» c", "a [b](|) c", insert_link_template);
+    check("a «你好 🙂» c", "a [你好 🙂](|) c", insert_link_template);
+    check("a |b", "a [|]()b", insert_link_template);
+    check("|", "[|]()", insert_link_template);
+    check("a\n\n|\n\nb", "a\n\n[|]()\n\nb", insert_link_template);
+    check("- |", "- [|]()", insert_link_template);
+    check("> |", "> [|]()", insert_link_template);
+
+    // Same CST safety guards as `insert_link`: refuses code blocks, indented
+    // code, math blocks, inline code, inline math, existing links, autolinks,
+    // HTML blocks, frontmatter, footnote/term refs, and IME composition.
+    check_none("```\n«x»\n```\n", insert_link_template);
+    check_none("```\n|\n```\n", insert_link_template);
+    check_none("    «x»\n", insert_link_template);
+    check_none("    code|\n", insert_link_template);
+    check_none("$$\n«x»\n$$\n", insert_link_template);
+    check_none("$$\n|\n$$\n", insert_link_template);
+    check_none("`a|b`", insert_link_template);
+    check_none("`«a»`", insert_link_template);
+    check_none("$a|b$", insert_link_template);
+    check_none("$«a»$", insert_link_template);
+    check_none("[a|](x)", insert_link_template);
+    check_none("[«a»](x)", insert_link_template);
+    check_none("<https://x.y/|z>", insert_link_template);
+    check_none("---\ntitle: «x»\n---\n", insert_link_template);
+    check_none("<div>\n«x»\n</div>\n", insert_link_template);
+    check_none("a [^|1] b\n\n[^1]: note\n", insert_link_template);
+    check_none("a [[term:|foo]] b", insert_link_template);
+    check_none("«a» ⟦b⟧", insert_link_template);
 }
 
 #[test]

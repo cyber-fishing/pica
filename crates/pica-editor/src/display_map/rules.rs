@@ -7,7 +7,8 @@
 
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, Rope};
+use pica_buffer::{BufferOffset, Rope, TextSource};
+use pica_markdown::cst::text_without_prefixes;
 use pica_markdown::{
     RedElement, RedNode, RedToken, ReferenceSnapshot, SyntaxKind, SyntaxTree, TokenKind,
 };
@@ -36,14 +37,25 @@ pub(super) fn block_candidates(
             // Shown as source in this version.
             SyntaxKind::Table
             | SyntaxKind::MathBlock
-            | SyntaxKind::HtmlBlock
             | SyntaxKind::Frontmatter
-            | SyntaxKind::LinkReferenceDefinition
             | SyntaxKind::InlineMath
             | SyntaxKind::FootnoteRef
-            | SyntaxKind::InlineHtml
             | SyntaxKind::Autolink
             | SyntaxKind::CharacterReference => Descend::None,
+            SyntaxKind::LinkReferenceDefinition => {
+                collector.fold_block_content(&node, FoldKind::BlockMarker);
+                Descend::None
+            }
+            SyntaxKind::HtmlBlock => {
+                if collector.is_html_comment_block(&node) {
+                    collector.fold_block_content(&node, FoldKind::BlockMarker);
+                }
+                Descend::None
+            }
+            SyntaxKind::InlineHtml => {
+                collector.inline_html(&node);
+                Descend::None
+            }
             SyntaxKind::ThematicBreak => {
                 let owner = trimmed_range(&node);
                 collector.push(owner.clone(), FoldKind::BlockMarker, Some(owner));
@@ -65,12 +77,20 @@ pub(super) fn block_candidates(
                 collector.list_item(&node);
                 Descend::All
             }
+            SyntaxKind::FootnoteDefinition => {
+                collector.footnote_definition(&node, &children);
+                Descend::All
+            }
             SyntaxKind::Heading => {
                 collector.heading(&node);
                 Descend::All
             }
             SyntaxKind::FencedCodeBlock => {
                 collector.fences(&node, &children);
+                Descend::All
+            }
+            SyntaxKind::IndentedCodeBlock => {
+                collector.indented_code(&node, &children);
                 Descend::All
             }
             SyntaxKind::InlineContent => {
@@ -253,36 +273,257 @@ impl Collector<'_> {
         }
     }
 
-    /// The opening `#` run with its leading spaces and trailing space, plus a
-    /// closing `#` run with the space before it. Setext underlines stay visible.
-    fn heading(&mut self, heading: &RedNode) {
-        let parts = HeadingParts::of(heading);
-        let Some(open) = parts.open else {
+    /// Folds the entire non-container-prefix content of `node` (up to its
+    /// trimmed end) with `owner = Some(trimmed_range(node))`, while keeping any
+    /// nested `ContainerPrefix` permanently folded (`owner = None`).
+    fn fold_block_content(&mut self, node: &RedNode, kind: FoldKind) {
+        let owner = trimmed_range(node);
+        if owner.start >= owner.end {
+            return;
+        }
+        self.fold_around_prefixes(node, owner.clone(), kind, owner);
+    }
+
+    /// Returns `true` when an `HtmlBlock` consists solely of an HTML comment
+    /// (`<!-- ... -->`, `<!-->`, or `<!--->`).
+    fn is_html_comment_block(&self, node: &RedNode) -> bool {
+        let raw = text_without_prefixes(self.text, node);
+        let trimmed = raw.trim();
+        trimmed.starts_with("<!--")
+            && (trimmed.ends_with("-->") || trimmed == "<!-->" || trimmed == "<!--->")
+    }
+
+    /// Folds an inline HTML comment (`<!-- ... -->`) in Live (unrevealed) and
+    /// Reading modes; non-comment inline HTML tags stay untouched here.
+    fn inline_html(&mut self, node: &RedNode) {
+        let raw = text_without_prefixes(self.text, node);
+        if !raw.starts_with("<!--") {
+            return;
+        }
+        let owner = node.range();
+        self.fold_around_prefixes(node, owner.clone(), FoldKind::InlineDelimiter, owner);
+    }
+
+    /// Folds `span` using `kind` and `Some(owner)`, splitting around any
+    /// nested `ContainerPrefix` nodes inside `node` so container markers stay
+    /// permanently folded (`owner = None`).
+    fn fold_around_prefixes(
+        &mut self,
+        node: &RedNode,
+        span: Range<BufferOffset>,
+        kind: FoldKind,
+        owner: Range<BufferOffset>,
+    ) {
+        let mut prefixes: Vec<Range<BufferOffset>> = Vec::new();
+        let mut stack = vec![node.clone()];
+        while let Some(current) = stack.pop() {
+            for child in current.child_nodes() {
+                if child.kind() == SyntaxKind::ContainerPrefix {
+                    prefixes.push(child.range());
+                } else {
+                    stack.push(child);
+                }
+            }
+        }
+        prefixes.sort_by_key(|r| r.start);
+        let mut cursor = span.start;
+        for prefix in prefixes {
+            if prefix.end <= span.start || prefix.start >= span.end {
+                continue;
+            }
+            let p_start = prefix.start.max(span.start);
+            let p_end = prefix.end.min(span.end);
+            if cursor < p_start {
+                self.push(cursor..p_start, kind, Some(owner.clone()));
+            }
+            self.push(p_start..p_end, FoldKind::BlockMarker, None);
+            cursor = p_end;
+        }
+        if cursor < span.end {
+            self.push(cursor..span.end, kind, Some(owner));
+        }
+    }
+
+    /// The `[^id]:` marker (with any leading spaces after `ContainerPrefix` and
+    /// separating whitespace) of a footnote definition.
+    fn footnote_definition(&mut self, node: &RedNode, children: &[RedElement]) {
+        let Some(marker_idx) = children.iter().position(
+            |child| matches!(child, RedElement::Node(n) if n.kind() == SyntaxKind::FootnoteMarker),
+        ) else {
             return;
         };
-        let owner = trimmed_range(heading);
-        let mut start = open.start;
-        for child in heading.children() {
+        let marker_range = children[marker_idx].range();
+        let mut start = marker_range.start;
+        for child in &children[..marker_idx] {
             match child {
                 RedElement::Token(tok) if tok.kind() == TokenKind::Whitespace => {
-                    if tok.range().end <= open.start && start == open.start {
+                    if start == marker_range.start {
                         start = tok.range().start;
                     }
                 }
-                RedElement::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => {
-                    start = open.start;
+                _ => start = marker_range.start,
+            }
+        }
+        let mut end = marker_range.end;
+        if let Some(RedElement::Token(tok)) = children.get(marker_idx + 1)
+            && tok.kind() == TokenKind::Whitespace
+        {
+            end = tok.range().end;
+        }
+        let owner_end = children
+            .get(marker_idx + 1..)
+            .and_then(|rest| {
+                rest.iter().find_map(|child| match child {
+                    RedElement::Token(tok) if tok.kind() == TokenKind::Whitespace => None,
+                    RedElement::Token(tok) if tok.kind() == TokenKind::LineEnding => Some(end),
+                    RedElement::Node(first_block) => Some(trimmed_range(first_block).end),
+                    _ => Some(end),
+                })
+            })
+            .unwrap_or_else(|| trimmed_range(node).end);
+        let owner = start..owner_end.max(end);
+        self.push(start..end, FoldKind::BlockMarker, Some(owner));
+    }
+
+    /// The opening `#` run with its leading spaces and trailing space, plus a
+    /// closing `#` run with the space before it, or a setext underline line
+    /// (`===` / `---`, including the line ending before it).
+    fn heading(&mut self, heading: &RedNode) {
+        let parts = HeadingParts::of(heading);
+        let owner = trimmed_range(heading);
+        if let Some(open) = parts.open {
+            let mut start = open.start;
+            for child in heading.children() {
+                match child {
+                    RedElement::Token(tok) if tok.kind() == TokenKind::Whitespace => {
+                        if tok.range().end <= open.start && start == open.start {
+                            start = tok.range().start;
+                        }
+                    }
+                    RedElement::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => {
+                        start = open.start;
+                    }
+                    RedElement::Node(node) if node.kind() == SyntaxKind::HeadingMarker => break,
+                    _ => break,
                 }
-                RedElement::Node(node) if node.kind() == SyntaxKind::HeadingMarker => break,
+            }
+            self.push(
+                start..parts.content_start,
+                FoldKind::BlockMarker,
+                Some(owner.clone()),
+            );
+            if let Some(close) = parts.close {
+                self.push(close, FoldKind::BlockMarker, Some(owner));
+            }
+            return;
+        }
+        let Some(underline) = parts.underline else {
+            return;
+        };
+        let children: Vec<RedElement> = heading.children().collect();
+        let Some(marker_idx) = children.iter().position(|child| {
+            matches!(
+                child,
+                RedElement::Node(node)
+                    if node.kind() == SyntaxKind::HeadingMarker && node.range() == underline
+            )
+        }) else {
+            return;
+        };
+        let mut fold_start = underline.start;
+        let mut prefix_range: Option<Range<BufferOffset>> = None;
+        for child in children[..marker_idx].iter().rev() {
+            match child {
+                RedElement::Token(tok) if tok.kind() == TokenKind::Whitespace => {
+                    fold_start = tok.range().start;
+                }
+                RedElement::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => {
+                    prefix_range = Some(node.range());
+                    fold_start = node.range().start;
+                }
+                RedElement::Token(tok) if tok.kind() == TokenKind::LineEnding => {
+                    fold_start = tok.range().start;
+                    break;
+                }
                 _ => break,
             }
         }
-        self.push(
-            start..parts.content_start,
-            FoldKind::BlockMarker,
-            Some(owner.clone()),
-        );
-        if let Some(close) = parts.close {
-            self.push(close, FoldKind::BlockMarker, Some(owner));
+        let mut fold_end = underline.end;
+        for child in &children[marker_idx + 1..] {
+            match child {
+                RedElement::Token(tok) if tok.kind() == TokenKind::Whitespace => {
+                    fold_end = tok.range().end;
+                }
+                _ => break,
+            }
+        }
+        if let Some(prefix) = prefix_range {
+            if fold_start < prefix.start {
+                self.push(
+                    fold_start..prefix.start,
+                    FoldKind::BlockMarker,
+                    Some(owner.clone()),
+                );
+            }
+            if prefix.end < fold_end {
+                self.push(prefix.end..fold_end, FoldKind::BlockMarker, Some(owner));
+            }
+        } else {
+            self.push(fold_start..fold_end, FoldKind::BlockMarker, Some(owner));
+        }
+    }
+
+    /// The 4 columns of leading indentation on each line of an indented code
+    /// block, keeping any nested `ContainerPrefix` permanently folded.
+    fn indented_code(&mut self, node: &RedNode, children: &[RedElement]) {
+        let owner = trimmed_range(node);
+        let mut at_line_start = true;
+        for child in children {
+            match child {
+                RedElement::Node(prefix) if prefix.kind() == SyntaxKind::ContainerPrefix => {
+                    at_line_start = true;
+                }
+                RedElement::Token(tok) if tok.kind() == TokenKind::LineEnding => {
+                    at_line_start = true;
+                }
+                RedElement::Token(tok) if at_line_start && tok.kind() == TokenKind::Whitespace => {
+                    let slice = self.text.slice(tok.range());
+                    let mut cols = 0_usize;
+                    let mut fold_bytes = 0_usize;
+                    for byte in slice.bytes() {
+                        if byte == b' ' {
+                            if cols < 4 {
+                                cols += 1;
+                                fold_bytes += 1;
+                            } else {
+                                break;
+                            }
+                        } else if byte == b'\t' {
+                            let width = 4 - (cols % 4);
+                            if cols + width <= 4 {
+                                cols += width;
+                                fold_bytes += 1;
+                            } else {
+                                break;
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                    if fold_bytes > 0 {
+                        let start = tok.range().start;
+                        self.push(
+                            start..(start + fold_bytes),
+                            FoldKind::CodeFence,
+                            Some(owner.clone()),
+                        );
+                    }
+                    at_line_start = false;
+                }
+                _ => {
+                    at_line_start = false;
+                }
+            }
         }
     }
 

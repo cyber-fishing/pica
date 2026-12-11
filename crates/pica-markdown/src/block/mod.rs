@@ -247,7 +247,7 @@ impl<'s, S: TextSource + ?Sized> Parser<'s, S> {
         };
         match &tip.kind {
             OpenKind::Paragraph(_) => self.add_paragraph_line(cur),
-            OpenKind::Fence(_) => self.add_fence_line(cur),
+            OpenKind::Fence(_) => self.add_fence_line(cur, blank),
             OpenKind::IndentedCode(_) => self.add_indented_code_line(cur, blank),
             OpenKind::Html(kind) => {
                 let kind = *kind;
@@ -425,9 +425,15 @@ impl<'s, S: TextSource + ?Sized> Parser<'s, S> {
             OpenKind::Fence(fence) => {
                 let kind = fence.kind;
                 let body = std::mem::take(&mut fence.body);
+                let pending_blank = std::mem::take(&mut fence.pending_blank);
                 fence::push_body(&mut block.children, kind, body);
                 block.flags |= NodeFlags::MISSING_CLOSE;
-                fence::syntax_kind(kind)
+                let green = GreenNode::new(fence::syntax_kind(kind), block.flags, block.children);
+                self.append(green, block.refs, block.clean);
+                if !pending_blank.is_empty() {
+                    self.push_blank(pending_blank, false);
+                }
+                return;
             }
             OpenKind::IndentedCode(trailing) => {
                 let trailing = std::mem::take(trailing);

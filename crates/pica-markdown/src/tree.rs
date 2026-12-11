@@ -18,6 +18,7 @@ use crate::diagnostics::{DiagnosticCache, DiagnosticCacheStats};
 use crate::dialect::DialectFlags;
 use crate::green::{
     BlockCache, BlockMeta, GreenChild, GreenChildIndex as BlockIndex, GreenChildSummary, GreenNode,
+    NodeFlags,
 };
 use crate::inline::{InlineCache, InlineCacheStats, parse_inline_snapshot};
 use crate::red::RedNode;
@@ -187,6 +188,18 @@ impl SyntaxTree {
         }
         while restart > 0 && !self.is_block_clean(restart) {
             restart -= 1;
+        }
+        // An unclosed leading frontmatter block depends on whether a later line
+        // closes it or extends its header, so any edit while block 0 is an
+        // unclosed frontmatter restarts from document start.
+        if self.dialect.frontmatter
+            && restart > 0
+            && self.child(0).is_some_and(|first| {
+                first.kind() == SyntaxKind::Frontmatter
+                    && first.flags().contains(NodeFlags::MISSING_CLOSE)
+            })
+        {
+            restart = 0;
         }
         let mut resume = Resume {
             position: self.block_start(restart).unwrap_or(0),
