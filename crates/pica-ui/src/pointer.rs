@@ -805,6 +805,12 @@ pub(crate) fn omitted_inline_spans_for_leaf<S: WindowHost>(
                 if !policy.is_read_only() && span_revealed(&sp.range) {
                     return None;
                 }
+                // Single-line inline math uses Rune's native `El::inline_image`
+                // (preserving the span's bytes 1:1 in the leaf text); only rare
+                // multi-line inline math still omits its bytes via `InlineBox`.
+                if !document.text().slice(sp.range.clone()).contains('\n') {
+                    return None;
+                }
                 let body_src = document.text().slice(sp.body).to_string();
                 state
                     .math_inline_ready(&body_src, sp.display, math_size, math_color, scale)

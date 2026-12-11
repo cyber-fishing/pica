@@ -36,7 +36,7 @@ use crate::rich_islands::frontmatter::{frontmatter_island_view, set_frontmatter_
 use crate::rich_islands::highlight::{CodeSource, HighlightSlot, code_body_range_in};
 use crate::rich_islands::math::{
     block_math_element_styled_numbered, block_math_preview_immediate, inline_math_box_sized_mode,
-    inline_math_spans,
+    inline_math_image_sized_mode, inline_math_spans,
 };
 use crate::rich_islands::media::{
     MediaCallbacks, handle_media_key, leaf_media_embeds, media_island_view_interactive,
@@ -1064,6 +1064,7 @@ struct LeafDisplay {
     caret_at: Option<usize>,
     highlights: Vec<(Range<usize>, Color)>,
     inline_widgets: Vec<(usize, f32, f32, f32, El)>,
+    inline_images: Vec<(Range<usize>, rune::InlineImage)>,
 }
 
 fn document_key(id: DocumentId) -> String {

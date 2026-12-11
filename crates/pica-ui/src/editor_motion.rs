@@ -3333,20 +3333,21 @@ mod tests {
         let math_start = para2_start + source[para2_start..].find("$x$").unwrap();
         let math_end = math_start + "$x$".len();
 
-        // Exact coordinate example from #459:
-        // Rendered text is `"前缀  后缀正文"` (`"前缀 "` = 7, `" "` = 1 -> `'后'` is rendered byte 8).
-        let rendered_at_hou = "前缀 ".len() + " ".len();
-        assert_eq!(rendered_at_hou, 8);
+        // Exact coordinate example from #459 updated for #496 (`El::inline_image`
+        // keeps single-line formula bytes `$x$` in-place while drawing the raster over them):
+        // Rendered text is `"前缀 $x$ 后缀正文"` (`"前缀 "` = 7, `"$x$"` = 3, `" "` = 1 -> `'后'` is byte 11).
+        let rendered_at_hou = "前缀 ".len() + "$x$".len() + " ".len();
+        assert_eq!(rendered_at_hou, 11);
         assert_eq!(
             math_leaf.rendered_len,
-            "前缀  后缀正文".len(),
-            "VisualLeaf rendered_len must exclude omitted `$x$`"
+            "前缀 $x$ 后缀正文".len(),
+            "VisualLeaf rendered_len must match in-place InlineImage text bytes"
         );
         let mapped = math_leaf.rendered_to_buffer(&rope, rendered_at_hou);
         assert_eq!(
             mapped,
             offset(suffix_start),
-            "rendered byte 8 must map to source `'后'` ({suffix_start}), never inside `$x$` ({math_start}..{math_end})"
+            "rendered byte 11 must map to source `'后'` ({suffix_start}), never inside `$x$` ({math_start}..{math_end})"
         );
         // Before formula: rendered byte 0 maps to start of paragraph 2 (`前`).
         assert_eq!(math_leaf.rendered_to_buffer(&rope, 0), offset(para2_start));
@@ -3365,8 +3366,8 @@ mod tests {
             }
         };
         let multi_leaf = prep2.next.expect("paragraph 3 must be next leaf");
-        let zhong_rendered = "前 ".len() + " ".len();
-        let wei_rendered = "前 ".len() + " 中 ".len() + " ".len();
+        let zhong_rendered = "前 ".len() + "$x$".len() + " ".len();
+        let wei_rendered = "前 ".len() + "$x$".len() + " 中 ".len() + "$y+z$".len() + " ".len();
         assert_eq!(
             multi_leaf.rendered_to_buffer(&rope, zhong_rendered),
             offset(source.find("中 $y+z$").unwrap())
@@ -3376,7 +3377,7 @@ mod tests {
             offset(source.find("尾🙂").unwrap())
         );
 
-        // RawSource mode does NOT omit `$x$`: rendered_len equals full source line len.
+        // RawSource mode does NOT fold `$x$`: rendered_len equals full source line len.
         state.set_projection(ProjectionPolicy::RawSource);
         state
             .route(MAIN_WINDOW_KEY, |w| {
@@ -3395,7 +3396,7 @@ mod tests {
             "前缀 $x$ 后缀正文".len()
         );
 
-        // Reading mode ALSO omits ready `$x$` and maps rendered byte 8 to `suffix_start`.
+        // Reading mode ALSO keeps single-line InlineImage bytes and maps rendered byte 9 to `suffix_start`.
         state.set_projection(ProjectionPolicy::Reading);
         let reading_prep = {
             let view = state.view(Some(MAIN_WINDOW_KEY)).unwrap();

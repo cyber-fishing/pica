@@ -652,85 +652,101 @@ pub(super) fn render_semantic_block(
             None
         };
 
-        // Native inline math widgets (`$...$`) + interactive footnote chips (`[^id]`)
-        // replacing their source spans via `InlineBox` on a per-span basis (matching
-        // inline bold/code so editing a neighboring word never collapses formulas!).
+        // Native inline math (`$...$`) + interactive footnote chips (`[^id]`):
+        // single-line inline math uses Rune's native `El::inline_image` (keeping
+        // source bytes 1:1 in the text element with fractional baseline + bleed so
+        // formula margins never inflate line height), while rare multi-line inline
+        // math and footnote pills fall back to `InlineBox`.
         let host_font_sz = leaf_font(leaf, is_live, block_is_quote, theme, &ctx.sheet).size;
         let mut inline_anchors: Vec<(BufferOffset, f32, El)> = Vec::new();
-        let mut inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)> =
-            if ctx.math_enabled && is_live {
-                let raw_runs: Vec<pica_editor::Run> = leaf
-                    .runs
-                    .iter()
-                    .map(|r| pica_editor::Run {
-                        range: r.range.clone(),
-                        style: r.style,
-                        class: r.class,
-                        link: r.link.clone(),
-                    })
-                    .collect();
-                let leaf_math_size = ctx.sheet.inline_math_size(&leaf.kind);
-                let leaf_math_color = ctx.sheet.block_for_leaf(&leaf.kind).color;
-                inline_math_spans(ctx.document.text(), &raw_runs)
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(span_idx, sp)| {
-                        if !ctx.policy.is_read_only() && range_touches_reveal(&sp.range, ctx.reveal)
-                        {
-                            // Stamp a zero-width inline anchor right at the revealed `$math$` span
-                            // so its micro-popover anchors directly beneath THIS token!
-                            let anchor_key = format!(
-                                "{}math-inline-anchor-b{}-l{}-s{span_idx}",
-                                ctx.key_prefix, block.index, leaf.index
-                            );
-                            let ah = host_font_sz.max(1.0);
-                            inline_anchors.push((
-                                sp.range.start,
-                                ah,
-                                el().key(anchor_key).size(0.0, ah).a11y_hidden(),
-                            ));
-                            return None;
-                        }
-                        let body_src = ctx.document.text().slice(sp.body.clone()).to_string();
-                        let (w, h, baseline, el) = inline_math_box_sized_mode(
-                            &ctx.host.app.islands.math,
-                            &body_src,
-                            sp.display,
-                            leaf_math_size,
-                            leaf_math_color,
-                            ctx.scale,
-                            false,
-                        )?;
-                        let blk_idx = block.index;
-                        let rel_off = sp.body.start.get().saturating_sub(block.range.start.get());
-                        let clickable = el.cursor(Cursor::Pointer).on_press_tx(
-                            move |s: &mut WorkbenchState, tx| {
-                                let k = WorkbenchState::event_key(tx).to_owned();
-                                s.route(&k, |w| {
-                                    if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
-                                        w.select_buffer_range(at..at, false);
-                                    }
-                                });
-                                tx.focus(EDITOR_KEY, false);
-                            },
-                        );
-                        let math_key = format!(
-                            "inline-math-{}-{}",
-                            sp.range.start.get(),
-                            sp.range.end.get()
-                        );
-                        Some((
-                            sp.range,
-                            w + 4.0,
-                            h,
-                            baseline,
-                            row().key(math_key).px(2.0).items_center().child(clickable),
-                        ))
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        let mut inline_images: Vec<(Range<BufferOffset>, rune::InlineImage)> = Vec::new();
+        let mut inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)> = Vec::new();
+        if ctx.math_enabled && is_live {
+            let raw_runs: Vec<pica_editor::Run> = leaf
+                .runs
+                .iter()
+                .map(|r| pica_editor::Run {
+                    range: r.range.clone(),
+                    style: r.style,
+                    class: r.class,
+                    link: r.link.clone(),
+                })
+                .collect();
+            let leaf_math_size = ctx.sheet.inline_math_size(&leaf.kind);
+            let leaf_math_color = ctx.sheet.block_for_leaf(&leaf.kind).color;
+            for (span_idx, sp) in inline_math_spans(ctx.document.text(), &raw_runs)
+                .into_iter()
+                .enumerate()
+            {
+                if !ctx.policy.is_read_only() && range_touches_reveal(&sp.range, ctx.reveal) {
+                    // Stamp a zero-width inline anchor right at the revealed `$math$` span
+                    // so its micro-popover anchors directly beneath THIS token!
+                    let anchor_key = format!(
+                        "{}math-inline-anchor-b{}-l{}-s{span_idx}",
+                        ctx.key_prefix, block.index, leaf.index
+                    );
+                    let ah = host_font_sz.max(1.0);
+                    inline_anchors.push((
+                        sp.range.start,
+                        ah,
+                        el().key(anchor_key).size(0.0, ah).a11y_hidden(),
+                    ));
+                    continue;
+                }
+                let body_src = ctx.document.text().slice(sp.body.clone()).to_string();
+                let span_has_newline = ctx.document.text().slice(sp.range.clone()).contains('\n');
+                if !span_has_newline {
+                    if let Some(img) = inline_math_image_sized_mode(
+                        &ctx.host.app.islands.math,
+                        &body_src,
+                        sp.display,
+                        leaf_math_size,
+                        leaf_math_color,
+                        ctx.scale,
+                        false,
+                    ) {
+                        inline_images.push((sp.range, img));
+                    }
+                    continue;
+                }
+                let Some((w, h, baseline, el)) = inline_math_box_sized_mode(
+                    &ctx.host.app.islands.math,
+                    &body_src,
+                    sp.display,
+                    leaf_math_size,
+                    leaf_math_color,
+                    ctx.scale,
+                    false,
+                ) else {
+                    continue;
+                };
+                let blk_idx = block.index;
+                let rel_off = sp.body.start.get().saturating_sub(block.range.start.get());
+                let clickable =
+                    el.cursor(Cursor::Pointer)
+                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                            let k = WorkbenchState::event_key(tx).to_owned();
+                            s.route(&k, |w| {
+                                if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
+                                    w.select_buffer_range(at..at, false);
+                                }
+                            });
+                            tx.focus(EDITOR_KEY, false);
+                        });
+                let math_key = format!(
+                    "inline-math-{}-{}",
+                    sp.range.start.get(),
+                    sp.range.end.get()
+                );
+                inline_replacements.push((
+                    sp.range,
+                    w + 4.0,
+                    h,
+                    baseline,
+                    row().key(math_key).px(2.0).items_center().child(clickable),
+                ));
+            }
+        }
         if is_live
             && leaf
                 .runs
@@ -837,6 +853,7 @@ pub(super) fn render_semantic_block(
             &leaf_diags,
             code_highlights.as_deref(),
             inline_replacements,
+            inline_images,
             inline_anchors,
             glossary_for_leaf,
             custom_inline_for_leaf,

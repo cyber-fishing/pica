@@ -20,6 +20,7 @@ pub(super) fn leaf_display(
     )],
     code_highlights: Option<&[(Range<BufferOffset>, Color)]>,
     inline_replacements: Vec<(Range<BufferOffset>, f32, f32, f32, El)>,
+    inline_images: Vec<(Range<BufferOffset>, rune::InlineImage)>,
     inline_anchors: Vec<(BufferOffset, f32, El)>,
     glossary_ctx: Option<(&pica_markdown::GlossaryIndex, DocumentId, usize, &str, &str)>,
     custom_inline_ctx: Option<(&pica_markdown::CompiledSyntaxRules, &[Range<usize>])>,
@@ -39,6 +40,21 @@ pub(super) fn leaf_display(
     let mut pending_inline: Vec<_> = inline_replacements
         .into_iter()
         .map(|(r, w, h, baseline, el)| (r, Some((w, h, baseline, el))))
+        .collect();
+    struct PendingInlineImage {
+        range: Range<BufferOffset>,
+        start: Option<usize>,
+        end: Option<usize>,
+        image: Option<rune::InlineImage>,
+    }
+    let mut pending_images: Vec<PendingInlineImage> = inline_images
+        .into_iter()
+        .map(|(range, image)| PendingInlineImage {
+            range,
+            start: None,
+            end: None,
+            image: Some(image),
+        })
         .collect();
     let mut pending_anchors: Vec<_> = inline_anchors
         .into_iter()
@@ -189,6 +205,16 @@ pub(super) fn leaf_display(
             None
         };
         let end = content.len();
+        if end > start
+            && let Some(slot) = pending_images
+                .iter_mut()
+                .find(|p| p.range.start <= run.range.start && run.range.end <= p.range.end)
+        {
+            if slot.start.is_none() {
+                slot.start = Some(start);
+            }
+            slot.end = Some(end);
+        }
         let map_buf_offset = |off: BufferOffset, buf: &str| -> usize {
             if let Some(map) = &custom_run_map
                 && let Some(at) = map.map_source_offset(off, buf)
@@ -395,6 +421,18 @@ pub(super) fn leaf_display(
             .or(fallback_caret_before)
             .or(Some(content.len()));
     }
+    let mut resolved_inline_images: Vec<(Range<usize>, rune::InlineImage)> = pending_images
+        .into_iter()
+        .filter_map(|p| {
+            let (s, e, img) = (p.start?, p.end?, p.image?);
+            (s < e
+                && e <= content.len()
+                && content.is_char_boundary(s)
+                && content.is_char_boundary(e)
+                && !content.as_bytes()[s..e].contains(&b'\n'))
+            .then_some((s..e, img))
+        })
+        .collect();
     let preedit_start = caret_at.and_then(|at| {
         preedit.map(|text| {
             content.insert_str(at, text);
@@ -408,6 +446,14 @@ pub(super) fn leaf_display(
         for (w_at, ..) in &mut inline_widgets {
             if *w_at > start {
                 *w_at += len;
+            }
+        }
+        for (img_range, _) in &mut resolved_inline_images {
+            if img_range.start >= start {
+                img_range.start += len;
+                img_range.end += len;
+            } else if img_range.end > start {
+                img_range.end += len;
             }
         }
         let end = start + len;
@@ -425,6 +471,7 @@ pub(super) fn leaf_display(
         caret_at,
         highlights,
         inline_widgets,
+        inline_images: resolved_inline_images,
     }
 }
 
@@ -578,6 +625,7 @@ pub(super) fn leaf_element(
         caret_at,
         highlights,
         inline_widgets,
+        inline_images,
     } = display;
     let content_line_count = content.bytes().filter(|&b| b == b'\n').count() + 1;
     let revealed_fence_lines: Vec<String> =
@@ -661,6 +709,9 @@ pub(super) fn leaf_element(
     // by scrolling horizontally, while prose paragraphs soft-wrap naturally.
     if !is_live_code_block && !is_nonwrapping_source {
         element = element.wrap_anywhere();
+    }
+    for (range, img) in inline_images {
+        element = element.inline_image(range, img);
     }
     for (at, w, h, baseline, widget) in inline_widgets {
         element = element.inline(at, InlineBox::new(w, h).baseline(baseline), widget);

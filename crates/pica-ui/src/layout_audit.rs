@@ -1616,8 +1616,8 @@ fn rich_document_passes_full_layout_audit_across_themes_and_viewports() {
             report.checked_table_cells
         );
         assert!(
-            report.checked_math_imgs >= 5,
-            "{label}: expected real settled math img boxes audited, got {}",
+            report.checked_math_imgs >= 3,
+            "{label}: expected real settled display/table/outline math img boxes audited, got {}",
             report.checked_math_imgs
         );
         if size.0 >= 1000.0 {
@@ -4583,14 +4583,13 @@ $$
     audit_runtime(&rt).assert_clean("rl-per-token-instant-math-micro-popover");
     let els_after_caret = rt.elements();
     assert!(
-        els_after_caret.iter().any(|e| {
+        !els_after_caret.iter().any(|e| {
             !e.exiting
-                && e.role == "img"
-                && e.label
+                && e.key
                     .as_deref()
-                    .is_some_and(|l| l.contains("G_t = R_{t+1}"))
+                    .is_some_and(|k| k.contains("math-inline-anchor-") && k.ends_with("-s0"))
         }),
-        "neighboring formula $G_t = ...$ in same paragraph must remain rendered in-place"
+        "neighboring formula $G_t = ...$ in same paragraph must remain unrevealed and rendered in-place via InlineImage"
     );
     let micro_popovers: Vec<_> = els_after_caret
         .iter()

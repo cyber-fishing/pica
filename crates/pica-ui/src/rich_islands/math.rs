@@ -2338,6 +2338,45 @@ pub(crate) fn inline_math_box_sized_mode(
     }
 }
 
+/// Builds a native Rune [`rune::InlineImage`] for a cached inline formula raster,
+/// exposing fractional `ascent` / `descent` baseline metrics and `.bleed(RASTER_MARGIN_PT)`
+/// so rendering margin overhangs never inflate the enclosing text line's height.
+#[must_use]
+pub(crate) fn inline_math_image_sized_mode(
+    store: &MathStore,
+    source: &str,
+    display: bool,
+    font_size: f32,
+    color: Color,
+    scale: f32,
+    immediate: bool,
+) -> Option<rune::InlineImage> {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let key = MathKey::new(trimmed, display, font_size, color, scale);
+    let slot = if immediate {
+        store.lookup_immediate(&key)
+    } else {
+        store.lookup(&key)
+    };
+    match slot {
+        Slot::Ready(raster) => {
+            let bleed = RASTER_MARGIN_PT;
+            let inner_w = (raster.width - 2.0 * bleed).max(1.0);
+            let inner_ascent = (raster.baseline - bleed).max(0.0);
+            let inner_descent = (raster.height - raster.baseline - bleed).max(0.0);
+            Some(
+                rune::InlineImage::new(raster.pixels.clone(), inner_w, inner_ascent, inner_descent)
+                    .bleed(bleed)
+                    .label(trimmed.to_owned()),
+            )
+        }
+        Slot::Pending | Slot::Failed(_) => None,
+    }
+}
+
 /// Renders an inline (`$ ... $`) math element reusable in Live paragraphs and Outline headings.
 ///
 /// Returns `None` while the formula is still typesetting (so callers keep displaying

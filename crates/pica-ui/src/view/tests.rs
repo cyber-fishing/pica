@@ -2119,6 +2119,7 @@ fn custom_inline_leaf_display_maps_find_selection_agent_and_diagnostics_accurate
             None,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             None,
             Some((&compiled, &protected)),
             None,
@@ -2186,6 +2187,7 @@ fn custom_inline_leaf_display_maps_find_selection_agent_and_diagnostics_accurate
             None,
             Vec::new(),
             Vec::new(),
+            Vec::new(),
             None,
             Some((&compiled, &protected)),
             None,
@@ -2226,6 +2228,7 @@ fn custom_inline_leaf_display_maps_find_selection_agent_and_diagnostics_accurate
         &[],
         &[],
         None,
+        Vec::new(),
         Vec::new(),
         Vec::new(),
         None,
@@ -2289,6 +2292,7 @@ fn ime_preedit_shifts_find_agent_and_diagnostic_highlights_preserving_selection_
             "err".to_owned(),
         )],
         None,
+        Vec::new(),
         Vec::new(),
         Vec::new(),
         None,
@@ -2391,6 +2395,7 @@ fn ime_preedit_shifts_find_agent_and_diagnostic_highlights_preserving_selection_
         None,
         Vec::new(),
         Vec::new(),
+        Vec::new(),
         None,
         None,
         Some(preedit_str),
@@ -2431,6 +2436,7 @@ fn ime_preedit_shifts_find_agent_and_diagnostic_highlights_preserving_selection_
         &[],
         &[],
         None,
+        Vec::new(),
         Vec::new(),
         Vec::new(),
         None,
@@ -2854,5 +2860,87 @@ fn issue_487_ordered_paren_delimiter_and_completed_task_rendering() {
     assert!(
         rt.state.window().editor_focused,
         "clicking task checkbox must refocus EDITOR_KEY"
+    );
+}
+
+#[test]
+fn issue_496_inline_math_uses_native_inline_image_with_bleed_and_click_reveal() {
+    let (temp, mut state) = workspace();
+    let src = "普通文本段落\n\n前面有文字 $x^2 + 1$ 后面有文字\n";
+    write(&temp, "math.md", src);
+    let doc_id = state.open_markdown("math.md").unwrap();
+    assert!(state.set_projection(ProjectionPolicy::LiveWysiwyg));
+    // Place caret on block 0 so block 2's `$x^2 + 1$` stays unrevealed and renders inline.
+    let (sheet, scale) = {
+        let view = state.view(Some(crate::state::MAIN_WINDOW_KEY)).unwrap();
+        (
+            crate::settings_host::applied_stylesheet(&view, false),
+            view.window.display_scale.max(1.0),
+        )
+    };
+    let math_size = sheet.inline_math_size(&LeafKind::Paragraph);
+    let math_color = sheet.block_for_leaf(&LeafKind::Paragraph).color;
+    assert!(
+        inline_math_image_sized_mode(
+            &state.app.islands.math,
+            "x^2 + 1",
+            false,
+            math_size,
+            math_color,
+            scale,
+            true,
+        )
+        .is_some(),
+        "immediate inline math raster must produce an InlineImage"
+    );
+
+    let mut rt = runtime(state);
+    rt.frame(0.0);
+    // Single-line inline math uses native `El::inline_image` (zero `inline-math-*` child box elements).
+    assert!(
+        !rt.elements().iter().any(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("inline-math-"))
+        }),
+        "single-line inline math must not mount InlineBox `inline-math-*` wrapper elements"
+    );
+    // Its host paragraph height stays compact (bleed absorbs RASTER_MARGIN_PT).
+    let plain_leaf = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("leaf-b0-0"))
+        .expect("plain paragraph leaf");
+    let math_leaf = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("leaf-b2-0"))
+        .expect("math paragraph leaf");
+    assert!(
+        (math_leaf.rect[3] - plain_leaf.rect[3]).abs() <= 4.0,
+        "simple inline formula `$x^2 + 1$` must not noticeably inflate paragraph line height (plain={}, math={})",
+        plain_leaf.rect[3],
+        math_leaf.rect[3]
+    );
+    // Clicking near the middle of the inline formula reveals `$x^2 + 1$` and mounts its micro-popover.
+    let math_mid_x = math_leaf.rect[0] + math_leaf.rect[2] * 0.14;
+    let math_mid_y = math_leaf.rect[1] + math_leaf.rect[3] * 0.5;
+    rt.pointer_down(math_mid_x, math_mid_y);
+    rt.pointer_up(math_mid_x, math_mid_y);
+    for _ in 0..8 {
+        rt.frame(1.0 / 60.0);
+    }
+    let head = rt
+        .state
+        .document_and_pane(doc_id)
+        .unwrap()
+        .1
+        .selections()
+        .primary()
+        .head
+        .get();
+    assert!(
+        head >= src.find("前面有文字").unwrap(),
+        "clicking inline-math leaf must land caret inside paragraph 2, got {head}"
     );
 }
