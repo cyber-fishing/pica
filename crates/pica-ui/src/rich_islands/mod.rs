@@ -47,9 +47,9 @@ pub(crate) use media::{
     EmbeddedPlayer, IMAGE_BOX_POINTS, ImageSizeSpec, MAX_DECODED_BYTES, MAX_ENCODED_IMAGE_BYTES,
     MediaCallbacks, MediaEmbed, MediaIslandStore, MediaKeyAction, MediaKeyOutcome, MediaSlot,
     decode_box_for_column, detect_media_embeds, handle_media_key, leaf_media_embeds,
-    local_destination, map_media_key, media_element_key, media_island_view,
-    media_island_view_interactive, parse_alt_with_size_spec, rewrite_image_source_width,
-    standalone_media_from_leaf,
+    local_destination, map_media_key, media_element_key, media_instance_element_key,
+    media_island_view, media_island_view_interactive, parse_alt_with_size_spec,
+    rewrite_image_source_width, standalone_media_from_leaf,
 };
 #[allow(unused_imports)]
 pub(crate) use mermaid::{
@@ -217,6 +217,7 @@ impl RichIslandHub {
             || !self.highlight.is_settled()
             || self.highlight.has_deferred_ready()
             || !self.media.is_settled()
+            || self.media.has_deferred_ready()
     }
 
     /// Propagates a theme or typography epoch change to visual caches whose

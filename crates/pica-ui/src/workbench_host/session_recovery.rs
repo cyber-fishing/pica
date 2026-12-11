@@ -132,6 +132,14 @@ pub(crate) fn cycle_embedded_media_player(
     let Some(window) = state.windows.get(window_key) else {
         return false;
     };
+    if !window
+        .settings_panel
+        .applied_settings()
+        .plugins
+        .enabled(plugin_ids::NOTE_MEDIA)
+    {
+        return false;
+    }
     let Some(id) = window.active_document_id() else {
         return false;
     };
@@ -159,7 +167,8 @@ pub(crate) fn cycle_embedded_media_player(
     let Some(window) = state.windows.get_mut(window_key) else {
         return false;
     };
-    let next = match (window.media_player_focus_index, reverse) {
+    let current = window.media_player_focus_index.filter(|&i| i < keys.len());
+    let next = match (current, reverse) {
         (None, false) => Some(0),
         (None, true) => Some(keys.len() - 1),
         (Some(i), false) if i + 1 < keys.len() => Some(i + 1),
@@ -167,8 +176,7 @@ pub(crate) fn cycle_embedded_media_player(
         _ => None,
     };
     window.media_player_focus_index = next;
-    if let Some(idx) = next {
-        let target = &keys[idx];
+    if let Some(target) = next.and_then(|idx| keys.get(idx)) {
         tx.focus(target.clone(), false);
         tx.scroll_into_view(target.clone());
     } else {
