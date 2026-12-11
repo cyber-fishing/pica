@@ -202,7 +202,7 @@ impl AssetLedger {
 
 /// Process-wide lock protecting atomic read-modify-write updates to `ledger.json`
 /// across concurrent background import threads.
-pub(super) fn ledger_lock() -> &'static Mutex<()> {
+pub(crate) fn ledger_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
 }
@@ -264,6 +264,9 @@ pub struct MediaVaultReport {
     pub audio: VaultKindStats,
     /// Categorized breakdown for video (`video/`).
     pub video: VaultKindStats,
+    /// Categorized breakdown for generic managed file attachments (`files/`).
+    #[serde(default)]
+    pub files: VaultKindStats,
     /// Detailed per-asset provenance and reference mapping.
     pub items: Vec<VaultAssetStatus>,
 }
@@ -400,6 +403,7 @@ fn scan_media_vault_internal(
             AssetKind::Image => &mut report.images,
             AssetKind::Audio => &mut report.audio,
             AssetKind::Video => &mut report.video,
+            AssetKind::File => &mut report.files,
         };
         kind_stats.total_count += 1;
         kind_stats.total_bytes = kind_stats.total_bytes.saturating_add(bytes);
@@ -676,6 +680,9 @@ fn collect_vault_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf, 
 }
 
 fn infer_kind_from_vault_path(rel_path: &str) -> AssetKind {
+    if rel_path.contains("/files/") {
+        return AssetKind::File;
+    }
     if rel_path.contains("/video/") {
         return AssetKind::Video;
     }
@@ -694,7 +701,8 @@ fn infer_kind_from_vault_path(rel_path: &str) -> AssetKind {
         Some("wav" | "mp3" | "m4a" | "aac" | "flac" | "aiff" | "aif" | "caf" | "ogg" | "oga") => {
             AssetKind::Audio
         }
-        _ => AssetKind::Image,
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "svg") => AssetKind::Image,
+        _ => AssetKind::File,
     }
 }
 

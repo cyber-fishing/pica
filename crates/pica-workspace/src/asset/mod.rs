@@ -29,13 +29,16 @@ pub use self::collect::{
     finalize_collected_originals_with_protected, plan_media_collection,
 };
 pub use self::kind::{
-    AssetKind, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES, is_importable_media_path,
+    AssetKind, MAX_AUDIO_BYTES, MAX_FILE_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES,
+    is_importable_media_path,
 };
+pub(crate) use self::kind::{sanitize_generic_extension, stored_extension};
 pub use self::vault::{
     AssetImportMeta, AssetLedger, AssetOrigin, AssetProvenance, DEFAULT_AUTO_GC_GRACE_SECS,
     MEDIA_LEDGER_FILE, MediaGcReport, MediaVaultReport, VaultAssetStatus, VaultKindStats,
     gc_media_vault, scan_media_vault,
 };
+pub(crate) use self::vault::{ledger_lock, now_unix_secs};
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 use crate::session::{WorkspaceConfig, WorkspaceSession, shown};
@@ -388,6 +391,87 @@ impl AssetStore {
         self.import_stream(document, source, file, &probe, metadata.len(), hooks, meta)
     }
 
+    /// Imports either a supported media asset (image/SVG/audio/video) or a
+    /// generic local file attachment (such as PDF, archive, or dataset) into
+    /// `.pica-assets/{images,audio,video,files}/` with SHA-256 deduplication
+    /// and provenance recording.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AssetError`] if the file cannot be read, exceeds its byte
+    /// budget, fails media validation, collides on hash, or cannot be stored.
+    pub fn import_attachment_with_meta(
+        &self,
+        document: &WorkspacePath,
+        source: &Path,
+        hooks: ImportHooks<'_>,
+        meta: &AssetImportMeta,
+    ) -> Result<StoredAsset, AssetError> {
+        hooks.check()?;
+        let mut file =
+            File::open(source).map_err(|error| WorkspaceError::from_io(source, error))?;
+        let metadata = file
+            .metadata()
+            .map_err(|error| WorkspaceError::from_io(source, error))?;
+        if !metadata.is_file() {
+            return Err(WorkspaceError::NotAFile {
+                path: source.to_path_buf(),
+            }
+            .into());
+        }
+        let probe =
+            probe_reader(&mut file).map_err(|error| WorkspaceError::from_io(source, error))?;
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| WorkspaceError::from_io(source, error))?;
+        if let Some(probe) = probe {
+            let kind = AssetKind::from(probe.kind);
+            if metadata.len() > kind.max_bytes() {
+                return Err(too_large(kind));
+            }
+            if probe.container == pica_media::Container::Svg {
+                return self.import_unprobed_stream(
+                    document,
+                    source,
+                    file,
+                    AssetKind::Image,
+                    "svg",
+                    metadata.len(),
+                    hooks,
+                    meta,
+                    true,
+                );
+            }
+            if kind == AssetKind::Image {
+                let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+                let copied = copy_hashed(
+                    &mut file,
+                    &mut bytes,
+                    kind.max_bytes(),
+                    &|| hooks.is_cancelled(),
+                    &mut |done| hooks.report(done, metadata.len()),
+                )
+                .map_err(|error| stream::asset_error(error, kind, source, &self.directory))?;
+                return self.store_image(document, &bytes, &copied.digest, meta);
+            }
+            return self.import_stream(document, source, file, &probe, metadata.len(), hooks, meta);
+        }
+        if metadata.len() > AssetKind::File.max_bytes() {
+            return Err(too_large(AssetKind::File));
+        }
+        let extension = sanitize_generic_extension(source);
+        self.import_unprobed_stream(
+            document,
+            source,
+            file,
+            AssetKind::File,
+            &extension,
+            metadata.len(),
+            hooks,
+            meta,
+            false,
+        )
+    }
+
     /// The workspace path and real location of `pica-<digest>.<extension>`,
     /// categorized into `images/` / `audio/` / `video/` inside `.pica-assets`
     /// and checked against the workspace sandbox.
@@ -402,7 +486,12 @@ impl AssetStore {
         } else {
             self.directory.clone()
         };
-        let path = base_dir.join(&format!("pica-{}.{extension}", &digest[..32]));
+        let filename = if extension.is_empty() {
+            format!("pica-{}", &digest[..32])
+        } else {
+            format!("pica-{}.{extension}", &digest[..32])
+        };
+        let path = base_dir.join(&filename);
         if !self.is_managed_vault() && !tree::is_listed(&self.root, &self.config, &path)? {
             return Err(AssetError::Ignored(path));
         }
@@ -470,7 +559,7 @@ impl AssetStore {
         )?)
     }
 
-    /// The destination relative to `document` and the Markdown embed of
+    /// The destination relative to `document` and the Markdown embed or link of
     /// `path` with `label` as its text.
     fn reference(
         &self,
@@ -478,9 +567,20 @@ impl AssetStore {
         path: &WorkspacePath,
         label: &str,
     ) -> (String, String) {
+        self.reference_with_embed(document, path, label, true)
+    }
+
+    pub(super) fn reference_with_embed(
+        &self,
+        document: &WorkspacePath,
+        path: &WorkspacePath,
+        label: &str,
+        is_embed: bool,
+    ) -> (String, String) {
         let relative = document.relative_path_to(Some(path));
         let destination = encode_markdown_path(&relative);
-        let markdown = format!("![{}]({destination})", escape_label(label));
+        let prefix = if is_embed { "!" } else { "" };
+        let markdown = format!("{prefix}[{}]({destination})", escape_label(label));
         (destination, markdown)
     }
 }

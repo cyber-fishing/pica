@@ -7,29 +7,34 @@ use serde::{Deserialize, Serialize};
 
 pub use pica_media::{MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, MAX_VIDEO_BYTES};
 
+/// Maximum byte budget for generic managed file attachments (512 MiB).
+pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+
 /// What an imported file is, decided by its content, never by its
 /// extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetKind {
-    /// A raster image.
+    /// A raster or vector image.
     Image,
     /// Audio only.
     Audio,
     /// Video, possibly with audio.
     Video,
+    /// A generic local file attachment (such as PDF, archive, or dataset).
+    File,
 }
 
 impl AssetKind {
     /// The import size budget for this kind, in bytes.
     #[must_use]
     pub const fn max_bytes(self) -> u64 {
-        let kind = match self {
-            Self::Image => MediaKind::Image,
-            Self::Audio => MediaKind::Audio,
-            Self::Video => MediaKind::Video,
-        };
-        kind.max_copy_bytes()
+        match self {
+            Self::Image => MediaKind::Image.max_copy_bytes(),
+            Self::Audio => MediaKind::Audio.max_copy_bytes(),
+            Self::Video => MediaKind::Video.max_copy_bytes(),
+            Self::File => MAX_FILE_BYTES,
+        }
     }
 
     /// Categorized subdirectory inside the unified managed media vault (`.pica-assets`).
@@ -39,6 +44,7 @@ impl AssetKind {
             Self::Image => "images",
             Self::Audio => "audio",
             Self::Video => "video",
+            Self::File => "files",
         }
     }
 }
@@ -73,7 +79,7 @@ pub fn is_importable_media_path(path: &Path) -> bool {
 
 /// The extension stored files of this content get. Containers that serve
 /// several sub-formats keep the source's own extension when it is one of them.
-pub(super) fn stored_extension(probe: &MediaProbe, source: &Path) -> &'static str {
+pub(crate) fn stored_extension(probe: &MediaProbe, source: &Path) -> &'static str {
     let video = probe.kind == MediaKind::Video;
     let own = source
         .extension()
@@ -103,4 +109,16 @@ pub(super) fn stored_extension(probe: &MediaProbe, source: &Path) -> &'static st
         Container::Bmp => "bmp",
         Container::Svg => "svg",
     }
+}
+
+/// Sanitizes a generic attachment's extension to lowercase ASCII alphanumerics
+/// (at most 16 bytes), returning an empty string when absent or unsafe.
+pub(crate) fn sanitize_generic_extension(source: &Path) -> String {
+    let Some(raw) = source.extension().and_then(|ext| ext.to_str()) else {
+        return String::new();
+    };
+    if raw.is_empty() || raw.len() > 16 || !raw.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return String::new();
+    }
+    raw.to_ascii_lowercase()
 }

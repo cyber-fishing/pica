@@ -193,6 +193,7 @@ pub(super) fn analyze_scattered_media(
             AssetKind::Image => plan.images += 1,
             AssetKind::Audio => plan.audio += 1,
             AssetKind::Video => plan.video += 1,
+            AssetKind::File => {}
         }
         let referenced_by = refs_by_source
             .get(source_path)

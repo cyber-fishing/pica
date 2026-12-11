@@ -126,6 +126,84 @@ impl AssetStore {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn import_unprobed_stream(
+        &self,
+        document: &WorkspacePath,
+        source: &Path,
+        mut input: File,
+        kind: AssetKind,
+        extension: &str,
+        expected: u64,
+        hooks: ImportHooks<'_>,
+        meta: &AssetImportMeta,
+        is_embed: bool,
+    ) -> Result<StoredAsset, AssetError> {
+        let directory = self.prepare_directory()?;
+        sweep_stale_staging(&directory, &is_import_staging);
+        let mut staging = staging_file(&directory)?;
+        let copied = copy_hashed(
+            &mut input,
+            staging.as_file_mut(),
+            kind.max_bytes(),
+            &|| hooks.is_cancelled(),
+            &mut |done| hooks.report(done, expected),
+        )
+        .map_err(|error| asset_error(error, kind, source, &self.directory))?;
+        if copied.bytes != expected {
+            return Err(AssetError::SourceChanged);
+        }
+        staging
+            .as_file()
+            .sync_all()
+            .map_err(|error| WorkspaceError::from_io(shown(&self.directory), error))?;
+
+        let (path, real) = self.destination(kind, &copied.digest, extension)?;
+        let reused = match std::fs::metadata(&real) {
+            Ok(_) => {
+                self.verify_existing(&path, &real, &copied, kind, hooks)?;
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let real = self.prepare_parent(&path)?;
+                match staging.persist_noclobber(&real) {
+                    Ok(_) => false,
+                    Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                        self.verify_existing(&path, &real, &copied, kind, hooks)?;
+                        true
+                    }
+                    Err(error) => {
+                        return Err(WorkspaceError::from_io(shown(&path), error.error).into());
+                    }
+                }
+            }
+            Err(error) => return Err(WorkspaceError::from_io(shown(&path), error).into()),
+        };
+        self.record_provenance_if_managed(
+            &copied.digest,
+            &path,
+            kind,
+            copied.bytes,
+            None,
+            document,
+            meta,
+        );
+        let label = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (destination, markdown) = self.reference_with_embed(document, &path, &label, is_embed);
+        Ok(StoredAsset {
+            path,
+            destination,
+            markdown,
+            kind,
+            dimensions: None,
+            bytes: copied.bytes,
+            reused,
+        })
+    }
+
     /// An existing file at the content name must be exactly these bytes.
     fn verify_existing(
         &self,

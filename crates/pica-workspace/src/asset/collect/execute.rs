@@ -239,6 +239,7 @@ where
                             AssetKind::Image => report.images += 1,
                             AssetKind::Audio => report.audio += 1,
                             AssetKind::Video => report.video += 1,
+                            AssetKind::File => {}
                         }
                         if is_managed {
                             pending_provenance.push(AssetProvenance {

@@ -1,17 +1,24 @@
-//! Quick Note Inbox directory management, Markdown title/heading extraction,
-//! and lossless note-plus-media migration into a target Workspace.
+//! Quick Note Inbox directory management, atomic no-clobber note creation,
+//! deterministic Inbox listing, Markdown title/heading extraction, and
+//! crash-safe `Plan → Commit → Source Cleanup` Workspace handoff.
 //!
 //! Quick Notes live in a plain user-visible local folder (default
 //! `~/Documents/Pica/Inbox`) structured identically to a Workspace, so pasted
-//! images/audio/video immediately land in `<inbox>/.pica-assets/`. When the
-//! user promotes a note into any Workspace, [`migrate_note_to_workspace_with_options`]
-//! walks the lossless `pica-markdown` CST, imports every referenced local
-//! media file into `<target>/.pica-assets/` with SHA-256 deduplication,
-//! rewrites all links relative to the destination note, writes the destination
-//! atomically, removes the source note when requested, and cleans orphaned
-//! media from the source Inbox.
+//! images/audio/video/attachments immediately land in `<inbox>/.pica-assets/`.
+//! When the user promotes a note into any Workspace, [`handoff_note_to_workspace`]
+//! (and its backward-compatible wrapper [`migrate_note_to_workspace_with_options`])
+//! walks the lossless `pica-markdown` CST, preflights all local references,
+//! imports referenced media and local attachments into `<target>/.pica-assets/`
+//! with SHA-256 deduplication and preserved provenance, updates the target
+//! ledger, atomically creates the rewritten destination note with no-clobber
+//! semantics, and only then removes the source note and cleans newly-orphaned
+//! source vault assets.
 
-use std::collections::BTreeMap;
+mod handoff;
+mod list;
+
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -20,34 +27,35 @@ use pica_markdown::frontmatter::Frontmatter;
 use pica_markdown::{DialectFlags, SyntaxKind, SyntaxTree, outline};
 use serde::{Deserialize, Serialize};
 
-use crate::asset::{
-    AssetImportMeta, AssetOrigin, AssetStore, ImportHooks, is_importable_media_path,
-};
+use crate::atomic;
 use crate::error::WorkspaceError;
-use crate::link_scan::{
-    DestinationSpan, apply_span_replacements, collect_destination_spans, resolve_local_wp,
-    split_local_destination,
-};
-use crate::session::WorkspaceConfig;
-use crate::{MANAGED_MEDIA_DIR, atomic, sandbox};
 
-/// Summary returned by [`migrate_note_to_workspace_with_options`].
+pub use self::handoff::{
+    HandoffBlockingIssue, HandoffBlockingIssueKind, HandoffStage, HandoffStageHook,
+    NoteHandoffOptions, NoteHandoffPlan, NoteMigrationReport, PlannedHandoffResource,
+    TargetCollisionPolicy, commit_note_handoff, commit_note_handoff_with_hooks,
+    handoff_note_to_workspace, handoff_note_to_workspace_with_hooks,
+    migrate_note_to_workspace_with_options, plan_note_handoff,
+};
+pub use self::list::{InboxNoteEntry, list_inbox_notes, list_inbox_notes_cancellable};
+
+/// Default bounded retry limit when atomically reserving non-colliding
+/// timestamped or suffixed Markdown filenames (`stem.md`, `stem-2.md`, ...).
+pub const DEFAULT_MAX_NAME_ATTEMPTS: u32 = 9_999;
+
+/// Permissions given to newly created Inbox/handoff Markdown files on Unix.
+#[cfg(unix)]
+const NEW_NOTE_MODE: u32 = 0o644;
+
+/// Result of atomically reserving and creating a new Quick Note file inside
+/// an Inbox directory via [`create_quick_note_file`] or [`create_quick_note_file_at`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoteMigrationReport {
-    /// Final workspace-relative path written inside the target workspace.
-    pub target_rel_path: String,
-    /// Absolute filesystem path written inside the target workspace.
-    pub target_abs_path: PathBuf,
-    /// Number of referenced media files imported into target `.pica-assets/`.
-    pub migrated_media: usize,
-    /// Number of media files deduplicated against hashes already in target `.pica-assets/`.
-    pub deduplicated_media: usize,
-    /// Number of Markdown/HTML media links rewritten to target relative paths.
-    pub rewritten_links: usize,
-    /// Number of orphaned media files cleaned from the source Inbox after removal.
-    pub cleaned_source_orphans: usize,
-    /// Whether the original source note was removed after successful migration.
-    pub removed_source: bool,
+pub struct CreatedInboxNote {
+    /// Relative filename inside the Inbox root (e.g. `"2026-12-11-2036.md"` or
+    /// `"2026-12-11-2036-2.md"`).
+    pub rel_path: String,
+    /// Canonical absolute path of the newly created file on disk.
+    pub abs_path: PathBuf,
 }
 
 /// Platform default Quick Note Inbox directory (`~/Documents/Pica/Inbox`).
@@ -83,15 +91,107 @@ pub fn resolve_inbox_dir(configured: &str) -> PathBuf {
     }
 }
 
+/// Atomically creates a new empty UTC-timestamped Markdown file inside `inbox_dir`
+/// (`YYYY-MM-DD-HHMM.md`, `-2.md`, `-3.md`, ...) using `OpenOptions::create_new(true)`
+/// in a bounded retry loop.
+///
+/// Concurrent callers in the same minute never clobber or truncate each other's
+/// notes, and suffix exhaustion returns [`WorkspaceError::AlreadyExists`] rather
+/// than falling back to an unchecked filename.
+///
+/// # Errors
+///
+/// Returns [`WorkspaceError`] if `inbox_dir` cannot be created/canonicalized,
+/// file creation fails with an I/O error, or all bounded suffix attempts collide.
+pub fn create_quick_note_file(inbox_dir: &Path) -> Result<CreatedInboxNote, WorkspaceError> {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    create_quick_note_file_at(inbox_dir, secs)
+}
+
+/// Deterministic variant of [`create_quick_note_file`] that derives the UTC
+/// `YYYY-MM-DD-HHMM` filename stem from `unix_secs`.
+///
+/// # Errors
+///
+/// As [`create_quick_note_file`].
+pub fn create_quick_note_file_at(
+    inbox_dir: &Path,
+    unix_secs: u64,
+) -> Result<CreatedInboxNote, WorkspaceError> {
+    let stem = format_utc_note_stem(unix_secs);
+    create_unique_markdown_file_atomic(inbox_dir, &stem, DEFAULT_MAX_NAME_ATTEMPTS)
+}
+
+pub(crate) fn create_unique_markdown_file_atomic(
+    inbox_dir: &Path,
+    stem: &str,
+    max_attempts: u32,
+) -> Result<CreatedInboxNote, WorkspaceError> {
+    let base = if stem.is_empty() { "note" } else { stem };
+    if base == "."
+        || base == ".."
+        || base.contains(['/', '\\', '\0'])
+        || base.chars().any(char::is_control)
+    {
+        return Err(WorkspaceError::InvalidPath {
+            path: PathBuf::from(base),
+            reason: "invalid note filename stem",
+        });
+    }
+    std::fs::create_dir_all(inbox_dir)
+        .map_err(|source| WorkspaceError::from_io(inbox_dir, source))?;
+    let canonical_dir = std::fs::canonicalize(inbox_dir)
+        .map_err(|source| WorkspaceError::from_io(inbox_dir, source))?;
+
+    let limit = max_attempts.max(1);
+    let mut last_candidate = canonical_dir.join(format!("{base}.md"));
+    for attempt in 1..=limit {
+        let filename = format_numbered_filename(base, "md", attempt);
+        let candidate = canonical_dir.join(&filename);
+        last_candidate = candidate.clone();
+
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(NEW_NOTE_MODE);
+        }
+        match opts.open(&candidate) {
+            Ok(mut file) => {
+                if let Err(source) = file.flush().and_then(|()| file.sync_all()) {
+                    drop(file);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(WorkspaceError::from_io(&candidate, source));
+                }
+                atomic::sync_directory(&canonical_dir);
+                return Ok(CreatedInboxNote {
+                    rel_path: filename,
+                    abs_path: candidate,
+                });
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(source) => return Err(WorkspaceError::from_io(&candidate, source)),
+        }
+    }
+
+    Err(WorkspaceError::AlreadyExists {
+        path: last_candidate,
+    })
+}
+
 /// Generates a clean, non-colliding timestamped Markdown filename inside `dir`
 /// (for example `2026-12-10-1845.md` or `2026-12-10-1845-2.md`).
+///
+/// Prefer [`create_quick_note_file`] for atomic no-clobber creation on disk.
 #[must_use]
 pub fn next_quick_note_filename(dir: &Path) -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let (year, month, day, hour, minute) = civil_ymdhms_utc(secs);
-    let stem = format!("{year:04}-{month:02}-{day:02}-{hour:02}{minute:02}");
+    let stem = format_utc_note_stem(secs);
     unique_markdown_filename(dir, &stem)
 }
 
@@ -137,6 +237,9 @@ pub fn suggest_note_filename(title: Option<&str>, fallback: &str) -> String {
 
 /// Returns a non-colliding workspace-relative `.md` path inside `target_root`
 /// given an optional target subdirectory (`""` = root) and desired filename.
+///
+/// Prefer [`handoff_note_to_workspace`] with [`TargetCollisionPolicy::AutoSuffix`]
+/// for atomic no-clobber target reservation.
 #[must_use]
 pub fn unique_target_rel_path(target_root: &Path, target_dir: &str, filename: &str) -> String {
     let dir_clean = target_dir.trim().trim_matches('/');
@@ -163,25 +266,34 @@ pub fn unique_target_rel_path(target_root: &Path, target_dir: &str, filename: &s
 
 fn unique_markdown_filename(dir: &Path, stem: &str) -> String {
     let base = if stem.is_empty() { "note" } else { stem };
-    let first = format!("{base}.md");
-    if !dir.join(&first).exists() {
-        return first;
-    }
-    for n in 2..=9_999 {
-        let candidate = format!("{base}-{n}.md");
+    for attempt in 1..=u32::MAX {
+        let candidate = format_numbered_filename(base, "md", attempt);
         if !dir.join(&candidate).exists() {
             return candidate;
         }
     }
-    format!("{base}-copy.md")
+    format!("{base}-1.md")
+}
+
+pub(crate) fn format_numbered_filename(stem: &str, extension: &str, attempt: u32) -> String {
+    if attempt <= 1 {
+        format!("{stem}.{extension}")
+    } else {
+        format!("{stem}-{attempt}.{extension}")
+    }
+}
+
+fn format_utc_note_stem(unix_secs: u64) -> String {
+    let (year, month, day, hour, minute) = civil_ymdhms_utc(unix_secs);
+    format!("{year:04}-{month:02}-{day:02}-{hour:02}{minute:02}")
 }
 
 /// Extracts the primary display title of a Markdown note: YAML/TOML frontmatter
 /// `title` if present, otherwise the first level-1 heading (`H1`).
 ///
-/// Parses only a bounded opening prefix (~4 KiB) via the canonical
-/// `pica-markdown` CST so sidebars, launchers, and Quick Open stay fast on
-/// large files while honoring Invariant #3.
+/// Parses only a bounded opening prefix (~4 KiB, ignoring any leading UTF-8 BOM)
+/// via the canonical `pica-markdown` CST so sidebars, launchers, and Quick Open
+/// stay fast on large files while honoring Invariant #3.
 #[must_use]
 pub fn extract_markdown_title(content: &str) -> Option<String> {
     let (rope, tree) = parse_bounded_prefix(content, 4096);
@@ -271,7 +383,8 @@ pub fn extract_markdown_preview(content: &str, max_lines: usize) -> String {
 }
 
 fn parse_bounded_prefix(content: &str, max_bytes: usize) -> (Rope, SyntaxTree) {
-    let slice = prefix_at_char_boundary(content, max_bytes);
+    let without_bom = content.strip_prefix('\u{FEFF}').unwrap_or(content);
+    let slice = prefix_at_char_boundary(without_bom, max_bytes);
     let rope = Rope::from(slice);
     let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
     (rope, tree)
@@ -286,197 +399,6 @@ fn prefix_at_char_boundary(s: &str, max_bytes: usize) -> &str {
         idx -= 1;
     }
     &s[..idx]
-}
-
-/// Migrates one Markdown note together with every referenced local media file
-/// (images, audio, video — whether already inside `source_root/.pica-assets/`
-/// or stored relative beside the note) into `target_root/<target_rel>`.
-///
-/// - Imports every referenced media asset into `target_root/.pica-assets/`
-///   using content-addressed SHA-256 deduplication and ledger provenance.
-/// - Rewrites every Markdown/HTML media destination span losslessly via the
-///   `pica-markdown` CST (code blocks & inline code stay untouched).
-/// - Atomically writes the destination note (creating parent directories).
-/// - When `remove_source` is `true`, removes `source_root/<source_rel>`.
-/// - When `clean_source_vault` is `true` (for Quick-Note Inbox; `false` when
-///   moving a standalone `SingleFile` out of an arbitrary user folder such as
-///   `~/Desktop`), cleans orphaned vault assets inside `source_root/.pica-assets/`.
-///
-/// # Errors
-///
-/// Returns [`WorkspaceError`] if source/target paths are invalid, the target
-/// file already exists, media import fails, or writing the destination fails.
-pub fn migrate_note_to_workspace_with_options(
-    source_root: &Path,
-    source_rel: &str,
-    markdown_override: Option<&str>,
-    target_root: &Path,
-    target_rel: &str,
-    remove_source: bool,
-    clean_source_vault: bool,
-) -> Result<NoteMigrationReport, WorkspaceError> {
-    let canonical_source_root = std::fs::canonicalize(source_root)
-        .map_err(|source| WorkspaceError::from_io(source_root, source))?;
-    std::fs::create_dir_all(target_root)
-        .map_err(|source| WorkspaceError::from_io(target_root, source))?;
-    let canonical_target_root = std::fs::canonicalize(target_root)
-        .map_err(|source| WorkspaceError::from_io(target_root, source))?;
-
-    let source_wp = sandbox::resolve(&canonical_source_root, source_rel)?;
-    let target_wp = sandbox::resolve(&canonical_target_root, target_rel)?;
-    let source_abs = sandbox::check_real(
-        &canonical_source_root,
-        &source_wp,
-        Path::new(source_wp.as_str()),
-    )?;
-    let target_abs = sandbox::check_real(
-        &canonical_target_root,
-        &target_wp,
-        Path::new(target_wp.as_str()),
-    )?;
-
-    if target_abs.exists() {
-        return Err(WorkspaceError::AlreadyExists { path: target_abs });
-    }
-
-    let source_text = match markdown_override {
-        Some(text) => text.to_owned(),
-        None => std::fs::read_to_string(&source_abs)
-            .map_err(|source| WorkspaceError::from_io(&source_abs, source))?,
-    };
-
-    // Parse lossless CST and locate every local media destination span.
-    let rope = Rope::from(source_text.as_str());
-    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-    let mut spans: Vec<DestinationSpan> = Vec::new();
-    collect_destination_spans(&tree, &rope, &source_text, &mut spans);
-
-    let store = AssetStore::new(&canonical_target_root, MANAGED_MEDIA_DIR).map_err(|err| {
-        WorkspaceError::Io {
-            path: canonical_target_root.join(MANAGED_MEDIA_DIR),
-            source: std::io::Error::other(err.to_string()),
-        }
-    })?;
-
-    // Deduplicate imports per distinct canonical source file inside this migration.
-    let mut imported_cache: BTreeMap<PathBuf, String> = BTreeMap::new();
-    let mut source_vault_media_rels: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::new();
-    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    let mut migrated_media = 0usize;
-    let mut deduplicated_media = 0usize;
-
-    for span in spans {
-        let Some((path_part, suffix_part)) = split_local_destination(&span.decoded) else {
-            continue;
-        };
-        let Some(media_wp) = resolve_local_wp(&source_wp, path_part) else {
-            continue;
-        };
-        let Ok(canonical_media) = sandbox::check_real(
-            &canonical_source_root,
-            &media_wp,
-            Path::new(media_wp.as_str()),
-        ) else {
-            continue;
-        };
-        if !canonical_media.is_file() || !is_importable_media_path(&canonical_media) {
-            continue;
-        }
-        if crate::is_managed_media_rel(media_wp.as_str()) {
-            source_vault_media_rels.insert(media_wp.as_str().to_owned());
-        }
-        let dest_for_target = if let Some(cached_dest) = imported_cache.get(&canonical_media) {
-            cached_dest.clone()
-        } else {
-            let meta = AssetImportMeta {
-                origin: AssetOrigin::ExternalImport,
-                original_name: canonical_media
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .map(str::to_owned),
-            };
-            let stored = store
-                .import_file_with_meta(&target_wp, &canonical_media, ImportHooks::default(), &meta)
-                .map_err(|err| WorkspaceError::Io {
-                    path: canonical_media.clone(),
-                    source: std::io::Error::other(err.to_string()),
-                })?;
-            if stored.reused {
-                deduplicated_media += 1;
-            } else {
-                migrated_media += 1;
-            }
-            let dest = stored.destination;
-            imported_cache.insert(canonical_media, dest.clone());
-            dest
-        };
-
-        let encoded = format!("{dest_for_target}{suffix_part}");
-        edits.push((span.byte_range, encoded));
-    }
-
-    // Apply CST span replacements in descending byte order so earlier ranges stay valid.
-    let (rewritten, rewritten_links) = apply_span_replacements(&source_text, &mut edits);
-
-    if let Some(parent) = target_abs.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|source| WorkspaceError::from_io(parent, source))?;
-    }
-    atomic::write_atomic(&target_abs, rewritten.as_bytes())?;
-
-    let mut removed_source = false;
-    let mut cleaned_source_orphans = 0usize;
-    if remove_source && canonical_source_root != canonical_target_root {
-        if source_abs.exists() && std::fs::remove_file(&source_abs).is_ok() {
-            removed_source = true;
-        }
-        let source_vault_abs = canonical_source_root.join(MANAGED_MEDIA_DIR);
-        if clean_source_vault
-            && !source_vault_media_rels.is_empty()
-            && source_vault_abs.is_dir()
-            && let Ok(report) = crate::scan_media_vault(
-                &canonical_source_root,
-                &WorkspaceConfig::default(),
-                MANAGED_MEDIA_DIR,
-                &[],
-            )
-        {
-            let mut removed_ids = std::collections::BTreeSet::new();
-            for item in &report.items {
-                if item.referenced_by.is_empty()
-                    && source_vault_media_rels.contains(&item.provenance.relative_path)
-                    && let Ok(wp) =
-                        sandbox::resolve(&canonical_source_root, &item.provenance.relative_path)
-                    && let Ok(real) =
-                        sandbox::check_real(&canonical_source_root, &wp, Path::new(wp.as_str()))
-                    && real.is_file()
-                    && (trash::delete(&real).is_ok() || std::fs::remove_file(&real).is_ok())
-                {
-                    removed_ids.insert(item.provenance.asset_id.clone());
-                    cleaned_source_orphans += 1;
-                }
-            }
-            if !removed_ids.is_empty() {
-                let mut ledger = crate::AssetLedger::load(&source_vault_abs);
-                ledger.entries.retain(|id, entry| {
-                    !removed_ids.contains(id)
-                        && canonical_source_root.join(&entry.relative_path).is_file()
-                });
-                let _ = ledger.save(&source_vault_abs);
-            }
-        }
-    }
-
-    Ok(NoteMigrationReport {
-        target_rel_path: target_wp.as_str().to_owned(),
-        target_abs_path: target_abs,
-        migrated_media,
-        deduplicated_media,
-        rewritten_links,
-        cleaned_source_orphans,
-        removed_source,
-    })
 }
 
 /// Howard Hinnant's civil calendar conversion (UTC) without pulling in extra crates.
@@ -502,6 +424,8 @@ fn civil_ymdhms_utc(unix_secs: u64) -> (i64, u32, u32, u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::asset::AssetStore;
+    use crate::{MANAGED_MEDIA_DIR, sandbox};
 
     /// Minimal valid 1×1 RGBA PNG (zero external test dependencies).
     const TINY_PNG: &[u8] = &[
@@ -516,6 +440,9 @@ mod tests {
     fn extract_title_prefers_frontmatter_then_h1_and_skips_code_fences() {
         let fm = "---\ntitle: \"光谱分析笔记\"\n---\n\n# 另一标题\n";
         assert_eq!(extract_markdown_title(fm).as_deref(), Some("光谱分析笔记"));
+
+        let bom_fm = "\u{FEFF}---\r\ntitle: \"BOM 标题\"\r\n---\r\n\r\n正文。\r\n";
+        assert_eq!(extract_markdown_title(bom_fm).as_deref(), Some("BOM 标题"));
 
         let h1 = "```md\n# 代码块里的假标题\n```\n\n# **真正的一级标题**\n\n正文内容。\n";
         assert_eq!(
@@ -551,6 +478,44 @@ mod tests {
         assert_eq!(
             extract_markdown_preview(toml_fm, 4),
             "第一段正文。\n\n第二段正文。"
+        );
+    }
+
+    #[test]
+    fn atomic_creation_returns_structured_error_when_bounded_retries_exhaust() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let inbox = temp.path().join("inbox");
+        let first = create_unique_markdown_file_atomic(&inbox, "2026-12-11-2036", 3).expect("1");
+        let second = create_unique_markdown_file_atomic(&inbox, "2026-12-11-2036", 3).expect("2");
+        let third = create_unique_markdown_file_atomic(&inbox, "2026-12-11-2036", 3).expect("3");
+        assert_eq!(first.rel_path, "2026-12-11-2036.md");
+        assert_eq!(second.rel_path, "2026-12-11-2036-2.md");
+        assert_eq!(third.rel_path, "2026-12-11-2036-3.md");
+
+        std::fs::write(&first.abs_path, "keep-1").expect("seed 1");
+        std::fs::write(&second.abs_path, "keep-2").expect("seed 2");
+        std::fs::write(&third.abs_path, "keep-3").expect("seed 3");
+
+        let exhausted = create_unique_markdown_file_atomic(&inbox, "2026-12-11-2036", 3);
+        assert!(
+            matches!(exhausted, Err(WorkspaceError::AlreadyExists { .. })),
+            "expected structured AlreadyExists error on exhaustion, got {exhausted:?}"
+        );
+        assert!(
+            !inbox.join("2026-12-11-2036-copy.md").exists(),
+            "must never fall back to unchecked -copy.md"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&first.abs_path).expect("read 1"),
+            "keep-1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&second.abs_path).expect("read 2"),
+            "keep-2"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&third.abs_path).expect("read 3"),
+            "keep-3"
         );
     }
 
@@ -591,6 +556,7 @@ mod tests {
         assert_eq!(report.rewritten_links, 1);
         assert!(report.removed_source);
         assert_eq!(report.cleaned_source_orphans, 1);
+        assert!(report.source_cleanup_warning.is_none());
         assert!(!inbox.join("2026-12-10-1830.md").exists());
 
         let migrated_md = std::fs::read_to_string(&report.target_abs_path).expect("read target");
