@@ -12,6 +12,59 @@ pub(crate) use pica_workbench::i18n::{
     language_from_value, language_label, language_value, resolve, text, tr,
 };
 
+/// Compact localized string interpolation backed by [`text`].
+///
+/// Replaces verbose multi-line `i18n::text(key, &[("k".to_owned(), val)], ...)`
+/// boilerplate while keeping the static translation key verbatim for
+/// `tests/i18n_keys.rs` bidirectional verification.
+///
+/// Accepts `ident => expr` or `"name" => expr` argument pairs, with an optional
+/// `; fallback` suffix (defaulting to the key itself, which never triggers for
+/// verified catalog keys).
+macro_rules! tr_fmt {
+    ($key:expr, $($name:ident => $val:expr),+ $(,)? ; $fallback:expr) => {
+        $crate::i18n::text(
+            $key,
+            &[$((
+                ::std::stringify!($name).to_owned(),
+                ::std::string::ToString::to_string(&$val),
+            )),+],
+            $fallback,
+        )
+    };
+    ($key:expr, $($name:ident => $val:expr),+ $(,)?) => {
+        $crate::i18n::text(
+            $key,
+            &[$((
+                ::std::stringify!($name).to_owned(),
+                ::std::string::ToString::to_string(&$val),
+            )),+],
+            $key,
+        )
+    };
+    ($key:expr, $($name:literal => $val:expr),+ $(,)? ; $fallback:expr) => {
+        $crate::i18n::text(
+            $key,
+            &[$((
+                ::std::string::ToString::to_string($name),
+                ::std::string::ToString::to_string(&$val),
+            )),+],
+            $fallback,
+        )
+    };
+    ($key:expr, $($name:literal => $val:expr),+ $(,)?) => {
+        $crate::i18n::text(
+            $key,
+            &[$((
+                ::std::string::ToString::to_string($name),
+                ::std::string::ToString::to_string(&$val),
+            )),+],
+            $key,
+        )
+    };
+}
+pub(crate) use tr_fmt;
+
 /// Active host locale state with an epoch counter so views/menus know when to refresh.
 #[derive(Clone, Debug)]
 pub(crate) struct LocaleHost {
@@ -159,5 +212,19 @@ mod tests {
         assert_eq!(host.tag(), SIMPLIFIED_CHINESE);
         assert_eq!(host.epoch(), initial_epoch + 1);
         assert_eq!(current_locale(), SIMPLIFIED_CHINESE);
+    }
+
+    #[test]
+    fn tr_fmt_interpolates_placeholders_and_cjk_values() {
+        let _guard = lock_global_locale_for_test();
+        pica_workbench::i18n::set_locale(ENGLISH);
+        assert_eq!(
+            tr_fmt!("command_palette.count_of", visible => 3, total => 52),
+            "3 of 52"
+        );
+        assert_eq!(
+            tr_fmt!("command_palette.no_match_for", "query" => "笔记 🙂"; "fallback"),
+            "No commands match “笔记 🙂”"
+        );
     }
 }

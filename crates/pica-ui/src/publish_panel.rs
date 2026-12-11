@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pica_export::{SiteBuildProgress, SiteIssue, SiteIssueKind};
+use pica_export::SiteBuildProgress;
 use pica_publish::{
     Cancellation, Choice, ConfigError, ConfigSchema, ConfigValues, FailureKind, Field, FieldKind,
     GITHUB_PAGES_KIND, LastResult, Line, Notice, Outcome, Preview, ProgressSink, PublishError,
@@ -51,11 +51,7 @@ fn wake(waker: &Option<Waker>) {
 }
 
 /// Safe HTTP(S) check for published site URLs before displaying or opening them.
-#[must_use]
-pub(crate) fn is_site_link(url: &str) -> bool {
-    (url.starts_with("https://") || url.starts_with("http://"))
-        && pica_markdown::is_safe_url(url, false)
-}
+pub(crate) use crate::ui_kit::is_site_link;
 
 /// Formats Unix seconds `at` relative to `now` (`just_now` / `minutes_ago` / `hours_ago` / `days_ago`).
 #[must_use]
@@ -97,16 +93,7 @@ pub(crate) fn result_text(last: Option<&LastResult>) -> String {
     i18n::text(key, &[arg("age", &age_text(last.at))], "")
 }
 
-fn issue_line(issue: &SiteIssue) -> String {
-    let key = match issue.kind {
-        SiteIssueKind::BrokenLink => "site_export.issue_broken_link",
-        SiteIssueKind::MissingAnchor => "site_export.issue_missing_anchor",
-        SiteIssueKind::SkippedResource => "site_export.issue_skipped",
-        SiteIssueKind::HiddenTarget => "site_export.issue_hidden_target",
-        SiteIssueKind::UnclearVisibility => "site_export.issue_unclear_visibility",
-    };
-    format!("{}: {} {}", issue.page, i18n::tr(key), issue.target)
-}
+use crate::ui_kit::issue_line;
 
 fn format_line(line: &Line) -> String {
     match line {

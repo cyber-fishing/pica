@@ -232,10 +232,30 @@ pub(crate) struct WorkbenchTheme {
     pub syntax: SyntaxColors,
     /// Document title; sans, not a marketing headline.
     pub title: TextStyle,
-    /// Compact tab and control typography.
+    /// Panel / dialog heading typography (`15 / 620 / lh 20`).
+    #[allow(dead_code)]
+    pub heading_md: TextStyle,
+    /// Card / section heading typography (`13.5 / 620 / lh 18`).
+    pub heading_sm: TextStyle,
+    /// Compact tab and control typography (`13 / 460 / lh 19`).
     pub ui: TextStyle,
-    /// Small supporting copy, with enough leading to stay legible.
+    /// Emphasized control / button typography (`12.5 / 580 / lh 17`).
+    #[allow(dead_code)]
+    pub ui_strong: TextStyle,
+    /// Compact subsection & selected row title typography (`12 / 560 / lh 16`).
+    pub label_sm: TextStyle,
+    /// Small supporting copy, with enough leading to stay legible (`12 / 420 / lh 17`).
     pub detail: TextStyle,
+    /// Secondary metadata & chip typography (`11 / 460 / lh 15`).
+    pub caption: TextStyle,
+    /// Emphasized badge & compact action label typography (`11 / 560 / lh 14`).
+    pub caption_strong: TextStyle,
+    /// Micro status bar & column caption typography (`10.5 / 480 / lh 14`).
+    pub micro: TextStyle,
+    /// Compact monospace metadata (`11 / 460 / lh 15 mono`).
+    pub mono_sm: TextStyle,
+    /// Tiny monospace badge & counter typography (`10.5 / 480 / lh 14 mono`).
+    pub mono_xs: TextStyle,
     /// Raw Markdown editing; the mono face is structural, not decoration.
     pub source: TextStyle,
     /// Live body copy typography.
@@ -254,6 +274,20 @@ impl WorkbenchTheme {
     pub(crate) fn with_accent(dark: bool, palette: AccentPalette) -> Self {
         let syntax = SyntaxColors::new(dark);
         let accent = accent_color(palette, dark);
+        let title = TextStyle::new(23.0, 520.0).lh(31.0);
+        let heading_md = TextStyle::new(15.0, 620.0).lh(20.0);
+        let heading_sm = TextStyle::new(13.5, 620.0).lh(18.0);
+        let ui = TextStyle::new(13.0, 460.0).lh(19.0);
+        let ui_strong = TextStyle::new(12.5, 580.0).lh(17.0);
+        let label_sm = TextStyle::new(12.0, 560.0).lh(16.0);
+        let detail = TextStyle::new(12.0, 420.0).lh(17.0);
+        let caption = TextStyle::new(11.0, 460.0).lh(15.0);
+        let caption_strong = TextStyle::new(11.0, 560.0).lh(14.0);
+        let micro = TextStyle::new(10.5, 480.0).lh(14.0);
+        let mono_sm = TextStyle::new(11.0, 460.0).lh(15.0).mono();
+        let mono_xs = TextStyle::new(10.5, 480.0).lh(14.0).mono();
+        let source = TextStyle::new(14.0, 400.0).lh(23.0).mono();
+        let body = TextStyle::new(16.0, 400.0).lh(28.0);
         if dark {
             Self {
                 dark: true,
@@ -281,11 +315,20 @@ impl WorkbenchTheme {
                 info: oklch(0.73, 0.095, 246.0),
                 saved: oklch(0.72, 0.088, 222.0),
                 syntax,
-                title: TextStyle::new(23.0, 520.0).lh(31.0),
-                ui: TextStyle::new(13.0, 460.0).lh(19.0),
-                detail: TextStyle::new(12.0, 420.0).lh(17.0),
-                source: TextStyle::new(14.0, 400.0).lh(23.0).mono(),
-                body: TextStyle::new(16.0, 400.0).lh(28.0),
+                title,
+                heading_md,
+                heading_sm,
+                ui,
+                ui_strong,
+                label_sm,
+                detail,
+                caption,
+                caption_strong,
+                micro,
+                mono_sm,
+                mono_xs,
+                source,
+                body,
             }
         } else {
             Self {
@@ -311,11 +354,20 @@ impl WorkbenchTheme {
                 info: oklch(0.47, 0.13, 250.0),
                 saved: oklch(0.47, 0.11, 224.0),
                 syntax,
-                title: TextStyle::new(23.0, 520.0).lh(31.0),
-                ui: TextStyle::new(13.0, 460.0).lh(19.0),
-                detail: TextStyle::new(12.0, 420.0).lh(17.0),
-                source: TextStyle::new(14.0, 400.0).lh(23.0).mono(),
-                body: TextStyle::new(16.0, 400.0).lh(28.0),
+                title,
+                heading_md,
+                heading_sm,
+                ui,
+                ui_strong,
+                label_sm,
+                detail,
+                caption,
+                caption_strong,
+                micro,
+                mono_sm,
+                mono_xs,
+                source,
+                body,
             }
         }
     }

@@ -19,15 +19,17 @@ use pica_mcp::{
     ProposalState, ReviewDecision,
 };
 use pica_workbench::{PanelGate, ReviewError, ReviewSession};
-use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, Waker, col, el, row, spacer, text};
+use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, Waker, col, row, spacer, text};
 use rune_kit::diff::{DiffMode, DiffState, DiffView, FileDiff};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, Loader, ScrollBar as _,
     SegmentedControl,
 };
 
-use crate::i18n::{SIMPLIFIED_CHINESE, current_locale, text as i18n_text, tr};
+use crate::diff_ui::diff_stat_badges;
+use crate::i18n::{SIMPLIFIED_CHINESE, current_locale, text as i18n_text, tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::{icon_button, sunken_card};
 
 /// Root element key for the Agent Review Center page.
 pub(crate) const REVIEW_PAGE_KEY: &str = "agent-review-page";
@@ -184,11 +186,7 @@ pub(crate) fn skipped_rename_notice(manifest: &ProposalManifest) -> Option<Strin
         return None;
     }
     let paths = manifest.skipped.join(", ");
-    Some(i18n_text(
-        "review.rename_skipped",
-        &[("paths".to_owned(), paths.clone())],
-        &format!("Links in unreadable files are not updated: {paths}"),
-    ))
+    Some(tr_fmt!("review.rename_skipped", paths => paths))
 }
 
 /// Converts each [`PreviewHunk`] in `page` into a Myers [`FileDiff`] with word-level
@@ -1283,15 +1281,11 @@ fn render_detail_pane<S: 'static>(
                 .items_center()
                 .gap(8.0)
                 .child(
-                    text(i18n_text(
-                        "review.paths",
-                        &[("paths".to_owned(), manifest.paths.join(", "))],
-                        &format!("Paths: {}", manifest.paths.join(", ")),
-                    ))
-                    .font(theme.ui)
-                    .color(theme.ink)
-                    .truncate()
-                    .shrink(),
+                    text(tr_fmt!("review.paths", paths => manifest.paths.join(", ")))
+                        .font(theme.ui)
+                        .color(theme.ink)
+                        .truncate()
+                        .shrink(),
                 )
                 .child(Badge::new(status_label).variant(status_var).build(kit))
                 .child(spacer())
@@ -1351,11 +1345,7 @@ fn render_detail_pane<S: 'static>(
     }
 
     if panel.technical_details {
-        let hash_line = i18n_text(
-            "review.plan_hash",
-            &[("hash".to_owned(), manifest.plan_hash.clone())],
-            &format!("Plan: {}", manifest.plan_hash),
-        );
+        let hash_line = tr_fmt!("review.plan_hash", hash => manifest.plan_hash);
         let mut meta = format!("ID #{}", manifest.id.get());
         if let Some(base_rev) = panel.selected_base_revision {
             meta.push_str(&format!(" · base rev {base_rev}"));
@@ -1364,14 +1354,12 @@ fn render_detail_pane<S: 'static>(
             meta.push_str(&format!(" · current rev {}", cur.get()));
         }
         manifest_box = manifest_box.child(
-            col()
+            sunken_card(theme)
                 .key("agent-technical-details")
-                .w_full()
                 .px(10.0)
                 .py(8.0)
                 .gap(4.0)
                 .radius(6.0)
-                .fill(theme.sunken)
                 .child(text(meta).font(theme.detail.mono()).color(theme.muted))
                 .child(
                     text(hash_line)
@@ -1481,14 +1469,10 @@ fn render_detail_pane<S: 'static>(
                 .key("agent-previous"),
         )
         .child(
-            text(i18n_text(
-                "review.page",
-                &[("page".to_owned(), page_num.to_string())],
-                &format!("Page {page_num}"),
-            ))
-            .key("agent-page-indicator")
-            .font(theme.detail)
-            .color(theme.muted),
+            text(tr_fmt!("review.page", page => page_num))
+                .key("agent-page-indicator")
+                .font(theme.detail)
+                .color(theme.muted),
         )
         .child(
             Button::new(tr("review.next"))
@@ -1589,43 +1573,25 @@ fn render_hunk_header<S: 'static>(
         .w_full()
         .items_center()
         .gap(6.0)
-        .child(
-            el().key(format!("agent-hunk-toggle-{file_idx}"))
-                .role("button")
-                .size(20.0, 20.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .hover_fill(theme.hover)
-                .on_press(on_toggle)
-                .child(
-                    text(if collapsed { "▸" } else { "▾" })
-                        .font(theme.detail)
-                        .color(theme.muted),
-                ),
-        )
+        .child(icon_button(
+            format!("agent-hunk-toggle-{file_idx}"),
+            if collapsed { "▸" } else { "▾" },
+            if collapsed { "Expand" } else { "Collapse" },
+            20.0,
+            theme,
+            on_toggle,
+        ))
         .child(
             text(path.to_owned())
-                .font(TextStyle::new(13.0, 600.0).lh(18.0))
+                .font(theme.heading_sm)
                 .color(theme.ink)
                 .truncate()
                 .shrink(),
         )
         .child(Badge::new(op_label).variant(op_variant).build(kit));
 
-    if adds > 0 {
-        top = top.child(
-            text(format!("+{adds}"))
-                .font(theme.detail.mono())
-                .color(theme.saved),
-        );
-    }
-    if dels > 0 {
-        top = top.child(
-            text(format!("−{dels}"))
-                .font(theme.detail.mono())
-                .color(theme.error),
-        );
+    for stat in diff_stat_badges(adds, dels, theme) {
+        top = top.child(stat);
     }
     top = top.child(spacer());
     if navigable {
@@ -1662,15 +1628,7 @@ fn chunk_label(key: &'static str, start: usize, len: usize, complete: bool) -> S
     } else {
         "review.continues"
     });
-    i18n_text(
-        key,
-        &[
-            ("start".to_owned(), start.to_string()),
-            ("end".to_owned(), (start + len).to_string()),
-            ("state".to_owned(), state),
-        ],
-        "",
-    )
+    tr_fmt!(key, start => start, end => start + len, state => state)
 }
 
 fn render_decisions(decisions: &[ReviewDecision], theme: WorkbenchTheme, kit: &Kit) -> El {

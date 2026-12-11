@@ -12,10 +12,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(test)]
+use pica_export::SiteIssueKind;
 use pica_export::{
     CancelToken as ExportCancel, DocsIndexJob, DocsSite, ExportEnvironment, ExportError,
-    ExportTheme, SITE_SUMMARY, SiteBuildProgress, SiteIssue, SiteIssueKind, SiteReport,
-    require_ready,
+    ExportTheme, SITE_SUMMARY, SiteBuildProgress, SiteIssue, SiteReport, require_ready,
 };
 use pica_git::{
     CancelToken, GitConfig, GitError, HttpsAuth, PlannedSite, PublishPlan as GitPublishPlan,
@@ -587,11 +588,7 @@ pub(crate) fn is_https_link(url: &str) -> bool {
 }
 
 /// Safe HTTP(S) link check for published site addresses (custom domains may use HTTP).
-#[must_use]
-pub(crate) fn is_site_link(url: &str) -> bool {
-    (url.starts_with("https://") || url.starts_with("http://"))
-        && pica_markdown::is_safe_url(url, false)
-}
+pub(crate) use crate::ui_kit::is_site_link;
 
 /// Avatar initials: first character of first two alphanumeric words, or first two chars.
 #[must_use]
@@ -699,16 +696,7 @@ fn describe_git_error(error: &GitError) -> String {
     }
 }
 
-fn issue_line(issue: &SiteIssue) -> String {
-    let key = match issue.kind {
-        SiteIssueKind::BrokenLink => "site_export.issue_broken_link",
-        SiteIssueKind::MissingAnchor => "site_export.issue_missing_anchor",
-        SiteIssueKind::SkippedResource => "site_export.issue_skipped",
-        SiteIssueKind::HiddenTarget => "site_export.issue_hidden_target",
-        SiteIssueKind::UnclearVisibility => "site_export.issue_unclear_visibility",
-    };
-    format!("{}: {} {}", issue.page, i18n::tr(key), issue.target)
-}
+use crate::ui_kit::issue_line;
 
 fn arg(name: &str, value: &str) -> (String, String) {
     (name.to_owned(), value.to_owned())

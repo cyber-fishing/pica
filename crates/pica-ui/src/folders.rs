@@ -320,22 +320,7 @@ pub(crate) fn breadcrumb_segments(folder: &str, workspace_name: &str) -> Vec<(St
 }
 
 /// Formats a byte count into a compact human-readable label.
-#[must_use]
-pub(crate) fn format_size_bytes(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = KIB * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-    let b = bytes as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if b < MIB {
-        format!("{:.1} KB", b / KIB)
-    } else if b < GIB {
-        format!("{:.1} MB", b / MIB)
-    } else {
-        format!("{:.1} GB", b / GIB)
-    }
-}
+pub(crate) use crate::ui_kit::format_bytes as format_size_bytes;
 
 /// Extracts up to 4 formatted blocks from a Markdown prefix (typically at most
 /// 8 KiB from [`FileLister::markdown_prefix`]) using Pica's shared CST.

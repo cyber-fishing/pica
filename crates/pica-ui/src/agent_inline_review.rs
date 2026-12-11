@@ -123,11 +123,8 @@ fn tokenize_editorial(text: &str) -> Vec<&str> {
     tokens
 }
 
-/// Computes a bounded, merged word/CJK-level editorial diff between `before` and `after`.
-///
-/// Strips common prefix & suffix first for O(changed) speed, then runs DP LCS on
-/// the middle slice (falling back to single Delete+Insert if the changed middle
-/// exceeds 320 tokens so huge rewrites stay instant).
+/// Computes a merged word/CJK-level editorial diff between `before` and `after`
+/// using `similar`'s Myers algorithm (no DP table size ceiling).
 #[must_use]
 pub(crate) fn diff_editorial_tokens(before: &str, after: &str) -> Vec<DiffOp> {
     if before == after {
@@ -146,97 +143,47 @@ pub(crate) fn diff_editorial_tokens(before: &str, after: &str) -> Vec<DiffOp> {
 
     let a = tokenize_editorial(before);
     let b = tokenize_editorial(after);
-
-    // Trim shared prefix and suffix in O(N).
-    let mut prefix = 0_usize;
-    while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
-        prefix += 1;
-    }
-    let mut suffix = 0_usize;
-    while suffix < a.len() - prefix
-        && suffix < b.len() - prefix
-        && a[a.len() - 1 - suffix] == b[b.len() - 1 - suffix]
-    {
-        suffix += 1;
-    }
-
     let mut ops: Vec<DiffOp> = Vec::new();
-    let push_op = |ops: &mut Vec<DiffOp>, kind: u8, piece: &str| {
-        if piece.is_empty() {
+    let push_slice = |ops: &mut Vec<DiffOp>, kind: u8, slice: &[&str]| {
+        if slice.is_empty() {
             return;
         }
+        let joined: String = slice.iter().copied().collect();
         match (ops.last_mut(), kind) {
-            (Some(DiffOp::Equal(s)), 0) => s.push_str(piece),
-            (Some(DiffOp::Delete(s)), 1) => s.push_str(piece),
-            (Some(DiffOp::Insert(s)), 2) => s.push_str(piece),
-            (_, 0) => ops.push(DiffOp::Equal(piece.to_owned())),
-            (_, 1) => ops.push(DiffOp::Delete(piece.to_owned())),
-            _ => ops.push(DiffOp::Insert(piece.to_owned())),
+            (Some(DiffOp::Equal(s)), 0) => s.push_str(&joined),
+            (Some(DiffOp::Delete(s)), 1) => s.push_str(&joined),
+            (Some(DiffOp::Insert(s)), 2) => s.push_str(&joined),
+            (_, 0) => ops.push(DiffOp::Equal(joined)),
+            (_, 1) => ops.push(DiffOp::Delete(joined)),
+            _ => ops.push(DiffOp::Insert(joined)),
         }
     };
 
-    for tok in &a[..prefix] {
-        push_op(&mut ops, 0, tok);
-    }
-
-    let mid_a = &a[prefix..a.len() - suffix];
-    let mid_b = &b[prefix..b.len() - suffix];
-
-    if mid_a.is_empty() {
-        for tok in mid_b {
-            push_op(&mut ops, 2, tok);
-        }
-    } else if mid_b.is_empty() {
-        for tok in mid_a {
-            push_op(&mut ops, 1, tok);
-        }
-    } else if mid_a.len().saturating_mul(mid_b.len()) <= 64_000 {
-        let m = mid_a.len();
-        let n = mid_b.len();
-        let stride = n + 1;
-        let mut dp = vec![0_u16; (m + 1) * stride];
-        for i in (0..m).rev() {
-            for j in (0..n).rev() {
-                dp[i * stride + j] = if mid_a[i] == mid_b[j] {
-                    dp[(i + 1) * stride + (j + 1)].saturating_add(1)
-                } else {
-                    dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
-                };
+    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &a, &b) {
+        match op {
+            similar::DiffOp::Equal { old_index, len, .. } => {
+                push_slice(&mut ops, 0, &a[old_index..old_index + len]);
+            }
+            similar::DiffOp::Delete {
+                old_index, old_len, ..
+            } => {
+                push_slice(&mut ops, 1, &a[old_index..old_index + old_len]);
+            }
+            similar::DiffOp::Insert {
+                new_index, new_len, ..
+            } => {
+                push_slice(&mut ops, 2, &b[new_index..new_index + new_len]);
+            }
+            similar::DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => {
+                push_slice(&mut ops, 1, &a[old_index..old_index + old_len]);
+                push_slice(&mut ops, 2, &b[new_index..new_index + new_len]);
             }
         }
-        let (mut i, mut j) = (0_usize, 0_usize);
-        while i < m && j < n {
-            if mid_a[i] == mid_b[j] {
-                push_op(&mut ops, 0, mid_a[i]);
-                i += 1;
-                j += 1;
-            } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
-                push_op(&mut ops, 1, mid_a[i]);
-                i += 1;
-            } else {
-                push_op(&mut ops, 2, mid_b[j]);
-                j += 1;
-            }
-        }
-        while i < m {
-            push_op(&mut ops, 1, mid_a[i]);
-            i += 1;
-        }
-        while j < n {
-            push_op(&mut ops, 2, mid_b[j]);
-            j += 1;
-        }
-    } else {
-        for tok in mid_a {
-            push_op(&mut ops, 1, tok);
-        }
-        for tok in mid_b {
-            push_op(&mut ops, 2, tok);
-        }
-    }
-
-    for tok in &a[a.len() - suffix..] {
-        push_op(&mut ops, 0, tok);
     }
     ops
 }

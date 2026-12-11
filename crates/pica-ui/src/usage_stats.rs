@@ -1054,15 +1054,7 @@ impl Drop for AppUsageTracker {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) {
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension("json.tmp");
-    if fs::write(&tmp, bytes).is_ok() {
-        let _ = fs::rename(&tmp, path);
-    }
-}
+use crate::ui_kit::write_atomic;
 
 fn today_key() -> String {
     Local::now().format("%Y-%m-%d").to_string()
@@ -1140,23 +1132,7 @@ pub(crate) fn format_word_volume(words: u64) -> String {
     }
 }
 
-/// Formats a byte count cleanly (`0 B`, `842 B`, `14.2 KB`, `42.8 MB`, `1.24 GB`).
-#[must_use]
-pub(crate) fn format_bytes(bytes: u64) -> String {
-    const KB: f64 = 1024.0;
-    const MB: f64 = 1024.0 * 1024.0;
-    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
-    let b = bytes as f64;
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if b < MB {
-        format!("{:.1} KB", b / KB)
-    } else if b < GB {
-        format!("{:.1} MB", b / MB)
-    } else {
-        format!("{:.2} GB", b / GB)
-    }
-}
+pub(crate) use crate::ui_kit::format_bytes;
 
 /// Formats reading or active duration cleanly (`< 1 min`, `8 min`, `2h 15m`).
 #[must_use]

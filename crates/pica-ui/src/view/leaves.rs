@@ -1132,7 +1132,6 @@ pub(super) fn run_span(
     sheet: &DocumentStyleSheet,
     is_live: bool,
 ) -> Span {
-    let mut span = Span::new(range.start, range.end);
     let host_box = sheet.block_for_leaf(kind);
     let host_size = if is_live {
         host_box.font.size
@@ -1144,78 +1143,87 @@ pub(super) fn run_span(
     } else {
         theme.source.line_px()
     };
+    styled_run_span(
+        run.style,
+        Some(run.class),
+        range,
+        host_size,
+        host_lh,
+        matches!(kind, LeafKind::Heading { .. }),
+        matches!(kind, LeafKind::CodeBlock { .. }),
+        theme,
+        sheet,
+        is_live,
+    )
+    .0
+}
 
-    if run.style.contains(RunStyle::STRONG) && !run.style.contains(RunStyle::SYNTAX) {
+/// Canonical `RunStyle -> Span` projection shared across live document leaves
+/// (`view/leaves.rs`), interactive 2D GFM tables (`rich_islands/table.rs`), and
+/// rich definition popovers (`definitions.rs`).
+///
+/// Returns `(span, strike_color)` where `strike_color` is `Some(color)` when
+/// the run should also register a Rune strikethrough range.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub(crate) fn styled_run_span(
+    style: RunStyle,
+    class: Option<TokenClass>,
+    range: Range<usize>,
+    host_size: f32,
+    host_lh: f32,
+    is_heading: bool,
+    is_code_block: bool,
+    theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
+    is_live: bool,
+) -> (Span, Option<Color>) {
+    let mut span = Span::new(range.start, range.end);
+    let is_syntax = style.contains(RunStyle::SYNTAX);
+
+    if style.contains(RunStyle::STRONG) && !is_syntax {
         let st = sheet.strong;
-        span = span.weight(st.weight.unwrap_or(680.0));
         if is_live {
-            if let Some(color) = st.color {
-                span = span.color(color);
-            }
-            if (st.font_scale - 1.0).abs() > 0.005 {
-                span = span.size(st.resolved_size(host_size));
-            }
-            if st.italic {
-                span = span.italic();
-            }
-            if st.underline {
-                span = span.underline(st.color.unwrap_or(theme.ink));
-            }
-            if let Some(bg) = st.background {
-                span = span.bg(bg, st.safe_radius(host_lh));
-            }
+            span = st.apply_to_span(
+                span.weight(st.weight.unwrap_or(680.0)),
+                host_size,
+                Some(theme.ink),
+                st.safe_radius(host_lh),
+            );
+        } else {
+            span = span.weight(st.weight.unwrap_or(680.0));
         }
-    } else if matches!(kind, LeafKind::Heading { .. }) {
+    } else if is_heading {
         span = span.bold();
     }
 
-    if run.style.contains(RunStyle::EMPHASIS) && !run.style.contains(RunStyle::SYNTAX) {
+    if style.contains(RunStyle::EMPHASIS) && !is_syntax {
         let em = sheet.emphasis;
-        if em.italic {
+        if is_live {
+            span = em.apply_to_span(span, host_size, None, em.safe_radius(host_lh));
+        } else if em.italic {
             span = span.italic();
         }
-        if is_live {
-            if let Some(weight) = em.weight {
-                span = span.weight(weight);
-            }
-            if let Some(color) = em.color {
-                span = span.color(color);
-            }
-            if (em.font_scale - 1.0).abs() > 0.005 {
-                span = span.size(em.resolved_size(host_size));
-            }
-            if let Some(bg) = em.background {
-                span = span.bg(bg, em.safe_radius(host_lh));
-            }
-        }
-    } else if run.style.contains(RunStyle::EMPHASIS) {
+    } else if style.contains(RunStyle::EMPHASIS) {
         span = span.italic();
     }
 
-    if run.style.contains(RunStyle::CODE)
-        || run.style.contains(RunStyle::MATH)
-        || run.style.contains(RunStyle::HTML)
+    if style.contains(RunStyle::CODE)
+        || style.contains(RunStyle::MATH)
+        || style.contains(RunStyle::HTML)
     {
         span = span.mono();
-        if is_live
-            && !matches!(kind, LeafKind::CodeBlock { .. })
-            && run.style.contains(RunStyle::CODE)
-            && !run.style.contains(RunStyle::SYNTAX)
-        {
+        if is_live && !is_code_block && style.contains(RunStyle::CODE) && !is_syntax {
             let ic = sheet.inline_code;
-            span = span.size(ic.resolved_size(host_size));
-            if let Some(weight) = ic.weight {
-                span = span.weight(weight);
-            }
-            if let Some(color) = ic.color {
-                span = span.color(color);
-            }
-            if let Some(bg) = ic.background {
-                span = span.bg(bg, ic.safe_radius(host_lh));
-            }
+            span = ic.apply_to_span(
+                span.size(ic.resolved_size(host_size)),
+                host_size,
+                None,
+                ic.safe_radius(host_lh),
+            );
         }
     }
-    if run.style.contains(RunStyle::FOOTNOTE_REF) && !run.style.contains(RunStyle::SYNTAX) {
+    if style.contains(RunStyle::FOOTNOTE_REF) && !is_syntax {
         span = span
             .size((host_size * 0.80).max(10.0))
             .weight(600.0)
@@ -1223,12 +1231,12 @@ pub(super) fn run_span(
         if is_live {
             span = span.bg(theme.accent.alpha(0.12), 2.0);
         }
-    } else if (run.style.contains(RunStyle::SUPERSCRIPT) || run.style.contains(RunStyle::SUBSCRIPT))
-        && !run.style.contains(RunStyle::SYNTAX)
+    } else if (style.contains(RunStyle::SUPERSCRIPT) || style.contains(RunStyle::SUBSCRIPT))
+        && !is_syntax
     {
         span = span.size((host_size * 0.82).max(10.0));
     }
-    if run.style.contains(RunStyle::LINK) {
+    if style.contains(RunStyle::LINK) {
         let lk = sheet.link;
         let lk_color = lk.color.unwrap_or(theme.accent);
         span = span.color(lk_color);
@@ -1238,8 +1246,10 @@ pub(super) fn run_span(
         if let Some(bg) = lk.background {
             span = span.bg(bg, lk.safe_radius(host_lh));
         }
-    } else if !run.style.contains(RunStyle::FOOTNOTE_REF) {
-        let color = match run.class {
+    } else if !style.contains(RunStyle::FOOTNOTE_REF)
+        && let Some(token_class) = class
+    {
+        let color = match token_class {
             TokenClass::Text | TokenClass::Heading | TokenClass::Table | TokenClass::Code => None,
             TokenClass::Marker | TokenClass::Delimiter | TokenClass::LinkTarget => {
                 Some(theme.muted)
@@ -1251,37 +1261,22 @@ pub(super) fn run_span(
             span = span.color(color);
         }
     }
-    if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX) {
-        let sk = sheet.strikethrough;
-        span = span.color(sk.color.unwrap_or(theme.muted));
+    let mut strike = None;
+    if style.contains(RunStyle::STRIKETHROUGH) && !is_syntax {
+        let sk_color = sheet.strikethrough.color.unwrap_or(theme.muted);
+        span = span.color(sk_color);
+        strike = Some(sk_color);
     }
-    if run.style.contains(RunStyle::HIGHLIGHT) && !run.style.contains(RunStyle::SYNTAX) {
+    if style.contains(RunStyle::HIGHLIGHT) && !is_syntax {
         let hl = sheet.highlight;
         if is_live {
-            if let Some(color) = hl.color {
-                span = span.color(color);
-            }
-            if let Some(weight) = hl.weight {
-                span = span.weight(weight);
-            }
-            if (hl.font_scale - 1.0).abs() > 0.005 {
-                span = span.size(hl.resolved_size(host_size));
-            }
-            if hl.italic {
-                span = span.italic();
-            }
-            if hl.underline {
-                span = span.underline(hl.color.unwrap_or(theme.ink));
-            }
-            if let Some(bg) = hl.background {
-                span = span.bg(bg, hl.safe_radius(host_lh));
-            }
+            span = hl.apply_to_span(span, host_size, Some(theme.ink), hl.safe_radius(host_lh));
         } else if let Some(bg) = hl.background {
             span = span.bg(bg.alpha(0.55), 2.0);
         }
     }
-    if run.style.contains(RunStyle::SYNTAX) {
+    if is_syntax {
         span = span.color(theme.muted);
     }
-    span
+    (span, strike)
 }

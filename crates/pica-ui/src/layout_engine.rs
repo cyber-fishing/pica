@@ -39,20 +39,10 @@ use crate::theme::{WorkbenchTheme, resolve_color_spec};
 /// Resolved layout-safe styling for one user-defined custom inline syntax rule.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedCustomInlineStyle {
-    /// Foreground color (when `Some`, overrides host ink).
-    pub color: Option<Color>,
-    /// Optional pill background tint.
-    pub background: Option<Color>,
-    /// Corner radius clamped to prevent bleeding into adjacent lines.
-    pub border_radius: f32,
-    /// Font size multiplier relative to the host line (`0.75..=1.35`).
-    pub font_scale: f32,
+    /// Shared inline color, pill background, radius, font scale, weight, and italic metrics.
+    pub inline: ResolvedInlineStyle,
     /// Optional short icon/badge prefix rendered before inner text.
     pub icon_prefix: Option<String>,
-    /// Optional bold override.
-    pub bold: bool,
-    /// Optional italic override.
-    pub italic: bool,
 }
 
 impl ResolvedCustomInlineStyle {
@@ -68,7 +58,7 @@ impl ResolvedCustomInlineStyle {
             .as_deref()
             .and_then(|s| resolve_color_spec(s, theme))
             .map(|c| c.alpha(if theme.dark { 0.24 } else { 0.18 }));
-        let border_radius = rule.border_radius.unwrap_or(4.0).clamp(0.0, 12.0);
+        let radius = rule.border_radius.unwrap_or(4.0).clamp(0.0, 12.0);
         let font_scale = rule.font_scale.unwrap_or(1.0).clamp(0.75, 1.35);
         let icon_prefix = rule
             .icon_prefix
@@ -76,27 +66,30 @@ impl ResolvedCustomInlineStyle {
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned);
         Self {
-            color,
-            background,
-            border_radius,
-            font_scale,
+            inline: ResolvedInlineStyle {
+                color,
+                background,
+                font_scale,
+                weight: rule.bold.unwrap_or(false).then_some(680.0),
+                italic: rule.italic.unwrap_or(false),
+                underline: false,
+                radius,
+            },
             icon_prefix,
-            bold: rule.bold.unwrap_or(false),
-            italic: rule.italic.unwrap_or(false),
         }
     }
 
     /// Computes safe pixel font size inside a host leaf.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn resolved_size(&self, host_size: f32) -> f32 {
-        (host_size * self.font_scale).clamp(10.0, 56.0)
+        self.inline.resolved_size(host_size)
     }
 
     /// Clamps pill radius so background rectangles never bleed across lines.
     #[must_use]
     pub(crate) fn safe_radius(&self, host_line_px: f32) -> f32 {
-        self.border_radius
-            .clamp(0.0, (host_line_px * 0.26).min(8.0))
+        self.inline.safe_radius_with_cap(host_line_px, 0.26, 8.0)
     }
 }
 
@@ -233,7 +226,45 @@ impl ResolvedInlineStyle {
     /// Clamps pill corner radius so an inline background never bleeds into adjacent lines.
     #[must_use]
     pub(crate) fn safe_radius(self, host_line_px: f32) -> f32 {
-        self.radius.clamp(0.0, (host_line_px * 0.24).min(6.0))
+        self.safe_radius_with_cap(host_line_px, 0.24, 6.0)
+    }
+
+    /// Clamps pill corner radius with explicit line-height ratio and pixel cap.
+    #[must_use]
+    pub(crate) fn safe_radius_with_cap(self, host_line_px: f32, ratio: f32, cap: f32) -> f32 {
+        self.radius.clamp(0.0, (host_line_px * ratio).min(cap))
+    }
+
+    /// Applies color, weight, italic, font scale, underline, and background pill to `span`.
+    #[must_use]
+    pub(crate) fn apply_to_span(
+        self,
+        mut span: rune::Span,
+        host_size: f32,
+        underline_fallback: Option<Color>,
+        bg_radius: f32,
+    ) -> rune::Span {
+        if let Some(color) = self.color {
+            span = span.color(color);
+        }
+        if let Some(weight) = self.weight {
+            span = span.weight(weight);
+        }
+        if (self.font_scale - 1.0).abs() > 0.005 {
+            span = span.size(self.resolved_size(host_size));
+        }
+        if self.italic {
+            span = span.italic();
+        }
+        if self.underline
+            && let Some(ul) = self.color.or(underline_fallback)
+        {
+            span = span.underline(ul);
+        }
+        if let Some(bg) = self.background {
+            span = span.bg(bg, bg_radius);
+        }
+        span
     }
 }
 
@@ -342,6 +373,16 @@ pub(crate) struct DocumentStyleSheet {
 }
 
 impl DocumentStyleSheet {
+    /// Default stylesheet for `theme` using default typography and syntax overrides.
+    #[must_use]
+    pub(crate) fn default_for_theme(theme: WorkbenchTheme) -> Self {
+        Self::resolve(
+            theme,
+            &TypographySettings::default(),
+            &SyntaxStylesSettings::default(),
+        )
+    }
+
     /// Solves every block and inline syntax metric with strict anti-overlap guarantees.
     #[must_use]
     pub(crate) fn resolve(

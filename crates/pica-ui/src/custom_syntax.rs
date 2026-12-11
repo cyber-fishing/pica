@@ -389,23 +389,12 @@ pub(crate) fn build_custom_inline_span(
     host_size: f32,
     host_lh: f32,
 ) -> Span {
-    let mut span = Span::new(range.start, range.end);
-    if let Some(color) = resolved.color {
-        span = span.color(color);
-    }
-    if let Some(bg) = resolved.background {
-        span = span.bg(bg, resolved.safe_radius(host_lh));
-    }
-    if (resolved.font_scale - 1.0).abs() > 0.005 {
-        span = span.size(resolved.resolved_size(host_size));
-    }
-    if resolved.bold {
-        span = span.weight(680.0);
-    }
-    if resolved.italic {
-        span = span.italic();
-    }
-    span
+    resolved.inline.apply_to_span(
+        Span::new(range.start, range.end),
+        host_size,
+        None,
+        resolved.safe_radius(host_lh),
+    )
 }
 
 /// Renders one custom block container (`:::card`, `:::fold`, `:::columns`, or

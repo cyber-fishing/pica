@@ -1351,36 +1351,21 @@ fn build_cell<S: 'static>(
                 }
             }
             for (fn_idx, fn_range) in fn_groups.into_iter().enumerate() {
-                let raw = &value[fn_range.clone()];
-                let id = raw
-                    .trim()
-                    .strip_prefix("[^")
-                    .and_then(|s| s.strip_suffix(']'))
-                    .unwrap_or(raw.trim())
-                    .to_owned();
-                if id.is_empty() {
-                    continue;
-                }
-                let def = glossary.and_then(|g| g.footnote(&id));
-                let number = def.and_then(|d| d.number);
-                let body = def.map(|d| d.body_markdown.clone()).unwrap_or_default();
-                let def_offset = def.map(|d| d.range.start);
                 let anchor_key = format!(
                     "footnote-ref-{}-r{row_idx}-c{col_idx}-{fn_idx}",
                     model.element_key()
                 );
                 let cb = Rc::clone(open_def);
-                let (w, h, baseline, pill) = crate::definitions::footnote_chip_widget(
+                if let Some((w, h, baseline, pill)) = crate::definitions::footnote_chip_for_raw(
+                    &value[fn_range.clone()],
                     anchor_key,
-                    id,
-                    number,
-                    body,
-                    def_offset,
+                    glossary,
                     font.size,
                     theme,
                     move |s, pop, tx| cb(s, pop, tx),
-                );
-                ready_widgets.push((fn_range, w, h, baseline, pill));
+                ) {
+                    ready_widgets.push((fn_range, w, h, baseline, pill));
+                }
             }
         }
         ready_widgets.sort_by_key(|(r, ..)| r.start);
@@ -1435,70 +1420,20 @@ fn build_cell<S: 'static>(
         let mut spans = Vec::with_capacity(remapped_spans.len());
         let mut strikes = Vec::new();
         for cs in &remapped_spans {
-            let mut sp = Span::new(cs.range.start, cs.range.end);
-            if cs.style.contains(RunStyle::STRONG) {
-                let st = sheet.strong;
-                sp = sp.weight(st.weight.unwrap_or(680.0));
-                if let Some(c) = st.color {
-                    sp = sp.color(c);
-                }
-                if (st.font_scale - 1.0).abs() > 0.005 {
-                    sp = sp.size(st.resolved_size(font.size));
-                }
-                if st.italic {
-                    sp = sp.italic();
-                }
-                if let Some(bg) = st.background {
-                    sp = sp.bg(bg, st.safe_radius(font.line_px()));
-                }
-            }
-            if cs.style.contains(RunStyle::EMPHASIS) {
-                let em = sheet.emphasis;
-                if em.italic {
-                    sp = sp.italic();
-                }
-                if let Some(c) = em.color {
-                    sp = sp.color(c);
-                }
-                if let Some(bg) = em.background {
-                    sp = sp.bg(bg, em.safe_radius(font.line_px()));
-                }
-            }
-            if cs.style.contains(RunStyle::CODE) {
-                let ic = sheet.inline_code;
-                sp = sp.mono().size(ic.resolved_size(font.size));
-                if let Some(c) = ic.color {
-                    sp = sp.color(c);
-                }
-                if let Some(bg) = ic.background {
-                    sp = sp.bg(bg, ic.safe_radius(font.line_px()));
-                }
-            }
-            if cs.style.contains(RunStyle::LINK) {
-                let lk = sheet.link;
-                let lk_color = lk.color.unwrap_or(theme.accent);
-                sp = sp.color(lk_color);
-                if lk.underline {
-                    sp = sp.underline(lk_color);
-                }
-            }
-            if cs.style.contains(RunStyle::STRIKETHROUGH) {
-                let sk = sheet.strikethrough;
-                let sk_color = sk.color.unwrap_or(theme.muted);
-                sp = sp.color(sk_color);
+            let (sp, strike) = crate::view::styled_run_span(
+                cs.style,
+                None,
+                cs.range.clone(),
+                font.size,
+                font.line_px(),
+                false,
+                false,
+                theme,
+                sheet,
+                true,
+            );
+            if let Some(sk_color) = strike {
                 strikes.push((cs.range.start, cs.range.end, Some(sk_color)));
-            }
-            if cs.style.contains(RunStyle::HIGHLIGHT) {
-                let hl = sheet.highlight;
-                if let Some(c) = hl.color {
-                    sp = sp.color(c);
-                }
-                if let Some(w) = hl.weight {
-                    sp = sp.weight(w);
-                }
-                if let Some(bg) = hl.background {
-                    sp = sp.bg(bg, hl.safe_radius(font.line_px()));
-                }
             }
             spans.push(sp);
         }

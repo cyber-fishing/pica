@@ -9,15 +9,19 @@
 use std::rc::Rc;
 
 use pica_editor::{ProjectionPolicy, commands::InlineFormat};
+use pica_workbench::actions as wb_actions;
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::fuzzy_match;
 use rune::{
-    Color, Cx, El, InputMode, Key, KeyEvent, ScrollSpec, Spring, SpringPair, TextEdit, Transition,
-    Tx, col, el, row, text, text_input,
+    Color, Cx, El, InputMode, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text,
+    text_input,
 };
 
+use crate::feishu_panel::FeishuCommand;
+use crate::i18n::{tr, tr_fmt};
 use crate::state::{WindowHost, WorkbenchRead};
-use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
+use crate::theme::{WorkbenchTheme, focus_color};
+use crate::ui_kit::{SpotlightConfig, SpotlightDismiss, empty_state, spotlight_modal};
 
 /// Root overlay key of the palette.
 pub const PALETTE_KEY: &str = "command-palette";
@@ -33,7 +37,6 @@ pub const NO_DOCUMENT_REASON: &str = "Open a Markdown document first.";
 pub const NOTHING_TO_UNDO_REASON: &str = "Nothing to undo.";
 /// Why Redo is unavailable.
 pub const NOTHING_TO_REDO_REASON: &str = "Nothing to redo.";
-
 /// Why plugin-owned commands are unavailable when their plugin is off.
 pub const PLUGIN_DISABLED_REASON: &str = "Enable the corresponding plugin in Settings.";
 /// Why workspace-level commands are unavailable on the Welcome Launcher.
@@ -44,402 +47,6 @@ pub const WORKSPACE_ONLY_REASON: &str = "Available only in Workspace mode.";
 pub const MARKDOWN_ONLY_REASON: &str = "Available only on Markdown documents.";
 /// Why mutating commands are unavailable while the active pane is read-only.
 pub const READ_ONLY_REASON: &str = "Not available in read-only mode.";
-
-/// A stable command identity; IDs never change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum CommandId {
-    /// Save the active document.
-    Save,
-    /// Open another window on this workspace.
-    NewWindow,
-    /// Show raw Markdown source.
-    SourceProjection,
-    /// Show the live WYSIWYG projection.
-    LiveProjection,
-    /// Show the locked read-only reading projection.
-    ReadingProjection,
-    /// Undo the active document.
-    Undo,
-    /// Redo the active document.
-    Redo,
-    /// Select the active document's whole buffer.
-    SelectAll,
-    /// Open workspace search.
-    WorkspaceSearch,
-    /// Find in the active document.
-    Find,
-    /// Open the settings page.
-    Settings,
-    /// Close the active tab.
-    CloseTab,
-    /// Ask the host for a quit request.
-    Quit,
-    /// Open Quick Open file switcher (`Mod+P`).
-    QuickOpen,
-    /// Open another workspace folder (`Mod+O`).
-    OpenFolder,
-    /// Create a new Markdown note (`Mod+N`).
-    NewNote,
-    /// Split the active editor right (`Mod+\`).
-    SplitRight,
-    /// Focus the next split pane (`Mod+Alt+Right`).
-    FocusNextPane,
-    /// Reopen the most recently closed tab (`Mod+Shift+T`).
-    ReopenClosedTab,
-    /// Toggle sidebar collapse (`Mod+Shift+B`).
-    ToggleSidebar,
-    /// Open or toggle the Notification Center (`Mod+Shift+N`).
-    ToggleNotifications,
-    /// Open the Folder Browser tab.
-    OpenFolders,
-    /// Open the Workspace Problems page.
-    OpenProblems,
-    /// Open the standalone Glossary Vault browser & search overlay.
-    OpenGlossaryBrowser,
-    /// Open the Agent Review Center page.
-    OpenReview,
-    /// Focus the Backup & Sync sidebar (`pica-sync`).
-    OpenSync,
-    /// Focus the Static Site Publish sidebar.
-    OpenPublish,
-    /// Format the active Markdown document (`Alt+Shift+F`).
-    FormatDocument,
-    /// Toggle frontmatter draft state.
-    ToggleDraft,
-    /// Toggle strong emphasis (`Mod+B`).
-    ToggleBold,
-    /// Toggle emphasis (`Mod+I`).
-    ToggleItalic,
-    /// Toggle inline code (`Mod+E`).
-    ToggleCode,
-    /// Toggle strikethrough (`Mod+Shift+X`).
-    ToggleStrikethrough,
-    /// Toggle highlight (`Mod+Shift+H`).
-    ToggleHighlight,
-    /// Import and insert local image/audio/video media into the active note.
-    InsertMedia,
-    /// Consolidate scattered workspace media into `.pica-assets/` and rewrite Markdown links.
-    CollectMedia,
-    /// Prune empty folders (including `.DS_Store`-only folders) inside the workspace.
-    CleanEmptyFolders,
-    /// Open single-document Export dialog.
-    ExportDocument,
-    /// Export the workspace as a static website.
-    ExportSite,
-    /// Manage per-page static site visibility.
-    ManageSiteVisibility,
-    /// Open the Publish Website wizard.
-    PublishSite,
-    /// Publish GitHub Pages documentation site.
-    PublishGitHubDocs,
-    /// Sign in to GitHub via device flow.
-    GitHubSignIn,
-    /// Create a new GitHub repository for this workspace.
-    GitHubCreateRepo,
-    /// Import a Feishu online document into the workspace.
-    FeishuImport,
-    /// Link the active note to a Feishu document.
-    FeishuLink,
-    /// Create a remote Feishu document from the active note.
-    FeishuCreate,
-    /// Sync the active linked note with Feishu.
-    FeishuSync,
-    /// View read-only diff against the linked Feishu document.
-    FeishuDiff,
-    /// Unlink the active note from Feishu.
-    FeishuUnlink,
-    /// Print the active Markdown or PDF document via Rune's native print dialog.
-    PrintDocument,
-    /// Toggle Rune's live frame & cache performance monitor HUD.
-    TogglePerfMonitor,
-}
-
-impl CommandId {
-    /// Every command in palette order.
-    pub const ALL: [Self; 52] = [
-        Self::Save,
-        Self::NewWindow,
-        Self::SourceProjection,
-        Self::LiveProjection,
-        Self::ReadingProjection,
-        Self::Undo,
-        Self::Redo,
-        Self::SelectAll,
-        Self::WorkspaceSearch,
-        Self::Find,
-        Self::Settings,
-        Self::CloseTab,
-        Self::Quit,
-        Self::QuickOpen,
-        Self::OpenFolder,
-        Self::NewNote,
-        Self::SplitRight,
-        Self::FocusNextPane,
-        Self::ReopenClosedTab,
-        Self::ToggleSidebar,
-        Self::ToggleNotifications,
-        Self::OpenFolders,
-        Self::OpenProblems,
-        Self::OpenGlossaryBrowser,
-        Self::OpenReview,
-        Self::OpenSync,
-        Self::OpenPublish,
-        Self::FormatDocument,
-        Self::ToggleDraft,
-        Self::ToggleBold,
-        Self::ToggleItalic,
-        Self::ToggleCode,
-        Self::ToggleStrikethrough,
-        Self::ToggleHighlight,
-        Self::InsertMedia,
-        Self::CollectMedia,
-        Self::CleanEmptyFolders,
-        Self::ExportDocument,
-        Self::ExportSite,
-        Self::ManageSiteVisibility,
-        Self::PublishSite,
-        Self::PublishGitHubDocs,
-        Self::GitHubSignIn,
-        Self::GitHubCreateRepo,
-        Self::FeishuImport,
-        Self::FeishuLink,
-        Self::FeishuCreate,
-        Self::FeishuSync,
-        Self::FeishuDiff,
-        Self::FeishuUnlink,
-        Self::PrintDocument,
-        Self::TogglePerfMonitor,
-    ];
-
-    /// The exact, stable command ID.
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Save => "workbench.save_document",
-            Self::NewWindow => "workbench.new_window",
-            Self::SourceProjection => "editor.projection.source",
-            Self::LiveProjection => "editor.projection.live",
-            Self::ReadingProjection => "editor.projection.reading",
-            Self::Undo => "edit.undo",
-            Self::Redo => "edit.redo",
-            Self::SelectAll => "edit.select_all",
-            Self::WorkspaceSearch => "workbench.search_workspace",
-            Self::Find => "editor.find",
-            Self::Settings => "workbench.settings",
-            Self::CloseTab => "workbench.close_tab",
-            Self::Quit => "workbench.quit",
-            Self::QuickOpen => "workbench.quick_open",
-            Self::OpenFolder => "workbench.open_folder",
-            Self::NewNote => "file.new_markdown",
-            Self::SplitRight => "pane.split_right",
-            Self::FocusNextPane => "pane.focus_next",
-            Self::ReopenClosedTab => "tab.reopen_closed",
-            Self::ToggleSidebar => "workbench.toggle_sidebar",
-            Self::ToggleNotifications => "workbench.notifications",
-            Self::OpenFolders => "workbench.folders",
-            Self::OpenProblems => "workbench.problems",
-            Self::OpenGlossaryBrowser => "workbench.glossary",
-            Self::OpenReview => "workbench.review",
-            Self::OpenSync => "workbench.sync",
-            Self::OpenPublish => "workbench.publish",
-            Self::FormatDocument => pica_workbench::actions::FORMAT_DOCUMENT_ID,
-            Self::ToggleDraft => pica_workbench::actions::TOGGLE_DRAFT_ID,
-            Self::ToggleBold => "editor.bold",
-            Self::ToggleItalic => "editor.italic",
-            Self::ToggleCode => "editor.code",
-            Self::ToggleStrikethrough => "editor.strikethrough",
-            Self::ToggleHighlight => "editor.highlight",
-            Self::InsertMedia => pica_workbench::actions::INSERT_MEDIA_ID,
-            Self::CollectMedia => "media.collect",
-            Self::CleanEmptyFolders => "workspace.clean_empty_folders",
-            Self::ExportDocument => pica_workbench::actions::EXPORT_DOCUMENT_ID,
-            Self::ExportSite => "site.export",
-            Self::ManageSiteVisibility => pica_workbench::actions::SITE_TOGGLE_VISIBILITY_ID,
-            Self::PublishSite => pica_workbench::actions::SITE_PUBLISH_ID,
-            Self::PublishGitHubDocs => pica_workbench::actions::SITE_PUBLISH_GITHUB_DOCS_ID,
-            Self::GitHubSignIn => pica_workbench::actions::GITHUB_SIGN_IN_ID,
-            Self::GitHubCreateRepo => pica_workbench::actions::GITHUB_CREATE_REPOSITORY_ID,
-            Self::FeishuImport => pica_workbench::actions::FEISHU_IMPORT_ID,
-            Self::FeishuLink => pica_workbench::actions::FEISHU_LINK_ID,
-            Self::FeishuCreate => pica_workbench::actions::FEISHU_CREATE_ID,
-            Self::FeishuSync => pica_workbench::actions::FEISHU_SYNC_ID,
-            Self::FeishuDiff => pica_workbench::actions::FEISHU_DIFF_ID,
-            Self::FeishuUnlink => pica_workbench::actions::FEISHU_UNLINK_ID,
-            Self::PrintDocument => "file.print",
-            Self::TogglePerfMonitor => "developer.toggle_perf_monitor",
-        }
-    }
-
-    /// Resolves an exact ID, case-insensitively, around surrounding whitespace.
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|command| command.id().eq_ignore_ascii_case(id.trim()))
-    }
-
-    fn index(self) -> usize {
-        Self::ALL.iter().position(|&c| c == self).unwrap_or(0)
-    }
-}
-
-/// Immutable registry metadata: identity, English title, searchable aliases
-/// (including CJK terms) and per-platform shortcut labels.
-#[derive(Clone, Copy, Debug)]
-pub struct CommandSpec {
-    /// The registered identity.
-    pub command: CommandId,
-    /// The visible English title.
-    pub title: &'static str,
-    /// Aliases searched beside the title.
-    pub keywords: &'static str,
-    /// macOS shortcut label, empty when unbound.
-    pub mac: &'static str,
-    /// Linux/Windows shortcut label, empty when unbound.
-    pub other: &'static str,
-}
-
-impl CommandSpec {
-    /// The shortcut label for this platform, or `None` when unbound.
-    pub fn shortcut(&self) -> Option<&'static str> {
-        let label = if cfg!(any(target_os = "macos", target_os = "ios")) {
-            self.mac
-        } else {
-            self.other
-        };
-        (!label.is_empty()).then_some(label)
-    }
-
-    /// Localized visible title for the active UI language.
-    #[must_use]
-    pub fn display_title(&self) -> String {
-        if let Some(action) = pica_workbench::actions::action_by_id(self.command.id()) {
-            return action.title();
-        }
-        let key = match self.command {
-            CommandId::Save => Some("menu.save"),
-            CommandId::NewWindow => Some("menu.new_window"),
-            CommandId::SourceProjection => Some("settings.markdown_view_source"),
-            CommandId::LiveProjection => Some("settings.markdown_view_live"),
-            CommandId::ReadingProjection => Some("settings.markdown_view_reading"),
-            CommandId::ToggleHighlight => Some("settings.style_target_highlight"),
-            CommandId::Undo => Some("menu.undo"),
-            CommandId::Redo => Some("menu.redo"),
-            CommandId::SelectAll => Some("menu.select_all"),
-            CommandId::WorkspaceSearch => Some("menu.search_workspace"),
-            CommandId::Find => Some("menu.find"),
-            CommandId::Settings => Some("settings.title"),
-            CommandId::CloseTab => Some("menu.close_tab"),
-            CommandId::Quit => Some("menu.quit"),
-            CommandId::QuickOpen => Some("menu.go_to_file"),
-            CommandId::OpenFolder => Some("menu.open_folder"),
-            CommandId::NewNote => Some("menu.new_file"),
-            CommandId::SplitRight => Some("menu.split_right"),
-            CommandId::FocusNextPane => Some("menu.focus_next_pane"),
-            CommandId::ReopenClosedTab => Some("menu.reopen_closed_tab"),
-            CommandId::ToggleSidebar => Some("menu.toggle_sidebar"),
-            CommandId::ToggleNotifications => Some("menu.view_notifications"),
-            CommandId::OpenFolders => Some("activity.folders"),
-            CommandId::OpenProblems => Some("problems.title"),
-            CommandId::OpenGlossaryBrowser => Some("glossary_browser.title"),
-            CommandId::OpenReview => Some("review.title"),
-            CommandId::OpenSync => Some("activity.sync"),
-            CommandId::OpenPublish => Some("activity.publish"),
-            CommandId::CollectMedia => Some("media_vault.command_collect"),
-            CommandId::CleanEmptyFolders => Some("workspace_clean.command_title"),
-            CommandId::PrintDocument => Some("menu.print"),
-            CommandId::TogglePerfMonitor => Some("menu.toggle_perf_monitor"),
-            _ => None,
-        };
-        key.map_or_else(|| self.title.to_owned(), crate::i18n::tr)
-    }
-
-    fn haystack(&self) -> String {
-        format!(
-            "{} {} {} {}",
-            self.title,
-            self.display_title(),
-            self.keywords,
-            self.command.id()
-        )
-    }
-}
-
-const fn spec(
-    command: CommandId,
-    title: &'static str,
-    keywords: &'static str,
-    mac: &'static str,
-    other: &'static str,
-) -> CommandSpec {
-    CommandSpec {
-        command,
-        title,
-        keywords,
-        mac,
-        other,
-    }
-}
-
-macro_rules! registry {
-    ($($command:ident: $title:literal, $keywords:literal, $mac:literal, $other:literal;)+) => {
-        [$(spec(CommandId::$command, $title, $keywords, $mac, $other)),+]
-    };
-}
-
-/// The closed command registry, in display order.
-pub static COMMANDS: [CommandSpec; 52] = registry![
-    Save: "Save", "保存 save persist", "⌘S", "Ctrl+S";
-    NewWindow: "New window", "新建窗口 window", "", "";
-    SourceProjection: "Source projection", "源码 原文 source raw", "", "";
-    LiveProjection: "Live projection", "实时 预览 live preview wysiwyg", "", "";
-    ReadingProjection: "Read-only mode", "只读 锁定 阅读 read only lock reading", "", "";
-    Undo: "Undo", "撤销 undo", "⌘Z", "Ctrl+Z";
-    Redo: "Redo", "重做 redo", "⇧⌘Z", "Ctrl+Shift+Z";
-    SelectAll: "Select all", "全选 select all", "⌘A", "Ctrl+A";
-    WorkspaceSearch: "Search workspace", "工作区搜索 搜索 search", "", "";
-    Find: "Find in document", "查找 find search", "⌘F", "Ctrl+F";
-    Settings: "Settings", "设置 偏好 settings preferences", "⌘,", "Ctrl+,";
-    CloseTab: "Close tab", "关闭标签 close tab", "⌘W", "Ctrl+W";
-    Quit: "Quit Pica", "退出 quit exit", "⌘Q", "Ctrl+Q";
-    QuickOpen: "Quick open file", "快速打开 跳转 quick open", "⌘P", "Ctrl+P";
-    OpenFolder: "Open folder", "打开目录 folder directory", "⌘O", "Ctrl+O";
-    NewNote: "New Markdown note", "新建笔记 文档 create note", "⌘N", "Ctrl+N";
-    SplitRight: "Split editor right", "分屏 拆分 split pane", "⌘\\", "Ctrl+\\";
-    FocusNextPane: "Focus next pane", "切换分屏 next pane", "⌥⌘→", "Ctrl+Alt+Right";
-    ReopenClosedTab: "Reopen closed tab", "恢复标签 reopen tab", "⇧⌘T", "Ctrl+Shift+T";
-    ToggleSidebar: "Toggle sidebar", "侧边栏 sidebar", "⇧⌘B", "Ctrl+Shift+B";
-    ToggleNotifications: "Notifications", "通知中心 notifications", "⇧⌘N", "Ctrl+Shift+N";
-    OpenFolders: "Browse folders", "目录画廊 browse gallery", "", "";
-    OpenProblems: "Problems", "问题 诊断 lints problems", "", "";
-    OpenGlossaryBrowser: "Glossary vault", "词库 术语 名词解释 glossary terms vocabulary", "", "";
-    OpenReview: "Agent review", "代理审查 review proposals", "", "";
-    OpenSync: "Backup & Sync", "备份 同步 快照 backup sync snapshot", "", "";
-    OpenPublish: "Publish panel", "发布面板 publish targets", "", "";
-    FormatDocument: "Format document", "格式化 排版 format", "⌥⇧F", "Alt+Shift+F";
-    ToggleDraft: "Toggle draft status", "草稿 状态 draft frontmatter", "", "";
-    ToggleBold: "Bold", "加粗 bold strong", "⌘B", "Ctrl+B";
-    ToggleItalic: "Italic", "斜体 italic emphasis", "⌘I", "Ctrl+I";
-    ToggleCode: "Inline code", "行内代码 code", "⌘E", "Ctrl+E";
-    ToggleStrikethrough: "Strikethrough", "删除线 strikethrough", "⇧⌘X", "Ctrl+Shift+X";
-    ToggleHighlight: "Highlight", "高亮 荧光笔 highlight mark", "⇧⌘H", "Ctrl+Shift+H";
-    InsertMedia: "Insert image or media", "插入图片 媒体 音频 视频 insert media image", "", "";
-    CollectMedia: "Consolidate scattered media into vault", "收纳 整理 散落 媒体 图片 资源库 collect consolidate vault media", "", "";
-    CleanEmptyFolders: "Clean up empty folders", "清理 空文件夹 空目录 整理 clean empty folders directories prune", "", "";
-    ExportDocument: "Export document", "导出文档 pandoc typst pdf docx", "⇧⌘E", "Ctrl+Shift+E";
-    ExportSite: "Export website", "导出网站 static site", "", "";
-    ManageSiteVisibility: "Manage site visibility", "网站可见性 visibility", "", "";
-    PublishSite: "Publish website", "发布网站 deploy site", "", "";
-    PublishGitHubDocs: "Publish GitHub docs", "发布文档 github pages", "", "";
-    GitHubSignIn: "Sign in to GitHub", "登录账号 github auth", "", "";
-    GitHubCreateRepo: "Create GitHub repository", "创建仓库 github repo", "", "";
-    FeishuImport: "Feishu: Import doc", "飞书导入 feishu lark import", "", "";
-    FeishuLink: "Feishu: Link note", "飞书关联 feishu lark link", "", "";
-    FeishuCreate: "Feishu: Create online doc", "飞书创建 feishu lark create", "", "";
-    FeishuSync: "Feishu: Sync note", "飞书同步 feishu lark sync", "", "";
-    FeishuDiff: "Feishu: View diff", "飞书对比 feishu lark diff", "", "";
-    FeishuUnlink: "Feishu: Unlink note", "飞书解绑 feishu lark unlink", "", "";
-    PrintDocument: "Print document", "打印 print pdf", "", "";
-    TogglePerfMonitor: "Toggle performance monitor", "性能监视器 帧率 调试 perf monitor fps", "", "";
-];
 
 /// Host work requested by the palette instead of performed by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -503,78 +110,219 @@ pub enum CommandEffect {
     /// Open Create GitHub Repo modal.
     GitHubCreateRepo,
     /// Dispatch a Feishu command (`feishu.*`).
-    Feishu(crate::feishu_panel::FeishuCommand),
+    Feishu(FeishuCommand),
     /// Print the active Markdown or PDF document via Rune's OS print dialog.
     PrintDocument,
     /// Toggle the live Rune frame & cache performance monitor HUD.
     TogglePerfMonitor,
 }
 
+const NO_WS: u8 = 1 << 0;
+const WS_ONLY: u8 = 1 << 1;
+const NO_DOC: u8 = 1 << 2;
+const MD_ONLY: u8 = 1 << 3;
+const NO_RO: u8 = 1 << 4;
+
+#[derive(Clone, Copy, Debug)]
+struct CommandMeta {
+    id: &'static str,
+    i18n_key: Option<&'static str>,
+    flags: u8,
+    plugin: Option<&'static str>,
+    effect: Option<CommandEffect>,
+}
+
+/// Immutable registry metadata: identity, English title, searchable aliases
+/// (including CJK terms) and per-platform shortcut labels.
+#[derive(Clone, Copy, Debug)]
+pub struct CommandSpec {
+    /// The registered identity.
+    pub command: CommandId,
+    /// The visible English title.
+    pub title: &'static str,
+    /// Aliases searched beside the title.
+    pub keywords: &'static str,
+    /// macOS shortcut label, empty when unbound.
+    pub mac: &'static str,
+    /// Linux/Windows shortcut label, empty when unbound.
+    pub other: &'static str,
+}
+
+/// Single-source command registry macro generating [`CommandId`], [`CommandId::ALL`],
+/// [`COMMANDS`], stable IDs, i18n keys, availability rules, and effect dispatch
+/// from one authoritative table.
+macro_rules! registry {
+    ($(
+        $variant:ident : $id:expr, $title:literal, $keywords:literal, ($mac:literal, $other:literal), $i18n:expr, $flags:expr, $plugin:expr, $effect:expr;
+    )+) => {
+        /// A stable command identity; IDs never change.
+        #[repr(usize)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum CommandId {
+            $($variant,)+
+        }
+
+        const COMMAND_COUNT: usize = [$(CommandId::$variant),+].len();
+
+        impl CommandId {
+            /// Every command in palette order.
+            pub const ALL: [Self; COMMAND_COUNT] = [$(Self::$variant),+];
+
+            /// The exact, stable command ID.
+            pub fn id(self) -> &'static str {
+                COMMAND_META[self as usize].id
+            }
+
+            /// Resolves an exact ID, case-insensitively, around surrounding whitespace.
+            pub fn from_id(id: &str) -> Option<Self> {
+                let needle = id.trim();
+                Self::ALL
+                    .into_iter()
+                    .find(|command| command.id().eq_ignore_ascii_case(needle))
+            }
+
+            const fn index(self) -> usize {
+                self as usize
+            }
+
+            const fn meta(self) -> &'static CommandMeta {
+                &COMMAND_META[self as usize]
+            }
+        }
+
+        static COMMAND_META: [CommandMeta; COMMAND_COUNT] = [$(
+            CommandMeta {
+                id: $id,
+                i18n_key: $i18n,
+                flags: $flags,
+                plugin: $plugin,
+                effect: $effect,
+            }
+        ),+];
+
+        /// The closed command registry, in display order.
+        pub static COMMANDS: [CommandSpec; COMMAND_COUNT] = [$(
+            CommandSpec {
+                command: CommandId::$variant,
+                title: $title,
+                keywords: $keywords,
+                mac: $mac,
+                other: $other,
+            }
+        ),+];
+    };
+}
+
+registry![
+    Save: "workbench.save_document", "Save", "保存 save persist", ("⌘S", "Ctrl+S"), Some("menu.save"), 0, None, None;
+    NewWindow: "workbench.new_window", "New window", "新建窗口 window", ("", ""), Some("menu.new_window"), WS_ONLY | NO_DOC, None, Some(CommandEffect::NewWindow);
+    SourceProjection: "editor.projection.source", "Source projection", "源码 原文 source raw", ("", ""), Some("settings.markdown_view_source"), MD_ONLY, None, None;
+    LiveProjection: "editor.projection.live", "Live projection", "实时 预览 live preview wysiwyg", ("", ""), Some("settings.markdown_view_live"), MD_ONLY, None, None;
+    ReadingProjection: "editor.projection.reading", "Read-only mode", "只读 锁定 阅读 read only lock reading", ("", ""), Some("settings.markdown_view_reading"), MD_ONLY, None, None;
+    Undo: "edit.undo", "Undo", "撤销 undo", ("⌘Z", "Ctrl+Z"), Some("menu.undo"), 0, None, None;
+    Redo: "edit.redo", "Redo", "重做 redo", ("⇧⌘Z", "Ctrl+Shift+Z"), Some("menu.redo"), 0, None, None;
+    SelectAll: "edit.select_all", "Select all", "全选 select all", ("⌘A", "Ctrl+A"), Some("menu.select_all"), 0, None, None;
+    WorkspaceSearch: "workbench.search_workspace", "Search workspace", "工作区搜索 搜索 search", ("", ""), Some("menu.search_workspace"), WS_ONLY | NO_DOC, None, Some(CommandEffect::WorkspaceSearch);
+    Find: "editor.find", "Find in document", "查找 find search", ("⌘F", "Ctrl+F"), Some("menu.find"), 0, None, Some(CommandEffect::Find);
+    Settings: "workbench.settings", "Settings", "设置 偏好 settings preferences", ("⌘,", "Ctrl+,"), Some("settings.title"), NO_WS | NO_DOC, None, Some(CommandEffect::Settings);
+    CloseTab: "workbench.close_tab", "Close tab", "关闭标签 close tab", ("⌘W", "Ctrl+W"), Some("menu.close_tab"), 0, None, None;
+    Quit: "workbench.quit", "Quit Pica", "退出 quit exit", ("⌘Q", "Ctrl+Q"), Some("menu.quit"), NO_WS | NO_DOC, None, Some(CommandEffect::Quit);
+    QuickOpen: "workbench.quick_open", "Quick open file", "快速打开 跳转 quick open", ("⌘P", "Ctrl+P"), Some("menu.go_to_file"), WS_ONLY | NO_DOC, None, Some(CommandEffect::QuickOpen);
+    OpenFolder: "workbench.open_folder", "Open folder", "打开目录 folder directory", ("⌘O", "Ctrl+O"), Some("menu.open_folder"), NO_WS | NO_DOC, None, Some(CommandEffect::OpenFolder);
+    NewNote: "file.new_markdown", "New Markdown note", "新建笔记 文档 create note", ("⌘N", "Ctrl+N"), Some("menu.new_file"), NO_WS | NO_DOC, None, Some(CommandEffect::NewNote);
+    SplitRight: "pane.split_right", "Split editor right", "分屏 拆分 split pane", ("⌘\\", "Ctrl+\\"), Some("menu.split_right"), 0, None, Some(CommandEffect::SplitRight);
+    FocusNextPane: "pane.focus_next", "Focus next pane", "切换分屏 next pane", ("⌥⌘→", "Ctrl+Alt+Right"), Some("menu.focus_next_pane"), 0, None, Some(CommandEffect::FocusNextPane);
+    ReopenClosedTab: "tab.reopen_closed", "Reopen closed tab", "恢复标签 reopen tab", ("⇧⌘T", "Ctrl+Shift+T"), Some("menu.reopen_closed_tab"), NO_DOC, None, Some(CommandEffect::ReopenClosedTab);
+    ToggleSidebar: "workbench.toggle_sidebar", "Toggle sidebar", "侧边栏 sidebar", ("⇧⌘B", "Ctrl+Shift+B"), Some("menu.toggle_sidebar"), WS_ONLY | NO_DOC, None, Some(CommandEffect::ToggleSidebar);
+    ToggleNotifications: "workbench.notifications", "Notifications", "通知中心 notifications", ("⇧⌘N", "Ctrl+Shift+N"), Some("menu.view_notifications"), NO_DOC, None, Some(CommandEffect::ToggleNotifications);
+    OpenFolders: "workbench.folders", "Browse folders", "目录画廊 browse gallery", ("", ""), Some("activity.folders"), WS_ONLY | NO_DOC, None, Some(CommandEffect::OpenFolders);
+    OpenProblems: "workbench.problems", "Problems", "问题 诊断 lints problems", ("", ""), Some("problems.title"), WS_ONLY | NO_DOC, Some(plugin_ids::MARKDOWN_CHECKS), Some(CommandEffect::OpenProblems);
+    OpenGlossaryBrowser: "workbench.glossary", "Glossary vault", "词库 术语 名词解释 glossary terms vocabulary", ("", ""), Some("glossary_browser.title"), WS_ONLY | NO_DOC, None, Some(CommandEffect::OpenGlossaryBrowser);
+    OpenReview: "workbench.review", "Agent review", "代理审查 review proposals", ("", ""), Some("review.title"), WS_ONLY | NO_DOC, Some(plugin_ids::AGENT_REVIEW), Some(CommandEffect::OpenReview);
+    OpenSync: "workbench.sync", "Backup & Sync", "备份 同步 快照 backup sync snapshot", ("", ""), Some("activity.sync"), WS_ONLY | NO_DOC, None, Some(CommandEffect::OpenSync);
+    OpenPublish: "workbench.publish", "Publish panel", "发布面板 publish targets", ("", ""), Some("activity.publish"), WS_ONLY | NO_DOC, Some(plugin_ids::SITE_PUBLISHING), Some(CommandEffect::OpenPublish);
+    FormatDocument: wb_actions::FORMAT_DOCUMENT_ID, "Format document", "格式化 排版 format", ("⌥⇧F", "Alt+Shift+F"), None, MD_ONLY, Some(plugin_ids::FORMATTER), None;
+    ToggleDraft: wb_actions::TOGGLE_DRAFT_ID, "Toggle draft status", "草稿 状态 draft frontmatter", ("", ""), None, MD_ONLY, Some(plugin_ids::WORKSPACE_TOOLS), None;
+    ToggleBold: "editor.bold", "Bold", "加粗 bold strong", ("⌘B", "Ctrl+B"), None, MD_ONLY, None, None;
+    ToggleItalic: "editor.italic", "Italic", "斜体 italic emphasis", ("⌘I", "Ctrl+I"), None, MD_ONLY, None, None;
+    ToggleCode: "editor.code", "Inline code", "行内代码 code", ("⌘E", "Ctrl+E"), None, MD_ONLY, None, None;
+    ToggleStrikethrough: "editor.strikethrough", "Strikethrough", "删除线 strikethrough", ("⇧⌘X", "Ctrl+Shift+X"), None, MD_ONLY, None, None;
+    ToggleHighlight: "editor.highlight", "Highlight", "高亮 荧光笔 highlight mark", ("⇧⌘H", "Ctrl+Shift+H"), Some("settings.style_target_highlight"), MD_ONLY, None, None;
+    InsertMedia: wb_actions::INSERT_MEDIA_ID, "Insert image or media", "插入图片 媒体 音频 视频 insert media image", ("", ""), None, MD_ONLY | NO_RO, Some(plugin_ids::NOTE_MEDIA), Some(CommandEffect::InsertMedia);
+    CollectMedia: "media.collect", "Consolidate scattered media into vault", "收纳 整理 散落 媒体 图片 资源库 collect consolidate vault media", ("", ""), Some("media_vault.command_collect"), WS_ONLY | NO_DOC, None, Some(CommandEffect::CollectMedia);
+    CleanEmptyFolders: "workspace.clean_empty_folders", "Clean up empty folders", "清理 空文件夹 空目录 整理 clean empty folders directories prune", ("", ""), Some("workspace_clean.command_title"), WS_ONLY | NO_DOC, None, Some(CommandEffect::CleanEmptyFolders);
+    ExportDocument: wb_actions::EXPORT_DOCUMENT_ID, "Export document", "导出文档 pandoc typst pdf docx", ("⇧⌘E", "Ctrl+Shift+E"), None, MD_ONLY, Some(plugin_ids::DOCUMENT_EXPORT), Some(CommandEffect::ExportDocument);
+    ExportSite: "site.export", "Export website", "导出网站 static site", ("", ""), None, WS_ONLY | NO_DOC, Some(plugin_ids::SITE_PUBLISHING), Some(CommandEffect::ExportSite);
+    ManageSiteVisibility: wb_actions::SITE_TOGGLE_VISIBILITY_ID, "Manage site visibility", "网站可见性 visibility", ("", ""), None, WS_ONLY | NO_DOC, Some(plugin_ids::SITE_PUBLISHING), Some(CommandEffect::ManageSiteVisibility);
+    PublishSite: wb_actions::SITE_PUBLISH_ID, "Publish website", "发布网站 deploy site", ("", ""), None, WS_ONLY | NO_DOC, Some(plugin_ids::SITE_PUBLISHING), Some(CommandEffect::PublishSite);
+    PublishGitHubDocs: wb_actions::SITE_PUBLISH_GITHUB_DOCS_ID, "Publish GitHub docs", "发布文档 github pages", ("", ""), None, WS_ONLY | NO_DOC, Some(plugin_ids::SITE_PUBLISHING), Some(CommandEffect::PublishGitHubDocs);
+    GitHubSignIn: wb_actions::GITHUB_SIGN_IN_ID, "Sign in to GitHub", "登录账号 github auth", ("", ""), None, NO_WS | NO_DOC, Some(plugin_ids::GITHUB), Some(CommandEffect::GitHubSignIn);
+    GitHubCreateRepo: wb_actions::GITHUB_CREATE_REPOSITORY_ID, "Create GitHub repository", "创建仓库 github repo", ("", ""), None, WS_ONLY | NO_DOC, Some(plugin_ids::GITHUB), Some(CommandEffect::GitHubCreateRepo);
+    FeishuImport: wb_actions::FEISHU_IMPORT_ID, "Feishu: Import doc", "飞书导入 feishu lark import", ("", ""), None, NO_DOC, Some(plugin_ids::FEISHU), Some(CommandEffect::Feishu(FeishuCommand::Import));
+    FeishuLink: wb_actions::FEISHU_LINK_ID, "Feishu: Link note", "飞书关联 feishu lark link", ("", ""), None, 0, Some(plugin_ids::FEISHU), Some(CommandEffect::Feishu(FeishuCommand::Link));
+    FeishuCreate: wb_actions::FEISHU_CREATE_ID, "Feishu: Create online doc", "飞书创建 feishu lark create", ("", ""), None, 0, Some(plugin_ids::FEISHU), Some(CommandEffect::Feishu(FeishuCommand::Create));
+    FeishuSync: wb_actions::FEISHU_SYNC_ID, "Feishu: Sync note", "飞书同步 feishu lark sync", ("", ""), None, 0, Some(plugin_ids::FEISHU), Some(CommandEffect::Feishu(FeishuCommand::Sync));
+    FeishuDiff: wb_actions::FEISHU_DIFF_ID, "Feishu: View diff", "飞书对比 feishu lark diff", ("", ""), None, 0, Some(plugin_ids::FEISHU), Some(CommandEffect::Feishu(FeishuCommand::Diff));
+    FeishuUnlink: wb_actions::FEISHU_UNLINK_ID, "Feishu: Unlink note", "飞书解绑 feishu lark unlink", ("", ""), None, 0, Some(plugin_ids::FEISHU), Some(CommandEffect::Feishu(FeishuCommand::Unlink));
+    PrintDocument: "file.print", "Print document", "打印 print pdf", ("", ""), Some("menu.print"), 0, None, Some(CommandEffect::PrintDocument);
+    TogglePerfMonitor: "developer.toggle_perf_monitor", "Toggle performance monitor", "性能监视器 帧率 调试 perf monitor fps", ("", ""), Some("menu.toggle_perf_monitor"), NO_WS | NO_DOC, None, Some(CommandEffect::TogglePerfMonitor);
+];
+
+impl CommandSpec {
+    /// The shortcut label for this platform, or `None` when unbound.
+    pub fn shortcut(&self) -> Option<&'static str> {
+        let label = if cfg!(any(target_os = "macos", target_os = "ios")) {
+            self.mac
+        } else {
+            self.other
+        };
+        (!label.is_empty()).then_some(label)
+    }
+
+    /// Localized visible title for the active UI language.
+    #[must_use]
+    pub fn display_title(&self) -> String {
+        if let Some(action) = wb_actions::action_by_id(self.command.id()) {
+            return action.title();
+        }
+        self.command
+            .meta()
+            .i18n_key
+            .map_or_else(|| self.title.to_owned(), tr)
+    }
+
+    fn haystack(&self) -> String {
+        format!(
+            "{} {} {} {}",
+            self.title,
+            self.display_title(),
+            self.keywords,
+            self.command.id()
+        )
+    }
+}
+
 /// Resolves a command against the active window's real session & plugin state:
 /// `Ok(())` when it may run, otherwise the reason it is inert.
 pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<(), &'static str> {
+    let meta = command.meta();
     if !state.has_workspace() {
-        return match command {
-            CommandId::Settings
-            | CommandId::OpenFolder
-            | CommandId::NewNote
-            | CommandId::Quit
-            | CommandId::GitHubSignIn
-            | CommandId::TogglePerfMonitor => Ok(()),
-            _ => Err(NO_WORKSPACE_REASON),
+        return if meta.flags & NO_WS != 0 {
+            Ok(())
+        } else {
+            Err(NO_WORKSPACE_REASON)
         };
     }
-
-    if !state.is_workspace_mode()
-        && matches!(
-            command,
-            CommandId::NewWindow
-                | CommandId::WorkspaceSearch
-                | CommandId::QuickOpen
-                | CommandId::ToggleSidebar
-                | CommandId::OpenFolders
-                | CommandId::OpenProblems
-                | CommandId::OpenGlossaryBrowser
-                | CommandId::OpenReview
-                | CommandId::OpenSync
-                | CommandId::OpenPublish
-                | CommandId::CollectMedia
-                | CommandId::CleanEmptyFolders
-                | CommandId::ExportSite
-                | CommandId::ManageSiteVisibility
-                | CommandId::PublishSite
-                | CommandId::PublishGitHubDocs
-                | CommandId::GitHubCreateRepo
-        )
-    {
+    if !state.is_workspace_mode() && meta.flags & WS_ONLY != 0 {
         return Err(WORKSPACE_ONLY_REASON);
     }
-
-    let plugins = state.window().settings_panel.applied_settings().plugins;
-    let required_plugin = match command {
-        CommandId::FormatDocument => Some(plugin_ids::FORMATTER),
-        CommandId::InsertMedia => Some(plugin_ids::NOTE_MEDIA),
-        CommandId::ToggleDraft | CommandId::WorkspaceSearch => Some(plugin_ids::WORKSPACE_TOOLS),
-        CommandId::OpenProblems => Some(plugin_ids::MARKDOWN_CHECKS),
-        CommandId::OpenReview => Some(plugin_ids::AGENT_REVIEW),
-        CommandId::ExportDocument => Some(plugin_ids::DOCUMENT_EXPORT),
-        CommandId::OpenPublish
-        | CommandId::ExportSite
-        | CommandId::ManageSiteVisibility
-        | CommandId::PublishSite
-        | CommandId::PublishGitHubDocs => Some(plugin_ids::SITE_PUBLISHING),
-        CommandId::GitHubSignIn | CommandId::GitHubCreateRepo => Some(plugin_ids::GITHUB),
-        CommandId::FeishuImport
-        | CommandId::FeishuLink
-        | CommandId::FeishuCreate
-        | CommandId::FeishuSync
-        | CommandId::FeishuDiff
-        | CommandId::FeishuUnlink => Some(plugin_ids::FEISHU),
-        _ => None,
-    };
-    if let Some(id) = required_plugin
-        && command != CommandId::WorkspaceSearch
-        && !plugins.enabled(id)
+    if let Some(plugin_id) = meta.plugin
+        && !state
+            .window()
+            .settings_panel
+            .applied_settings()
+            .plugins
+            .enabled(plugin_id)
     {
         return Err(PLUGIN_DISABLED_REASON);
     }
@@ -585,35 +333,11 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
         .is_none_or(pica_workspace::WorkspacePath::is_markdown);
     let doc_and_pane = active_id.and_then(|id| state.document_and_pane(id));
     let is_read_only = doc_and_pane.is_some_and(|(_, pane)| pane.projection().is_read_only());
-    let document = doc_and_pane.map(|(document, _)| document);
-    let Some(document) = document else {
+    let Some((document, _)) = doc_and_pane else {
+        if meta.flags & NO_DOC != 0 {
+            return Ok(());
+        }
         return match command {
-            CommandId::NewWindow
-            | CommandId::WorkspaceSearch
-            | CommandId::Settings
-            | CommandId::Quit
-            | CommandId::QuickOpen
-            | CommandId::OpenFolder
-            | CommandId::NewNote
-            | CommandId::ReopenClosedTab
-            | CommandId::ToggleSidebar
-            | CommandId::ToggleNotifications
-            | CommandId::OpenFolders
-            | CommandId::OpenProblems
-            | CommandId::OpenGlossaryBrowser
-            | CommandId::OpenReview
-            | CommandId::OpenSync
-            | CommandId::OpenPublish
-            | CommandId::CollectMedia
-            | CommandId::CleanEmptyFolders
-            | CommandId::ExportSite
-            | CommandId::ManageSiteVisibility
-            | CommandId::PublishSite
-            | CommandId::PublishGitHubDocs
-            | CommandId::GitHubSignIn
-            | CommandId::GitHubCreateRepo
-            | CommandId::FeishuImport
-            | CommandId::TogglePerfMonitor => Ok(()),
             CommandId::PrintDocument
                 if matches!(
                     crate::workbench_chrome::effective_surface(state.window()),
@@ -626,26 +350,10 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
             _ => Err(NO_DOCUMENT_REASON),
         };
     };
-    if !is_markdown
-        && matches!(
-            command,
-            CommandId::SourceProjection
-                | CommandId::LiveProjection
-                | CommandId::ReadingProjection
-                | CommandId::FormatDocument
-                | CommandId::ToggleDraft
-                | CommandId::ToggleBold
-                | CommandId::ToggleItalic
-                | CommandId::ToggleCode
-                | CommandId::ToggleStrikethrough
-                | CommandId::ToggleHighlight
-                | CommandId::InsertMedia
-                | CommandId::ExportDocument
-        )
-    {
+    if !is_markdown && meta.flags & MD_ONLY != 0 {
         return Err(MARKDOWN_ONLY_REASON);
     }
-    if is_read_only && matches!(command, CommandId::InsertMedia) {
+    if is_read_only && meta.flags & NO_RO != 0 {
         return Err(READ_ONLY_REASON);
     }
     match command {
@@ -663,13 +371,14 @@ pub fn execute<S: WindowHost>(
     tx: &mut Tx,
     command: CommandId,
 ) -> Option<CommandEffect> {
-    use crate::feishu_panel::FeishuCommand;
-
     let key = S::event_key(tx).to_owned();
     state
         .route(&key, |window| {
             if availability(&*window, command).is_err() {
                 return None;
+            }
+            if let Some(effect) = command.meta().effect {
+                return Some(effect);
             }
             match command {
                 CommandId::Save => ignore(window.start_save_active(tx)),
@@ -708,51 +417,7 @@ pub fn execute<S: WindowHost>(
                 CommandId::ToggleHighlight => {
                     ignore(window.toggle_inline(InlineFormat::Highlight));
                 }
-                CommandId::NewWindow => return Some(CommandEffect::NewWindow),
-                CommandId::WorkspaceSearch => return Some(CommandEffect::WorkspaceSearch),
-                CommandId::Find => return Some(CommandEffect::Find),
-                CommandId::Settings => return Some(CommandEffect::Settings),
-                CommandId::Quit => return Some(CommandEffect::Quit),
-                CommandId::QuickOpen => return Some(CommandEffect::QuickOpen),
-                CommandId::OpenFolder => return Some(CommandEffect::OpenFolder),
-                CommandId::NewNote => return Some(CommandEffect::NewNote),
-                CommandId::SplitRight => return Some(CommandEffect::SplitRight),
-                CommandId::FocusNextPane => return Some(CommandEffect::FocusNextPane),
-                CommandId::ReopenClosedTab => return Some(CommandEffect::ReopenClosedTab),
-                CommandId::ToggleSidebar => return Some(CommandEffect::ToggleSidebar),
-                CommandId::ToggleNotifications => return Some(CommandEffect::ToggleNotifications),
-                CommandId::OpenFolders => return Some(CommandEffect::OpenFolders),
-                CommandId::OpenProblems => return Some(CommandEffect::OpenProblems),
-                CommandId::OpenGlossaryBrowser => return Some(CommandEffect::OpenGlossaryBrowser),
-                CommandId::OpenReview => return Some(CommandEffect::OpenReview),
-                CommandId::OpenSync => return Some(CommandEffect::OpenSync),
-                CommandId::OpenPublish => return Some(CommandEffect::OpenPublish),
-                CommandId::InsertMedia => return Some(CommandEffect::InsertMedia),
-                CommandId::CollectMedia => return Some(CommandEffect::CollectMedia),
-                CommandId::CleanEmptyFolders => return Some(CommandEffect::CleanEmptyFolders),
-                CommandId::ExportDocument => return Some(CommandEffect::ExportDocument),
-                CommandId::ExportSite => return Some(CommandEffect::ExportSite),
-                CommandId::ManageSiteVisibility => {
-                    return Some(CommandEffect::ManageSiteVisibility);
-                }
-                CommandId::PublishSite => return Some(CommandEffect::PublishSite),
-                CommandId::PublishGitHubDocs => return Some(CommandEffect::PublishGitHubDocs),
-                CommandId::GitHubSignIn => return Some(CommandEffect::GitHubSignIn),
-                CommandId::GitHubCreateRepo => return Some(CommandEffect::GitHubCreateRepo),
-                CommandId::FeishuImport => {
-                    return Some(CommandEffect::Feishu(FeishuCommand::Import));
-                }
-                CommandId::FeishuLink => return Some(CommandEffect::Feishu(FeishuCommand::Link)),
-                CommandId::FeishuCreate => {
-                    return Some(CommandEffect::Feishu(FeishuCommand::Create));
-                }
-                CommandId::FeishuSync => return Some(CommandEffect::Feishu(FeishuCommand::Sync)),
-                CommandId::FeishuDiff => return Some(CommandEffect::Feishu(FeishuCommand::Diff)),
-                CommandId::FeishuUnlink => {
-                    return Some(CommandEffect::Feishu(FeishuCommand::Unlink));
-                }
-                CommandId::PrintDocument => return Some(CommandEffect::PrintDocument),
-                CommandId::TogglePerfMonitor => return Some(CommandEffect::TogglePerfMonitor),
+                _ => {}
             }
             None
         })
@@ -869,13 +534,6 @@ fn run<S: WindowHost>(
 }
 
 /// Builds the modal palette over the current window.
-///
-/// `lens` locates the host-owned [`Palette`]; `on_effect` must perform the
-/// returned host work (open a shared window, show find/search, run the quit
-/// consent flow) and may be a no-op in tests. The host mounts this element
-/// only while [`Palette::is_open`] and routes Cmd/Ctrl+Shift+P to
-/// [`Palette::open`]. Escape or an outside press closes it, Up/Down move the
-/// highlight, and Enter runs the selected row.
 pub fn view<S: WindowHost>(
     state: &impl WorkbenchRead,
     palette: &Palette,
@@ -891,12 +549,9 @@ pub fn view<S: WindowHost>(
     let field = text_input(&palette.query, theme.ui)
         .key(QUERY_KEY)
         .role("textbox")
-        .label(crate::i18n::tr("command_palette.search_placeholder"))
-        .help(crate::i18n::tr("command_palette.no_match_hint"))
-        .placeholder(
-            crate::i18n::tr("command_palette.search_placeholder"),
-            theme.muted,
-        )
+        .label(tr("command_palette.search_placeholder"))
+        .help(tr("command_palette.no_match_hint"))
+        .placeholder(tr("command_palette.search_placeholder"), theme.muted)
         .single_line()
         .input_mode(InputMode::Search)
         .color(theme.ink)
@@ -930,7 +585,7 @@ pub fn view<S: WindowHost>(
     let mut list = col()
         .key(LIST_KEY)
         .role("listbox")
-        .label(crate::i18n::tr("shell.commands_btn"))
+        .label(tr("shell.commands_btn"))
         .w_full()
         .max_h(320.0)
         .pr(12.0)
@@ -957,100 +612,80 @@ pub fn view<S: WindowHost>(
         .w_full()
         .max_h(320.0);
 
-    col()
-        .key(PALETTE_KEY)
-        .role("dialog")
-        .label(crate::i18n::tr("command_palette.title"))
-        .absolute(0.0, 0.0)
+    let header = row()
         .w_full()
-        .h_full()
-        .px(16.0)
-        .center()
-        .fill(kit.c.scrim)
-        .modal(true, {
+        .items_center()
+        .justify_between()
+        .px(4.0)
+        .child(
+            text(tr("shell.commands_btn"))
+                .font(theme.detail)
+                .color(theme.muted),
+        )
+        .child(
+            text(tr_fmt!(
+                "command_palette.count_of",
+                visible => palette.visible.len(),
+                total => COMMANDS.len()
+            ))
+            .key("command-palette-count")
+            .font(theme.detail)
+            .color(theme.muted),
+        );
+
+    spotlight_modal(
+        SpotlightConfig {
+            overlay_key: PALETTE_KEY,
+            panel_key: "command-palette-panel",
+            a11y_label: tr("command_palette.title"),
+            max_w: 560.0,
+            max_h: Some(460.0),
+            top_inset: None,
+            pad: 10.0,
+            gap: 8.0,
+            radius: 10.0,
+            initial_scale: 0.96,
+        },
+        theme,
+        Some(header),
+        field,
+        true,
+        scrolled_list,
+        SpotlightDismiss::Modal(Box::new({
             let lens = Rc::clone(&lens);
             move |host: &mut S| lens(host).close()
-        })
-        .on_key_preview({
-            let lens = Rc::clone(&lens);
-            move |host: &mut S, event: &KeyEvent, tx: &mut Tx| match &event.key {
-                Key::Up | Key::Down => {
-                    let command = {
-                        let palette = lens(host);
-                        palette.step(event.key == Key::Down);
-                        palette.selected_id()
-                    };
-                    if let Some(command) = command {
-                        tx.scroll_into_view(row_key(command));
-                    }
-                    true
+        })),
+        move |host: &mut S, event: &KeyEvent, tx: &mut Tx| match &event.key {
+            Key::Up | Key::Down => {
+                let command = {
+                    let palette = lens(host);
+                    palette.step(event.key == Key::Down);
+                    palette.selected_id()
+                };
+                if let Some(command) = command {
+                    tx.scroll_into_view(row_key(command));
                 }
-                Key::Escape if !tx.key_repeat() => {
-                    lens(host).close();
-                    true
-                }
-                _ => false,
+                true
             }
-        })
-        .child(
-            frosted_surface(
-                col()
-                    .key("command-palette-panel")
-                    .w_full()
-                    .max_w(560.0)
-                    .max_h(460.0)
-                    .px(10.0)
-                    .py(10.0)
-                    .gap(8.0)
-                    .child(
-                        row()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .px(4.0)
-                            .child(
-                                text(crate::i18n::tr("shell.commands_btn"))
-                                    .font(theme.detail)
-                                    .color(theme.muted),
-                            )
-                            .child(
-                                text(crate::i18n::text(
-                                    "command_palette.count_of",
-                                    &[
-                                        ("visible".to_owned(), palette.visible.len().to_string()),
-                                        ("total".to_owned(), COMMANDS.len().to_string()),
-                                    ],
-                                    &format!("{} of {}", palette.visible.len(), COMMANDS.len()),
-                                ))
-                                .key("command-palette-count")
-                                .font(theme.detail)
-                                .color(theme.muted),
-                            ),
-                    )
-                    .child(field)
-                    .child(el().w_full().h(1.0).fill(theme.rule))
-                    .child(scrolled_list),
-                theme,
-                10.0,
-            )
-            .transition(
-                Transition::scale(0.96)
-                    .combined(Transition::opacity())
-                    .springs(SpringPair::new(Spring::SNAPPY, Spring::SMOOTH)),
-            ),
-        )
+            Key::Escape if !tx.key_repeat() => {
+                lens(host).close();
+                true
+            }
+            _ => false,
+        },
+    )
 }
 
 fn localized_reason(reason: &'static str) -> String {
     match reason {
-        NO_DOCUMENT_REASON => crate::i18n::tr("command_palette.reason_no_doc"),
-        NOTHING_TO_UNDO_REASON => crate::i18n::tr("command_palette.reason_nothing_undo"),
-        NOTHING_TO_REDO_REASON => crate::i18n::tr("command_palette.reason_nothing_redo"),
-        PLUGIN_DISABLED_REASON => crate::i18n::tr("command_palette.reason_plugin_disabled"),
-        NO_WORKSPACE_REASON => crate::i18n::tr("command_palette.reason_no_workspace"),
-        WORKSPACE_ONLY_REASON => crate::i18n::tr("command_palette.reason_workspace_only"),
-        MARKDOWN_ONLY_REASON => crate::i18n::tr("command_palette.reason_markdown_only"),
-        READ_ONLY_REASON => crate::i18n::tr("command_palette.reason_read_only"),
+        NO_DOCUMENT_REASON => tr("command_palette.reason_no_doc"),
+        NOTHING_TO_UNDO_REASON => tr("command_palette.reason_nothing_undo"),
+        NOTHING_TO_REDO_REASON => tr("command_palette.reason_nothing_redo"),
+        PLUGIN_DISABLED_REASON => tr("command_palette.reason_plugin_disabled"),
+        NO_WORKSPACE_REASON => tr("command_palette.reason_no_workspace"),
+        WORKSPACE_ONLY_REASON => tr("command_palette.reason_workspace_only"),
+        MARKDOWN_ONLY_REASON => tr("command_palette.reason_markdown_only"),
+        READ_ONLY_REASON => tr("command_palette.reason_read_only"),
         other => other.to_owned(),
     }
 }
@@ -1123,32 +758,9 @@ fn command_row<S: WindowHost>(
 }
 
 fn no_matches(query: &str, theme: WorkbenchTheme) -> El {
-    let heading = crate::i18n::text(
-        "command_palette.no_match_for",
-        &[("query".to_owned(), query.to_owned())],
-        &format!("No commands match “{query}”"),
-    );
-    let hint = crate::i18n::tr("command_palette.no_match_hint");
-    col()
-        .key(EMPTY_KEY)
-        .role("status")
-        .label(format!("{heading}. {hint}"))
-        .w_full()
-        .px(12.0)
-        .py(22.0)
-        .child(
-            text(heading)
-                .font(theme.ui)
-                .color(theme.ink)
-                .wrap_anywhere(),
-        )
-        .child(
-            text(hint)
-                .font(theme.detail)
-                .color(theme.muted)
-                .wrap_anywhere()
-                .a11y_hidden(),
-        )
+    let heading = tr_fmt!("command_palette.no_match_for", query => query);
+    let hint = tr("command_palette.no_match_hint");
+    empty_state(EMPTY_KEY, heading, Some(hint), theme)
 }
 
 #[cfg(test)]

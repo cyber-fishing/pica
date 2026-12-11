@@ -764,39 +764,26 @@ pub(super) fn render_semantic_block(
                 if !ctx.policy.is_read_only() && range_touches_reveal(&fn_range, ctx.reveal) {
                     continue;
                 }
-                let id = fn_raw
-                    .trim()
-                    .strip_prefix("[^")
-                    .and_then(|s| s.strip_suffix(']'))
-                    .unwrap_or(fn_raw.trim())
-                    .to_owned();
-                if id.is_empty() {
-                    continue;
-                }
-                let def = ctx.glossary.footnote(&id);
-                let number = def.and_then(|d| d.number);
-                let body = def.map(|d| d.body_markdown.clone()).unwrap_or_default();
-                let def_offset = def.map(|d| d.range.start);
                 let anchor_key = format!(
                     "{}footnote-ref-b{}-l{}-{fn_idx}",
                     ctx.key_prefix, block.index, leaf.index
                 );
                 let wkey_fn = ctx.window_key.to_owned();
                 let doc_id_fn = ctx.id;
-                let (w, h, baseline, pill) =
-                    crate::definitions::footnote_chip_widget::<WorkbenchState>(
+                if let Some((w, h, baseline, pill)) =
+                    crate::definitions::footnote_chip_for_raw::<WorkbenchState>(
+                        &fn_raw,
                         anchor_key,
-                        id,
-                        number,
-                        body,
-                        def_offset,
+                        Some(ctx.glossary),
                         host_font_sz,
                         theme,
                         move |s, pop, _| {
                             open_definition_popover(s, &wkey_fn, doc_id_fn, pop);
                         },
-                    );
-                inline_replacements.push((fn_range, w, h, baseline, pill));
+                    )
+                {
+                    inline_replacements.push((fn_range, w, h, baseline, pill));
+                }
             }
         }
 
@@ -1252,13 +1239,10 @@ pub(super) fn clamp_diff_preview(raw: &str, max_chars: usize) -> String {
     out
 }
 
-pub(super) fn build_editorial_unified_diff(
-    first_id: u64,
+fn collect_clamped_hunk_ops(
     hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
-    theme: WorkbenchTheme,
-) -> Option<El> {
-    use crate::agent_inline_review::{DiffOp, diff_editorial_tokens};
-
+    max_chars: usize,
+) -> Vec<crate::agent_inline_review::DiffOp> {
     let mut before_all = String::new();
     let mut after_all = String::new();
     for h in hunks {
@@ -1271,51 +1255,21 @@ pub(super) fn build_editorial_unified_diff(
         }
         after_all.push_str(h.after_text.trim());
     }
-    let before_clamped = clamp_diff_preview(&before_all, 260);
-    let after_clamped = clamp_diff_preview(&after_all, 260);
-    let ops = diff_editorial_tokens(&before_clamped, &after_clamped);
+    let before_clamped = clamp_diff_preview(&before_all, max_chars);
+    let after_clamped = clamp_diff_preview(&after_all, max_chars);
+    crate::agent_inline_review::diff_editorial_tokens(&before_clamped, &after_clamped)
+}
+
+pub(super) fn build_editorial_unified_diff(
+    first_id: u64,
+    hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    theme: WorkbenchTheme,
+) -> Option<El> {
+    let ops = collect_clamped_hunk_ops(hunks, 260);
     if ops.is_empty() {
         return None;
     }
-
-    let mut text_buf = String::new();
-    let mut spans = Vec::new();
-    let mut strikes = Vec::new();
-    let del_bg = theme.error.alpha(if theme.dark { 0.14 } else { 0.10 });
-    let ins_bg = theme.saved.alpha(if theme.dark { 0.16 } else { 0.12 });
-    for op in ops {
-        match op {
-            DiffOp::Equal(s) => {
-                let start = text_buf.len();
-                text_buf.push_str(&s);
-                let end = text_buf.len();
-                spans.push(Span::new(start, end).color(theme.muted));
-            }
-            DiffOp::Delete(s) => {
-                let start = text_buf.len();
-                text_buf.push_str(&s);
-                let end = text_buf.len();
-                spans.push(
-                    Span::new(start, end)
-                        .color(theme.error.alpha(0.88))
-                        .bg(del_bg, 3.0),
-                );
-                strikes.push((start, end, Some(theme.error.alpha(0.65))));
-            }
-            DiffOp::Insert(s) => {
-                let start = text_buf.len();
-                text_buf.push_str(&s);
-                let end = text_buf.len();
-                spans.push(
-                    Span::new(start, end)
-                        .color(theme.ink)
-                        .weight(520.0)
-                        .bg(ins_bg, 3.0),
-                );
-            }
-        }
-    }
-
+    let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
     Some(
         col()
             .key(format!("agent-hunk-diff-{first_id}"))
@@ -1327,16 +1281,7 @@ pub(super) fn build_editorial_unified_diff(
             .fill(theme.canvas.alpha(if theme.dark { 0.72 } else { 0.88 }))
             .border(1.0, theme.rule.alpha(0.45))
             .clip_rounded(6.0)
-            .child(
-                text(text_buf)
-                    .font(TextStyle::new(13.0, 420.0).lh(22.0))
-                    .color(theme.muted)
-                    .spans(spans)
-                    .strikes(strikes)
-                    .w_full()
-                    .min_w(0.0)
-                    .wrap_anywhere(),
-            ),
+            .child(crate::diff_ui::editorial_inline_diff_el(&ops, style)),
     )
 }
 
@@ -1345,127 +1290,11 @@ pub(super) fn build_editorial_split_diff(
     hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
     theme: WorkbenchTheme,
 ) -> Option<El> {
-    use crate::agent_inline_review::{DiffOp, diff_editorial_tokens};
-
-    let mut before_all = String::new();
-    let mut after_all = String::new();
-    for h in hunks {
-        if !before_all.is_empty() && !h.before_text.is_empty() {
-            before_all.push(' ');
-        }
-        before_all.push_str(h.before_text.trim());
-        if !after_all.is_empty() && !h.after_text.is_empty() {
-            after_all.push(' ');
-        }
-        after_all.push_str(h.after_text.trim());
-    }
-    let before_clamped = clamp_diff_preview(&before_all, 240);
-    let after_clamped = clamp_diff_preview(&after_all, 240);
-    let ops = diff_editorial_tokens(&before_clamped, &after_clamped);
+    let ops = collect_clamped_hunk_ops(hunks, 240);
     if ops.is_empty() {
         return None;
     }
-
-    let mut left_text = String::new();
-    let mut left_spans = Vec::new();
-    let mut left_strikes = Vec::new();
-    let mut right_text = String::new();
-    let mut right_spans = Vec::new();
-    let del_bg = theme.error.alpha(if theme.dark { 0.14 } else { 0.10 });
-    let ins_bg = theme.saved.alpha(if theme.dark { 0.16 } else { 0.12 });
-
-    for op in ops {
-        match op {
-            DiffOp::Equal(s) => {
-                let ls = left_text.len();
-                left_text.push_str(&s);
-                left_spans.push(Span::new(ls, left_text.len()).color(theme.muted));
-
-                let rs = right_text.len();
-                right_text.push_str(&s);
-                right_spans.push(Span::new(rs, right_text.len()).color(theme.muted));
-            }
-            DiffOp::Delete(s) => {
-                let ls = left_text.len();
-                left_text.push_str(&s);
-                let le = left_text.len();
-                left_spans.push(
-                    Span::new(ls, le)
-                        .color(theme.error.alpha(0.90))
-                        .bg(del_bg, 3.0),
-                );
-                left_strikes.push((ls, le, Some(theme.error.alpha(0.65))));
-            }
-            DiffOp::Insert(s) => {
-                let rs = right_text.len();
-                right_text.push_str(&s);
-                let re = right_text.len();
-                right_spans.push(
-                    Span::new(rs, re)
-                        .color(theme.ink)
-                        .weight(520.0)
-                        .bg(ins_bg, 3.0),
-                );
-            }
-        }
-    }
-    if left_text.is_empty() {
-        left_text.push('—');
-    }
-    if right_text.is_empty() {
-        right_text.push('—');
-    }
-
-    let before_col = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(4.0)
-        .px(10.0)
-        .py(8.0)
-        .child(
-            text(crate::i18n::tr("review.inline_before_label"))
-                .font(TextStyle::new(10.5, 520.0).lh(14.0))
-                .color(theme.muted.alpha(0.75))
-                .truncate()
-                .min_w(0.0),
-        )
-        .child(
-            text(left_text)
-                .font(TextStyle::new(12.5, 420.0).lh(21.0))
-                .color(theme.muted)
-                .spans(left_spans)
-                .strikes(left_strikes)
-                .w_full()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        );
-
-    let after_col = col()
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(4.0)
-        .px(10.0)
-        .py(8.0)
-        .border_sides([0.0, 0.0, 0.0, 1.0], theme.rule.alpha(0.45))
-        .child(
-            text(crate::i18n::tr("review.inline_after_label"))
-                .font(TextStyle::new(10.5, 520.0).lh(14.0))
-                .color(theme.muted.alpha(0.75))
-                .truncate()
-                .min_w(0.0),
-        )
-        .child(
-            text(right_text)
-                .font(TextStyle::new(12.5, 420.0).lh(21.0))
-                .color(theme.ink)
-                .spans(right_spans)
-                .w_full()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        );
-
+    let style = crate::diff_ui::EditorialDiffStyle::inline_review(theme);
     Some(
         row()
             .key(format!("agent-hunk-split-{first_id}"))
@@ -1476,8 +1305,13 @@ pub(super) fn build_editorial_split_diff(
             .border(1.0, theme.rule.alpha(0.48))
             .clip_rounded(6.0)
             .items_start()
-            .child(before_col)
-            .child(after_col),
+            .child(crate::diff_ui::editorial_split_diff_el(
+                &ops,
+                crate::i18n::tr("review.inline_before_label"),
+                crate::i18n::tr("review.inline_after_label"),
+                style,
+                theme,
+            )),
     )
 }
 

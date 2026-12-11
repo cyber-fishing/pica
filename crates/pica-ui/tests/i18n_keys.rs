@@ -75,17 +75,25 @@ fn parse_locale_yaml(contents: &str) -> BTreeMap<String, BTreeSet<String>> {
 }
 
 /// Extracts literal string arguments to `tr("...")`, `i18n::tr("...")`,
-/// `i18n::text("...", ...)`, and `i18n_text("...", ...)` outside test blocks.
+/// `i18n::text("...", ...)`, `i18n_text("...", ...)`, `tr_fmt!("...", ...)`,
+/// and `i18n::tr_fmt!("...", ...)` outside test blocks.
 fn extract_keys_from_source(source: &str) -> Vec<String> {
     // Strip `#[cfg(test)]` tail so synthetic test fixtures aren't mistaken for UI keys.
     let prod = source.split("\n#[cfg(test)]").next().unwrap_or(source);
-    let patterns = ["i18n::tr(\"", "i18n::text(\"", "i18n_text(\"", "tr(\""];
+    let patterns = [
+        "i18n::tr(\"",
+        "i18n::text(\"",
+        "i18n::tr_fmt!(\"",
+        "i18n_text(\"",
+        "tr_fmt!(\"",
+        "tr(\"",
+    ];
     let mut found = Vec::new();
     for pat in patterns {
         let mut rest = prod;
         while let Some(idx) = rest.find(pat) {
-            // Avoid matching `str("` or `attr("` for plain `tr("`.
-            if pat == "tr(\"" && idx > 0 {
+            // Avoid matching `str("` or `attr("` for plain `tr("` or `tr_fmt!("`.
+            if matches!(pat, "tr(\"" | "tr_fmt!(\"") && idx > 0 {
                 let prev = rest.as_bytes()[idx - 1];
                 if prev.is_ascii_alphanumeric() || prev == b'_' {
                     rest = &rest[idx + pat.len()..];

@@ -16,9 +16,11 @@ use std::rc::Rc;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+#[cfg(test)]
+use pica_export::SiteIssueKind;
 use pica_export::{
     BundledEnvironment, CancelToken, ExportEnvironment, ExportError, ExportTheme,
-    SiteBuildProgress, SiteIssue, SiteIssueKind, SiteJob, SitePreview, SiteProgress, SiteReport,
+    SiteBuildProgress, SiteIssue, SiteJob, SitePreview, SiteProgress, SiteReport,
     collect_listed_files, collect_pages_cancellable, collect_visibility, require_ready,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
@@ -27,6 +29,8 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, 
 
 use crate::i18n;
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::frosted_dialog_kit;
+pub(crate) use crate::ui_kit::issue_line;
 
 /// Number of broken links / skipped resources listed in the confirmation before
 /// "…and N more".
@@ -813,19 +817,6 @@ pub(crate) fn unmatched_lines(unmatched: &[String]) -> String {
     format!("\n{text}")
 }
 
-/// Localized one-line summary for a [`SiteIssue`].
-#[must_use]
-pub(crate) fn issue_line(issue: &SiteIssue) -> String {
-    let key = match issue.kind {
-        SiteIssueKind::BrokenLink => "site_export.issue_broken_link",
-        SiteIssueKind::MissingAnchor => "site_export.issue_missing_anchor",
-        SiteIssueKind::SkippedResource => "site_export.issue_skipped",
-        SiteIssueKind::HiddenTarget => "site_export.issue_hidden_target",
-        SiteIssueKind::UnclearVisibility => "site_export.issue_unclear_visibility",
-    };
-    format!("{}: {} {}", issue.page, i18n::tr(key), issue.target)
-}
-
 /// Localized "…and N more" suffix for truncated issue lists.
 #[must_use]
 pub(crate) fn more_issues_line(count: usize) -> String {
@@ -1312,12 +1303,6 @@ fn build_progress_parts(progress: SiteBuildProgress) -> (Option<f32>, Option<Str
         SiteBuildProgress::Preparing(_) | SiteBuildProgress::Writing(_) => (None, None),
         SiteBuildProgress::Finishing => (Some(1.0), None),
     }
-}
-
-fn frosted_dialog_kit(theme: WorkbenchTheme) -> Kit {
-    let mut kit = theme.kit();
-    kit.c.layer_01 = theme.raised.alpha(if theme.dark { 0.88 } else { 0.92 });
-    kit
 }
 
 #[cfg(test)]

@@ -9,7 +9,10 @@
 use std::path::Path;
 
 use pica_buffer::{BufferOffset, Rope, TextSource as _};
-use pica_markdown::{DialectFlags, GlossaryBlock, GlossaryEntry, GlossarySource, SyntaxTree};
+use pica_editor::RunStyle;
+use pica_markdown::{
+    DialectFlags, GlossaryBlock, GlossaryEntry, GlossaryIndex, GlossarySource, SyntaxTree,
+};
 use pica_workspace::{GlossaryRecord, GlossaryVault};
 use rune::{
     Color, Cursor, El, InlineAlign, InlineBox, Span, Spring, SpringPair, TextStyle, Transition, Tx,
@@ -84,6 +87,40 @@ pub(crate) fn load_workspace_glossary(
     let entries = vault.to_entries();
     let records = vault.records().to_vec();
     (entries, records)
+}
+
+/// Parses a raw footnote reference (`[^id]`), resolves its definition from
+/// `glossary`, and builds the clickable inline chip widget.
+pub(crate) fn footnote_chip_for_raw<S: 'static>(
+    raw: &str,
+    anchor_key: String,
+    glossary: Option<&GlossaryIndex>,
+    host_font_size: f32,
+    theme: WorkbenchTheme,
+    on_open: impl Fn(&mut S, DefinitionPopover, &mut Tx) + 'static,
+) -> Option<(f32, f32, f32, El)> {
+    let trimmed = raw.trim();
+    let id = trimmed
+        .strip_prefix("[^")
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if id.is_empty() {
+        return None;
+    }
+    let def = glossary.and_then(|g| g.footnote(id));
+    let number = def.and_then(|d| d.number);
+    let body = def.map(|d| d.body_markdown.clone()).unwrap_or_default();
+    let def_offset = def.map(|d| d.range.start);
+    Some(footnote_chip_widget(
+        anchor_key,
+        id.to_owned(),
+        number,
+        body,
+        def_offset,
+        host_font_size,
+        theme,
+        on_open,
+    ))
 }
 
 /// Builds a compact, quiet superscript footnote pill (`[^id]`) suitable for both
@@ -780,7 +817,8 @@ fn truncate_preview(raw: &str, max_chars: usize) -> String {
 }
 
 /// Renders short definition Markdown (`**bold**`, `*italic*`, `` `code` ``, `==highlight==`,
-/// and `$inline math$`) using Pica's canonical `pica-markdown` CST + RaTeX math store.
+/// `~~strike~~`, links, and `$inline math$`) using Pica's canonical `pica-markdown` CST,
+/// shared [`crate::view::styled_run_span`], and RaTeX math store.
 fn render_rich_definition_body(
     markdown: &str,
     math: Option<(&MathStore, f32)>,
@@ -797,10 +835,12 @@ fn render_rich_definition_body(
             .wrap_anywhere();
     }
 
+    let sheet = crate::layout_engine::DocumentStyleSheet::default_for_theme(theme);
     let rope = Rope::from(trimmed);
     let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
     let mut display = String::new();
     let mut spans: Vec<Span> = Vec::new();
+    let mut strikes: Vec<(usize, usize, Option<Color>)> = Vec::new();
     let mut inline_boxes: Vec<(usize, InlineBox, El)> = Vec::new();
     let mut math_idx = 0_usize;
 
@@ -815,11 +855,13 @@ fn render_rich_definition_body(
             collect_inline_preview(
                 &rope,
                 &resolved,
-                font.size,
+                font,
                 theme,
+                &sheet,
                 math,
                 &mut display,
                 &mut spans,
+                &mut strikes,
                 &mut inline_boxes,
                 &mut math_idx,
             );
@@ -842,7 +884,8 @@ fn render_rich_definition_body(
         .font(font)
         .color(theme.ink.alpha(0.92))
         .wrap_anywhere()
-        .spans(spans);
+        .spans(spans)
+        .strikes(strikes);
     for (at, slot, widget) in inline_boxes {
         out = out.inline(at, slot, widget);
     }
@@ -853,96 +896,78 @@ fn render_rich_definition_body(
 fn collect_inline_preview(
     rope: &Rope,
     node: &pica_markdown::RedNode,
-    font_size: f32,
+    font: TextStyle,
     theme: WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
     math: Option<(&MathStore, f32)>,
     display: &mut String,
     spans: &mut Vec<Span>,
+    strikes: &mut Vec<(usize, usize, Option<Color>)>,
     inline_boxes: &mut Vec<(usize, InlineBox, El)>,
     math_idx: &mut usize,
 ) {
     use pica_markdown::{RedElement, SyntaxKind};
 
+    let push_styled = |style: RunStyle,
+                       start: usize,
+                       end: usize,
+                       spans: &mut Vec<Span>,
+                       strikes: &mut Vec<(usize, usize, Option<Color>)>| {
+        if end > start {
+            let (sp, strike) = crate::view::styled_run_span(
+                style,
+                None,
+                start..end,
+                font.size,
+                font.line_px(),
+                false,
+                false,
+                theme,
+                sheet,
+                true,
+            );
+            spans.push(sp);
+            if let Some(sk) = strike {
+                strikes.push((start, end, Some(sk)));
+            }
+        }
+    };
+
     for child in node.children() {
         match child {
-            RedElement::Token(tok) => {
-                display.push_str(&rope.slice(tok.range()));
-            }
+            RedElement::Token(tok) => display.push_str(&rope.slice(tok.range())),
             RedElement::Node(inner) => match inner.kind() {
                 SyntaxKind::OpenDelim | SyntaxKind::CloseDelim => {}
-                SyntaxKind::Strong => {
+                SyntaxKind::Strong
+                | SyntaxKind::Emphasis
+                | SyntaxKind::Highlight
+                | SyntaxKind::Strikethrough => {
+                    let style = match inner.kind() {
+                        SyntaxKind::Strong => RunStyle::STRONG,
+                        SyntaxKind::Emphasis => RunStyle::EMPHASIS,
+                        SyntaxKind::Highlight => RunStyle::HIGHLIGHT,
+                        _ => RunStyle::STRIKETHROUGH,
+                    };
                     let start = display.len();
                     collect_inline_preview(
                         rope,
                         &inner,
-                        font_size,
+                        font,
                         theme,
+                        sheet,
                         math,
                         display,
                         spans,
+                        strikes,
                         inline_boxes,
                         math_idx,
                     );
-                    if display.len() > start {
-                        spans.push(
-                            Span::new(start, display.len())
-                                .weight(660.0)
-                                .color(theme.strong),
-                        );
-                    }
-                }
-                SyntaxKind::Emphasis => {
-                    let start = display.len();
-                    collect_inline_preview(
-                        rope,
-                        &inner,
-                        font_size,
-                        theme,
-                        math,
-                        display,
-                        spans,
-                        inline_boxes,
-                        math_idx,
-                    );
-                    if display.len() > start {
-                        spans.push(Span::new(start, display.len()).italic());
-                    }
-                }
-                SyntaxKind::Highlight => {
-                    let start = display.len();
-                    collect_inline_preview(
-                        rope,
-                        &inner,
-                        font_size,
-                        theme,
-                        math,
-                        display,
-                        spans,
-                        inline_boxes,
-                        math_idx,
-                    );
-                    if display.len() > start {
-                        let bg = if theme.dark {
-                            rune::oklcha(0.78, 0.14, 82.0, 0.24)
-                        } else {
-                            rune::oklcha(0.86, 0.14, 86.0, 0.36)
-                        };
-                        spans.push(Span::new(start, display.len()).bg(bg, 3.0));
-                    }
+                    push_styled(style, start, display.len(), spans, strikes);
                 }
                 SyntaxKind::CodeSpan => {
-                    let literal = pica_markdown::cst::code_span_text(rope, &inner, false);
                     let start = display.len();
-                    display.push_str(&literal);
-                    if display.len() > start {
-                        spans.push(
-                            Span::new(start, display.len())
-                                .mono()
-                                .size((font_size * 0.90).max(10.5))
-                                .color(theme.syntax.code)
-                                .bg(theme.ink.alpha(if theme.dark { 0.09 } else { 0.06 }), 3.0),
-                        );
-                    }
+                    display.push_str(&pica_markdown::cst::code_span_text(rope, &inner, false));
+                    push_styled(RunStyle::CODE, start, display.len(), spans, strikes);
                 }
                 SyntaxKind::InlineMath => {
                     let body = pica_markdown::cst::child_of_kind(&inner, SyntaxKind::MathBody)
@@ -951,7 +976,7 @@ fn collect_inline_preview(
                     let trimmed = body.trim();
                     if let Some((store, scale)) = math
                         && let Some((w, h, baseline, el)) =
-                            inline_math_box_sized(store, trimmed, font_size, theme.ink, scale)
+                            inline_math_box_sized(store, trimmed, font.size, theme.ink, scale)
                     {
                         let at = display.len();
                         let idx = *math_idx;
@@ -993,27 +1018,21 @@ fn collect_inline_preview(
                             .unwrap_or(&s);
                         display.push_str(stripped);
                     }
-                    if display.len() > start {
-                        spans.push(
-                            Span::new(start, display.len())
-                                .color(theme.accent)
-                                .underline(theme.accent),
-                        );
-                    }
+                    push_styled(RunStyle::LINK, start, display.len(), spans, strikes);
                 }
-                _ => {
-                    collect_inline_preview(
-                        rope,
-                        &inner,
-                        font_size,
-                        theme,
-                        math,
-                        display,
-                        spans,
-                        inline_boxes,
-                        math_idx,
-                    );
-                }
+                _ => collect_inline_preview(
+                    rope,
+                    &inner,
+                    font,
+                    theme,
+                    sheet,
+                    math,
+                    display,
+                    spans,
+                    strikes,
+                    inline_boxes,
+                    math_idx,
+                ),
             },
         }
     }

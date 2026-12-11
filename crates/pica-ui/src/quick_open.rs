@@ -9,12 +9,13 @@ use std::time::Duration;
 use pica_settings::{RecentEntry, RecentKind};
 use pica_workspace::{ScanCancel, WorkspacePath, WorkspaceSession, rank_paths_cancellable};
 use rune::{
-    El, InputMode, Key, KeyEvent, Latest, ScrollSpec, Span, Spring, SpringPair, TextEdit,
-    TextStyle, Transition, Tx, Waker, col, el, rich, row, text, text_input,
+    El, InputMode, Key, KeyEvent, Latest, ScrollSpec, Span, TextEdit, Tx, Waker, col, el, rich,
+    row, text, text_input,
 };
 
 use crate::i18n::tr;
-use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
+use crate::theme::{WorkbenchTheme, focus_color};
+use crate::ui_kit::{SpotlightConfig, SpotlightDismiss, spotlight_modal};
 
 /// Root key of the Quick Open overlay.
 pub(crate) const QUICK_OPEN_KEY: &str = "quick-open";
@@ -669,14 +670,14 @@ pub(crate) fn view_with_width<S: 'static>(
                 text_col = text_col
                     .child(
                         text(title)
-                            .font(TextStyle::new(13.0, 560.0).lh(17.0))
+                            .font(theme.ui_strong)
                             .color(theme.ink)
                             .truncate(),
                     )
                     .child(
                         row().w_full().min_w(0.0).gap(6.0).items_center().child(
                             text(&item.path)
-                                .font(TextStyle::new(11.0, 400.0).lh(14.0))
+                                .font(theme.caption)
                                 .color(theme.muted)
                                 .truncate()
                                 .grow(1.0)
@@ -709,7 +710,7 @@ pub(crate) fn view_with_width<S: 'static>(
             if let Some(heading) = &item.matched_heading {
                 text_col = text_col.child(
                     text(format!("# {heading}"))
-                        .font(TextStyle::new(11.0, 500.0).lh(14.0))
+                        .font(theme.caption)
                         .color(theme.accent)
                         .truncate(),
                 );
@@ -750,10 +751,6 @@ pub(crate) fn view_with_width<S: 'static>(
     let show_preview = viewport_width >= 640.0;
     let preview_pane = show_preview.then(|| build_preview_pane(panel, theme));
 
-    let modal_transition = Transition::scale(0.97)
-        .combined(Transition::opacity())
-        .springs(SpringPair::new(Spring::SNAPPY, Spring::SMOOTH));
-
     let mut content_row = row().w_full().min_w(0.0).gap(10.0).child(
         rune_kit::scroll_bar(
             &theme.kit(),
@@ -769,93 +766,85 @@ pub(crate) fn view_with_width<S: 'static>(
         content_row = content_row.child(preview_el);
     }
 
-    let card = frosted_surface(
-        col()
-            .key("quick-open-card")
-            .w_full()
-            .max_w(if show_preview { 760.0 } else { 520.0 })
-            .px(12.0)
-            .py(12.0)
-            .gap(10.0)
-            .transition(modal_transition)
-            .on_key_preview(move |state: &mut S, event: &KeyEvent, tx| {
-                let ctrl_n = event.mods.ctrl
-                    && (matches!(event.key, Key::Command('n'))
-                        || matches!(&event.key, Key::Text(t) if t == "n"));
-                let ctrl_p = event.mods.ctrl
-                    && (matches!(event.key, Key::Command('p'))
-                        || matches!(&event.key, Key::Text(t) if t == "p"));
-                if ctrl_n {
-                    key_lens(state).move_selection(1);
-                    return true;
-                }
-                if ctrl_p {
-                    key_lens(state).move_selection(-1);
-                    return true;
-                }
-                match event.key {
-                    Key::Escape => {
-                        key_close(state, tx);
-                        true
-                    }
-                    Key::Down => {
-                        key_lens(state).move_selection(1);
-                        true
-                    }
-                    Key::Up => {
-                        key_lens(state).move_selection(-1);
-                        true
-                    }
-                    Key::Enter => {
-                        let action = key_lens(state).confirm(allow_workspace_search);
-                        if let Some(action) = action {
-                            key_action(state, action, tx);
-                        }
-                        true
-                    }
-                    _ => false,
-                }
-            })
-            .child(
-                text_input(&panel.query, theme.ui)
-                    .key(QUICK_OPEN_QUERY_KEY)
-                    .single_line()
-                    .input_mode(InputMode::Search)
-                    .placeholder(tr("quick_open.placeholder_enhanced"), theme.muted)
-                    .color(theme.ink)
-                    .caret(theme.accent, theme.selection)
-                    .autofocus()
-                    .w_full()
-                    .px(10.0)
-                    .py(8.0)
-                    .radius(6.0)
-                    .fill(theme.paper)
-                    .border(1.0, focus_color(theme))
-                    .on_edit(move |state: &mut S| &mut query_lens(state).query)
-                    .on_input_change(move |state: &mut S, _text| {
-                        let panel = change_lens(state);
-                        panel.selected = 0;
-                        panel.schedule_rank();
-                    }),
-            )
-            .child(content_row),
-        theme,
-        12.0,
-    );
+    let search_input = text_input(&panel.query, theme.ui)
+        .key(QUICK_OPEN_QUERY_KEY)
+        .single_line()
+        .input_mode(InputMode::Search)
+        .placeholder(tr("quick_open.placeholder_enhanced"), theme.muted)
+        .color(theme.ink)
+        .caret(theme.accent, theme.selection)
+        .autofocus()
+        .w_full()
+        .px(10.0)
+        .py(8.0)
+        .radius(6.0)
+        .fill(theme.paper)
+        .border(1.0, focus_color(theme))
+        .on_edit(move |state: &mut S| &mut query_lens(state).query)
+        .on_input_change(move |state: &mut S, _text| {
+            let panel = change_lens(state);
+            panel.selected = 0;
+            panel.schedule_rank();
+        });
 
-    Some(
-        col()
-            .key(QUICK_OPEN_KEY)
-            .w_full()
-            .h_full()
-            .absolute(0.0, 0.0)
-            .fill(theme.kit().c.scrim)
-            .items_center()
-            .px(16.0)
-            .pt(72.0)
-            .on_press_tx(move |state: &mut S, tx| backdrop_close(state, tx))
-            .child(card),
-    )
+    Some(spotlight_modal(
+        SpotlightConfig {
+            overlay_key: QUICK_OPEN_KEY,
+            panel_key: "quick-open-card",
+            a11y_label: tr("menu.go_to_file"),
+            max_w: if show_preview { 760.0 } else { 520.0 },
+            max_h: None,
+            top_inset: Some(72.0),
+            pad: 12.0,
+            gap: 10.0,
+            radius: 12.0,
+            initial_scale: 0.97,
+        },
+        theme,
+        None,
+        search_input,
+        false,
+        content_row,
+        SpotlightDismiss::BackdropTx(Box::new(move |state: &mut S, tx| backdrop_close(state, tx))),
+        move |state: &mut S, event: &KeyEvent, tx| {
+            let ctrl_n = event.mods.ctrl
+                && (matches!(event.key, Key::Command('n'))
+                    || matches!(&event.key, Key::Text(t) if t == "n"));
+            let ctrl_p = event.mods.ctrl
+                && (matches!(event.key, Key::Command('p'))
+                    || matches!(&event.key, Key::Text(t) if t == "p"));
+            if ctrl_n {
+                key_lens(state).move_selection(1);
+                return true;
+            }
+            if ctrl_p {
+                key_lens(state).move_selection(-1);
+                return true;
+            }
+            match event.key {
+                Key::Escape => {
+                    key_close(state, tx);
+                    true
+                }
+                Key::Down => {
+                    key_lens(state).move_selection(1);
+                    true
+                }
+                Key::Up => {
+                    key_lens(state).move_selection(-1);
+                    true
+                }
+                Key::Enter => {
+                    let action = key_lens(state).confirm(allow_workspace_search);
+                    if let Some(action) = action {
+                        key_action(state, action, tx);
+                    }
+                    true
+                }
+                _ => false,
+            }
+        },
+    ))
 }
 
 fn build_preview_pane(panel: &QuickOpen, theme: WorkbenchTheme) -> El {
@@ -892,13 +881,13 @@ fn build_preview_pane(panel: &QuickOpen, theme: WorkbenchTheme) -> El {
     pane = pane
         .child(
             text(heading_title)
-                .font(TextStyle::new(13.5, 620.0).lh(19.0))
+                .font(theme.heading_sm)
                 .color(theme.ink)
                 .wrap_anywhere(),
         )
         .child(
             text(&selected.path)
-                .font(TextStyle::new(11.0, 400.0).lh(15.0))
+                .font(theme.caption)
                 .color(theme.muted)
                 .wrap_anywhere(),
         );
@@ -918,7 +907,7 @@ fn build_preview_pane(panel: &QuickOpen, theme: WorkbenchTheme) -> El {
             for h in meta.headings.iter().take(5) {
                 h_col = h_col.child(
                     text(format!("· {h}"))
-                        .font(TextStyle::new(11.5, 500.0).lh(15.0))
+                        .font(theme.caption)
                         .color(theme.muted)
                         .truncate(),
                 );
@@ -932,7 +921,7 @@ fn build_preview_pane(panel: &QuickOpen, theme: WorkbenchTheme) -> El {
                 .child(el().w_full().h(1.0).fill(theme.rule.alpha(0.45)))
                 .child(
                     text(&meta.preview)
-                        .font(TextStyle::new(12.0, 400.0).lh(18.0))
+                        .font(theme.detail)
                         .color(theme.ink.alpha(0.84))
                         .wrap_anywhere(),
                 );

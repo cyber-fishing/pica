@@ -4004,6 +4004,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "similar",
  "sys-locale",
  "temp-env",
  "tempfile",

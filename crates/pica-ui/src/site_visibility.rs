@@ -19,6 +19,7 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Checkbox, ControlSize
 
 use crate::i18n;
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::frosted_dialog_kit;
 
 /// Element key of the Site Visibility modal dialog.
 pub(crate) const SITE_VISIBILITY_DIALOG_KEY: &str = "site-visibility-dialog";
@@ -605,12 +606,6 @@ fn build_tree_row<S: 'static>(
     }
 
     line
-}
-
-fn frosted_dialog_kit(theme: WorkbenchTheme) -> Kit {
-    let mut kit = theme.kit();
-    kit.c.layer_01 = theme.raised.alpha(if theme.dark { 0.88 } else { 0.92 });
-    kit
 }
 
 #[cfg(test)]

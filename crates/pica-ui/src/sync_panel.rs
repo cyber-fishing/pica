@@ -1017,21 +1017,7 @@ fn run_quiet_auto_backup_blocking(
     Some((report, snapshots))
 }
 
-fn format_bytes(bytes: u64) -> String {
-    const KIB: f64 = 1024.0;
-    const MIB: f64 = KIB * 1024.0;
-    const GIB: f64 = MIB * 1024.0;
-    let b = bytes as f64;
-    if b >= GIB {
-        format!("{:.2} GB", b / GIB)
-    } else if b >= MIB {
-        format!("{:.1} MB", b / MIB)
-    } else if b >= KIB {
-        format!("{:.1} KB", b / KIB)
-    } else {
-        format!("{bytes} B")
-    }
-}
+use crate::ui_kit::format_bytes;
 
 fn format_timestamp(secs: u64) -> String {
     DateTime::from_timestamp(secs as i64, 0)
