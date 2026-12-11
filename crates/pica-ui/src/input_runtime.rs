@@ -55,7 +55,8 @@ impl Fixture {
         // `WindowHost::event_key` is not what these tests exercise.
         assert_eq!(runtime.window_key(), Some(MAIN_WINDOW_KEY));
         runtime.update(|_, tx| assert_eq!(tx.window_key(), Some(MAIN_WINDOW_KEY)));
-        runtime.click(EDITOR_KEY);
+        runtime.update(|_, tx| tx.focus(EDITOR_KEY, false));
+        runtime.frame(0.0);
         assert!(element(&runtime, EDITOR_KEY).focused);
         (
             Self {

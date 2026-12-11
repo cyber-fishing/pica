@@ -172,6 +172,34 @@ impl CachedSnapshot {
     }
 }
 
+/// Visual affinity of the primary caret at a soft-wrap boundary.
+///
+/// On a soft-wrapped paragraph, the end of visual line `k` and the start of
+/// visual line `k + 1` share the same [`BufferOffset`]. `Upstream` keeps the
+/// caret visually attached to the end of line `k` (e.g. after pressing
+/// `Cmd+Right` / `End`), while `Downstream` (default) attaches to line `k + 1`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaretAffinity {
+    #[default]
+    Downstream,
+    Upstream,
+}
+
+/// Scoped caret affinity metadata bound to one exact `(document, pane, revision, head)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CaretAffinityState {
+    pub affinity: CaretAffinity,
+    pub document: DocumentId,
+    pub pane: PaneId,
+    pub revision: pica_buffer::Revision,
+    pub head: BufferOffset,
+    /// Measured window-y midpoint of the visual line when `affinity == Upstream`.
+    pub upstream_row_y: f32,
+    /// Horizontal offset (points) from leaf left edge to trailing edge for
+    /// non-space (`wrap_anywhere`) soft-wrap carets.
+    pub upstream_right_dx: f32,
+}
+
 /// Layout environment stamp scoping measured virtual row heights so width,
 /// block count, theme, or projection changes automatically drop stale entries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -248,6 +276,8 @@ pub(crate) struct WindowState {
     /// so switching tabs, splits, projections, or typography never reuses an
     /// incompatible x coordinate.
     pub(crate) visual_goal: Option<crate::editor_motion::VisualGoal>,
+    /// Active soft-wrap caret visual affinity (`Upstream` on wrapped `LineEnd`).
+    pub(crate) caret_affinity: Option<CaretAffinityState>,
     /// Tracks an in-flight 2-frame visual vertical motion and queues rapid
     /// consecutive `Up`/`Down` presses so key repeats never race or drop.
     pub(crate) visual_motion_queue: crate::editor_motion::VisualMotionQueue,
@@ -391,6 +421,7 @@ impl WindowState {
             palette: Palette::default(),
             vertical_goal: None,
             visual_goal: None,
+            caret_affinity: None,
             visual_motion_queue: crate::editor_motion::VisualMotionQueue::default(),
             composition: None,
             status: None,
@@ -2165,6 +2196,7 @@ impl WindowViewMut<'_> {
         if self.is_read_only() {
             return false;
         }
+        self.window.caret_affinity = None;
         let Some(id) = self.active_document() else {
             return false;
         };
@@ -2324,6 +2356,7 @@ impl WindowViewMut<'_> {
         if self.is_read_only() {
             return false;
         }
+        self.window.caret_affinity = None;
         let Some(id) = self.active_document() else {
             return false;
         };
@@ -2737,6 +2770,7 @@ impl WindowViewMut<'_> {
     /// Invalid UTF-8 boundaries or offsets are rejected without mutation.
     pub fn select_buffer_range(&mut self, range: Range<BufferOffset>, extend: bool) -> bool {
         self.window.pointer_press_gen = self.window.pointer_press_gen.wrapping_add(1);
+        self.window.caret_affinity = None;
         let Some(id) = self.active_document() else {
             return false;
         };
@@ -2824,6 +2858,7 @@ impl WindowViewMut<'_> {
         if self.is_read_only() {
             return false;
         }
+        self.window.caret_affinity = None;
         let Some(id) = self.active_document() else {
             return false;
         };
@@ -2987,6 +3022,7 @@ impl WindowViewMut<'_> {
         if self.is_read_only() {
             return false;
         }
+        self.window.caret_affinity = None;
         let Some(id) = self.active_document() else {
             return false;
         };

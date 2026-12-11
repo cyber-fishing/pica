@@ -93,6 +93,37 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
         });
         return crate::editor_motion::visual_key_motion(state, up, event.mods.shift, tx);
     }
+    // Visual wrapped-line Home/End (and Cmd+Left/Right on macOS) stay on the
+    // current visual wrap row and track `CaretAffinity::Upstream` at soft-wrap
+    // ends; short unwrapped lines resolve synchronously in 0 frames.
+    let mac = cfg!(any(target_os = "macos", target_os = "ios"));
+    let visual_line_edge = match event.key {
+        Key::Left
+            if mac && event.mods.cmd && !event.mods.alt && !event.mods.ctrl && !event.mods.logo =>
+        {
+            Some(false)
+        }
+        Key::Right
+            if mac && event.mods.cmd && !event.mods.alt && !event.mods.ctrl && !event.mods.logo =>
+        {
+            Some(true)
+        }
+        Key::Home if !has_shortcut_modifier => Some(false),
+        Key::End if !has_shortcut_modifier => Some(true),
+        _ => None,
+    };
+    if let Some(to_end) = visual_line_edge {
+        if tx.text_focused() {
+            return false;
+        }
+        let clock = tx.clock();
+        state.route(&key, |window| {
+            window.window.cancel_pending_pointer_hits();
+            window.touch_caret(clock);
+        });
+        return crate::editor_motion::visual_line_edge_motion(state, to_end, event.mods.shift, tx);
+    }
+
     let clock = tx.clock();
     state
         .route(&key, |state| {
@@ -417,7 +448,7 @@ fn paste_window(state: &mut WindowViewMut<'_>, text: &str, tx: &mut Tx) {
     }
 }
 
-fn reveal_caret(tx: &mut Tx) {
+pub(crate) fn reveal_caret(tx: &mut Tx) {
     tx.scroll_into_view(crate::view::EDITOR_CARET);
 }
 

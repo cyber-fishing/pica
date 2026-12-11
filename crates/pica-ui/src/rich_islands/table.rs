@@ -1277,6 +1277,7 @@ fn build_cell<S: 'static>(
                 blink_on,
                 live_fill,
                 onscreen,
+                ..
             } = &edit.caret
         {
             let (slot, bar) = crate::view::caret_slot(

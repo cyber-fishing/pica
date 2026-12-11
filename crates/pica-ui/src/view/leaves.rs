@@ -692,6 +692,8 @@ pub(super) fn leaf_element(
     } else {
         crate::theme::cjk_punctuation_span_styles(&content, &spans, user_sans_family)
     };
+    let caret_prev_byte =
+        caret_at.and_then(|at| (at > 0 && at < content.len()).then(|| content.as_bytes()[at - 1]));
     let mut element = text(content)
         .key(leaf_k.clone())
         .label(label)
@@ -721,10 +723,24 @@ pub(super) fn leaf_element(
             blink_on,
             live_fill,
             onscreen,
+            upstream_right_dx,
         } = caret
     {
-        let (slot, bar) = caret_slot(theme, font, blink_on, &live_fill, onscreen);
-        element = element.inline(at, slot, bar);
+        let (visual_at, offset_xy) = if let Some(right_dx) = upstream_right_dx
+            && let Some(prev_b) = caret_prev_byte
+            && prev_b != b'\n'
+        {
+            if prev_b == b' ' {
+                (at - 1, [0.0, 0.0])
+            } else {
+                (at, [right_dx, -font.line_px()])
+            }
+        } else {
+            (at, [0.0, 0.0])
+        };
+        let (slot, bar) =
+            caret_slot_with_offset(theme, font, blink_on, &live_fill, onscreen, offset_xy);
+        element = element.inline(visual_at, slot, bar);
     }
     for (range, color) in highlights {
         element = element.text_highlight(TextHighlight::new(range, color));
@@ -1045,9 +1061,20 @@ pub(crate) fn caret_slot(
     live_fill: &rune::Live<Color>,
     onscreen: std::rc::Rc<std::cell::Cell<bool>>,
 ) -> (InlineBox, El) {
+    caret_slot_with_offset(theme, font, blink_on, live_fill, onscreen, [0.0, 0.0])
+}
+
+pub(crate) fn caret_slot_with_offset(
+    theme: WorkbenchTheme,
+    font: TextStyle,
+    blink_on: bool,
+    live_fill: &rune::Live<Color>,
+    onscreen: std::rc::Rc<std::cell::Cell<bool>>,
+    offset_xy: [f32; 2],
+) -> (InlineBox, El) {
     let slot_h = font.size.max(1.0);
     let caret_h = (font.size * 1.2).min(font.line_px()).max(slot_h);
-    let top_offset = -((caret_h - slot_h) * 0.5);
+    let top_offset = -((caret_h - slot_h) * 0.5) + offset_xy[1];
     let fill = if blink_on {
         theme.accent
     } else {
@@ -1058,7 +1085,7 @@ pub(crate) fn caret_slot(
         .key(EDITOR_CARET)
         .motion(rune::Spring::NONE)
         .size(2.0, caret_h)
-        .pin(Some(0.0), Some(top_offset), None, None)
+        .pin(Some(offset_xy[0]), Some(top_offset), None, None)
         .radius(1.0)
         .fill(fill)
         .live_fill(live_fill)

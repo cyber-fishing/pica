@@ -94,6 +94,7 @@ pub(crate) enum CaretDisplay {
         blink_on: bool,
         live_fill: rune::Live<Color>,
         onscreen: std::rc::Rc<std::cell::Cell<bool>>,
+        upstream_right_dx: Option<f32>,
     },
 }
 
@@ -113,10 +114,15 @@ impl CaretDisplay {
             if window.caret_fill.get() != fill {
                 window.caret_fill.set(fill);
             }
+            let upstream_right_dx = window
+                .caret_affinity
+                .filter(|a| a.affinity == crate::state::CaretAffinity::Upstream)
+                .map(|a| a.upstream_right_dx);
             Self::Visible {
                 blink_on,
                 live_fill: window.caret_fill.clone(),
                 onscreen: std::rc::Rc::clone(&window.caret_onscreen),
+                upstream_right_dx,
             }
         } else {
             Self::Hidden

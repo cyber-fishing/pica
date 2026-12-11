@@ -1309,6 +1309,7 @@ pub(super) fn trailing_caret_element(
         blink_on,
         live_fill,
         onscreen,
+        ..
     } = caret
     {
         let (slot, bar) = caret_slot(theme, font, blink_on, &live_fill, onscreen);
