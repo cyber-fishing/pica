@@ -1348,17 +1348,7 @@ pub(super) fn virtualized_document(
                     .into_iter()
                     .find(|l| matches!(l.kind, LeafKind::Table))
             })
-            .map(|l| {
-                l.runs
-                    .into_iter()
-                    .map(|r| pica_editor::Run {
-                        range: r.range,
-                        style: r.style,
-                        class: r.class,
-                        link: r.link,
-                    })
-                    .collect()
-            })
+            .map(|l| l.to_editor_runs())
             .unwrap_or_default();
         let model = TableModel::from_table(
             document.text(),
@@ -1606,23 +1596,6 @@ pub(super) fn virtualized_document(
                             && (shared_for_build.caret_buffer < top_range.end
                                 || (is_final_block
                                     && shared_for_build.caret_buffer == top_range.end)));
-                    let revealed_in_block = range_touches_reveal(&top_range, &cached.reveal);
-                    let selected_in_block = !shared_for_build.selection_buffer.is_empty()
-                        && shared_for_build.selection_buffer.start < top_range.end
-                        && shared_for_build.selection_buffer.end > top_range.start;
-                    let table_menu_in_block = wv
-                        .window
-                        .sub
-                        .table_menu
-                        .table_range
-                        .as_ref()
-                        .is_some_and(|r| r.start < top_range.end && r.end > top_range.start);
-                    let may_have_media = shared_for_build.note_media_enabled
-                        && crate::rich_islands::media::slice_may_contain_media(
-                            doc.text(),
-                            &top_range,
-                        );
-
                     let is_oversized = top_range.end.get().saturating_sub(top_range.start.get())
                         > crate::document::OVERSIZED_BLOCK_BYTES;
                     let pointer_gesture_active = is_focused_pane
@@ -1707,165 +1680,189 @@ pub(super) fn virtualized_document(
                         }
                     };
 
-                    let is_glossary_block =
-                        shared_for_build.glossary.glossary_block_at(index).is_some();
-                    let is_custom_block = shared_for_build
-                        .custom_blocks
-                        .iter()
-                        .any(|cb| index >= cb.start_block_index && index <= cb.end_block_index);
-                    let is_html_details_block = shared_for_build
-                        .html_details_blocks
-                        .iter()
-                        .any(|d| index >= d.start_block_index && index <= d.end_block_index);
-                    if is_oversized
-                        || caret_in_block
-                        || revealed_in_block
-                        || selected_in_block
-                        || table_menu_in_block
-                        || may_have_media
-                        || is_glossary_block
-                        || is_custom_block
-                        || is_html_details_block
-                    {
-                        return build_row();
-                    }
-
-                    let block_raw = doc.text().slice(top_range.clone());
-                    let block_bytes = block_raw.as_bytes();
-                    let block_hash = fast_hash_bytes(block_bytes);
-                    let kind = doc.syntax().top_level_kind(index);
-                    let has_math = shared_for_build.math_enabled
-                        && (matches!(kind, Some(pica_markdown::SyntaxKind::MathBlock))
-                            || block_bytes.contains(&b'$')
-                            || block_bytes.windows(2).any(|w| w == b"\\(" || w == b"\\["));
-                    let is_callout_toggled =
-                        matches!(
-                            kind,
-                            Some(
-                                pica_markdown::SyntaxKind::Callout
-                                    | pica_markdown::SyntaxKind::BlockQuote
-                            )
-                        ) && wv.window.sub.toggled_callouts.contains(&(id, index));
-                    let is_code_block = matches!(
-                        kind,
-                        Some(
-                            pica_markdown::SyntaxKind::FencedCodeBlock
-                                | pica_markdown::SyntaxKind::IndentedCodeBlock
-                        )
-                    );
-                    let is_container_kind = matches!(
-                        kind,
-                        Some(
-                            pica_markdown::SyntaxKind::BlockQuote
-                                | pica_markdown::SyntaxKind::Callout
-                                | pica_markdown::SyntaxKind::List
-                                | pica_markdown::SyntaxKind::FootnoteDefinition
-                        )
-                    );
-                    let has_nested_fence = is_container_kind
-                        && (block_raw.contains("```") || block_raw.contains("~~~"));
-                    let has_code = (shared_for_build.highlight_enabled
-                        || shared_for_build.mermaid_enabled)
-                        && (is_code_block || has_nested_fence);
-                    let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table))
-                        || (is_container_kind && block_bytes.contains(&b'|'));
-                    let diag_count = wv
-                        .window
-                        .sub
-                        .problems
-                        .active_rows()
-                        .iter()
-                        .filter(|r| {
-                            r.diagnostic.span.start < top_range.end
-                                && r.diagnostic.span.end > top_range.start
-                        })
-                        .count();
-                    let has_find_overlap = shared_for_build
-                        .find_matches
-                        .iter()
-                        .any(|(r, _)| r.start < top_range.end && r.end > top_range.start);
-                    let has_agent_overlap = shared_for_build
-                        .agent_ranges
-                        .iter()
-                        .any(|r| r.start < top_range.end && r.end > top_range.start)
-                        || shared_for_build.inline_hunks.iter().any(|h| {
-                            if h.range.is_empty() {
-                                h.range.start >= top_range.start && h.range.start <= top_range.end
-                            } else {
-                                h.range.start < top_range.end && h.range.end > top_range.start
-                            }
-                        });
-                    // Only blocks whose callbacks or overlays capture absolute buffer
-                    // offsets depend on `top_range.start`; ordinary paragraphs, headings,
-                    // inline/block math, quotes, callouts, and lists resolve offsets at
-                    // click time and remain 100% cache-hit across edits in earlier blocks.
-                    let offset_dep = (is_table
-                        || is_code_block
-                        || diag_count > 0
-                        || has_find_overlap
-                        || has_agent_overlap)
-                        .then_some(top_range.start.get());
-                    let is_copied_code = (is_code_block || has_nested_fence)
-                        && wv
-                            .window
-                            .copied_code_block
-                            .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == index);
-                    let is_read_only = policy.is_read_only();
-                    let (prev_is_first, prev_mb) =
-                        shared_for_build.sheet.preceding_block_margin_bottom(
-                            doc.syntax(),
-                            doc.text(),
-                            index,
-                            policy,
-                            shared_for_build.frontmatter_card_shown,
-                            shared_for_build.typography.paragraph_spacing.max(0.0),
-                        );
-                    let width_bucket = (shared_for_build.avail_width / 16.0).round() as i32;
-                    let memo_id = format!("{pfx_build}mblk-{}-{index}", document_key(id));
-                    let memo_ver = (
-                        offset_dep,
-                        block_hash,
-                        doc.syntax().reference_epoch(),
-                        (
-                            is_live,
-                            is_read_only,
-                            shared_for_build.table_ops_enabled,
-                            is_copied_code,
-                            is_callout_toggled,
-                        ),
-                        shared_for_build.theme_epoch,
-                        has_math.then_some((
-                            shared_for_build.math_epoch,
-                            shared_for_build.math_num_sig,
-                        )),
-                        has_code.then_some((
-                            shared_for_build.highlight_epoch,
-                            shared_for_build.mermaid_epoch,
-                        )),
-                        (
-                            shared_for_build.glossary_sig,
-                            shared_for_build.custom_syntax_sig,
-                        ),
-                        diag_count,
-                        has_find_overlap.then_some(shared_for_build.find_sig),
-                        has_agent_overlap.then_some((
-                            shared_for_build.agent_sig,
-                            shared_for_build.inline_review_gen,
-                        )),
-                        (
-                            scale.to_bits(),
-                            width_bucket,
-                            prev_is_first,
-                            prev_mb.to_bits(),
-                        ),
-                    );
-                    memo(&memo_id, memo_ver, build_row)
+                    memoized_block_row(
+                        wv.window,
+                        doc,
+                        id,
+                        index,
+                        &top_range,
+                        policy,
+                        &cached.reveal,
+                        &shared_for_build,
+                        scale,
+                        is_oversized,
+                        caret_in_block,
+                        || format!("{pfx_build}mblk-{}-{index}", document_key(id)),
+                        |_| build_row(),
+                    )
                 },
             ),
     )
 }
 
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+/// Shared block-level memoization engine used by both [`virtualized_document`]
+/// and [`semantic_document`], ensuring 100% identical bypass rules and cache
+/// invalidation keys across virtualized and non-virtualized documents.
+#[allow(clippy::too_many_arguments)]
+fn memoized_block_row(
+    window: &crate::state::WindowState,
+    document: &pica_editor::DocumentSession,
+    id: DocumentId,
+    block_index: usize,
+    block_range: &Range<BufferOffset>,
+    policy: ProjectionPolicy,
+    reveal: &[Range<BufferOffset>],
+    shared: &SharedDocMeta,
+    scale: f32,
+    is_oversized: bool,
+    caret_in_block: bool,
+    memo_id: impl FnOnce() -> String,
+    build: impl FnOnce(bool) -> El,
+) -> El {
+    let revealed_in_block = range_touches_reveal(block_range, reveal);
+    let selected_in_block = !shared.selection_buffer.is_empty()
+        && shared.selection_buffer.start < block_range.end
+        && shared.selection_buffer.end > block_range.start;
+    let table_menu_in_block = window
+        .sub
+        .table_menu
+        .table_range
+        .as_ref()
+        .is_some_and(|r| r.start < block_range.end && r.end > block_range.start);
+    let may_have_media = shared.note_media_enabled
+        && crate::rich_islands::media::slice_may_contain_media(document.text(), block_range);
+    let is_glossary_block = shared.glossary.glossary_block_at(block_index).is_some();
+    let is_custom_block = shared
+        .custom_blocks
+        .iter()
+        .any(|cb| block_index >= cb.start_block_index && block_index <= cb.end_block_index);
+    let is_html_details_block = shared
+        .html_details_blocks
+        .iter()
+        .any(|d| block_index >= d.start_block_index && block_index <= d.end_block_index);
+    if is_oversized
+        || caret_in_block
+        || revealed_in_block
+        || selected_in_block
+        || table_menu_in_block
+        || may_have_media
+        || is_glossary_block
+        || is_custom_block
+        || is_html_details_block
+    {
+        return build(false);
+    }
+
+    let block_raw = document.text().slice(block_range.clone());
+    let block_bytes = block_raw.as_bytes();
+    let block_hash = fast_hash_bytes(block_bytes);
+    let kind = document.syntax().top_level_kind(block_index);
+    let has_math = shared.math_enabled
+        && (matches!(kind, Some(pica_markdown::SyntaxKind::MathBlock))
+            || block_bytes.contains(&b'$')
+            || block_bytes.windows(2).any(|w| w == b"\\(" || w == b"\\["));
+    let is_callout_toggled = matches!(
+        kind,
+        Some(pica_markdown::SyntaxKind::Callout | pica_markdown::SyntaxKind::BlockQuote)
+    ) && window.sub.toggled_callouts.contains(&(id, block_index));
+    let is_code_block = matches!(
+        kind,
+        Some(
+            pica_markdown::SyntaxKind::FencedCodeBlock
+                | pica_markdown::SyntaxKind::IndentedCodeBlock
+        )
+    );
+    let is_container_kind = matches!(
+        kind,
+        Some(
+            pica_markdown::SyntaxKind::BlockQuote
+                | pica_markdown::SyntaxKind::Callout
+                | pica_markdown::SyntaxKind::List
+                | pica_markdown::SyntaxKind::FootnoteDefinition
+        )
+    );
+    let has_nested_fence =
+        is_container_kind && (block_raw.contains("```") || block_raw.contains("~~~"));
+    let has_code =
+        (shared.highlight_enabled || shared.mermaid_enabled) && (is_code_block || has_nested_fence);
+    let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table))
+        || (is_container_kind && block_bytes.contains(&b'|'));
+    let diag_count = window
+        .sub
+        .problems
+        .active_rows()
+        .iter()
+        .filter(|r| {
+            r.diagnostic.span.start < block_range.end && r.diagnostic.span.end > block_range.start
+        })
+        .count();
+    let has_find_overlap = shared
+        .find_matches
+        .iter()
+        .any(|(r, _)| r.start < block_range.end && r.end > block_range.start);
+    let has_agent_overlap = shared
+        .agent_ranges
+        .iter()
+        .any(|r| r.start < block_range.end && r.end > block_range.start)
+        || shared.inline_hunks.iter().any(|h| {
+            if h.range.is_empty() {
+                h.range.start >= block_range.start && h.range.start <= block_range.end
+            } else {
+                h.range.start < block_range.end && h.range.end > block_range.start
+            }
+        });
+    // Only blocks whose callbacks or overlays capture absolute buffer
+    // offsets depend on `block_range.start`; ordinary paragraphs, headings,
+    // inline/block math, quotes, callouts, and lists resolve offsets at
+    // click time and remain 100% cache-hit across edits in earlier blocks.
+    let offset_dep =
+        (is_table || is_code_block || diag_count > 0 || has_find_overlap || has_agent_overlap)
+            .then_some(block_range.start.get());
+    let is_copied_code = (is_code_block || has_nested_fence)
+        && window
+            .copied_code_block
+            .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == block_index);
+    let is_live = policy.is_rendered();
+    let is_read_only = policy.is_read_only();
+    let (prev_is_first, prev_mb) = shared.sheet.preceding_block_margin_bottom(
+        document.syntax(),
+        document.text(),
+        block_index,
+        policy,
+        shared.frontmatter_card_shown,
+        shared.typography.paragraph_spacing.max(0.0),
+    );
+    let width_bucket = (shared.avail_width / 16.0).round() as i32;
+    let id_key = memo_id();
+    let memo_ver = (
+        offset_dep,
+        block_hash,
+        document.syntax().reference_epoch(),
+        (
+            is_live,
+            is_read_only,
+            shared.table_ops_enabled,
+            is_copied_code,
+            is_callout_toggled,
+        ),
+        shared.theme_epoch,
+        has_math.then_some((shared.math_epoch, shared.math_num_sig)),
+        has_code.then_some((shared.highlight_epoch, shared.mermaid_epoch)),
+        (shared.glossary_sig, shared.custom_syntax_sig),
+        diag_count,
+        has_find_overlap.then_some(shared.find_sig),
+        has_agent_overlap.then_some((shared.agent_sig, shared.inline_review_gen)),
+        (
+            scale.to_bits(),
+            width_bucket,
+            prev_is_first,
+            prev_mb.to_bits(),
+        ),
+    );
+    memo(&id_key, memo_ver, || build(true))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn semantic_document(
     host: &WorkbenchState,
     state: &WindowView<'_>,
@@ -1940,165 +1937,39 @@ pub(super) fn semantic_document(
             && shared.caret_buffer >= prev_buf_end
             && (shared.caret_buffer < block_upper
                 || (is_final_block && shared.caret_buffer == block_upper));
-        let revealed_in_block = range_touches_reveal(&block.range, reveal);
-        let selected_in_block = !shared.selection_buffer.is_empty()
-            && shared.selection_buffer.start < block.range.end
-            && shared.selection_buffer.end > block.range.start;
-        let table_menu_in_block = state
-            .window
-            .sub
-            .table_menu
-            .table_range
-            .as_ref()
-            .is_some_and(|r| r.start < block.range.end && r.end > block.range.start);
-        let may_have_media = shared.note_media_enabled
-            && crate::rich_islands::media::slice_may_contain_media(document.text(), &block.range);
-        let is_glossary_block = shared.glossary.glossary_block_at(block.index).is_some();
-        let is_custom_block = shared
-            .custom_blocks
-            .iter()
-            .any(|cb| block.index >= cb.start_block_index && block.index <= cb.end_block_index);
-        let is_html_details_block = shared
-            .html_details_blocks
-            .iter()
-            .any(|d| block.index >= d.start_block_index && block.index <= d.end_block_index);
-
-        let block_el = if block.oversized_bytes.is_some()
-            || caret_in_block
-            || revealed_in_block
-            || selected_in_block
-            || table_menu_in_block
-            || may_have_media
-            || is_glossary_block
-            || is_custom_block
-            || is_html_details_block
-        {
-            render_semantic_block(
-                &ctx,
-                block,
-                prev_buf_end,
-                &mut caret_rendered,
-                if is_focused_pane {
-                    Some(overlays)
+        let cur_prev = prev_buf_end;
+        let block_el = memoized_block_row(
+            state.window,
+            document,
+            id,
+            block.index,
+            &block.range,
+            snapshot.policy,
+            reveal,
+            &shared,
+            scale,
+            block.oversized_bytes.is_some(),
+            caret_in_block,
+            || format!("{key_prefix}{}", block_key(id, block.index)),
+            |is_memoized| {
+                if is_memoized {
+                    let mut dummy_caret = false;
+                    render_semantic_block(&ctx, block, cur_prev, &mut dummy_caret, None)
                 } else {
-                    None
-                },
-            )
-        } else {
-            let block_raw = document.text().slice(block.range.clone());
-            let block_bytes = block_raw.as_bytes();
-            let block_hash = fast_hash_bytes(block_bytes);
-            let kind = document.syntax().top_level_kind(block.index);
-            let has_math = shared.math_enabled
-                && (matches!(kind, Some(pica_markdown::SyntaxKind::MathBlock))
-                    || block_bytes.contains(&b'$')
-                    || block_bytes.windows(2).any(|w| w == b"\\(" || w == b"\\["));
-            let is_callout_toggled = matches!(
-                kind,
-                Some(pica_markdown::SyntaxKind::Callout | pica_markdown::SyntaxKind::BlockQuote)
-            ) && state
-                .window
-                .sub
-                .toggled_callouts
-                .contains(&(id, block.index));
-            let is_code_block = matches!(
-                kind,
-                Some(
-                    pica_markdown::SyntaxKind::FencedCodeBlock
-                        | pica_markdown::SyntaxKind::IndentedCodeBlock
-                )
-            );
-            let is_container_kind = matches!(
-                kind,
-                Some(
-                    pica_markdown::SyntaxKind::BlockQuote
-                        | pica_markdown::SyntaxKind::Callout
-                        | pica_markdown::SyntaxKind::List
-                        | pica_markdown::SyntaxKind::FootnoteDefinition
-                )
-            );
-            let has_nested_fence =
-                is_container_kind && (block_raw.contains("```") || block_raw.contains("~~~"));
-            let has_code = (shared.highlight_enabled || shared.mermaid_enabled)
-                && (is_code_block || has_nested_fence);
-            let is_table = matches!(kind, Some(pica_markdown::SyntaxKind::Table))
-                || (is_container_kind && block_bytes.contains(&b'|'));
-            let diag_count = ctx
-                .active_diags
-                .iter()
-                .filter(|r| {
-                    r.diagnostic.span.start < block.range.end
-                        && r.diagnostic.span.end > block.range.start
-                })
-                .count();
-            let has_find_overlap = shared
-                .find_matches
-                .iter()
-                .any(|(r, _)| r.start < block.range.end && r.end > block.range.start);
-            let has_agent_overlap = shared
-                .agent_ranges
-                .iter()
-                .any(|r| r.start < block.range.end && r.end > block.range.start)
-                || shared.inline_hunks.iter().any(|h| {
-                    if h.range.is_empty() {
-                        h.range.start >= block.range.start && h.range.start <= block.range.end
-                    } else {
-                        h.range.start < block.range.end && h.range.end > block.range.start
-                    }
-                });
-            let offset_dep = (is_table
-                || is_code_block
-                || diag_count > 0
-                || has_find_overlap
-                || has_agent_overlap)
-                .then_some(block.range.start.get());
-            let is_copied_code = (is_code_block || has_nested_fence)
-                && state
-                    .window
-                    .copied_code_block
-                    .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == block.index);
-            let is_read_only = snapshot.policy.is_read_only();
-            let (prev_is_first, prev_mb) = shared.sheet.preceding_block_margin_bottom(
-                document.syntax(),
-                document.text(),
-                block.index,
-                snapshot.policy,
-                shared.frontmatter_card_shown,
-                shared.typography.paragraph_spacing.max(0.0),
-            );
-            let width_bucket = (shared.avail_width / 16.0).round() as i32;
-            let memo_id = format!("{key_prefix}{}", block_key(id, block.index));
-            let memo_ver = (
-                offset_dep,
-                block_hash,
-                document.syntax().reference_epoch(),
-                (
-                    is_live,
-                    is_read_only,
-                    shared.table_ops_enabled,
-                    is_copied_code,
-                    is_callout_toggled,
-                ),
-                shared.theme_epoch,
-                has_math.then_some((shared.math_epoch, shared.math_num_sig)),
-                has_code.then_some((shared.highlight_epoch, shared.mermaid_epoch)),
-                (shared.glossary_sig, shared.custom_syntax_sig),
-                diag_count,
-                has_find_overlap.then_some(shared.find_sig),
-                has_agent_overlap.then_some((shared.agent_sig, shared.inline_review_gen)),
-                (
-                    scale.to_bits(),
-                    width_bucket,
-                    prev_is_first,
-                    prev_mb.to_bits(),
-                ),
-            );
-            let cur_prev = prev_buf_end;
-            memo(&memo_id, memo_ver, || {
-                let mut dummy_caret = false;
-                render_semantic_block(&ctx, block, cur_prev, &mut dummy_caret, None)
-            })
-        };
+                    render_semantic_block(
+                        &ctx,
+                        block,
+                        cur_prev,
+                        &mut caret_rendered,
+                        if is_focused_pane {
+                            Some(overlays)
+                        } else {
+                            None
+                        },
+                    )
+                }
+            },
+        );
         prev_buf_end = block_upper;
         blocks = blocks.child(block_el);
     }

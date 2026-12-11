@@ -16,7 +16,7 @@ use rune::{Ime, Key, KeyEvent, Mods};
 
 use crate::layout_audit::{audit_runtime, settle_math_and_layout};
 use crate::rich_islands::{block_math_body_text, inline_math_spans};
-use crate::state::{MAIN_WINDOW_KEY, WindowHost as _};
+use crate::state::{MAIN_WINDOW_KEY, WindowHost as _, WorkbenchRead as _};
 use crate::test_support::{
     MINIMAL_PNG_BYTES, TestRuntime, TestWorkbench, cmd_key, cmd_shift_key, platform_primary_mods,
     shift_key, shortcut_shift_key,

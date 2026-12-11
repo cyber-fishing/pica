@@ -335,80 +335,71 @@ pub(super) fn leaf_display(
                     | RunStyle::HTML
                     | RunStyle::SYNTAX
                     | RunStyle::FOOTNOTE_REF;
-                if run.style.contains(RunStyle::TERM_REF) && !run.style.intersects(skip_style) {
-                    let canonical_term = gl
-                        .term_ref_at(run.range.start)
-                        .map_or(run.text.as_str(), |occ| occ.term.as_str());
-                    let resolved = gl.lookup(canonical_term).map(|(_, e)| e.clone());
-                    let fallback;
-                    let entry = match resolved.as_ref() {
-                        Some(found) => found,
-                        None => {
-                            fallback = pica_markdown::GlossaryEntry::simple(
-                                canonical_term.to_owned(),
-                                String::new(),
-                                pica_markdown::GlossarySource::Document,
-                                None,
+                if !run.style.intersects(skip_style) {
+                    let mut push_glossary_hit =
+                        |s_off: usize,
+                         e_off: usize,
+                         entry: &pica_markdown::GlossaryEntry,
+                         alpha_mastered: f32,
+                         alpha_active: f32| {
+                            let underline_color = if entry.mastered {
+                                theme.muted.alpha(alpha_mastered)
+                            } else {
+                                theme.accent.alpha(alpha_active)
+                            };
+                            spans.push(Span::new(s_off, e_off).underline(underline_color));
+                            let anchor = format!(
+                                "{key_pfx}glossary-term-b{blk_idx}-l{}-{glossary_hit_counter}",
+                                leaf.index
                             );
-                            &fallback
-                        }
-                    };
-                    let underline_color = if entry.mastered {
-                        theme.muted.alpha(0.45)
+                            glossary_hit_counter += 1;
+                            let wkey_cb = wkey.to_owned();
+                            let (tw, th, trigger) =
+                                crate::definitions::glossary_trigger_widget::<WorkbenchState>(
+                                    anchor,
+                                    entry,
+                                    host_font_sz,
+                                    theme,
+                                    move |s, pop, _| {
+                                        open_definition_popover(s, &wkey_cb, doc_id, pop);
+                                    },
+                                );
+                            inline_widgets.push((e_off, tw, th, th * 0.85, trigger));
+                        };
+                    if run.style.contains(RunStyle::TERM_REF) {
+                        let canonical_term = gl
+                            .term_ref_at(run.range.start)
+                            .map_or(run.text.as_str(), |occ| occ.term.as_str());
+                        let resolved = gl.lookup(canonical_term).map(|(_, e)| e.clone());
+                        let fallback;
+                        let entry = match resolved.as_ref() {
+                            Some(found) => found,
+                            None => {
+                                fallback = pica_markdown::GlossaryEntry::simple(
+                                    canonical_term.to_owned(),
+                                    String::new(),
+                                    pica_markdown::GlossarySource::Document,
+                                    None,
+                                );
+                                &fallback
+                            }
+                        };
+                        push_glossary_hit(start, end, entry, 0.45, 0.55);
                     } else {
-                        theme.accent.alpha(0.55)
-                    };
-                    spans.push(Span::new(start, end).underline(underline_color));
-                    let anchor = format!(
-                        "{key_pfx}glossary-term-b{blk_idx}-l{}-{glossary_hit_counter}",
-                        leaf.index
-                    );
-                    glossary_hit_counter += 1;
-                    let wkey_cb = wkey.to_owned();
-                    let (tw, th, trigger) =
-                        crate::definitions::glossary_trigger_widget::<WorkbenchState>(
-                            anchor,
-                            entry,
-                            host_font_sz,
-                            theme,
-                            move |s, pop, _| {
-                                open_definition_popover(s, &wkey_cb, doc_id, pop);
-                            },
-                        );
-                    inline_widgets.push((end, tw, th, th * 0.85, trigger));
-                } else if !run.style.intersects(skip_style) {
-                    for m in gl.find_term_matches(&run.text) {
-                        let term_src = BufferOffset::new(run.range.start.get() + m.start)
-                            ..BufferOffset::new(run.range.start.get() + m.end);
-                        let Some(mapped) = map_buf_range(&term_src, &content) else {
-                            continue;
-                        };
-                        let s_off = mapped.start;
-                        let e_off = mapped.end;
-                        let entry = &gl.entries[m.entry_index];
-                        let underline_color = if entry.mastered {
-                            theme.muted.alpha(0.42)
-                        } else {
-                            theme.accent.alpha(0.52)
-                        };
-                        spans.push(Span::new(s_off, e_off).underline(underline_color));
-                        let anchor = format!(
-                            "{key_pfx}glossary-term-b{blk_idx}-l{}-{glossary_hit_counter}",
-                            leaf.index
-                        );
-                        glossary_hit_counter += 1;
-                        let wkey_cb = wkey.to_owned();
-                        let (tw, th, trigger) =
-                            crate::definitions::glossary_trigger_widget::<WorkbenchState>(
-                                anchor,
-                                entry,
-                                host_font_sz,
-                                theme,
-                                move |s, pop, _| {
-                                    open_definition_popover(s, &wkey_cb, doc_id, pop);
-                                },
+                        for m in gl.find_term_matches(&run.text) {
+                            let term_src = BufferOffset::new(run.range.start.get() + m.start)
+                                ..BufferOffset::new(run.range.start.get() + m.end);
+                            let Some(mapped) = map_buf_range(&term_src, &content) else {
+                                continue;
+                            };
+                            push_glossary_hit(
+                                mapped.start,
+                                mapped.end,
+                                &gl.entries[m.entry_index],
+                                0.42,
+                                0.52,
                             );
-                        inline_widgets.push((e_off, tw, th, th * 0.85, trigger));
+                        }
                     }
                 }
             }
@@ -576,39 +567,7 @@ pub(super) fn collect_math_block_numbers(
     map
 }
 
-pub(super) fn extract_latex_tag(raw: &str) -> Option<String> {
-    let mut tags = Vec::new();
-    let mut cursor = 0_usize;
-    while cursor < raw.len() {
-        let slice = &raw[cursor..];
-        let next_tag = match (slice.find("\\tag*{"), slice.find("\\tag{")) {
-            (Some(a), Some(b)) if a < b => Some((true, a, "\\tag*{".len())),
-            (Some(a), None) => Some((true, a, "\\tag*{".len())),
-            (_, Some(b)) => Some((false, b, "\\tag{".len())),
-            (None, None) => None,
-        };
-        let Some((starred, rel, prefix_len)) = next_tag else {
-            break;
-        };
-        let inner_start = cursor + rel + prefix_len;
-        let Some(rest) = raw.get(inner_start..) else {
-            break;
-        };
-        let Some(close) = rest.find('}') else {
-            break;
-        };
-        let inner = rest[..close].trim();
-        if !inner.is_empty() {
-            if starred {
-                tags.push(inner.to_owned());
-            } else {
-                tags.push(format!("({inner})"));
-            }
-        }
-        cursor = inner_start + close + 1;
-    }
-    (!tags.is_empty()).then(|| tags.join(", "))
-}
+pub(super) use crate::rich_islands::math::extract_latex_tag;
 
 /// Formats right-aligned tabular line numbers for a code block or Source leaf.
 #[allow(clippy::too_many_arguments)]
@@ -1223,7 +1182,7 @@ pub(crate) fn caret_slot_with_offset(
     (slot, wrapper)
 }
 
-pub(super) fn leaf_font(
+pub(crate) fn leaf_font(
     leaf: &LeafSnapshot,
     is_live: bool,
     in_quote: bool,

@@ -6,6 +6,7 @@ use rune::{Cx, Env, Mods, Runtime};
 use tempfile::TempDir;
 
 use super::*;
+use crate::state::WorkbenchRead as _;
 use crate::test_support::{
     MINIMAL_PNG_BYTES as PNG_1X1, TestWorkbench, minimal_wav_bytes as wav_bytes, wait_until,
     write_workspace_file,

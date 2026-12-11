@@ -71,12 +71,12 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use self::blocks::commit_image_width_resize;
-use self::blocks::range_touches_reveal;
 pub(crate) use self::blocks::{footnote_ref_node_ranges, group_footnote_ref_runs};
 use self::chrome_tabs::{fast_hash_bytes, surface_tab_view, tab_view};
 use self::launcher::welcome_window_view;
 use self::leaves::collect_math_block_numbers;
 pub(crate) use self::{chrome_tabs::*, document::*, inline_html::*, launcher::*, leaves::*};
+use crate::document::range_touches_reveal;
 
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";

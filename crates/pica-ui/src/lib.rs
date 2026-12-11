@@ -173,46 +173,7 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
                     .get_mut(state::MAIN_WINDOW_KEY)
                     .and_then(|w| w.sub.pending_initial_file.take())
             {
-                let is_md = state
-                    .workspace
-                    .resolve(&relative)
-                    .map(|p| p.is_markdown())
-                    .unwrap_or(false);
-                if is_md {
-                    let id = state.open_markdown(&relative).map_err(|error| {
-                        format!("could not open Markdown document {relative:?}: {error}")
-                    })?;
-                    let default_policy = match state
-                        .windows
-                        .get(state::MAIN_WINDOW_KEY)
-                        .map(|w| {
-                            w.settings_panel
-                                .applied_settings()
-                                .editor
-                                .default_markdown_view
-                        })
-                        .unwrap_or_default()
-                    {
-                        pica_settings::MarkdownViewMode::Live => {
-                            pica_editor::ProjectionPolicy::LiveWysiwyg
-                        }
-                        pica_settings::MarkdownViewMode::Source => {
-                            pica_editor::ProjectionPolicy::RawSource
-                        }
-                        pica_settings::MarkdownViewMode::Reading => {
-                            pica_editor::ProjectionPolicy::Reading
-                        }
-                    };
-                    use state::WindowHost as _;
-                    let _ = state.route(state::MAIN_WINDOW_KEY, |w| {
-                        w.set_projection(default_policy);
-                        if let Some(pane) = w.window.sub.dock.active_mut() {
-                            pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
-                        }
-                    });
-                } else if let Some(w) = state.windows.get_mut(state::MAIN_WINDOW_KEY) {
-                    w.sub.pending_initial_file = Some(relative);
-                }
+                open_initial_file_headless(&mut state, relative)?;
             }
             state
         }
@@ -234,46 +195,7 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
                         w.sub.pending_initial_file = Some(relative);
                     }
                 } else {
-                    let is_md = state
-                        .workspace
-                        .resolve(&relative)
-                        .map(|p| p.is_markdown())
-                        .unwrap_or(false);
-                    if is_md {
-                        let id = state.open_markdown(&relative).map_err(|error| {
-                            format!("could not open Markdown document {relative:?}: {error}")
-                        })?;
-                        let default_policy = match state
-                            .windows
-                            .get(state::MAIN_WINDOW_KEY)
-                            .map(|w| {
-                                w.settings_panel
-                                    .applied_settings()
-                                    .editor
-                                    .default_markdown_view
-                            })
-                            .unwrap_or_default()
-                        {
-                            pica_settings::MarkdownViewMode::Live => {
-                                pica_editor::ProjectionPolicy::LiveWysiwyg
-                            }
-                            pica_settings::MarkdownViewMode::Source => {
-                                pica_editor::ProjectionPolicy::RawSource
-                            }
-                            pica_settings::MarkdownViewMode::Reading => {
-                                pica_editor::ProjectionPolicy::Reading
-                            }
-                        };
-                        use state::WindowHost as _;
-                        let _ = state.route(state::MAIN_WINDOW_KEY, |w| {
-                            w.set_projection(default_policy);
-                            if let Some(pane) = w.window.sub.dock.active_mut() {
-                                pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
-                            }
-                        });
-                    } else if let Some(w) = state.windows.get_mut(state::MAIN_WINDOW_KEY) {
-                        w.sub.pending_initial_file = Some(relative);
-                    }
+                    open_initial_file_headless(&mut state, relative)?;
                 }
             }
             state
@@ -283,6 +205,47 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
         .args(launch.rune_args)
         .try_run()
         .map_err(|error| format!("Pica could not start or continue running: {error}"))
+}
+
+fn open_initial_file_headless(
+    state: &mut state::WorkbenchState,
+    relative: String,
+) -> Result<(), String> {
+    let is_md = state
+        .workspace
+        .resolve(&relative)
+        .map(|p| p.is_markdown())
+        .unwrap_or(false);
+    if is_md {
+        let id = state
+            .open_markdown(&relative)
+            .map_err(|error| format!("could not open Markdown document {relative:?}: {error}"))?;
+        let default_policy = match state
+            .windows
+            .get(state::MAIN_WINDOW_KEY)
+            .map(|w| {
+                w.settings_panel
+                    .applied_settings()
+                    .editor
+                    .default_markdown_view
+            })
+            .unwrap_or_default()
+        {
+            pica_settings::MarkdownViewMode::Live => pica_editor::ProjectionPolicy::LiveWysiwyg,
+            pica_settings::MarkdownViewMode::Source => pica_editor::ProjectionPolicy::RawSource,
+            pica_settings::MarkdownViewMode::Reading => pica_editor::ProjectionPolicy::Reading,
+        };
+        use state::WindowHost as _;
+        let _ = state.route(state::MAIN_WINDOW_KEY, |w| {
+            w.set_projection(default_policy);
+            if let Some(pane) = w.window.sub.dock.active_mut() {
+                pane.open_tab(crate::dock::PaneTab::Document(id), false, None);
+            }
+        });
+    } else if let Some(w) = state.windows.get_mut(state::MAIN_WINDOW_KEY) {
+        w.sub.pending_initial_file = Some(relative);
+    }
+    Ok(())
 }
 
 fn resolve_launch_target(launch: &Launch) -> Result<LaunchTarget, String> {

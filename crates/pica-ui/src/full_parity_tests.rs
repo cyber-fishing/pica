@@ -11,7 +11,7 @@ use pica_workbench::plugins::ids as plugin_ids;
 use rune::{Key, KeyEvent, Mods};
 use tempfile::TempDir;
 
-use crate::state::{MAIN_WINDOW_KEY, WorkbenchState};
+use crate::state::{MAIN_WINDOW_KEY, WorkbenchRead as _, WorkbenchState};
 use crate::status_chrome::{STATUS_PROBLEMS_KEY, STATUS_REVIEW_KEY};
 use crate::test_support::{
     FRAME_DT, MINIMAL_PDF_BYTES, MINIMAL_PNG_BYTES, TestRuntime, TestWorkbench,

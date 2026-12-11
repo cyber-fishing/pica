@@ -78,16 +78,16 @@ fn close_selects_neighbours_and_releases_only_removed_documents() {
     let third = state.open_markdown("third.md").unwrap();
 
     assert!(state.activate(second));
-    assert_eq!(state.close(second).unwrap(), Some(third));
+    assert_eq!(state.main().close(second).unwrap(), Some(third));
     assert_eq!(state.tabs().tabs(), &[first, third]);
     assert!(state.workspace().document(first).is_some());
     assert!(state.workspace().document(second).is_none());
     assert!(state.workspace().document(third).is_some());
 
-    assert_eq!(state.close(third).unwrap(), Some(first));
-    assert_eq!(state.close(third).unwrap(), Some(first));
+    assert_eq!(state.main().close(third).unwrap(), Some(first));
+    assert_eq!(state.main().close(third).unwrap(), Some(first));
     assert!(state.workspace().document(first).is_some());
-    assert_eq!(state.close(first).unwrap(), None);
+    assert_eq!(state.main().close(first).unwrap(), None);
     assert!(state.tabs().is_empty());
     assert!(state.workspace().document(first).is_none());
 }
@@ -100,7 +100,7 @@ fn closing_a_non_active_tab_keeps_the_active_document() {
     let first = state.open_markdown("first.md").unwrap();
     let second = state.open_markdown("second.md").unwrap();
 
-    assert_eq!(state.close(first).unwrap(), Some(second));
+    assert_eq!(state.main().close(first).unwrap(), Some(second));
     assert_eq!(state.active_document(), Some(second));
     assert_eq!(state.tabs().tabs(), &[second]);
     assert!(state.workspace().document(first).is_none());
@@ -115,17 +115,17 @@ fn insertion_enter_and_both_deletions_edit_the_real_session() {
     assert_eq!(state.projection(), Some(ProjectionPolicy::RawSource));
     assert!(!state.insert_text(""));
     assert!(state.insert_text("a"));
-    assert!(state.enter());
+    assert!(state.main().enter());
     assert!(state.insert_text("bc"));
     assert_eq!(state.document_text(id).as_deref(), Some("a\nbc"));
-    assert!(state.backspace());
+    assert!(state.main().backspace());
     assert_eq!(state.document_text(id).as_deref(), Some("a\nb"));
-    assert!(state.move_caret(Direction::Left, false));
-    assert!(state.delete_forward());
+    assert!(state.main().move_caret(Direction::Left, false));
+    assert!(state.main().delete_forward());
     assert_eq!(state.document_text(id).as_deref(), Some("a\n"));
-    assert!(state.backspace());
+    assert!(state.main().backspace());
     assert_eq!(state.document_text(id).as_deref(), Some("a"));
-    assert!(!state.delete_forward());
+    assert!(!state.main().delete_forward());
     assert!(state.is_dirty());
     assert_ne!(state.document_revision(id), Some(Revision::default()));
 }
@@ -141,7 +141,7 @@ fn cjk_and_emoji_move_and_select_by_grapheme() {
     let id = state.open_markdown("graphemes.md").unwrap();
     let mut ends = Vec::new();
     for _ in 0..4 {
-        assert!(state.move_caret(Direction::Right, true));
+        assert!(state.main().move_caret(Direction::Right, true));
         let (_, pane) = state.document_and_pane(id).unwrap();
         ends.push(pane.selections().primary().head.get());
     }
@@ -150,8 +150,8 @@ fn cjk_and_emoji_move_and_select_by_grapheme() {
         state.selected_text().as_deref(),
         Some("中👨\u{200d}👩\u{200d}👧\u{200d}👦e\u{301}🙂")
     );
-    assert!(!state.move_caret(Direction::Right, true));
-    assert!(state.move_caret(Direction::Left, false));
+    assert!(!state.main().move_caret(Direction::Right, true));
+    assert!(state.main().move_caret(Direction::Left, false));
     assert_eq!(state.selected_text(), None);
     assert!(
         state
@@ -159,7 +159,7 @@ fn cjk_and_emoji_move_and_select_by_grapheme() {
             .select_buffer_range(BufferOffset::new(28)..BufferOffset::new(35), false,)
     );
     assert_eq!(state.selected_text().as_deref(), Some("e\u{301}🙂"));
-    assert!(state.backspace());
+    assert!(state.main().backspace());
     assert_eq!(
         state.document_text(id).as_deref(),
         Some("中👨\u{200d}👩\u{200d}👧\u{200d}👦")
@@ -177,14 +177,14 @@ fn selection_and_cut_use_core_commands() {
     write(&temp, "cut.md", "你好🙂");
     let id = state.open_markdown("cut.md").unwrap();
     assert_eq!(state.selected_text(), None);
-    assert!(!state.cut_selection());
+    assert!(!state.main().cut_selection());
     assert!(
         state
             .main()
             .select_buffer_range(BufferOffset::new(3)..BufferOffset::new(10), false,)
     );
     assert_eq!(state.selected_text().as_deref(), Some("好🙂"));
-    assert!(state.cut_selection());
+    assert!(state.main().cut_selection());
     assert_eq!(state.document_text(id).as_deref(), Some("你"));
     assert!(state.select_all());
     assert_eq!(state.selected_text().as_deref(), Some("你"));
@@ -197,8 +197,8 @@ fn crlf_is_preserved_by_enter_and_atomic_save() {
     let (temp, mut state) = workspace();
     write(&temp, "windows.md", "前\r\n后\r\n");
     let id = state.open_markdown("windows.md").unwrap();
-    assert!(state.move_caret(Direction::Right, false));
-    assert!(state.enter());
+    assert!(state.main().move_caret(Direction::Right, false));
+    assert!(state.main().enter());
     assert_eq!(state.document_text(id).as_deref(), Some("前\r\n\r\n后\r\n"));
     state.save_active().unwrap();
     assert!(!state.document_is_dirty(id).unwrap());
@@ -211,7 +211,7 @@ fn crlf_is_preserved_by_enter_and_atomic_save() {
         "前\r\n\r\n后\r\n"
     );
     assert_eq!(state.status(), Some("Saved windows.md"));
-    state.clear_status();
+    state.main().clear_status();
     assert_eq!(state.status(), None);
 }
 
@@ -224,10 +224,10 @@ fn undo_and_redo_are_bound_to_the_active_session() {
     assert!(state.insert_text("first"));
     assert!(state.undo());
     assert_eq!(state.document_text(id).as_deref(), Some(""));
-    assert!(state.redo());
+    assert!(state.main().redo());
     assert_eq!(state.document_text(id).as_deref(), Some("first"));
     assert!(state.undo());
-    assert!(state.redo());
+    assert!(state.main().redo());
     assert_eq!(state.document_text(id).as_deref(), Some("first"));
 }
 
@@ -240,7 +240,7 @@ fn every_tab_has_an_independent_pane_selection_and_projection() {
     assert!(state.select_all());
     assert!(state.set_projection(ProjectionPolicy::LiveWysiwyg));
     let second = state.open_markdown("second.md").unwrap();
-    assert!(state.move_caret(Direction::Right, false));
+    assert!(state.main().move_caret(Direction::Right, false));
     assert!(state.insert_text("S"));
     assert_eq!(state.document_text(second).as_deref(), Some("sSecond"));
     assert_eq!(state.document_text(first).as_deref(), Some("first🙂"));
@@ -289,7 +289,7 @@ fn save_failure_preserves_dirty_text_and_reports_the_error() {
     );
     assert!(state.is_dirty());
     assert_eq!(state.document_text(id).as_deref(), Some("draftsaved"));
-    assert!(state.close(id).is_err());
+    assert!(state.main().close(id).is_err());
 }
 
 #[test]
@@ -298,7 +298,7 @@ fn dirty_close_is_refused_until_save() {
     write(&temp, "dirty.md", "saved");
     let id = state.open_markdown("dirty.md").unwrap();
     assert!(state.insert_text("draft"));
-    let error = state.close(id).unwrap_err();
+    let error = state.main().close(id).unwrap_err();
     assert!(matches!(
         error,
         WorkbenchError::UnsavedChanges { ref path } if path.as_str() == "dirty.md"
@@ -321,7 +321,7 @@ fn dirty_close_is_refused_until_save() {
     );
     state.save_active().unwrap();
     assert_eq!(state.status(), Some("Saved dirty.md"));
-    assert_eq!(state.close(id).unwrap(), None);
+    assert_eq!(state.main().close(id).unwrap(), None);
     assert!(state.workspace().document(id).is_none());
     assert!(state.tabs().tabs().is_empty());
     assert_eq!(state.status(), None);
@@ -340,7 +340,7 @@ fn ime_preedit_does_not_mutate_rope_and_commit_happens_once() {
             .main()
             .select_buffer_range(BufferOffset::new(3)..BufferOffset::new(7), false,)
     );
-    state.ime_preedit("好".to_owned());
+    state.main().ime_preedit("好".to_owned());
     assert_eq!(state.composition_text(), Some("好"));
     assert_eq!(state.document_text(id).as_deref(), Some("你🙂"));
     assert_eq!(state.document_revision(id), Some(original));
@@ -350,17 +350,17 @@ fn ime_preedit_does_not_mutate_rope_and_commit_happens_once() {
         pane.marked_range(),
         Some(BufferOffset::new(3)..BufferOffset::new(7))
     );
-    state.ime_preedit("好的".to_owned());
+    state.main().ime_preedit("好的".to_owned());
     assert_eq!(state.composition_text(), Some("好的"));
     assert_eq!(state.document_revision(id), Some(original));
-    assert!(!state.enter());
-    assert!(!state.backspace());
-    assert!(!state.delete_forward());
-    assert!(state.ime_commit("好🙂".to_owned()));
+    assert!(!state.main().enter());
+    assert!(!state.main().backspace());
+    assert!(!state.main().delete_forward());
+    assert!(state.main().ime_commit("好🙂".to_owned()));
     assert_eq!(state.document_text(id).as_deref(), Some("你好🙂"));
     assert_eq!(state.composition_text(), None);
     assert_eq!(state.document_and_pane(id).unwrap().1.marked_range(), None);
-    assert!(!state.ime_commit(String::new()));
+    assert!(!state.main().ime_commit(String::new()));
     assert_eq!(state.document_text(id).as_deref(), Some("你好🙂"));
 }
 
@@ -372,7 +372,7 @@ fn composition_is_isolated_and_cancelled_by_tab_changes_and_close() {
     let first = state.open_markdown("first.md").unwrap();
     let second = state.open_markdown("second.md").unwrap();
     assert!(state.activate(first));
-    state.ime_preedit("一".to_owned());
+    state.main().ime_preedit("一".to_owned());
     assert!(state.activate(second));
     assert_eq!(state.composition_text(), None);
     assert_eq!(
@@ -393,8 +393,8 @@ fn composition_is_isolated_and_cancelled_by_tab_changes_and_close() {
             .marked_range(),
         None
     );
-    state.ime_preedit("二".to_owned());
-    state.ime_preedit(String::new());
+    state.main().ime_preedit("二".to_owned());
+    state.main().ime_preedit(String::new());
     assert_eq!(state.composition_text(), None);
     assert_eq!(
         state
@@ -406,8 +406,8 @@ fn composition_is_isolated_and_cancelled_by_tab_changes_and_close() {
         None
     );
     assert_eq!(state.document_text(second).as_deref(), Some("second"));
-    state.ime_preedit("三".to_owned());
-    assert_eq!(state.close(second).unwrap(), Some(first));
+    state.main().ime_preedit("三".to_owned());
+    assert_eq!(state.main().close(second).unwrap(), Some(first));
     assert_eq!(state.composition_text(), None);
     assert_eq!(state.document_text(second), None);
 }
@@ -530,7 +530,7 @@ fn ime_preedit_freezes_smart_pair_wrap_and_skip_over_across_modes() {
 
         // Active CJK preedit establishes `marked_range = 1..1`: calling `smart_insert_text("(")`
         // must NOT prematurely cancel marked_range before core's composition guard runs.
-        state.ime_preedit("か".to_owned());
+        state.main().ime_preedit("か".to_owned());
         assert_eq!(
             state.document_and_pane(id).unwrap().1.marked_range(),
             Some(BufferOffset::new(1)..BufferOffset::new(1))
@@ -546,7 +546,7 @@ fn ime_preedit_freezes_smart_pair_wrap_and_skip_over_across_modes() {
 
         // Closing delimiter during active preedit must NOT skip over; inserts literal `)`.
         let _ = state.select_buffer_range(BufferOffset::new(2)..BufferOffset::new(2), false);
-        state.ime_preedit("日本語🙂".to_owned());
+        state.main().ime_preedit("日本語🙂".to_owned());
         assert!(state.test_main().smart_insert_text(")"));
         assert_eq!(
             state.document_text(id).as_deref(),
@@ -561,7 +561,7 @@ fn ime_preedit_freezes_smart_pair_wrap_and_skip_over_across_modes() {
         assert!(state.select_buffer_range(BufferOffset::ZERO..end, false));
         assert!(state.insert_text("word"));
         assert!(state.select_buffer_range(BufferOffset::ZERO..BufferOffset::new(4), false));
-        state.ime_preedit("漢".to_owned());
+        state.main().ime_preedit("漢".to_owned());
         assert!(state.test_main().smart_insert_text("*"));
         assert_eq!(
             state.document_text(id).as_deref(),
@@ -604,7 +604,7 @@ fn ime_preedit_freezes_smart_pair_wrap_and_skip_over_across_modes() {
     let id = state.open_markdown("ro.md").unwrap();
     state.set_projection(ProjectionPolicy::Reading);
     assert!(state.select_buffer_range(BufferOffset::new(1)..BufferOffset::new(1), false));
-    state.ime_preedit("か".to_owned());
+    state.main().ime_preedit("か".to_owned());
     assert_eq!(state.composition_text(), None);
     assert!(!state.test_main().smart_insert_text("("));
     assert_eq!(state.document_text(id).as_deref(), Some("()"));

@@ -1883,42 +1883,85 @@ pub(crate) fn block_math_element_styled(
     block_math_element_styled_numbered(store, source, theme, sheet, scale, None, None, None)
 }
 
+/// Finds the next balanced `\tag{...}` or `\tag*{...}` directive in `slice`,
+/// returning `(start, end, starred, trimmed_label)`.
+fn next_latex_tag(slice: &str) -> Option<(usize, usize, bool, &str)> {
+    let (starred, start, prefix_len) = match (slice.find("\\tag*{"), slice.find("\\tag{")) {
+        (Some(a), Some(b)) if a < b => (true, a, "\\tag*{".len()),
+        (Some(a), None) => (true, a, "\\tag*{".len()),
+        (_, Some(b)) => (false, b, "\\tag{".len()),
+        (None, None) => return None,
+    };
+    let inner_start = start + prefix_len;
+    let rest = slice.get(inner_start..)?;
+    let close = rest.find('}')?;
+    Some((
+        start,
+        inner_start + close + 1,
+        starred,
+        rest[..close].trim(),
+    ))
+}
+
+/// Extracts all explicit `\tag{...}` / `\tag*{...}` equation labels from
+/// display-math TeX in document order, formatted as `(label)` / `label`
+/// joined by `", "`.
+#[must_use]
+pub(crate) fn extract_latex_tag(raw: &str) -> Option<String> {
+    let mut tags = Vec::new();
+    let mut cursor = 0_usize;
+    while let Some(slice) = raw.get(cursor..)
+        && let Some((_, end, starred, inner)) = next_latex_tag(slice)
+    {
+        if !inner.is_empty() {
+            if starred {
+                tags.push(inner.to_owned());
+            } else {
+                tags.push(format!("({inner})"));
+            }
+        }
+        cursor += end;
+    }
+    (!tags.is_empty()).then(|| tags.join(", "))
+}
+
 /// Strips all explicit `\tag{...}` and `\tag*{...}` directives from display-math
 /// TeX before sending it to RaTeX when Pica renders the right-aligned equation
 /// tag slot itself (prevents RaTeX from printing duplicate or unparsed tags).
 #[must_use]
 pub(crate) fn strip_latex_tag(source: &str) -> std::borrow::Cow<'_, str> {
-    if !source.contains("\\tag{") && !source.contains("\\tag*{") {
+    if next_latex_tag(source).is_none() {
         return std::borrow::Cow::Borrowed(source);
     }
-    let mut current = source.to_owned();
-    loop {
-        let next_tag = match (current.find("\\tag*{"), current.find("\\tag{")) {
-            (Some(a), Some(b)) if a < b => Some((a, "\\tag*{".len())),
-            (Some(a), None) => Some((a, "\\tag*{".len())),
-            (_, Some(b)) => Some((b, "\\tag{".len())),
-            (None, None) => None,
+    let mut out = String::with_capacity(source.len());
+    let mut cursor = 0_usize;
+    while let Some(slice) = source.get(cursor..)
+        && let Some((start, end, _, _)) = next_latex_tag(slice)
+    {
+        let before = slice[..start].trim_end_matches([' ', '\t']);
+        let before = if cursor == 0 {
+            before
+        } else {
+            before.trim_start_matches([' ', '\t'])
         };
-        let Some((start, prefix_len)) = next_tag else {
-            break;
-        };
-        let rest = &current[start + prefix_len..];
-        let Some(close) = rest.find('}') else {
-            break;
-        };
-        let end = start + prefix_len + close + 1;
-        let mut out = String::with_capacity(current.len());
-        out.push_str(current[..start].trim_end_matches([' ', '\t']));
-        let tail = current[end..].trim_start_matches([' ', '\t']);
+        if !before.is_empty() {
+            if !out.is_empty() && !out.ends_with('\n') && !before.starts_with('\n') {
+                out.push(' ');
+            }
+            out.push_str(before);
+        }
+        cursor += end;
+    }
+    if let Some(tail) = source.get(cursor..) {
+        let tail = tail.trim_start_matches([' ', '\t']);
         if !tail.is_empty() {
             if !out.is_empty() && !out.ends_with('\n') && !tail.starts_with('\n') {
                 out.push(' ');
             }
             out.push_str(tail);
         }
-        current = out;
     }
-    std::borrow::Cow::Owned(current)
+    std::borrow::Cow::Owned(out)
 }
 
 /// Renders a display (`$$ ... $$`) math block with an optional right-aligned

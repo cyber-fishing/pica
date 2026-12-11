@@ -377,7 +377,7 @@ fn classify_pick(picks: &[Picked]) -> PickOutcome {
     PickOutcome::Opaque
 }
 
-fn axis_dist(p: f32, start: f32, len: f32) -> f32 {
+pub(crate) fn axis_dist(p: f32, start: f32, len: f32) -> f32 {
     if p < start {
         start - p
     } else if p > start + len {
@@ -625,13 +625,7 @@ enum LeafHit {
 /// Returns `true` when `key` belongs to an interactive widget or floating
 /// overlay sitting above a document leaf that owns its own pointer clicks.
 fn is_opaque_above_leaf(key: &str) -> bool {
-    let base = key
-        .strip_prefix("pane-")
-        .and_then(|rest| {
-            let (digits, tail) = rest.split_once('-')?;
-            (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(tail)
-        })
-        .unwrap_or(key);
+    let (_, base) = split_pane_prefix(key);
     base.starts_with("inline-math-")
         || base.starts_with("heading-level-")
         || base.starts_with("source-line-gutter-")
@@ -726,13 +720,7 @@ fn resolve_ready_inline_math<S: WindowHost>(
         view.window.pointer_reveal_frozen.as_deref(),
     );
     if let LeafHit::Range { range, .. } = leaf_hit
-        && reveal.iter().any(|r| {
-            if r.start == r.end {
-                r.start >= range.start && r.start <= range.end
-            } else {
-                r.start < range.end && r.end > range.start
-            }
-        })
+        && crate::document::range_touches_reveal(range, &reveal)
     {
         return Vec::new();
     }
@@ -780,32 +768,16 @@ pub(crate) fn omitted_inline_spans_for_leaf<S: WindowHost>(
     if !policy.is_rendered() {
         return Vec::new();
     }
-    let span_revealed = |span: &Range<BufferOffset>| -> bool {
-        reveal.iter().any(|r| {
-            if r.start == r.end {
-                r.start >= span.start && r.start <= span.end
-            } else {
-                r.start < span.end && r.end > span.start
-            }
-        })
-    };
     let mut replaced: Vec<Range<BufferOffset>> = if math_enabled {
-        let raw_runs: Vec<pica_editor::Run> = leaf
-            .runs
-            .iter()
-            .map(|r| pica_editor::Run {
-                range: r.range.clone(),
-                style: r.style,
-                class: r.class,
-                link: r.link.clone(),
-            })
-            .collect();
+        let raw_runs = leaf.to_editor_runs();
         let math_size = sheet.inline_math_size(&leaf.kind);
         let math_color = sheet.block_for_leaf(&leaf.kind).color;
         inline_math_spans(document.text(), &raw_runs)
             .into_iter()
             .filter_map(|sp| {
-                if !policy.is_read_only() && span_revealed(&sp.range) {
+                if !policy.is_read_only()
+                    && crate::document::range_touches_reveal(&sp.range, reveal)
+                {
                     return None;
                 }
                 // Single-line inline math uses Rune's native `El::inline_image`
@@ -838,7 +810,7 @@ pub(crate) fn omitted_inline_spans_for_leaf<S: WindowHost>(
             &leaf.range,
         );
         for (fn_range, _) in crate::view::group_footnote_ref_runs(&leaf.runs, &cst_fn_ranges) {
-            if policy.is_read_only() || !span_revealed(&fn_range) {
+            if policy.is_read_only() || !crate::document::range_touches_reveal(&fn_range, reveal) {
                 replaced.push(fn_range);
             }
         }
@@ -1195,13 +1167,7 @@ fn link_target_at(window: &WindowViewMut<'_>, hit: BufferOffset) -> Option<Strin
 /// offset-invariant indexed keys (`[pane-N-]leaf-b{block}-{leaf}`) and
 /// range-clipped keys (`[pane-N-]leaf-{start}-{end}-{index}`).
 fn parse_leaf_key(key: &str) -> Option<LeafHit> {
-    let base = key
-        .strip_prefix("pane-")
-        .and_then(|rest| {
-            let (digits, tail) = rest.split_once('-')?;
-            (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(tail)
-        })
-        .unwrap_or(key);
+    let (_, base) = split_pane_prefix(key);
     if base == crate::view::TRAILING_CARET_KEY {
         return Some(LeafHit::Trailing);
     }

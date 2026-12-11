@@ -118,6 +118,21 @@ pub struct LeafSnapshot {
 }
 
 impl LeafSnapshot {
+    /// Converts this leaf's owned [`TextRun`]s into `pica_editor::Run` records
+    /// for table and inline-math scanners.
+    #[must_use]
+    pub(crate) fn to_editor_runs(&self) -> Vec<pica_editor::Run> {
+        self.runs
+            .iter()
+            .map(|r| pica_editor::Run {
+                range: r.range.clone(),
+                style: r.style,
+                class: r.class,
+                link: r.link.clone(),
+            })
+            .collect()
+    }
+
     /// Concatenates this leaf's visible runs; see
     /// [`DocumentSnapshot::visible_text`] for line-ending semantics.
     #[cfg(test)]
@@ -374,21 +389,14 @@ pub(crate) fn update_snapshot_for_reveal(
     new_reveal: &[Range<BufferOffset>],
     primary_caret: BufferOffset,
 ) -> (DocumentSnapshot, usize) {
-    let touches = |range: &Range<BufferOffset>, list: &[Range<BufferOffset>]| -> bool {
-        list.iter().any(|r| {
-            if r.is_empty() {
-                r.start >= range.start && r.start <= range.end
-            } else {
-                r.start < range.end && r.end > range.start
-            }
-        })
-    };
     let mut rebuilt = 0usize;
     let mut blocks = prev.blocks.clone();
     for (index, slot) in blocks.iter_mut().enumerate() {
         let range = &slot.range;
         let is_oversized = slot.oversized_bytes.is_some();
-        if (is_oversized || touches(range, prev_reveal) || touches(range, new_reveal))
+        if (is_oversized
+            || range_touches_reveal(range, prev_reveal)
+            || range_touches_reveal(range, new_reveal))
             && let Some(fresh) =
                 block_snapshot_projected_for_caret(document, projection, index, Some(primary_caret))
         {
@@ -442,6 +450,22 @@ pub(crate) fn range_ends_with_line_ending(text: &Rope, range: &Range<BufferOffse
     }
     let prev = BufferOffset::new(range.end.get() - 1);
     text.is_char_boundary(prev) && matches!(text.slice(prev..range.end).as_ref(), "\n" | "\r")
+}
+
+/// Returns `true` when any active reveal range touches `range` (inclusive of
+/// endpoints for collapsed carets, strict overlap for non-empty selections).
+#[must_use]
+pub(crate) fn range_touches_reveal(
+    range: &Range<BufferOffset>,
+    reveal: &[Range<BufferOffset>],
+) -> bool {
+    reveal.iter().any(|sel| {
+        if sel.is_empty() {
+            sel.start >= range.start && sel.start <= range.end
+        } else {
+            sel.start < range.end && sel.end > range.start
+        }
+    })
 }
 
 /// Returns `true` when any active reveal range touches `leaf_range`, respecting

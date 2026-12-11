@@ -909,18 +909,7 @@ fn build_visual_leaf<S: WindowHost>(
         .containers
         .iter()
         .any(|c| matches!(c, pica_editor::Container::Quote));
-    let line_px = if !is_live {
-        theme.source.line_px()
-    } else {
-        match leaf.kind {
-            pica_editor::LeafKind::Heading { level } => sheet.heading(level).font.line_px(),
-            pica_editor::LeafKind::CodeBlock { .. }
-            | pica_editor::LeafKind::Frontmatter
-            | pica_editor::LeafKind::HtmlBlock => sheet.code_block.font.line_px(),
-            pica_editor::LeafKind::Paragraph if in_quote => sheet.quote.font.line_px(),
-            _ => sheet.paragraph.font.line_px(),
-        }
-    };
+    let line_px = crate::view::leaf_font(leaf, is_live, in_quote, theme, sheet).line_px();
     let omitted = crate::pointer::omitted_inline_spans_for_leaf(
         state,
         document,
@@ -1237,119 +1226,83 @@ fn prepare_visual<S: WindowHost>(
     });
     let block_count = document.syntax().top_level_count();
 
-    let project_leaf = |block_index: usize, leaf: &crate::document::LeafSnapshot| -> VisualLeaf {
-        build_visual_leaf(
-            state,
-            document,
-            id,
-            block_index,
-            block_count,
-            leaf,
-            policy,
-            &reveal,
-            math_enabled,
-            theme,
-            &sheet,
-            scale,
-        )
+    let env = VisualLeafEnv {
+        state,
+        document,
+        id,
+        vp: &vp,
+        block_count,
+        policy,
+        reveal: &reveal,
+        math_enabled,
+        theme,
+        sheet: &sheet,
+        scale,
+        trailing_empty_line,
     };
 
-    let find_prev_leaf = |before_block: usize| -> Option<VisualLeaf> {
-        let mut idx = before_block;
-        while idx > 0 {
-            idx -= 1;
-            if let Some(block) = crate::document::block_snapshot_projected(document, &vp, idx)
-                && let Some(last_leaf) = block.leaves.last()
-            {
-                return Some(project_leaf(block.index, last_leaf));
-            }
-        }
-        None
-    };
-
-    let find_next_leaf = |after_block: usize| -> Option<VisualLeaf> {
-        let mut idx = after_block + 1;
-        while idx < block_count {
-            if let Some(block) = crate::document::block_snapshot_projected(document, &vp, idx)
-                && let Some(first_leaf) = block.leaves.first()
-            {
-                return Some(project_leaf(block.index, first_leaf));
-            }
-            idx += 1;
-        }
-        trailing_empty_line
-            .then(|| build_trailing_visual_leaf(id, block_count, text_end, policy, theme, &sheet))
-    };
-
-    let (leaf, previous, next) = if block_count == 0
-        || (trailing_empty_line && primary.head == text_end)
-    {
-        let trailing = build_trailing_visual_leaf(id, block_count, text_end, policy, theme, &sheet);
-        let prev = find_prev_leaf(block_count);
-        (trailing, prev, None)
-    } else {
-        let Some(caret_block_idx) = document.syntax().top_level_index_at(primary.head) else {
-            return VisualOutcome::Legacy;
-        };
-        let Some(caret_block) = crate::document::block_snapshot_projected_for_caret(
-            document,
-            &vp,
-            caret_block_idx,
-            Some(primary.head),
-        ) else {
-            return VisualOutcome::Legacy;
-        };
-        if caret_block.leaves.is_empty() {
-            return VisualOutcome::Legacy;
-        }
-        // Match the renderer's exact caret-to-leaf assignment (`view/blocks.rs`).
-        let mut prev_buf_end = if caret_block_idx == 0 {
-            BufferOffset::ZERO
+    let (leaf, previous, next) =
+        if block_count == 0 || (trailing_empty_line && primary.head == text_end) {
+            let trailing = env.trailing_leaf();
+            let prev = env.find_neighbour(block_count, true);
+            (trailing, prev, None)
         } else {
-            document
-                .syntax()
-                .top_level_range(caret_block_idx - 1)
-                .map_or(BufferOffset::ZERO, |r| r.end)
-        };
-        let leaf_count = caret_block.leaves.len();
-        let mut caret_leaf_idx = None;
-        for (leaf_idx, candidate) in caret_block.leaves.iter().enumerate() {
-            let leaf_upper = if leaf_idx + 1 == leaf_count {
-                candidate.range.end.max(caret_block.range.end)
-            } else {
-                candidate.range.end
+            let Some(caret_block_idx) = document.syntax().top_level_index_at(primary.head) else {
+                return VisualOutcome::Legacy;
             };
-            let is_final_leaf = leaf_upper == text_end && !trailing_empty_line;
-            if primary.head >= prev_buf_end
-                && (primary.head < leaf_upper || (is_final_leaf && primary.head == leaf_upper))
-            {
-                caret_leaf_idx = Some(leaf_idx);
-                break;
+            let Some(caret_block) = crate::document::block_snapshot_projected_for_caret(
+                document,
+                &vp,
+                caret_block_idx,
+                Some(primary.head),
+            ) else {
+                return VisualOutcome::Legacy;
+            };
+            if caret_block.leaves.is_empty() {
+                return VisualOutcome::Legacy;
             }
-            prev_buf_end = leaf_upper;
-        }
-        let Some(leaf_idx) = caret_leaf_idx else {
-            return VisualOutcome::Legacy;
+            // Match the renderer's exact caret-to-leaf assignment (`view/blocks.rs`).
+            let mut prev_buf_end = if caret_block_idx == 0 {
+                BufferOffset::ZERO
+            } else {
+                document
+                    .syntax()
+                    .top_level_range(caret_block_idx - 1)
+                    .map_or(BufferOffset::ZERO, |r| r.end)
+            };
+            let leaf_count = caret_block.leaves.len();
+            let mut caret_leaf_idx = None;
+            for (leaf_idx, candidate) in caret_block.leaves.iter().enumerate() {
+                let leaf_upper = if leaf_idx + 1 == leaf_count {
+                    candidate.range.end.max(caret_block.range.end)
+                } else {
+                    candidate.range.end
+                };
+                let is_final_leaf = leaf_upper == text_end && !trailing_empty_line;
+                if primary.head >= prev_buf_end
+                    && (primary.head < leaf_upper || (is_final_leaf && primary.head == leaf_upper))
+                {
+                    caret_leaf_idx = Some(leaf_idx);
+                    break;
+                }
+                prev_buf_end = leaf_upper;
+            }
+            let Some(leaf_idx) = caret_leaf_idx else {
+                return VisualOutcome::Legacy;
+            };
+            let current = env.project(caret_block.index, &caret_block.leaves[leaf_idx]);
+            let prev = if leaf_idx > 0 {
+                Some(env.project(caret_block.index, &caret_block.leaves[leaf_idx - 1]))
+            } else {
+                env.find_neighbour(caret_block_idx, true)
+            };
+            let next = if leaf_idx + 1 < leaf_count {
+                Some(env.project(caret_block.index, &caret_block.leaves[leaf_idx + 1]))
+            } else {
+                env.find_neighbour(caret_block_idx, false)
+            };
+            (current, prev, next)
         };
-        let current = project_leaf(caret_block.index, &caret_block.leaves[leaf_idx]);
-        let prev = if leaf_idx > 0 {
-            Some(project_leaf(
-                caret_block.index,
-                &caret_block.leaves[leaf_idx - 1],
-            ))
-        } else {
-            find_prev_leaf(caret_block_idx)
-        };
-        let next = if leaf_idx + 1 < leaf_count {
-            Some(project_leaf(
-                caret_block.index,
-                &caret_block.leaves[leaf_idx + 1],
-            ))
-        } else {
-            find_next_leaf(caret_block_idx)
-        };
-        (current, prev, next)
-    };
 
     let upstream_row_y = view
         .window
@@ -1413,6 +1366,25 @@ fn fence_matches(window: &WindowViewMut<'_>, window_key: &str, prep: &VisualPrep
     primary.head == prep.head && (!prep.extend || primary.anchor == prep.anchor)
 }
 
+/// Validates the async visual-motion fence for the active window, aborting the
+/// in-flight queue entry on mismatch and returning whether the callback may
+/// proceed.
+fn check_fence_or_abort<S: WindowHost>(state: &mut S, prep: &VisualPrep, tx: &Tx) -> bool {
+    let key = S::event_key(tx).to_owned();
+    state
+        .route(&key, |window| {
+            let ok = fence_matches(window, &key, prep);
+            if !ok {
+                window
+                    .window
+                    .visual_motion_queue
+                    .abort_if_matching(prep.flight_gen);
+            }
+            ok
+        })
+        .unwrap_or(false)
+}
+
 /// Queues the rect reads for the caret and every probe candidate. The reads
 /// run in one batch on the next frame; the last one to return resolves the
 /// probe, which runs on the frame after.
@@ -1459,20 +1431,7 @@ fn resolve_geometry<S: WindowHost>(
     geometry: &Geometry,
     tx: &mut Tx,
 ) {
-    let key = S::event_key(tx).to_owned();
-    let still_valid = state
-        .route(&key, |window| {
-            let ok = fence_matches(window, &key, prep);
-            if !ok {
-                window
-                    .window
-                    .visual_motion_queue
-                    .abort_if_matching(prep.flight_gen);
-            }
-            ok
-        })
-        .unwrap_or(false);
-    if !still_valid {
+    if !check_fence_or_abort(state, prep, tx) {
         return;
     }
     let (Some(caret), Some(leaf)) = (geometry.caret, geometry.leaf) else {
@@ -1535,13 +1494,78 @@ fn resolve_geometry<S: WindowHost>(
     dispatch_probe(state, prep, probe, goal_x, tx);
 }
 
-fn horizontal_dist(x: f32, start: f32, width: f32) -> f32 {
-    if x < start {
-        start - x
-    } else if x > start + width {
-        x - (start + width)
-    } else {
-        0.0
+/// Borrowed per-step context shared by `prepare_visual` and `next_seek_neighbour`
+/// when scanning adjacent top-level blocks for a [`VisualLeaf`].
+struct VisualLeafEnv<'a, S: WindowHost> {
+    state: &'a S,
+    document: &'a DocumentSession,
+    id: DocumentId,
+    vp: &'a ViewportProjection,
+    block_count: usize,
+    policy: ProjectionPolicy,
+    reveal: &'a [Range<BufferOffset>],
+    math_enabled: bool,
+    theme: crate::theme::WorkbenchTheme,
+    sheet: &'a crate::layout_engine::DocumentStyleSheet,
+    scale: f32,
+    trailing_empty_line: bool,
+}
+
+impl<S: WindowHost> VisualLeafEnv<'_, S> {
+    fn project(&self, block_index: usize, leaf: &crate::document::LeafSnapshot) -> VisualLeaf {
+        build_visual_leaf(
+            self.state,
+            self.document,
+            self.id,
+            block_index,
+            self.block_count,
+            leaf,
+            self.policy,
+            self.reveal,
+            self.math_enabled,
+            self.theme,
+            self.sheet,
+            self.scale,
+        )
+    }
+
+    fn trailing_leaf(&self) -> VisualLeaf {
+        build_trailing_visual_leaf(
+            self.id,
+            self.block_count,
+            self.document.text().end(),
+            self.policy,
+            self.theme,
+            self.sheet,
+        )
+    }
+
+    fn find_neighbour(&self, anchor_block: usize, up: bool) -> Option<VisualLeaf> {
+        if up {
+            let mut idx = anchor_block;
+            while idx > 0 {
+                idx -= 1;
+                if let Some(block) =
+                    crate::document::block_snapshot_projected(self.document, self.vp, idx)
+                    && let Some(last_leaf) = block.leaves.last()
+                {
+                    return Some(self.project(block.index, last_leaf));
+                }
+            }
+            None
+        } else {
+            let mut idx = anchor_block + 1;
+            while idx < self.block_count {
+                if let Some(block) =
+                    crate::document::block_snapshot_projected(self.document, self.vp, idx)
+                    && let Some(first_leaf) = block.leaves.first()
+                {
+                    return Some(self.project(block.index, first_leaf));
+                }
+                idx += 1;
+            }
+            self.trailing_empty_line.then(|| self.trailing_leaf())
+        }
     }
 }
 
@@ -1556,81 +1580,33 @@ fn next_seek_neighbour<S: WindowHost>(
     let (document, pane) = view.document_and_pane(prep.fence.document)?;
     let policy = prep.fence.projection;
     let text = document.text();
-    let text_end = text.end();
-    let trailing_empty_line = text_end.get() == 0
-        || text
-            .slice(BufferOffset::new(text_end.get() - 1)..text_end)
-            .as_ref()
-            == "\n";
+    let trailing_empty_line = crate::document::has_trailing_empty_line(text, policy);
     let reveal = crate::document::effective_reveal_ranges(pane, policy, None);
     let vp = ViewportProjection::new(text, document.syntax(), policy, &reveal, None);
     let block_count = document.syntax().top_level_count();
-    let applied = view.window.settings_panel.applied_settings();
-    let math_enabled = applied
-        .plugins
-        .enabled(pica_workbench::plugins::ids::MATH_PREVIEW);
-    let theme = crate::settings_host::applied_theme(&view, view.window.last_system_dark.get());
-    let sheet = crate::settings_host::applied_stylesheet(&view, view.window.last_system_dark.get());
+    let math_enabled = view.window.settings_panel.with_applied(|s| {
+        s.plugins
+            .enabled(pica_workbench::plugins::ids::MATH_PREVIEW)
+    });
+    let system_dark = view.window.last_system_dark.get();
+    let theme = crate::settings_host::applied_theme(&view, system_dark);
+    let sheet = crate::settings_host::applied_stylesheet(&view, system_dark);
     let scale = view.window.display_scale.max(1.0);
-
-    if prep.up {
-        let mut idx = after_block;
-        while idx > 0 {
-            idx -= 1;
-            if let Some(block) = crate::document::block_snapshot_projected(document, &vp, idx)
-                && let Some(last_leaf) = block.leaves.last()
-            {
-                return Some(build_visual_leaf(
-                    state,
-                    document,
-                    prep.fence.document,
-                    block.index,
-                    block_count,
-                    last_leaf,
-                    policy,
-                    &reveal,
-                    math_enabled,
-                    theme,
-                    &sheet,
-                    scale,
-                ));
-            }
-        }
-        None
-    } else {
-        let mut idx = after_block + 1;
-        while idx < block_count {
-            if let Some(block) = crate::document::block_snapshot_projected(document, &vp, idx)
-                && let Some(first_leaf) = block.leaves.first()
-            {
-                return Some(build_visual_leaf(
-                    state,
-                    document,
-                    prep.fence.document,
-                    block.index,
-                    block_count,
-                    first_leaf,
-                    policy,
-                    &reveal,
-                    math_enabled,
-                    theme,
-                    &sheet,
-                    scale,
-                ));
-            }
-            idx += 1;
-        }
-        trailing_empty_line.then(|| {
-            build_trailing_visual_leaf(
-                prep.fence.document,
-                block_count,
-                text_end,
-                policy,
-                theme,
-                &sheet,
-            )
-        })
-    }
+    let env = VisualLeafEnv {
+        state,
+        document,
+        id: prep.fence.document,
+        vp: &vp,
+        block_count,
+        policy,
+        reveal: &reveal,
+        math_enabled,
+        theme,
+        sheet: &sheet,
+        scale,
+        trailing_empty_line,
+    };
+    env.find_neighbour(after_block, prep.up)
 }
 
 /// When `neighbour` is a rendered 2D GFM table in `LiveWysiwyg`, measures the
@@ -1700,7 +1676,7 @@ fn try_probe_live_table_band<S: WindowHost>(
                     && r[2] > 0.0
                     && r[3] > 0.0
                 {
-                    let dx = horizontal_dist(goal_x, r[0], r[2]);
+                    let dx = crate::pointer::axis_dist(goal_x, r[0], r[2]);
                     if b.best.is_none_or(|(best_dx, _)| dx < best_dx) {
                         b.best = Some((dx, col_idx));
                     }
@@ -1724,20 +1700,7 @@ fn try_probe_live_table_band<S: WindowHost>(
                     next_prep.goal = Some(goal_x);
                     tx.scroll_into_view_in("document-scroll", vrow_key.clone());
                     tx.read_layout(vrow_key, move |state: &mut S, _, tx| {
-                        let key = S::event_key(tx).to_owned();
-                        let still_valid = state
-                            .route(&key, |window| {
-                                let ok = fence_matches(window, &key, &next_prep);
-                                if !ok {
-                                    window
-                                        .window
-                                        .visual_motion_queue
-                                        .abort_if_matching(next_prep.flight_gen);
-                                }
-                                ok
-                            })
-                            .unwrap_or(false);
-                        if !still_valid {
+                        if !check_fence_or_abort(state, &next_prep, tx) {
                             return;
                         }
                         if !try_probe_live_table_band(state, &next_prep, &neighbour_cb, goal_x, tx)
@@ -1799,20 +1762,7 @@ fn advance_seek_past_block<S: WindowHost>(
         next_prep.goal = Some(goal_x);
         let leaf_key = next_candidate.key.clone();
         tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
-            let key = S::event_key(tx).to_owned();
-            let still_valid = state
-                .route(&key, |window| {
-                    let ok = fence_matches(window, &key, &next_prep);
-                    if !ok {
-                        window
-                            .window
-                            .visual_motion_queue
-                            .abort_if_matching(next_prep.flight_gen);
-                    }
-                    ok
-                })
-                .unwrap_or(false);
-            if !still_valid {
+            if !check_fence_or_abort(state, &next_prep, tx) {
                 return;
             }
             let next_probe = cross_probe(Some(next_candidate), rect, goal_x, next_prep.up);
@@ -1891,20 +1841,7 @@ fn dispatch_probe<S: WindowHost>(
                                 let prep_nb = prep.clone();
                                 let nb_key = nb.key.clone();
                                 tx.read_layout(nb_key, move |state: &mut S, rect, tx| {
-                                    let key = S::event_key(tx).to_owned();
-                                    let still_valid = state
-                                        .route(&key, |window| {
-                                            let ok = fence_matches(window, &key, &prep_nb);
-                                            if !ok {
-                                                window
-                                                    .window
-                                                    .visual_motion_queue
-                                                    .abort_if_matching(prep_nb.flight_gen);
-                                            }
-                                            ok
-                                        })
-                                        .unwrap_or(false);
-                                    if !still_valid {
+                                    if !check_fence_or_abort(state, &prep_nb, tx) {
                                         return;
                                     }
                                     let next_probe =
@@ -1923,20 +1860,7 @@ fn dispatch_probe<S: WindowHost>(
                 // `text_offset_at` returns `None` when a mounted leaf key belongs to
                 // a non-text decorative/rich element (e.g. Live `ThematicBreak` hairline,
                 // standalone media/diagram/math card): skip past it within `MAX_SEEK_HOPS`.
-                let key = S::event_key(tx).to_owned();
-                let still_valid = state
-                    .route(&key, |window| {
-                        let ok = fence_matches(window, &key, &prep);
-                        if !ok {
-                            window
-                                .window
-                                .visual_motion_queue
-                                .abort_if_matching(prep.flight_gen);
-                        }
-                        ok
-                    })
-                    .unwrap_or(false);
-                if !still_valid {
+                if !check_fence_or_abort(state, &prep, tx) {
                     return;
                 }
                 if prep.seek_hops < MAX_SEEK_HOPS
@@ -1966,20 +1890,7 @@ fn dispatch_probe<S: WindowHost>(
                     tx.scroll_into_view_in("document-scroll", vrow_key);
                     let leaf_key = neighbour.key.clone();
                     tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
-                        let key = S::event_key(tx).to_owned();
-                        let still_valid = state
-                            .route(&key, |window| {
-                                let ok = fence_matches(window, &key, &next_prep);
-                                if !ok {
-                                    window
-                                        .window
-                                        .visual_motion_queue
-                                        .abort_if_matching(next_prep.flight_gen);
-                                }
-                                ok
-                            })
-                            .unwrap_or(false);
-                        if !still_valid {
+                        if !check_fence_or_abort(state, &next_prep, tx) {
                             return;
                         }
                         let next_probe = cross_probe(Some(neighbour), rect, goal_x, next_prep.up);

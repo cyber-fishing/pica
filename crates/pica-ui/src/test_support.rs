@@ -15,7 +15,7 @@ use pica_workspace::{DocumentId, WorkspaceConfig, WorkspaceSession};
 use rune::{ElementInfo, Env, Ime, Key, KeyEvent, Mods, Runtime, Tx};
 use tempfile::TempDir;
 
-use crate::state::{MAIN_WINDOW_KEY, WindowHost, WindowState, WorkbenchState};
+use crate::state::{MAIN_WINDOW_KEY, WindowHost, WindowState, WorkbenchRead as _, WorkbenchState};
 use crate::view::EDITOR_KEY;
 
 pub(crate) const FRAME_DT: f64 = 1.0 / 60.0;

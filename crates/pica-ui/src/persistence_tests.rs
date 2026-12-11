@@ -1,4 +1,5 @@
 use super::*;
+use crate::state::WorkbenchRead as _;
 
 #[test]
 fn autosave_respects_conflicts_and_ime_composition() {
