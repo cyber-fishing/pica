@@ -49,6 +49,20 @@ pub(crate) fn is_managed_media_dir(root: &Path, path: &Path) -> bool {
     })
 }
 
+/// Workspace sidecar directories (`.pica-meta`, `.pica-comments` at any depth)
+/// are always excluded from document listings, search, and folder tree views,
+/// even when hidden files are shown or whitelisted by `.gitignore`.
+pub(crate) fn is_sidecar_dir(root: &Path, path: &Path) -> bool {
+    path.strip_prefix(root).ok().is_some_and(|rel| {
+        rel.components().any(|component| {
+            component.as_os_str().to_str().is_some_and(|part| {
+                part.eq_ignore_ascii_case(crate::SIDECAR_META_DIR)
+                    || part.eq_ignore_ascii_case(crate::SIDECAR_COMMENTS_DIR)
+            })
+        })
+    })
+}
+
 /// The ignore rules that live in one directory.
 struct DirRules {
     ignore: Gitignore,
@@ -94,6 +108,7 @@ impl Visibility {
         if name == GIT_DIR
             || is_workspace_cache(&self.root, path)
             || is_managed_media_dir(&self.root, path)
+            || is_sidecar_dir(&self.root, path)
         {
             return false;
         }

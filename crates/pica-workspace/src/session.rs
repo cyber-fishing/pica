@@ -274,6 +274,20 @@ impl WorkspaceSession {
         &self.root
     }
 
+    /// Opens a workspace-scoped [`crate::SidecarStore`] bound to this session's
+    /// canonical root directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::SidecarError`] if `device_id` is invalid or the root
+    /// directory is no longer accessible.
+    pub fn sidecar_store(
+        &self,
+        device_id: impl Into<String>,
+    ) -> Result<crate::SidecarStore, crate::SidecarError> {
+        crate::SidecarStore::open(&self.root, device_id)
+    }
+
     /// The configuration.
     #[must_use]
     pub fn config(&self) -> &WorkspaceConfig {

@@ -12,11 +12,13 @@ use crate::{WorkspaceError, WorkspacePath, sandbox};
 const RULE_FILE: &str = ".picaignore";
 const GIT_RULE_FILE: &str = ".gitignore";
 const MAX_RULE_BYTES: u64 = 64 * 1024;
-const DEFAULT_RULES: [&str; 4] = [
+const DEFAULT_RULES: [&str; 6] = [
     GIT_RULE_FILE,
     RULE_FILE,
     crate::WORKSPACE_CACHE_DIR,
     crate::MANAGED_MEDIA_DIR,
+    crate::SIDECAR_META_DIR,
+    crate::SIDECAR_COMMENTS_DIR,
 ];
 
 /// A compiled snapshot shared by directory rows and their previews.

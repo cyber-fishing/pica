@@ -22,6 +22,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::WorkspaceError;
 
+pub use crate::sidecar::{
+    OrphanedSidecarPlan, OrphanedSidecarReport, clean_orphaned_sidecars, scan_orphaned_sidecars,
+};
+
 /// Read-only preview returned by [`scan_empty_dirs`] before mutating disk.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EmptyDirsPlan {

@@ -36,6 +36,7 @@ mod save;
 mod scan;
 mod search;
 mod session;
+pub mod sidecar;
 mod site_config;
 mod site_visibility;
 mod snapshot;
@@ -62,7 +63,10 @@ pub use asset::{
     gc_media_vault, is_importable_media_path, plan_media_collection, scan_media_vault,
 };
 pub use changes::FileChanges;
-pub use cleanup::{EmptyDirsPlan, EmptyDirsReport, prune_empty_dirs, scan_empty_dirs};
+pub use cleanup::{
+    EmptyDirsPlan, EmptyDirsReport, OrphanedSidecarPlan, OrphanedSidecarReport,
+    clean_orphaned_sidecars, prune_empty_dirs, scan_empty_dirs, scan_orphaned_sidecars,
+};
 pub use diagnostics::{
     PreparedSafeFix, WorkspaceDiagnosticFile, WorkspaceDiagnosticReport,
     WorkspaceDiagnosticsCancel, WorkspaceDiagnosticsSnapshot, WorkspaceFixError,
@@ -103,6 +107,19 @@ pub use search::{SearchCancel, SearchHit, SearchQuery, SearchResults};
 pub use session::{
     DocumentId, EntryKind, FileLister, LINT_CONFIG_FILE, TreeEntry, WorkspaceConfig,
     WorkspaceSession,
+};
+pub use sidecar::{
+    AnchorMatch, BlockPresentation, COMMENTS_FILE_VERSION, CellMerge, CommentReply, CommentStatus,
+    CommentThread, DocumentCommentsFile, DocumentFingerprints, DocumentPresentationRecord,
+    FoldBlockKind, FoldFingerprint, HlcClock, HlcStamp, LwwEntry, LwwValue, META_SHARD_VERSION,
+    MetaShardFile, NewCommentInput, NewReplyInput, PruneStalePresentationReport,
+    ResolvedBlockPresentation, ResolvedCommentThread, ResolvedDocumentPresentation,
+    ResolvedDocumentSidecar, ResolvedTablePresentation, SELECTOR_CONTEXT_CHARS, SHARD_COUNT,
+    SIDECAR_COMMENTS_DIR, SIDECAR_META_DIR, SidecarError, SidecarStore, SidecarWorkspaceMode,
+    TableFingerprint, TablePresentation, TextQuoteSelector, compute_document_fingerprints,
+    compute_document_fingerprints_from_tree, compute_document_fingerprints_with_rules,
+    document_comments_hash, fnv1a_64, fnv1a_64_hex, is_sidecar_path, is_sidecar_rel,
+    relocate_selector, resolve_presentation, sha1_digest, sha1_hex, shard_file_name, shard_index,
 };
 pub use site_config::{SITE_CONFIG_FILE, SiteConfigSnapshot};
 pub use site_visibility::{
