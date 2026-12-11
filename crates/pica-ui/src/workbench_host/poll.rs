@@ -639,10 +639,8 @@ fn poll_backup_and_workspace_stats(
         .enabled(plugin_ids::BACKUP_SYNC);
     let backup_settings_visible = backup_plugin_enabled
         && ctx.window.settings_panel.is_open()
-        && matches!(
-            ctx.window.settings_panel.active_section(),
-            None | Some(crate::settings_sections::SettingsSection::Backup)
-        );
+        && ctx.window.settings_panel.effective_section()
+            == Some(crate::settings_sections::SettingsSection::Backup);
     ctx.window
         .sub
         .sync_panel
@@ -657,18 +655,16 @@ fn poll_backup_and_workspace_stats(
     }
 
     let stats_visible = ctx.window.settings_panel.is_open()
-        && matches!(
-            ctx.window.settings_panel.active_section(),
-            None | Some(crate::settings_sections::SettingsSection::Statistics)
-        );
-    if ctx.window.settings_panel.take_stats_refresh_requested()
+        && ctx.window.settings_panel.effective_section()
+            == Some(crate::settings_sections::SettingsSection::Statistics);
+    if std::mem::take(&mut ctx.window.settings_panel.requests_mut().stats_refresh)
         && ctx.window.sub.session_mode.is_workspace()
     {
         ctx.app.usage_tracker.tick_activity(now_inst, true);
         ctx.window.sub.workspace_stats.refresh();
         changed = true;
     }
-    if ctx.window.settings_panel.take_media_vault_gc_requested()
+    if std::mem::take(&mut ctx.window.settings_panel.requests_mut().media_vault_gc)
         && ctx.window.sub.session_mode.is_workspace()
     {
         let open_docs = collect_open_doc_texts(ctx.workspace);
@@ -680,13 +676,18 @@ fn poll_backup_and_workspace_stats(
         );
         changed = true;
     }
-    if ctx.window.settings_panel.take_clean_empty_dirs_requested()
+    if std::mem::take(&mut ctx.window.settings_panel.requests_mut().clean_empty_dirs)
         && ctx.window.sub.session_mode.is_workspace()
     {
         ctx.window.sub.workspace_stats.start_clean_empty_dirs();
         changed = true;
     }
-    if let Some(disposition) = ctx.window.settings_panel.take_media_collect_requested()
+    if let Some(disposition) = ctx
+        .window
+        .settings_panel
+        .requests_mut()
+        .media_collect
+        .take()
         && ctx.window.sub.session_mode.is_workspace()
     {
         let open_docs = collect_open_doc_texts(ctx.workspace);
@@ -1150,7 +1151,7 @@ fn poll_caret_blink_and_surface_sync(
             tx.wake_at(until);
         }
     }
-    if ctx.window.settings_panel.take_style_sidebar_request() {
+    if std::mem::take(&mut ctx.window.settings_panel.requests_mut().open_style_sidebar) {
         ctx.window.sub.active_surface = ActiveSurface::Document;
         ctx.window.style_studio_sidebar_open = true;
         ctx.window.style_studio_show_sample_doc = true;

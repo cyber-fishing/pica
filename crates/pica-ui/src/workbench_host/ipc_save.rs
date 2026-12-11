@@ -1258,12 +1258,12 @@ pub(crate) fn open_backup_section(state: &mut WorkbenchState, window_key: &str, 
         if enabled {
             window
                 .settings_panel
-                .set_active_section(Some(crate::settings_sections::SettingsSection::Backup));
+                .set_active_section(crate::settings_sections::SettingsSection::Backup);
             window.sub.sync_panel.set_visible(true);
         } else {
             window
                 .settings_panel
-                .set_active_section(Some(crate::settings_sections::SettingsSection::Plugins));
+                .set_active_section(crate::settings_sections::SettingsSection::Plugins);
         }
         window.settings_panel.set_open(true);
         window.sub.active_surface = ActiveSurface::Settings;
@@ -1306,7 +1306,7 @@ pub(crate) fn open_statistics_section(state: &mut WorkbenchState, window_key: &s
         ctx.window.settings_panel.set_usage_insights(snap);
         ctx.window
             .settings_panel
-            .set_active_section(Some(crate::settings_sections::SettingsSection::Statistics));
+            .set_active_section(crate::settings_sections::SettingsSection::Statistics);
         ctx.window.settings_panel.set_open(true);
         ctx.window.sub.active_surface = ActiveSurface::Settings;
         ctx.window.sub.dock.open_singleton(PaneTab::Settings);

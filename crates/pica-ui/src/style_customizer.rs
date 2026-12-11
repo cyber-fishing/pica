@@ -1135,17 +1135,36 @@ fn page_and_paragraph_controls<S: 'static>(
         },
     );
 
-    let l_fs = Rc::clone(&lens);
-    let fs_row = stepper_row(
-        "body-size",
-        tr("settings.body_font_size"),
-        format!("{cur_font_sz:.0} px"),
+    let l_fs_edit = Rc::clone(&lens);
+    let l_fs_chg = Rc::clone(&lens);
+    let l_fs_com = Rc::clone(&lens);
+    let fs_row = crate::setting_item::number_item(
+        crate::setting_item::SettingItemMeta::new(
+            "settings-style-body-size",
+            tr("settings.body_font_size"),
+        ),
+        panel.style_body_font_size_state(),
+        Some(f64::from(cur_font_sz)),
+        crate::settings::TypographyField::FontSize
+            .spec()
+            .width(126.0),
         theme,
-        move |host: &mut S, dir| {
-            l_fs(host).update_typography(|t| {
-                t.font_size = (cur_font_sz + dir * 1.0)
-                    .clamp(pica_settings::FONT_SIZE_MIN, pica_settings::FONT_SIZE_MAX);
-            });
+        move |host: &mut S| l_fs_edit(host).style_body_font_size_state_mut(),
+        move |host: &mut S, val, _tx| {
+            if let Some(v) = val {
+                l_fs_chg(host).update_typography(|t| {
+                    t.font_size = (v as f32)
+                        .clamp(pica_settings::FONT_SIZE_MIN, pica_settings::FONT_SIZE_MAX);
+                });
+            }
+        },
+        move |host: &mut S, val, _tx| {
+            if let Some(v) = val {
+                l_fs_com(host).update_typography(|t| {
+                    t.font_size = (v as f32)
+                        .clamp(pica_settings::FONT_SIZE_MIN, pica_settings::FONT_SIZE_MAX);
+                });
+            }
         },
     );
 

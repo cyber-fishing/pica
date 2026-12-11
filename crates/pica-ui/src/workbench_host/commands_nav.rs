@@ -982,7 +982,7 @@ pub(crate) fn dispatch_menu_command(
             state.with_window_mut(window_key, |window| {
                 window
                     .settings_panel
-                    .set_active_section(Some(crate::settings_sections::SettingsSection::About));
+                    .set_active_section(crate::settings_sections::SettingsSection::About);
             });
             dispatch_command_effect(state, window_key, CommandEffect::Settings, tx);
         }
@@ -1096,9 +1096,7 @@ pub(crate) fn dispatch_menu_command(
                 let next = pica_settings::zoomed_font_size(current, step);
                 window
                     .settings_panel
-                    .number_edit(crate::settings::NumberField::FontSize)
-                    .replace_text(format!("{next}"));
-                window.settings_panel.preview_draft();
+                    .update_typography(|t| t.font_size = next);
                 let _ = window.settings_panel.save();
             });
         }

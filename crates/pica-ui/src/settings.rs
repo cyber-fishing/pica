@@ -26,28 +26,35 @@ use pica_export::{ExportRuntime, RuntimeStatus};
 use pica_github::release::UpdateCheck;
 use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv, LarkTransport as _};
 use pica_settings::{
-    AccentPalette, AiPromptsSettings, AutoSaveMode, BlockExportStrategySetting,
-    CustomBlockKindSetting, CustomBlockRuleSetting, CustomInlineRuleSetting, FONT_SIZE_DEFAULT,
-    FileOpenGesture, FileOpenLocation, InlineExportStrategySetting, Language, LaunchBehavior,
-    MarkdownViewMode, PromptTemplate, Settings, SettingsChange, SettingsError, SettingsNotice,
-    SettingsStore, StylePresetId, StyleSnippet, SyntaxStylesSettings, ThemeSetting,
-    TypographySettings, is_valid_color_spec,
+    AUTO_SAVE_DELAY_MAX, AUTO_SAVE_DELAY_MIN, AccentPalette, AiPromptsSettings, AutoSaveMode,
+    BlockExportStrategySetting, CustomBlockKindSetting, CustomBlockRuleSetting,
+    CustomInlineRuleSetting, FONT_SIZE_DEFAULT, FONT_SIZE_MAX, FONT_SIZE_MIN, FileOpenGesture,
+    FileOpenLocation, InlineExportStrategySetting, LEAF_SPACING_MAX, LEAF_SPACING_MIN,
+    LETTER_SPACING_MAX, LETTER_SPACING_MIN, LINE_HEIGHT_MAX, LINE_HEIGHT_MIN, Language,
+    LaunchBehavior, MAX_LINE_WIDTH_MAX, MAX_LINE_WIDTH_MIN, MarkdownViewMode, PAGE_MARGIN_MAX,
+    PAGE_MARGIN_MIN, PARAGRAPH_SPACING_MAX, PARAGRAPH_SPACING_MIN, PromptTemplate, Settings,
+    SettingsChange, SettingsError, SettingsNotice, SettingsStore, StylePresetId, StyleSnippet,
+    SyntaxStylesSettings, ThemeSetting, TypographySettings, is_valid_color_spec,
 };
 use pica_workbench::actions::rebindable_actions;
 use pica_workbench::keybindings::KeyChord;
 use pica_workbench::plugin_host::{PluginHost, PluginSummary};
 use pica_workbench::plugin_packs::PackRegistry;
 use rune::{
-    Color, Cx, El, InputMode, LiveRegion, Orientation, ScrollSpec, ShortcutError, TextEdit,
-    TextStyle, Waker, col, el, icon, row, text, text_input,
+    Cx, El, InputMode, LiveRegion, ScrollSpec, ShortcutError, TextEdit, TextStyle, Waker, col, el,
+    icon, row, text, text_input,
 };
-use rune_kit::{Button, ButtonVariant, ControlSize, ShortcutRecorderState, glyphs};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, NumberFieldState, ShortcutRecorderState, glyphs,
+};
 
 use crate::async_slot::{TaskSlot, WakerSlot};
+use crate::i18n::tr_fmt;
 use crate::keybindings::{KeybindingsHost, RebindError, SharedKeybindings, chord_to_rune_shortcut};
 use crate::plugins::PluginTransition;
+use crate::setting_item::{self, NumericSpec, SettingItemMeta};
 use crate::settings_sections::SettingsSection;
-use crate::theme::{WorkbenchTheme, focus_color};
+use crate::theme::WorkbenchTheme;
 
 const SETTINGS_PANEL_KEY: &str = "settings-panel";
 const SETTINGS_BODY_KEY: &str = "settings-body";
@@ -72,27 +79,28 @@ pub(crate) const CANCEL_KEY: &str = SETTINGS_CANCEL_KEY;
 /// The preview note's stable key, shared with the host's tests.
 #[cfg(test)]
 pub(crate) const PREVIEW_NOTE_KEY: &str = SETTINGS_PREVIEW_NOTE_KEY;
-/// The dark theme radio's stable key, shared with the host's tests.
+/// The dark theme segment's stable path key inside `settings-theme-group`, shared with tests.
 #[cfg(test)]
-pub(crate) const THEME_DARK_KEY: &str = THEME_CHOICES[2].1;
+pub(crate) const THEME_DARK_KEY: &str = "settings-theme-group/segment2";
 
 const TYPOGRAPHY_SAMPLE: &str =
     "潮水退去后，石阶露出了一行水印。At low tide the steps reappear. 🙂";
 
-/// Theme choices in display order, with their stable element keys and i18n keys.
-const THEME_CHOICES: [(ThemeSetting, &str, &str); 3] = [
-    (
-        ThemeSetting::System,
-        "settings-theme-system",
-        "settings.system",
-    ),
-    (
-        ThemeSetting::Light,
-        "settings-theme-light",
-        "settings.light",
-    ),
-    (ThemeSetting::Dark, "settings-theme-dark", "settings.dark"),
+/// Theme choices in display order, paired with their i18n keys.
+const THEME_CHOICES: [(ThemeSetting, &str); 3] = [
+    (ThemeSetting::System, "settings.system"),
+    (ThemeSetting::Light, "settings.light"),
+    (ThemeSetting::Dark, "settings.dark"),
 ];
+
+/// Declarative numeric constraints for `files.auto_save_delay_ms`.
+pub(crate) const AUTO_SAVE_DELAY_SPEC: NumericSpec = NumericSpec::integer(
+    AUTO_SAVE_DELAY_MIN as f64,
+    AUTO_SAVE_DELAY_MAX as f64,
+    500.0,
+)
+.page_step(2000.0)
+.unit("ms");
 
 /// The shared handle installed once per application and cloned into panels.
 pub(crate) type SharedSettings = Rc<RefCell<SettingsSession>>;
@@ -387,9 +395,9 @@ impl SettingsSession {
     }
 }
 
-/// The persisted typography values this page edits.
+/// The persisted numeric typography values edited on Settings → Typography.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum NumberField {
+pub(crate) enum TypographyField {
     /// Body font size in logical pixels.
     FontSize,
     /// Line height as a multiple of the font size.
@@ -406,7 +414,7 @@ pub(crate) enum NumberField {
     MaxLineWidth,
 }
 
-impl NumberField {
+impl TypographyField {
     /// Every typography field, in reading order.
     pub(crate) const ALL: [Self; 7] = [
         Self::FontSize,
@@ -418,8 +426,8 @@ impl NumberField {
         Self::MaxLineWidth,
     ];
 
-    /// Stable index into a panel's fields row.
-    fn index(self) -> usize {
+    /// Stable index into [`TypographyForm::numbers`].
+    pub(crate) const fn index(self) -> usize {
         match self {
             Self::FontSize => 0,
             Self::LineHeight => 1,
@@ -432,7 +440,7 @@ impl NumberField {
     }
 
     /// Stable Rune element key.
-    fn key(self) -> &'static str {
+    pub(crate) const fn key(self) -> &'static str {
         match self {
             Self::FontSize => "settings-font-size",
             Self::LineHeight => "settings-line-height",
@@ -445,7 +453,7 @@ impl NumberField {
     }
 
     /// Localized human-readable label.
-    fn label(self) -> String {
+    pub(crate) fn label(self) -> String {
         crate::i18n::tr(match self {
             Self::FontSize => "settings.body_font_size",
             Self::LineHeight => "settings.line_height",
@@ -458,7 +466,7 @@ impl NumberField {
     }
 
     /// Dotted name used by `pica-settings` errors.
-    fn path(self) -> &'static str {
+    const fn path(self) -> &'static str {
         match self {
             Self::FontSize => "typography.font_size",
             Self::LineHeight => "typography.line_height",
@@ -467,6 +475,51 @@ impl NumberField {
             Self::LetterSpacing => "typography.letter_spacing",
             Self::PageMargin => "typography.page_margin",
             Self::MaxLineWidth => "typography.max_line_width",
+        }
+    }
+
+    /// Declarative [`NumericSpec`] sourced directly from `pica-settings` constants.
+    #[must_use]
+    pub(crate) const fn spec(self) -> NumericSpec {
+        match self {
+            Self::FontSize => {
+                NumericSpec::decimal(FONT_SIZE_MIN as f64, FONT_SIZE_MAX as f64, 1.0, 1)
+                    .page_step(2.0)
+                    .unit("px")
+            }
+            Self::LineHeight => {
+                NumericSpec::decimal(LINE_HEIGHT_MIN as f64, LINE_HEIGHT_MAX as f64, 0.05, 2)
+                    .page_step(0.2)
+                    .unit("×")
+            }
+            Self::ParagraphSpacing => NumericSpec::decimal(
+                PARAGRAPH_SPACING_MIN as f64,
+                PARAGRAPH_SPACING_MAX as f64,
+                1.0,
+                1,
+            )
+            .page_step(4.0)
+            .unit("px"),
+            Self::LeafSpacing => {
+                NumericSpec::decimal(LEAF_SPACING_MIN as f64, LEAF_SPACING_MAX as f64, 1.0, 1)
+                    .page_step(4.0)
+                    .unit("px")
+            }
+            Self::LetterSpacing => {
+                NumericSpec::decimal(LETTER_SPACING_MIN as f64, LETTER_SPACING_MAX as f64, 0.1, 2)
+                    .page_step(0.5)
+                    .unit("px")
+            }
+            Self::PageMargin => {
+                NumericSpec::integer(PAGE_MARGIN_MIN as f64, PAGE_MARGIN_MAX as f64, 4.0)
+                    .page_step(16.0)
+                    .unit("px")
+            }
+            Self::MaxLineWidth => {
+                NumericSpec::integer(MAX_LINE_WIDTH_MIN as f64, MAX_LINE_WIDTH_MAX as f64, 20.0)
+                    .page_step(80.0)
+                    .unit("px")
+            }
         }
     }
 
@@ -494,13 +547,370 @@ impl NumberField {
         }
     }
 
-    /// Parses short numeric text. Range and finiteness remain the store's
-    /// validation; this only rejects text that is not a number at all.
+    /// Parses numeric field text; integer fields reject decimal points while range
+    /// and finiteness remain validated by `pica-settings`.
     fn parse(self, text: &str) -> Result<f32, String> {
-        text.trim()
+        let trimmed = text.trim();
+        if self.spec().is_integer() && (trimmed.contains('.') || trimmed.contains(',')) {
+            return Err(format!(
+                "{} must be a whole number, got “{trimmed}”",
+                self.path()
+            ));
+        }
+        trimmed
             .parse::<f32>()
-            .map_err(|_| format!("{} must be a number, got “{}”", self.path(), text.trim()))
+            .map_err(|_| format!("{} must be a number, got “{trimmed}”", self.path()))
     }
+}
+
+/// Typed form state for Settings → Typography numeric and font-family controls.
+pub(crate) struct TypographyForm {
+    pub font_family: TextEdit,
+    pub mono_font_family: TextEdit,
+    pub numbers: [NumberFieldState; 7],
+}
+
+impl TypographyForm {
+    fn from_settings(typography: &TypographySettings) -> Self {
+        Self {
+            font_family: TextEdit::new(typography.font_family.clone().unwrap_or_default()),
+            mono_font_family: TextEdit::new(
+                typography.mono_font_family.clone().unwrap_or_default(),
+            ),
+            numbers: TypographyField::ALL
+                .map(|field| number_state_for(field.spec(), f64::from(field.value(typography)))),
+        }
+    }
+
+    fn sync(&mut self, typography: &TypographySettings) {
+        for field in TypographyField::ALL {
+            sync_number_state(
+                &mut self.numbers[field.index()],
+                field.spec(),
+                f64::from(field.value(typography)),
+            );
+        }
+        self.font_family = TextEdit::new(typography.font_family.clone().unwrap_or_default());
+        self.mono_font_family =
+            TextEdit::new(typography.mono_font_family.clone().unwrap_or_default());
+    }
+}
+
+/// Typed form state for Style Studio color/TOML inputs and the Body Font Size vertical slice.
+pub(crate) struct StyleEditorForm {
+    pub selected_target: crate::style_customizer::SyntaxStyleTarget,
+    pub hex_fg: TextEdit,
+    pub hex_bg: TextEdit,
+    pub hex_accent: TextEdit,
+    pub hex_error: Option<String>,
+    pub toml_open: bool,
+    pub toml_input: TextEdit,
+    pub toml_error: Option<String>,
+    pub body_font_size: NumberFieldState,
+}
+
+impl StyleEditorForm {
+    fn from_settings(settings: &Settings) -> Self {
+        let target = crate::style_customizer::SyntaxStyleTarget::default();
+        let (fg, bg, accent) = target_hex_strings(target, &settings.styles);
+        Self {
+            selected_target: target,
+            hex_fg: TextEdit::new(fg),
+            hex_bg: TextEdit::new(bg),
+            hex_accent: TextEdit::new(accent),
+            hex_error: None,
+            toml_open: false,
+            toml_input: TextEdit::default(),
+            toml_error: None,
+            body_font_size: number_state_for(
+                TypographyField::FontSize.spec(),
+                f64::from(settings.typography.font_size),
+            ),
+        }
+    }
+
+    fn sync_hex(&mut self, styles: &SyntaxStylesSettings) {
+        let (fg, bg, accent) = target_hex_strings(self.selected_target, styles);
+        self.hex_fg = TextEdit::new(fg);
+        self.hex_bg = TextEdit::new(bg);
+        self.hex_accent = TextEdit::new(accent);
+        self.hex_error = None;
+    }
+}
+
+/// Typed form fields for General, Files, and Feishu plugin configuration.
+pub(crate) struct CoreSettingsForm {
+    pub inbox_directory: TextEdit,
+    pub auto_save_delay: NumberFieldState,
+    pub feishu_cli_path: TextEdit,
+}
+
+impl CoreSettingsForm {
+    fn from_settings(settings: &Settings) -> Self {
+        Self {
+            inbox_directory: TextEdit::new(settings.general.inbox_directory.clone()),
+            auto_save_delay: number_state_for(
+                AUTO_SAVE_DELAY_SPEC,
+                f64::from(settings.files.auto_save_delay_ms),
+            ),
+            feishu_cli_path: TextEdit::new(settings.feishu.cli_path.clone()),
+        }
+    }
+
+    fn sync(&mut self, settings: &Settings) {
+        self.inbox_directory = TextEdit::new(settings.general.inbox_directory.clone());
+        sync_number_state(
+            &mut self.auto_save_delay,
+            AUTO_SAVE_DELAY_SPEC,
+            f64::from(settings.files.auto_save_delay_ms),
+        );
+        self.feishu_cli_path = TextEdit::new(settings.feishu.cli_path.clone());
+    }
+}
+
+/// Typed form state for Settings → AI Publish Templates (persists immediately on edit).
+pub(crate) struct PromptEditorForm {
+    pub selected_id: Option<String>,
+    pub id: TextEdit,
+    pub name: TextEdit,
+    pub description: TextEdit,
+    pub output_dir: TextEdit,
+    pub filename: TextEdit,
+    pub frontmatter: TextEdit,
+    pub headings: TextEdit,
+    pub body: TextEdit,
+    pub error: Option<String>,
+}
+
+impl PromptEditorForm {
+    fn from_prompts(prompts: &AiPromptsSettings) -> Self {
+        let mut form = Self {
+            selected_id: prompts.templates.first().map(|t| t.id.clone()),
+            id: TextEdit::default(),
+            name: TextEdit::default(),
+            description: TextEdit::default(),
+            output_dir: TextEdit::default(),
+            filename: TextEdit::default(),
+            frontmatter: TextEdit::default(),
+            headings: TextEdit::default(),
+            body: TextEdit::default(),
+            error: None,
+        };
+        form.sync(prompts);
+        form
+    }
+
+    fn sync(&mut self, prompts: &AiPromptsSettings) {
+        let current = self
+            .selected_id
+            .as_deref()
+            .and_then(|id| prompts.find(id))
+            .or_else(|| prompts.templates.first())
+            .cloned();
+        self.selected_id = current.as_ref().map(|t| t.id.clone());
+        match current {
+            Some(t) => {
+                self.id = TextEdit::new(t.id);
+                self.name = TextEdit::new(t.name);
+                self.description = TextEdit::new(t.description);
+                self.output_dir = TextEdit::new(t.output_dir_template);
+                self.filename = TextEdit::new(t.filename_template);
+                self.frontmatter = TextEdit::new(t.required_frontmatter.join(", "));
+                self.headings = TextEdit::new(t.required_headings.join(", "));
+                self.body = TextEdit::new(t.prompt);
+            }
+            None => {
+                self.id = TextEdit::default();
+                self.name = TextEdit::default();
+                self.description = TextEdit::default();
+                self.output_dir = TextEdit::default();
+                self.filename = TextEdit::default();
+                self.frontmatter = TextEdit::default();
+                self.headings = TextEdit::default();
+                self.body = TextEdit::default();
+            }
+        }
+        self.error = None;
+    }
+
+    fn to_template(&self) -> PromptTemplate {
+        PromptTemplate {
+            id: self.id.text.trim().to_owned(),
+            name: self.name.text.trim().to_owned(),
+            description: self.description.text.trim().to_owned(),
+            output_dir_template: self.output_dir.text.trim().to_owned(),
+            filename_template: self.filename.text.trim().to_owned(),
+            prompt: self.body.text.clone(),
+            required_frontmatter: parse_csv_list(&self.frontmatter.text),
+            required_headings: parse_csv_list(&self.headings.text),
+        }
+    }
+}
+
+/// Typed form state for Settings → Custom Syntax Rules (kept intact until `#448`).
+pub(crate) struct CustomSyntaxForm {
+    pub selected_rule: Option<(bool, usize)>,
+    pub id: TextEdit,
+    pub name: TextEdit,
+    pub start: TextEdit,
+    pub end: TextEdit,
+    pub pattern: TextEdit,
+    pub color: TextEdit,
+    pub bg: TextEdit,
+    pub icon: TextEdit,
+    pub fence_type: TextEdit,
+    pub border_color: TextEdit,
+    pub margin_y: TextEdit,
+    pub padding_x: TextEdit,
+    pub padding_y: TextEdit,
+    pub max_width: TextEdit,
+    pub columns: TextEdit,
+    pub test_preview: TextEdit,
+}
+
+impl CustomSyntaxForm {
+    fn from_settings(custom: &pica_settings::CustomSyntaxSettings) -> Self {
+        let selected_rule = if !custom.inline.is_empty() {
+            Some((true, 0))
+        } else if !custom.block.is_empty() {
+            Some((false, 0))
+        } else {
+            None
+        };
+        let mut form = Self {
+            selected_rule,
+            id: TextEdit::default(),
+            name: TextEdit::default(),
+            start: TextEdit::default(),
+            end: TextEdit::default(),
+            pattern: TextEdit::default(),
+            color: TextEdit::default(),
+            bg: TextEdit::default(),
+            icon: TextEdit::default(),
+            fence_type: TextEdit::default(),
+            border_color: TextEdit::default(),
+            margin_y: TextEdit::default(),
+            padding_x: TextEdit::default(),
+            padding_y: TextEdit::default(),
+            max_width: TextEdit::default(),
+            columns: TextEdit::default(),
+            test_preview: TextEdit::new(
+                "示例正文包含 @@重点标记@@、**粗体**、$a^2 + b^2$ 与 `@@代码内跳过@@`。\n\n:::fold 展开详情\n折叠块中的正文，含 @@子重点@@。\n:::\n\n:::card 信息卡片\n自定义排版块内容。\n:::"
+                    .to_owned(),
+            ),
+        };
+        form.sync(custom);
+        form
+    }
+
+    fn sync(&mut self, custom: &pica_settings::CustomSyntaxSettings) {
+        let Some((is_inline, idx)) = self.selected_rule else {
+            self.clear_rule_inputs();
+            return;
+        };
+        if is_inline {
+            if let Some(r) = custom.inline.get(idx) {
+                self.id = TextEdit::new(r.id.clone());
+                self.name = TextEdit::new(r.name.clone());
+                self.start = TextEdit::new(r.start.clone().unwrap_or_default());
+                self.end = TextEdit::new(r.end.clone().unwrap_or_default());
+                self.pattern = TextEdit::new(r.pattern.clone().unwrap_or_default());
+                self.color = TextEdit::new(r.color.clone().unwrap_or_default());
+                self.bg = TextEdit::new(r.background.clone().unwrap_or_default());
+                self.icon = TextEdit::new(r.icon_prefix.clone().unwrap_or_default());
+            }
+        } else if let Some(r) = custom.block.get(idx) {
+            self.id = TextEdit::new(r.id.clone());
+            self.name = TextEdit::new(r.name.clone());
+            self.fence_type = TextEdit::new(r.fence_type.clone());
+            self.bg = TextEdit::new(r.background.clone().unwrap_or_default());
+            self.border_color = TextEdit::new(r.border_color.clone().unwrap_or_default());
+            self.margin_y = TextEdit::new(r.margin_y.map_or_else(String::new, |v| format!("{v}")));
+            self.padding_x =
+                TextEdit::new(r.padding_x.map_or_else(String::new, |v| format!("{v}")));
+            self.padding_y =
+                TextEdit::new(r.padding_y.map_or_else(String::new, |v| format!("{v}")));
+            self.max_width =
+                TextEdit::new(r.max_width.map_or_else(String::new, |v| format!("{v}")));
+            self.columns = TextEdit::new(r.columns.map_or_else(String::new, |v| v.to_string()));
+        }
+    }
+
+    fn clear_rule_inputs(&mut self) {
+        self.id = TextEdit::default();
+        self.name = TextEdit::default();
+        self.start = TextEdit::default();
+        self.end = TextEdit::default();
+        self.pattern = TextEdit::default();
+        self.color = TextEdit::default();
+        self.bg = TextEdit::default();
+        self.icon = TextEdit::default();
+        self.fence_type = TextEdit::default();
+        self.border_color = TextEdit::default();
+        self.margin_y = TextEdit::default();
+        self.padding_x = TextEdit::default();
+        self.padding_y = TextEdit::default();
+        self.max_width = TextEdit::default();
+        self.columns = TextEdit::default();
+    }
+
+    fn apply_to(&self, custom: &mut pica_settings::CustomSyntaxSettings) {
+        let Some((is_inline, idx)) = self.selected_rule else {
+            return;
+        };
+        let opt_str = |s: &str| {
+            let t = s.trim();
+            (!t.is_empty()).then(|| t.to_owned())
+        };
+        if is_inline {
+            let Some(r) = custom.inline.get_mut(idx) else {
+                return;
+            };
+            r.id = self.id.text.trim().to_owned();
+            r.name = self.name.text.trim().to_owned();
+            r.start = opt_str(&self.start.text);
+            r.end = opt_str(&self.end.text);
+            r.pattern = opt_str(&self.pattern.text);
+            r.color = opt_str(&self.color.text);
+            r.background = opt_str(&self.bg.text);
+            r.icon_prefix = (!self.icon.text.is_empty()).then(|| self.icon.text.clone());
+        } else {
+            let Some(r) = custom.block.get_mut(idx) else {
+                return;
+            };
+            r.id = self.id.text.trim().to_owned();
+            r.name = self.name.text.trim().to_owned();
+            r.fence_type = self.fence_type.text.trim().to_owned();
+            r.background = opt_str(&self.bg.text);
+            r.border_color = opt_str(&self.border_color.text);
+            r.margin_y = self.margin_y.text.trim().parse::<f32>().ok();
+            r.padding_x = self.padding_x.text.trim().parse::<f32>().ok();
+            r.padding_y = self.padding_y.text.trim().parse::<f32>().ok();
+            r.max_width = self.max_width.text.trim().parse::<f32>().ok();
+            r.columns = self.columns.text.trim().parse::<u8>().ok();
+        }
+    }
+}
+
+/// Pending host actions requested by interactive Settings cards and drained by `workbench_host::poll`.
+#[derive(Default)]
+pub(crate) struct SettingsHostRequests {
+    pub stats_refresh: bool,
+    pub media_vault_gc: bool,
+    pub clean_empty_dirs: bool,
+    pub media_collect: Option<pica_workspace::CollectDisposition>,
+    pub open_style_sidebar: bool,
+}
+
+fn number_state_for(spec: NumericSpec, value: f64) -> NumberFieldState {
+    let mut state = NumberFieldState::empty();
+    sync_number_state(&mut state, spec, value);
+    state
+}
+
+fn sync_number_state(state: &mut NumberFieldState, spec: NumericSpec, value: f64) {
+    let formatted = spec.format_bound(value);
+    state.set_value_formatted(Some(value), formatted);
 }
 
 /// The Rune palette for a resolved theme preference and the committed or
@@ -591,7 +1001,7 @@ pub(crate) enum FeishuProbeState {
     Done(Result<String, String>),
 }
 
-/// One window's editable settings draft covering all 10 Settings sections.
+/// One window's editable settings draft covering all visible Settings sections.
 ///
 /// The draft starts from the committed settings. A draft edit is validated and
 /// previewed through the shared session; Save persists it atomically and
@@ -603,49 +1013,13 @@ pub(crate) struct SettingsPanel {
     /// Whether this window currently shows the settings page.
     open: bool,
     draft: Settings,
-    selected_syntax_target: crate::style_customizer::SyntaxStyleTarget,
-    style_hex_fg: TextEdit,
-    style_hex_bg: TextEdit,
-    style_hex_accent: TextEdit,
-    style_hex_error: Option<String>,
-    style_toml_open: bool,
-    style_toml_input: TextEdit,
-    style_toml_error: Option<String>,
-    font_family: TextEdit,
-    mono_font_family: TextEdit,
-    numbers: [TextEdit; 7],
+    style_form: Box<StyleEditorForm>,
+    typography_form: Box<TypographyForm>,
+    core_form: Box<CoreSettingsForm>,
+    prompt_form: Box<PromptEditorForm>,
+    custom_syntax_form: Box<CustomSyntaxForm>,
     search: TextEdit,
-    active_section: Option<SettingsSection>,
-    auto_save_delay: TextEdit,
-    inbox_directory: TextEdit,
-    feishu_cli_path: TextEdit,
-    selected_prompt_id: Option<String>,
-    prompt_id_edit: TextEdit,
-    prompt_name_edit: TextEdit,
-    prompt_desc_edit: TextEdit,
-    prompt_output_dir_edit: TextEdit,
-    prompt_filename_edit: TextEdit,
-    prompt_frontmatter_edit: TextEdit,
-    prompt_headings_edit: TextEdit,
-    prompt_body_edit: TextEdit,
-    prompt_error: Option<String>,
-    selected_custom_rule: Option<(bool, usize)>,
-    cs_id_edit: TextEdit,
-    cs_name_edit: TextEdit,
-    cs_start_edit: TextEdit,
-    cs_end_edit: TextEdit,
-    cs_pattern_edit: TextEdit,
-    cs_color_edit: TextEdit,
-    cs_bg_edit: TextEdit,
-    cs_icon_edit: TextEdit,
-    cs_fence_type_edit: TextEdit,
-    cs_border_color_edit: TextEdit,
-    cs_margin_y_edit: TextEdit,
-    cs_padding_x_edit: TextEdit,
-    cs_padding_y_edit: TextEdit,
-    cs_max_width_edit: TextEdit,
-    cs_columns_edit: TextEdit,
-    cs_test_preview: TextEdit,
+    active_section: SettingsSection,
     keybindings: SharedKeybindings,
     recorders: BTreeMap<String, ShortcutRecorderState>,
     recorders_generation: u64,
@@ -659,12 +1033,8 @@ pub(crate) struct SettingsPanel {
     feishu_probe_cancel: Option<LarkCancelToken>,
     last_publish_summary: Option<String>,
     usage_insights: crate::usage_stats::UsageInsightsSnapshot,
-    stats_refresh_requested: bool,
-    media_vault_gc_requested: bool,
-    empty_dirs_clean_requested: bool,
     media_collect_keep_originals: bool,
-    media_collect_requested: Option<pica_workspace::CollectDisposition>,
-    style_sidebar_requested: bool,
+    requests: SettingsHostRequests,
     waker: WakerSlot,
     export_health_task: TaskSlot<RuntimeStatus>,
     update_check_task: TaskSlot<Result<UpdateCheck, String>>,
@@ -693,41 +1063,12 @@ impl SettingsPanel {
         keybindings: SharedKeybindings,
     ) -> Self {
         let committed = { session.borrow().settings().clone() };
-        let numbers = NumberField::ALL
-            .map(|field| TextEdit::new(number_text(field.value(&committed.typography))));
-        let font_family =
-            TextEdit::new(committed.typography.font_family.clone().unwrap_or_default());
-        let mono_font_family = TextEdit::new(
-            committed
-                .typography
-                .mono_font_family
-                .clone()
-                .unwrap_or_default(),
-        );
-        let target = crate::style_customizer::SyntaxStyleTarget::default();
-        let (hex_fg, hex_bg, hex_accent) = target_hex_strings(target, &committed.styles);
-        let auto_save_delay = TextEdit::new(committed.files.auto_save_delay_ms.to_string());
-        let inbox_directory = TextEdit::new(committed.general.inbox_directory.clone());
-        let feishu_cli_path = TextEdit::new(committed.feishu.cli_path.clone());
-        let initial_prompt = committed.ai_prompts.templates.first().cloned();
-        let selected_prompt_id = initial_prompt.as_ref().map(|t| t.id.clone());
-        let (
-            prompt_id_edit,
-            prompt_name_edit,
-            prompt_desc_edit,
-            prompt_output_dir_edit,
-            prompt_filename_edit,
-            prompt_frontmatter_edit,
-            prompt_headings_edit,
-            prompt_body_edit,
-        ) = prompt_template_text_edits(initial_prompt.as_ref());
-        let initial_custom_rule = if !committed.custom_syntax.inline.is_empty() {
-            Some((true, 0))
-        } else if !committed.custom_syntax.block.is_empty() {
-            Some((false, 0))
-        } else {
-            None
-        };
+        let style_form = Box::new(StyleEditorForm::from_settings(&committed));
+        let typography_form = Box::new(TypographyForm::from_settings(&committed.typography));
+        let core_form = Box::new(CoreSettingsForm::from_settings(&committed));
+        let prompt_form = Box::new(PromptEditorForm::from_prompts(&committed.ai_prompts));
+        let custom_syntax_form =
+            Box::new(CustomSyntaxForm::from_settings(&committed.custom_syntax));
         let (recorders, recorders_generation) = {
             let kb = keybindings.borrow();
             (build_recorders(&kb), kb.generation())
@@ -738,57 +1079,18 @@ impl SettingsPanel {
         }
         let plugin_host = PluginHost::with_builtin_samples(&committed.plugins);
         let waker = WakerSlot::new();
-        let mut panel = Self {
+        Self {
             owner: owner.into(),
             session,
             open: false,
             draft: committed,
-            selected_syntax_target: target,
-            style_hex_fg: TextEdit::new(hex_fg),
-            style_hex_bg: TextEdit::new(hex_bg),
-            style_hex_accent: TextEdit::new(hex_accent),
-            style_hex_error: None,
-            style_toml_open: false,
-            style_toml_input: TextEdit::default(),
-            style_toml_error: None,
-            font_family,
-            mono_font_family,
-            numbers,
+            style_form,
+            typography_form,
+            core_form,
+            prompt_form,
+            custom_syntax_form,
             search: TextEdit::default(),
-            active_section: None,
-            auto_save_delay,
-            inbox_directory,
-            feishu_cli_path,
-            selected_prompt_id,
-            prompt_id_edit,
-            prompt_name_edit,
-            prompt_desc_edit,
-            prompt_output_dir_edit,
-            prompt_filename_edit,
-            prompt_frontmatter_edit,
-            prompt_headings_edit,
-            prompt_body_edit,
-            prompt_error: None,
-            selected_custom_rule: initial_custom_rule,
-            cs_id_edit: TextEdit::default(),
-            cs_name_edit: TextEdit::default(),
-            cs_start_edit: TextEdit::default(),
-            cs_end_edit: TextEdit::default(),
-            cs_pattern_edit: TextEdit::default(),
-            cs_color_edit: TextEdit::default(),
-            cs_bg_edit: TextEdit::default(),
-            cs_icon_edit: TextEdit::default(),
-            cs_fence_type_edit: TextEdit::default(),
-            cs_border_color_edit: TextEdit::default(),
-            cs_margin_y_edit: TextEdit::default(),
-            cs_padding_x_edit: TextEdit::default(),
-            cs_padding_y_edit: TextEdit::default(),
-            cs_max_width_edit: TextEdit::default(),
-            cs_columns_edit: TextEdit::default(),
-            cs_test_preview: TextEdit::new(
-                "示例正文包含 @@重点标记@@、**粗体**、$a^2 + b^2$ 与 `@@代码内跳过@@`。\n\n:::fold 展开详情\n折叠块中的正文，含 @@子重点@@。\n:::\n\n:::card 信息卡片\n自定义排版块内容。\n:::"
-                    .to_owned(),
-            ),
+            active_section: SettingsSection::Appearance,
             keybindings,
             recorders,
             recorders_generation,
@@ -802,12 +1104,8 @@ impl SettingsPanel {
             feishu_probe_cancel: None,
             last_publish_summary: None,
             usage_insights: crate::usage_stats::UsageInsightsSnapshot::default(),
-            stats_refresh_requested: false,
-            media_vault_gc_requested: false,
-            empty_dirs_clean_requested: false,
             media_collect_keep_originals: false,
-            media_collect_requested: None,
-            style_sidebar_requested: false,
+            requests: SettingsHostRequests::default(),
             export_health_task: TaskSlot::with_waker(waker.clone()),
             update_check_task: TaskSlot::with_waker(waker.clone()),
             feishu_probe_task: TaskSlot::with_waker(waker.clone()),
@@ -815,9 +1113,7 @@ impl SettingsPanel {
             last_plugin_transition: None,
             error: None,
             status: None,
-        };
-        panel.sync_custom_rule_fields();
-        panel
+        }
     }
 
     /// Latest read-only usage & workspace statistics snapshot for the Statistics section.
@@ -838,34 +1134,9 @@ impl SettingsPanel {
         true
     }
 
-    /// Flags that the user clicked Refresh inside Settings → Statistics.
-    pub(crate) fn request_stats_refresh(&mut self) {
-        self.stats_refresh_requested = true;
-    }
-
-    /// Consumes a pending Statistics refresh request, if any.
-    pub(crate) fn take_stats_refresh_requested(&mut self) -> bool {
-        std::mem::take(&mut self.stats_refresh_requested)
-    }
-
-    /// Flags that the user clicked Clean Up Unreferenced Media in Settings → Statistics.
-    pub(crate) fn request_media_vault_gc(&mut self) {
-        self.media_vault_gc_requested = true;
-    }
-
-    /// Consumes a pending Media Vault orphan GC request, if any.
-    pub(crate) fn take_media_vault_gc_requested(&mut self) -> bool {
-        std::mem::take(&mut self.media_vault_gc_requested)
-    }
-
-    /// Flags that the user clicked Clean Up Empty Folders in Settings → Statistics.
-    pub(crate) fn request_clean_empty_dirs(&mut self) {
-        self.empty_dirs_clean_requested = true;
-    }
-
-    /// Consumes a pending empty-folder cleanup request, if any.
-    pub(crate) fn take_clean_empty_dirs_requested(&mut self) -> bool {
-        std::mem::take(&mut self.empty_dirs_clean_requested)
+    /// Mutable access to pending host actions drained by `workbench_host::poll`.
+    pub(crate) fn requests_mut(&mut self) -> &mut SettingsHostRequests {
+        &mut self.requests
     }
 
     /// Toggles whether consolidating scattered media keeps original files instead of moving them to Trash.
@@ -887,14 +1158,7 @@ impl SettingsPanel {
         } else {
             pica_workspace::CollectDisposition::TrashOriginals
         };
-        self.media_collect_requested = Some(disposition);
-    }
-
-    /// Consumes a pending scattered-media consolidation request, if any.
-    pub(crate) fn take_media_collect_requested(
-        &mut self,
-    ) -> Option<pica_workspace::CollectDisposition> {
-        self.media_collect_requested.take()
+        self.requests.media_collect = Some(disposition);
     }
 
     /// Installs the Rune waker for background health, update, and Feishu probes.
@@ -938,12 +1202,7 @@ impl SettingsPanel {
     /// sidebar alongside the live document canvas.
     pub(crate) fn request_open_style_sidebar(&mut self) {
         self.set_open(false);
-        self.style_sidebar_requested = true;
-    }
-
-    /// Drains a pending Style Studio sidebar open request from [`Self::request_open_style_sidebar`].
-    pub(crate) fn take_style_sidebar_request(&mut self) -> bool {
-        std::mem::take(&mut self.style_sidebar_requested)
+        self.requests.open_style_sidebar = true;
     }
 
     /// Whether this window shows the settings page instead of its document.
@@ -991,44 +1250,67 @@ impl SettingsPanel {
         &mut self.search
     }
 
-    /// Currently focused section filter (`None` shows all matching sections).
-    pub(crate) fn active_section(&self) -> Option<SettingsSection> {
+    /// Currently active concrete Settings section (always visible; never an aggregate page).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn active_section(&self) -> SettingsSection {
         self.active_section
     }
 
-    /// Switches the focused section filter.
-    pub(crate) fn set_active_section(&mut self, section: Option<SettingsSection>) {
-        self.active_section = section;
+    /// Switches to a concrete Settings section, falling back to `General` if the
+    /// requested section is hidden by plugin visibility gates.
+    pub(crate) fn set_active_section(&mut self, section: SettingsSection) {
+        self.active_section = if section.is_visible_for(&self.draft.plugins) {
+            section
+        } else {
+            SettingsSection::General
+        };
     }
 
-    /// Auto-save delay text model.
-    pub(crate) fn auto_save_delay_text(&self) -> &TextEdit {
-        &self.auto_save_delay
+    /// Ensures `active_section` always points to a currently visible concrete section.
+    fn ensure_visible_section(&mut self) {
+        if !self.active_section.is_visible_for(&self.draft.plugins) {
+            self.active_section = SettingsSection::General;
+        }
     }
 
-    /// Mutable auto-save delay text model.
-    pub(crate) fn auto_save_delay_edit(&mut self) -> &mut TextEdit {
-        &mut self.auto_save_delay
+    /// Resolves the single concrete section to display for the active search query.
+    ///
+    /// Returns `None` only when a non-empty search query matches zero visible sections.
+    /// Never flattens multiple sections into an aggregate view.
+    #[must_use]
+    pub(crate) fn effective_section(&self) -> Option<SettingsSection> {
+        let plugins = &self.draft.plugins;
+        let query = self.search.text.trim();
+        let active = if self.active_section.is_visible_for(plugins) {
+            self.active_section
+        } else {
+            SettingsSection::General
+        };
+        if query.is_empty() || active.matches_query(query) {
+            return Some(active);
+        }
+        SettingsSection::ALL
+            .into_iter()
+            .find(|sec| sec.is_visible_for(plugins) && sec.matches_query(query))
     }
 
-    /// Quick Note inbox directory text model.
-    pub(crate) fn inbox_directory_text(&self) -> &TextEdit {
-        &self.inbox_directory
+    /// Jumps `active_section` directly to the first matching visible section when
+    /// a live search query no longer matches the current section.
+    pub(crate) fn sync_active_section_for_search(&mut self) {
+        if let Some(sec) = self.effective_section() {
+            self.active_section = sec;
+        }
     }
 
-    /// Mutable Quick Note inbox directory text model.
-    pub(crate) fn inbox_directory_edit(&mut self) -> &mut TextEdit {
-        &mut self.inbox_directory
+    /// Read-only access to grouped General / Files / Feishu form fields.
+    pub(crate) fn core_form(&self) -> &CoreSettingsForm {
+        &self.core_form
     }
 
-    /// Feishu CLI executable path text model.
-    pub(crate) fn feishu_cli_path_text(&self) -> &TextEdit {
-        &self.feishu_cli_path
-    }
-
-    /// Mutable Feishu CLI executable path text model.
-    pub(crate) fn feishu_cli_path_edit(&mut self) -> &mut TextEdit {
-        &mut self.feishu_cli_path
+    /// Mutable access to grouped General / Files / Feishu form fields.
+    pub(crate) fn core_form_mut(&mut self) -> &mut CoreSettingsForm {
+        &mut self.core_form
     }
 
     /// Current shared keybindings host.
@@ -1071,10 +1353,10 @@ impl SettingsPanel {
                 self.recorders_generation = kb.generation();
                 drop(kb);
                 self.error = None;
-                self.status = Some(crate::i18n::text(
+                self.status = Some(tr_fmt!(
                     "settings.kb_updated",
-                    &[("action".to_owned(), action_id.to_owned())],
-                    &format!("Updated shortcut for {action_id}."),
+                    action => action_id;
+                    "Updated shortcut."
                 ));
                 Ok(())
             }
@@ -1118,10 +1400,10 @@ impl SettingsPanel {
                 self.recorders_generation = kb.generation();
                 drop(kb);
                 self.error = None;
-                self.status = Some(crate::i18n::text(
+                self.status = Some(tr_fmt!(
                     "settings.kb_reassigned",
-                    &[("action".to_owned(), action_id.clone())],
-                    &format!("Reassigned shortcut to {action_id}."),
+                    action => action_id;
+                    "Reassigned shortcut."
                 ));
             }
             Err(err) => self.reject(format!("Failed to update shortcut: {err:?}")),
@@ -1141,10 +1423,10 @@ impl SettingsPanel {
         self.recorders_generation = kb.generation();
         drop(kb);
         self.pending_conflict = None;
-        self.status = Some(crate::i18n::text(
+        self.status = Some(tr_fmt!(
             "settings.kb_cleared",
-            &[("action".to_owned(), action_id.to_owned())],
-            &format!("Cleared shortcut for {action_id}."),
+            action => action_id;
+            "Cleared shortcut."
         ));
         Ok(())
     }
@@ -1161,10 +1443,10 @@ impl SettingsPanel {
         self.recorders_generation = kb.generation();
         drop(kb);
         self.pending_conflict = None;
-        self.status = Some(crate::i18n::text(
+        self.status = Some(tr_fmt!(
             "settings.kb_reset_one",
-            &[("action".to_owned(), action_id.to_owned())],
-            &format!("Reset shortcut for {action_id}."),
+            action => action_id;
+            "Reset shortcut."
         ));
     }
 
@@ -1261,7 +1543,7 @@ impl SettingsPanel {
         let cancel = LarkCancelToken::new();
         self.feishu_probe_cancel = Some(cancel.clone());
         self.feishu_probe = FeishuProbeState::Checking;
-        let cli_path = self.feishu_cli_path.text.trim().to_owned();
+        let cli_path = self.core_form.feishu_cli_path.text.trim().to_owned();
         self.feishu_probe_task
             .spawn("pica-settings-feishu-probe", move || {
                 let mut cli = if cli_path.is_empty() {
@@ -1316,18 +1598,24 @@ impl SettingsPanel {
         self.status.as_deref()
     }
 
-    /// The short-text model for one typography field. These are chrome
-    /// fields, never document buffers.
-    pub(crate) fn number_edit(&mut self, field: NumberField) -> &mut TextEdit {
-        &mut self.numbers[field.index()]
+    /// Read-only `NumberFieldState` for one typography numeric field.
+    pub(crate) fn number_state(&self, field: TypographyField) -> &NumberFieldState {
+        &self.typography_form.numbers[field.index()]
     }
 
-    fn number_text(&self, field: NumberField) -> &str {
-        &self.numbers[field.index()].text
+    /// Mutable `NumberFieldState` for one typography numeric field.
+    pub(crate) fn number_state_mut(&mut self, field: TypographyField) -> &mut NumberFieldState {
+        &mut self.typography_form.numbers[field.index()]
     }
 
-    fn number_edit_text(&self, field: NumberField) -> &TextEdit {
-        &self.numbers[field.index()]
+    /// Read-only `NumberFieldState` for the Style Studio Body Font Size vertical slice.
+    pub(crate) fn style_body_font_size_state(&self) -> &NumberFieldState {
+        &self.style_form.body_font_size
+    }
+
+    /// Mutable `NumberFieldState` for the Style Studio Body Font Size vertical slice.
+    pub(crate) fn style_body_font_size_state_mut(&mut self) -> &mut NumberFieldState {
+        &mut self.style_form.body_font_size
     }
 
     /// The settings currently applied, including this or another window's
@@ -1380,7 +1668,7 @@ impl SettingsPanel {
     /// Updates the Quick Note inbox directory path from a folder picker and previews.
     pub(crate) fn set_inbox_directory(&mut self, path: Option<String>) -> bool {
         let value = path.unwrap_or_default();
-        self.inbox_directory = TextEdit::new(value.clone());
+        self.core_form.inbox_directory = TextEdit::new(value.clone());
         self.draft.general.inbox_directory = value;
         self.preview_draft()
     }
@@ -1405,7 +1693,7 @@ impl SettingsPanel {
 
     /// Returns which syntax element is currently selected in the style customizer.
     pub(crate) fn selected_syntax_target(&self) -> crate::style_customizer::SyntaxStyleTarget {
-        self.selected_syntax_target
+        self.style_form.selected_target
     }
 
     /// Switches the active syntax block/inline target in Settings → Typography.
@@ -1413,28 +1701,34 @@ impl SettingsPanel {
         &mut self,
         target: crate::style_customizer::SyntaxStyleTarget,
     ) {
-        self.selected_syntax_target = target;
-        self.sync_style_hex_fields();
+        self.style_form.selected_target = target;
+        self.style_form.sync_hex(&self.draft.styles);
     }
 
     /// Mutates the draft's `[styles]` table and previews immediately.
     pub(crate) fn update_styles(&mut self, mutate: impl FnOnce(&mut SyntaxStylesSettings)) -> bool {
         mutate(&mut self.draft.styles);
         let ok = self.preview_draft();
-        self.sync_style_hex_fields();
+        self.style_form.sync_hex(&self.draft.styles);
         ok
     }
 
     /// Applies one built-in non-green [`StylePresetId`] to the draft and previews live.
     pub(crate) fn apply_style_preset(&mut self, preset: StylePresetId) -> bool {
         preset.apply_to(&mut self.draft);
-        for field in [NumberField::LineHeight, NumberField::ParagraphSpacing] {
-            self.numbers[field.index()] =
-                TextEdit::new(number_text(field.value(&self.draft.typography)));
+        for field in [
+            TypographyField::LineHeight,
+            TypographyField::ParagraphSpacing,
+        ] {
+            sync_number_state(
+                &mut self.typography_form.numbers[field.index()],
+                field.spec(),
+                f64::from(field.value(&self.draft.typography)),
+            );
         }
         let ok = self.preview_draft();
-        self.sync_style_hex_fields();
-        self.style_toml_error = None;
+        self.style_form.sync_hex(&self.draft.styles);
+        self.style_form.toml_error = None;
         ok
     }
 
@@ -1444,9 +1738,9 @@ impl SettingsPanel {
         slot: crate::style_customizer::StyleColorSlot,
     ) -> &TextEdit {
         match slot {
-            crate::style_customizer::StyleColorSlot::Foreground => &self.style_hex_fg,
-            crate::style_customizer::StyleColorSlot::Background => &self.style_hex_bg,
-            crate::style_customizer::StyleColorSlot::Accent => &self.style_hex_accent,
+            crate::style_customizer::StyleColorSlot::Foreground => &self.style_form.hex_fg,
+            crate::style_customizer::StyleColorSlot::Background => &self.style_form.hex_bg,
+            crate::style_customizer::StyleColorSlot::Accent => &self.style_form.hex_accent,
         }
     }
 
@@ -1455,17 +1749,17 @@ impl SettingsPanel {
         &mut self,
         slot: crate::style_customizer::StyleColorSlot,
     ) -> &mut TextEdit {
-        self.style_hex_error = None;
+        self.style_form.hex_error = None;
         match slot {
-            crate::style_customizer::StyleColorSlot::Foreground => &mut self.style_hex_fg,
-            crate::style_customizer::StyleColorSlot::Background => &mut self.style_hex_bg,
-            crate::style_customizer::StyleColorSlot::Accent => &mut self.style_hex_accent,
+            crate::style_customizer::StyleColorSlot::Foreground => &mut self.style_form.hex_fg,
+            crate::style_customizer::StyleColorSlot::Background => &mut self.style_form.hex_bg,
+            crate::style_customizer::StyleColorSlot::Accent => &mut self.style_form.hex_accent,
         }
     }
 
     /// Last inline HEX validation error, if any.
     pub(crate) fn style_hex_error(&self) -> Option<&str> {
-        self.style_hex_error.as_deref()
+        self.style_form.hex_error.as_deref()
     }
 
     /// Validates and applies the custom HEX/token text entered for `slot` on the
@@ -1480,11 +1774,11 @@ impl SettingsPanel {
         } else if is_valid_color_spec(&raw) {
             Some(raw)
         } else {
-            self.style_hex_error = Some(crate::i18n::tr("settings.style_hex_invalid"));
+            self.style_form.hex_error = Some(crate::i18n::tr("settings.style_hex_invalid"));
             return false;
         };
-        self.style_hex_error = None;
-        let target = self.selected_syntax_target;
+        self.style_form.hex_error = None;
+        let target = self.style_form.selected_target;
         self.update_styles(|s| {
             if let Some(i) = target.inline_mut(s) {
                 match slot {
@@ -1517,52 +1811,52 @@ impl SettingsPanel {
 
     /// Whether the inline Style TOML import drawer is expanded.
     pub(crate) fn is_style_toml_open(&self) -> bool {
-        self.style_toml_open
+        self.style_form.toml_open
     }
 
     /// Toggles the inline Style TOML import drawer.
     pub(crate) fn toggle_style_toml_drawer(&mut self) {
-        self.style_toml_open = !self.style_toml_open;
-        if self.style_toml_open && self.style_toml_input.text.trim().is_empty() {
-            self.style_toml_input = TextEdit::new(self.export_style_toml());
+        self.style_form.toml_open = !self.style_form.toml_open;
+        if self.style_form.toml_open && self.style_form.toml_input.text.trim().is_empty() {
+            self.style_form.toml_input = TextEdit::new(self.export_style_toml());
         }
-        self.style_toml_error = None;
+        self.style_form.toml_error = None;
     }
 
     /// Style TOML import box text model.
     pub(crate) fn style_toml_text(&self) -> &TextEdit {
-        &self.style_toml_input
+        &self.style_form.toml_input
     }
 
     /// Mutable Style TOML import box text model.
     pub(crate) fn style_toml_edit(&mut self) -> &mut TextEdit {
-        self.style_toml_error = None;
-        &mut self.style_toml_input
+        self.style_form.toml_error = None;
+        &mut self.style_form.toml_input
     }
 
     /// Last TOML snippet parse/validation error, if any.
     pub(crate) fn style_toml_error(&self) -> Option<&str> {
-        self.style_toml_error.as_deref()
+        self.style_form.toml_error.as_deref()
     }
 
     /// Parses and previews the TOML snippet currently in `style_toml_input`.
     pub(crate) fn import_style_toml(&mut self) -> bool {
-        match StyleSnippet::from_toml(&self.style_toml_input.text) {
+        match StyleSnippet::from_toml(&self.style_form.toml_input.text) {
             Ok(snippet) => {
                 if let Some(accent) = snippet.accent {
                     self.draft.appearance.accent = accent;
                 }
                 self.draft.styles = snippet.styles;
                 let ok = self.preview_draft();
-                self.sync_style_hex_fields();
-                self.style_toml_error = None;
+                self.style_form.sync_hex(&self.draft.styles);
+                self.style_form.toml_error = None;
                 if ok {
                     self.status = Some(crate::i18n::tr("settings.style_imported_toml"));
                 }
                 ok
             }
             Err(err) => {
-                self.style_toml_error = Some(err.to_string());
+                self.style_form.toml_error = Some(err.to_string());
                 false
             }
         }
@@ -1570,42 +1864,34 @@ impl SettingsPanel {
 
     /// Body proportional font family chrome input.
     pub(crate) fn font_family_text(&self) -> &TextEdit {
-        &self.font_family
+        &self.typography_form.font_family
     }
 
     /// Mutable body proportional font family chrome input.
     pub(crate) fn font_family_edit(&mut self) -> &mut TextEdit {
-        &mut self.font_family
+        &mut self.typography_form.font_family
     }
 
     /// Monospace code font family chrome input.
     pub(crate) fn mono_font_family_text(&self) -> &TextEdit {
-        &self.mono_font_family
+        &self.typography_form.mono_font_family
     }
 
     /// Mutable monospace code font family chrome input.
     pub(crate) fn mono_font_family_edit(&mut self) -> &mut TextEdit {
-        &mut self.mono_font_family
+        &mut self.typography_form.mono_font_family
     }
 
     /// Sets a body proportional font family preset (or `None` for system default) and previews live.
     pub(crate) fn set_font_family(&mut self, family: Option<&str>) -> bool {
-        self.font_family = TextEdit::new(family.unwrap_or("").to_owned());
+        self.typography_form.font_family = TextEdit::new(family.unwrap_or("").to_owned());
         self.preview_draft()
     }
 
     /// Sets a monospace code font family preset (or `None` for system default) and previews live.
     pub(crate) fn set_mono_font_family(&mut self, family: Option<&str>) -> bool {
-        self.mono_font_family = TextEdit::new(family.unwrap_or("").to_owned());
+        self.typography_form.mono_font_family = TextEdit::new(family.unwrap_or("").to_owned());
         self.preview_draft()
-    }
-
-    fn sync_style_hex_fields(&mut self) {
-        let (fg, bg, accent) = target_hex_strings(self.selected_syntax_target, &self.draft.styles);
-        self.style_hex_fg = TextEdit::new(fg);
-        self.style_hex_bg = TextEdit::new(bg);
-        self.style_hex_accent = TextEdit::new(accent);
-        self.style_hex_error = None;
     }
 
     /// Mutates the draft's `[typography]` table and previews immediately.
@@ -1614,24 +1900,7 @@ impl SettingsPanel {
         mutate: impl FnOnce(&mut pica_settings::TypographySettings),
     ) -> bool {
         mutate(&mut self.draft.typography);
-        for field in NumberField::ALL {
-            self.numbers[field.index()] =
-                TextEdit::new(number_text(field.value(&self.draft.typography)));
-        }
-        self.font_family = TextEdit::new(
-            self.draft
-                .typography
-                .font_family
-                .clone()
-                .unwrap_or_default(),
-        );
-        self.mono_font_family = TextEdit::new(
-            self.draft
-                .typography
-                .mono_font_family
-                .clone()
-                .unwrap_or_default(),
-        );
+        self.typography_form.sync(&self.draft.typography);
         self.preview_draft()
     }
 
@@ -1653,8 +1922,16 @@ impl SettingsPanel {
         );
         self.draft.typography.page_margin = pm;
         self.draft.typography.max_line_width = mw;
-        self.numbers[NumberField::PageMargin.index()] = TextEdit::new(number_text(pm));
-        self.numbers[NumberField::MaxLineWidth.index()] = TextEdit::new(number_text(mw));
+        sync_number_state(
+            &mut self.typography_form.numbers[TypographyField::PageMargin.index()],
+            TypographyField::PageMargin.spec(),
+            f64::from(pm),
+        );
+        sync_number_state(
+            &mut self.typography_form.numbers[TypographyField::MaxLineWidth.index()],
+            TypographyField::MaxLineWidth.spec(),
+            f64::from(mw),
+        );
         let _ = self.preview_draft();
         if commit {
             self.session.borrow_mut().persist_page_geometry(pm, mw);
@@ -1663,7 +1940,7 @@ impl SettingsPanel {
 
     /// Resets only the currently selected syntax element back to theme defaults.
     pub(crate) fn reset_selected_syntax_style(&mut self) -> bool {
-        let target = self.selected_syntax_target;
+        let target = self.style_form.selected_target;
         self.update_styles(|s| {
             if let Some(i) = target.inline_mut(s) {
                 *i = Default::default();
@@ -1702,101 +1979,21 @@ impl SettingsPanel {
         self.preview_draft()
     }
 
-    /// Currently selected AI publish template slug in Settings → AI Publish Templates.
-    pub(crate) fn selected_prompt_id(&self) -> Option<&str> {
-        self.selected_prompt_id.as_deref()
+    /// Read-only access to the grouped AI publish template form fields.
+    pub(crate) fn prompt_form(&self) -> &PromptEditorForm {
+        &self.prompt_form
     }
 
-    /// Inline validation or persistence error for AI publish template edits.
-    pub(crate) fn prompt_error(&self) -> Option<&str> {
-        self.prompt_error.as_deref()
-    }
-
-    /// Read-only handle to the selected template's slug input.
-    pub(crate) fn prompt_id_text(&self) -> &TextEdit {
-        &self.prompt_id_edit
-    }
-
-    /// Mutable handle to the selected template's slug input.
-    pub(crate) fn prompt_id_edit(&mut self) -> &mut TextEdit {
-        &mut self.prompt_id_edit
-    }
-
-    /// Read-only handle to the selected template's display name input.
-    pub(crate) fn prompt_name_text(&self) -> &TextEdit {
-        &self.prompt_name_edit
-    }
-
-    /// Mutable handle to the selected template's display name input.
-    pub(crate) fn prompt_name_edit(&mut self) -> &mut TextEdit {
-        &mut self.prompt_name_edit
-    }
-
-    /// Read-only handle to the selected template's short description input.
-    pub(crate) fn prompt_desc_text(&self) -> &TextEdit {
-        &self.prompt_desc_edit
-    }
-
-    /// Mutable handle to the selected template's short description input.
-    pub(crate) fn prompt_desc_edit(&mut self) -> &mut TextEdit {
-        &mut self.prompt_desc_edit
-    }
-
-    /// Read-only handle to the selected template's output folder pattern input.
-    pub(crate) fn prompt_output_dir_text(&self) -> &TextEdit {
-        &self.prompt_output_dir_edit
-    }
-
-    /// Mutable handle to the selected template's output folder pattern input.
-    pub(crate) fn prompt_output_dir_edit(&mut self) -> &mut TextEdit {
-        &mut self.prompt_output_dir_edit
-    }
-
-    /// Read-only handle to the selected template's filename pattern input.
-    pub(crate) fn prompt_filename_text(&self) -> &TextEdit {
-        &self.prompt_filename_edit
-    }
-
-    /// Mutable handle to the selected template's filename pattern input.
-    pub(crate) fn prompt_filename_edit(&mut self) -> &mut TextEdit {
-        &mut self.prompt_filename_edit
-    }
-
-    /// Read-only handle to the selected template's required frontmatter keys input.
-    pub(crate) fn prompt_frontmatter_text(&self) -> &TextEdit {
-        &self.prompt_frontmatter_edit
-    }
-
-    /// Mutable handle to the selected template's required frontmatter keys input.
-    pub(crate) fn prompt_frontmatter_edit(&mut self) -> &mut TextEdit {
-        &mut self.prompt_frontmatter_edit
-    }
-
-    /// Read-only handle to the selected template's required headings input.
-    pub(crate) fn prompt_headings_text(&self) -> &TextEdit {
-        &self.prompt_headings_edit
-    }
-
-    /// Mutable handle to the selected template's required headings input.
-    pub(crate) fn prompt_headings_edit(&mut self) -> &mut TextEdit {
-        &mut self.prompt_headings_edit
-    }
-
-    /// Read-only handle to the selected template's prompt body input.
-    pub(crate) fn prompt_body_text(&self) -> &TextEdit {
-        &self.prompt_body_edit
-    }
-
-    /// Mutable handle to the selected template's prompt body input.
-    pub(crate) fn prompt_body_edit(&mut self) -> &mut TextEdit {
-        &mut self.prompt_body_edit
+    /// Mutable access to the grouped AI publish template form fields.
+    pub(crate) fn prompt_form_mut(&mut self) -> &mut PromptEditorForm {
+        &mut self.prompt_form
     }
 
     /// Selects an existing AI publish template by slug and loads its fields into the editor.
     pub(crate) fn select_prompt_template(&mut self, id: &str) {
         if self.draft.ai_prompts.find(id).is_some() {
-            self.selected_prompt_id = Some(id.to_owned());
-            self.sync_prompt_template_fields();
+            self.prompt_form.selected_id = Some(id.to_owned());
+            self.prompt_form.sync(&self.draft.ai_prompts);
         }
     }
 
@@ -1804,14 +2001,13 @@ impl SettingsPanel {
     pub(crate) fn create_prompt_template(&mut self) -> bool {
         let mut next = self.draft.ai_prompts.clone();
         let new_id = next.next_unique_id("custom-template");
-        let tpl = PromptTemplate {
+        next.templates.push(PromptTemplate {
             id: new_id.clone(),
             ..PromptTemplate::default()
-        };
-        next.templates.push(tpl);
+        });
         if self.commit_ai_prompts_immediately(next) {
-            self.selected_prompt_id = Some(new_id);
-            self.sync_prompt_template_fields();
+            self.prompt_form.selected_id = Some(new_id);
+            self.prompt_form.sync(&self.draft.ai_prompts);
             true
         } else {
             false
@@ -1820,7 +2016,7 @@ impl SettingsPanel {
 
     /// Duplicates the currently selected AI publish template and saves immediately to `settings.toml`.
     pub(crate) fn duplicate_selected_prompt_template(&mut self) -> bool {
-        let Some(selected) = self.selected_prompt_id.clone() else {
+        let Some(selected) = self.prompt_form.selected_id.clone() else {
             return false;
         };
         let mut next = self.draft.ai_prompts.clone();
@@ -1828,8 +2024,8 @@ impl SettingsPanel {
             return false;
         };
         if self.commit_ai_prompts_immediately(next) {
-            self.selected_prompt_id = Some(new_id);
-            self.sync_prompt_template_fields();
+            self.prompt_form.selected_id = Some(new_id);
+            self.prompt_form.sync(&self.draft.ai_prompts);
             true
         } else {
             false
@@ -1838,7 +2034,7 @@ impl SettingsPanel {
 
     /// Deletes the currently selected AI publish template and saves immediately to `settings.toml`.
     pub(crate) fn delete_selected_prompt_template(&mut self) -> bool {
-        let Some(selected) = self.selected_prompt_id.clone() else {
+        let Some(selected) = self.prompt_form.selected_id.clone() else {
             return false;
         };
         let mut next = self.draft.ai_prompts.clone();
@@ -1846,13 +2042,13 @@ impl SettingsPanel {
             return false;
         }
         if self.commit_ai_prompts_immediately(next) {
-            self.selected_prompt_id = self
+            self.prompt_form.selected_id = self
                 .draft
                 .ai_prompts
                 .templates
                 .first()
                 .map(|t| t.id.clone());
-            self.sync_prompt_template_fields();
+            self.prompt_form.sync(&self.draft.ai_prompts);
             true
         } else {
             false
@@ -1861,15 +2057,14 @@ impl SettingsPanel {
 
     /// Restores the built-in default AI publish templates and saves immediately to `settings.toml`.
     pub(crate) fn reset_default_prompt_templates(&mut self) -> bool {
-        let next = AiPromptsSettings::default();
-        if self.commit_ai_prompts_immediately(next) {
-            self.selected_prompt_id = self
+        if self.commit_ai_prompts_immediately(AiPromptsSettings::default()) {
+            self.prompt_form.selected_id = self
                 .draft
                 .ai_prompts
                 .templates
                 .first()
                 .map(|t| t.id.clone());
-            self.sync_prompt_template_fields();
+            self.prompt_form.sync(&self.draft.ai_prompts);
             true
         } else {
             false
@@ -1878,19 +2073,10 @@ impl SettingsPanel {
 
     /// Validates the currently edited template inputs and saves immediately to `settings.toml`.
     pub(crate) fn apply_selected_prompt_edits(&mut self) -> bool {
-        let Some(selected) = self.selected_prompt_id.clone() else {
+        let Some(selected) = self.prompt_form.selected_id.clone() else {
             return false;
         };
-        let edited = PromptTemplate {
-            id: self.prompt_id_edit.text.trim().to_owned(),
-            name: self.prompt_name_edit.text.trim().to_owned(),
-            description: self.prompt_desc_edit.text.trim().to_owned(),
-            output_dir_template: self.prompt_output_dir_edit.text.trim().to_owned(),
-            filename_template: self.prompt_filename_edit.text.trim().to_owned(),
-            prompt: self.prompt_body_edit.text.clone(),
-            required_frontmatter: parse_csv_list(&self.prompt_frontmatter_edit.text),
-            required_headings: parse_csv_list(&self.prompt_headings_edit.text),
-        };
+        let edited = self.prompt_form.to_template();
         let mut next = self.draft.ai_prompts.clone();
         let Some(slot) = next.find_mut(&selected) else {
             return false;
@@ -1898,7 +2084,7 @@ impl SettingsPanel {
         let new_id = edited.id.clone();
         *slot = edited;
         if self.commit_ai_prompts_immediately(next) {
-            self.selected_prompt_id = Some(new_id);
+            self.prompt_form.selected_id = Some(new_id);
             true
         } else {
             false
@@ -1911,153 +2097,34 @@ impl SettingsPanel {
         match self.session.borrow_mut().save(next_settings) {
             Ok(change) => {
                 self.draft.ai_prompts = change.current.ai_prompts;
-                self.prompt_error = None;
+                self.prompt_form.error = None;
                 self.error = None;
                 self.status = Some(crate::i18n::tr("settings.ai_prompts_saved"));
                 true
             }
             Err(err) => {
-                self.prompt_error = Some(err.to_string());
+                self.prompt_form.error = Some(err.to_string());
                 false
             }
         }
     }
 
-    fn sync_prompt_template_fields(&mut self) {
-        let current = self
-            .selected_prompt_id
-            .as_deref()
-            .and_then(|id| self.draft.ai_prompts.find(id))
-            .or_else(|| self.draft.ai_prompts.templates.first())
-            .cloned();
-        self.selected_prompt_id = current.as_ref().map(|t| t.id.clone());
-        let (id, name, desc, out_dir, filename, fm, headings, body) =
-            prompt_template_text_edits(current.as_ref());
-        self.prompt_id_edit = id;
-        self.prompt_name_edit = name;
-        self.prompt_desc_edit = desc;
-        self.prompt_output_dir_edit = out_dir;
-        self.prompt_filename_edit = filename;
-        self.prompt_frontmatter_edit = fm;
-        self.prompt_headings_edit = headings;
-        self.prompt_body_edit = body;
-        self.prompt_error = None;
+    // --- Custom Syntax Rule editor & Conflict Checker (owned by #448) ------
+
+    /// Read-only access to the grouped Custom Syntax form fields.
+    pub(crate) fn custom_syntax_form(&self) -> &CustomSyntaxForm {
+        &self.custom_syntax_form
     }
 
-    // --- Custom Syntax Rule editor & Conflict Checker ----------------------
-
-    /// Currently selected custom syntax rule `(is_inline, index)`.
-    #[must_use]
-    pub(crate) fn selected_custom_rule(&self) -> Option<(bool, usize)> {
-        self.selected_custom_rule
+    /// Mutable access to the grouped Custom Syntax form fields.
+    pub(crate) fn custom_syntax_form_mut(&mut self) -> &mut CustomSyntaxForm {
+        &mut self.custom_syntax_form
     }
 
     /// Runs the built-in Syntax Conflict & Safety Checker over the current draft rules.
     #[must_use]
     pub(crate) fn custom_syntax_check_report(&self) -> pica_markdown::SyntaxCheckReport {
         pica_markdown::check_syntax_rules(&self.draft.custom_syntax)
-    }
-
-    /// Read-only handle to the custom syntax live test preview input.
-    pub(crate) fn cs_test_preview_text(&self) -> &TextEdit {
-        &self.cs_test_preview
-    }
-
-    /// Mutable handle to the custom syntax live test preview input.
-    pub(crate) fn cs_test_preview_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_test_preview
-    }
-
-    /// Read-only field handles for the selected custom syntax rule editor.
-    pub(crate) fn cs_id_text(&self) -> &TextEdit {
-        &self.cs_id_edit
-    }
-    pub(crate) fn cs_id_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_id_edit
-    }
-    pub(crate) fn cs_name_text(&self) -> &TextEdit {
-        &self.cs_name_edit
-    }
-    pub(crate) fn cs_name_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_name_edit
-    }
-    pub(crate) fn cs_start_text(&self) -> &TextEdit {
-        &self.cs_start_edit
-    }
-    pub(crate) fn cs_start_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_start_edit
-    }
-    pub(crate) fn cs_end_text(&self) -> &TextEdit {
-        &self.cs_end_edit
-    }
-    pub(crate) fn cs_end_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_end_edit
-    }
-    pub(crate) fn cs_pattern_text(&self) -> &TextEdit {
-        &self.cs_pattern_edit
-    }
-    pub(crate) fn cs_pattern_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_pattern_edit
-    }
-    pub(crate) fn cs_color_text(&self) -> &TextEdit {
-        &self.cs_color_edit
-    }
-    pub(crate) fn cs_color_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_color_edit
-    }
-    pub(crate) fn cs_bg_text(&self) -> &TextEdit {
-        &self.cs_bg_edit
-    }
-    pub(crate) fn cs_bg_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_bg_edit
-    }
-    pub(crate) fn cs_icon_text(&self) -> &TextEdit {
-        &self.cs_icon_edit
-    }
-    pub(crate) fn cs_icon_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_icon_edit
-    }
-    pub(crate) fn cs_fence_type_text(&self) -> &TextEdit {
-        &self.cs_fence_type_edit
-    }
-    pub(crate) fn cs_fence_type_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_fence_type_edit
-    }
-    pub(crate) fn cs_border_color_text(&self) -> &TextEdit {
-        &self.cs_border_color_edit
-    }
-    pub(crate) fn cs_border_color_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_border_color_edit
-    }
-    pub(crate) fn cs_margin_y_text(&self) -> &TextEdit {
-        &self.cs_margin_y_edit
-    }
-    pub(crate) fn cs_margin_y_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_margin_y_edit
-    }
-    pub(crate) fn cs_padding_x_text(&self) -> &TextEdit {
-        &self.cs_padding_x_edit
-    }
-    pub(crate) fn cs_padding_x_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_padding_x_edit
-    }
-    pub(crate) fn cs_padding_y_text(&self) -> &TextEdit {
-        &self.cs_padding_y_edit
-    }
-    pub(crate) fn cs_padding_y_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_padding_y_edit
-    }
-    pub(crate) fn cs_max_width_text(&self) -> &TextEdit {
-        &self.cs_max_width_edit
-    }
-    pub(crate) fn cs_max_width_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_max_width_edit
-    }
-    pub(crate) fn cs_columns_text(&self) -> &TextEdit {
-        &self.cs_columns_edit
-    }
-    pub(crate) fn cs_columns_edit(&mut self) -> &mut TextEdit {
-        &mut self.cs_columns_edit
     }
 
     /// Selects a custom rule and populates the rule editor fields.
@@ -2068,8 +2135,8 @@ impl SettingsPanel {
             idx < self.draft.custom_syntax.block.len()
         };
         if valid {
-            self.selected_custom_rule = Some((is_inline, idx));
-            self.sync_custom_rule_fields();
+            self.custom_syntax_form.selected_rule = Some((is_inline, idx));
+            self.custom_syntax_form.sync(&self.draft.custom_syntax);
         }
     }
 
@@ -2084,8 +2151,8 @@ impl SettingsPanel {
                 id,
                 ..CustomInlineRuleSetting::default()
             });
-        self.selected_custom_rule = Some((true, idx));
-        self.sync_custom_rule_fields();
+        self.custom_syntax_form.selected_rule = Some((true, idx));
+        self.custom_syntax_form.sync(&self.draft.custom_syntax);
         let _ = self.preview_draft();
     }
 
@@ -2127,8 +2194,8 @@ impl SettingsPanel {
         rule.id = self.draft.custom_syntax.next_unique_id(base_id);
         let idx = self.draft.custom_syntax.block.len();
         self.draft.custom_syntax.block.push(rule);
-        self.selected_custom_rule = Some((false, idx));
-        self.sync_custom_rule_fields();
+        self.custom_syntax_form.selected_rule = Some((false, idx));
+        self.custom_syntax_form.sync(&self.draft.custom_syntax);
         let _ = self.preview_draft();
     }
 
@@ -2153,20 +2220,20 @@ impl SettingsPanel {
         } else if idx < self.draft.custom_syntax.block.len() {
             self.draft.custom_syntax.block.remove(idx);
         }
-        self.selected_custom_rule = if !self.draft.custom_syntax.inline.is_empty() {
+        self.custom_syntax_form.selected_rule = if !self.draft.custom_syntax.inline.is_empty() {
             Some((true, 0))
         } else if !self.draft.custom_syntax.block.is_empty() {
             Some((false, 0))
         } else {
             None
         };
-        self.sync_custom_rule_fields();
+        self.custom_syntax_form.sync(&self.draft.custom_syntax);
         let _ = self.preview_draft();
     }
 
     /// Toggles a boolean styling/layout flag on the selected custom rule.
     pub(crate) fn toggle_selected_custom_flag(&mut self, flag: &str) {
-        let Some((is_inline, idx)) = self.selected_custom_rule else {
+        let Some((is_inline, idx)) = self.custom_syntax_form.selected_rule else {
             return;
         };
         if is_inline {
@@ -2192,7 +2259,7 @@ impl SettingsPanel {
 
     /// Cycles the export degradation strategy on the selected custom rule.
     pub(crate) fn cycle_selected_custom_export(&mut self) {
-        let Some((is_inline, idx)) = self.selected_custom_rule else {
+        let Some((is_inline, idx)) = self.custom_syntax_form.selected_rule else {
             return;
         };
         if is_inline {
@@ -2219,102 +2286,15 @@ impl SettingsPanel {
     /// Applies edited text fields to the currently selected custom rule in `draft`,
     /// running the live conflict checker and previewing when safe.
     pub(crate) fn apply_selected_custom_rule_edits(&mut self) {
-        let Some((is_inline, idx)) = self.selected_custom_rule else {
-            return;
-        };
-        let opt_str = |s: &str| {
-            let t = s.trim();
-            (!t.is_empty()).then(|| t.to_owned())
-        };
-        if is_inline {
-            let Some(r) = self.draft.custom_syntax.inline.get_mut(idx) else {
-                return;
-            };
-            r.id = self.cs_id_edit.text.trim().to_owned();
-            r.name = self.cs_name_edit.text.trim().to_owned();
-            r.start = opt_str(&self.cs_start_edit.text);
-            r.end = opt_str(&self.cs_end_edit.text);
-            r.pattern = opt_str(&self.cs_pattern_edit.text);
-            r.color = opt_str(&self.cs_color_edit.text);
-            r.background = opt_str(&self.cs_bg_edit.text);
-            r.icon_prefix =
-                (!self.cs_icon_edit.text.is_empty()).then(|| self.cs_icon_edit.text.clone());
-        } else {
-            let Some(r) = self.draft.custom_syntax.block.get_mut(idx) else {
-                return;
-            };
-            r.id = self.cs_id_edit.text.trim().to_owned();
-            r.name = self.cs_name_edit.text.trim().to_owned();
-            r.fence_type = self.cs_fence_type_edit.text.trim().to_owned();
-            r.background = opt_str(&self.cs_bg_edit.text);
-            r.border_color = opt_str(&self.cs_border_color_edit.text);
-            r.margin_y = self.cs_margin_y_edit.text.trim().parse::<f32>().ok();
-            r.padding_x = self.cs_padding_x_edit.text.trim().parse::<f32>().ok();
-            r.padding_y = self.cs_padding_y_edit.text.trim().parse::<f32>().ok();
-            r.max_width = self.cs_max_width_edit.text.trim().parse::<f32>().ok();
-            r.columns = self.cs_columns_edit.text.trim().parse::<u8>().ok();
-        }
+        self.custom_syntax_form
+            .apply_to(&mut self.draft.custom_syntax);
         let _ = self.preview_draft();
-    }
-
-    fn sync_custom_rule_fields(&mut self) {
-        let Some((is_inline, idx)) = self.selected_custom_rule else {
-            self.cs_id_edit = TextEdit::default();
-            self.cs_name_edit = TextEdit::default();
-            self.cs_start_edit = TextEdit::default();
-            self.cs_end_edit = TextEdit::default();
-            self.cs_pattern_edit = TextEdit::default();
-            self.cs_color_edit = TextEdit::default();
-            self.cs_bg_edit = TextEdit::default();
-            self.cs_icon_edit = TextEdit::default();
-            self.cs_fence_type_edit = TextEdit::default();
-            self.cs_border_color_edit = TextEdit::default();
-            self.cs_margin_y_edit = TextEdit::default();
-            self.cs_padding_x_edit = TextEdit::default();
-            self.cs_padding_y_edit = TextEdit::default();
-            self.cs_max_width_edit = TextEdit::default();
-            self.cs_columns_edit = TextEdit::default();
-            return;
-        };
-        if is_inline {
-            if let Some(r) = self.draft.custom_syntax.inline.get(idx) {
-                self.cs_id_edit = TextEdit::new(r.id.clone());
-                self.cs_name_edit = TextEdit::new(r.name.clone());
-                self.cs_start_edit = TextEdit::new(r.start.clone().unwrap_or_default());
-                self.cs_end_edit = TextEdit::new(r.end.clone().unwrap_or_default());
-                self.cs_pattern_edit = TextEdit::new(r.pattern.clone().unwrap_or_default());
-                self.cs_color_edit = TextEdit::new(r.color.clone().unwrap_or_default());
-                self.cs_bg_edit = TextEdit::new(r.background.clone().unwrap_or_default());
-                self.cs_icon_edit = TextEdit::new(r.icon_prefix.clone().unwrap_or_default());
-            }
-        } else if let Some(r) = self.draft.custom_syntax.block.get(idx) {
-            self.cs_id_edit = TextEdit::new(r.id.clone());
-            self.cs_name_edit = TextEdit::new(r.name.clone());
-            self.cs_fence_type_edit = TextEdit::new(r.fence_type.clone());
-            self.cs_bg_edit = TextEdit::new(r.background.clone().unwrap_or_default());
-            self.cs_border_color_edit = TextEdit::new(r.border_color.clone().unwrap_or_default());
-            self.cs_margin_y_edit =
-                TextEdit::new(r.margin_y.map_or_else(String::new, |v| format!("{v}")));
-            self.cs_padding_x_edit =
-                TextEdit::new(r.padding_x.map_or_else(String::new, |v| format!("{v}")));
-            self.cs_padding_y_edit =
-                TextEdit::new(r.padding_y.map_or_else(String::new, |v| format!("{v}")));
-            self.cs_max_width_edit =
-                TextEdit::new(r.max_width.map_or_else(String::new, |v| format!("{v}")));
-            self.cs_columns_edit =
-                TextEdit::new(r.columns.map_or_else(String::new, |v| v.to_string()));
-        }
     }
 
     /// Toggles an official plugin in the draft and previews it.
     pub(crate) fn set_plugin_enabled(&mut self, id: &str, enabled: bool) -> bool {
         self.draft.plugins.set_enabled(id, enabled);
-        if id == pica_workbench::plugins::ids::BACKUP_SYNC
-            && !enabled
-            && self.active_section == Some(SettingsSection::Backup)
-        {
-            self.active_section = None;
-        }
+        self.ensure_visible_section();
         self.preview_draft()
     }
 
@@ -2439,6 +2419,7 @@ impl SettingsPanel {
                     self.last_plugin_transition = Some(transition);
                 }
                 self.draft = change.current;
+                self.ensure_visible_section();
                 self.refresh_fields();
                 self.error = None;
                 self.status = Some(crate::i18n::tr("settings.settings_saved"));
@@ -2457,6 +2438,7 @@ impl SettingsPanel {
         let committed = self.committed();
         self.session.borrow_mut().cancel_preview(&self.owner);
         self.draft = committed;
+        self.ensure_visible_section();
         self.refresh_fields();
         self.error = None;
         self.status = None;
@@ -2466,6 +2448,7 @@ impl SettingsPanel {
     /// committed settings without altering session state.
     pub(crate) fn sync_from_session(&mut self) {
         self.draft = self.committed();
+        self.ensure_visible_section();
         self.refresh_fields();
         self.error = None;
         self.status = None;
@@ -2477,7 +2460,7 @@ impl SettingsPanel {
     fn draft_from_fields(&self) -> Result<Settings, String> {
         let mut next = self.committed();
         next.general = self.draft.general.clone();
-        next.general.inbox_directory = self.inbox_directory.text.trim().to_owned();
+        next.general.inbox_directory = self.core_form.inbox_directory.text.trim().to_owned();
         next.appearance = self.draft.appearance;
         next.styles = self.draft.styles.clone();
         next.custom_syntax = self.draft.custom_syntax.clone();
@@ -2489,60 +2472,39 @@ impl SettingsPanel {
         }
         next.editor = self.draft.editor;
         next.files = self.draft.files.clone();
-        next.files.auto_save_delay_ms =
-            self.auto_save_delay
-                .text
-                .trim()
-                .parse::<u32>()
-                .map_err(|_| {
-                    format!(
-                        "files.auto_save_delay_ms must be an integer, got “{}”",
-                        self.auto_save_delay.text.trim()
-                    )
-                })?;
+        let delay_raw = self.core_form.auto_save_delay.text().trim();
+        next.files.auto_save_delay_ms = delay_raw.parse::<u32>().map_err(|_| {
+            format!("files.auto_save_delay_ms must be an integer, got “{delay_raw}”")
+        })?;
         next.files.asset_directory = pica_workspace::MANAGED_MEDIA_DIR.to_owned();
         next.git = self.draft.git;
         next.mcp = self.draft.mcp.clone();
-        next.feishu.cli_path = self.feishu_cli_path.text.trim().to_owned();
+        next.feishu.cli_path = self.core_form.feishu_cli_path.text.trim().to_owned();
         next.ai_prompts = self.draft.ai_prompts.clone();
         next.plugins = self.draft.plugins.clone();
-        for field in NumberField::ALL {
-            let value = field.parse(self.number_text(field))?;
+        for field in TypographyField::ALL {
+            let value = field.parse(self.typography_form.numbers[field.index()].text())?;
             field.set(&mut next.typography, value);
         }
-        let sans = self.font_family.text.trim();
+        let sans = self.typography_form.font_family.text.trim();
         next.typography.font_family = (!sans.is_empty()).then(|| sans.to_owned());
-        let mono = self.mono_font_family.text.trim();
+        let mono = self.typography_form.mono_font_family.text.trim();
         next.typography.mono_font_family = (!mono.is_empty()).then(|| mono.to_owned());
         Ok(next)
     }
 
     fn refresh_fields(&mut self) {
-        for field in NumberField::ALL {
-            let text = number_text(field.value(&self.draft.typography));
-            self.numbers[field.index()] = TextEdit::new(text);
-        }
-        self.font_family = TextEdit::new(
-            self.draft
-                .typography
-                .font_family
-                .clone()
-                .unwrap_or_default(),
+        self.typography_form.sync(&self.draft.typography);
+        self.style_form.sync_hex(&self.draft.styles);
+        self.style_form.toml_error = None;
+        sync_number_state(
+            &mut self.style_form.body_font_size,
+            TypographyField::FontSize.spec(),
+            f64::from(self.draft.typography.font_size),
         );
-        self.mono_font_family = TextEdit::new(
-            self.draft
-                .typography
-                .mono_font_family
-                .clone()
-                .unwrap_or_default(),
-        );
-        self.sync_style_hex_fields();
-        self.style_toml_error = None;
-        self.auto_save_delay = TextEdit::new(self.draft.files.auto_save_delay_ms.to_string());
-        self.inbox_directory = TextEdit::new(self.draft.general.inbox_directory.clone());
-        self.feishu_cli_path = TextEdit::new(self.draft.feishu.cli_path.clone());
-        self.sync_prompt_template_fields();
-        self.sync_custom_rule_fields();
+        self.core_form.sync(&self.draft);
+        self.prompt_form.sync(&self.draft.ai_prompts);
+        self.custom_syntax_form.sync(&self.draft.custom_syntax);
     }
 
     fn reject(&mut self, message: String) {
@@ -2591,47 +2553,6 @@ fn target_hex_strings(
     }
 }
 
-fn number_text(value: f32) -> String {
-    format!("{value}")
-}
-
-#[allow(clippy::type_complexity)]
-fn prompt_template_text_edits(
-    tpl: Option<&PromptTemplate>,
-) -> (
-    TextEdit,
-    TextEdit,
-    TextEdit,
-    TextEdit,
-    TextEdit,
-    TextEdit,
-    TextEdit,
-    TextEdit,
-) {
-    match tpl {
-        Some(t) => (
-            TextEdit::new(t.id.clone()),
-            TextEdit::new(t.name.clone()),
-            TextEdit::new(t.description.clone()),
-            TextEdit::new(t.output_dir_template.clone()),
-            TextEdit::new(t.filename_template.clone()),
-            TextEdit::new(t.required_frontmatter.join(", ")),
-            TextEdit::new(t.required_headings.join(", ")),
-            TextEdit::new(t.prompt.clone()),
-        ),
-        None => (
-            TextEdit::default(),
-            TextEdit::default(),
-            TextEdit::default(),
-            TextEdit::default(),
-            TextEdit::default(),
-            TextEdit::default(),
-            TextEdit::default(),
-            TextEdit::default(),
-        ),
-    }
-}
-
 fn parse_csv_list(raw: &str) -> Vec<String> {
     raw.split([',', '，'])
         .map(str::trim)
@@ -2669,58 +2590,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
     let applied = panel.applied_settings();
     let theme = crate::settings_host::theme_for_settings(&applied, cx.system_dark());
     let current_theme = panel.draft().appearance.theme;
-
-    let mut choices = row()
-        .key(THEME_GROUP_KEY)
-        .role("radiogroup")
-        .label(crate::i18n::tr("settings.theme"))
-        .orientation(Orientation::Horizontal)
-        .focus_group()
-        .gap(2.0);
-    let count = THEME_CHOICES.len();
-    for (index, (setting, key, label_key)) in THEME_CHOICES.into_iter().enumerate() {
-        choices = choices.child(theme_option(
-            setting,
-            key,
-            crate::i18n::tr(label_key),
-            index,
-            count,
-            current_theme,
-            theme,
-            Rc::clone(&lens),
-        ));
-    }
-
-    let mut numbers = col().w_full().gap(10.0);
-    for field in NumberField::ALL {
-        numbers = numbers.child(number_row(field, panel, theme, Rc::clone(&lens)));
-    }
-
-    let sample = col()
-        .w_full()
-        .gap(applied.typography.paragraph_spacing.max(0.0))
-        .child(
-            text(TYPOGRAPHY_SAMPLE)
-                .key(TYPOGRAPHY_SAMPLE_KEY)
-                .font(theme.source)
-                .color(theme.ink)
-                .wrap_anywhere(),
-        )
-        .child(
-            text(crate::i18n::tr("settings.typography_preview"))
-                .font(theme.detail)
-                .color(theme.muted)
-                .a11y_hidden(),
-        );
-
-    let query = panel.search_query();
-    let active_sec = panel.active_section();
-    let draft_plugins = &panel.draft().plugins;
-    let show = |sec: SettingsSection| -> bool {
-        sec.is_visible_for(draft_plugins)
-            && (active_sec.is_none() || active_sec == Some(sec))
-            && sec.matches_query(query)
-    };
+    let visible_section = panel.effective_section();
 
     let card = |content: El| {
         col()
@@ -2749,187 +2619,263 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .gap(14.0)
         .scroll(ScrollSpec::default());
 
-    if show(SettingsSection::Appearance) {
-        body = body.child(
-            card(
-                col()
-                    .w_full()
-                    .gap(12.0)
-                    .child(section(
-                        crate::i18n::tr("settings.section_appearance"),
-                        crate::i18n::tr("settings.theme_description"),
-                        theme,
-                    ))
-                    .child(choices)
-                    .child(crate::style_customizer::accent_picker_section(
-                        panel,
-                        theme,
-                        Rc::clone(&lens),
-                    )),
-            )
-            .key("settings-card-appearance"),
-        );
-    }
-    if show(SettingsSection::Typography) {
-        let wide_typography_card = col()
-            .key("settings-card-typography")
-            .w_full()
-            .min_w(0.0)
-            .max_w(1180.0)
-            .px(20.0)
-            .py(18.0)
-            .gap(16.0)
-            .radius(10.0)
-            .fill(theme.paper)
-            .border(1.0, theme.rule)
-            .child(section(
-                crate::i18n::tr("settings.section_typography"),
-                crate::i18n::tr("settings.section_typography_description"),
+    match visible_section {
+        Some(SettingsSection::Appearance) => {
+            let theme_labels: Vec<String> = THEME_CHOICES
+                .iter()
+                .map(|(_, key)| crate::i18n::tr(key))
+                .collect();
+            let theme_selected = THEME_CHOICES
+                .iter()
+                .position(|(setting, _)| *setting == current_theme);
+            let theme_lens = Rc::clone(&lens);
+            let theme_item = setting_item::segmented_item(
+                SettingItemMeta::new(THEME_GROUP_KEY, crate::i18n::tr("settings.theme"))
+                    .description(crate::i18n::tr("settings.theme_description"))
+                    .stacked(),
+                &theme_labels,
+                theme_selected,
+                Some(360.0),
                 theme,
-            ))
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .flex_wrap()
-                    .items_start()
-                    .gap(20.0)
-                    .child(col().grow(1.0).min_w(260.0).gap(10.0).child(numbers))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(260.0)
-                            .gap(10.0)
-                            .child(crate::style_customizer::font_families_section(
-                                panel,
-                                theme,
-                                Rc::clone(&lens),
-                            ))
-                            .child(sample),
-                    ),
-            )
-            .child(crate::style_customizer::syntax_styles_section(
-                panel,
+                move |host: &mut S, idx, _tx| {
+                    if let Some((setting, _)) = THEME_CHOICES.get(idx).copied() {
+                        theme_lens(host).set_theme(setting);
+                    }
+                },
+            );
+            body = body.child(
+                card(
+                    col()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(14.0)
+                        .child(section_heading(
+                            crate::i18n::tr("settings.section_appearance"),
+                            theme,
+                        ))
+                        .child(theme_item)
+                        .child(crate::style_customizer::accent_picker_section(
+                            panel,
+                            theme,
+                            Rc::clone(&lens),
+                        )),
+                )
+                .key("settings-card-appearance"),
+            );
+        }
+        Some(SettingsSection::Typography) => {
+            let mut numbers = col().w_full().min_w(0.0).gap(12.0);
+            for field in TypographyField::ALL {
+                let edit_lens = Rc::clone(&lens);
+                let change_lens = Rc::clone(&lens);
+                let commit_lens = Rc::clone(&lens);
+                numbers = numbers.child(setting_item::number_item(
+                    SettingItemMeta::new(field.key(), field.label()),
+                    panel.number_state(field),
+                    None,
+                    field.spec(),
+                    theme,
+                    move |host| edit_lens(host).number_state_mut(field),
+                    move |host, value, _tx| {
+                        if value.is_some() {
+                            change_lens(host).preview_draft();
+                        }
+                    },
+                    move |host, value, _tx| {
+                        if value.is_some() {
+                            commit_lens(host).preview_draft();
+                        }
+                    },
+                ));
+            }
+            let sample = col()
+                .w_full()
+                .min_w(0.0)
+                .gap(applied.typography.paragraph_spacing.max(0.0))
+                .child(
+                    text(TYPOGRAPHY_SAMPLE)
+                        .key(TYPOGRAPHY_SAMPLE_KEY)
+                        .font(theme.source)
+                        .color(theme.ink)
+                        .wrap_anywhere(),
+                )
+                .child(
+                    text(crate::i18n::tr("settings.typography_preview"))
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                );
+            let wide_typography_card = col()
+                .key("settings-card-typography")
+                .w_full()
+                .min_w(0.0)
+                .max_w(1180.0)
+                .px(20.0)
+                .py(18.0)
+                .gap(16.0)
+                .radius(10.0)
+                .fill(theme.paper)
+                .border(1.0, theme.rule)
+                .child(section(
+                    crate::i18n::tr("settings.section_typography"),
+                    crate::i18n::tr("settings.section_typography_description"),
+                    theme,
+                ))
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .flex_wrap()
+                        .items_start()
+                        .gap(20.0)
+                        .child(col().grow(1.0).min_w(260.0).gap(10.0).child(numbers))
+                        .child(
+                            col()
+                                .grow(1.0)
+                                .min_w(260.0)
+                                .gap(10.0)
+                                .child(crate::style_customizer::font_families_section(
+                                    panel,
+                                    theme,
+                                    Rc::clone(&lens),
+                                ))
+                                .child(sample),
+                        ),
+                )
+                .child(crate::style_customizer::syntax_styles_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ));
+            body = body.child(wide_typography_card);
+        }
+        Some(SettingsSection::CustomSyntax) => {
+            let custom_syntax_card = col()
+                .key("settings-card-custom-syntax")
+                .w_full()
+                .min_w(0.0)
+                .max_w(1180.0)
+                .px(20.0)
+                .py(18.0)
+                .gap(14.0)
+                .radius(10.0)
+                .fill(theme.paper)
+                .border(1.0, theme.rule)
+                .child(crate::settings_sections::custom_syntax_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ));
+            body = body.child(custom_syntax_card);
+        }
+        Some(SettingsSection::General) => {
+            body = body.child(
+                card(crate::settings_sections::general_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ))
+                .key("settings-card-general"),
+            );
+        }
+        Some(SettingsSection::Editor) => {
+            body = body.child(
+                card(crate::settings_sections::editor_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ))
+                .key("settings-card-editor"),
+            );
+        }
+        Some(SettingsSection::Files) => {
+            body = body.child(
+                card(crate::settings_sections::files_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ))
+                .key("settings-card-files"),
+            );
+        }
+        Some(SettingsSection::Backup) => {
+            if let Some(backup) = backup_card {
+                body = body.child(backup);
+            }
+        }
+        Some(SettingsSection::Export) => {
+            body = body.child(
+                card(crate::settings_sections::export_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ))
+                .key("settings-card-export"),
+            );
+        }
+        Some(SettingsSection::AiPrompts) => {
+            body = body.child(
+                card(crate::settings_sections::ai_prompts_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ))
+                .key("settings-card-ai-prompts"),
+            );
+        }
+        Some(SettingsSection::Keybindings) => {
+            body = body.child(
+                card(crate::settings_sections::keybindings_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ))
+                .key("settings-card-keybindings"),
+            );
+        }
+        Some(SettingsSection::Plugins) => {
+            body = body.child(
+                crate::settings_sections::plugins_section(panel, theme, Rc::clone(&lens))
+                    .key("settings-card-plugins"),
+            );
+        }
+        Some(SettingsSection::Statistics) => {
+            let stats_lens = Rc::clone(&lens);
+            let gc_lens = Rc::clone(&lens);
+            let toggle_keep_lens = Rc::clone(&lens);
+            let collect_lens = Rc::clone(&lens);
+            let clean_empty_lens = Rc::clone(&lens);
+            body = body.child(crate::usage_stats::statistics_section_view(
+                panel.usage_insights(),
                 theme,
-                Rc::clone(&lens),
+                move |host| stats_lens(host).requests_mut().stats_refresh = true,
+                move |host| gc_lens(host).requests_mut().media_vault_gc = true,
+                move |host| toggle_keep_lens(host).toggle_media_collect_keep_originals(),
+                move |host| collect_lens(host).request_media_collect(),
+                move |host| clean_empty_lens(host).requests_mut().clean_empty_dirs = true,
             ));
-        body = body.child(wide_typography_card);
-    }
-    if show(SettingsSection::CustomSyntax) {
-        let custom_syntax_card = col()
-            .key("settings-card-custom-syntax")
-            .w_full()
-            .min_w(0.0)
-            .max_w(1180.0)
-            .px(20.0)
-            .py(18.0)
-            .gap(14.0)
-            .radius(10.0)
-            .fill(theme.paper)
-            .border(1.0, theme.rule)
-            .child(crate::settings_sections::custom_syntax_section(
-                panel,
-                theme,
-                Rc::clone(&lens),
-            ));
-        body = body.child(custom_syntax_card);
-    }
-    if show(SettingsSection::General) {
-        body = body.child(
-            card(crate::settings_sections::general_section(
-                panel,
-                theme,
-                Rc::clone(&lens),
-            ))
-            .key("settings-card-general"),
-        );
-    }
-    if show(SettingsSection::Editor) {
-        body = body.child(
-            card(crate::settings_sections::editor_section(
-                panel,
-                theme,
-                Rc::clone(&lens),
-            ))
-            .key("settings-card-editor"),
-        );
-    }
-    if show(SettingsSection::Files) {
-        body = body.child(
-            card(crate::settings_sections::files_section(
-                panel,
-                theme,
-                Rc::clone(&lens),
-            ))
-            .key("settings-card-files"),
-        );
-    }
-    if show(SettingsSection::Backup)
-        && let Some(card) = backup_card
-    {
-        body = body.child(card);
-    }
-    if show(SettingsSection::Export) {
-        body = body.child(
-            card(crate::settings_sections::export_section(
-                panel,
-                theme,
-                Rc::clone(&lens),
-            ))
-            .key("settings-card-export"),
-        );
-    }
-    if show(SettingsSection::AiPrompts) {
-        body = body.child(
-            card(crate::settings_sections::ai_prompts_section(
-                panel,
-                theme,
-                Rc::clone(&lens),
-            ))
-            .key("settings-card-ai-prompts"),
-        );
-    }
-    if show(SettingsSection::Keybindings) {
-        body = body.child(
-            card(crate::settings_sections::keybindings_section(
-                panel,
-                theme,
-                Rc::clone(&lens),
-            ))
-            .key("settings-card-keybindings"),
-        );
-    }
-    if show(SettingsSection::Plugins) {
-        body = body.child(
-            crate::settings_sections::plugins_section(panel, theme, Rc::clone(&lens))
-                .key("settings-card-plugins"),
-        );
-    }
-    if show(SettingsSection::Statistics) {
-        let stats_lens = Rc::clone(&lens);
-        let gc_lens = Rc::clone(&lens);
-        let toggle_keep_lens = Rc::clone(&lens);
-        let collect_lens = Rc::clone(&lens);
-        let clean_empty_lens = Rc::clone(&lens);
-        body = body.child(crate::usage_stats::statistics_section_view(
-            panel.usage_insights(),
-            theme,
-            move |host| stats_lens(host).request_stats_refresh(),
-            move |host| gc_lens(host).request_media_vault_gc(),
-            move |host| toggle_keep_lens(host).toggle_media_collect_keep_originals(),
-            move |host| collect_lens(host).request_media_collect(),
-            move |host| clean_empty_lens(host).request_clean_empty_dirs(),
-        ));
-    }
-    if show(SettingsSection::About) {
-        body = body.child(
-            card(crate::settings_sections::about_section(
-                panel,
-                theme,
-                Rc::clone(&lens),
-            ))
-            .key("settings-card-about"),
-        );
+        }
+        Some(SettingsSection::About) => {
+            body = body.child(
+                card(crate::settings_sections::about_section(
+                    panel,
+                    theme,
+                    Rc::clone(&lens),
+                ))
+                .key("settings-card-about"),
+            );
+        }
+        None => {
+            body = body.child(
+                card(crate::ui_kit::empty_state(
+                    "settings-search-empty",
+                    crate::i18n::tr("settings.search_no_results"),
+                    Some(crate::i18n::tr("settings.search_no_results_hint")),
+                    theme,
+                ))
+                .key("settings-card-empty"),
+            );
+        }
     }
     if let Some(notice) = panel.notice() {
         body = body.child(
@@ -2942,6 +2888,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
     }
 
     let search_lens = Rc::clone(&lens);
+    let search_chg_lens = Rc::clone(&lens);
     let search_input = text_input(&panel.search, theme.detail)
         .key("settings-search")
         .role("searchbox")
@@ -2954,9 +2901,13 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .grow(1.0)
         .min_w(0.0)
         .py(5.0)
-        .on_edit(move |host| search_lens(host).search_edit());
+        .on_edit(move |host| search_lens(host).search_edit())
+        .on_input_change(move |host, _tx| {
+            search_chg_lens(host).sync_active_section_for_search();
+        });
     let search_box = row()
-        .w(230.0)
+        .w(200.0)
+        .min_w(140.0)
         .h(30.0)
         .px(10.0)
         .gap(6.0)
@@ -3035,6 +2986,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         })
         .build(&kit)
         .key(SETTINGS_SAVE_KEY)
+        .preserve_focus_on_press(true)
         .default_button();
     let cancel_lens = Rc::clone(&lens);
     let cancel = Button::new(crate::i18n::tr("components.cancel"))
@@ -3056,6 +3008,7 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .role("region")
         .label(crate::i18n::tr("settings.title"))
         .w_full()
+        .min_w(0.0)
         .h_full()
         .fill(theme.canvas)
         .px(24.0)
@@ -3064,9 +3017,11 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         .child(
             row()
                 .w_full()
+                .min_w(0.0)
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(16.0)
+                .gap(12.0)
                 .child(
                     text(crate::i18n::tr("settings.title"))
                         .key("settings-title")
@@ -3077,8 +3032,10 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
                 )
                 .child(
                     row()
+                        .min_w(0.0)
+                        .flex_wrap()
                         .items_center()
-                        .gap(12.0)
+                        .gap(10.0)
                         .child(search_box)
                         .child(
                             text(if panel.dirty() {
@@ -3106,102 +3063,24 @@ pub(crate) fn view_with_plugin_cards<S: 'static>(
         )
 }
 
+fn section_heading(title: String, theme: WorkbenchTheme) -> El {
+    text(title).font(theme.heading_sm).color(theme.ink)
+}
+
 fn section(title: String, description: String, theme: WorkbenchTheme) -> El {
     col()
         .w_full()
+        .min_w(0.0)
         .gap(4.0)
-        .child(text(title).font(theme.ui).color(theme.ink))
+        .child(section_heading(title, theme))
         .child(
             text(description)
                 .font(theme.detail)
                 .color(theme.muted)
+                .w_full()
+                .min_w(0.0)
                 .wrap_anywhere(),
         )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn theme_option<S: 'static>(
-    setting: ThemeSetting,
-    key: &'static str,
-    label: String,
-    index: usize,
-    count: usize,
-    current: ThemeSetting,
-    theme: WorkbenchTheme,
-    lens: PanelLens<S>,
-) -> El {
-    let selected = setting == current;
-    row()
-        .key(key)
-        .role("radio")
-        .label(label.clone())
-        .checked(selected)
-        .focus_selected(selected)
-        .position_in_set(index + 1, count)
-        .focusable(true)
-        .min_h(30.0)
-        .px(12.0)
-        .center()
-        .radius(4.0)
-        .fill(if selected {
-            theme.active_tab
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(theme.hover)
-        .press(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .press_on_return()
-        .on_press_tx(move |host, _tx| {
-            lens(host).set_theme(setting);
-        })
-        .child(
-            text(label)
-                .font(theme.detail)
-                .color(if selected { theme.ink } else { theme.muted })
-                .a11y_hidden(),
-        )
-}
-
-fn number_row<S: 'static>(
-    field: NumberField,
-    panel: &SettingsPanel,
-    theme: WorkbenchTheme,
-    lens: PanelLens<S>,
-) -> El {
-    let edit_lens = Rc::clone(&lens);
-    let change_lens = Rc::clone(&lens);
-    let submit_lens = Rc::clone(&lens);
-    let input = text_input(panel.number_edit_text(field), theme.ui)
-        .key(field.key())
-        .role("textbox")
-        .label(field.label())
-        .help("Validated when applied; invalid values are not saved.")
-        .single_line()
-        .input_mode(InputMode::Decimal)
-        .color(theme.ink)
-        .caret(theme.accent, theme.selection)
-        .w(120.0)
-        .px(9.0)
-        .py(5.0)
-        .fill(theme.paper)
-        .outline(1.0, 0.0, theme.rule)
-        .radius(6.0)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_edit(move |host| edit_lens(host).number_edit(field))
-        .on_input_change(move |host, _tx| {
-            change_lens(host).preview_draft();
-        })
-        .on_submit(move |host, _tx| {
-            submit_lens(host).save();
-        });
-    row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(16.0)
-        .child(text(field.label()).font(theme.detail).color(theme.ink))
-        .child(input)
 }
 
 #[cfg(test)]

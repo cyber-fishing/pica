@@ -2207,9 +2207,24 @@ settings:
   about:
     en: "Pica is a lightweight, AI-native Markdown notes workbench."
     zh-CN: "Pica 是一个轻量、AI 原生的 Markdown 笔记工作台。"
-  all_sections:
-    en: "All settings"
-    zh-CN: "全部设置"
+  search_no_results:
+    en: "No matching settings"
+    zh-CN: "没有匹配的设置分类"
+  search_no_results_hint:
+    en: "Try a different keyword in English or Chinese."
+    zh-CN: "请尝试其他中英文关键词。"
+  auto_save_delay_disabled_reason:
+    en: "Available only when Auto save is set to After delay."
+    zh-CN: "仅在自动保存设为「停顿后」时生效。"
+  number_invalid_integer:
+    en: "Enter a whole number between %{min} and %{max}."
+    zh-CN: "请输入 %{min} 到 %{max} 之间的整数。"
+  number_invalid_decimal:
+    en: "Enter a number between %{min} and %{max}."
+    zh-CN: "请输入 %{min} 到 %{max} 之间的数值。"
+  number_out_of_range:
+    en: "Value must be between %{min} and %{max}."
+    zh-CN: "数值必须在 %{min} 到 %{max} 之间。"
   save_settings:
     en: "Save settings"
     zh-CN: "保存设置"
@@ -2228,9 +2243,6 @@ settings:
   typography_preview:
     en: "Typography preview"
     zh-CN: "排版预览"
-  auto_save_delay_range:
-    en: "Auto-save delay (1000–60000 ms)"
-    zh-CN: "自动保存延迟（1000–60000 毫秒）"
   export_runtime_unchecked:
     en: "Bundled Pandoc & Typst runtime not verified yet."
     zh-CN: "尚未校验内置 Pandoc 与 Typst 运行时。"
@@ -4241,6 +4253,12 @@ sync:
   subtitle:
     en: "Fast, unencrypted content-addressed snapshots for notes & media. Defaults to Documents/Pica Backups."
     zh-CN: "高速免加密内容寻址去重备份，大图片零冗余存储，默认备份到本地 Documents/Pica Backups。"
+  backend_label:
+    en: "Backup storage"
+    zh-CN: "备份存储目标"
+  busy_disabled_reason:
+    en: "Wait for the active backup or sync task to finish."
+    zh-CN: "请等待当前备份或同步任务完成。"
   backend_s3:
     en: "S3 / R2"
     zh-CN: "S3 / R2"

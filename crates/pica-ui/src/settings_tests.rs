@@ -4,6 +4,7 @@ use rune::{ElementInfo, Env, Key, KeyEvent, Runtime};
 use tempfile::tempdir;
 
 use super::*;
+use crate::test_support::{has_live_key, live_element};
 
 fn session() -> SharedSettings {
     Rc::new(RefCell::new(SettingsSession::in_memory()))
@@ -61,7 +62,10 @@ fn a_valid_draft_previews_and_saves_through_the_store() {
     let session = Rc::new(RefCell::new(SettingsSession::load(&path)));
     let mut panel = panel("main", &session);
 
-    panel.number_edit(NumberField::FontSize).replace_text("20");
+    panel
+        .number_state_mut(TypographyField::FontSize)
+        .edit_mut()
+        .replace_text("20");
     assert!(panel.preview_draft());
     assert_eq!(session.borrow().applied().typography.font_size, 20.0);
     assert_eq!(session.borrow().settings().typography.font_size, 16.0);
@@ -87,7 +91,10 @@ fn an_out_of_range_draft_is_rejected_by_pica_settings_validation() {
     let mut panel = panel("main", &session);
     let committed = session.borrow().settings().clone();
 
-    panel.number_edit(NumberField::FontSize).replace_text("40");
+    panel
+        .number_state_mut(TypographyField::FontSize)
+        .edit_mut()
+        .replace_text("40");
     assert!(!panel.preview_draft());
     let error = panel.error().unwrap().to_owned();
     assert!(error.contains("typography.font_size"), "{error}");
@@ -108,7 +115,8 @@ fn non_numeric_and_non_finite_text_are_rejected() {
     let mut panel = panel("main", &session);
 
     panel
-        .number_edit(NumberField::LineHeight)
+        .number_state_mut(TypographyField::LineHeight)
+        .edit_mut()
         .replace_text("wide");
     assert!(!panel.preview_draft());
     assert!(panel.error().is_some_and(
@@ -116,7 +124,8 @@ fn non_numeric_and_non_finite_text_are_rejected() {
     ));
 
     panel
-        .number_edit(NumberField::LineHeight)
+        .number_state_mut(TypographyField::LineHeight)
+        .edit_mut()
         .replace_text("NaN");
     assert!(!panel.preview_draft());
     assert!(
@@ -166,17 +175,13 @@ fn app_view(state: &App, cx: &mut Cx<App>) -> El {
 }
 
 fn runtime(panel: SettingsPanel) -> Runtime<App> {
-    let mut runtime = Runtime::new(App { panel }, app_view, (900.0, 700.0), Env::new(true, 1.0));
+    let mut runtime = Runtime::new(App { panel }, app_view, (960.0, 760.0), Env::new(true, 1.0));
     runtime.frame(0.0);
     runtime
 }
 
 fn element(runtime: &Runtime<App>, key: &str) -> ElementInfo {
-    runtime
-        .elements()
-        .into_iter()
-        .find(|element| element.key.as_deref() == Some(key) && !element.exiting)
-        .unwrap_or_else(|| panic!("missing element {key:?}"))
+    live_element(runtime, key)
 }
 
 /// Runs queued handlers, then lets colour and layout springs settle so
@@ -187,31 +192,46 @@ fn settle(runtime: &mut Runtime<App>) {
     runtime.frame(1.0 / 60.0);
 }
 
+fn mounted_section_cards(runtime: &Runtime<App>) -> Vec<String> {
+    runtime
+        .elements()
+        .into_iter()
+        .filter_map(|el| {
+            (!el.exiting)
+                .then_some(el.key)
+                .flatten()
+                .filter(|k| k.starts_with("settings-card-"))
+        })
+        .collect()
+}
+
 #[test]
 fn view_selects_dark_saves_and_repaints_with_rune_tokens() {
     let session = session();
     let mut runtime = runtime(panel("main", &session));
-    assert!(element(&runtime, "settings-theme-light").item_selected);
+    assert_eq!(
+        runtime.state.panel.active_section(),
+        SettingsSection::Appearance
+    );
+    assert_eq!(element(&runtime, THEME_GROUP_KEY).role, "radiogroup");
     assert_eq!(
         element(&runtime, SETTINGS_PANEL_KEY).fill,
         WorkbenchTheme::new(false).canvas
     );
 
-    runtime.click("settings-theme-dark");
+    runtime.click(THEME_DARK_KEY);
     settle(&mut runtime);
     assert_eq!(
         runtime.state.panel.draft().appearance.theme,
         ThemeSetting::Dark
     );
-    assert!(element(&runtime, "settings-theme-dark").item_selected);
-    assert!(!element(&runtime, "settings-theme-light").item_selected);
     assert_eq!(
         element(&runtime, SETTINGS_PANEL_KEY).fill,
         WorkbenchTheme::new(true).canvas
     );
     assert_eq!(session.borrow().preview_owner(), Some("main"));
 
-    runtime.click("settings-save");
+    runtime.click(SETTINGS_SAVE_KEY);
     settle(&mut runtime);
     assert_eq!(
         session.borrow().settings().appearance.theme,
@@ -226,7 +246,7 @@ fn view_selects_dark_saves_and_repaints_with_rune_tokens() {
 fn view_follows_the_system_choice_and_shows_the_typography_preview() {
     let session = session();
     let mut runtime = runtime(panel("main", &session));
-    runtime.click("settings-theme-system");
+    runtime.click("settings-theme-group/segment0");
     settle(&mut runtime);
     assert_eq!(
         runtime.state.panel.draft().appearance.theme,
@@ -237,6 +257,11 @@ fn view_follows_the_system_choice_and_shows_the_typography_preview() {
         WorkbenchTheme::new(true).canvas,
         "the headless host reports a dark system appearance"
     );
+
+    // Typography preview lives on its concrete Typography section (not an aggregate page).
+    assert!(!has_live_key(&runtime, TYPOGRAPHY_SAMPLE_KEY));
+    runtime.click("settings-nav-typography");
+    settle(&mut runtime);
     let sample = element(&runtime, TYPOGRAPHY_SAMPLE_KEY);
     assert_eq!(sample.text.as_deref(), Some(TYPOGRAPHY_SAMPLE));
     assert_eq!(
@@ -248,19 +273,33 @@ fn view_follows_the_system_choice_and_shows_the_typography_preview() {
 #[test]
 fn view_rejects_invalid_short_text_through_rune_events() {
     let session = session();
-    let mut runtime = runtime(panel("main", &session));
+    let mut p = panel("main", &session);
+    p.set_active_section(SettingsSection::Typography);
+    let mut runtime = runtime(p);
     runtime
         .state
         .panel
-        .number_edit(NumberField::FontSize)
+        .number_state_mut(TypographyField::FontSize)
+        .edit_mut()
         .replace_text("");
     runtime.invalidate();
     runtime.frame(0.0);
 
-    runtime.click("settings-font-size");
+    runtime.click("settings-font-size/value/input");
     runtime.key(KeyEvent::from(Key::Text("0".to_owned())));
     settle(&mut runtime);
 
+    // Inline SettingItem alert surfaces invalid out-of-range input immediately while
+    // applied & committed settings remain untouched.
+    assert!(has_live_key(&runtime, "settings-font-size-error"));
+    assert_eq!(element(&runtime, "settings-font-size-error").role, "alert");
+    assert_eq!(session.borrow().applied().typography.font_size, 16.0);
+    assert_eq!(session.borrow().preview_owner(), None);
+
+    // Clicking Save with invalid text still focused rejects via pica-settings instead of
+    // silently clamping and persisting, leaving committed settings uncorrupted.
+    runtime.click(SETTINGS_SAVE_KEY);
+    settle(&mut runtime);
     let message = element(&runtime, SETTINGS_MESSAGE_KEY);
     assert_eq!(message.role, "alert");
     assert!(
@@ -269,11 +308,6 @@ fn view_rejects_invalid_short_text_through_rune_events() {
             .as_deref()
             .is_some_and(|text| text.contains("typography.font_size"))
     );
-    assert_eq!(session.borrow().applied().typography.font_size, 16.0);
-    assert_eq!(session.borrow().preview_owner(), None);
-
-    runtime.click("settings-save");
-    settle(&mut runtime);
     assert_eq!(session.borrow().settings().typography.font_size, 16.0);
     assert!(
         runtime
@@ -282,6 +316,376 @@ fn view_rejects_invalid_short_text_through_rune_events() {
             .error()
             .is_some_and(|error| error.contains("typography.font_size"))
     );
+}
+
+#[test]
+fn all_settings_aggregate_page_is_removed_in_en_and_zh_and_search_stays_single_section() {
+    let _guard = crate::i18n::lock_global_locale_for_test();
+
+    for locale in [crate::i18n::ENGLISH, crate::i18n::SIMPLIFIED_CHINESE] {
+        pica_workbench::i18n::set_locale(locale);
+        let session = session();
+        let mut rt = runtime(panel("main", &session));
+
+        assert!(!has_live_key(&rt, "settings-nav-all"));
+        for el in rt.elements() {
+            if let Some(txt) = el.text.as_deref() {
+                assert!(
+                    !txt.contains("All settings")
+                        && !txt.contains("全部设置")
+                        && !txt.contains("所有设置"),
+                    "unexpected aggregate page label {txt:?} in locale {locale:?}"
+                );
+            }
+        }
+        assert_eq!(
+            mounted_section_cards(&rt),
+            vec!["settings-card-appearance".to_owned()],
+            "Settings must render strictly one concrete section card at a time"
+        );
+
+        // Clicking across concrete sections always mounts at most one section card.
+        for (nav_key, card_key) in [
+            ("settings-nav-general", "settings-card-general"),
+            ("settings-nav-editor", "settings-card-editor"),
+            ("settings-nav-files", "settings-card-files"),
+            ("settings-nav-typography", "settings-card-typography"),
+            ("settings-nav-ai-prompts", "settings-card-ai-prompts"),
+        ] {
+            rt.click(nav_key);
+            settle(&mut rt);
+            assert_eq!(mounted_section_cards(&rt), vec![card_key.to_owned()]);
+        }
+
+        // Live search jumps directly to a concrete matching section (never flattens multiple sections).
+        rt.state.panel.search_edit().replace_text("pandoc");
+        rt.state.panel.sync_active_section_for_search();
+        rt.invalidate();
+        settle(&mut rt);
+        assert_eq!(rt.state.panel.active_section(), SettingsSection::Export);
+        assert_eq!(
+            mounted_section_cards(&rt),
+            vec!["settings-card-export".to_owned()]
+        );
+
+        // Non-matching search shows the empty state rather than re-flattening all sections.
+        rt.state
+            .panel
+            .search_edit()
+            .replace_text("zzzz-no-such-setting-xyz");
+        rt.state.panel.sync_active_section_for_search();
+        rt.invalidate();
+        settle(&mut rt);
+        assert_eq!(rt.state.panel.effective_section(), None);
+        assert!(has_live_key(&rt, "settings-search-empty"));
+        assert_eq!(
+            mounted_section_cards(&rt),
+            vec!["settings-card-empty".to_owned()]
+        );
+    }
+    pica_workbench::i18n::set_locale(crate::i18n::ENGLISH);
+}
+
+#[test]
+fn disabled_backup_section_falls_back_deterministically_to_general() {
+    let session = session();
+    let mut p = panel("main", &session);
+
+    // Enable Backup & Sync -> Backup section is reachable and visible.
+    assert!(p.set_plugin_enabled(pica_workbench::plugins::ids::BACKUP_SYNC, true));
+    p.set_active_section(SettingsSection::Backup);
+    assert_eq!(p.active_section(), SettingsSection::Backup);
+
+    // Disable Backup & Sync while viewing Backup -> deterministic fallback to General.
+    assert!(p.set_plugin_enabled(pica_workbench::plugins::ids::BACKUP_SYNC, false));
+    assert_eq!(p.active_section(), SettingsSection::General);
+
+    // Attempting to deep-link to disabled Backup also falls back to General.
+    p.set_active_section(SettingsSection::Backup);
+    assert_eq!(p.active_section(), SettingsSection::General);
+
+    let rt = runtime(p);
+    assert!(!has_live_key(&rt, "settings-nav-backup"));
+    assert_eq!(
+        mounted_section_cards(&rt),
+        vec!["settings-card-general".to_owned()]
+    );
+}
+
+#[test]
+fn unified_setting_items_handle_boolean_segmented_number_field_disabled_reason_and_cancel() {
+    let _guard = crate::i18n::lock_global_locale_for_test();
+    pica_workbench::i18n::set_locale(crate::i18n::ENGLISH);
+
+    let directory = tempdir().unwrap();
+    let path = directory.path().join("settings.toml");
+    let session = session_at(&path);
+    let mut rt = runtime(panel("main", &session));
+
+    // 1. SegmentedControl keyboard navigation on Appearance theme (starts Light = segment1).
+    rt.click("settings-theme-group/segment1");
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().appearance.theme, ThemeSetting::Light);
+    rt.key(KeyEvent::from(Key::Right));
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().appearance.theme, ThemeSetting::Dark);
+    rt.key(KeyEvent::from(Key::Home));
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.panel.draft().appearance.theme,
+        ThemeSetting::System
+    );
+    // Cancel reverts previewed draft without touching committed settings.
+    rt.click(SETTINGS_CANCEL_KEY);
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.panel.draft().appearance.theme,
+        Settings::default().appearance.theme
+    );
+
+    // 2. Boolean pica_switch + SegmentedControls on General.
+    rt.click("settings-nav-general");
+    settle(&mut rt);
+    let tray = element(&rt, "settings-show-tray-icon");
+    assert_eq!(tray.role, "switch");
+    let initial_tray = rt.state.panel.draft().general.show_tray_icon;
+    rt.click("settings-show-tray-icon");
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().general.show_tray_icon, !initial_tray);
+    assert_eq!(
+        session.borrow().settings().general.show_tray_icon,
+        initial_tray,
+        "draft preview must not mutate committed settings until Save"
+    );
+    rt.click(SETTINGS_CANCEL_KEY);
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().general.show_tray_icon, initial_tray);
+
+    // 3. NumberField on Typography: stepper buttons, keyboard Up/PageUp, decimal step,
+    //    invalid text protection, and cross-Studio Body Font Size vertical slice!
+    rt.click("settings-nav-typography");
+    settle(&mut rt);
+    assert_eq!(
+        element(&rt, "settings-font-size/value/input").role,
+        "spinbutton"
+    );
+    rt.click("settings-font-size/stepper/increment");
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().typography.font_size, 17.0);
+    assert_eq!(session.borrow().applied().typography.font_size, 17.0);
+    assert_eq!(session.borrow().settings().typography.font_size, 16.0);
+
+    rt.click("settings-font-size/stepper/decrement");
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().typography.font_size, 16.0);
+
+    // Keyboard Up (+1) and PageUp (+2 per TypographyField::FontSize spec) on spinbutton.
+    rt.click("settings-font-size/value/input");
+    settle(&mut rt);
+    rt.key(KeyEvent::from(Key::Up));
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().typography.font_size, 17.0);
+    rt.key(KeyEvent::from(Key::PageUp));
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().typography.font_size, 19.0);
+
+    // Decimal NumberField (`settings-line-height`, step 0.05).
+    rt.click("settings-line-height/stepper/increment");
+    settle(&mut rt);
+    assert!((rt.state.panel.draft().typography.line_height - 1.65).abs() < 1e-4);
+
+    // Cross-Studio vertical slice (`settings-style-body-size` in style_customizer.rs).
+    rt.state
+        .panel
+        .select_syntax_target(crate::style_customizer::SyntaxStyleTarget::Paragraph);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(has_live_key(
+        &rt,
+        "settings-style-body-size/stepper/increment"
+    ));
+    let body_rect = element(&rt, SETTINGS_BODY_KEY).rect;
+    let body_cx = body_rect[0] + body_rect[2] * 0.5;
+    let body_cy = body_rect[1] + body_rect[3] * 0.5;
+    for _ in 0..24 {
+        let target = element(&rt, "settings-style-body-size/stepper/increment").rect;
+        if target[1] >= body_rect[1] + 8.0
+            && target[1] + target[3] <= body_rect[1] + body_rect[3] - 8.0
+        {
+            break;
+        }
+        let delta = if target[1] + target[3] > body_rect[1] + body_rect[3] - 8.0 {
+            -120.0
+        } else {
+            120.0
+        };
+        rt.wheel(body_cx, body_cy, delta);
+        settle(&mut rt);
+    }
+    rt.click("settings-style-body-size/stepper/increment");
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().typography.font_size, 20.0);
+    assert_eq!(
+        rt.state
+            .panel
+            .number_state_mut(TypographyField::FontSize)
+            .value(),
+        Some(20.0)
+    );
+
+    // Scroll back up to `settings-font-size/value/input` before direct-typing test.
+    for _ in 0..24 {
+        let target = element(&rt, "settings-font-size/value/input").rect;
+        if target[1] >= body_rect[1] + 8.0
+            && target[1] + target[3] <= body_rect[1] + body_rect[3] - 8.0
+        {
+            break;
+        }
+        rt.wheel(body_cx, body_cy, 120.0);
+        settle(&mut rt);
+    }
+
+    // Out-of-range direct typing via real Rune Key::Text events + Enter clamps cleanly
+    // to max (32.0) in preview only, without touching committed settings.
+    rt.state
+        .panel
+        .number_state_mut(TypographyField::FontSize)
+        .edit_mut()
+        .replace_text("");
+    rt.invalidate();
+    settle(&mut rt);
+    rt.click("settings-font-size/value/input");
+    rt.key(KeyEvent::from(Key::Text("999".to_owned())));
+    settle(&mut rt);
+    assert!(has_live_key(&rt, "settings-font-size-error"));
+    rt.key(KeyEvent::from(Key::Enter));
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().typography.font_size, 32.0);
+    assert_eq!(session.borrow().settings().typography.font_size, 16.0);
+
+    // Typing non-numeric text shows inline alert without corrupting committed settings.
+    rt.state
+        .panel
+        .number_state_mut(TypographyField::FontSize)
+        .edit_mut()
+        .replace_text("abc");
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(has_live_key(&rt, "settings-font-size-error"));
+    assert_eq!(session.borrow().settings().typography.font_size, 16.0);
+    rt.click(SETTINGS_CANCEL_KEY);
+    settle(&mut rt);
+    assert_eq!(rt.state.panel.draft().typography.font_size, 16.0);
+    assert!(!has_live_key(&rt, "settings-font-size-error"));
+
+    // 4. Files section: disabled state + explicit disabled reason when AutoSave is Off,
+    //    integer NumberField rejecting decimals & clamping when AutoSave is AfterDelay.
+    rt.click("settings-nav-files");
+    settle(&mut rt);
+    rt.click("settings-autosave-group/segment0"); // Off
+    settle(&mut rt);
+    assert!(has_live_key(
+        &rt,
+        "settings-autosave-delay-ms-disabled-reason"
+    ));
+
+    rt.click("settings-autosave-group/segment1"); // AfterDelay
+    settle(&mut rt);
+    assert!(!has_live_key(
+        &rt,
+        "settings-autosave-delay-ms-disabled-reason"
+    ));
+
+    // Step auto-save delay by +500 ms (default 1000 -> 1500).
+    let default_delay = Settings::default().files.auto_save_delay_ms;
+    rt.click("settings-autosave-delay-ms/stepper/increment");
+    settle(&mut rt);
+    assert_eq!(
+        rt.state.panel.draft().files.auto_save_delay_ms,
+        default_delay + 500
+    );
+
+    // Typing decimal text into integer field surfaces invalid-integer error and leaves committed intact.
+    rt.state
+        .panel
+        .core_form_mut()
+        .auto_save_delay
+        .edit_mut()
+        .replace_text("1500.5");
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(has_live_key(&rt, "settings-autosave-delay-ms-error"));
+    assert!(!rt.state.panel.save());
+    assert_eq!(
+        session.borrow().settings().files.auto_save_delay_ms,
+        default_delay
+    );
+
+    // Valid integer input saves cleanly to settings.toml.
+    rt.state
+        .panel
+        .core_form_mut()
+        .auto_save_delay
+        .set_value(Some(2500.0));
+    assert!(rt.state.panel.preview_draft());
+    assert!(rt.state.panel.save());
+    assert_eq!(
+        SettingsStore::load(&path)
+            .settings()
+            .files
+            .auto_save_delay_ms,
+        2500
+    );
+}
+
+#[test]
+fn radio_list_setting_item_selects_enabled_options_and_skips_disabled_option() {
+    struct RadioHost {
+        selected: Option<usize>,
+    }
+    let mut rt = Runtime::new(
+        RadioHost { selected: Some(0) },
+        |state: &RadioHost, cx: &mut Cx<RadioHost>| {
+            let theme = WorkbenchTheme::new(cx.env().system_dark);
+            setting_item::radio_list_item(
+                SettingItemMeta::new("test-radio-list", "Output Mode").stacked(),
+                &[
+                    setting_item::RadioOption {
+                        label: "Mode A".to_owned(),
+                        description: None,
+                        disabled: false,
+                    },
+                    setting_item::RadioOption {
+                        label: "Mode B".to_owned(),
+                        description: None,
+                        disabled: true,
+                    },
+                    setting_item::RadioOption {
+                        label: "Mode C".to_owned(),
+                        description: None,
+                        disabled: false,
+                    },
+                ],
+                state.selected,
+                theme,
+                |host: &mut RadioHost, idx| host.selected = Some(idx),
+            )
+        },
+        (480.0, 320.0),
+        Env::new(false, 1.0),
+    );
+    rt.frame(0.0);
+    assert_eq!(live_element(&rt, "test-radio-list").role, "radiogroup");
+    rt.click("test-radio-list/items/item1");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.selected,
+        Some(0),
+        "disabled radio option must ignore clicks"
+    );
+    rt.click("test-radio-list/items/item2");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected, Some(2));
 }
 
 #[test]
@@ -338,11 +742,14 @@ fn ai_prompt_templates_crud_saves_immediately_to_settings_toml() {
 
     // Starts with the 4 built-in templates and selects the first one (`daily-brief`).
     assert_eq!(p.draft().ai_prompts.templates.len(), 4);
-    assert_eq!(p.selected_prompt_id(), Some("daily-brief"));
+    assert_eq!(p.prompt_form().selected_id.as_deref(), Some("daily-brief"));
 
     // Create a custom template — persists immediately to settings.toml without clicking global Save.
     assert!(p.create_prompt_template());
-    assert_eq!(p.selected_prompt_id(), Some("custom-template"));
+    assert_eq!(
+        p.prompt_form().selected_id.as_deref(),
+        Some("custom-template")
+    );
     assert_eq!(
         SettingsStore::load(&path)
             .settings()
@@ -353,19 +760,23 @@ fn ai_prompt_templates_crud_saves_immediately_to_settings_toml() {
     );
 
     // Edit fields and commit immediately.
-    p.prompt_id_edit().replace_text("release-brief");
-    p.prompt_name_edit().replace_text("版本发布简报");
-    p.prompt_desc_edit().replace_text("发版核心变更与回滚方案");
-    p.prompt_output_dir_edit().replace_text("40-发版");
-    p.prompt_filename_edit().replace_text("{date}-{slug}.md");
-    p.prompt_frontmatter_edit()
-        .replace_text("title, date, tags");
-    p.prompt_headings_edit().replace_text("核心变更, 验证清单");
-    p.prompt_body_edit()
-        .replace_text("按模块列出变更与验证结论。");
+    {
+        let pf = p.prompt_form_mut();
+        pf.id.replace_text("release-brief");
+        pf.name.replace_text("版本发布简报");
+        pf.description.replace_text("发版核心变更与回滚方案");
+        pf.output_dir.replace_text("40-发版");
+        pf.filename.replace_text("{date}-{slug}.md");
+        pf.frontmatter.replace_text("title, date, tags");
+        pf.headings.replace_text("核心变更, 验证清单");
+        pf.body.replace_text("按模块列出变更与验证结论。");
+    }
     assert!(p.apply_selected_prompt_edits());
-    assert_eq!(p.selected_prompt_id(), Some("release-brief"));
-    assert!(p.prompt_error().is_none());
+    assert_eq!(
+        p.prompt_form().selected_id.as_deref(),
+        Some("release-brief")
+    );
+    assert!(p.prompt_form().error.is_none());
 
     let reloaded = SettingsStore::load(&path);
     let saved_tpl = reloaded
@@ -378,9 +789,9 @@ fn ai_prompt_templates_crud_saves_immediately_to_settings_toml() {
     assert_eq!(saved_tpl.required_headings, vec!["核心变更", "验证清单"]);
 
     // Invalid slug surfaces inline error and leaves settings.toml intact.
-    p.prompt_id_edit().replace_text("INVALID SLUG");
+    p.prompt_form_mut().id.replace_text("INVALID SLUG");
     assert!(!p.apply_selected_prompt_edits());
-    assert!(p.prompt_error().is_some());
+    assert!(p.prompt_form().error.is_some());
     assert!(
         SettingsStore::load(&path)
             .settings()
@@ -392,7 +803,10 @@ fn ai_prompt_templates_crud_saves_immediately_to_settings_toml() {
     // Duplicate and then delete the copy.
     p.select_prompt_template("release-brief");
     assert!(p.duplicate_selected_prompt_template());
-    assert_eq!(p.selected_prompt_id(), Some("release-brief-copy"));
+    assert_eq!(
+        p.prompt_form().selected_id.as_deref(),
+        Some("release-brief-copy")
+    );
     assert_eq!(
         SettingsStore::load(&path)
             .settings()
@@ -427,7 +841,7 @@ fn ai_prompt_templates_crud_saves_immediately_to_settings_toml() {
 fn plugins_section_displays_layer0_packs_layer1_metrics_and_frees_memory_on_disable() {
     let session = session();
     let mut p = panel("main", &session);
-    p.set_active_section(Some(SettingsSection::Plugins));
+    p.set_active_section(SettingsSection::Plugins);
 
     // Load a Layer 0 declarative pack in memory and invoke both Layer 1 sample plugins.
     let pack = pica_settings::PackManifest::parse_toml(

@@ -23,14 +23,14 @@ use pica_sync::{
     SyncRepoConfig, SyncReport, open_backend, sha256_hex,
 };
 use rune::{
-    Color, Cursor, El, FileDialogOptions, Icon, TextEdit, TextStyle, Tx, Waker, col, icon, row,
-    text,
+    Cursor, El, FileDialogOptions, Icon, TextEdit, TextStyle, Tx, Waker, col, icon, row, text,
 };
-use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, TextInput};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize};
 use secrecy::SecretString;
 
 use crate::async_slot::TaskSlot;
-use crate::i18n::{text as tr_text, tr};
+use crate::i18n::{text as tr_text, tr, tr_fmt};
+use crate::setting_item::{self, SettingItemMeta, TextItemOptions};
 use crate::theme::WorkbenchTheme;
 
 static ICON_CLOUD_SYNC: Icon = Icon {
@@ -1053,6 +1053,18 @@ pub(crate) fn settings_card_view<S: 'static>(
             c.auto_backup_interval_mins
         })
         .max(5);
+    let auto_switch_item = setting_item::boolean_item(
+        SettingItemMeta::new(
+            "sync-auto-backup-switch",
+            tr("media_vault.auto_backup_title"),
+        )
+        .description(tr("media_vault.auto_backup_hint"))
+        .disabled(busy)
+        .disabled_reason(tr("sync.busy_disabled_reason")),
+        auto_enabled,
+        theme,
+        on_sync(&lens, move |p| p.set_auto_backup_enabled(!auto_enabled)),
+    );
     let mut auto_card = col()
         .key("sync-auto-backup-card")
         .w_full()
@@ -1062,104 +1074,46 @@ pub(crate) fn settings_card_view<S: 'static>(
         .gap(8.0)
         .radius(8.0)
         .fill(theme.sunken)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .justify_between()
-                .gap(12.0)
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(tr("media_vault.auto_backup_title"))
-                                .font(TextStyle::new(12.0, 560.0).lh(16.0))
-                                .color(theme.ink),
-                        )
-                        .child(
-                            text(tr("media_vault.auto_backup_hint"))
-                                .w_full()
-                                .min_w(0.0)
-                                .font(TextStyle::new(11.0, 420.0).lh(15.5))
-                                .color(theme.muted)
-                                .wrap_anywhere(),
-                        ),
-                )
-                .child(
-                    crate::theme::pica_switch(
-                        auto_enabled,
-                        tr("media_vault.auto_backup_title"),
-                        false,
-                        busy,
-                        theme,
-                        on_sync(&lens, move |p| p.set_auto_backup_enabled(!auto_enabled)),
-                    )
-                    .key("sync-auto-backup-switch"),
-                ),
-        );
+        .child(auto_switch_item);
 
     if auto_enabled {
-        let mut interval_row = row()
-            .w_full()
-            .min_w(0.0)
-            .items_center()
-            .justify_between()
-            .gap(8.0)
-            .child(
-                text(tr("media_vault.auto_backup_interval"))
-                    .font(theme.detail)
-                    .color(theme.muted),
-            );
-        let mut pills = row().px(2.0).py(2.0).gap(2.0).radius(6.0).fill(theme.paper);
-        for mins in [15_u32, 30, 60, 120] {
-            let active = auto_mins == mins;
-            let label = if mins == 60 {
-                tr("media_vault.auto_backup_every_hour")
-            } else if mins % 60 == 0 {
-                tr_text(
-                    "media_vault.auto_backup_every_hours",
-                    &[("hours".to_owned(), (mins / 60).to_string())],
-                    &format!("{} hours", mins / 60),
-                )
-            } else {
-                tr_text(
-                    "media_vault.auto_backup_every_mins",
-                    &[("mins".to_owned(), mins.to_string())],
-                    &format!("{mins} min"),
-                )
-            };
-            pills = pills.child(
-                row()
-                    .key(format!("sync-auto-interval-{mins}"))
-                    .role("button")
-                    .label(label.clone())
-                    .checked(active)
-                    .focusable(true)
-                    .h(22.0)
-                    .px(9.0)
-                    .center()
-                    .radius(4.5)
-                    .cursor(Cursor::Pointer)
-                    .fill(if active {
-                        theme.active_tab
-                    } else {
-                        Color::TRANSPARENT
-                    })
-                    .hover(theme.hover)
-                    .on_press(on_sync(&lens, move |p| p.set_auto_backup_interval(mins)))
-                    .child(
-                        text(label)
-                            .font(TextStyle::new(11.0, if active { 540.0 } else { 420.0 }).lh(14.0))
-                            .color(if active { theme.ink } else { theme.muted })
-                            .a11y_hidden(),
-                    ),
-            );
-        }
-        interval_row = interval_row.child(pills);
-        auto_card = auto_card.child(interval_row);
+        const INTERVALS: [u32; 4] = [15, 30, 60, 120];
+        let interval_labels: Vec<String> = INTERVALS
+            .iter()
+            .map(|&mins| {
+                if mins == 60 {
+                    tr("media_vault.auto_backup_every_hour")
+                } else if mins % 60 == 0 {
+                    tr_fmt!(
+                        "media_vault.auto_backup_every_hours",
+                        hours => mins / 60;
+                        "Every few hours"
+                    )
+                } else {
+                    tr_fmt!(
+                        "media_vault.auto_backup_every_mins",
+                        mins => mins;
+                        "Every few minutes"
+                    )
+                }
+            })
+            .collect();
+        let selected_interval = INTERVALS.iter().position(|&m| m == auto_mins);
+        let interval_lens = lens.clone();
+        auto_card = auto_card.child(setting_item::segmented_item(
+            SettingItemMeta::new("sync-auto-interval", tr("media_vault.auto_backup_interval"))
+                .disabled(busy)
+                .stacked(),
+            &interval_labels,
+            selected_interval,
+            Some(360.0),
+            theme,
+            move |host: &mut S, idx, _tx| {
+                if let Some(&mins) = INTERVALS.get(idx) {
+                    interval_lens(host).set_auto_backup_interval(mins);
+                }
+            },
+        ));
     }
     content = content.child(auto_card);
 
@@ -1240,218 +1194,199 @@ fn config_form_view<S: 'static>(
     busy: bool,
     lens: impl Fn(&mut S) -> &mut SyncPanelState + Clone + 'static,
 ) -> El {
-    let mut form = col().key("sync-config-form").w_full().gap(10.0).child(
-        text(tr("sync.subtitle"))
-            .font(theme.detail)
-            .color(theme.muted)
-            .wrap_anywhere(),
+    const BACKENDS: [(BackendChoice, &str); 3] = [
+        (BackendChoice::LocalDir, "sync.backend_local"),
+        (BackendChoice::S3, "sync.backend_s3"),
+        (BackendChoice::WebDav, "sync.backend_webdav"),
+    ];
+    let backend_labels: Vec<String> = BACKENDS.iter().map(|(_, k)| tr(k)).collect();
+    let selected_backend = BACKENDS
+        .iter()
+        .position(|(choice, _)| *choice == panel.backend_choice);
+    let backend_lens = lens.clone();
+    let backend_selector = setting_item::segmented_item(
+        SettingItemMeta::new("sync-backend-selector", tr("sync.backend_label"))
+            .description(tr("sync.subtitle"))
+            .disabled(busy)
+            .stacked(),
+        &backend_labels,
+        selected_backend,
+        None,
+        theme,
+        move |host: &mut S, idx, _tx| {
+            if let Some((choice, _)) = BACKENDS.get(idx).copied() {
+                backend_lens(host).backend_choice = choice;
+            }
+        },
     );
 
-    // Pure-tonal 3-way storage target switcher (Local Folder first & default, zero borders).
-    let tabs = [
-        (
-            BackendChoice::LocalDir,
-            "sync-tab-local",
-            tr("sync.backend_local"),
-        ),
-        (BackendChoice::S3, "sync-tab-s3", tr("sync.backend_s3")),
-        (
-            BackendChoice::WebDav,
-            "sync-tab-webdav",
-            tr("sync.backend_webdav"),
-        ),
-    ];
-    let mut selector = row()
-        .key("sync-backend-selector")
+    let mut form = col()
+        .key("sync-config-form")
         .w_full()
-        .px(3.0)
-        .py(3.0)
-        .gap(3.0)
-        .radius(7.0)
-        .fill(theme.sunken);
-    for (choice, key, label) in tabs {
-        let active = panel.backend_choice == choice;
-        selector = selector.child(
-            row()
-                .key(key)
-                .role("button")
-                .label(label.clone())
-                .checked(active)
-                .focusable(true)
-                .grow(1.0)
-                .min_w(0.0)
-                .h(26.0)
-                .center()
-                .radius(5.0)
-                .cursor(Cursor::Pointer)
-                .fill(if active {
-                    theme.raised
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(if active { theme.raised } else { theme.hover })
-                .on_press(on_sync(&lens, move |p| p.backend_choice = choice))
-                .child(
-                    text(label)
-                        .font(TextStyle::new(11.5, if active { 560.0 } else { 440.0 }).lh(15.0))
-                        .color(if active { theme.ink } else { theme.muted })
-                        .truncate()
-                        .a11y_hidden(),
-                ),
-        );
-    }
-    form = form.child(selector);
+        .min_w(0.0)
+        .gap(10.0)
+        .child(backend_selector);
 
     type FieldSpec<'a> = (
         &'static str,
-        String,
+        &'static str,
         &'a TextEdit,
         bool,
         fn(&mut SyncPanelState) -> &mut TextEdit,
     );
+    let render_text_fields = |mut parent: El, fields: &[FieldSpec<'_>]| -> El {
+        for &(key, label_key, edit, secret, proj) in fields {
+            let edit_l = lens.clone();
+            parent = parent.child(setting_item::text_item(
+                SettingItemMeta::new(key, tr(label_key))
+                    .disabled(busy)
+                    .stacked(),
+                edit,
+                TextItemOptions {
+                    secret,
+                    ..TextItemOptions::default()
+                },
+                theme,
+                move |host: &mut S| proj(edit_l(host)),
+                |_host, _tx| {},
+            ));
+        }
+        parent
+    };
 
     match panel.backend_choice {
         BackendChoice::S3 => {
             let fields: [FieldSpec<'_>; 6] = [
                 (
                     "sync-s3-endpoint",
-                    tr("sync.s3_endpoint"),
+                    "sync.s3_endpoint",
                     &panel.s3_endpoint,
                     false,
                     |p| &mut p.s3_endpoint,
                 ),
                 (
                     "sync-s3-bucket",
-                    tr("sync.s3_bucket"),
+                    "sync.s3_bucket",
                     &panel.s3_bucket,
                     false,
                     |p| &mut p.s3_bucket,
                 ),
                 (
                     "sync-s3-region",
-                    tr("sync.s3_region"),
+                    "sync.s3_region",
                     &panel.s3_region,
                     false,
                     |p| &mut p.s3_region,
                 ),
                 (
                     "sync-s3-prefix",
-                    tr("sync.s3_prefix"),
+                    "sync.s3_prefix",
                     &panel.s3_prefix,
                     false,
                     |p| &mut p.s3_prefix,
                 ),
                 (
                     "sync-s3-access-key",
-                    tr("sync.s3_access_key"),
+                    "sync.s3_access_key",
                     &panel.s3_access_key,
                     false,
                     |p| &mut p.s3_access_key,
                 ),
                 (
                     "sync-s3-secret-key",
-                    tr("sync.s3_secret_key"),
+                    "sync.s3_secret_key",
                     &panel.s3_secret_key,
                     true,
                     |p| &mut p.s3_secret_key,
                 ),
             ];
-            for (key, label, edit, secret, proj) in fields {
-                form = form.child(field_box(key, label, edit, secret, theme, kit, &lens, proj));
-            }
-            form = form.child(
-                crate::theme::pica_switch(
-                    panel.s3_path_style,
-                    tr("sync.s3_path_style"),
-                    true,
-                    false,
-                    theme,
-                    on_sync(&lens, |p| p.s3_path_style = !p.s3_path_style),
-                )
-                .key("sync-s3-path-style"),
-            );
+            form = render_text_fields(form, &fields).child(setting_item::boolean_item(
+                SettingItemMeta::new("sync-s3-path-style", tr("sync.s3_path_style")).disabled(busy),
+                panel.s3_path_style,
+                theme,
+                on_sync(&lens, |p| p.s3_path_style = !p.s3_path_style),
+            ));
         }
         BackendChoice::WebDav => {
             let fields: [FieldSpec<'_>; 3] = [
                 (
                     "sync-webdav-url",
-                    tr("sync.webdav_url"),
+                    "sync.webdav_url",
                     &panel.webdav_url,
                     false,
                     |p| &mut p.webdav_url,
                 ),
                 (
                     "sync-webdav-user",
-                    tr("sync.webdav_user"),
+                    "sync.webdav_user",
                     &panel.webdav_user,
                     false,
                     |p| &mut p.webdav_user,
                 ),
                 (
                     "sync-webdav-pass",
-                    tr("sync.webdav_password"),
+                    "sync.webdav_password",
                     &panel.webdav_password,
                     true,
                     |p| &mut p.webdav_password,
                 ),
             ];
-            for (key, label, edit, secret, proj) in fields {
-                form = form.child(field_box(key, label, edit, secret, theme, kit, &lens, proj));
-            }
+            form = render_text_fields(form, &fields);
         }
         BackendChoice::LocalDir => {
             let l_browse = lens.clone();
-            form = form
-                .child(field_box(
-                    "sync-local-path",
-                    tr("sync.local_path"),
-                    &panel.local_path,
-                    false,
-                    theme,
-                    kit,
-                    &lens,
-                    |p| &mut p.local_path,
-                ))
+            let l_edit = lens.clone();
+            let trailing_actions = row()
+                .shrink_by(0.0)
+                .gap(6.0)
+                .items_center()
                 .child(
-                    row()
-                        .gap(6.0)
-                        .items_center()
-                        .child(
-                            Button::new(tr("sync.browse_folder"))
-                                .variant(ButtonVariant::Ghost)
-                                .control_size(ControlSize::Small)
-                                .on_press_tx(move |_s: &mut S, tx: &mut Tx| {
-                                    let l_cb = l_browse.clone();
-                                    let options = FileDialogOptions {
-                                        title: tr("sync.local_path"),
-                                        ..FileDialogOptions::default()
-                                    };
-                                    tx.open_folder(options, move |state: &mut S, result, _| {
-                                        if let Ok(Some(dir)) = result {
-                                            l_cb(state).local_path =
-                                                TextEdit::new(dir.to_string_lossy().into_owned());
-                                        }
-                                    });
-                                })
-                                .build(kit)
-                                .key("sync-local-browse-btn"),
-                        )
-                        .child(
-                            Button::new(tr("sync.reset_default_local"))
-                                .variant(ButtonVariant::Ghost)
-                                .control_size(ControlSize::Small)
-                                .on_press(on_sync(&lens, |p| {
-                                    if let BackendConfig::LocalDir { path } =
-                                        p.default_local_config().backend
-                                    {
-                                        p.local_path =
-                                            TextEdit::new(path.to_string_lossy().into_owned());
-                                    }
-                                }))
-                                .build(kit)
-                                .key("sync-local-default-btn"),
-                        ),
+                    Button::new(tr("sync.browse_folder"))
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .disabled(busy)
+                        .on_press_tx(move |_s: &mut S, tx: &mut Tx| {
+                            let l_cb = l_browse.clone();
+                            let options = FileDialogOptions {
+                                title: tr("sync.local_path"),
+                                ..FileDialogOptions::default()
+                            };
+                            tx.open_folder(options, move |state: &mut S, result, _| {
+                                if let Ok(Some(dir)) = result {
+                                    l_cb(state).local_path =
+                                        TextEdit::new(dir.to_string_lossy().into_owned());
+                                }
+                            });
+                        })
+                        .build(kit)
+                        .key("sync-local-browse-btn"),
+                )
+                .child(
+                    Button::new(tr("sync.reset_default_local"))
+                        .variant(ButtonVariant::Ghost)
+                        .control_size(ControlSize::Small)
+                        .disabled(busy)
+                        .on_press(on_sync(&lens, |p| {
+                            if let BackendConfig::LocalDir { path } =
+                                p.default_local_config().backend
+                            {
+                                p.local_path = TextEdit::new(path.to_string_lossy().into_owned());
+                            }
+                        }))
+                        .build(kit)
+                        .key("sync-local-default-btn"),
                 );
+            form = form.child(setting_item::text_item(
+                SettingItemMeta::new("sync-local-path", tr("sync.local_path"))
+                    .disabled(busy)
+                    .stacked()
+                    .trailing_action(trailing_actions),
+                &panel.local_path,
+                TextItemOptions::default(),
+                theme,
+                move |host: &mut S| &mut l_edit(host).local_path,
+                |_host, _tx| {},
+            ));
         }
     }
 
@@ -1743,107 +1678,6 @@ fn dashboard_view<S: 'static>(
         .child(snap_section)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn field_box<S: 'static>(
-    key: &'static str,
-    label: String,
-    edit: &TextEdit,
-    secret: bool,
-    theme: WorkbenchTheme,
-    kit: &rune_kit::Kit,
-    lens: &(impl Fn(&mut S) -> &mut SyncPanelState + Clone + 'static),
-    field: fn(&mut SyncPanelState) -> &mut TextEdit,
-) -> El {
-    let l = lens.clone();
-    let mut input = TextInput::new(edit)
-        .label(label.clone())
-        .width(None)
-        .on_edit(move |s: &mut S| field(l(s)));
-    if secret {
-        input = input.secure();
-    }
-    col()
-        .w_full()
-        .gap(3.0)
-        .child(
-            text(label)
-                .font(TextStyle::new(11.5, 500.0).lh(15.0))
-                .color(theme.muted),
-        )
-        .child(input.build(kit).key(key))
-}
-
 #[cfg(test)]
-mod tests {
-    use std::time::Duration;
-
-    use super::*;
-
-    fn wait_until_idle(panel: &mut SyncPanelState) -> Vec<SyncHostAction> {
-        let mut collected = Vec::new();
-        for _ in 0..200 {
-            let (_, actions) = panel.poll();
-            collected.extend(actions);
-            if !panel.is_running() {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let (_, actions) = panel.poll();
-        collected.extend(actions);
-        collected
-    }
-
-    #[test]
-    fn sync_panel_defaults_to_unencrypted_local_backup_and_roundtrips_immediately() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ws = tmp.path().join("notes");
-        std::fs::create_dir_all(&ws).unwrap();
-        std::fs::write(ws.join("hello.md"), "# Hello Sync\n\nOriginal copy.\n").unwrap();
-
-        // Out of the box: ready to back up locally with zero setup, unencrypted,
-        // manual by default, and 1-hour interval when scheduled backup is enabled.
-        let mut panel = SyncPanelState::new(&ws, true);
-        assert_eq!(panel.backend_choice, BackendChoice::LocalDir);
-        assert!(!panel.editing_config);
-        let default_cfg = panel.config().expect("default local config");
-        assert!(!default_cfg.encrypted);
-        assert!(!default_cfg.auto_backup_on_save);
-        assert_eq!(default_cfg.auto_backup_interval_mins, 60);
-        assert!(matches!(
-            default_cfg.backend,
-            BackendConfig::LocalDir { .. }
-        ));
-
-        // Request backup immediately without filling out any setup form!
-        panel.request_backup();
-        let (_, actions) = panel.poll();
-        assert!(matches!(
-            actions.as_slice(),
-            [SyncHostAction::SaveAllThen(PendingSyncOp::Backup)]
-        ));
-        panel.proceed(PendingSyncOp::Backup);
-        wait_until_idle(&mut panel);
-        assert_eq!(panel.snapshots().len(), 1);
-        let snap_id = panel.snapshots()[0].id.clone();
-
-        // Corrupt note locally and restore from snapshot!
-        std::fs::write(ws.join("hello.md"), "# Corrupted\n").unwrap();
-        panel.proceed(PendingSyncOp::Restore(snap_id));
-        let restore_actions = wait_until_idle(&mut panel);
-        assert!(
-            restore_actions
-                .iter()
-                .any(|a| matches!(a, SyncHostAction::ReconcileOpenDocs))
-        );
-        assert_eq!(
-            std::fs::read_to_string(ws.join("hello.md")).unwrap(),
-            "# Hello Sync\n\nOriginal copy.\n"
-        );
-
-        // Run GC cleanly.
-        panel.request_gc();
-        wait_until_idle(&mut panel);
-        assert!(panel.last_gc.is_some());
-    }
-}
+#[path = "sync_panel_tests.rs"]
+mod tests;

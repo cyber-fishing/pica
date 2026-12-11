@@ -471,7 +471,7 @@ fn audit_backup_and_sync_in_settings_dark_and_light() {
     audit_runtime(&rt).assert_clean("sync-settings-dashboard-dark");
 
     rt.click_frame("sync-auto-backup-switch");
-    assert!(rt.has_key("sync-auto-interval-60"));
+    assert!(rt.has_key("sync-auto-interval/segment2"));
     audit_runtime(&rt).assert_clean("sync-settings-scheduled-dark");
 
     rt.click_frame("sync-edit-config-btn");
@@ -479,11 +479,11 @@ fn audit_backup_and_sync_in_settings_dark_and_light() {
     assert!(!rt.has_key("sync-e2ee-switch"));
     audit_runtime(&rt).assert_clean("sync-settings-local-dark");
 
-    rt.click_frame("sync-tab-s3");
+    rt.click_frame("sync-backend-selector/segment1");
     audit_runtime(&rt).assert_clean("sync-settings-s3-dark");
-    rt.click_frame("sync-tab-webdav");
+    rt.click_frame("sync-backend-selector/segment2");
     audit_runtime(&rt).assert_clean("sync-settings-webdav-dark");
-    rt.click_frame("sync-tab-local");
+    rt.click_frame("sync-backend-selector/segment0");
     rt.click_frame("sync-cancel-edit-btn");
 
     rt.set_theme(ThemeSetting::Light);
@@ -616,7 +616,8 @@ fn audit_empty_folder_cleanup_card_and_off_thread_prune() {
             .get_mut(MAIN_WINDOW_KEY)
             .unwrap()
             .settings_panel
-            .request_clean_empty_dirs();
+            .requests_mut()
+            .clean_empty_dirs = true;
     });
     assert!(rt.settle_until(8_000, 10, |r| {
         !ws_root.join("archive").exists()
@@ -1332,9 +1333,7 @@ fn audit_settings_custom_syntax_panel_and_conflict_blocking() {
     rt.with_tx(|s, _| {
         let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
         p.set_open(true);
-        p.set_active_section(Some(
-            crate::settings_sections::SettingsSection::CustomSyntax,
-        ));
+        p.set_active_section(crate::settings_sections::SettingsSection::CustomSyntax);
         p.add_custom_inline_preset();
         p.add_custom_block_preset("fold");
         p.select_custom_rule(true, 0);
@@ -1348,8 +1347,8 @@ fn audit_settings_custom_syntax_panel_and_conflict_blocking() {
     rt.with_tx(|s, _| {
         let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
         p.select_custom_rule(true, 0);
-        p.cs_start_edit().text = "$$".to_owned();
-        p.cs_end_edit().text = "$$".to_owned();
+        p.custom_syntax_form_mut().start.text = "$$".to_owned();
+        p.custom_syntax_form_mut().end.text = "$$".to_owned();
         p.apply_selected_custom_rule_edits();
         assert!(!p.custom_syntax_check_report().is_safe());
         saved_conflicting = p.save();
@@ -1358,4 +1357,256 @@ fn audit_settings_custom_syntax_panel_and_conflict_blocking() {
     rt.settle();
     audit_runtime(&rt).assert_clean("settings-custom-syntax-conflict-light");
     assert!(rt.has_key("settings-custom-syntax-conflict-0"));
+}
+
+#[test]
+fn audit_settings_unified_items_bilingual_narrow_and_long_text() {
+    use crate::settings_sections::SettingsSection;
+
+    let _guard = crate::i18n::lock_global_locale_for_test();
+    let cases = [
+        (
+            "en-narrow",
+            pica_settings::Language::English,
+            (860.0, 700.0),
+            false,
+        ),
+        (
+            "zh-narrow",
+            pica_settings::Language::SimplifiedChinese,
+            (860.0, 700.0),
+            true,
+        ),
+        (
+            "en-compact-sidebar-hidden",
+            pica_settings::Language::English,
+            (720.0, 700.0),
+            false,
+        ),
+        (
+            "zh-standard",
+            pica_settings::Language::SimplifiedChinese,
+            (1160.0, 800.0),
+            false,
+        ),
+    ];
+
+    for (tag, lang, viewport, dark) in cases {
+        let mut rt = audit_wb(
+            &[("note.md", "# Settings Audit\n\nBody copy.\n")],
+            "note.md",
+        )
+        .with_settings(move |s| s.general.language = lang)
+        .boot_strict(viewport, dark);
+        rt.with_tx(|s, _| {
+            let w = s.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+            if viewport.0 < 800.0 {
+                w.sub.sidebar_collapsed = true;
+            }
+            w.settings_panel.set_open(true);
+            w.settings_panel
+                .set_active_section(SettingsSection::Appearance);
+        });
+        rt.settle();
+
+        // Zero "All settings" / "全部设置" entry in either language.
+        assert!(
+            !rt.has_key("settings-nav-all"),
+            "{tag}: aggregate nav must not exist"
+        );
+        assert!(
+            !rt.has_text("All settings"),
+            "{tag}: English aggregate copy must not exist"
+        );
+        assert!(
+            !rt.has_text("全部设置"),
+            "{tag}: Chinese aggregate copy must not exist"
+        );
+        assert!(
+            !rt.has_text("所有设置"),
+            "{tag}: Chinese aggregate copy must not exist"
+        );
+
+        for section in [
+            SettingsSection::Appearance,
+            SettingsSection::General,
+            SettingsSection::Editor,
+            SettingsSection::Files,
+            SettingsSection::Typography,
+            SettingsSection::AiPrompts,
+        ] {
+            rt.with_tx(|s, _| {
+                s.windows
+                    .get_mut(MAIN_WINDOW_KEY)
+                    .unwrap()
+                    .settings_panel
+                    .set_active_section(section);
+            });
+            rt.settle();
+            audit_runtime(&rt).assert_clean(&format!("settings-{tag}-{section:?}"));
+        }
+
+        // Files section: verify disabled-reason slot when AutoSave is Off, then enabled + invalid error.
+        rt.with_tx(|s, _| {
+            let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
+            p.set_active_section(SettingsSection::Files);
+            p.set_auto_save_mode(pica_settings::AutoSaveMode::Off);
+        });
+        rt.settle();
+        assert!(rt.has_key("settings-autosave-delay-ms-disabled-reason"));
+        audit_runtime(&rt).assert_clean(&format!("settings-{tag}-files-disabled-reason"));
+
+        rt.with_tx(|s, _| {
+            let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
+            p.set_auto_save_mode(pica_settings::AutoSaveMode::AfterDelay);
+            p.core_form_mut()
+                .auto_save_delay
+                .edit_mut()
+                .replace_text("999999");
+            let _ = p.preview_draft();
+        });
+        rt.settle();
+        assert!(!rt.has_key("settings-autosave-delay-ms-disabled-reason"));
+        assert!(rt.has_key("settings-autosave-delay-ms-error"));
+        audit_runtime(&rt).assert_clean(&format!("settings-{tag}-files-validation-error"));
+
+        // AI Prompts: long validation error message + stacked inputs must not overlap.
+        rt.with_tx(|s, _| {
+            let p = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().settings_panel;
+            p.set_active_section(SettingsSection::AiPrompts);
+            p.prompt_form_mut().error = Some(
+                "Validation failed: template slug contains invalid uppercase characters and exceeds recommended path depth for cross-platform Markdown vaults / 模板标识包含非法字符且超过跨平台路径建议长度".to_owned(),
+            );
+        });
+        rt.settle();
+        audit_runtime(&rt).assert_clean(&format!("settings-{tag}-ai-prompts-long-error"));
+    }
+
+    // Standalone stress audit for setting_item protocol at 420px narrow column with long labels,
+    // long descriptions, disabled reasons, and long error messages across all control types.
+    struct ItemStressHost {
+        num: rune_kit::NumberFieldState,
+        txt: rune::TextEdit,
+    }
+    let mut stress_rt = rune::Runtime::new(
+        ItemStressHost {
+            num: rune_kit::NumberFieldState::new(Some(16.0)),
+            txt: rune::TextEdit::new("/very/long/unbreakable/workspace/assets/directory/path"),
+        },
+        |state: &ItemStressHost, cx: &mut rune::Cx<ItemStressHost>| {
+            use crate::setting_item::{
+                self, NumericSpec, RadioOption, SettingItemMeta, TextItemOptions,
+            };
+            let theme = crate::theme::WorkbenchTheme::new(cx.env().system_dark);
+            rune::col()
+                .key("stress-root")
+                .w_full()
+                .px(16.0)
+                .py(16.0)
+                .gap(12.0)
+                .fill(theme.paper)
+                .child(setting_item::boolean_item(
+                    SettingItemMeta::new(
+                        "stress-bool",
+                        "Extremely Long Bilingual Setting Title / 超长双语布尔配置项标题用于验证窄窗换行",
+                    )
+                    .description(
+                        "Long description explaining why this preference is locked while background indexing runs in the active workspace.",
+                    )
+                    .disabled(true)
+                    .disabled_reason(
+                        "Disabled because an active workspace migration is currently writing settings atomically.",
+                    ),
+                    true,
+                    theme,
+                    |_: &mut ItemStressHost| {},
+                ))
+                .child(setting_item::segmented_item(
+                    SettingItemMeta::new(
+                        "stress-seg",
+                        "Long Segmented Control Setting Label / 超长分段选择器标题",
+                    )
+                    .description("Three options must stay aligned without clipping or overlapping.")
+                    .stacked(),
+                    &[
+                        "Automatic System Default".to_owned(),
+                        "Balanced Daylight".to_owned(),
+                        "High Contrast Midnight".to_owned(),
+                    ],
+                    Some(1),
+                    None,
+                    theme,
+                    |_: &mut ItemStressHost, _, _| {},
+                ))
+                .child(setting_item::number_item(
+                    SettingItemMeta::new(
+                        "stress-num",
+                        "Long Numeric Stepper Preference / 超长数值步进配置项标题",
+                    )
+                    .description("Accepts decimal values within range.")
+                    .error(Some(
+                        "Value 999.0 is outside the allowed range 10..=32 px; committed settings remain unchanged."
+                            .to_owned(),
+                    )),
+                    &state.num,
+                    None,
+                    NumericSpec::decimal(10.0, 32.0, 1.0, 1).unit("px"),
+                    theme,
+                    |h: &mut ItemStressHost| &mut h.num,
+                    |_: &mut ItemStressHost, _, _| {},
+                    |_: &mut ItemStressHost, _, _| {},
+                ))
+                .child(setting_item::text_item(
+                    SettingItemMeta::new(
+                        "stress-text",
+                        "Long Path Configuration Input With Auxiliary Button",
+                    )
+                    .stacked()
+                    .trailing_action(
+                        rune_kit::Button::new("Browse…")
+                            .variant(rune_kit::ButtonVariant::Ghost)
+                            .control_size(rune_kit::ControlSize::Small)
+                            .build(&theme.kit())
+                            .key("stress-browse"),
+                    ),
+                    &state.txt,
+                    TextItemOptions::default(),
+                    theme,
+                    |h: &mut ItemStressHost| &mut h.txt,
+                    |_: &mut ItemStressHost, _| {},
+                ))
+                .child(setting_item::radio_list_item(
+                    SettingItemMeta::new("stress-radio", "Extended Radio Choice List").stacked(),
+                    &[
+                        RadioOption {
+                            label: "Standard Markdown Pipeline".to_owned(),
+                            description: None,
+                            disabled: false,
+                        },
+                        RadioOption {
+                            label: "Academic Pandoc + BibTeX Pipeline".to_owned(),
+                            description: None,
+                            disabled: false,
+                        },
+                        RadioOption {
+                            label: "Legacy Compatibility Mode (Disabled)".to_owned(),
+                            description: Some(
+                                "Disabled because this pipeline requires an archived runtime."
+                                    .to_owned(),
+                            ),
+                            disabled: true,
+                        },
+                    ],
+                    Some(0),
+                    theme,
+                    |_: &mut ItemStressHost, _| {},
+                ))
+        },
+        (420.0, 960.0),
+        rune::Env::new(false, 1.0),
+    );
+    stress_rt.frame(0.0);
+    stress_rt.frame(FRAME_DT);
+    crate::layout_audit::audit_elements(&stress_rt.elements(), (420.0, 960.0))
+        .assert_clean("setting-item-narrow-420px-stress");
 }

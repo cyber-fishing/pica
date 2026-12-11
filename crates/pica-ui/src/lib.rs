@@ -59,6 +59,7 @@ mod resource_viewer;
 mod review;
 mod rich_islands;
 mod search_host;
+mod setting_item;
 mod settings;
 mod settings_host;
 mod settings_sections;

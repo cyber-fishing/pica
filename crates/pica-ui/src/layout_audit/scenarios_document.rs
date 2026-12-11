@@ -525,6 +525,7 @@ fn all_builtin_style_presets_pass_layout_audit_in_dark_and_light() {
 
 #[test]
 fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit() {
+    let _locale_guard = crate::i18n::lock_global_locale_for_test();
     let mut rt = boot_audit(
         &[("studio.md", "# Style Studio\n\n**Bold** and `code`.\n")],
         "studio.md",
@@ -535,7 +536,7 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
         let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
         w.settings_panel.set_open(true);
         w.settings_panel
-            .set_active_section(Some(crate::settings_sections::SettingsSection::Typography));
+            .set_active_section(crate::settings_sections::SettingsSection::Typography);
     });
     let mem_clip = rune::clipboard::memory();
     rt.use_clipboard(&mem_clip);
@@ -556,7 +557,7 @@ fn style_studio_presets_custom_hex_toml_roundtrip_and_font_families_pass_audit()
             let w = s.windows.get_mut(crate::state::MAIN_WINDOW_KEY).unwrap();
             w.settings_panel.set_open(true);
             w.settings_panel
-                .set_active_section(Some(crate::settings_sections::SettingsSection::Typography));
+                .set_active_section(crate::settings_sections::SettingsSection::Typography);
         });
         let rep = audit_runtime(&narrow_rt);
         rep.assert_clean("style-studio-narrow-860px");

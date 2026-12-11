@@ -16,15 +16,17 @@ use pica_workbench::plugin_host::{PluginHealthSeverity, PluginRuntimeStatus};
 use pica_workbench::plugin_packs::PackSource;
 use pica_workbench::plugins::{OFFICIAL_PLUGINS, PluginCategory, ids as plugin_ids};
 use rune::{
-    Color, El, InputMode, Orientation, ScrollSpec, ShortcutError, TextEdit, TextStyle, Tx, col, el,
-    row, text, text_input,
+    Color, El, InputMode, ScrollSpec, ShortcutError, TextEdit, TextStyle, Tx, col, el, row, text,
+    text_input,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, ShortcutRecorder};
 
-use crate::i18n::{text as tr_text, tr};
+use crate::i18n::{tr, tr_fmt};
 use crate::keybindings::rune_shortcut_to_chord;
+use crate::setting_item::{self, SettingItemMeta, TextItemOptions};
 use crate::settings::{
-    ExportHealthState, FeishuProbeState, PanelLens, SettingsPanel, UpdateCheckState,
+    AUTO_SAVE_DELAY_SPEC, ExportHealthState, FeishuProbeState, PanelLens, PromptEditorForm,
+    SettingsPanel, UpdateCheckState,
 };
 use crate::theme::{WorkbenchTheme, focus_color};
 
@@ -60,8 +62,8 @@ pub(crate) enum SettingsSection {
 }
 
 impl SettingsSection {
-    /// Display order (Appearance & Typography first so above-the-fold controls
-    /// remain immediately reachable when viewing all sections).
+    /// Display order in the navigation rail (Appearance & Typography first so
+    /// primary visual preferences stay immediately reachable).
     pub(crate) const ALL: [Self; 13] = [
         Self::Appearance,
         Self::Typography,
@@ -195,14 +197,14 @@ impl SettingsSection {
     }
 }
 
-/// Builds the left navigation rail (All + 10 sections).
+/// Builds the left navigation rail (visible concrete sections matching the live query).
 pub(crate) fn navigation_rail<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
     lens: PanelLens<S>,
 ) -> El {
     let query = panel.search_query();
-    let active = panel.active_section();
+    let active = panel.effective_section();
     let mut rail = col()
         .key("settings-nav-rail")
         .role("navigation")
@@ -212,14 +214,6 @@ pub(crate) fn navigation_rail<S: 'static>(
         .gap(2.0)
         .pr(12.0);
 
-    let all_lens = Rc::clone(&lens);
-    rail = rail.child(nav_item(
-        "settings-nav-all",
-        tr("settings.all_sections"),
-        active.is_none(),
-        theme,
-        move |host| all_lens(host).set_active_section(None),
-    ));
     let plugins = &panel.draft().plugins;
     for section in SettingsSection::ALL {
         if !section.is_visible_for(plugins) || !section.matches_query(query) {
@@ -231,7 +225,7 @@ pub(crate) fn navigation_rail<S: 'static>(
             section.label(),
             active == Some(section),
             theme,
-            move |host| sec_lens(host).set_active_section(Some(section)),
+            move |host| sec_lens(host).set_active_section(section),
         ));
     }
     rail
@@ -277,90 +271,62 @@ pub(crate) fn general_section<S: 'static>(
     theme: WorkbenchTheme,
     lens: PanelLens<S>,
 ) -> El {
-    let current = panel.draft().general.language;
-    let choices = [
-        (
-            Language::System,
-            "settings-lang-system",
-            tr("settings.language_system"),
-        ),
-        (
-            Language::English,
-            "settings-lang-en",
-            tr("settings.language_english"),
-        ),
-        (
-            Language::SimplifiedChinese,
-            "settings-lang-zh-cn",
-            tr("settings.language_chinese"),
-        ),
+    let lang_choices = [
+        (Language::System, tr("settings.language_system")),
+        (Language::English, tr("settings.language_english")),
+        (Language::SimplifiedChinese, tr("settings.language_chinese")),
     ];
-    let mut lang_group = radio_group("settings-language-group", tr("settings.language"));
-    for (idx, (lang, key, label)) in choices.into_iter().enumerate() {
-        let l = Rc::clone(&lens);
-        lang_group = lang_group.child(radio_chip(
-            key,
-            label,
-            idx,
-            3,
-            current == lang,
-            theme,
-            move |host| {
-                l(host).set_language(lang);
-            },
-        ));
-    }
+    let lang_labels: Vec<String> = lang_choices.iter().map(|(_, l)| l.clone()).collect();
+    let lang_sel = lang_choices
+        .iter()
+        .position(|(lang, _)| *lang == panel.draft().general.language);
+    let lang_lens = Rc::clone(&lens);
+    let language_item = setting_item::segmented_item(
+        SettingItemMeta::new("settings-language-group", tr("settings.language"))
+            .description(tr("settings.language_description"))
+            .stacked(),
+        &lang_labels,
+        lang_sel,
+        Some(380.0),
+        theme,
+        move |host: &mut S, idx, _tx| {
+            if let Some((lang, _)) = lang_choices.get(idx) {
+                lang_lens(host).set_language(*lang);
+            }
+        },
+    );
 
-    let current_launch = panel.draft().general.launch_behavior;
     let launch_choices = [
-        (
-            LaunchBehavior::Launcher,
-            "settings-launch-launcher",
-            tr("settings.launch_launcher"),
-        ),
+        (LaunchBehavior::Launcher, tr("settings.launch_launcher")),
         (
             LaunchBehavior::ResumeLast,
-            "settings-launch-resume",
             tr("settings.launch_resume_last"),
         ),
-        (
-            LaunchBehavior::QuickNote,
-            "settings-launch-quick-note",
-            tr("settings.launch_quick_note"),
-        ),
+        (LaunchBehavior::QuickNote, tr("settings.launch_quick_note")),
     ];
-    let mut launch_group = radio_group("settings-launch-group", tr("settings.launch_behavior"));
-    for (idx, (behavior, key, label)) in launch_choices.into_iter().enumerate() {
-        let l = Rc::clone(&lens);
-        launch_group = launch_group.child(radio_chip(
-            key,
-            label,
-            idx,
-            3,
-            current_launch == behavior,
-            theme,
-            move |host| {
-                l(host).set_launch_behavior(behavior);
-            },
-        ));
-    }
+    let launch_labels: Vec<String> = launch_choices.iter().map(|(_, l)| l.clone()).collect();
+    let launch_sel = launch_choices
+        .iter()
+        .position(|(b, _)| *b == panel.draft().general.launch_behavior);
+    let launch_lens = Rc::clone(&lens);
+    let launch_item = setting_item::segmented_item(
+        SettingItemMeta::new("settings-launch-group", tr("settings.launch_behavior"))
+            .description(tr("settings.launch_behavior_description"))
+            .stacked(),
+        &launch_labels,
+        launch_sel,
+        Some(460.0),
+        theme,
+        move |host: &mut S, idx, _tx| {
+            if let Some((behavior, _)) = launch_choices.get(idx) {
+                launch_lens(host).set_launch_behavior(*behavior);
+            }
+        },
+    );
 
     let inbox_edit_lens = Rc::clone(&lens);
     let inbox_change_lens = Rc::clone(&lens);
     let inbox_browse_lens = Rc::clone(&lens);
-    let inbox_input = styled_input(
-        "settings-inbox-directory",
-        tr("settings.inbox_directory"),
-        panel.inbox_directory_text(),
-        InputMode::Text,
-        240.0,
-        theme,
-        move |host| inbox_edit_lens(host).inbox_directory_edit(),
-        move |host| {
-            inbox_change_lens(host).preview_draft();
-        },
-    )
-    .placeholder(tr("settings.inbox_directory_placeholder"), theme.muted);
     let inbox_browse = small_button(
         "settings-inbox-browse",
         tr("export.choose"),
@@ -378,96 +344,40 @@ pub(crate) fn general_section<S: 'static>(
             });
         },
     );
+    let inbox_item = setting_item::text_item(
+        SettingItemMeta::new("settings-inbox-directory", tr("settings.inbox_directory"))
+            .description(tr("settings.inbox_directory_description"))
+            .stacked()
+            .trailing_action(inbox_browse),
+        &panel.core_form().inbox_directory,
+        TextItemOptions {
+            placeholder: tr("settings.inbox_directory_placeholder"),
+            ..TextItemOptions::default()
+        },
+        theme,
+        move |host| &mut inbox_edit_lens(host).core_form_mut().inbox_directory,
+        move |host, _tx| {
+            inbox_change_lens(host).preview_draft();
+        },
+    );
 
     let show_tray = panel.draft().general.show_tray_icon;
     let tray_lens = Rc::clone(&lens);
-    let tray_toggle = crate::theme::pica_switch(
+    let tray_item = setting_item::boolean_item(
+        SettingItemMeta::new("settings-show-tray-icon", tr("settings.show_tray_icon"))
+            .description(tr("settings.show_tray_icon_description")),
         show_tray,
-        tr("settings.show_tray_icon"),
-        false,
-        false,
         theme,
         move |host| {
             tray_lens(host).set_show_tray_icon(!show_tray);
         },
-    )
-    .key("settings-show-tray-icon");
+    );
 
-    section_block(
-        tr("settings.section_general"),
-        tr("settings.language_description"),
-        theme,
-    )
-    .child(lang_group)
-    .child(
-        col()
-            .w_full()
-            .pt(8.0)
-            .gap(6.0)
-            .child(
-                text(tr("settings.launch_behavior"))
-                    .font(theme.detail)
-                    .color(theme.ink),
-            )
-            .child(
-                text(tr("settings.launch_behavior_description"))
-                    .font(theme.detail)
-                    .color(theme.muted)
-                    .wrap_anywhere(),
-            )
-            .child(launch_group),
-    )
-    .child(
-        col()
-            .w_full()
-            .pt(8.0)
-            .gap(6.0)
-            .child(
-                text(tr("settings.inbox_directory"))
-                    .font(theme.detail)
-                    .color(theme.ink),
-            )
-            .child(
-                text(tr("settings.inbox_directory_description"))
-                    .font(theme.detail)
-                    .color(theme.muted)
-                    .wrap_anywhere(),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .items_center()
-                    .gap(8.0)
-                    .child(inbox_input)
-                    .child(inbox_browse),
-            ),
-    )
-    .child(
-        row()
-            .w_full()
-            .pt(8.0)
-            .items_center()
-            .justify_between()
-            .gap(12.0)
-            .child(
-                col()
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .gap(2.0)
-                    .child(
-                        text(tr("settings.show_tray_icon"))
-                            .font(theme.detail)
-                            .color(theme.ink),
-                    )
-                    .child(
-                        text(tr("settings.show_tray_icon_description"))
-                            .font(theme.detail)
-                            .color(theme.muted)
-                            .wrap_anywhere(),
-                    ),
-            )
-            .child(tray_toggle),
-    )
+    section_heading_block(tr("settings.section_general"), theme)
+        .child(language_item)
+        .child(launch_item)
+        .child(inbox_item)
+        .child(tray_item)
 }
 
 /// Builds the Editor section (Default Markdown View).
@@ -476,51 +386,43 @@ pub(crate) fn editor_section<S: 'static>(
     theme: WorkbenchTheme,
     lens: PanelLens<S>,
 ) -> El {
-    let current = panel.draft().editor.default_markdown_view;
     let choices = [
-        (
-            MarkdownViewMode::Live,
-            "settings-editor-live",
-            tr("settings.markdown_view_live"),
-        ),
+        (MarkdownViewMode::Live, tr("settings.markdown_view_live")),
         (
             MarkdownViewMode::Source,
-            "settings-editor-source",
             tr("settings.markdown_view_source"),
         ),
         (
             MarkdownViewMode::Reading,
-            "settings-editor-reading",
             tr("settings.markdown_view_reading"),
         ),
     ];
-    let mut group = radio_group(
-        "settings-editor-view-group",
-        tr("settings.default_markdown_view"),
-    );
-    for (idx, (mode, key, label)) in choices.into_iter().enumerate() {
-        let l = Rc::clone(&lens);
-        group = group.child(radio_chip(
-            key,
-            label,
-            idx,
-            3,
-            current == mode,
-            theme,
-            move |host| {
-                l(host).set_default_markdown_view(mode);
-            },
-        ));
-    }
-    section_block(
-        tr("settings.section_editor"),
-        tr("settings.default_markdown_view_description"),
+    let labels: Vec<String> = choices.iter().map(|(_, l)| l.clone()).collect();
+    let selected = choices
+        .iter()
+        .position(|(mode, _)| *mode == panel.draft().editor.default_markdown_view);
+    let l = Rc::clone(&lens);
+    let view_item = setting_item::segmented_item(
+        SettingItemMeta::new(
+            "settings-editor-view-group",
+            tr("settings.default_markdown_view"),
+        )
+        .description(tr("settings.default_markdown_view_description"))
+        .stacked(),
+        &labels,
+        selected,
+        Some(380.0),
         theme,
-    )
-    .child(group)
+        move |host: &mut S, idx, _tx| {
+            if let Some((mode, _)) = choices.get(idx) {
+                l(host).set_default_markdown_view(*mode);
+            }
+        },
+    );
+    section_heading_block(tr("settings.section_editor"), theme).child(view_item)
 }
 
-/// Builds the Files section (Open gesture, Open location, Auto-save, Asset directory).
+/// Builds the Files section (Open gesture, Open location, Auto-save, Auto-save delay).
 pub(crate) fn files_section<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
@@ -529,115 +431,109 @@ pub(crate) fn files_section<S: 'static>(
     let files = &panel.draft().files;
 
     let gestures = [
-        (
-            FileOpenGesture::Preview,
-            "settings-open-preview",
-            tr("settings.file_click_preview"),
-        ),
+        (FileOpenGesture::Preview, tr("settings.file_click_preview")),
         (
             FileOpenGesture::SingleClick,
-            "settings-open-single",
             tr("settings.file_single_click"),
         ),
         (
             FileOpenGesture::DoubleClick,
-            "settings-open-double",
             tr("settings.file_double_click"),
         ),
     ];
-    let mut gesture_group = radio_group("settings-gesture-group", tr("settings.file_open_gesture"));
-    for (idx, (gesture, key, label)) in gestures.into_iter().enumerate() {
-        let l = Rc::clone(&lens);
-        gesture_group = gesture_group.child(radio_chip(
-            key,
-            label,
-            idx,
-            3,
-            files.open_gesture == gesture,
-            theme,
-            move |host| {
-                l(host).set_file_open_gesture(gesture);
-            },
-        ));
-    }
+    let gesture_labels: Vec<String> = gestures.iter().map(|(_, l)| l.clone()).collect();
+    let gesture_sel = gestures.iter().position(|(g, _)| *g == files.open_gesture);
+    let gesture_lens = Rc::clone(&lens);
+    let gesture_item = setting_item::segmented_item(
+        SettingItemMeta::new("settings-gesture-group", tr("settings.file_open_gesture")).stacked(),
+        &gesture_labels,
+        gesture_sel,
+        Some(420.0),
+        theme,
+        move |host: &mut S, idx, _tx| {
+            if let Some((gesture, _)) = gestures.get(idx) {
+                gesture_lens(host).set_file_open_gesture(*gesture);
+            }
+        },
+    );
 
     let locations = [
         (
             FileOpenLocation::CurrentWindow,
-            "settings-open-current-win",
             tr("settings.file_open_current_window"),
         ),
         (
             FileOpenLocation::NewWindow,
-            "settings-open-new-win",
             tr("settings.file_open_new_window"),
         ),
     ];
-    let mut location_group =
-        radio_group("settings-location-group", tr("settings.file_open_location"));
-    for (idx, (loc, key, label)) in locations.into_iter().enumerate() {
-        let l = Rc::clone(&lens);
-        location_group = location_group.child(radio_chip(
-            key,
-            label,
-            idx,
-            2,
-            files.open_location == loc,
-            theme,
-            move |host| {
-                l(host).set_file_open_location(loc);
-            },
-        ));
-    }
+    let loc_labels: Vec<String> = locations.iter().map(|(_, l)| l.clone()).collect();
+    let loc_sel = locations
+        .iter()
+        .position(|(loc, _)| *loc == files.open_location);
+    let loc_lens = Rc::clone(&lens);
+    let location_item = setting_item::segmented_item(
+        SettingItemMeta::new("settings-location-group", tr("settings.file_open_location"))
+            .stacked(),
+        &loc_labels,
+        loc_sel,
+        Some(360.0),
+        theme,
+        move |host: &mut S, idx, _tx| {
+            if let Some((loc, _)) = locations.get(idx) {
+                loc_lens(host).set_file_open_location(*loc);
+            }
+        },
+    );
 
     let autosaves = [
-        (
-            AutoSaveMode::Off,
-            "settings-autosave-off",
-            tr("settings.auto_save_off"),
-        ),
+        (AutoSaveMode::Off, tr("settings.auto_save_off")),
         (
             AutoSaveMode::AfterDelay,
-            "settings-autosave-delay",
             tr("settings.auto_save_after_delay"),
         ),
         (
             AutoSaveMode::OnFocusChange,
-            "settings-autosave-focus",
             tr("settings.auto_save_on_focus_change"),
         ),
     ];
-    let mut autosave_group = radio_group("settings-autosave-group", tr("settings.auto_save"));
-    for (idx, (mode, key, label)) in autosaves.into_iter().enumerate() {
-        let l = Rc::clone(&lens);
-        autosave_group = autosave_group.child(radio_chip(
-            key,
-            label,
-            idx,
-            3,
-            files.auto_save == mode,
-            theme,
-            move |host| {
-                l(host).set_auto_save_mode(mode);
-            },
-        ));
-    }
-
-    let delay_input = styled_input(
-        "settings-autosave-delay-ms",
-        tr("settings.auto_save_delay"),
-        panel.auto_save_delay_text(),
-        InputMode::Numeric,
-        120.0,
+    let autosave_labels: Vec<String> = autosaves.iter().map(|(_, l)| l.clone()).collect();
+    let autosave_sel = autosaves.iter().position(|(m, _)| *m == files.auto_save);
+    let autosave_lens = Rc::clone(&lens);
+    let autosave_item = setting_item::segmented_item(
+        SettingItemMeta::new("settings-autosave-group", tr("settings.auto_save")).stacked(),
+        &autosave_labels,
+        autosave_sel,
+        Some(420.0),
         theme,
-        {
-            let l = Rc::clone(&lens);
-            move |host| l(host).auto_save_delay_edit()
+        move |host: &mut S, idx, _tx| {
+            if let Some((mode, _)) = autosaves.get(idx) {
+                autosave_lens(host).set_auto_save_mode(*mode);
+            }
         },
-        {
-            let l = Rc::clone(&lens);
-            move |host| {
-                l(host).preview_draft();
+    );
+
+    let delay_disabled = files.auto_save != AutoSaveMode::AfterDelay;
+    let delay_edit_l = Rc::clone(&lens);
+    let delay_chg_l = Rc::clone(&lens);
+    let delay_com_l = Rc::clone(&lens);
+    let delay_item = setting_item::number_item(
+        SettingItemMeta::new("settings-autosave-delay-ms", tr("settings.auto_save_delay"))
+            .disabled(delay_disabled)
+            .disabled_reason(tr("settings.auto_save_delay_disabled_reason")),
+        &panel.core_form().auto_save_delay,
+        None,
+        AUTO_SAVE_DELAY_SPEC,
+        theme,
+        move |host| &mut delay_edit_l(host).core_form_mut().auto_save_delay,
+        move |host, value, _tx| {
+            if value.is_some() {
+                delay_chg_l(host).preview_draft();
+            }
+        },
+        move |host, value, _tx| {
+            if value.is_some() {
+                delay_com_l(host).preview_draft();
             }
         },
     );
@@ -647,22 +543,10 @@ pub(crate) fn files_section<S: 'static>(
         tr("settings.section_files_description"),
         theme,
     )
-    .child(labeled_row(
-        tr("settings.file_open_gesture"),
-        gesture_group,
-        theme,
-    ))
-    .child(labeled_row(
-        tr("settings.file_open_location"),
-        location_group,
-        theme,
-    ))
-    .child(labeled_row(tr("settings.auto_save"), autosave_group, theme))
-    .child(labeled_row(
-        tr("settings.auto_save_delay_range"),
-        delay_input,
-        theme,
-    ))
+    .child(gesture_item)
+    .child(location_item)
+    .child(autosave_item)
+    .child(delay_item)
 }
 
 /// Builds the Export section (bundled Pandoc/Typst health check + last publish status).
@@ -675,27 +559,21 @@ pub(crate) fn export_section<S: 'static>(
         ExportHealthState::Unchecked => (tr("settings.export_runtime_unchecked"), theme.muted),
         ExportHealthState::Checking => (tr("settings.export_runtime_checking"), theme.info),
         ExportHealthState::Checked(RuntimeStatus::Ready(ready)) => (
-            tr_text(
+            tr_fmt!(
                 "settings.export_runtime_ready",
-                &[
-                    ("pandoc".to_owned(), ready.pandoc().version.clone()),
-                    ("typst".to_owned(), ready.typst().version.clone()),
-                ],
-                &format!(
-                    "Ready · Pandoc {} · Typst {}",
-                    ready.pandoc().version,
-                    ready.typst().version
-                ),
+                pandoc => ready.pandoc().version,
+                typst => ready.typst().version;
+                "Ready"
             ),
             theme.saved,
         ),
         ExportHealthState::Checked(status) => {
             let detail = status.problem().unwrap_or("runtime verification failed");
             (
-                tr_text(
+                tr_fmt!(
                     "settings.export_runtime_unavailable",
-                    &[("detail".to_owned(), detail.to_owned())],
-                    &format!("Unavailable: {detail}"),
+                    detail => detail;
+                    "Unavailable"
                 ),
                 theme.error,
             )
@@ -712,10 +590,10 @@ pub(crate) fn export_section<S: 'static>(
     );
 
     let publish_note = match panel.last_publish_summary() {
-        Some(summary) => tr_text(
+        Some(summary) => tr_fmt!(
             "settings.last_publish_record",
-            &[("summary".to_owned(), summary.to_owned())],
-            &format!("Last publish: {summary}"),
+            summary => summary;
+            "Last publish"
         ),
         None => tr("settings.no_publish_record"),
     };
@@ -769,13 +647,11 @@ pub(crate) fn keybindings_section<S: 'static>(
         let confirm_lens = Rc::clone(&lens);
         let cancel_lens = Rc::clone(&lens);
         let label = chord.label(panel.keybindings().platform());
-        let conflict_msg = tr_text(
+        let conflict_msg = tr_fmt!(
             "keybindings.conflict_action",
-            &[
-                ("chord".to_owned(), label),
-                ("names".to_owned(), conflict_id.to_owned()),
-            ],
-            "Shortcut conflict",
+            chord => label,
+            names => conflict_id;
+            "Shortcut conflict"
         );
         block = block.child(
             row()
@@ -983,7 +859,7 @@ pub(crate) fn plugins_section<S: 'static>(
                     tr("settings.plugin_open_backup_settings"),
                     theme,
                     move |host, _tx| {
-                        open_backup_lens(host).set_active_section(Some(SettingsSection::Backup));
+                        open_backup_lens(host).set_active_section(SettingsSection::Backup);
                     },
                 ));
             }
@@ -1054,16 +930,10 @@ pub(crate) fn plugins_section<S: 'static>(
                         card = card.child(feishu_config_card(panel, theme, Rc::clone(&lens)));
                     }
                     plugin_ids::NOTE_MEDIA => {
-                        let hint = tr_text(
+                        let hint = tr_fmt!(
                             "settings.note_media_assets_hint",
-                            &[(
-                                "dir".to_owned(),
-                                pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
-                            )],
-                            &format!(
-                                "Media files are managed automatically under “{}” (images / audio / video).",
-                                pica_workspace::MANAGED_MEDIA_DIR
-                            ),
+                            dir => pica_workspace::MANAGED_MEDIA_DIR;
+                            "Media files are managed automatically."
                         );
                         card = card.child(
                             text(hint)
@@ -1173,24 +1043,16 @@ fn layer0_packs_subsection<S: 'static>(
             PackSource::Workspace => tr("settings.plugins_pack_source_workspace"),
         };
         let memory = crate::plugins::format_plugin_bytes(pack.memory_bytes);
-        let metrics_line = tr_text(
+        let metrics_line = tr_fmt!(
             "settings.plugins_pack_metrics_line",
-            &[
-                ("version".to_owned(), pack.version.clone()),
-                ("source".to_owned(), source_label),
-                ("load_ms".to_owned(), format!("{:.2}", pack.load_ms)),
-                ("memory".to_owned(), memory),
-                ("snippets".to_owned(), pack.snippet_count.to_string()),
-                ("templates".to_owned(), pack.template_count.to_string()),
-                ("presets".to_owned(), pack.export_preset_count.to_string()),
-            ],
-            &format!(
-                "v{} · Load {:.2} ms · Mem {} · {} snippets",
-                pack.version,
-                pack.load_ms,
-                crate::plugins::format_plugin_bytes(pack.memory_bytes),
-                pack.snippet_count
-            ),
+            version => pack.version,
+            source => source_label,
+            load_ms => format!("{:.2}", pack.load_ms),
+            memory => memory,
+            snippets => pack.snippet_count,
+            templates => pack.template_count,
+            presets => pack.export_preset_count;
+            "Pack metrics"
         );
 
         let badge_label = if enabled {
@@ -1323,25 +1185,15 @@ fn layer1_sandbox_subsection<S: 'static>(
         let enabled = matches!(metrics.status, PluginRuntimeStatus::Enabled);
         let paused_reason = metrics.paused_reason().map(str::to_owned);
         let memory = crate::plugins::format_plugin_bytes(metrics.memory_bytes);
-        let metrics_line = tr_text(
+        let metrics_line = tr_fmt!(
             "settings.plugins_metrics_line",
-            &[
-                ("load_ms".to_owned(), format!("{:.2}", metrics.load_ms)),
-                ("avg_ms".to_owned(), format!("{:.2}", metrics.avg_call_ms)),
-                ("p95_ms".to_owned(), format!("{:.2}", metrics.p95_call_ms)),
-                ("max_ms".to_owned(), format!("{:.2}", metrics.max_call_ms)),
-                ("memory".to_owned(), memory.clone()),
-                ("timeouts".to_owned(), metrics.timeout_count.to_string()),
-            ],
-            &format!(
-                "Load {:.2} ms · Avg {:.2} ms · P95 {:.2} ms · Max {:.2} ms · Mem {} · Timeouts {}",
-                metrics.load_ms,
-                metrics.avg_call_ms,
-                metrics.p95_call_ms,
-                metrics.max_call_ms,
-                memory,
-                metrics.timeout_count
-            ),
+            load_ms => format!("{:.2}", metrics.load_ms),
+            avg_ms => format!("{:.2}", metrics.avg_call_ms),
+            p95_ms => format!("{:.2}", metrics.p95_call_ms),
+            max_ms => format!("{:.2}", metrics.max_call_ms),
+            memory => memory,
+            timeouts => metrics.timeout_count;
+            "Plugin metrics"
         );
 
         let (badge_label, badge_color) = match metrics.health() {
@@ -1468,24 +1320,6 @@ fn feishu_config_card<S: 'static>(
     theme: WorkbenchTheme,
     lens: PanelLens<S>,
 ) -> El {
-    let cli_input = styled_input(
-        "settings-feishu-cli-path",
-        tr("settings.feishu_cli_path_description"),
-        panel.feishu_cli_path_text(),
-        InputMode::Text,
-        240.0,
-        theme,
-        {
-            let l = Rc::clone(&lens);
-            move |host| l(host).feishu_cli_path_edit()
-        },
-        {
-            let l = Rc::clone(&lens);
-            move |host| {
-                l(host).preview_draft();
-            }
-        },
-    );
     let probe_lens = Rc::clone(&lens);
     let cancel_lens = Rc::clone(&lens);
     let is_checking = matches!(panel.feishu_probe(), FeishuProbeState::Checking);
@@ -1493,60 +1327,64 @@ fn feishu_config_card<S: 'static>(
         FeishuProbeState::Idle => (tr("settings.feishu_ready"), theme.muted),
         FeishuProbeState::Checking => (tr("settings.feishu_checking"), theme.info),
         FeishuProbeState::Done(Ok(version)) => (
-            tr_text(
+            tr_fmt!(
                 "settings.feishu_connected",
-                &[("version".to_owned(), version.clone())],
-                &format!("Connected · lark-cli {version}"),
+                version => version;
+                "Connected"
             ),
             theme.saved,
         ),
         FeishuProbeState::Done(Err(err)) => (err.clone(), theme.error),
     };
-    let mut probe_actions = row().gap(6.0).items_center();
-    if is_checking {
-        probe_actions = probe_actions.child(small_button(
+    let probe_action = if is_checking {
+        small_button(
             "settings-feishu-probe-cancel",
             tr("settings.feishu_cancel"),
             theme,
             move |host, _tx| {
                 cancel_lens(host).cancel_feishu_probe();
             },
-        ));
+        )
     } else {
-        probe_actions = probe_actions.child(small_button(
+        small_button(
             "settings-feishu-probe",
             tr("settings.feishu_check"),
             theme,
             move |host, _tx| {
                 probe_lens(host).start_feishu_probe();
             },
-        ));
-    }
+        )
+    };
+    let cli_edit_l = Rc::clone(&lens);
+    let cli_chg_l = Rc::clone(&lens);
+    let cli_item = setting_item::text_item(
+        SettingItemMeta::new("settings-feishu-cli-path", tr("settings.feishu_cli_path"))
+            .description(tr("settings.feishu_cli_path_description"))
+            .stacked()
+            .trailing_action(probe_action),
+        &panel.core_form().feishu_cli_path,
+        TextItemOptions::default(),
+        theme,
+        move |host| &mut cli_edit_l(host).core_form_mut().feishu_cli_path,
+        move |host, _tx| {
+            cli_chg_l(host).preview_draft();
+        },
+    );
     col()
         .w_full()
+        .min_w(0.0)
         .pt(6.0)
         .gap(8.0)
         .child(el().w_full().h(1.0).fill(theme.rule))
-        .child(labeled_row(
-            tr("settings.feishu_cli_path"),
-            cli_input,
-            theme,
-        ))
+        .child(cli_item)
         .child(
-            row()
+            text(probe_msg)
+                .key("settings-feishu-probe-status")
+                .font(theme.detail)
+                .color(probe_color)
                 .w_full()
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(probe_msg)
-                        .key("settings-feishu-probe-status")
-                        .font(theme.detail)
-                        .color(probe_color)
-                        .wrap_anywhere()
-                        .grow(1.0),
-                )
-                .child(probe_actions),
+                .min_w(0.0)
+                .wrap_anywhere(),
         )
 }
 
@@ -1567,10 +1405,10 @@ pub(crate) fn about_section<S: 'static>(
     ));
     let (status_text, status_color) = match panel.update_check() {
         UpdateCheckState::Idle => (
-            tr_text(
+            tr_fmt!(
                 "settings.about_host_version",
-                &[("version".to_owned(), env!("CARGO_PKG_VERSION").to_owned())],
-                &format!("Pica v{}", env!("CARGO_PKG_VERSION")),
+                version => env!("CARGO_PKG_VERSION");
+                "Pica"
             ),
             theme.muted,
         ),
@@ -1587,25 +1425,20 @@ pub(crate) fn about_section<S: 'static>(
                     },
                 ));
                 (
-                    tr_text(
+                    tr_fmt!(
                         "settings.about_update_available_pair",
-                        &[
-                            ("latest".to_owned(), check.latest.to_string()),
-                            ("current".to_owned(), check.current.to_string()),
-                        ],
-                        &format!(
-                            "Update available: v{} (current v{})",
-                            check.latest, check.current
-                        ),
+                        latest => check.latest,
+                        current => check.current;
+                        "Update available"
                     ),
                     theme.accent,
                 )
             } else {
                 (
-                    tr_text(
+                    tr_fmt!(
                         "settings.about_up_to_date_version",
-                        &[("version".to_owned(), check.current.to_string())],
-                        &format!("Up to date (v{})", check.current),
+                        version => check.current;
+                        "Up to date"
                     ),
                     theme.saved,
                 )
@@ -1650,13 +1483,17 @@ pub(crate) fn about_section<S: 'static>(
 }
 
 /// Builds the AI Publish Templates & Prompts section (`SettingsSection::AiPrompts`).
+///
+/// Preserves immediate persistence (`apply_selected_prompt_edits` -> `settings.toml`)
+/// while reusing the unified Setting Item text/custom controls.
 pub(crate) fn ai_prompts_section<S: 'static>(
     panel: &SettingsPanel,
     theme: WorkbenchTheme,
     lens: PanelLens<S>,
 ) -> El {
     let templates = &panel.draft().ai_prompts.templates;
-    let selected_id = panel.selected_prompt_id();
+    let form = panel.prompt_form();
+    let selected_id = form.selected_id.as_deref();
 
     let new_l = Rc::clone(&lens);
     let dup_l = Rc::clone(&lens);
@@ -1712,17 +1549,15 @@ pub(crate) fn ai_prompts_section<S: 'static>(
     .child(toolbar);
 
     if templates.is_empty() {
-        root = root.child(
+        return root.child(
             text(tr("settings.ai_prompts_empty"))
                 .key("settings-ai-prompts-empty")
                 .font(theme.detail)
                 .color(theme.muted)
                 .wrap_anywhere(),
         );
-        return root;
     }
 
-    // Template selector strip
     let mut chips = row()
         .key("settings-ai-prompts-list")
         .w_full()
@@ -1774,200 +1609,152 @@ pub(crate) fn ai_prompts_section<S: 'static>(
     root = root.child(chips);
 
     if selected_id.is_some() {
-        let id_edit_l = Rc::clone(&lens);
-        let id_chg_l = Rc::clone(&lens);
-        let name_edit_l = Rc::clone(&lens);
-        let name_chg_l = Rc::clone(&lens);
-        let desc_edit_l = Rc::clone(&lens);
-        let desc_chg_l = Rc::clone(&lens);
-        let dir_edit_l = Rc::clone(&lens);
-        let dir_chg_l = Rc::clone(&lens);
-        let file_edit_l = Rc::clone(&lens);
-        let file_chg_l = Rc::clone(&lens);
-        let fm_edit_l = Rc::clone(&lens);
-        let fm_chg_l = Rc::clone(&lens);
-        let hd_edit_l = Rc::clone(&lens);
-        let hd_chg_l = Rc::clone(&lens);
+        let prompt_field =
+            |key: &'static str,
+             label_key: &'static str,
+             placeholder_key: Option<&'static str>,
+             value: &TextEdit,
+             proj: fn(&mut PromptEditorForm) -> &mut TextEdit| {
+                let edit_l = Rc::clone(&lens);
+                let chg_l = Rc::clone(&lens);
+                col().grow(1.0).min_w(220.0).child(setting_item::text_item(
+                    SettingItemMeta::new(key, tr(label_key)).stacked(),
+                    value,
+                    TextItemOptions {
+                        placeholder: placeholder_key.map_or_else(String::new, tr),
+                        ..TextItemOptions::default()
+                    },
+                    theme,
+                    move |host| proj(edit_l(host).prompt_form_mut()),
+                    move |host, _tx| {
+                        chg_l(host).apply_selected_prompt_edits();
+                    },
+                ))
+            };
+
         let body_edit_l = Rc::clone(&lens);
         let body_chg_l = Rc::clone(&lens);
-
-        let field_col = |label_str: String, input_el: El| {
-            col()
-                .grow(1.0)
-                .min_w(220.0)
-                .gap(4.0)
-                .child(text(label_str).font(theme.detail).color(theme.ink))
-                .child(input_el)
-        };
-
-        let id_input = styled_input_full(
-            "settings-ai-prompt-id",
-            tr("settings.ai_prompts_field_id"),
-            panel.prompt_id_text(),
+        let body_input = text_input(&form.body, TextStyle::new(12.5, 420.0).lh(18.0))
+            .key("settings-ai-prompt-body")
+            .role("textbox")
+            .label(tr("settings.ai_prompts_field_prompt"))
+            .placeholder(
+                tr("settings.ai_prompts_field_prompt_placeholder"),
+                theme.muted,
+            )
+            .color(theme.ink)
+            .caret(theme.accent, theme.selection)
+            .w_full()
+            .h(140.0)
+            .px(10.0)
+            .py(8.0)
+            .fill(theme.paper)
+            .outline(1.0, 0.0, theme.rule)
+            .radius(6.0)
+            .scroll(ScrollSpec::default())
+            .focus_ring(1.5, 1.0, focus_color(theme))
+            .on_edit(move |host| &mut body_edit_l(host).prompt_form_mut().body)
+            .on_input_change(move |host, _tx| {
+                body_chg_l(host).apply_selected_prompt_edits();
+            });
+        let body_item = setting_item::custom_item(
+            SettingItemMeta::new(
+                "settings-ai-prompt-body-wrap",
+                tr("settings.ai_prompts_field_prompt"),
+            )
+            .stacked(),
+            body_input,
             theme,
-            move |host| id_edit_l(host).prompt_id_edit(),
-            move |host| {
-                id_chg_l(host).apply_selected_prompt_edits();
-            },
         );
-        let name_input = styled_input_full(
-            "settings-ai-prompt-name",
-            tr("settings.ai_prompts_field_name"),
-            panel.prompt_name_text(),
-            theme,
-            move |host| name_edit_l(host).prompt_name_edit(),
-            move |host| {
-                name_chg_l(host).apply_selected_prompt_edits();
-            },
-        );
-        let desc_input = styled_input_full(
-            "settings-ai-prompt-desc",
-            tr("settings.ai_prompts_field_description"),
-            panel.prompt_desc_text(),
-            theme,
-            move |host| desc_edit_l(host).prompt_desc_edit(),
-            move |host| {
-                desc_chg_l(host).apply_selected_prompt_edits();
-            },
-        );
-        let dir_input = styled_input_full(
-            "settings-ai-prompt-output-dir",
-            tr("settings.ai_prompts_field_output_dir"),
-            panel.prompt_output_dir_text(),
-            theme,
-            move |host| dir_edit_l(host).prompt_output_dir_edit(),
-            move |host| {
-                dir_chg_l(host).apply_selected_prompt_edits();
-            },
-        );
-        let filename_input = styled_input_full(
-            "settings-ai-prompt-filename",
-            tr("settings.ai_prompts_field_filename"),
-            panel.prompt_filename_text(),
-            theme,
-            move |host| file_edit_l(host).prompt_filename_edit(),
-            move |host| {
-                file_chg_l(host).apply_selected_prompt_edits();
-            },
-        );
-        let fm_input = styled_input_full(
-            "settings-ai-prompt-frontmatter",
-            tr("settings.ai_prompts_field_frontmatter"),
-            panel.prompt_frontmatter_text(),
-            theme,
-            move |host| fm_edit_l(host).prompt_frontmatter_edit(),
-            move |host| {
-                fm_chg_l(host).apply_selected_prompt_edits();
-            },
-        )
-        .placeholder(
-            tr("settings.ai_prompts_field_frontmatter_hint"),
-            theme.muted,
-        );
-        let headings_input = styled_input_full(
-            "settings-ai-prompt-headings",
-            tr("settings.ai_prompts_field_headings"),
-            panel.prompt_headings_text(),
-            theme,
-            move |host| hd_edit_l(host).prompt_headings_edit(),
-            move |host| {
-                hd_chg_l(host).apply_selected_prompt_edits();
-            },
-        )
-        .placeholder(tr("settings.ai_prompts_field_headings_hint"), theme.muted);
-
-        let body_input = text_input(
-            panel.prompt_body_text(),
-            TextStyle::new(12.5, 420.0).lh(18.0),
-        )
-        .key("settings-ai-prompt-body")
-        .role("textbox")
-        .label(tr("settings.ai_prompts_field_prompt"))
-        .placeholder(
-            tr("settings.ai_prompts_field_prompt_placeholder"),
-            theme.muted,
-        )
-        .color(theme.ink)
-        .caret(theme.accent, theme.selection)
-        .w_full()
-        .h(140.0)
-        .px(10.0)
-        .py(8.0)
-        .fill(theme.paper)
-        .outline(1.0, 0.0, theme.rule)
-        .radius(6.0)
-        .scroll(ScrollSpec::default())
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_edit(move |host| body_edit_l(host).prompt_body_edit())
-        .on_input_change(move |host, _tx| {
-            body_chg_l(host).apply_selected_prompt_edits();
-        });
 
         let mut editor = col()
             .key("settings-ai-prompt-editor")
             .w_full()
+            .min_w(0.0)
             .gap(10.0)
             .pt(8.0)
             .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.6))
             .child(
                 row()
                     .w_full()
+                    .min_w(0.0)
                     .flex_wrap()
                     .gap(10.0)
-                    .child(field_col(tr("settings.ai_prompts_field_id"), id_input))
-                    .child(field_col(tr("settings.ai_prompts_field_name"), name_input)),
+                    .child(prompt_field(
+                        "settings-ai-prompt-id",
+                        "settings.ai_prompts_field_id",
+                        None,
+                        &form.id,
+                        |f| &mut f.id,
+                    ))
+                    .child(prompt_field(
+                        "settings-ai-prompt-name",
+                        "settings.ai_prompts_field_name",
+                        None,
+                        &form.name,
+                        |f| &mut f.name,
+                    )),
             )
-            .child(field_col(
-                tr("settings.ai_prompts_field_description"),
-                desc_input,
+            .child(prompt_field(
+                "settings-ai-prompt-desc",
+                "settings.ai_prompts_field_description",
+                None,
+                &form.description,
+                |f| &mut f.description,
             ))
             .child(
                 row()
                     .w_full()
+                    .min_w(0.0)
                     .flex_wrap()
                     .gap(10.0)
-                    .child(field_col(
-                        tr("settings.ai_prompts_field_output_dir"),
-                        dir_input,
+                    .child(prompt_field(
+                        "settings-ai-prompt-output-dir",
+                        "settings.ai_prompts_field_output_dir",
+                        None,
+                        &form.output_dir,
+                        |f| &mut f.output_dir,
                     ))
-                    .child(field_col(
-                        tr("settings.ai_prompts_field_filename"),
-                        filename_input,
+                    .child(prompt_field(
+                        "settings-ai-prompt-filename",
+                        "settings.ai_prompts_field_filename",
+                        None,
+                        &form.filename,
+                        |f| &mut f.filename,
                     )),
             )
             .child(
                 row()
                     .w_full()
+                    .min_w(0.0)
                     .flex_wrap()
                     .gap(10.0)
-                    .child(field_col(
-                        tr("settings.ai_prompts_field_frontmatter"),
-                        fm_input,
+                    .child(prompt_field(
+                        "settings-ai-prompt-frontmatter",
+                        "settings.ai_prompts_field_frontmatter",
+                        Some("settings.ai_prompts_field_frontmatter_hint"),
+                        &form.frontmatter,
+                        |f| &mut f.frontmatter,
                     ))
-                    .child(field_col(
-                        tr("settings.ai_prompts_field_headings"),
-                        headings_input,
+                    .child(prompt_field(
+                        "settings-ai-prompt-headings",
+                        "settings.ai_prompts_field_headings",
+                        Some("settings.ai_prompts_field_headings_hint"),
+                        &form.headings,
+                        |f| &mut f.headings,
                     )),
             )
-            .child(
-                col()
-                    .w_full()
-                    .gap(4.0)
-                    .child(
-                        text(tr("settings.ai_prompts_field_prompt"))
-                            .font(theme.detail)
-                            .color(theme.ink),
-                    )
-                    .child(body_input),
-            );
+            .child(body_item);
 
-        if let Some(err) = panel.prompt_error() {
+        if let Some(err) = form.error.as_deref() {
             editor = editor.child(
                 text(err.to_owned())
                     .key("settings-ai-prompt-error")
                     .role("alert")
                     .font(theme.detail)
                     .color(theme.error)
+                    .w_full()
+                    .min_w(0.0)
                     .wrap_anywhere(),
             );
         }
@@ -1976,6 +1763,8 @@ pub(crate) fn ai_prompts_section<S: 'static>(
             text(tr("settings.ai_prompts_cli_hint"))
                 .font(theme.detail)
                 .color(theme.muted)
+                .w_full()
+                .min_w(0.0)
                 .wrap_anywhere(),
         );
         root = root.child(editor);
@@ -2011,107 +1800,28 @@ fn styled_input_full<S: 'static>(
         .on_input_change(move |host, _tx| on_change(host))
 }
 
+fn section_heading_block(title: String, theme: WorkbenchTheme) -> El {
+    col()
+        .w_full()
+        .min_w(0.0)
+        .gap(12.0)
+        .child(text(title).font(theme.heading_sm).color(theme.ink))
+}
+
 fn section_block(title: String, description: String, theme: WorkbenchTheme) -> El {
     col()
         .w_full()
-        .gap(8.0)
-        .child(text(title).font(theme.ui).color(theme.ink))
+        .min_w(0.0)
+        .gap(10.0)
+        .child(text(title).font(theme.heading_sm).color(theme.ink))
         .child(
             text(description)
                 .font(theme.detail)
                 .color(theme.muted)
+                .w_full()
+                .min_w(0.0)
                 .wrap_anywhere(),
         )
-}
-
-fn radio_group(key: &'static str, label: String) -> El {
-    row()
-        .key(key)
-        .role("radiogroup")
-        .label(label)
-        .orientation(Orientation::Horizontal)
-        .focus_group()
-        .gap(4.0)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn radio_chip<S: 'static>(
-    key: &'static str,
-    label: String,
-    index: usize,
-    count: usize,
-    selected: bool,
-    theme: WorkbenchTheme,
-    on_press: impl Fn(&mut S) + 'static,
-) -> El {
-    row()
-        .key(key)
-        .role("radio")
-        .label(label.clone())
-        .checked(selected)
-        .focus_selected(selected)
-        .position_in_set(index + 1, count)
-        .focusable(true)
-        .min_h(28.0)
-        .px(10.0)
-        .center()
-        .radius(4.0)
-        .fill(if selected {
-            theme.active_tab
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover(theme.hover)
-        .press(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .press_on_return()
-        .on_press_tx(move |host, _tx| on_press(host))
-        .child(
-            text(label)
-                .font(theme.detail)
-                .color(if selected { theme.ink } else { theme.muted })
-                .a11y_hidden(),
-        )
-}
-
-fn labeled_row(label: String, control: El, theme: WorkbenchTheme) -> El {
-    row()
-        .w_full()
-        .items_center()
-        .justify_between()
-        .gap(12.0)
-        .child(text(label).font(theme.detail).color(theme.ink))
-        .child(control)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn styled_input<S: 'static>(
-    key: &'static str,
-    label: String,
-    edit: &TextEdit,
-    mode: InputMode,
-    width: f32,
-    theme: WorkbenchTheme,
-    on_edit: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
-    on_change: impl Fn(&mut S) + 'static,
-) -> El {
-    text_input(edit, theme.ui)
-        .key(key)
-        .role("textbox")
-        .label(label)
-        .single_line()
-        .input_mode(mode)
-        .color(theme.ink)
-        .caret(theme.accent, theme.selection)
-        .w(width)
-        .px(9.0)
-        .py(5.0)
-        .fill(theme.paper)
-        .outline(1.0, 0.0, theme.rule)
-        .radius(6.0)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_edit(on_edit)
-        .on_input_change(move |host, _tx| on_change(host))
 }
 
 /// Custom Syntax Rules section: inline/block rule CRUD, live built-in Syntax
@@ -2123,7 +1833,8 @@ pub(crate) fn custom_syntax_section<S: 'static>(
     lens: PanelLens<S>,
 ) -> El {
     let custom_settings = &panel.draft().custom_syntax;
-    let selected = panel.selected_custom_rule();
+    let cs_form = panel.custom_syntax_form();
+    let selected = cs_form.selected_rule;
     let check_report = panel.custom_syntax_check_report();
 
     let add_inline_l = Rc::clone(&lens);
@@ -2201,10 +1912,10 @@ pub(crate) fn custom_syntax_section<S: 'static>(
         );
     if error_count == 0 {
         checker_card = checker_card.child(
-            text(tr_text(
+            text(tr_fmt!(
                 "custom_syntax.checker_safe",
-                &[("ms".to_owned(), ms_str.clone())],
-                &format!("All rules safe (~{ms_str} ms / 100k chars)"),
+                ms => ms_str;
+                "All rules safe"
             ))
             .key("settings-custom-syntax-checker-safe")
             .w_full()
@@ -2215,10 +1926,10 @@ pub(crate) fn custom_syntax_section<S: 'static>(
         );
     } else {
         checker_card = checker_card.child(
-            text(tr_text(
+            text(tr_fmt!(
                 "custom_syntax.checker_blocked",
-                &[("count".to_owned(), error_count.to_string())],
-                &format!("Blocked {error_count} issue(s)"),
+                count => error_count;
+                "Blocked issues"
             ))
             .key("settings-custom-syntax-checker-blocked")
             .w_full()
@@ -2358,9 +2069,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                         styled_input_full(
                             "settings-cs-id",
                             tr("custom_syntax.field_id"),
-                            panel.cs_id_text(),
+                            &cs_form.id,
                             theme,
-                            move |h| id_e(h).cs_id_edit(),
+                            move |h| &mut id_e(h).custom_syntax_form_mut().id,
                             move |h| id_c(h).apply_selected_custom_rule_edits(),
                         ),
                     ))
@@ -2369,9 +2080,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                         styled_input_full(
                             "settings-cs-name",
                             tr("custom_syntax.field_name"),
-                            panel.cs_name_text(),
+                            &cs_form.name,
                             theme,
-                            move |h| name_e(h).cs_name_edit(),
+                            move |h| &mut name_e(h).custom_syntax_form_mut().name,
                             move |h| name_c(h).apply_selected_custom_rule_edits(),
                         ),
                     )),
@@ -2403,9 +2114,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-start",
                                 tr("custom_syntax.field_start"),
-                                panel.cs_start_text(),
+                                &cs_form.start,
                                 theme,
-                                move |h| st_e(h).cs_start_edit(),
+                                move |h| &mut st_e(h).custom_syntax_form_mut().start,
                                 move |h| st_c(h).apply_selected_custom_rule_edits(),
                             ),
                         ))
@@ -2414,9 +2125,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-end",
                                 tr("custom_syntax.field_end"),
-                                panel.cs_end_text(),
+                                &cs_form.end,
                                 theme,
-                                move |h| en_e(h).cs_end_edit(),
+                                move |h| &mut en_e(h).custom_syntax_form_mut().end,
                                 move |h| en_c(h).apply_selected_custom_rule_edits(),
                             ),
                         )),
@@ -2426,9 +2137,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                     styled_input_full(
                         "settings-cs-pattern",
                         tr("custom_syntax.field_pattern"),
-                        panel.cs_pattern_text(),
+                        &cs_form.pattern,
                         theme,
-                        move |h| pat_e(h).cs_pattern_edit(),
+                        move |h| &mut pat_e(h).custom_syntax_form_mut().pattern,
                         move |h| pat_c(h).apply_selected_custom_rule_edits(),
                     ),
                 ))
@@ -2443,9 +2154,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-color",
                                 tr("custom_syntax.field_color"),
-                                panel.cs_color_text(),
+                                &cs_form.color,
                                 theme,
-                                move |h| col_e(h).cs_color_edit(),
+                                move |h| &mut col_e(h).custom_syntax_form_mut().color,
                                 move |h| col_c(h).apply_selected_custom_rule_edits(),
                             ),
                         ))
@@ -2454,9 +2165,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-bg",
                                 tr("custom_syntax.field_background"),
-                                panel.cs_bg_text(),
+                                &cs_form.bg,
                                 theme,
-                                move |h| bg_e(h).cs_bg_edit(),
+                                move |h| &mut bg_e(h).custom_syntax_form_mut().bg,
                                 move |h| bg_c(h).apply_selected_custom_rule_edits(),
                             ),
                         ))
@@ -2465,9 +2176,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-icon",
                                 tr("custom_syntax.field_icon_prefix"),
-                                panel.cs_icon_text(),
+                                &cs_form.icon,
                                 theme,
-                                move |h| ic_e(h).cs_icon_edit(),
+                                move |h| &mut ic_e(h).custom_syntax_form_mut().icon,
                                 move |h| ic_c(h).apply_selected_custom_rule_edits(),
                             ),
                         )),
@@ -2509,10 +2220,10 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                         ))
                         .child(small_button(
                             "settings-cs-export",
-                            tr_text(
+                            tr_fmt!(
                                 "custom_syntax.export_strategy",
-                                &[("strategy".to_owned(), format!("{:?}", rule.export))],
-                                &format!("Export: {:?}", rule.export),
+                                strategy => format!("{:?}", rule.export);
+                                "Export"
                             ),
                             theme,
                             move |h, _| exp_l(h).cycle_selected_custom_export(),
@@ -2549,9 +2260,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-fence-type",
                                 tr("custom_syntax.field_fence_type"),
-                                panel.cs_fence_type_text(),
+                                &cs_form.fence_type,
                                 theme,
-                                move |h| ft_e(h).cs_fence_type_edit(),
+                                move |h| &mut ft_e(h).custom_syntax_form_mut().fence_type,
                                 move |h| ft_c(h).apply_selected_custom_rule_edits(),
                             ),
                         ))
@@ -2560,9 +2271,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-block-bg",
                                 tr("custom_syntax.field_background"),
-                                panel.cs_bg_text(),
+                                &cs_form.bg,
                                 theme,
-                                move |h| bg_e(h).cs_bg_edit(),
+                                move |h| &mut bg_e(h).custom_syntax_form_mut().bg,
                                 move |h| bg_c(h).apply_selected_custom_rule_edits(),
                             ),
                         ))
@@ -2571,9 +2282,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-border-color",
                                 tr("custom_syntax.field_border_color"),
-                                panel.cs_border_color_text(),
+                                &cs_form.border_color,
                                 theme,
-                                move |h| bc_e(h).cs_border_color_edit(),
+                                move |h| &mut bc_e(h).custom_syntax_form_mut().border_color,
                                 move |h| bc_c(h).apply_selected_custom_rule_edits(),
                             ),
                         )),
@@ -2589,9 +2300,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-margin-y",
                                 tr("custom_syntax.field_margin_y"),
-                                panel.cs_margin_y_text(),
+                                &cs_form.margin_y,
                                 theme,
-                                move |h| my_e(h).cs_margin_y_edit(),
+                                move |h| &mut my_e(h).custom_syntax_form_mut().margin_y,
                                 move |h| my_c(h).apply_selected_custom_rule_edits(),
                             ),
                         ))
@@ -2600,9 +2311,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-padding-x",
                                 tr("custom_syntax.field_padding_x"),
-                                panel.cs_padding_x_text(),
+                                &cs_form.padding_x,
                                 theme,
-                                move |h| px_e(h).cs_padding_x_edit(),
+                                move |h| &mut px_e(h).custom_syntax_form_mut().padding_x,
                                 move |h| px_c(h).apply_selected_custom_rule_edits(),
                             ),
                         ))
@@ -2611,9 +2322,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-padding-y",
                                 tr("custom_syntax.field_padding_y"),
-                                panel.cs_padding_y_text(),
+                                &cs_form.padding_y,
                                 theme,
-                                move |h| py_e(h).cs_padding_y_edit(),
+                                move |h| &mut py_e(h).custom_syntax_form_mut().padding_y,
                                 move |h| py_c(h).apply_selected_custom_rule_edits(),
                             ),
                         ))
@@ -2622,9 +2333,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-max-width",
                                 tr("custom_syntax.field_max_width"),
-                                panel.cs_max_width_text(),
+                                &cs_form.max_width,
                                 theme,
-                                move |h| mw_e(h).cs_max_width_edit(),
+                                move |h| &mut mw_e(h).custom_syntax_form_mut().max_width,
                                 move |h| mw_c(h).apply_selected_custom_rule_edits(),
                             ),
                         ))
@@ -2633,9 +2344,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                             styled_input_full(
                                 "settings-cs-columns",
                                 tr("custom_syntax.field_columns"),
-                                panel.cs_columns_text(),
+                                &cs_form.columns,
                                 theme,
-                                move |h| cols_e(h).cs_columns_edit(),
+                                move |h| &mut cols_e(h).custom_syntax_form_mut().columns,
                                 move |h| cols_c(h).apply_selected_custom_rule_edits(),
                             ),
                         )),
@@ -2693,10 +2404,10 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                         ))
                         .child(small_button(
                             "settings-cs-block-export",
-                            tr_text(
+                            tr_fmt!(
                                 "custom_syntax.export_strategy",
-                                &[("strategy".to_owned(), format!("{:?}", rule.export))],
-                                &format!("Export: {:?}", rule.export),
+                                strategy => format!("{:?}", rule.export);
+                                "Export"
                             ),
                             theme,
                             move |h, _| exp_l(h).cycle_selected_custom_export(),
@@ -2708,7 +2419,7 @@ pub(crate) fn custom_syntax_section<S: 'static>(
 
     // 4. Interactive Live Test Preview & Conflict Highlight box.
     let preview_edit_l = Rc::clone(&lens);
-    let test_text = &panel.cs_test_preview_text().text;
+    let test_text = &cs_form.test_preview.text;
     let safe_rules = custom_settings.active_safe_subset();
     let compiled = pica_markdown::CompiledSyntaxRules::compile(&safe_rules);
     let sample_rope = pica_buffer::Rope::from(test_text.as_str());
@@ -2735,18 +2446,12 @@ pub(crate) fn custom_syntax_section<S: 'static>(
         .fill(theme.paper)
         .border(1.0, theme.rule)
         .child(
-            text(tr_text(
+            text(tr_fmt!(
                 "custom_syntax.preview_summary",
-                &[
-                    ("inline".to_owned(), sample_inline_hits.len().to_string()),
-                    ("blocks".to_owned(), sample_block_hits.len().to_string()),
-                    ("ms".to_owned(), ms_str),
-                ],
-                &format!(
-                    "Matched {} inline, {} block",
-                    sample_inline_hits.len(),
-                    sample_block_hits.len()
-                ),
+                inline => sample_inline_hits.len(),
+                blocks => sample_block_hits.len(),
+                ms => ms_str;
+                "Matched rules"
             ))
             .w_full()
             .min_w(0.0)
@@ -2824,7 +2529,7 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                 .wrap_anywhere(),
         )
         .child(
-            text_input(panel.cs_test_preview_text(), theme.source)
+            text_input(&cs_form.test_preview, theme.source)
                 .key("settings-custom-syntax-test-input")
                 .role("textbox")
                 .label(tr("custom_syntax.preview_input_label"))
@@ -2839,7 +2544,9 @@ pub(crate) fn custom_syntax_section<S: 'static>(
                 .outline(1.0, 0.0, theme.rule)
                 .radius(6.0)
                 .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_edit(move |host| preview_edit_l(host).cs_test_preview_edit()),
+                .on_edit(move |host| {
+                    &mut preview_edit_l(host).custom_syntax_form_mut().test_preview
+                }),
         )
         .child(preview_render);
 

@@ -101,17 +101,56 @@ pub(crate) fn wait_until(
     }
 }
 
+pub(crate) fn element_matches_key(el: &ElementInfo, key: &str) -> bool {
+    if el.exiting || key.is_empty() {
+        return false;
+    }
+    if el.key.as_deref() == Some(key) {
+        return true;
+    }
+    if !key.contains('/') {
+        return false;
+    }
+    if el.path == key
+        || el
+            .path
+            .strip_suffix(key)
+            .is_some_and(|head| head.ends_with('/'))
+    {
+        return true;
+    }
+    // Match Rune's `keyed_suffix_matches`: skip unkeyed `#<digits>` segments.
+    let mut rest = key;
+    for seg in el.path.rsplit('/') {
+        let unkeyed = seg
+            .strip_prefix('#')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if unkeyed || seg.is_empty() {
+            continue;
+        }
+        let Some(head) = rest.strip_suffix(seg) else {
+            return false;
+        };
+        if head.is_empty() {
+            return true;
+        }
+        let Some(head) = head.strip_suffix('/') else {
+            return false;
+        };
+        rest = head;
+    }
+    false
+}
+
 pub(crate) fn has_live_key<S: 'static>(rt: &Runtime<S>, key: &str) -> bool {
-    rt.elements()
-        .iter()
-        .any(|el| !el.exiting && el.key.as_deref() == Some(key))
+    rt.elements().iter().any(|el| element_matches_key(el, key))
 }
 
 #[track_caller]
 pub(crate) fn live_element<S: 'static>(rt: &Runtime<S>, key: &str) -> ElementInfo {
     rt.elements()
         .into_iter()
-        .find(|el| !el.exiting && el.key.as_deref() == Some(key))
+        .find(|el| element_matches_key(el, key))
         .unwrap_or_else(|| panic!("missing live element {key:?}"))
 }
 

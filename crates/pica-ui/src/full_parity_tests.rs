@@ -171,6 +171,12 @@ fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
 
     rt.click_frame(ACTIVITY_SETTINGS_KEY);
     assert!(rt.has_key("settings-nav-backup"));
+    assert!(!rt.has_key("settings-nav-all"));
+    rt.click_frame("settings-nav-backup");
+    assert_eq!(
+        rt.main_win().settings_panel.active_section(),
+        crate::settings_sections::SettingsSection::Backup
+    );
     {
         let p = &mut rt.main_win_mut().settings_panel;
         p.set_plugin_enabled(plugin_ids::BACKUP_SYNC, false);
@@ -179,6 +185,11 @@ fn disabling_official_plugins_updates_activity_bar_and_closes_owned_surfaces() {
     rt.invalidate();
     rt.step();
     assert!(!rt.has_key("settings-nav-backup"));
+    assert_eq!(
+        rt.main_win().settings_panel.active_section(),
+        crate::settings_sections::SettingsSection::General,
+        "disabling the active Backup plugin section must fall back deterministically to General"
+    );
 }
 
 #[test]
@@ -1111,7 +1122,7 @@ fn m4_full_zh_cn_localization_has_no_mcp_ui_and_translates_chrome() {
     });
     rt.main_win_mut()
         .settings_panel
-        .set_active_section(Some(crate::settings_sections::SettingsSection::Plugins));
+        .set_active_section(crate::settings_sections::SettingsSection::Plugins);
     rt.frame(3.0 * FRAME_DT);
     assert!(!rt.has_key("plugin-card-live_mcp") && !rt.has_key("settings-mcp-generate"));
 
