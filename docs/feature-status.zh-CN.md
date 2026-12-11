@@ -2,7 +2,7 @@
 
 本页如实说明 Pica 当前「已经能用、做了一半、正在规划」的全部功能。桌面端「设置 → 关于 → 打开能力状态页」链接指向本文件在 `main` 分支上的最新版本。
 
-> **核对基线**：2026-12-11，`main` 分支 `a2e5b4e`（纯 Rune 桌面宿主 `pica-ui` + `pica-desktop`，20 个 Workspace Crate，零 GPUI）。
+> **核对基线**：2026-12-11，`main` 分支 `a2e5b4e`（纯 Rune 桌面宿主 `pica-ui` + `pica-desktop`，19 个 Workspace Crate，零 GPUI）。
 > 旧 GPUI 历史版本已归档于分支 `archive/main-gpui`（标签 `archive-gpui-main`）。
 
 ### 状态含义
@@ -84,7 +84,7 @@
 
 | 能力 | 状态 | 说明 |
 | --- | --- | --- |
-| 三平台打包脚本（macOS DMG / Linux tar.gz / Windows zip）与更新检查 | 部分实装 | 打包脚本、校验和、CI 手动触发工作流与用户主动触发的 `pica-release` 更新检查已落地；三平台代码签名、公证与自动静默更新尚未配置 |
+| 三平台打包脚本（macOS DMG / Linux tar.gz / Windows zip）与更新检查 | 部分实装 | 打包脚本、校验和、CI 手动触发工作流与用户主动触发的 `pica-github::release` 更新检查已落地；三平台代码签名、公证与自动静默更新尚未配置 |
 | 8 场景自动化 GPU 视觉与性能门禁（`pica-visual-check.py`） | 已实装 | 每次迭代自动检验深浅色极性、macOS 交通灯零重叠、零空闲重绘、零无键兄弟位移与 4 万字文档布局节点上限 |
 | 性能与内存专项（对标 `quiet-md`、CST ≤ 4 B/char、真机内存治理） | 规划中 | 详见 [#419](https://github.com/shihuaidexianyu/pica/issues/419) 与 [内存基线记录](memory-baseline.zh-CN.md) |
 | 释放 Rune 深度特性（`Tracked`/`region`、PDF 选字、80 语言高亮等） | 规划中 | 详见 [#421](https://github.com/shihuaidexianyu/pica/issues/421) |

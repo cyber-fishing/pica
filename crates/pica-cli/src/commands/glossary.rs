@@ -19,7 +19,7 @@ use crate::cli::{
     GlossaryLookupArgs, GlossarySearchArgs,
 };
 use crate::error::CliError;
-use crate::output::write_line;
+use crate::output::{write_json_pretty, write_line};
 
 /// Executes `pica glossary <action>`.
 ///
@@ -82,7 +82,7 @@ fn run_list(args: &GlossaryListArgs, out: &mut dyn Write) -> Result<Outcome, Cli
             "--mastered and --unmastered cannot be used together".to_owned(),
         ));
     }
-    let vault = load_vault(&args.workspace);
+    let vault = load_vault(&args.common.workspace);
     let mastered = if args.mastered {
         Some(true)
     } else if args.unmastered {
@@ -101,15 +101,15 @@ fn run_list(args: &GlossaryListArgs, out: &mut dyn Write) -> Result<Outcome, Cli
         limit: args.limit,
     });
 
-    if args.json {
+    if args.common.json {
         let payload = json!({
-            "workspace": args.workspace.to_string_lossy(),
+            "workspace": args.common.workspace.to_string_lossy(),
             "global_dir": vault.global_dir().map(|p| p.to_string_lossy().into_owned()),
             "total": vault.records().len(),
             "count": items.len(),
             "entries": items.iter().map(|r| record_json(r)).collect::<Vec<_>>(),
         });
-        write_line(out, &serde_json::to_string_pretty(&payload)?)?;
+        write_json_pretty(out, &payload)?;
     } else if items.is_empty() {
         write_line(out, "No glossary entries matched.")?;
     } else {
@@ -134,16 +134,16 @@ fn run_list(args: &GlossaryListArgs, out: &mut dyn Write) -> Result<Outcome, Cli
 }
 
 fn run_search(args: &GlossarySearchArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
-    let vault = load_vault(&args.workspace);
+    let vault = load_vault(&args.common.workspace);
     let hits = vault.search(&args.query, args.limit);
-    if args.json {
+    if args.common.json {
         let payload = json!({
             "query": args.query,
-            "workspace": args.workspace.to_string_lossy(),
+            "workspace": args.common.workspace.to_string_lossy(),
             "count": hits.len(),
             "entries": hits.iter().map(|r| record_json(r)).collect::<Vec<_>>(),
         });
-        write_line(out, &serde_json::to_string_pretty(&payload)?)?;
+        write_json_pretty(out, &payload)?;
     } else if hits.is_empty() {
         write_line(
             out,
@@ -163,9 +163,9 @@ fn run_search(args: &GlossarySearchArgs, out: &mut dyn Write) -> Result<Outcome,
 }
 
 fn run_lookup(args: &GlossaryLookupArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
-    let vault = load_vault(&args.workspace);
+    let vault = load_vault(&args.common.workspace);
     let found = vault.lookup(&args.term);
-    if args.json {
+    if args.common.json {
         let payload = match found {
             Some(rec) => json!({
                 "query": args.term,
@@ -180,7 +180,7 @@ fn run_lookup(args: &GlossaryLookupArgs, out: &mut dyn Write) -> Result<Outcome,
                 "entry": Value::Null,
             }),
         };
-        write_line(out, &serde_json::to_string_pretty(&payload)?)?;
+        write_json_pretty(out, &payload)?;
     } else if let Some(rec) = found {
         let status = if rec.mastered {
             "mastered"
@@ -229,7 +229,7 @@ fn run_add(args: &GlossaryAddArgs, out: &mut dyn Write) -> Result<Outcome, CliEr
         return Err(CliError::Usage("--summary must not be empty".to_owned()));
     }
     let result = GlossaryVault::upsert_term(
-        &args.workspace,
+        &args.common.workspace,
         &GlossaryUpsert {
             term: args.term.clone(),
             summary: args.summary.clone(),
@@ -242,14 +242,14 @@ fn run_add(args: &GlossaryAddArgs, out: &mut dyn Write) -> Result<Outcome, CliEr
         },
     )?;
 
-    if args.json {
+    if args.common.json {
         let payload = json!({
             "created": result.created,
             "dry_run": result.dry_run,
             "entry": record_json(&result.record),
             "markdown": result.rendered_markdown,
         });
-        write_line(out, &serde_json::to_string_pretty(&payload)?)?;
+        write_json_pretty(out, &payload)?;
     } else {
         let verb = match (result.dry_run, result.created) {
             (true, true) => "Would create",
@@ -277,7 +277,7 @@ fn run_check(args: &GlossaryCheckArgs, out: &mut dyn Write) -> Result<Outcome, C
     let target = if args.file.is_absolute() || args.file.is_file() {
         args.file.clone()
     } else {
-        args.workspace.join(&args.file)
+        args.common.workspace.join(&args.file)
     };
     let bytes = std::fs::read(&target)
         .map_err(|source| CliError::io(format!("cannot read {}", target.display()), source))?;
@@ -287,7 +287,7 @@ fn run_check(args: &GlossaryCheckArgs, out: &mut dyn Write) -> Result<Outcome, C
     })?;
     let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
 
-    let vault = load_vault(&args.workspace);
+    let vault = load_vault(&args.common.workspace);
     let vault_entries = vault.to_entries();
     let index = GlossaryIndex::extract(&tree, &rope, &vault_entries);
     let refs = collect_term_refs(&tree, &rope);
@@ -323,7 +323,7 @@ fn run_check(args: &GlossaryCheckArgs, out: &mut dyn Write) -> Result<Outcome, C
     }
 
     let ok = unresolved_items.is_empty();
-    if args.json {
+    if args.common.json {
         let payload = json!({
             "file": target.to_string_lossy(),
             "ok": ok,
@@ -334,7 +334,7 @@ fn run_check(args: &GlossaryCheckArgs, out: &mut dyn Write) -> Result<Outcome, C
             "resolved": resolved_items,
             "unresolved": unresolved_items,
         });
-        write_line(out, &serde_json::to_string_pretty(&payload)?)?;
+        write_json_pretty(out, &payload)?;
     } else if ok {
         write_line(
             out,

@@ -31,11 +31,10 @@ PRODUCTION = {
     },
     "pica-pdf": set(),
     "pica-publish": {"pica-export", "pica-git", "pica-settings", "pica-workspace"},
-    "pica-release": set(),
     "pica-ui": {
         "pica-buffer", "pica-editor", "pica-export", "pica-git", "pica-github",
         "pica-ipc", "pica-lark", "pica-markdown", "pica-mcp", "pica-media",
-        "pica-pdf", "pica-publish", "pica-release", "pica-settings", "pica-sync",
+        "pica-pdf", "pica-publish", "pica-settings", "pica-sync",
         "pica-workbench", "pica-workspace",
     },
     "pica-settings": set(),

@@ -13,12 +13,13 @@ use std::io::{BufRead, Write};
 pub use cli::{
     ArtifactAction, ArtifactArgs, BackupAction, BackupArgs, CallArgs, CheckArgs, CleanArgs, Cli,
     Command, ConflictPolicyArg, ControlConnArgs, DaemonAction, DaemonArgs, DocAction, DocArgs,
-    ExportArgs, ExportSiteArgs, FormatArgs, GlossaryAction, GlossaryAddArgs, GlossaryArgs,
-    GlossaryCheckArgs, GlossaryListArgs, GlossaryLookupArgs, GlossaryModeArg, GlossarySearchArgs,
-    MetadataAction, MetadataArgs, ModeArg, OpenArgs, OutputFormat, PluginsAction, PluginsArgs,
-    ProjectionArg, PromptAction, PromptArgs, ProposalAction, ProposalArgs, PublishSiteArgs,
-    SearchArgs, SectionOpArg, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction, StyleArgs,
-    TargetFormat, UiAction, UiArgs, WatchArgs,
+    DryRunJsonArgs, ExportArgs, ExportSiteArgs, FormatArgs, GlossaryAction, GlossaryAddArgs,
+    GlossaryArgs, GlossaryCheckArgs, GlossaryListArgs, GlossaryLookupArgs, GlossaryModeArg,
+    GlossarySearchArgs, IpcOutputArgs, MetadataAction, MetadataArgs, ModeArg, OpenArgs,
+    OutputFormat, PluginsAction, PluginsArgs, ProjectionArg, PromptAction, PromptArgs,
+    ProposalAction, ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs, SectionOpArg,
+    SettingsCommandArgs, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction, StyleArgs,
+    TargetFormat, TextPayloadArgs, UiAction, UiArgs, WatchArgs, WorkspaceJsonArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;

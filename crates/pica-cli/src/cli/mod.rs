@@ -1,0 +1,181 @@
+//! The command-line grammar, split by command domain.
+
+mod config;
+mod control;
+mod doc;
+mod export;
+mod workspace;
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+pub use config::{
+    ArtifactAction, ArtifactArgs, GlossaryAction, GlossaryAddArgs, GlossaryArgs, GlossaryCheckArgs,
+    GlossaryListArgs, GlossaryLookupArgs, GlossarySearchArgs, PluginsAction, PluginsArgs,
+    PromptAction, PromptArgs, SettingsCommandArgs, StyleAction, StyleArgs, WorkspaceJsonArgs,
+};
+pub use control::{
+    CallArgs, DaemonAction, DaemonArgs, IpcOutputArgs, OpenArgs, ProjectionArg, ProposalAction,
+    ProposalArgs, StatusArgs, UiAction, UiArgs, WatchArgs,
+};
+pub use doc::{
+    DocAction, DocArgs, MetadataAction, MetadataArgs, RangeArgs, SectionOpArg, TextPayloadArgs,
+};
+pub use export::{
+    DryRunJsonArgs, ExportArgs, ExportSiteArgs, GlossaryModeArg, PublishSiteArgs, SiteBuildArgs,
+    SiteTheme, TargetFormat,
+};
+pub use workspace::{
+    BackupAction, BackupArgs, CheckArgs, CleanArgs, ConflictPolicyArg, FormatArgs, MediaAction,
+    MediaArgs, SearchArgs,
+};
+
+/// Pica: a Markdown notes workbench on the command line.
+#[derive(Debug, Parser)]
+#[command(name = "pica", version, about, propagate_version = true)]
+pub struct Cli {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// The subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Inspect the live Pica desktop control plane (or report offline status).
+    Status(StatusArgs),
+    /// Manage the persistent background Pica workspace daemon.
+    Daemon(DaemonArgs),
+    /// Stream live workspace, document, save, and review events as NDJSON.
+    Watch(WatchArgs),
+    /// Open a folder or file in the running Pica desktop window.
+    Open(OpenArgs),
+    /// Control the running Pica desktop UI (tabs, focus, save, projection, caret, layout audit).
+    Ui(UiArgs),
+    /// Inspect or customize Pica's accent palette, font families, and syntax block styles.
+    Style(StyleArgs),
+    /// List configured AI publishing templates and export prompt + Pica syntax cheat-sheets.
+    Prompt(PromptArgs),
+    /// Manage the local glossary vault (`.pica-glossary/`), search terms, and validate references.
+    Glossary(GlossaryArgs),
+    /// Validate, publish, version, open, and diff pure-Markdown artifacts.
+    Artifact(ArtifactArgs),
+    /// List, enable, or disable official plugins, Layer 0 packs, and Layer 1 sandbox plugins.
+    Plugins(PluginsArgs),
+    /// Read and edit Markdown documents via Pica's lossless CST (live-first, headless fallback).
+    Doc(DocArgs),
+    /// Inspect and decide pending Agent Review Center proposals in the running desktop.
+    Proposal(ProposalArgs),
+    /// Invoke any control-plane command directly with JSON arguments.
+    Call(CallArgs),
+    /// Report Markdown diagnostics (exit code 1 when any is an error).
+    Check(CheckArgs),
+    /// Format Markdown with the same CST rules as the desktop editor.
+    Format(FormatArgs),
+    /// Export a Markdown file through the Pandoc JSON AST, using the Pandoc and
+    /// Typst installed with Pica (no other copy is ever used).
+    Export(ExportArgs),
+    /// Export a workspace as a static website, using the Pandoc installed with
+    /// Pica (see `--help` for the output folder rules).
+    ExportSite(ExportSiteArgs),
+    /// Build the site and publish it to a Git branch (GitHub Pages or any
+    /// remote) after showing what will change and asking for confirmation.
+    PublishSite(PublishSiteArgs),
+    /// Search every Markdown file of a workspace (exit code 3 when incomplete).
+    #[command(after_help = SEARCH_EXIT_CODES)]
+    Search(SearchArgs),
+    /// Content-addressed incremental backup and multi-device sync (Local, S3/R2/OSS, WebDAV).
+    Backup(BackupArgs),
+    /// Inspect, garbage-collect, and assign publish URLs for the unified media vault (`.pica-assets`).
+    Media(MediaArgs),
+    /// Remove empty folders (including nested empty chains and `.DS_Store`-only folders) inside a workspace.
+    Clean(CleanArgs),
+}
+
+/// Exit codes of `pica search`, shown by `pica search --help`.
+///
+/// Exit code 3 is new: a search that hit `--limit` or skipped unreadable files
+/// used to exit 0 and now exits 3 after printing everything it found.
+const SEARCH_EXIT_CODES: &str = "\
+Exit codes:
+  0  complete: every file was searched and no hit was cut off
+  3  incomplete: hits were truncated at --limit, or some files were skipped
+     (the hits found and the skipped paths are still printed)
+  other nonzero  the search itself failed (bad pattern, unreadable workspace)
+
+Migration: scripts that treated exit 0 as \"the search ran\" must now accept 3
+as \"ran, but the result is partial\", or raise --limit until the exit code is 0.
+Control characters in a hit's text are printed as escape sequences.";
+
+/// How agent writes take effect.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub enum ModeArg {
+    /// Refuse every write.
+    ReadOnly,
+    /// Apply routine edits into live memory for zero-friction inline Keep/Undo review;
+    /// destructive renames and export overwrites still confirm first.
+    InlineReview,
+    /// Hold every write as a pre-commit proposal for a human to review.
+    ReviewRequired,
+    /// Apply and save writes immediately.
+    AutoApply,
+}
+
+impl ModeArg {
+    /// Wire representation sent over live desktop IPC.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::InlineReview => "inline-review",
+            Self::ReviewRequired => "review-required",
+            Self::AutoApply => "auto-apply",
+        }
+    }
+}
+
+/// How findings and results are printed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// One finding per line.
+    #[default]
+    Text,
+    /// One JSON document.
+    Json,
+}
+
+/// Shared connection and output flags for live/headless control-plane commands.
+#[derive(Clone, Debug, Args)]
+pub struct ControlConnArgs {
+    /// Workspace directory (default: current directory).
+    #[arg(long, global = true, value_name = "DIR", default_value = ".")]
+    pub workspace: PathBuf,
+    /// Force disk-backed headless execution even when Pica desktop is running.
+    #[arg(long, global = true, conflicts_with = "live")]
+    pub headless: bool,
+    /// Require the running Pica desktop; fail instead of falling back to headless mode.
+    #[arg(long, global = true)]
+    pub live: bool,
+    /// Write policy (`read-only`, `review-required`, `auto-apply`).
+    #[arg(long, global = true, value_enum)]
+    pub mode: Option<ModeArg>,
+    /// Caller identity recorded in edit attribution and Agent Review history.
+    #[arg(long, global = true, value_name = "NAME", default_value = "pica-cli")]
+    pub client: String,
+    /// Emit machine-readable JSON output.
+    #[arg(long, global = true)]
+    pub json: bool,
+    /// Override the Unix IPC socket directory (defaults to the current user's desktop socket).
+    #[arg(long, global = true, value_name = "DIR", hide = true)]
+    pub ipc_dir: Option<PathBuf>,
+}
+
+/// Parses a whole number of at least 1.
+pub(super) fn positive(raw: &str) -> Result<usize, String> {
+    match raw.parse::<usize>() {
+        Ok(0) => Err("must be at least 1".to_owned()),
+        Ok(value) => Ok(value),
+        Err(error) => Err(error.to_string()),
+    }
+}

@@ -13,7 +13,7 @@ use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use super::Outcome;
 use crate::cli::{ExportSiteArgs, SiteBuildArgs, SiteTheme};
 use crate::error::CliError;
-use crate::output::{escape_control, write_line};
+use crate::output::{escape_control, write_json_pretty, write_line};
 
 /// The job a site command builds from its shared arguments.
 ///
@@ -118,9 +118,9 @@ pub(super) fn print_unmatched(out: &mut dyn Write, unmatched: &[String]) -> Resu
 pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
     super::plugins::ensure_plugin_allowed("site_publishing")?;
     let job = site_job(&args.build, args.output.clone())?;
-    if args.dry_run {
+    if args.out.dry_run {
         let plan = job.plan()?;
-        if args.json {
+        if args.out.json {
             let pages: Vec<serde_json::Value> = plan
                 .pages
                 .iter()
@@ -140,8 +140,7 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
                 "unclear": plan.unclear,
                 "unmatched": plan.unmatched,
             });
-            serde_json::to_writer_pretty(&mut *out, &payload)?;
-            writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+            write_json_pretty(out, &payload)?;
             return Ok(Outcome::Success);
         }
         for page in &plan.pages {
@@ -175,7 +174,7 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
         return Ok(Outcome::Success);
     }
     let report = build(&job)?;
-    if args.json {
+    if args.out.json {
         let payload = serde_json::json!({
             "dry_run": false,
             "output": args.output.display().to_string(),
@@ -186,8 +185,7 @@ pub fn run(args: &ExportSiteArgs, out: &mut dyn Write) -> Result<Outcome, CliErr
             "hidden": report.hidden,
             "unmatched": report.unmatched,
         });
-        serde_json::to_writer_pretty(&mut *out, &payload)?;
-        writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+        write_json_pretty(out, &payload)?;
         return Ok(Outcome::Success);
     }
     print_issues(out, &report.issues)?;

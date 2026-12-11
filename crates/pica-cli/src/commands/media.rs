@@ -12,7 +12,7 @@ use pica_workspace::{
 use super::Outcome;
 use crate::cli::{MediaAction, MediaArgs, OutputFormat};
 use crate::error::CliError;
-use crate::output::write_line;
+use crate::output::{write_json_pretty, write_line};
 
 /// Executes `pica media ...`.
 ///
@@ -64,11 +64,7 @@ fn run_status(
 ) -> Result<Outcome, CliError> {
     let report = scan_media_vault(workspace, &WorkspaceConfig::default(), vault, &[])?;
     match format {
-        OutputFormat::Json => {
-            let rendered = serde_json::to_string_pretty(&report)
-                .map_err(|e| CliError::Usage(format!("serialize media report: {e}")))?;
-            write_line(out, &rendered)?;
-        }
+        OutputFormat::Json => write_json_pretty(out, &report)?,
         OutputFormat::Text => {
             write_line(out, &format!("Vault: {}", report.vault_dir))?;
             write_line(
@@ -148,11 +144,7 @@ fn run_gc(
         dry_run,
     )?;
     match format {
-        OutputFormat::Json => {
-            let rendered = serde_json::to_string_pretty(&report)
-                .map_err(|e| CliError::Usage(format!("serialize gc report: {e}")))?;
-            write_line(out, &rendered)?;
-        }
+        OutputFormat::Json => write_json_pretty(out, &report)?,
         OutputFormat::Text => {
             let verb = if dry_run { "Would remove" } else { "Removed" };
             write_line(
@@ -214,11 +206,7 @@ fn run_set_url(
                 "profile": profile,
                 "url": trimmed_url,
             });
-            write_line(
-                out,
-                &serde_json::to_string_pretty(&payload)
-                    .map_err(|e| CliError::Usage(e.to_string()))?,
-            )?;
+            write_json_pretty(out, &payload)?;
         }
         OutputFormat::Text => {
             let verb = if dry_run { "Would assign" } else { "Assigned" };
@@ -248,11 +236,7 @@ fn run_collect(
         dry_run,
     )?;
     match format {
-        OutputFormat::Json => {
-            let rendered = serde_json::to_string_pretty(&report)
-                .map_err(|e| CliError::Usage(format!("serialize collect report: {e}")))?;
-            write_line(out, &rendered)?;
-        }
+        OutputFormat::Json => write_json_pretty(out, &report)?,
         OutputFormat::Text => {
             if report.collected_files == 0 {
                 write_line(

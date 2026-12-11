@@ -21,7 +21,7 @@ jobs:
             libxrandr-dev libwayland-dev libdbus-1-dev pkg-config
       - name: Test release metadata and archive tools
         run: |
-          cargo test --locked -p pica-release
+          cargo test --locked -p pica-github release::
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
           bash scripts/test_linux_install.sh
@@ -56,7 +56,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Test release metadata and archive tools
         run: |
-          cargo test --locked -p pica-release
+          cargo test --locked -p pica-github release::
           python -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
       - name: Verify pinned export runtime sources
@@ -122,7 +122,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Test release metadata and archive tools
         run: |
-          cargo test --locked -p pica-release
+          cargo test --locked -p pica-github release::
           python3 -I -m unittest discover -s scripts -p 'test_release_artifact.py'
           python3 -I -m unittest discover -s scripts -p 'test_macos_info_plist.py'
       - name: Build the macOS DMG

@@ -8,8 +8,7 @@ use serde::Deserialize;
 
 use crate::CLIENT_ID;
 use crate::client::Client;
-use crate::detail::short;
-use crate::error::{GitHubError, protocol};
+use crate::error::{GitHubError, protocol, short};
 use crate::session::{Session, TokenSet};
 
 /// The grant type of the device flow.

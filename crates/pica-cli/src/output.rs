@@ -22,6 +22,16 @@ pub(crate) fn write_json(out: &mut dyn Write, value: &impl Serialize) -> Result<
     write_line(out, &safe)
 }
 
+/// Writes `value` as pretty-printed JSON followed by a trailing newline.
+pub(crate) fn write_json_pretty(
+    out: &mut dyn Write,
+    value: &impl Serialize,
+) -> Result<(), CliError> {
+    serde_json::to_writer_pretty(&mut *out, value)?;
+    out.write_all(b"\n")
+        .map_err(|source| CliError::io("writing output", source))
+}
+
 /// Writes `line` and a newline.
 pub(crate) fn write_line(out: &mut dyn Write, line: &str) -> Result<(), CliError> {
     out.write_all(line.as_bytes())

@@ -1,6 +1,6 @@
 [package]
 name = "pica-github"
-description = "GitHub account for Pica: device-flow sign-in, token storage and the REST calls Pica needs. Never depends on GPUI."
+description = "GitHub account and release update checks for Pica: device-flow sign-in, token storage, REST calls, and offline-safe release checks."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ test-support = []
 [dependencies]
 keyring.workspace = true
 secrecy.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

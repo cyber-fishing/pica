@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use super::Outcome;
 use crate::cli::FormatArgs;
 use crate::error::CliError;
-use crate::output::{escape_control, write_line};
+use crate::output::{escape_control, write_json_pretty, write_line};
 
 /// Formats the selected Markdown files. By default one formatted file is
 /// written to stdout, preserving its BOM and line endings.
@@ -132,8 +132,7 @@ pub fn run(args: &FormatArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
             "changed": changed_paths,
             "files": json_files,
         });
-        serde_json::to_writer_pretty(&mut *out, &payload)?;
-        writeln!(out).map_err(|source| CliError::io("writing output", source))?;
+        write_json_pretty(out, &payload)?;
     }
 
     Ok(if args.check && changed {

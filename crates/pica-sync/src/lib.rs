@@ -24,10 +24,11 @@ pub use crypto::{EncryptionKey, sha256_hex};
 pub use engine::SyncEngine;
 pub use error::{SyncError, SyncResult};
 pub use model::{
-    BackendConfig, BackupReport, CONFIG_FILE_NAME, ConflictPolicy,
-    DEFAULT_AUTO_BACKUP_INTERVAL_MINS, DEFAULT_KEEP_SNAPSHOTS, EntryKind, GcReport, RepoHeader,
-    RestoreReport, SnapshotEntry, SnapshotManifest, SyncConflict, SyncPlan, SyncProgress,
-    SyncRepoConfig, SyncReport, default_local_backup_dir,
+    BackendConfig, BackupPlan, BackupReport, CONFIG_FILE_NAME, ConflictPolicy,
+    DEFAULT_AUTO_BACKUP_INTERVAL_MINS, DEFAULT_KEEP_SNAPSHOTS, EntryKind, GcPlan, GcReport,
+    RepoHeader, RestoreFileAction, RestoreFilePlan, RestorePlan, RestoreReport, SnapshotEntry,
+    SnapshotManifest, SyncConflict, SyncPlan, SyncProgress, SyncRepoConfig, SyncReport,
+    default_local_backup_dir,
 };
 
 #[cfg(test)]

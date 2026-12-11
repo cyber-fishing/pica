@@ -15,16 +15,10 @@ use pica_settings::{
 use serde_json::{Value, json};
 
 use crate::cli::{StyleAction, StyleArgs};
-use crate::commands::Outcome;
 use crate::commands::control::notify_settings_reloaded;
+use crate::commands::{Outcome, open_settings_store};
 use crate::error::CliError;
-
-fn open_store(config_dir: Option<&Path>) -> SettingsStore {
-    match config_dir {
-        Some(dir) => SettingsStore::load(dir.join("settings.toml")),
-        None => SettingsStore::user(),
-    }
-}
+use crate::output::write_json_pretty;
 
 fn theme_slug(theme: ThemeSetting) -> &'static str {
     match theme {
@@ -90,12 +84,6 @@ fn style_summary_json(
     Ok(Value::Object(obj))
 }
 
-fn write_json(output: &mut dyn Write, value: &Value) -> Result<(), CliError> {
-    serde_json::to_writer_pretty(&mut *output, value)?;
-    writeln!(output).map_err(|source| CliError::io("writing output", source))?;
-    Ok(())
-}
-
 fn save_and_notify(
     store: &mut SettingsStore,
     next: Settings,
@@ -130,7 +118,7 @@ fn clear_or_str(raw: &str) -> Option<&str> {
 
 /// Runs `pica style <ACTION>`.
 pub fn run(args: &StyleArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
-    let mut store = open_store(args.config_dir.as_deref());
+    let mut store = open_settings_store(args.settings.config_dir.as_deref());
     let config_path = store.path().map(Path::to_path_buf);
 
     match &args.action {
@@ -146,9 +134,9 @@ pub fn run(args: &StyleArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 if !snippet.ends_with('\n') {
                     writeln!(output).map_err(|e| CliError::io("writing output", e))?;
                 }
-            } else if args.json {
+            } else if args.settings.json {
                 let payload = style_summary_json(settings, config_path.as_deref(), None)?;
-                write_json(output, &payload)?;
+                write_json_pretty(output, &payload)?;
             } else {
                 writeln!(output, "theme: {}", theme_slug(settings.appearance.theme))
                     .map_err(|e| CliError::io("writing output", e))?;
@@ -194,8 +182,8 @@ pub fn run(args: &StyleArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                     })
                 })
                 .collect();
-            if args.json {
-                write_json(output, &json!({ "presets": items }))?;
+            if args.settings.json {
+                write_json_pretty(output, &json!({ "presets": items }))?;
             } else {
                 for p in StylePresetId::ALL {
                     let (lh, para) = p.typography_rhythm();
@@ -223,20 +211,24 @@ pub fn run(args: &StyleArgs, output: &mut dyn Write) -> Result<Outcome, CliError
             })?;
             let mut next = store.settings().clone();
             preset.apply_to(&mut next);
-            let (saved, live_reloaded) =
-                save_and_notify(&mut store, next, args.ipc_dir.as_deref(), args.dry_run)?;
-            if args.json {
+            let (saved, live_reloaded) = save_and_notify(
+                &mut store,
+                next,
+                args.settings.ipc_dir.as_deref(),
+                args.settings.dry_run,
+            )?;
+            if args.settings.json {
                 let mut payload =
                     style_summary_json(&saved, config_path.as_deref(), Some(live_reloaded))?;
-                if args.dry_run
+                if args.settings.dry_run
                     && let Some(obj) = payload.as_object_mut()
                 {
                     obj.insert("dry_run".to_owned(), Value::Bool(true));
                     obj.insert("saved".to_owned(), Value::Bool(false));
                 }
-                write_json(output, &payload)?;
+                write_json_pretty(output, &payload)?;
             } else {
-                let verb = if args.dry_run {
+                let verb = if args.settings.dry_run {
                     "would apply"
                 } else {
                     "applied"
@@ -315,20 +307,24 @@ pub fn run(args: &StyleArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                         .map_err(CliError::Usage)?;
                 }
             }
-            let (saved, live_reloaded) =
-                save_and_notify(&mut store, next, args.ipc_dir.as_deref(), args.dry_run)?;
-            if args.json {
+            let (saved, live_reloaded) = save_and_notify(
+                &mut store,
+                next,
+                args.settings.ipc_dir.as_deref(),
+                args.settings.dry_run,
+            )?;
+            if args.settings.json {
                 let mut payload =
                     style_summary_json(&saved, config_path.as_deref(), Some(live_reloaded))?;
-                if args.dry_run
+                if args.settings.dry_run
                     && let Some(obj) = payload.as_object_mut()
                 {
                     obj.insert("dry_run".to_owned(), Value::Bool(true));
                     obj.insert("saved".to_owned(), Value::Bool(false));
                 }
-                write_json(output, &payload)?;
+                write_json_pretty(output, &payload)?;
             } else {
-                let verb = if args.dry_run {
+                let verb = if args.settings.dry_run {
                     "would update"
                 } else {
                     "updated"
@@ -353,20 +349,28 @@ pub fn run(args: &StyleArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 next.typography.font_family = None;
                 next.typography.mono_font_family = None;
             }
-            let (saved, live_reloaded) =
-                save_and_notify(&mut store, next, args.ipc_dir.as_deref(), args.dry_run)?;
-            if args.json {
+            let (saved, live_reloaded) = save_and_notify(
+                &mut store,
+                next,
+                args.settings.ipc_dir.as_deref(),
+                args.settings.dry_run,
+            )?;
+            if args.settings.json {
                 let mut payload =
                     style_summary_json(&saved, config_path.as_deref(), Some(live_reloaded))?;
-                if args.dry_run
+                if args.settings.dry_run
                     && let Some(obj) = payload.as_object_mut()
                 {
                     obj.insert("dry_run".to_owned(), Value::Bool(true));
                     obj.insert("saved".to_owned(), Value::Bool(false));
                 }
-                write_json(output, &payload)?;
+                write_json_pretty(output, &payload)?;
             } else {
-                let verb = if args.dry_run { "would reset" } else { "reset" };
+                let verb = if args.settings.dry_run {
+                    "would reset"
+                } else {
+                    "reset"
+                };
                 writeln!(
                     output,
                     "{verb} {} (live_reloaded={live_reloaded})",

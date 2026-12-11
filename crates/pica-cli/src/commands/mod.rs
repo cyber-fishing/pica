@@ -1,6 +1,17 @@
 //! One module per subcommand.
 
+use std::path::Path;
 use std::process::ExitCode;
+
+use pica_settings::SettingsStore;
+
+/// Opens `settings.toml` from `config_dir`, or the user's default config location.
+pub(crate) fn open_settings_store(config_dir: Option<&Path>) -> SettingsStore {
+    match config_dir {
+        Some(dir) => SettingsStore::load(dir.join("settings.toml")),
+        None => SettingsStore::user(),
+    }
+}
 
 pub mod artifact;
 pub mod backup;

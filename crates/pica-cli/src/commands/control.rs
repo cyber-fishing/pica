@@ -17,11 +17,56 @@ use serde_json::{Map, Value, json};
 
 use crate::cli::{
     CallArgs, ControlConnArgs, DocAction, DocArgs, MetadataAction, ModeArg, OpenArgs,
-    ProposalAction, ProposalArgs, StatusArgs, UiAction, UiArgs,
+    ProposalAction, ProposalArgs, RangeArgs, StatusArgs, UiAction, UiArgs,
 };
 use crate::commands::Outcome;
 use crate::commands::daemon::send_daemon_command;
 use crate::error::CliError;
+use crate::output::write_json_pretty;
+
+#[derive(Default)]
+struct JsonArgs(Map<String, Value>);
+
+impl JsonArgs {
+    fn set(mut self, key: &str, value: impl Into<Value>) -> Self {
+        self.0.insert(key.to_owned(), value.into());
+        self
+    }
+
+    fn opt_str(mut self, key: &str, value: Option<&String>) -> Self {
+        if let Some(val) = value {
+            self.0.insert(key.to_owned(), Value::String(val.clone()));
+        }
+        self
+    }
+
+    fn opt_json<T: serde::Serialize>(mut self, key: &str, value: Option<&T>) -> Self {
+        if let Some(val) = value {
+            self.0.insert(key.to_owned(), json!(val));
+        }
+        self
+    }
+
+    fn flag(mut self, key: &str, enabled: bool) -> Self {
+        if enabled {
+            self.0.insert(key.to_owned(), Value::Bool(true));
+        }
+        self
+    }
+
+    fn build(self) -> Value {
+        Value::Object(self.0)
+    }
+}
+
+fn doc_edits_payload(path: &str, revision: Option<u64>, edits: Value, dry_run: bool) -> Value {
+    JsonArgs::default()
+        .set("path", path)
+        .set("expected_revision", json!(revision))
+        .set("edits", edits)
+        .flag("dry_run", dry_run)
+        .build()
+}
 
 enum LiveDispatchError {
     Offline(IpcError),
@@ -273,12 +318,6 @@ pub(crate) fn dispatch_live_or_headless(
     }
 }
 
-fn write_json(output: &mut dyn Write, value: &Value) -> Result<(), CliError> {
-    serde_json::to_writer_pretty(&mut *output, value)?;
-    writeln!(output).map_err(|source| CliError::io("writing output", source))?;
-    Ok(())
-}
-
 fn read_text_payload(
     inline: Option<&str>,
     file: Option<&Path>,
@@ -363,18 +402,22 @@ pub(crate) fn try_open_with_toast(
     if conn.headless {
         return false;
     }
-    let mut payload = Map::new();
-    payload.insert("path".to_owned(), json!(path.display().to_string()));
-    if let Some(msg) = toast
-        && !msg.trim().is_empty()
-    {
-        payload.insert("toast".to_owned(), json!(msg.trim()));
-    }
+    let payload = JsonArgs::default()
+        .set("path", path.display().to_string())
+        .opt_str(
+            "toast",
+            toast
+                .map(str::trim)
+                .filter(|msg| !msg.is_empty())
+                .map(str::to_owned)
+                .as_ref(),
+        )
+        .build();
     send_live_command(
         conn.ipc_dir.as_deref(),
         Some(workspace.to_path_buf()),
         "ui_open",
-        Value::Object(payload),
+        payload,
         Some(&conn.client),
         None,
     )
@@ -384,7 +427,7 @@ pub(crate) fn try_open_with_toast(
 /// Runs `pica status`.
 pub fn run_status(args: &StatusArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
     match send_live_command(
-        args.ipc_dir.as_deref(),
+        args.ipc.ipc_dir.as_deref(),
         None,
         "ui_status",
         json!({}),
@@ -392,8 +435,8 @@ pub fn run_status(args: &StatusArgs, output: &mut dyn Write) -> Result<Outcome, 
         None,
     ) {
         Ok(data) => {
-            if args.json {
-                write_json(output, &data)?;
+            if args.ipc.json {
+                write_json_pretty(output, &data)?;
             } else {
                 let ws = data
                     .get("workspace")
@@ -440,7 +483,7 @@ pub fn run_status(args: &StatusArgs, output: &mut dyn Write) -> Result<Outcome, 
         Err(LiveDispatchError::Offline(_)) => {
             let ws = canonical_dir(&args.workspace);
             let daemon = send_daemon_command(
-                args.ipc_dir.as_deref(),
+                args.ipc.ipc_dir.as_deref(),
                 None,
                 "daemon_status",
                 json!({}),
@@ -459,8 +502,8 @@ pub fn run_status(args: &StatusArgs, output: &mut dyn Write) -> Result<Outcome, 
             {
                 obj.insert("daemon".to_owned(), d);
             }
-            if args.json {
-                write_json(output, &offline)?;
+            if args.ipc.json {
+                write_json_pretty(output, &offline)?;
             } else {
                 writeln!(output, "status: offline (desktop not running)")
                     .map_err(|e| CliError::io("writing output", e))?;
@@ -492,7 +535,7 @@ pub fn run_open(args: &OpenArgs, output: &mut dyn Write) -> Result<Outcome, CliE
     };
     let resolved = fs::canonicalize(&target).unwrap_or(target);
     let data = send_live_command(
-        args.ipc_dir.as_deref(),
+        args.ipc.ipc_dir.as_deref(),
         None,
         "ui_open",
         json!({ "path": resolved.display().to_string() }),
@@ -505,8 +548,8 @@ pub fn run_open(args: &OpenArgs, output: &mut dyn Write) -> Result<Outcome, CliE
         )),
         LiveDispatchError::Remote { code, message } => CliError::CommandFailed { code, message },
     })?;
-    if args.json {
-        write_json(output, &data)?;
+    if args.ipc.json {
+        write_json_pretty(output, &data)?;
     } else {
         writeln!(output, "opened {}", resolved.display())
             .map_err(|e| CliError::io("writing output", e))?;
@@ -520,74 +563,63 @@ pub fn run_ui(args: &UiArgs, output: &mut dyn Write) -> Result<Outcome, CliError
     let (command, payload, hint) = match &args.action {
         UiAction::Focus { path } => (
             "ui_focus",
-            path.as_ref()
-                .map_or_else(|| json!({}), |p| json!({ "path": p })),
+            JsonArgs::default().opt_str("path", path.as_ref()).build(),
             None,
         ),
-        UiAction::Save { path, all } => {
-            let mut obj = Map::new();
-            if *all {
-                obj.insert("all".to_owned(), Value::Bool(true));
-            }
-            if let Some(p) = path {
-                obj.insert("path".to_owned(), Value::String(p.clone()));
-            }
-            ("ui_save", Value::Object(obj), Some(ws))
-        }
-        UiAction::Close { path, force } => {
-            let mut obj = Map::new();
-            if *force {
-                obj.insert("force".to_owned(), Value::Bool(true));
-            }
-            if let Some(p) = path {
-                obj.insert("path".to_owned(), Value::String(p.clone()));
-            }
-            ("ui_close_tab", Value::Object(obj), Some(ws))
-        }
+        UiAction::Save { path, all } => (
+            "ui_save",
+            JsonArgs::default()
+                .flag("all", *all)
+                .opt_str("path", path.as_ref())
+                .build(),
+            Some(ws),
+        ),
+        UiAction::Close { path, force } => (
+            "ui_close_tab",
+            JsonArgs::default()
+                .flag("force", *force)
+                .opt_str("path", path.as_ref())
+                .build(),
+            Some(ws),
+        ),
         UiAction::Projection { mode } => {
             ("ui_projection", json!({ "mode": mode.as_str() }), Some(ws))
         }
         UiAction::Context => ("editor_get_context", json!({}), Some(ws)),
         UiAction::Audit => ("ui_audit", json!({}), None),
         UiAction::Changes => ("ui_changes_list", json!({}), Some(ws)),
-        UiAction::Keep { file, id } => {
-            let mut obj = Map::new();
-            if let Some(f) = file {
-                obj.insert("path".to_owned(), Value::String(f.clone()));
-            }
-            if let Some(hunk_id) = id {
-                obj.insert("id".to_owned(), json!(hunk_id));
-            }
-            ("ui_changes_keep", Value::Object(obj), Some(ws))
-        }
-        UiAction::Revert { file, id } => {
-            let mut obj = Map::new();
-            if let Some(f) = file {
-                obj.insert("path".to_owned(), Value::String(f.clone()));
-            }
-            if let Some(hunk_id) = id {
-                obj.insert("id".to_owned(), json!(hunk_id));
-            }
-            ("ui_changes_revert", Value::Object(obj), Some(ws))
-        }
+        UiAction::Keep { file, id } => (
+            "ui_changes_keep",
+            JsonArgs::default()
+                .opt_str("path", file.as_ref())
+                .opt_json("id", id.as_ref())
+                .build(),
+            Some(ws),
+        ),
+        UiAction::Revert { file, id } => (
+            "ui_changes_revert",
+            JsonArgs::default()
+                .opt_str("path", file.as_ref())
+                .opt_json("id", id.as_ref())
+                .build(),
+            Some(ws),
+        ),
         UiAction::Reveal {
             path,
             section,
             offset,
-        } => {
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            if let Some(slug) = section {
-                obj.insert("section_slug".to_owned(), Value::String(slug.clone()));
-            }
-            if let Some(off) = offset {
-                obj.insert("offset".to_owned(), json!(off));
-            }
-            ("editor_reveal", Value::Object(obj), Some(ws))
-        }
+        } => (
+            "editor_reveal",
+            JsonArgs::default()
+                .set("path", path.as_str())
+                .opt_str("section_slug", section.as_ref())
+                .opt_json("offset", offset.as_ref())
+                .build(),
+            Some(ws),
+        ),
     };
     let data = dispatch_live_only(&args.conn, hint, command, payload)?;
-    write_json(output, &data)?;
+    write_json_pretty(output, &data)?;
     Ok(Outcome::Success)
 }
 
@@ -598,57 +630,41 @@ pub fn run_doc(
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
     let (command, payload) = match &args.action {
-        DocAction::List { dir } => {
-            let mut obj = Map::new();
-            if let Some(d) = dir {
-                obj.insert("dir".to_owned(), Value::String(d.clone()));
-            }
-            ("workspace_list", Value::Object(obj))
-        }
-        DocAction::Tags { limit, prefix } => {
-            let mut obj = Map::new();
-            if let Some(lim) = limit {
-                obj.insert("limit".to_owned(), json!(lim));
-            }
-            if let Some(pref) = prefix {
-                obj.insert("prefix".to_owned(), Value::String(pref.clone()));
-            }
-            ("workspace_tags", Value::Object(obj))
-        }
+        DocAction::List { dir } => (
+            "workspace_list",
+            JsonArgs::default().opt_str("dir", dir.as_ref()).build(),
+        ),
+        DocAction::Tags { limit, prefix } => (
+            "workspace_tags",
+            JsonArgs::default()
+                .opt_json("limit", limit.as_ref())
+                .opt_str("prefix", prefix.as_ref())
+                .build(),
+        ),
         DocAction::Context {
             path,
             section,
             line,
             window,
             embed_images,
-        } => {
-            let mut obj = Map::new();
-            if let Some(p) = path {
-                obj.insert("path".to_owned(), Value::String(p.clone()));
-            }
-            if let Some(slug) = section {
-                obj.insert("section_slug".to_owned(), Value::String(slug.clone()));
-            }
-            if let Some(l) = line {
-                obj.insert("line".to_owned(), json!(l));
-            }
-            if let Some(w) = window {
-                obj.insert("window".to_owned(), json!(w));
-            }
-            if *embed_images {
-                obj.insert("embed_images".to_owned(), Value::Bool(true));
-            }
-            ("doc_context", Value::Object(obj))
-        }
+        } => (
+            "doc_context",
+            JsonArgs::default()
+                .opt_str("path", path.as_ref())
+                .opt_str("section_slug", section.as_ref())
+                .opt_json("line", line.as_ref())
+                .opt_json("window", window.as_ref())
+                .flag("embed_images", *embed_images)
+                .build(),
+        ),
         DocAction::Metadata(meta) => match &meta.action {
-            MetadataAction::Suggest { path, max_tags } => {
-                let mut obj = Map::new();
-                obj.insert("path".to_owned(), Value::String(path.clone()));
-                if let Some(max) = max_tags {
-                    obj.insert("max_tags".to_owned(), json!(max));
-                }
-                ("doc_metadata_suggest", Value::Object(obj))
-            }
+            MetadataAction::Suggest { path, max_tags } => (
+                "doc_metadata_suggest",
+                JsonArgs::default()
+                    .set("path", path.as_str())
+                    .opt_json("max_tags", max_tags.as_ref())
+                    .build(),
+            ),
             MetadataAction::Get { path } => ("doc_frontmatter", json!({ "path": path })),
         },
         DocAction::Read {
@@ -659,24 +675,19 @@ pub fn run_doc(
             multimodal,
             embed_images,
         } => {
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            if let Some(slug) = section {
-                obj.insert("section_slug".to_owned(), Value::String(slug.clone()));
-            }
+            let mut builder = JsonArgs::default()
+                .set("path", path.as_str())
+                .opt_str("section_slug", section.as_ref());
             if let (Some(start), Some(end)) = (start_line, end_line) {
-                obj.insert(
-                    "line_range".to_owned(),
-                    json!({ "start": start, "end": end }),
-                );
+                builder = builder.set("line_range", json!({ "start": start, "end": end }));
             }
             if *multimodal || *embed_images {
-                if *embed_images {
-                    obj.insert("embed_images".to_owned(), Value::Bool(true));
-                }
-                ("doc_read_multimodal", Value::Object(obj))
+                (
+                    "doc_read_multimodal",
+                    builder.flag("embed_images", *embed_images).build(),
+                )
             } else {
-                ("doc_read", Value::Object(obj))
+                ("doc_read", builder.build())
             }
         }
         DocAction::Search {
@@ -685,23 +696,16 @@ pub fn run_doc(
             case_sensitive,
             whole_word,
             limit,
-        } => {
-            let mut obj = Map::new();
-            obj.insert("query".to_owned(), Value::String(query.clone()));
-            if *regex {
-                obj.insert("regex".to_owned(), Value::Bool(true));
-            }
-            if *case_sensitive {
-                obj.insert("case_sensitive".to_owned(), Value::Bool(true));
-            }
-            if *whole_word {
-                obj.insert("whole_word".to_owned(), Value::Bool(true));
-            }
-            if let Some(lim) = limit {
-                obj.insert("limit".to_owned(), json!(lim));
-            }
-            ("workspace_search_structured", Value::Object(obj))
-        }
+        } => (
+            "workspace_search_structured",
+            JsonArgs::default()
+                .set("query", query.as_str())
+                .flag("regex", *regex)
+                .flag("case_sensitive", *case_sensitive)
+                .flag("whole_word", *whole_word)
+                .opt_json("limit", limit.as_ref())
+                .build(),
+        ),
         DocAction::Outline { path } => ("doc_outline", json!({ "path": path })),
         DocAction::Ast { path } => ("doc_ast", json!({ "path": path })),
         DocAction::Frontmatter { path } => ("doc_frontmatter", json!({ "path": path })),
@@ -723,19 +727,16 @@ pub fn run_doc(
                 input,
                 "--content",
             )?;
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            obj.insert("content".to_owned(), Value::String(body));
-            if *overwrite {
-                obj.insert("overwrite".to_owned(), Value::Bool(true));
-            }
-            if let Some(rev) = revision {
-                obj.insert("expected_revision".to_owned(), json!(rev));
-            }
-            if *dry_run {
-                obj.insert("dry_run".to_owned(), Value::Bool(true));
-            }
-            ("doc_create", Value::Object(obj))
+            (
+                "doc_create",
+                JsonArgs::default()
+                    .set("path", path.as_str())
+                    .set("content", body)
+                    .flag("overwrite", *overwrite)
+                    .opt_json("expected_revision", revision.as_ref())
+                    .flag("dry_run", *dry_run)
+                    .build(),
+            )
         }
         DocAction::Edit {
             path,
@@ -746,23 +747,17 @@ pub fn run_doc(
             let edits: Value = serde_json::from_str(edits_json).map_err(|err| {
                 CliError::Usage(format!("--edits-json must be a JSON array: {err}"))
             })?;
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            obj.insert("expected_revision".to_owned(), json!(revision));
-            obj.insert("edits".to_owned(), edits);
-            if *dry_run {
-                obj.insert("dry_run".to_owned(), Value::Bool(true));
-            }
-            ("doc_apply_edits", Value::Object(obj))
+            (
+                "doc_apply_edits",
+                doc_edits_payload(path, *revision, edits, *dry_run),
+            )
         }
         DocAction::Insert {
             path,
             revision,
             offset,
             line,
-            text,
-            text_file,
-            stdin,
+            payload,
             dry_run,
         } => {
             let range = if let Some(off) = offset {
@@ -781,77 +776,63 @@ pub fn run_doc(
                 ));
             };
             let body = read_text_payload(
-                text.as_deref(),
-                text_file.as_deref(),
-                *stdin,
+                payload.text.as_deref(),
+                payload.text_file.as_deref(),
+                payload.stdin,
                 input,
                 "--text",
             )?;
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            obj.insert("expected_revision".to_owned(), json!(revision));
-            obj.insert(
-                "edits".to_owned(),
-                json!([{ "range": range, "replacement": body }]),
-            );
-            if *dry_run {
-                obj.insert("dry_run".to_owned(), Value::Bool(true));
-            }
-            ("doc_apply_edits", Value::Object(obj))
+            (
+                "doc_apply_edits",
+                doc_edits_payload(
+                    path,
+                    *revision,
+                    json!([{ "range": range, "replacement": body }]),
+                    *dry_run,
+                ),
+            )
         }
         DocAction::Replace {
             path,
             revision,
-            start,
-            end,
-            start_line,
-            end_line,
-            text,
-            text_file,
-            stdin,
+            range,
+            payload,
             dry_run,
         } => {
-            let range = build_edit_range(*start, *end, *start_line, *end_line, "replace")?;
+            let range_val = build_edit_range(range, "replace")?;
             let body = read_text_payload(
-                text.as_deref(),
-                text_file.as_deref(),
-                *stdin,
+                payload.text.as_deref(),
+                payload.text_file.as_deref(),
+                payload.stdin,
                 input,
                 "--text",
             )?;
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            obj.insert("expected_revision".to_owned(), json!(revision));
-            obj.insert(
-                "edits".to_owned(),
-                json!([{ "range": range, "replacement": body }]),
-            );
-            if *dry_run {
-                obj.insert("dry_run".to_owned(), Value::Bool(true));
-            }
-            ("doc_apply_edits", Value::Object(obj))
+            (
+                "doc_apply_edits",
+                doc_edits_payload(
+                    path,
+                    *revision,
+                    json!([{ "range": range_val, "replacement": body }]),
+                    *dry_run,
+                ),
+            )
         }
         DocAction::Delete {
             path,
             revision,
-            start,
-            end,
-            start_line,
-            end_line,
+            range,
             dry_run,
         } => {
-            let range = build_edit_range(*start, *end, *start_line, *end_line, "delete")?;
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            obj.insert("expected_revision".to_owned(), json!(revision));
-            obj.insert(
-                "edits".to_owned(),
-                json!([{ "range": range, "replacement": "" }]),
-            );
-            if *dry_run {
-                obj.insert("dry_run".to_owned(), Value::Bool(true));
-            }
-            ("doc_apply_edits", Value::Object(obj))
+            let range_val = build_edit_range(range, "delete")?;
+            (
+                "doc_apply_edits",
+                doc_edits_payload(
+                    path,
+                    *revision,
+                    json!([{ "range": range_val, "replacement": "" }]),
+                    *dry_run,
+                ),
+            )
         }
         DocAction::EditSection {
             path,
@@ -870,16 +851,17 @@ pub fn run_doc(
                 input,
                 "--markdown",
             )?;
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            obj.insert("expected_revision".to_owned(), json!(revision));
-            obj.insert("section_slug".to_owned(), Value::String(section.clone()));
-            obj.insert("mode".to_owned(), Value::String(op.as_str().to_owned()));
-            obj.insert("markdown".to_owned(), Value::String(body));
-            if *dry_run {
-                obj.insert("dry_run".to_owned(), Value::Bool(true));
-            }
-            ("doc_edit_section", Value::Object(obj))
+            (
+                "doc_edit_section",
+                JsonArgs::default()
+                    .set("path", path.as_str())
+                    .set("expected_revision", json!(revision))
+                    .set("section_slug", section.as_str())
+                    .set("mode", op.as_str())
+                    .set("markdown", body)
+                    .flag("dry_run", *dry_run)
+                    .build(),
+            )
         }
         DocAction::SetFrontmatter {
             path,
@@ -916,54 +898,50 @@ pub fn run_doc(
                     .collect();
                 patch.insert("tags".to_owned(), Value::Array(normalized));
             }
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            obj.insert("expected_revision".to_owned(), json!(revision));
-            obj.insert("patch".to_owned(), Value::Object(patch));
-            obj.insert("remove_keys".to_owned(), json!(remove_keys));
-            if *dry_run {
-                obj.insert("dry_run".to_owned(), Value::Bool(true));
-            }
-            ("doc_update_frontmatter", Value::Object(obj))
+            (
+                "doc_update_frontmatter",
+                JsonArgs::default()
+                    .set("path", path.as_str())
+                    .set("expected_revision", json!(revision))
+                    .set("patch", Value::Object(patch))
+                    .set("remove_keys", json!(remove_keys))
+                    .flag("dry_run", *dry_run)
+                    .build(),
+            )
         }
         DocAction::Fix {
             path,
             revision,
             dry_run,
-        } => {
-            let mut obj = Map::new();
-            obj.insert("path".to_owned(), Value::String(path.clone()));
-            obj.insert("expected_revision".to_owned(), json!(revision));
-            if *dry_run {
-                obj.insert("dry_run".to_owned(), Value::Bool(true));
-            }
-            ("doc_apply_lint_fixes", Value::Object(obj))
-        }
+        } => (
+            "doc_apply_lint_fixes",
+            JsonArgs::default()
+                .set("path", path.as_str())
+                .set("expected_revision", json!(revision))
+                .flag("dry_run", *dry_run)
+                .build(),
+        ),
         DocAction::Rename {
             from,
             to,
             no_update_links,
             allow_incomplete,
             dry_run,
-        } => {
-            let mut obj = Map::new();
-            obj.insert("from_path".to_owned(), Value::String(from.clone()));
-            obj.insert("to_path".to_owned(), Value::String(to.clone()));
-            obj.insert("update_links".to_owned(), Value::Bool(!no_update_links));
-            obj.insert(
-                "allow_incomplete".to_owned(),
-                Value::Bool(*allow_incomplete),
-            );
-            if *dry_run {
-                obj.insert("dry_run".to_owned(), Value::Bool(true));
-            }
-            ("doc_rename", Value::Object(obj))
-        }
+        } => (
+            "doc_rename",
+            JsonArgs::default()
+                .set("from_path", from.as_str())
+                .set("to_path", to.as_str())
+                .set("update_links", !no_update_links)
+                .set("allow_incomplete", *allow_incomplete)
+                .flag("dry_run", *dry_run)
+                .build(),
+        ),
     };
 
     let (data, _live) = dispatch_live_or_headless(&args.conn, command, payload)?;
     if args.conn.json {
-        write_json(output, &data)?;
+        write_json_pretty(output, &data)?;
         return Ok(Outcome::Success);
     }
 
@@ -977,7 +955,7 @@ pub fn run_doc(
                     writeln!(output).map_err(|e| CliError::io("writing output", e))?;
                 }
             } else {
-                write_json(output, &data)?;
+                write_json_pretty(output, &data)?;
             }
         }
         DocAction::List { .. } => {
@@ -994,7 +972,7 @@ pub fn run_doc(
                         .map_err(|e| CliError::io("writing output", e))?;
                 }
             } else {
-                write_json(output, &data)?;
+                write_json_pretty(output, &data)?;
             }
         }
         DocAction::Tags { .. } => {
@@ -1015,7 +993,7 @@ pub fn run_doc(
                     }
                 }
             } else {
-                write_json(output, &data)?;
+                write_json_pretty(output, &data)?;
             }
         }
         DocAction::Outline { .. } => {
@@ -1029,10 +1007,10 @@ pub fn run_doc(
                         .map_err(|e| CliError::io("writing output", e))?;
                 }
             } else {
-                write_json(output, &data)?;
+                write_json_pretty(output, &data)?;
             }
         }
-        _ => write_json(output, &data)?,
+        _ => write_json_pretty(output, &data)?,
     }
     Ok(Outcome::Success)
 }
@@ -1042,28 +1020,26 @@ pub fn run_proposal(args: &ProposalArgs, output: &mut dyn Write) -> Result<Outco
     let ws = canonical_dir(&args.conn.workspace);
     let (command, payload) = match &args.action {
         ProposalAction::List => ("ui_proposal_list", json!({})),
-        ProposalAction::Show { id, cursor } => {
-            let mut obj = Map::new();
-            obj.insert("id".to_owned(), json!(id));
-            if let Some(c) = cursor {
-                obj.insert("cursor".to_owned(), Value::String(c.clone()));
-            }
-            ("ui_proposal_show", Value::Object(obj))
-        }
-        ProposalAction::Accept { id, plan_hash } => {
-            let mut obj = Map::new();
-            obj.insert("id".to_owned(), json!(id));
-            if let Some(h) = plan_hash {
-                obj.insert("plan_hash".to_owned(), Value::String(h.clone()));
-            }
-            ("ui_proposal_accept", Value::Object(obj))
-        }
+        ProposalAction::Show { id, cursor } => (
+            "ui_proposal_show",
+            JsonArgs::default()
+                .set("id", *id)
+                .opt_str("cursor", cursor.as_ref())
+                .build(),
+        ),
+        ProposalAction::Accept { id, plan_hash } => (
+            "ui_proposal_accept",
+            JsonArgs::default()
+                .set("id", *id)
+                .opt_str("plan_hash", plan_hash.as_ref())
+                .build(),
+        ),
         ProposalAction::Reject { id } => ("ui_proposal_reject", json!({ "id": id })),
     };
 
     let data = dispatch_live_only(&args.conn, Some(ws), command, payload)?;
     if args.conn.json {
-        write_json(output, &data)?;
+        write_json_pretty(output, &data)?;
         return Ok(Outcome::Success);
     }
 
@@ -1101,7 +1077,7 @@ pub fn run_proposal(args: &ProposalArgs, output: &mut dyn Write) -> Result<Outco
                 }
             }
         }
-        _ => write_json(output, &data)?,
+        _ => write_json_pretty(output, &data)?,
     }
     Ok(Outcome::Success)
 }
@@ -1132,21 +1108,15 @@ pub fn run_call(args: &CallArgs, output: &mut dyn Write) -> Result<Outcome, CliE
     } else {
         dispatch_live_or_headless(&args.conn, &args.command, payload)?.0
     };
-    write_json(output, &data)?;
+    write_json_pretty(output, &data)?;
     Ok(Outcome::Success)
 }
 
-fn build_edit_range(
-    start: Option<usize>,
-    end: Option<usize>,
-    start_line: Option<u64>,
-    end_line: Option<u64>,
-    verb: &str,
-) -> Result<Value, CliError> {
-    if let (Some(s), Some(e)) = (start, end) {
+fn build_edit_range(range: &RangeArgs, verb: &str) -> Result<Value, CliError> {
+    if let (Some(s), Some(e)) = (range.start, range.end) {
         return Ok(json!({ "start": s, "end": e }));
     }
-    if let (Some(sl), Some(el)) = (start_line, end_line) {
+    if let (Some(sl), Some(el)) = (range.start_line, range.end_line) {
         if sl == 0 || el == 0 {
             return Err(CliError::Usage(
                 "--start-line and --end-line are 1-based".to_owned(),

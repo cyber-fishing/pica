@@ -16,7 +16,7 @@ use super::Outcome;
 use super::export_site::{build, print_issues, print_unmatched, site_job};
 use crate::cli::PublishSiteArgs;
 use crate::error::CliError;
-use crate::output::{escape_control, write_line};
+use crate::output::{escape_control, write_json_pretty, write_line};
 
 /// The most paths listed per kind of change.
 const LISTED: usize = 50;
@@ -66,7 +66,7 @@ pub fn run(
     }
     let job = site_job(&build_args, site_dir)?;
     let report = build(&job)?;
-    if !args.json {
+    if !args.out.json {
         print_issues(out, &report.issues)?;
         print_unmatched(out, &report.unmatched)?;
     }
@@ -83,8 +83,8 @@ pub fn run(
         &cancel,
         None,
     )?;
-    if args.dry_run {
-        if args.json {
+    if args.out.dry_run {
+        if args.out.json {
             let payload = serde_json::json!({
                 "dry_run": true,
                 "pushed": false,
@@ -97,19 +97,18 @@ pub fn run(
                 "removed": plan.removed,
                 "empty": plan.is_empty(),
             });
-            serde_json::to_writer_pretty(&mut *out, &payload)?;
-            writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+            write_json_pretty(out, &payload)?;
         } else {
             print_plan(out, &plan)?;
             write_line(out, "dry-run: nothing was pushed")?;
         }
         return Ok(Outcome::Success);
     }
-    if !args.json {
+    if !args.out.json {
         print_plan(out, &plan)?;
     }
     if plan.is_empty() {
-        if args.json {
+        if args.out.json {
             let payload = serde_json::json!({
                 "dry_run": false,
                 "pushed": false,
@@ -117,8 +116,7 @@ pub fn run(
                 "remote": plan.remote,
                 "branch": plan.branch,
             });
-            serde_json::to_writer_pretty(&mut *out, &payload)?;
-            writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+            write_json_pretty(out, &payload)?;
         } else {
             write_line(out, "nothing to publish: the remote already has this site")?;
         }
@@ -131,7 +129,7 @@ pub fn run(
     }
     match publisher.push(&plan, &cancel, None)? {
         PublishOutcome::NothingToPublish => {
-            if args.json {
+            if args.out.json {
                 let payload = serde_json::json!({
                     "dry_run": false,
                     "pushed": false,
@@ -139,15 +137,14 @@ pub fn run(
                     "remote": plan.remote,
                     "branch": plan.branch,
                 });
-                serde_json::to_writer_pretty(&mut *out, &payload)?;
-                writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+                write_json_pretty(out, &payload)?;
             } else {
                 write_line(out, "nothing to publish: the remote already has this site")?;
             }
         }
         PublishOutcome::Published(done) => {
             let (added, changed, removed) = done.counts;
-            if args.json {
+            if args.out.json {
                 let payload = serde_json::json!({
                     "dry_run": false,
                     "pushed": true,
@@ -159,8 +156,7 @@ pub fn run(
                     "removed": removed,
                     "site_url": build_args.base_url,
                 });
-                serde_json::to_writer_pretty(&mut *out, &payload)?;
-                writeln!(out).map_err(|e| CliError::io("writing output", e))?;
+                write_json_pretty(out, &payload)?;
             } else {
                 write_line(
                     out,

@@ -24,8 +24,8 @@ use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use pica_export::{ExportRuntime, RuntimeStatus};
+use pica_github::release::UpdateCheck;
 use pica_lark::{CancelToken as LarkCancelToken, FeishuMarkdownCli, LarkEnv, LarkTransport as _};
-use pica_release::UpdateCheck;
 use pica_settings::{
     AccentPalette, AiPromptsSettings, AutoSaveMode, BlockExportStrategySetting,
     CustomBlockKindSetting, CustomBlockRuleSetting, CustomInlineRuleSetting, FONT_SIZE_DEFAULT,
@@ -567,7 +567,7 @@ pub(crate) enum ExportHealthState {
     Checked(RuntimeStatus),
 }
 
-/// Manual GitHub release check state (`pica-release`).
+/// Manual GitHub release check state (`pica-github::release`).
 #[derive(Clone, Debug, Default)]
 pub(crate) enum UpdateCheckState {
     /// No check requested yet.
@@ -1250,13 +1250,13 @@ impl SettingsPanel {
         &self.update_check
     }
 
-    /// Starts a user-initiated GitHub latest-release check via `pica-release`.
+    /// Starts a user-initiated GitHub latest-release check via `pica-github::release`.
     pub(crate) fn start_update_check(&mut self) {
         self.update_check = UpdateCheckState::Checking;
         let tx = self.async_tx.clone();
         let waker = self.waker.clone();
         let _ = rune::task::spawn("pica-settings-update-check", move || {
-            let result = pica_release::check_latest().map_err(|err| err.to_string());
+            let result = pica_github::release::check_latest().map_err(|err| err.to_string());
             let _ = tx.send(SettingsAsyncMessage::UpdateCheck(result));
             if let Some(wake) = waker {
                 wake();

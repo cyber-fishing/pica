@@ -113,14 +113,14 @@ Criterion benches exist in `pica-buffer` (`buffer`), `pica-markdown` (`markdown`
 8. **CLI-First Agent safety**: All CLI/Agent writes require `expected_revision`, canonical workspace path sandboxing, and honor `read-only` / `inline-review` (default) / `review-required` / `auto-apply` with `TransactionOrigin::Agent`.
 9. **Workspace boundaries & zero `unsafe`**: Enforced by `scripts/check-boundaries.sh` (`unsafe_code = "forbid"`, zero GPUI, zero external Markdown parsers, only `{pica-desktop, pica-ui}` link Rune, `rune-kit` keeps `default-features = false`, `pica-ui` compiles and passes tests under `--no-default-features`).
 
-## Architecture (20 workspace crates)
+## Architecture (19 workspace crates)
 
 ```text
 pica-buffer ──► pica-markdown ──► pica-editor ──► pica-workspace ──► pica-export ──► pica-mcp
                                                        │                  │
 leaf crates (zero UI deps):                            │                  ▼
   pica-settings (v15), pica-ipc, pica-git (internal),  ├──► pica-sync  pica-publish
-  pica-github, pica-pdf, pica-release, pica-media      │    (Local/S3/WebDAV backup)
+  pica-github (incl. release), pica-pdf, pica-media    │    (Local/S3/WebDAV backup)
                                                        ▼
 pica-lark       = Feishu sync on buffer + editor + markdown
 pica-cli        = `pica` CLI control plane & workspace tools over headless crates + pica-ipc + pica-sync

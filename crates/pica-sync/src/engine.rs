@@ -16,7 +16,8 @@ use crate::credentials::RepoSecrets;
 use crate::crypto::{EncryptionKey, sha256_hex};
 use crate::error::{SyncError, SyncResult};
 use crate::model::{
-    BackupReport, ConflictPolicy, EntryKind, GcReport, RepoHeader, RestoreReport, SnapshotEntry,
+    BackupPlan, BackupReport, ConflictPolicy, EntryKind, GcPlan, GcReport, RepoHeader,
+    RestoreFileAction, RestoreFilePlan, RestorePlan, RestoreReport, SnapshotEntry,
     SnapshotManifest, SyncConflict, SyncPlan, SyncProgress, SyncRepoConfig, SyncReport,
 };
 
@@ -131,6 +132,128 @@ impl<'a> SyncEngine<'a> {
             config,
             backend,
             crypto,
+        })
+    }
+
+    /// Opens a backup repository in read-only mode without writing `repo.json`
+    /// if the remote repository has not been initialized yet.
+    pub fn open_readonly(
+        workspace_root: &'a Path,
+        config: &'a SyncRepoConfig,
+        backend: &'a dyn SyncBackend,
+        secrets: &RepoSecrets,
+    ) -> SyncResult<Self> {
+        let crypto = match backend.get_object(REPO_HEADER_KEY)? {
+            Some(bytes) => {
+                let header: RepoHeader = serde_json::from_slice(&bytes)
+                    .map_err(|e| SyncError::Format(format!("parse repo.json: {e}")))?;
+                if header.encrypted != config.encrypted {
+                    return Err(SyncError::InvalidConfig(format!(
+                        "encryption mismatch: remote repo encrypted={}, local config encrypted={}",
+                        header.encrypted, config.encrypted
+                    )));
+                }
+                if header.encrypted {
+                    let pass = secrets.e2ee_passphrase.as_ref().ok_or_else(|| {
+                        SyncError::MissingCredential(
+                            "repository is encrypted: E2EE passphrase is required".into(),
+                        )
+                    })?;
+                    let salt = header.kdf_salt_hex.as_deref().ok_or_else(|| {
+                        SyncError::Crypto("encrypted repo.json missing kdf_salt_hex".into())
+                    })?;
+                    Some(EncryptionKey::derive(pass, salt)?)
+                } else {
+                    None
+                }
+            }
+            None => {
+                if config.encrypted && secrets.e2ee_passphrase.is_none() {
+                    return Err(SyncError::MissingCredential(
+                        "repository is encrypted: E2EE passphrase is required".into(),
+                    ));
+                }
+                None
+            }
+        };
+
+        Ok(Self {
+            workspace_root,
+            config,
+            backend,
+            crypto,
+        })
+    }
+
+    /// Computes a dry-run backup plan without writing local cache, remote blobs,
+    /// or snapshot manifests.
+    pub fn plan_backup(&self) -> SyncResult<BackupPlan> {
+        let entries = self.scan_local_entries_inner(&mut |_| {}, false)?;
+        let state = self.load_local_state_readonly();
+        let snapshots = self.list_snapshots()?;
+        let latest = snapshots.first();
+
+        if let Some(prev) = latest
+            && entries_match_content(&prev.entries, &entries)
+        {
+            let total_bytes: u64 = entries.iter().map(|e| e.bytes).sum();
+            let unique_blobs = entries
+                .iter()
+                .map(|e| e.sha256.as_str())
+                .collect::<BTreeSet<_>>()
+                .len();
+            return Ok(BackupPlan {
+                latest_snapshot_id: Some(prev.id.clone()),
+                unchanged: true,
+                would_create_snapshot: false,
+                total_files: entries.len(),
+                blobs_to_upload: 0,
+                deduped_blobs: unique_blobs,
+                bytes_to_upload: 0,
+                deduped_bytes: total_bytes,
+                files_to_upload: Vec::new(),
+            });
+        }
+
+        let mut unique_map: BTreeMap<String, (Vec<String>, u64)> = BTreeMap::new();
+        for entry in &entries {
+            unique_map
+                .entry(entry.sha256.clone())
+                .and_modify(|(paths, _)| paths.push(entry.path.clone()))
+                .or_insert_with(|| (vec![entry.path.clone()], entry.bytes));
+        }
+
+        let mut blobs_to_upload = 0_usize;
+        let mut deduped_blobs = 0_usize;
+        let mut bytes_to_upload = 0_u64;
+        let mut deduped_bytes = 0_u64;
+        let mut files_to_upload = Vec::new();
+
+        for (sha, (paths, entry_bytes)) in &unique_map {
+            let blob_key = blob_object_key(sha);
+            let exists = state.known_remote_blobs.contains(sha.as_str())
+                || self.backend.head_object(&blob_key)?;
+            if exists {
+                deduped_blobs += 1;
+                deduped_bytes = deduped_bytes.saturating_add(*entry_bytes);
+            } else {
+                blobs_to_upload += 1;
+                bytes_to_upload = bytes_to_upload.saturating_add(*entry_bytes);
+                files_to_upload.extend(paths.iter().cloned());
+            }
+        }
+        files_to_upload.sort();
+
+        Ok(BackupPlan {
+            latest_snapshot_id: latest.map(|s| s.id.clone()),
+            unchanged: false,
+            would_create_snapshot: true,
+            total_files: entries.len(),
+            blobs_to_upload,
+            deduped_blobs,
+            bytes_to_upload,
+            deduped_bytes,
+            files_to_upload,
         })
     }
 
@@ -302,10 +425,10 @@ impl<'a> SyncEngine<'a> {
     }
 
     /// Computes a 3-way sync plan comparing local workspace, last synced baseline,
-    /// and the latest remote snapshot.
+    /// and the latest remote snapshot without mutating disk or remote storage.
     pub fn plan_sync(&self) -> SyncResult<SyncPlan> {
-        let local_list = self.scan_local_entries(&mut |_| {})?;
-        let state = self.load_local_state();
+        let local_list = self.scan_local_entries_inner(&mut |_| {}, false)?;
+        let state = self.load_local_state_readonly();
         let snapshots = self.list_snapshots()?;
         let remote_latest = snapshots.first();
         let baseline = state
@@ -542,6 +665,72 @@ impl<'a> SyncEngine<'a> {
         })
     }
 
+    /// Computes a dry-run restore plan identifying which files would be created,
+    /// overwritten, or left unchanged on disk (zero mutation).
+    pub fn plan_restore(
+        &self,
+        snapshot_id: &str,
+        only_rel_path: Option<&str>,
+    ) -> SyncResult<RestorePlan> {
+        let manifest = self.get_snapshot(snapshot_id)?;
+        let targets: Vec<&SnapshotEntry> = match only_rel_path {
+            Some(wanted) => {
+                let norm = wanted.trim_start_matches('/');
+                let found = manifest
+                    .entries
+                    .iter()
+                    .find(|e| e.path == norm)
+                    .ok_or_else(|| {
+                        SyncError::NotFound(format!("file '{norm}' in snapshot {snapshot_id}"))
+                    })?;
+                vec![found]
+            }
+            None => manifest.entries.iter().collect(),
+        };
+
+        let mut total_bytes = 0_u64;
+        let mut files_to_create = Vec::new();
+        let mut files_to_overwrite = Vec::new();
+        let mut unchanged_files = Vec::new();
+        let mut files = Vec::with_capacity(targets.len());
+
+        for entry in targets {
+            let target = validate_workspace_rel_path(self.workspace_root, &entry.path)?;
+            let action = match fs::read(&target) {
+                Ok(existing) => {
+                    if sha256_hex(&existing) == entry.sha256 {
+                        RestoreFileAction::Unchanged
+                    } else {
+                        RestoreFileAction::Overwrite
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => RestoreFileAction::Create,
+                Err(err) => return Err(SyncError::io(&target, err)),
+            };
+            match action {
+                RestoreFileAction::Create => files_to_create.push(entry.path.clone()),
+                RestoreFileAction::Overwrite => files_to_overwrite.push(entry.path.clone()),
+                RestoreFileAction::Unchanged => unchanged_files.push(entry.path.clone()),
+            }
+            total_bytes = total_bytes.saturating_add(entry.bytes);
+            files.push(RestoreFilePlan {
+                path: entry.path.clone(),
+                bytes: entry.bytes,
+                action,
+            });
+        }
+
+        Ok(RestorePlan {
+            snapshot_id: manifest.id,
+            total_files: files.len(),
+            total_bytes,
+            files_to_create,
+            files_to_overwrite,
+            unchanged_files,
+            files,
+        })
+    }
+
     /// Reads the raw plaintext bytes of a single file inside `snapshot_id` without
     /// modifying disk (ideal for previewing historical Markdown diffs in the UI).
     pub fn read_file_from_snapshot(
@@ -624,6 +813,63 @@ impl<'a> SyncEngine<'a> {
         })
     }
 
+    /// Computes a dry-run garbage-collection plan without deleting snapshots,
+    /// deleting blobs, or writing local state.
+    pub fn plan_garbage_collect(&self, keep_last: usize) -> SyncResult<GcPlan> {
+        let keep = keep_last.max(1);
+        let snapshots = self.list_snapshots()?;
+        if snapshots.is_empty() {
+            return Ok(GcPlan {
+                keep_snapshots: keep,
+                pruned_snapshots: 0,
+                pruned_snapshot_ids: Vec::new(),
+                kept_snapshots: 0,
+                reclaimable_blobs: 0,
+                reclaimable_bytes: 0,
+            });
+        }
+
+        let pinned_ids = self.collect_active_peer_baselines_readonly();
+        let mut kept: Vec<&SnapshotManifest> = Vec::new();
+        let mut pruned_ids: Vec<String> = Vec::new();
+        for (idx, snap) in snapshots.iter().enumerate() {
+            if idx < keep || pinned_ids.contains(&snap.id) {
+                kept.push(snap);
+            } else {
+                pruned_ids.push(snap.id.clone());
+            }
+        }
+
+        let mut live_hashes: BTreeSet<&str> = BTreeSet::new();
+        for snap in &kept {
+            for entry in &snap.entries {
+                live_hashes.insert(entry.sha256.as_str());
+            }
+        }
+
+        let all_blobs = self.backend.list_prefix_with_sizes(BLOBS_PREFIX)?;
+        let mut reclaimable_blobs = 0_usize;
+        let mut reclaimable_bytes = 0_u64;
+        for (key, size) in all_blobs {
+            let Some(hash) = key.rsplit('/').next() else {
+                continue;
+            };
+            if !live_hashes.contains(hash) {
+                reclaimable_bytes = reclaimable_bytes.saturating_add(size);
+                reclaimable_blobs += 1;
+            }
+        }
+
+        Ok(GcPlan {
+            keep_snapshots: keep,
+            pruned_snapshots: pruned_ids.len(),
+            pruned_snapshot_ids: pruned_ids,
+            kept_snapshots: kept.len(),
+            reclaimable_blobs,
+            reclaimable_bytes,
+        })
+    }
+
     // -------------------------------------------------------------------------
     // Internal helpers
     // -------------------------------------------------------------------------
@@ -632,7 +878,19 @@ impl<'a> SyncEngine<'a> {
         &self,
         on_progress: &mut impl FnMut(SyncProgress),
     ) -> SyncResult<Vec<SnapshotEntry>> {
-        let mut index = self.load_hash_index();
+        self.scan_local_entries_inner(on_progress, true)
+    }
+
+    fn scan_local_entries_inner(
+        &self,
+        on_progress: &mut impl FnMut(SyncProgress),
+        persist_index: bool,
+    ) -> SyncResult<Vec<SnapshotEntry>> {
+        let mut index = if persist_index {
+            self.load_hash_index()
+        } else {
+            self.load_hash_index_readonly()
+        };
         let mut next_index = LocalHashIndex::default();
         let mut files: Vec<(String, PathBuf, u64, u64, u32)> = Vec::new();
         let mut stack = vec![self.workspace_root.to_path_buf()];
@@ -729,7 +987,9 @@ impl<'a> SyncEngine<'a> {
                 modified_secs,
             });
         }
-        self.save_hash_index(&next_index);
+        if persist_index {
+            self.save_hash_index(&next_index);
+        }
         Ok(entries)
     }
 
@@ -819,17 +1079,34 @@ impl<'a> SyncEngine<'a> {
         Ok(bytes.len() as u64)
     }
 
-    fn cache_dir(&self) -> PathBuf {
+    fn cache_dir_candidates(&self) -> (PathBuf, PathBuf) {
         let canon = fs::canonicalize(self.workspace_root)
             .unwrap_or_else(|_| self.workspace_root.to_path_buf());
         let ws_hash = &sha256_hex(canon.to_string_lossy().as_bytes())[..16];
-        let primary = sync_app_cache_root().join(ws_hash);
+        (
+            sync_app_cache_root().join(ws_hash),
+            std::env::temp_dir().join("pica-sync-cache").join(ws_hash),
+        )
+    }
+
+    fn cache_dir(&self) -> PathBuf {
+        let (primary, fallback) = self.cache_dir_candidates();
         if fs::create_dir_all(&primary).is_ok() {
             return primary;
         }
-        let fallback = std::env::temp_dir().join("pica-sync-cache").join(ws_hash);
         let _ = fs::create_dir_all(&fallback);
         fallback
+    }
+
+    fn existing_cache_dir(&self) -> PathBuf {
+        let (primary, fallback) = self.cache_dir_candidates();
+        if primary.is_dir() {
+            primary
+        } else if fallback.is_dir() {
+            fallback
+        } else {
+            primary
+        }
     }
 
     fn legacy_cache_dir(&self) -> PathBuf {
@@ -837,7 +1114,15 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn load_hash_index(&self) -> LocalHashIndex {
-        let primary = self.cache_dir().join("sync-index.json");
+        self.load_hash_index_from(&self.cache_dir())
+    }
+
+    fn load_hash_index_readonly(&self) -> LocalHashIndex {
+        self.load_hash_index_from(&self.existing_cache_dir())
+    }
+
+    fn load_hash_index_from(&self, dir: &Path) -> LocalHashIndex {
+        let primary = dir.join("sync-index.json");
         let legacy = self.legacy_cache_dir().join("sync-index.json");
         fs::read(&primary)
             .or_else(|_| fs::read(&legacy))
@@ -859,7 +1144,14 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn load_local_state(&self) -> LocalSyncState {
-        let dir = self.cache_dir();
+        self.load_local_state_from(&self.cache_dir())
+    }
+
+    fn load_local_state_readonly(&self) -> LocalSyncState {
+        self.load_local_state_from(&self.existing_cache_dir())
+    }
+
+    fn load_local_state_from(&self, dir: &Path) -> LocalSyncState {
         let primary = dir.join("sync-state.json");
         let legacy = self.legacy_cache_dir().join("sync-state.json");
         let mut state = fs::read(&primary)
@@ -874,7 +1166,7 @@ impl<'a> SyncEngine<'a> {
                 known_remote_blobs: BTreeSet::new(),
             });
         if state.device_id.is_empty() {
-            state.device_id = derive_device_id(&dir);
+            state.device_id = derive_device_id(dir);
         }
         state
     }
@@ -915,8 +1207,15 @@ impl<'a> SyncEngine<'a> {
     }
 
     fn collect_active_peer_baselines(&self) -> BTreeSet<String> {
+        self.collect_active_peer_baselines_from(self.load_local_state())
+    }
+
+    fn collect_active_peer_baselines_readonly(&self) -> BTreeSet<String> {
+        self.collect_active_peer_baselines_from(self.load_local_state_readonly())
+    }
+
+    fn collect_active_peer_baselines_from(&self, local: LocalSyncState) -> BTreeSet<String> {
         let mut pinned = BTreeSet::new();
-        let local = self.load_local_state();
         if let Some(ref base) = local.baseline_snapshot_id {
             pinned.insert(base.clone());
         }

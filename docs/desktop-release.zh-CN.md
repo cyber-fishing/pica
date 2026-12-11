@@ -37,7 +37,7 @@ Linux 安装脚本只复制到用户明确选择的绝对路径前缀（默认 `
 
 ## 更新检查
 
-`pica-release` 是无 UI 框架依赖的纯 Rust crate。About 页的“检查更新”由用户显式触发，在后台执行：
+`pica-github::release` 是无 UI 框架依赖的纯 Rust 模块。About 页的“检查更新”由用户显式触发，在后台执行：
 
 1. 仅访问固定的 `https://api.github.com/repos/shihuaidexianyu/pica/releases/latest`，使用 HTTPS、Pica User-Agent、5 秒超时、不跟随重定向、不携带 Cookie 或凭据。
 2. 响应最多读取 64 KiB，解析 `tag_name` / `html_url` / `draft` / `prerelease`；草稿和预发布不进入 stable 更新通道。

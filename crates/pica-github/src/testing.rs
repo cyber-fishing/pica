@@ -32,7 +32,7 @@ impl fmt::Debug for Hook {
 pub struct Canned {
     status: u16,
     headers: Vec<(String, String)>,
-    body: String,
+    body: Vec<u8>,
     before: Option<Hook>,
     dropped: bool,
 }
@@ -43,7 +43,18 @@ impl Canned {
         Self {
             status,
             headers: vec![("Content-Type".into(), "application/json".into())],
-            body: body.to_owned(),
+            body: body.as_bytes().to_vec(),
+            before: None,
+            dropped: false,
+        }
+    }
+
+    /// An answer with an arbitrary raw byte body.
+    pub fn bytes(status: u16, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            headers: Vec::new(),
+            body,
             before: None,
             dropped: false,
         }
@@ -221,7 +232,7 @@ fn write_reply(stream: &mut TcpStream, reply: &Canned) -> std::io::Result<()> {
         reply.body.len()
     ));
     stream.write_all(head.as_bytes())?;
-    stream.write_all(reply.body.as_bytes())?;
+    stream.write_all(&reply.body)?;
     stream.flush()
 }
 

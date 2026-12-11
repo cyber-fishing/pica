@@ -16,7 +16,7 @@ Use the `pica` CLI as the single interface for reading, searching, tagging, lint
    - Pass `--live` to require a live Desktop connection, or `--headless` to force one-shot disk execution.
 2. **Safe writes by default (`--dry-run`, `--json`, optimistic revisions)**:
    - Always pass `--json` in agent workflows so revisions, heading slugs, byte offsets, diff hunks, and error codes are machine-readable.
-   - Every write command (`doc create`, `edit-section`, `edit`, `insert`, `replace`, `delete`, `set-frontmatter`, `fix`, `rename`, `format`, `clean`, `style`, `export-site`, `publish-site`, `media`, `artifact publish`, `call`) supports `--dry-run` to return exact diff hunks or validation checklists with **zero disk or live-buffer mutation**.
+   - Every write command (`doc create`, `edit-section`, `edit`, `insert`, `replace`, `delete`, `set-frontmatter`, `fix`, `rename`, `format`, `clean`, `style`, `plugins enable/disable`, `export-site`, `publish-site`, `backup init/run/sync/restore/gc`, `media`, `artifact publish`, `glossary add`, `call`) supports `--dry-run` to return exact diff hunks, file plans, or validation checklists with **zero disk or live-buffer mutation**.
    - Read first (`pica doc read <path> --json` or `pica doc context <path> --json`) to capture the opaque `revision` token, and pass `--revision <REV>` on writes so concurrent human edits return `REVISION_CONFLICT` instead of being clobbered.
    - Default live Desktop write mode is **`inline-review`**: routine edits land in live memory (off disk until kept) with per-block `Keep` / `Undo` controls and a compact Inline Review Bar.
 
@@ -287,11 +287,19 @@ pica media gc --dry-run --workspace . --json
 pica media set-url --workspace . --hash sha256:... --profile default --url https://cdn.example.com/a.png --json
 
 # Embedded content-addressed deduplicated backup & sync (Local / S3 / R2 / OSS / MinIO / WebDAV)
+# All mutating actions support `--dry-run --json` with zero local/remote mutation
+pica backup init --backend local --path /path/to/backup --dry-run --workspace . --json
 pica backup status --workspace . --json
-pica backup run --workspace . --json
-pica backup sync --workspace . --json
+pica backup run --dry-run --workspace . --json
+pica backup sync --conflicts keep-both --dry-run --workspace . --json
 pica backup list --workspace . --json
-pica backup gc --workspace . --json
+pica backup restore <SNAPSHOT_ID> --dry-run --workspace . --json   # lists files to create/overwrite/unchanged
+pica backup gc --keep 10 --dry-run --workspace . --json            # lists pruned snapshots & reclaimable blobs/bytes
+
+# Inspect and toggle official plugins, Layer 0 packs, and Layer 1 sandbox plugins (supports --dry-run --json)
+pica plugins list --workspace . --json
+pica plugins enable mermaid --dry-run --json
+pica plugins disable backup_sync --dry-run --json
 
 # Batch lint, lossless format, safe empty-dir cleanup, portable Markdown & multi-format export
 pica check --workspace . --format json

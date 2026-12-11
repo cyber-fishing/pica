@@ -9,6 +9,8 @@ use std::time::Duration;
 use semver::Version;
 use serde::Deserialize;
 
+use crate::transport;
+
 /// The only endpoint the built-in checker contacts.
 pub const LATEST_RELEASE_URL: &str =
     "https://api.github.com/repos/shihuaidexianyu/pica/releases/latest";
@@ -18,6 +20,7 @@ pub const RELEASES_URL: &str = "https://github.com/shihuaidexianyu/pica/releases
 const MAX_RESPONSE_BYTES: u64 = 64 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 const RELEASE_URL_PREFIX: &str = "https://github.com/shihuaidexianyu/pica/releases/tag/";
+const RELEASE_USER_AGENT: &str = concat!("Pica/", env!("CARGO_PKG_VERSION"));
 
 /// A checked release and its relationship to the running version.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -129,18 +132,11 @@ fn fetch_latest() -> Result<String, UpdateError> {
 }
 
 fn fetch_latest_from(endpoint: &str) -> Result<String, UpdateError> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(REQUEST_TIMEOUT))
-        .max_redirects(0)
-        .http_status_as_error(false)
-        // The release checker has always made a direct connection.
-        .proxy(None)
-        .build()
-        .into();
+    // The release checker always makes a direct connection with a 5 s timeout.
+    let agent = transport::agent_with(REQUEST_TIMEOUT, false, RELEASE_USER_AGENT);
     let mut response = agent
         .get(endpoint)
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", concat!("Pica/", env!("CARGO_PKG_VERSION")))
         .header("X-GitHub-Api-Version", "2022-11-28")
         .call()
         .map_err(|error| UpdateError::Transport(error.to_string()))?;
@@ -161,11 +157,8 @@ fn fetch_latest_from(endpoint: &str) -> Result<String, UpdateError> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read as _, Write as _};
-    use std::net::TcpListener;
-    use std::thread;
-
     use super::*;
+    use crate::testing::{Canned, Server, closed_port};
 
     fn release(tag: &str, url: &str) -> String {
         serde_json::json!({
@@ -175,39 +168,6 @@ mod tests {
             "prerelease": false
         })
         .to_string()
-    }
-
-    fn serve_once(status: u16, body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind local test server");
-        let address = listener.local_addr().expect("local server address");
-        let handle = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept test request");
-            stream
-                .set_read_timeout(Some(Duration::from_secs(2)))
-                .expect("test read timeout");
-            let mut request = Vec::new();
-            let mut buffer = [0; 1024];
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
-                match stream.read(&mut buffer) {
-                    Ok(0) | Err(_) => break,
-                    Ok(read) => request.extend_from_slice(&buffer[..read]),
-                }
-                assert!(request.len() <= 16 * 1024, "request headers too large");
-            }
-            write!(stream, "HTTP/1.1 {status} Test\r\n").expect("write status");
-            if status == 302 {
-                stream
-                    .write_all(b"Location: /redirected\r\n")
-                    .expect("write redirect");
-            }
-            let header = format!(
-                "Content-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
-            let _ = stream.write_all(header.as_bytes());
-            let _ = stream.write_all(&body);
-        });
-        (format!("http://{address}/release"), handle)
     }
 
     #[test]
@@ -288,48 +248,58 @@ mod tests {
 
     #[test]
     fn http_rate_limits_and_redirects_are_not_followed() {
+        let server = Server::start(vec![
+            Canned::bytes(302, b"not a release".to_vec()).with_header("Location", "/redirected"),
+            Canned::bytes(429, b"not a release".to_vec()),
+        ])
+        .expect("start loopback server");
+        let endpoint = format!("{}/release", server.base());
         for status in [302, 429] {
-            let (endpoint, server) = serve_once(status, b"not a release".to_vec());
             assert!(matches!(
                 fetch_latest_from(&endpoint),
                 Err(UpdateError::HttpStatus(returned)) if returned == status
             ));
-            server.join().expect("local test server");
         }
+        assert_eq!(server.seen().len(), 2);
+        assert_eq!(
+            server.seen()[0].header("user-agent"),
+            Some(RELEASE_USER_AGENT)
+        );
     }
 
     #[test]
     fn responses_stop_at_the_fixed_size_limit() {
-        let (endpoint, server) = serve_once(200, vec![b' '; MAX_RESPONSE_BYTES as usize]);
+        let server = Server::start(vec![
+            Canned::bytes(200, vec![b' '; MAX_RESPONSE_BYTES as usize]),
+            Canned::bytes(200, vec![b' '; MAX_RESPONSE_BYTES as usize + 1]),
+        ])
+        .expect("start loopback server");
+        let endpoint = format!("{}/release", server.base());
         assert_eq!(
             fetch_latest_from(&endpoint).unwrap().len() as u64,
             MAX_RESPONSE_BYTES
         );
-        server.join().expect("local test server");
-
-        let (endpoint, server) = serve_once(200, vec![b' '; MAX_RESPONSE_BYTES as usize + 1]);
         assert!(matches!(
             fetch_latest_from(&endpoint),
             Err(UpdateError::ResponseTooLarge)
         ));
-        server.join().expect("local test server");
     }
 
     #[test]
     fn non_utf8_bodies_are_invalid_metadata() {
-        let (endpoint, server) = serve_once(200, vec![0xff]);
+        let server =
+            Server::start(vec![Canned::bytes(200, vec![0xff])]).expect("start loopback server");
+        let endpoint = format!("{}/release", server.base());
         assert!(matches!(
             fetch_latest_from(&endpoint),
             Err(UpdateError::InvalidMetadata(_))
         ));
-        server.join().expect("local test server");
     }
 
     #[test]
     fn an_offline_endpoint_is_a_transport_error() {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("reserve local address");
-        let endpoint = format!("http://{}/release", listener.local_addr().expect("address"));
-        drop(listener);
+        let port = closed_port().expect("reserve local address");
+        let endpoint = format!("http://127.0.0.1:{port}/release");
         assert!(matches!(
             fetch_latest_from(&endpoint),
             Err(UpdateError::Transport(_))

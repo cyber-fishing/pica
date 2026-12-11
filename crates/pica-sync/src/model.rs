@@ -582,3 +582,85 @@ pub struct GcReport {
     /// Estimated bytes reclaimed.
     pub reclaimed_bytes: u64,
 }
+
+/// Dry-run plan for an incremental content-addressed backup (zero mutation).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BackupPlan {
+    /// Latest existing snapshot ID in the repository, if any.
+    pub latest_snapshot_id: Option<String>,
+    /// True when the workspace already matches the latest snapshot.
+    pub unchanged: bool,
+    /// True when executing backup would publish a new snapshot.
+    pub would_create_snapshot: bool,
+    /// Total tracked workspace files.
+    pub total_files: usize,
+    /// Distinct content blobs that would be uploaded.
+    pub blobs_to_upload: usize,
+    /// Distinct content blobs already present in the repository.
+    pub deduped_blobs: usize,
+    /// Total plaintext bytes that would be uploaded.
+    pub bytes_to_upload: u64,
+    /// Total plaintext bytes saved via content-addressed deduplication.
+    pub deduped_bytes: u64,
+    /// Workspace-relative file paths whose blobs would be newly uploaded.
+    pub files_to_upload: Vec<String>,
+}
+
+/// How restoring one file from a snapshot would affect the workspace.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreFileAction {
+    /// Target file does not currently exist on disk and would be created.
+    Create,
+    /// Target file exists on disk with different content and would be overwritten.
+    Overwrite,
+    /// Target file already exists on disk with identical SHA-256 content.
+    Unchanged,
+}
+
+/// One file entry in a dry-run snapshot restore plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RestoreFilePlan {
+    /// Workspace-relative file path.
+    pub path: String,
+    /// Plaintext byte size of the snapshot entry.
+    pub bytes: u64,
+    /// Whether restoring this file creates, overwrites, or matches disk.
+    pub action: RestoreFileAction,
+}
+
+/// Dry-run plan for restoring one file or an entire snapshot (zero mutation).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RestorePlan {
+    /// Snapshot ID to restore from.
+    pub snapshot_id: String,
+    /// Total files selected for restore.
+    pub total_files: usize,
+    /// Total plaintext bytes across selected files.
+    pub total_bytes: u64,
+    /// Workspace-relative paths that would be newly created on disk.
+    pub files_to_create: Vec<String>,
+    /// Workspace-relative paths that already exist with differing content and would be overwritten.
+    pub files_to_overwrite: Vec<String>,
+    /// Workspace-relative paths already matching the snapshot content on disk.
+    pub unchanged_files: Vec<String>,
+    /// Detailed per-file restore actions sorted by path.
+    pub files: Vec<RestoreFilePlan>,
+}
+
+/// Dry-run plan for snapshot pruning and orphan blob garbage collection (zero mutation).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct GcPlan {
+    /// Snapshot retention count evaluated (`keep_last.max(1)`).
+    pub keep_snapshots: usize,
+    /// Number of snapshots that would be pruned.
+    pub pruned_snapshots: usize,
+    /// Snapshot IDs that would be pruned.
+    pub pruned_snapshot_ids: Vec<String>,
+    /// Number of snapshots that would be retained (including active peer baselines).
+    pub kept_snapshots: usize,
+    /// Number of unreferenced blobs that would be deleted.
+    pub reclaimable_blobs: usize,
+    /// Total stored bytes that would be reclaimed.
+    pub reclaimable_bytes: u64,
+}

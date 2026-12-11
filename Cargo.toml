@@ -25,7 +25,6 @@ pica-lark = { path = "crates/pica-lark" }
 pica-settings = { path = "crates/pica-settings" }
 pica-pdf = { path = "crates/pica-pdf" }
 pica-publish = { path = "crates/pica-publish" }
-pica-release = { path = "crates/pica-release" }
 pica-media = { path = "crates/pica-media" }
 pica-sync = { path = "crates/pica-sync" }
 pica-ui = { path = "crates/pica-ui" }

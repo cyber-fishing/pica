@@ -33,8 +33,8 @@ struct DesktopSnapshot {
 pub fn run(args: &WatchArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
     let ws = fs::canonicalize(&args.workspace).unwrap_or_else(|_| args.workspace.clone());
     let mut session = WorkspaceSession::open(&ws, WorkspaceConfig::default())?;
-    let desktop_ep = resolve_base_endpoint(args.ipc_dir.as_deref()).ok();
-    let daemon_ep = resolve_daemon_endpoint(args.ipc_dir.as_deref()).ok();
+    let desktop_ep = resolve_base_endpoint(args.ipc.ipc_dir.as_deref()).ok();
+    let daemon_ep = resolve_daemon_endpoint(args.ipc.ipc_dir.as_deref()).ok();
 
     let poll_interval = Duration::from_millis(args.interval_ms.clamp(20, 5_000));
     let deadline = args
@@ -60,7 +60,7 @@ pub fn run(args: &WatchArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 if curr.active_document != prev.active_document {
                     emit_event(
                         output,
-                        args.json,
+                        args.ipc.json,
                         &make_event(
                             "active_document_changed",
                             "desktop",
@@ -76,7 +76,7 @@ pub fn run(args: &WatchArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 if prev.dirty && !curr.dirty {
                     emit_event(
                         output,
-                        args.json,
+                        args.ipc.json,
                         &make_event(
                             "document_saved",
                             "desktop",
@@ -90,7 +90,7 @@ pub fn run(args: &WatchArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 } else if !prev.dirty && curr.dirty {
                     emit_event(
                         output,
-                        args.json,
+                        args.ipc.json,
                         &make_event(
                             "document_modified",
                             "desktop",
@@ -107,7 +107,7 @@ pub fn run(args: &WatchArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 {
                     emit_event(
                         output,
-                        args.json,
+                        args.ipc.json,
                         &make_event(
                             "review_updated",
                             "desktop",
@@ -140,7 +140,7 @@ pub fn run(args: &WatchArgs, output: &mut dyn Write) -> Result<Outcome, CliError
             }
             if let Some(events) = resp.get("events").and_then(Value::as_array) {
                 for ev in events {
-                    emit_event(output, args.json, ev)?;
+                    emit_event(output, args.ipc.json, ev)?;
                     emitted = true;
                     if args.once {
                         return Ok(Outcome::Success);
@@ -156,7 +156,7 @@ pub fn run(args: &WatchArgs, output: &mut dyn Write) -> Result<Outcome, CliError
             FileChanges::Rescan => {
                 emit_event(
                     output,
-                    args.json,
+                    args.ipc.json,
                     &make_event("workspace_rescan", "fs", &ws, json!({})),
                 )?;
                 emitted = true;
@@ -165,7 +165,7 @@ pub fn run(args: &WatchArgs, output: &mut dyn Write) -> Result<Outcome, CliError
                 let path_list: Vec<&str> = paths.iter().map(|p| p.as_str()).collect();
                 emit_event(
                     output,
-                    args.json,
+                    args.ipc.json,
                     &make_event("file_changed", "fs", &ws, json!({ "paths": path_list })),
                 )?;
                 emitted = true;

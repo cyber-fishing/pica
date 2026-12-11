@@ -1,6 +1,7 @@
-//! GitHub account support for Pica: sign-in with the OAuth device flow, the
-//! signed-in session kept in the operating system's credential store, and the
-//! few REST calls Pica makes (the user, repositories and GitHub Pages).
+//! GitHub account and release-check support for Pica: sign-in with the OAuth
+//! device flow, the signed-in session kept in the operating system's credential
+//! store, the REST calls Pica makes (user, repositories, GitHub Pages), and
+//! bounded user-triggered release update checks ([`release`]).
 //!
 //! The crate never depends on UI frameworks and never keeps a token outside a
 //! [`TokenStore`]. It contacts only `https://github.com` and
@@ -8,17 +9,18 @@
 //! cookies. Calls block, so callers run them on a background executor. See
 //! `docs/architecture.zh-CN.md` §6.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 mod auth;
 mod client;
-mod detail;
 mod device;
 mod endpoints;
 mod error;
 mod keychain;
-mod lock;
 mod oauth;
 mod pages;
 mod pause;
+pub mod release;
 mod reply;
 mod repos;
 mod session;
@@ -31,7 +33,12 @@ mod user;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
-pub(crate) use lock::lock_or_recover;
+/// Locks `mutex`, reading through a poisoned lock. A panic on another thread
+/// leaves the values behind the lock as they were when that thread stopped, and
+/// every value kept here is valid in that state.
+pub(crate) fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 pub use client::Client;
 pub use device::DeviceCode;

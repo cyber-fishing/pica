@@ -7,8 +7,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
-use crate::detail::short;
-use crate::error::{GitHubError, forbidden, protocol};
+use crate::error::{GitHubError, forbidden, protocol, short};
 
 /// One answer from GitHub, read in full.
 #[derive(Debug)]

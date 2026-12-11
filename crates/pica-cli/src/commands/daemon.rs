@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use crate::cli::{DaemonAction, DaemonArgs, ModeArg};
 use crate::commands::Outcome;
 use crate::error::CliError;
+use crate::output::write_json_pretty;
 
 const MAX_WARM_DOCS: usize = 512;
 const MAX_WARM_BYTES: usize = 64 << 20;
@@ -105,12 +106,6 @@ fn canonical_dir(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn write_json(output: &mut dyn Write, value: &Value) -> Result<(), CliError> {
-    serde_json::to_writer_pretty(&mut *output, value)?;
-    writeln!(output).map_err(|source| CliError::io("writing output", source))?;
-    Ok(())
-}
-
 fn run_start(
     args: &DaemonArgs,
     workspace: Option<&Path>,
@@ -146,7 +141,7 @@ fn run_start(
             obj.insert("already_running".to_owned(), Value::Bool(true));
         }
         if args.json {
-            write_json(output, &payload)?;
+            write_json_pretty(output, &payload)?;
         } else {
             let pid = payload.get("pid").and_then(Value::as_u64).unwrap_or(0);
             writeln!(output, "daemon: already running (pid {pid})")
@@ -212,7 +207,7 @@ fn run_start(
     }
 
     if args.json {
-        write_json(output, &payload)?;
+        write_json_pretty(output, &payload)?;
     } else {
         let pid = payload.get("pid").and_then(Value::as_u64).unwrap_or(0);
         let docs = payload
@@ -245,7 +240,7 @@ fn run_status(
     ) {
         Ok(data) => {
             if args.json {
-                write_json(output, &data)?;
+                write_json_pretty(output, &data)?;
             } else {
                 let pid = data.get("pid").and_then(Value::as_u64).unwrap_or(0);
                 let uptime = data.get("uptime_secs").and_then(Value::as_u64).unwrap_or(0);
@@ -275,7 +270,7 @@ fn run_status(
                 "ipc_dir": endpoint.directory().display().to_string(),
             });
             if args.json {
-                write_json(output, &stopped)?;
+                write_json_pretty(output, &stopped)?;
             } else {
                 writeln!(output, "daemon: stopped")
                     .map_err(|e| CliError::io("writing output", e))?;
@@ -307,7 +302,7 @@ fn run_stop(args: &DaemonArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
                 "pid": pid,
             });
             if args.json {
-                write_json(output, &payload)?;
+                write_json_pretty(output, &payload)?;
             } else {
                 writeln!(output, "daemon: stopped (pid {pid})")
                     .map_err(|e| CliError::io("writing output", e))?;
@@ -320,7 +315,7 @@ fn run_stop(args: &DaemonArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
                 "was_running": false,
             });
             if args.json {
-                write_json(output, &payload)?;
+                write_json_pretty(output, &payload)?;
             } else {
                 writeln!(output, "daemon: not running")
                     .map_err(|e| CliError::io("writing output", e))?;

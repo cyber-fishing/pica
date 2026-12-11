@@ -3833,6 +3833,7 @@ dependencies = [
  "keyring",
  "secrecy",
  "security-framework 3.7.0",
+ "semver",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -3937,17 +3938,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pica-release"
-version = "0.1.0"
-dependencies = [
- "semver",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "ureq",
-]
-
-[[package]]
 name = "pica-settings"
 version = "0.1.0"
 dependencies = [
@@ -3995,7 +3985,6 @@ dependencies = [
  "pica-media",
  "pica-pdf",
  "pica-publish",
- "pica-release",
  "pica-settings",
  "pica-sync",
  "pica-workbench",

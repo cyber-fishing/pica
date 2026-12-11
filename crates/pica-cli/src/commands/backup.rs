@@ -5,8 +5,9 @@ use std::io::Write;
 use std::path::Path;
 
 use pica_sync::{
-    BackendConfig, ConflictPolicy, KeyringSyncCredentials, RepoSecrets, SecretSlot,
-    SyncCredentialStore as _, SyncEngine, SyncRepoConfig, open_backend, sha256_hex,
+    BackendConfig, CONFIG_FILE_NAME, ConflictPolicy, KeyringSyncCredentials, RepoSecrets,
+    RestoreFileAction, SecretSlot, SyncCredentialStore as _, SyncEngine, SyncRepoConfig,
+    open_backend, sha256_hex,
 };
 use secrecy::SecretString;
 use serde_json::json;
@@ -14,11 +15,18 @@ use serde_json::json;
 use crate::cli::{BackupAction, BackupArgs, ConflictPolicyArg, OutputFormat};
 use crate::commands::Outcome;
 use crate::error::CliError;
+use crate::output::write_json_pretty;
 
 /// Runs `pica backup <action>`.
 pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
     super::plugins::ensure_plugin_allowed("backup_sync")?;
     let workspace = &args.workspace;
+    let format = if args.json {
+        OutputFormat::Json
+    } else {
+        args.format
+    };
+    let dry_run = args.dry_run;
     match &args.action {
         BackupAction::Init {
             backend,
@@ -33,92 +41,78 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
             root_path,
             encrypted,
         } => {
-            let backend_cfg = match backend.trim().to_ascii_lowercase().as_str() {
-                "local" => {
-                    let target = path
-                        .clone()
-                        .unwrap_or_else(|| pica_sync::default_local_backup_dir(workspace));
-                    BackendConfig::LocalDir { path: target }
-                }
-                "s3" => {
-                    let ep = endpoint.clone().ok_or_else(|| {
-                        CliError::Usage("--endpoint <URL> is required for --backend s3".into())
-                    })?;
-                    let bkt = bucket.clone().ok_or_else(|| {
-                        CliError::Usage("--bucket <NAME> is required for --backend s3".into())
-                    })?;
-                    let ak = access_key.clone().ok_or_else(|| {
-                        CliError::Usage("--access-key <ID> is required for --backend s3".into())
-                    })?;
-                    BackendConfig::S3 {
-                        endpoint: ep,
-                        region: region.clone(),
-                        bucket: bkt,
-                        prefix: prefix.clone(),
-                        access_key_id: ak,
-                        path_style: true,
-                    }
-                }
-                "webdav" => {
-                    let base = url.clone().ok_or_else(|| {
-                        CliError::Usage("--url <URL> is required for --backend webdav".into())
-                    })?;
-                    let user = username.clone().ok_or_else(|| {
-                        CliError::Usage("--username <USER> is required for --backend webdav".into())
-                    })?;
-                    BackendConfig::WebDav {
-                        base_url: base,
-                        username: user,
-                        root_path: root_path.clone(),
-                    }
-                }
-                other => {
-                    return Err(CliError::Usage(format!(
-                        "unsupported --backend '{other}'; choose local, s3, or webdav"
-                    )));
-                }
-            };
+            let backend_cfg = build_backend_config(
+                workspace,
+                backend,
+                path.as_deref(),
+                endpoint.as_deref(),
+                region,
+                bucket.as_deref(),
+                prefix,
+                access_key.as_deref(),
+                url.as_deref(),
+                username.as_deref(),
+                root_path,
+            )?;
             let repo_id = generate_repo_id(workspace, &backend_cfg);
             let cfg = SyncRepoConfig::new(repo_id.clone(), backend_cfg, *encrypted);
             let secrets = load_secrets_env_or_keyring(&repo_id)?;
-            // Persist env secrets to OS Keychain when available (ignore keychain unavailability in headless CI).
-            let kr = KeyringSyncCredentials;
-            if let Some(ref s) = secrets.s3_secret_key {
-                let _ = kr.set(&repo_id, SecretSlot::S3SecretKey, s);
-            }
-            if let Some(ref s) = secrets.webdav_password {
-                let _ = kr.set(&repo_id, SecretSlot::WebDavPassword, s);
-            }
-            if let Some(ref s) = secrets.e2ee_passphrase {
-                let _ = kr.set(&repo_id, SecretSlot::E2eePassphrase, s);
-            }
+            let config_path = workspace.join(CONFIG_FILE_NAME);
+            let config_exists = config_path.exists();
 
+            // Validate backend config & credentials in memory before touching disk or network.
             let store = open_backend(&cfg.backend, &secrets)?;
-            store.test_connection()?;
-            let _ = SyncEngine::open(workspace, &cfg, store.as_ref(), &secrets)?;
-            cfg.save_to_workspace(workspace)?;
+            if cfg.encrypted && secrets.e2ee_passphrase.is_none() {
+                return Err(CliError::Usage(
+                    "encrypted repository requires PICA_SYNC_PASSPHRASE or a keychain passphrase"
+                        .into(),
+                ));
+            }
 
-            match args.format {
-                OutputFormat::Json => {
-                    writeln!(
-                        output,
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
-                            "repo_id": cfg.repo_id,
-                            "backend": cfg.backend.kind_id(),
-                            "target": cfg.backend.display_target(),
-                            "encrypted": cfg.encrypted,
-                        }))?
-                    )
-                    .map_err(|e| CliError::io("write backup init output", e))?;
+            if !dry_run {
+                // Persist env secrets to OS Keychain when available (ignore keychain unavailability in headless CI).
+                let kr = KeyringSyncCredentials;
+                if let Some(ref s) = secrets.s3_secret_key {
+                    let _ = kr.set(&repo_id, SecretSlot::S3SecretKey, s);
                 }
+                if let Some(ref s) = secrets.webdav_password {
+                    let _ = kr.set(&repo_id, SecretSlot::WebDavPassword, s);
+                }
+                if let Some(ref s) = secrets.e2ee_passphrase {
+                    let _ = kr.set(&repo_id, SecretSlot::E2eePassphrase, s);
+                }
+                store.test_connection()?;
+                let _ = SyncEngine::open(workspace, &cfg, store.as_ref(), &secrets)?;
+                cfg.save_to_workspace(workspace)?;
+            }
+
+            match format {
+                OutputFormat::Json => write_json_pretty(
+                    output,
+                    &json!({
+                        "dry_run": dry_run,
+                        "saved": !dry_run,
+                        "config_path": config_path.display().to_string(),
+                        "config_exists": config_exists,
+                        "repo_id": cfg.repo_id,
+                        "backend": cfg.backend.kind_id(),
+                        "target": cfg.backend.display_target(),
+                        "encrypted": cfg.encrypted,
+                    }),
+                )?,
                 OutputFormat::Text => {
+                    let verb = if dry_run {
+                        "Would initialize"
+                    } else {
+                        "Initialized"
+                    };
                     writeln!(
                         output,
-                        "Initialized Pica backup repository ({}, target: {}, encrypted: {})",
+                        "{verb} Pica backup repository ({}, target: {}, encrypted: {}, config: {})",
                         cfg.backend.kind_id(),
                         cfg.backend.display_target(),
                         cfg.encrypted,
+                        config_path.display(),
                     )
                     .map_err(|e| CliError::io("write backup init output", e))?;
                 }
@@ -127,27 +121,23 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
         }
         BackupAction::Status => {
             let (cfg, secrets, backend) = open_configured(workspace)?;
-            let engine = SyncEngine::open(workspace, &cfg, backend.as_ref(), &secrets)?;
+            let engine = SyncEngine::open_readonly(workspace, &cfg, backend.as_ref(), &secrets)?;
             let plan = engine.plan_sync()?;
-            match args.format {
-                OutputFormat::Json => {
-                    writeln!(
-                        output,
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
-                            "backend": cfg.backend.kind_id(),
-                            "target": cfg.backend.display_target(),
-                            "encrypted": cfg.encrypted,
-                            "up_to_date": plan.is_up_to_date(),
-                            "baseline_snapshot_id": plan.baseline_snapshot_id,
-                            "remote_snapshot_id": plan.remote_snapshot_id,
-                            "local_changes": plan.local_change_count(),
-                            "remote_changes": plan.remote_change_count(),
-                            "conflicts": plan.conflicts.len(),
-                        }))?
-                    )
-                    .map_err(|e| CliError::io("write backup status", e))?;
-                }
+            match format {
+                OutputFormat::Json => write_json_pretty(
+                    output,
+                    &json!({
+                        "backend": cfg.backend.kind_id(),
+                        "target": cfg.backend.display_target(),
+                        "encrypted": cfg.encrypted,
+                        "up_to_date": plan.is_up_to_date(),
+                        "baseline_snapshot_id": plan.baseline_snapshot_id,
+                        "remote_snapshot_id": plan.remote_snapshot_id,
+                        "local_changes": plan.local_change_count(),
+                        "remote_changes": plan.remote_change_count(),
+                        "conflicts": plan.conflicts.len(),
+                    }),
+                )?,
                 OutputFormat::Text => {
                     writeln!(
                         output,
@@ -166,25 +156,67 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
         }
         BackupAction::Run { note } => {
             let (cfg, secrets, backend) = open_configured(workspace)?;
+            if dry_run {
+                let engine =
+                    SyncEngine::open_readonly(workspace, &cfg, backend.as_ref(), &secrets)?;
+                let plan = engine.plan_backup()?;
+                match format {
+                    OutputFormat::Json => write_json_pretty(
+                        output,
+                        &json!({
+                            "dry_run": true,
+                            "note": note,
+                            "latest_snapshot_id": plan.latest_snapshot_id,
+                            "unchanged": plan.unchanged,
+                            "would_create_snapshot": plan.would_create_snapshot,
+                            "total_files": plan.total_files,
+                            "blobs_to_upload": plan.blobs_to_upload,
+                            "deduped_blobs": plan.deduped_blobs,
+                            "bytes_to_upload": plan.bytes_to_upload,
+                            "deduped_bytes": plan.deduped_bytes,
+                            "files_to_upload": plan.files_to_upload,
+                        }),
+                    )?,
+                    OutputFormat::Text => {
+                        if plan.unchanged {
+                            writeln!(
+                                output,
+                                "Dry run: backup already up to date ({} files, 0 B to upload)",
+                                plan.total_files
+                            )
+                            .map_err(|e| CliError::io("write backup dry-run report", e))?;
+                        } else {
+                            writeln!(
+                                output,
+                                "Dry run: would create snapshot ({} files, {} blob(s) / {} B to upload, {} deduped / {} B saved)",
+                                plan.total_files,
+                                plan.blobs_to_upload,
+                                plan.bytes_to_upload,
+                                plan.deduped_blobs,
+                                plan.deduped_bytes,
+                            )
+                            .map_err(|e| CliError::io("write backup dry-run report", e))?;
+                        }
+                    }
+                }
+                return Ok(Outcome::Success);
+            }
             let engine = SyncEngine::open(workspace, &cfg, backend.as_ref(), &secrets)?;
             let report = engine.backup(note, |_| {})?;
-            match args.format {
-                OutputFormat::Json => {
-                    writeln!(
-                        output,
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
-                            "snapshot_id": report.snapshot_id,
-                            "unchanged": report.unchanged,
-                            "total_files": report.total_files,
-                            "uploaded_blobs": report.uploaded_blobs,
-                            "deduped_blobs": report.deduped_blobs,
-                            "uploaded_bytes": report.uploaded_bytes,
-                            "deduped_bytes": report.deduped_bytes,
-                        }))?
-                    )
-                    .map_err(|e| CliError::io("write backup report", e))?;
-                }
+            match format {
+                OutputFormat::Json => write_json_pretty(
+                    output,
+                    &json!({
+                        "dry_run": false,
+                        "snapshot_id": report.snapshot_id,
+                        "unchanged": report.unchanged,
+                        "total_files": report.total_files,
+                        "uploaded_blobs": report.uploaded_blobs,
+                        "deduped_blobs": report.deduped_blobs,
+                        "uploaded_bytes": report.uploaded_bytes,
+                        "deduped_bytes": report.deduped_bytes,
+                    }),
+                )?,
                 OutputFormat::Text => {
                     if report.unchanged {
                         writeln!(
@@ -211,31 +243,96 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
             Ok(Outcome::Success)
         }
         BackupAction::Sync { conflicts, note } => {
-            let policy = match conflicts {
-                ConflictPolicyArg::KeepBoth => ConflictPolicy::KeepBoth,
-                ConflictPolicyArg::KeepLocal => ConflictPolicy::KeepLocal,
-                ConflictPolicyArg::TakeRemote => ConflictPolicy::TakeRemote,
+            let (policy, policy_name) = match conflicts {
+                ConflictPolicyArg::KeepBoth => (ConflictPolicy::KeepBoth, "keep-both"),
+                ConflictPolicyArg::KeepLocal => (ConflictPolicy::KeepLocal, "keep-local"),
+                ConflictPolicyArg::TakeRemote => (ConflictPolicy::TakeRemote, "take-remote"),
             };
             let (cfg, secrets, backend) = open_configured(workspace)?;
+            if dry_run {
+                let engine =
+                    SyncEngine::open_readonly(workspace, &cfg, backend.as_ref(), &secrets)?;
+                let plan = engine.plan_sync()?;
+                let mut files_to_download: Vec<&str> = plan
+                    .remote_added
+                    .iter()
+                    .chain(plan.remote_modified.iter())
+                    .map(|e| e.path.as_str())
+                    .collect();
+                let mut files_to_upload: Vec<&str> = plan
+                    .local_added
+                    .iter()
+                    .chain(plan.local_modified.iter())
+                    .map(|e| e.path.as_str())
+                    .collect();
+                let conflict_paths: Vec<&str> =
+                    plan.conflicts.iter().map(|c| c.path.as_str()).collect();
+                for conflict in &plan.conflicts {
+                    match policy {
+                        ConflictPolicy::KeepBoth => {
+                            files_to_download.push(conflict.path.as_str());
+                            files_to_upload.push(conflict.path.as_str());
+                        }
+                        ConflictPolicy::KeepLocal => {
+                            files_to_upload.push(conflict.path.as_str());
+                        }
+                        ConflictPolicy::TakeRemote => {
+                            files_to_download.push(conflict.path.as_str());
+                        }
+                    }
+                }
+                let would_create_snapshot = !plan.is_up_to_date()
+                    && (plan.local_change_count() > 0
+                        || (!plan.conflicts.is_empty() && policy != ConflictPolicy::TakeRemote));
+
+                match format {
+                    OutputFormat::Json => write_json_pretty(
+                        output,
+                        &json!({
+                            "dry_run": true,
+                            "policy": policy_name,
+                            "note": note,
+                            "up_to_date": plan.is_up_to_date(),
+                            "baseline_snapshot_id": plan.baseline_snapshot_id,
+                            "remote_snapshot_id": plan.remote_snapshot_id,
+                            "would_create_snapshot": would_create_snapshot,
+                            "files_to_download": files_to_download,
+                            "files_to_delete_local": plan.remote_deleted,
+                            "files_to_upload": files_to_upload,
+                            "local_deleted": plan.local_deleted,
+                            "conflicts": conflict_paths,
+                        }),
+                    )?,
+                    OutputFormat::Text => {
+                        writeln!(
+                            output,
+                            "Dry run ({policy_name}): download={}, delete_local={}, upload={}, conflicts={}, would_create_snapshot={would_create_snapshot}",
+                            files_to_download.len(),
+                            plan.remote_deleted.len(),
+                            files_to_upload.len(),
+                            conflict_paths.len(),
+                        )
+                        .map_err(|e| CliError::io("write sync dry-run report", e))?;
+                    }
+                }
+                return Ok(Outcome::Success);
+            }
             let engine = SyncEngine::open(workspace, &cfg, backend.as_ref(), &secrets)?;
             let report = engine.sync(policy, note, |_| {})?;
-            match args.format {
-                OutputFormat::Json => {
-                    writeln!(
-                        output,
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
-                            "snapshot_id": report.snapshot_id,
-                            "downloaded_files": report.downloaded_files,
-                            "deleted_local_files": report.deleted_local_files,
-                            "uploaded_blobs": report.uploaded_blobs,
-                            "uploaded_bytes": report.uploaded_bytes,
-                            "deduped_bytes": report.deduped_bytes,
-                            "conflict_copies": report.conflict_copies,
-                        }))?
-                    )
-                    .map_err(|e| CliError::io("write sync report", e))?;
-                }
+            match format {
+                OutputFormat::Json => write_json_pretty(
+                    output,
+                    &json!({
+                        "dry_run": false,
+                        "snapshot_id": report.snapshot_id,
+                        "downloaded_files": report.downloaded_files,
+                        "deleted_local_files": report.deleted_local_files,
+                        "uploaded_blobs": report.uploaded_blobs,
+                        "uploaded_bytes": report.uploaded_bytes,
+                        "deduped_bytes": report.deduped_bytes,
+                        "conflict_copies": report.conflict_copies,
+                    }),
+                )?,
                 OutputFormat::Text => {
                     writeln!(
                         output,
@@ -252,13 +349,10 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
         }
         BackupAction::List => {
             let (cfg, secrets, backend) = open_configured(workspace)?;
-            let engine = SyncEngine::open(workspace, &cfg, backend.as_ref(), &secrets)?;
+            let engine = SyncEngine::open_readonly(workspace, &cfg, backend.as_ref(), &secrets)?;
             let snaps = engine.list_snapshots()?;
-            match args.format {
-                OutputFormat::Json => {
-                    writeln!(output, "{}", serde_json::to_string_pretty(&snaps)?)
-                        .map_err(|e| CliError::io("write snapshot list", e))?;
-                }
+            match format {
+                OutputFormat::Json => write_json_pretty(output, &snaps)?,
                 OutputFormat::Text => {
                     if snaps.is_empty() {
                         writeln!(output, "No snapshots yet.")
@@ -284,21 +378,61 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
         }
         BackupAction::Restore { snapshot_id, file } => {
             let (cfg, secrets, backend) = open_configured(workspace)?;
+            if dry_run {
+                let engine =
+                    SyncEngine::open_readonly(workspace, &cfg, backend.as_ref(), &secrets)?;
+                let plan = engine.plan_restore(snapshot_id, file.as_deref())?;
+                match format {
+                    OutputFormat::Json => write_json_pretty(
+                        output,
+                        &json!({
+                            "dry_run": true,
+                            "snapshot_id": plan.snapshot_id,
+                            "total_files": plan.total_files,
+                            "total_bytes": plan.total_bytes,
+                            "files_to_create": plan.files_to_create,
+                            "files_to_overwrite": plan.files_to_overwrite,
+                            "unchanged_files": plan.unchanged_files,
+                            "files": plan.files,
+                        }),
+                    )?,
+                    OutputFormat::Text => {
+                        writeln!(
+                            output,
+                            "Dry run: would restore {} file(s) ({} B) from snapshot {} (create: {}, overwrite: {}, unchanged: {})",
+                            plan.total_files,
+                            plan.total_bytes,
+                            plan.snapshot_id,
+                            plan.files_to_create.len(),
+                            plan.files_to_overwrite.len(),
+                            plan.unchanged_files.len(),
+                        )
+                        .map_err(|e| CliError::io("write restore dry-run report", e))?;
+                        for entry in &plan.files {
+                            let tag = match entry.action {
+                                RestoreFileAction::Create => "+",
+                                RestoreFileAction::Overwrite => "~",
+                                RestoreFileAction::Unchanged => "=",
+                            };
+                            writeln!(output, "  {tag} {} ({} B)", entry.path, entry.bytes)
+                                .map_err(|e| CliError::io("write restore dry-run report", e))?;
+                        }
+                    }
+                }
+                return Ok(Outcome::Success);
+            }
             let engine = SyncEngine::open(workspace, &cfg, backend.as_ref(), &secrets)?;
             let report = engine.restore(snapshot_id, file.as_deref(), |_| {})?;
-            match args.format {
-                OutputFormat::Json => {
-                    writeln!(
-                        output,
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
-                            "snapshot_id": report.snapshot_id,
-                            "restored_files": report.restored_files,
-                            "restored_bytes": report.restored_bytes,
-                        }))?
-                    )
-                    .map_err(|e| CliError::io("write restore report", e))?;
-                }
+            match format {
+                OutputFormat::Json => write_json_pretty(
+                    output,
+                    &json!({
+                        "dry_run": false,
+                        "snapshot_id": report.snapshot_id,
+                        "restored_files": report.restored_files,
+                        "restored_bytes": report.restored_bytes,
+                    }),
+                )?,
                 OutputFormat::Text => {
                     writeln!(
                         output,
@@ -312,23 +446,51 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
         }
         BackupAction::Gc { keep } => {
             let (cfg, secrets, backend) = open_configured(workspace)?;
-            let engine = SyncEngine::open(workspace, &cfg, backend.as_ref(), &secrets)?;
             let keep_n = keep.unwrap_or(cfg.keep_snapshots);
-            let report = engine.garbage_collect(keep_n)?;
-            match args.format {
-                OutputFormat::Json => {
-                    writeln!(
+            if dry_run {
+                let engine =
+                    SyncEngine::open_readonly(workspace, &cfg, backend.as_ref(), &secrets)?;
+                let plan = engine.plan_garbage_collect(keep_n)?;
+                match format {
+                    OutputFormat::Json => write_json_pretty(
                         output,
-                        "{}",
-                        serde_json::to_string_pretty(&json!({
-                            "pruned_snapshots": report.pruned_snapshots,
-                            "kept_snapshots": report.kept_snapshots,
-                            "deleted_blobs": report.deleted_blobs,
-                            "reclaimed_bytes": report.reclaimed_bytes,
-                        }))?
-                    )
-                    .map_err(|e| CliError::io("write gc report", e))?;
+                        &json!({
+                            "dry_run": true,
+                            "keep_snapshots": plan.keep_snapshots,
+                            "pruned_snapshots": plan.pruned_snapshots,
+                            "pruned_snapshot_ids": plan.pruned_snapshot_ids,
+                            "kept_snapshots": plan.kept_snapshots,
+                            "reclaimable_blobs": plan.reclaimable_blobs,
+                            "reclaimable_bytes": plan.reclaimable_bytes,
+                        }),
+                    )?,
+                    OutputFormat::Text => {
+                        writeln!(
+                            output,
+                            "Dry run: would prune {} snapshot(s), keep {}, delete {} orphan blob(s), reclaim {} B",
+                            plan.pruned_snapshots,
+                            plan.kept_snapshots,
+                            plan.reclaimable_blobs,
+                            plan.reclaimable_bytes,
+                        )
+                        .map_err(|e| CliError::io("write gc dry-run report", e))?;
+                    }
                 }
+                return Ok(Outcome::Success);
+            }
+            let engine = SyncEngine::open(workspace, &cfg, backend.as_ref(), &secrets)?;
+            let report = engine.garbage_collect(keep_n)?;
+            match format {
+                OutputFormat::Json => write_json_pretty(
+                    output,
+                    &json!({
+                        "dry_run": false,
+                        "pruned_snapshots": report.pruned_snapshots,
+                        "kept_snapshots": report.kept_snapshots,
+                        "deleted_blobs": report.deleted_blobs,
+                        "reclaimed_bytes": report.reclaimed_bytes,
+                    }),
+                )?,
                 OutputFormat::Text => {
                     writeln!(
                         output,
@@ -343,6 +505,65 @@ pub fn run(args: &BackupArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
             }
             Ok(Outcome::Success)
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_backend_config(
+    workspace: &Path,
+    backend: &str,
+    path: Option<&Path>,
+    endpoint: Option<&str>,
+    region: &str,
+    bucket: Option<&str>,
+    prefix: &str,
+    access_key: Option<&str>,
+    url: Option<&str>,
+    username: Option<&str>,
+    root_path: &str,
+) -> Result<BackendConfig, CliError> {
+    match backend.trim().to_ascii_lowercase().as_str() {
+        "local" => {
+            let target = path
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| pica_sync::default_local_backup_dir(workspace));
+            Ok(BackendConfig::LocalDir { path: target })
+        }
+        "s3" => {
+            let ep = endpoint.ok_or_else(|| {
+                CliError::Usage("--endpoint <URL> is required for --backend s3".into())
+            })?;
+            let bkt = bucket.ok_or_else(|| {
+                CliError::Usage("--bucket <NAME> is required for --backend s3".into())
+            })?;
+            let ak = access_key.ok_or_else(|| {
+                CliError::Usage("--access-key <ID> is required for --backend s3".into())
+            })?;
+            Ok(BackendConfig::S3 {
+                endpoint: ep.to_owned(),
+                region: region.to_owned(),
+                bucket: bkt.to_owned(),
+                prefix: prefix.to_owned(),
+                access_key_id: ak.to_owned(),
+                path_style: true,
+            })
+        }
+        "webdav" => {
+            let base = url.ok_or_else(|| {
+                CliError::Usage("--url <URL> is required for --backend webdav".into())
+            })?;
+            let user = username.ok_or_else(|| {
+                CliError::Usage("--username <USER> is required for --backend webdav".into())
+            })?;
+            Ok(BackendConfig::WebDav {
+                base_url: base.to_owned(),
+                username: user.to_owned(),
+                root_path: root_path.to_owned(),
+            })
+        }
+        other => Err(CliError::Usage(format!(
+            "unsupported --backend '{other}'; choose local, s3, or webdav"
+        ))),
     }
 }
 

@@ -1,6 +1,6 @@
 # Pica 架构治理记录
 
-> 基线：2026-12-11（`main` 的 `a2e5b4e`，20 个 Workspace Crate，纯 Rune 桌面宿主）。
+> 基线：2026-12-11（`main` 的 `a2e5b4e`，19 个 Workspace Crate，纯 Rune 桌面宿主）。
 
 本文记录 **Pica 代码库的模块所有权、改动入口速查表与编译期/自动化治理机制**，确保团队与 AI 协作时「每份状态只有一个主人、每类改动只落在一个正确的位置」。
 
@@ -42,7 +42,7 @@
 
 ## 3. 自动化治理防线
 
-1. **依赖图红线**：`scripts/check-boundaries.sh`（调用 `scripts/check-workspace-dependencies.py`）对 20 个 Crate 的完整 Cargo 解析图做检查——零 GPUI、零外部 Markdown 解析器、仅 `{pica-desktop, pica-ui}` 链接 Rune、新增 Crate 必须在白名单显式登记。
+1. **依赖图红线**：`scripts/check-boundaries.sh`（调用 `scripts/check-workspace-dependencies.py`）对 19 个 Crate 的完整 Cargo 解析图做检查——零 GPUI、零外部 Markdown 解析器、仅 `{pica-desktop, pica-ui}` 链接 Rune、新增 Crate 必须在白名单显式登记。
 2. **语言安全与静态检查**：Workspace 级 `unsafe_code = "forbid"`、`missing_docs`、`clippy -D warnings`（生产代码禁止 `unwrap` / `expect` / `panic` / `todo` / `dbg!`），并强制通过 `pica-ui --no-default-features`。
 3. **布局零重叠与性能守卫**：`crates/pica-ui/src/layout_audit.rs`（几何零重叠/零越界/对比度）+ `crates/pica-ui/src/perf_tests.rs`（大文档虚拟化节点上限与 `live_only` 零重建）+ `scripts/pica-visual-check.py`（8 场景真实 GPU 截图、像素极性、交通灯零重叠与零空闲重绘）。
 4. **规范与多语言棘轮**：CommonMark 652/652 规范测试（`crates/pica-markdown/tests/spec_html.rs`）与 i18n 全键覆盖校验（`crates/pica-ui/tests/i18n_keys.rs`）。

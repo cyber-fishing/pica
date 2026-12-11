@@ -22,11 +22,16 @@ const USER_AGENT: &str = "Pica";
 /// not compiled in). Proxies come from the environment only when `proxies`
 /// is set.
 pub(crate) fn agent(proxies: bool) -> ureq::Agent {
+    agent_with(TIMEOUT, proxies, USER_AGENT)
+}
+
+/// An agent with a caller-chosen timeout, proxy setting, and User-Agent.
+pub(crate) fn agent_with(timeout: Duration, proxies: bool, user_agent: &str) -> ureq::Agent {
     let mut builder = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
+        .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(0)
-        .user_agent(USER_AGENT);
+        .user_agent(user_agent);
     if !proxies {
         builder = builder.proxy(None);
     }

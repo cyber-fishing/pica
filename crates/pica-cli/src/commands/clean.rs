@@ -9,6 +9,7 @@ use pica_workspace::prune_empty_dirs;
 use crate::cli::{CleanArgs, OutputFormat};
 use crate::commands::Outcome;
 use crate::error::CliError;
+use crate::output::write_json_pretty;
 
 /// Runs `pica clean`.
 pub fn run(args: &CleanArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
@@ -20,10 +21,7 @@ pub fn run(args: &CleanArgs, output: &mut dyn Write) -> Result<Outcome, CliError
         args.format
     };
     match effective_format {
-        OutputFormat::Json => {
-            writeln!(output, "{}", serde_json::to_string_pretty(&report)?)
-                .map_err(|err| CliError::io("write clean output", err))?;
-        }
+        OutputFormat::Json => write_json_pretty(output, &report)?,
         OutputFormat::Text => {
             if report.removed_dirs.is_empty() {
                 writeln!(output, "Workspace is clean — no empty folders found.")

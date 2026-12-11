@@ -4,25 +4,13 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 
-use pica_settings::{PromptTemplate, Settings, SettingsStore};
+use pica_settings::{PromptTemplate, Settings};
 use serde_json::{Value, json};
 
 use crate::cli::{PromptAction, PromptArgs};
-use crate::commands::Outcome;
+use crate::commands::{Outcome, open_settings_store};
 use crate::error::CliError;
-
-fn open_store(config_dir: Option<&Path>) -> SettingsStore {
-    match config_dir {
-        Some(dir) => SettingsStore::load(dir.join("settings.toml")),
-        None => SettingsStore::user(),
-    }
-}
-
-fn write_json(output: &mut dyn Write, value: &Value) -> Result<(), CliError> {
-    serde_json::to_writer_pretty(&mut *output, value)?;
-    writeln!(output).map_err(|source| CliError::io("writing output", source))?;
-    Ok(())
-}
+use crate::output::write_json_pretty;
 
 fn template_summary_json(tpl: &PromptTemplate) -> Value {
     json!({
@@ -181,7 +169,7 @@ fn build_full_prompt(tpl: &PromptTemplate, cheatsheet: &str) -> String {
 
 /// Runs `pica prompt <ACTION>`.
 pub fn run(args: &PromptArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
-    let store = open_store(args.config_dir.as_deref());
+    let store = open_settings_store(args.config_dir.as_deref());
     let settings = store.settings();
     let config_path = store.path().map(|p| p.display().to_string());
 
@@ -194,7 +182,7 @@ pub fn run(args: &PromptArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
                     .iter()
                     .map(template_summary_json)
                     .collect();
-                write_json(
+                write_json_pretty(
                     output,
                     &json!({
                         "config_path": config_path,
@@ -248,7 +236,7 @@ pub fn run(args: &PromptArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
                 if let Some(obj) = tpl_json.as_object_mut() {
                     obj.insert("prompt".to_owned(), json!(tpl.prompt));
                 }
-                write_json(
+                write_json_pretty(
                     output,
                     &json!({
                         "config_path": config_path,

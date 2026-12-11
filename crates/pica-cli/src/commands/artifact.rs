@@ -4,7 +4,6 @@ use std::fs;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 
-use pica_settings::SettingsStore;
 use pica_workspace::{
     ArtifactDiff, ArtifactRecordInput, ArtifactStore, ArtifactValidationIssueKind,
     ArtifactValidationReport, WorkspaceConfig, compute_artifact_diff, inspect_artifact_metadata,
@@ -13,24 +12,12 @@ use pica_workspace::{
 use serde_json::{Value, json};
 
 use crate::cli::{ArtifactAction, ArtifactArgs};
-use crate::commands::Outcome;
 use crate::commands::control::{
     canonical_dir, dispatch_live_only, dispatch_live_or_headless, try_open_with_toast,
 };
+use crate::commands::{Outcome, open_settings_store};
 use crate::error::CliError;
-
-fn open_store(config_dir: Option<&Path>) -> SettingsStore {
-    match config_dir {
-        Some(dir) => SettingsStore::load(dir.join("settings.toml")),
-        None => SettingsStore::user(),
-    }
-}
-
-fn write_json(output: &mut dyn Write, value: &Value) -> Result<(), CliError> {
-    serde_json::to_writer_pretty(&mut *output, value)?;
-    writeln!(output).map_err(|source| CliError::io("writing output", source))?;
-    Ok(())
-}
+use crate::output::write_json_pretty;
 
 fn read_markdown_input(
     file: Option<&Path>,
@@ -165,7 +152,7 @@ fn run_publish(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
-    let settings_store = open_store(args.config_dir.as_deref());
+    let settings_store = open_settings_store(args.config_dir.as_deref());
     let Some(tpl) = settings_store
         .settings()
         .ai_prompts
@@ -250,7 +237,7 @@ fn run_publish(
     );
     if !report.ok {
         if args.conn.json {
-            write_json(
+            write_json_pretty(
                 output,
                 &json!({
                     "ok": false,
@@ -293,7 +280,7 @@ fn run_publish(
     // 2. Dry-run: report exact target path, version, and diff without writing anything.
     if dry_run {
         if args.conn.json {
-            write_json(
+            write_json_pretty(
                 output,
                 &json!({
                     "ok": true,
@@ -365,7 +352,7 @@ fn run_publish(
     if write_data.get("status").and_then(Value::as_str) == Some("pending_review") {
         let proposal_id = write_data.get("proposal_id").and_then(Value::as_u64);
         if args.conn.json {
-            write_json(
+            write_json_pretty(
                 output,
                 &json!({
                     "ok": true,
@@ -420,7 +407,7 @@ fn run_publish(
     };
 
     if args.conn.json {
-        write_json(
+        write_json_pretty(
             output,
             &json!({
                 "ok": true,
@@ -478,7 +465,7 @@ fn run_list(args: &ArtifactArgs, output: &mut dyn Write) -> Result<Outcome, CliE
     let store = ArtifactStore::new(&ws);
     let artifacts = store.list()?;
     if args.conn.json {
-        write_json(
+        write_json_pretty(
             output,
             &json!({
                 "workspace": ws.display().to_string(),
@@ -525,7 +512,7 @@ fn run_open(args: &ArtifactArgs, id: &str, output: &mut dyn Write) -> Result<Out
         }),
     )?;
     if args.conn.json {
-        write_json(
+        write_json_pretty(
             output,
             &json!({
                 "id": record.id,
@@ -558,7 +545,7 @@ fn run_diff(args: &ArtifactArgs, id: &str, output: &mut dyn Write) -> Result<Out
     match diff_opt {
         None => {
             if args.conn.json {
-                write_json(
+                write_json_pretty(
                     output,
                     &json!({
                         "id": record.id,
@@ -579,7 +566,7 @@ fn run_diff(args: &ArtifactArgs, id: &str, output: &mut dyn Write) -> Result<Out
         }
         Some(diff) => {
             if args.conn.json {
-                write_json(
+                write_json_pretty(
                     output,
                     &json!({
                         "id": diff.id,

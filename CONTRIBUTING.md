@@ -24,7 +24,7 @@
 
 ## 3. Workspace 边界红线
 
-Workspace（20 个 Crate）的依赖方向由 [`scripts/check-boundaries.sh`](scripts/check-boundaries.sh) 机械校验（规则详见 [系统架构设计](docs/architecture.zh-CN.md) 与 [核心契约](docs/core-contract.zh-CN.md)）：
+Workspace（19 个 Crate）的依赖方向由 [`scripts/check-boundaries.sh`](scripts/check-boundaries.sh) 机械校验（规则详见 [系统架构设计](docs/architecture.zh-CN.md) 与 [核心契约](docs/core-contract.zh-CN.md)）：
 
 - 整个 Workspace **禁止任何 GPUI 依赖**，且**仅 `pica-ui` 与 `pica-desktop` 允许链接 Rune**。
 - `pica-workbench` 必须保持零 UI 框架依赖，负责纯应用状态、插件门控、任务注册表（含 `TaskActor`）、动作注册表与 i18n；`pica-ui` 只负责事件映射、副作用调度与界面渲染，不复制产品规则。
@@ -45,9 +45,9 @@ Workspace（20 个 Crate）的依赖方向由 [`scripts/check-boundaries.sh`](sc
 | `pica-sync`（本地 / S3 / WebDAV 内容寻址备份） | 内容寻址去重、增量快照与恢复、可选加密与密钥隔离、孤立块 GC、网络/路径失败不损原工作区 |
 | `pica-cli` / `pica-ipc` / `pica-mcp`（CLI 控制面与语义引擎） | Live-first 本地 IPC 与无头自动回退、`--json` 输出、`expected_revision` 冲突拒绝、路径沙箱、`read-only` / `inline-review` / `review-required` / `auto-apply`、多模态按原序阅读与结构化检索 |
 | `pica-workbench`（无 UI 工作台核心） | 纯状态转换、16 个官方插件启停门控（`backup_sync` 默认开启）、`TaskActor` 与任务清理生命周期、i18n 键全覆盖、零 Rune 依赖 |
-| `pica-export` / `pica-publish` / `pica-git` / `pica-github` | CST → Pandoc JSON AST、随包运行时校验与两阶段 PDF、免 Pandoc 便携 Markdown 导出（`--assets-dir`）、静态站缓存与隐藏范围、内部 Git 推送安全与凭据不落盘 |
+| `pica-export` / `pica-publish` / `pica-git` / `pica-github` | CST → Pandoc JSON AST、随包运行时校验与两阶段 PDF、免 Pandoc 便携 Markdown 导出（`--assets-dir`）、静态站缓存与隐藏范围、内部 Git 推送安全与凭据不落盘、稳定版本检查（`pica-github::release`） |
 | `pica-lark`（飞书同步） | fake CLI 参数数组与环境白名单、版本快照、三方合并、原子恢复存储与单事务 Rope 集成 |
-| `pica-pdf` / `pica-media` / `pica-release` | 多页与旋转页几何、内容探测与大小上限、稳定版本检查与三端打包解包冒烟 |
+| `pica-pdf` / `pica-media` | 多页与旋转页几何、内容探测与大小上限、三端打包解包冒烟 |
 | `pica-ui`（Rune 桌面宿主） | 紧凑启动器键盘流与窗口缩放生命周期、已打开文件跳转已有标签/分屏、三层通知粒度与紧凑任务中心、`DocumentStyleSheet` 零重叠审计（`layout_audit`）、无头性能回归（`perf_tests`）、`i18n_keys` 测试、`scripts/pica-visual-check.py` 8 场景 GPU 视觉回归 |
 
 ## 5. 测试与质量门禁

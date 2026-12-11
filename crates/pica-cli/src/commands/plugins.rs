@@ -11,13 +11,13 @@ use pica_settings::{
     workspace_packs_dir,
 };
 use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::cli::{PluginsAction, PluginsArgs};
-use crate::commands::Outcome;
 use crate::commands::control::notify_settings_reloaded;
+use crate::commands::{Outcome, open_settings_store};
 use crate::error::CliError;
-use crate::output::write_line;
+use crate::output::{write_json_pretty, write_line};
 
 /// Static catalog entry mirroring the 16 official built-in plugins in
 /// `pica-workbench::plugins::OFFICIAL_PLUGINS`.
@@ -195,11 +195,14 @@ pub fn ensure_plugin_allowed(plugin_id: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn open_store(config_dir: Option<&Path>) -> SettingsStore {
-    match config_dir {
-        Some(dir) => SettingsStore::load(dir.join("settings.toml")),
-        None => SettingsStore::user(),
+fn default_enabled_for(id: &str) -> bool {
+    if let Some(item) = OFFICIAL_PLUGIN_CATALOG.iter().find(|p| p.id == id) {
+        return item.default_enabled;
     }
+    if let Some(item) = LAYER1_REFERENCE_PLUGINS.iter().find(|p| p.id == id) {
+        return item.default_enabled;
+    }
+    true
 }
 
 fn discover_layer0_packs(
@@ -253,19 +256,13 @@ fn scan_pack_dir(
     }
 }
 
-fn write_json(output: &mut dyn Write, value: &Value) -> Result<(), CliError> {
-    serde_json::to_writer_pretty(&mut *output, value)?;
-    writeln!(output).map_err(|source| CliError::io("writing output", source))?;
-    Ok(())
-}
-
 /// Runs `pica plugins <action>`.
 ///
 /// # Errors
 ///
 /// Returns a settings persistence, validation, or IO error.
 pub fn run(args: &PluginsArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
-    let mut store = open_store(args.config_dir.as_deref());
+    let mut store = open_settings_store(args.settings.config_dir.as_deref());
     match &args.action {
         PluginsAction::List { workspace } => {
             let plugins_cfg = &store.settings().plugins;
@@ -288,7 +285,7 @@ pub fn run(args: &PluginsArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
             }
 
             for (pack, source) in
-                discover_layer0_packs(args.config_dir.as_deref(), workspace.as_deref())
+                discover_layer0_packs(args.settings.config_dir.as_deref(), workspace.as_deref())
             {
                 let explicit = plugins_cfg.explicit_enabled(&pack.id);
                 let enabled = explicit.unwrap_or(true);
@@ -326,12 +323,12 @@ pub fn run(args: &PluginsArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
                 });
             }
 
-            if args.json {
+            if args.settings.json {
                 let payload = json!({
                     "config_path": store.path().map(|p| p.display().to_string()),
                     "plugins": entries,
                 });
-                write_json(output, &payload)?;
+                write_json_pretty(output, &payload)?;
             } else {
                 for entry in &entries {
                     let state = if entry.enabled {
@@ -354,16 +351,18 @@ pub fn run(args: &PluginsArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
             &mut store,
             id,
             true,
-            args.ipc_dir.as_deref(),
-            args.json,
+            args.settings.ipc_dir.as_deref(),
+            args.settings.json,
+            args.settings.dry_run,
             output,
         ),
         PluginsAction::Disable { id } => set_plugin_toggle(
             &mut store,
             id,
             false,
-            args.ipc_dir.as_deref(),
-            args.json,
+            args.settings.ipc_dir.as_deref(),
+            args.settings.json,
+            args.settings.dry_run,
             output,
         ),
     }
@@ -375,6 +374,7 @@ fn set_plugin_toggle(
     enabled: bool,
     ipc_dir: Option<&Path>,
     as_json: bool,
+    dry_run: bool,
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
     let trimmed = id.trim();
@@ -386,24 +386,46 @@ fn set_plugin_toggle(
     {
         return Err(CliError::Usage(format!("invalid plugin id '{id}'")));
     }
+    let previous_explicit = store.settings().plugins.explicit_enabled(trimmed);
+    let previous_enabled = previous_explicit.unwrap_or_else(|| default_enabled_for(trimmed));
     let mut next = store.settings().clone();
     next.plugins.set_enabled(trimmed, enabled);
     let encoded = next
         .to_toml()
         .map_err(|err| CliError::Usage(err.to_string()))?;
-    let _ = store
-        .save(next)
-        .map_err(|err| CliError::Usage(err.to_string()))?;
-    let live_reloaded = notify_settings_reloaded(ipc_dir, &encoded);
+    let (saved, live_reloaded) = if dry_run {
+        (false, false)
+    } else {
+        let _ = store
+            .save(next)
+            .map_err(|err| CliError::Usage(err.to_string()))?;
+        (true, notify_settings_reloaded(ipc_dir, &encoded))
+    };
     if as_json {
-        write_json(
+        write_json_pretty(
             output,
             &json!({
                 "id": trimmed,
+                "previous_enabled": previous_enabled,
+                "previous_explicit": previous_explicit,
                 "enabled": enabled,
+                "changed": previous_enabled != enabled,
+                "dry_run": dry_run,
+                "saved": saved,
                 "config_path": store.path().map(|p| p.display().to_string()),
                 "live_reloaded": live_reloaded,
             }),
+        )?;
+    } else if dry_run {
+        let action = if enabled { "enable" } else { "disable" };
+        let current = if previous_enabled {
+            "enabled"
+        } else {
+            "disabled"
+        };
+        write_line(
+            output,
+            &format!("would {action} plugin {trimmed} (currently {current})"),
         )?;
     } else {
         let verb = if enabled { "enabled" } else { "disabled" };

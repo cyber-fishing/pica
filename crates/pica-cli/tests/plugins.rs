@@ -123,3 +123,93 @@ fn cli_respects_explicit_plugin_disable_and_re_enable_from_settings_toml() {
         "# Messy Heading\n"
     );
 }
+
+#[test]
+fn plugins_enable_and_disable_dry_run_do_not_mutate_settings_toml() {
+    let cfg = tempfile::tempdir().unwrap();
+    let settings_path = cfg.path().join("settings.toml");
+    assert!(!settings_path.exists());
+
+    // 1. Dry-run enabling an official plugin that defaults to disabled (`mermaid`).
+    let enable_dry = run(&[
+        "plugins",
+        "--config-dir",
+        s(cfg.path()),
+        "enable",
+        "mermaid",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(enable_dry.result.unwrap(), Outcome::Success);
+    let enable_v: Value = serde_json::from_str(&enable_dry.stdout).unwrap();
+    assert_eq!(enable_v["id"], "mermaid");
+    assert_eq!(enable_v["previous_enabled"], false);
+    assert_eq!(enable_v["enabled"], true);
+    assert_eq!(enable_v["changed"], true);
+    assert_eq!(enable_v["dry_run"], true);
+    assert_eq!(enable_v["saved"], false);
+    assert_eq!(enable_v["live_reloaded"], false);
+    assert!(
+        !settings_path.exists(),
+        "dry-run must never create settings.toml"
+    );
+
+    // 2. Dry-run disabling a default-enabled plugin (`backup_sync`).
+    let disable_dry = run(&[
+        "plugins",
+        "--config-dir",
+        s(cfg.path()),
+        "--dry-run",
+        "--json",
+        "disable",
+        "backup_sync",
+    ]);
+    assert_eq!(disable_dry.result.unwrap(), Outcome::Success);
+    let disable_v: Value = serde_json::from_str(&disable_dry.stdout).unwrap();
+    assert_eq!(disable_v["id"], "backup_sync");
+    assert_eq!(disable_v["previous_enabled"], true);
+    assert_eq!(disable_v["enabled"], false);
+    assert_eq!(disable_v["changed"], true);
+    assert_eq!(disable_v["dry_run"], true);
+    assert_eq!(disable_v["saved"], false);
+    assert!(
+        !settings_path.exists(),
+        "dry-run disable must never write settings.toml"
+    );
+
+    // 3. Persist one toggle, then verify dry-run does not modify existing settings.toml bytes.
+    let real_enable = run(&[
+        "plugins",
+        "--config-dir",
+        s(cfg.path()),
+        "enable",
+        "mermaid",
+        "--json",
+    ]);
+    assert_eq!(real_enable.result.unwrap(), Outcome::Success);
+    let real_v: Value = serde_json::from_str(&real_enable.stdout).unwrap();
+    assert_eq!(real_v["dry_run"], false);
+    assert_eq!(real_v["saved"], true);
+    let saved_bytes = std::fs::read(&settings_path).unwrap();
+
+    let disable_after = run(&[
+        "plugins",
+        "--config-dir",
+        s(cfg.path()),
+        "disable",
+        "mermaid",
+        "--dry-run",
+        "--json",
+    ]);
+    assert_eq!(disable_after.result.unwrap(), Outcome::Success);
+    let after_v: Value = serde_json::from_str(&disable_after.stdout).unwrap();
+    assert_eq!(after_v["previous_enabled"], true);
+    assert_eq!(after_v["enabled"], false);
+    assert_eq!(after_v["changed"], true);
+    assert_eq!(after_v["saved"], false);
+    assert_eq!(
+        std::fs::read(&settings_path).unwrap(),
+        saved_bytes,
+        "existing settings.toml must stay byte-identical under --dry-run"
+    );
+}
