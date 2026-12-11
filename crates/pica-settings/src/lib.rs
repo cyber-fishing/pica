@@ -9,7 +9,9 @@ mod glossary;
 mod guard;
 mod keybindings;
 mod model;
-/// Layer 0 declarative TOML extension pack schema and validation.
+/// Single-source catalog of official bundled plugins and reference sandbox plugins.
+pub mod official_plugins;
+/// Layer 0 declarative TOML extension pack schema, actions, and discovery.
 pub mod packs;
 mod prompts;
 mod session;
@@ -48,10 +50,21 @@ pub use model::{
     SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, Settings, SettingsSectionModel, ThemeSetting,
     TypographySettings,
 };
+pub use official_plugins::{
+    ContributionPoint, LAYER1_REFERENCE_PLUGINS, OFFICIAL_PLUGINS, PluginCategory,
+    PluginDescriptor, ReferenceSandboxPluginInfo, WorkbenchPanel, action_available,
+    all_plugins_enabled, default_enabled_for_plugin, ids as official_plugin_ids, panel_available,
+    plugin_by_id,
+};
 pub use packs::{
-    LAYER0_ALLOWED_PERMISSIONS, PACK_ALLOWED_EXPORT_FORMATS, PACK_MANIFEST_FILE,
-    PACK_MAX_FILE_BYTES, PackError, PackExportPreset, PackManifest, PackSnippet, PackTemplate,
-    PackThemeOverride, ensure_contained_pack_path, user_packs_dir, workspace_packs_dir,
+    ACTION_MANIFEST_FILE, ActionContext, ActionManifest, DiscoveredPack,
+    LAYER0_ALLOWED_PERMISSIONS, PACK_ACTION_DEFAULT_TIMEOUT_MS, PACK_ACTION_MAX_ARGV,
+    PACK_ACTION_MAX_ENV, PACK_ACTION_MAX_TIMEOUT_MS, PACK_ACTION_MIN_TIMEOUT_MS,
+    PACK_ALLOWED_EXPORT_FORMATS, PACK_MANIFEST_FILE, PACK_MAX_ACTIONS, PACK_MAX_FILE_BYTES,
+    PACK_MAX_PER_DIR, PackAction, PackDiscoveryResult, PackError, PackExportPreset, PackLoadIssue,
+    PackManifest, PackSnippet, PackSource, PackTemplate, PackThemeOverride, WhenPredicate,
+    WorkspaceMode, discover_pack_manifests, ensure_contained_pack_path, user_packs_dir,
+    validate_action_argv, workspace_packs_dir,
 };
 pub use prompts::{
     AiPromptsSettings, PROMPT_TEMPLATE_BODY_MAX_BYTES, PROMPT_TEMPLATE_DESC_MAX_BYTES,
@@ -66,7 +79,7 @@ pub use site_publish::SitePublishRecord;
 pub use state::{AppState, RECENT_LIMIT, RecentEntry, RecentKind, user_state_path};
 pub use store::{
     SettingsChange, SettingsNotice, SettingsNoticeKind, SettingsStore, default_user_config_dir,
-    default_user_data_dir, site_render_cache_dir, user_config_path, user_data_dir,
+    default_user_data_dir, site_render_cache_dir, user_config_path, user_data_dir, write_atomic,
 };
 pub use styles::{
     AccentPalette, BLOCK_BORDER_BOTTOM_MAX, BLOCK_BORDER_LEFT_MAX, BLOCK_FONT_SCALE_MAX,

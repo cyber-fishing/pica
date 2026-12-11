@@ -44,17 +44,57 @@ body = "> Note\n"
     let parsed: Value = serde_json::from_str(&list.stdout).unwrap();
     let plugins = parsed["plugins"].as_array().unwrap();
 
-    let official_count = plugins.iter().filter(|p| p["layer"] == "official").count();
-    assert_eq!(official_count, 16);
+    let official: Vec<&Value> = plugins
+        .iter()
+        .filter(|p| p["layer"] == "official")
+        .collect();
+    assert_eq!(official.len(), pica_settings::OFFICIAL_PLUGINS.len());
+    assert_eq!(official.len(), 16);
+    for (entry, canonical) in official.iter().zip(pica_settings::OFFICIAL_PLUGINS.iter()) {
+        assert_eq!(entry["id"], canonical.id);
+        assert_eq!(entry["category"], canonical.category.slug());
+        assert_eq!(entry["enabled"], canonical.default_enabled);
+        assert_eq!(entry["description"], canonical.cli_description);
+    }
 
+    // External workspace packs MUST default to disabled until opted in.
     let pack = plugins
         .iter()
         .find(|p| p["id"] == "pack.cli-warm")
         .expect("discovered Layer 0 pack");
     assert_eq!(pack["layer"], "layer0-pack");
-    assert_eq!(pack["enabled"], true);
+    assert_eq!(pack["enabled"], false);
     assert_eq!(pack["source"], "workspace");
-    assert!(pack["memory_bytes"].as_u64().unwrap() > 0);
+    assert_eq!(pack["memory_bytes"].as_u64().unwrap(), 0);
+
+    // Explicitly enabling the discovered pack activates it and reports non-zero memory.
+    let enable_pack = run(&[
+        "plugins",
+        "--config-dir",
+        s(cfg.path()),
+        "enable",
+        "pack.cli-warm",
+    ]);
+    assert_eq!(enable_pack.result.unwrap(), Outcome::Success);
+    let list_after = run(&[
+        "plugins",
+        "--config-dir",
+        s(cfg.path()),
+        "--json",
+        "list",
+        "--workspace",
+        s(ws.path()),
+    ]);
+    assert_eq!(list_after.result.unwrap(), Outcome::Success);
+    let parsed_after: Value = serde_json::from_str(&list_after.stdout).unwrap();
+    let enabled_pack = parsed_after["plugins"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["id"] == "pack.cli-warm")
+        .expect("enabled Layer 0 pack");
+    assert_eq!(enabled_pack["enabled"], true);
+    assert!(enabled_pack["memory_bytes"].as_u64().unwrap() > 0);
 
     assert!(
         plugins

@@ -288,7 +288,12 @@ fn io(action: &'static str, path: &Path, source: std::io::Error) -> SettingsErro
 
 /// Writes a temporary sibling, flushes it, then atomically renames it over the
 /// destination. Tempfile's drop removes the sibling on every failure path.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
+///
+/// # Errors
+///
+/// Returns [`SettingsError::Io`] if creating the parent directory, writing,
+/// syncing, or atomically replacing `path` fails.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), SettingsError> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(directory)
         .map_err(|error| io("create the settings directory for", directory, error))?;

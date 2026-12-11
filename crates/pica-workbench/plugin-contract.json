@@ -1,0 +1,561 @@
+{
+  "schema_version": 1,
+  "contract_name": "pica-plugin-contract",
+  "budgets": {
+    "slice_ms": 50,
+    "thread_cpu_timeout_ms": 100,
+    "max_heap_bytes": 4194304,
+    "max_output_bytes": 131072,
+    "max_print_bytes": 2097152,
+    "payload_max_depth": 16,
+    "payload_max_nodes": 4096,
+    "payload_max_bytes": 262144,
+    "dormant_queue_max_bytes": 65536,
+    "max_consecutive_failures": 3
+  },
+  "backends": [
+    "builtin",
+    "psychoscript",
+    "wasmi"
+  ],
+  "primitives": [
+    {
+      "name": "__pica",
+      "signature": "__pica(op: PicaOp, argsJson: string): string",
+      "description": "Dispatches a validated semantic operation against Pica's host runtime and returns a JSON-encoded response envelope."
+    },
+    {
+      "name": "__print",
+      "signature": "__print(message: string): void",
+      "description": "Appends a rate-limited diagnostic log line capped at max_print_bytes (2 MiB) per invocation."
+    },
+    {
+      "name": "__guide",
+      "signature": "__guide(): string",
+      "description": "Returns a compact JSON description of contract operations, permissions, and resource budgets."
+    }
+  ],
+  "manifest_fields": [
+    {
+      "name": "id",
+      "field_type": "string",
+      "required": true,
+      "description": "Stable reverse-DNS plugin identifier (lowercase ASCII, digits, '.', '_', '-')."
+    },
+    {
+      "name": "name",
+      "field_type": "string",
+      "required": true,
+      "description": "Human-readable display name shown in Settings and approval cards."
+    },
+    {
+      "name": "version",
+      "field_type": "string",
+      "required": true,
+      "description": "Semantic version string (e.g. '1.0.0')."
+    },
+    {
+      "name": "description",
+      "field_type": "string",
+      "required": false,
+      "description": "Short self-declared summary displayed separately from host-verified facts."
+    },
+    {
+      "name": "layer",
+      "field_type": "u8",
+      "required": true,
+      "description": "Architecture layer: 0 for declarative packs/actions, 1 for sandboxed scripts/panels, 2 for external bridges."
+    },
+    {
+      "name": "backend",
+      "field_type": "PluginBackendKind",
+      "required": false,
+      "description": "Execution backend ('psychoscript', 'wasmi', or 'builtin')."
+    },
+    {
+      "name": "entry",
+      "field_type": "string",
+      "required": false,
+      "description": "Relative path to the plugin entry script or module inside the plugin root (e.g. 'init.js')."
+    },
+    {
+      "name": "bytecode",
+      "field_type": "string",
+      "required": false,
+      "description": "Optional relative path to precompiled PsychoScript bytecode ('.psbc')."
+    },
+    {
+      "name": "permissions",
+      "field_type": "string[]",
+      "required": false,
+      "description": "Requested capability IDs from the contract permission table."
+    },
+    {
+      "name": "events",
+      "field_type": "string[]",
+      "required": false,
+      "description": "Subscribed host event IDs buffered while the VM is dormant."
+    },
+    {
+      "name": "slots",
+      "field_type": "string[]",
+      "required": false,
+      "description": "Declared UI contribution slot IDs."
+    },
+    {
+      "name": "fenced_languages",
+      "field_type": "string[]",
+      "required": false,
+      "description": "Custom fenced code block info strings rendered by this plugin."
+    },
+    {
+      "name": "allowed_domains",
+      "field_type": "string[]",
+      "required": false,
+      "description": "Outbound HTTPS host allowlist requiring user content-hash approval."
+    },
+    {
+      "name": "allowed_dirs",
+      "field_type": "string[]",
+      "required": false,
+      "description": "Filesystem directory scopes requiring user content-hash approval."
+    },
+    {
+      "name": "allowed_commands",
+      "field_type": "string[]",
+      "required": false,
+      "description": "Direct external binary allowlist requiring user content-hash approval."
+    },
+    {
+      "name": "secrets",
+      "field_type": "string[]",
+      "required": false,
+      "description": "Named secret slots injected solely by the host {{secret:name}} proxy."
+    }
+  ],
+  "permissions": [
+    {
+      "id": "doc.read",
+      "risk": "low",
+      "requires_content_hash_trust": false,
+      "description": "Read immutable snapshots, CST outline, frontmatter, backlinks, and diagnostics of workspace documents."
+    },
+    {
+      "id": "workspace.read",
+      "risk": "low",
+      "requires_content_hash_trust": false,
+      "description": "List files, search workspace Markdown, and inspect workspace tags."
+    },
+    {
+      "id": "ui.panel",
+      "risk": "low",
+      "requires_content_hash_trust": false,
+      "description": "Render a native Rune UI sidebar panel via whitelisted @rune/ui components."
+    },
+    {
+      "id": "ui.fenced_block",
+      "risk": "low",
+      "requires_content_hash_trust": false,
+      "description": "Render declared fenced code blocks into native Rune UI cards."
+    },
+    {
+      "id": "ui.status_bar",
+      "risk": "low",
+      "requires_content_hash_trust": false,
+      "description": "Contribute a compact read-only item to the workbench status bar."
+    },
+    {
+      "id": "ui.command",
+      "risk": "low",
+      "requires_content_hash_trust": false,
+      "description": "Register commands in the workbench command palette."
+    },
+    {
+      "id": "storage.kv",
+      "risk": "low",
+      "requires_content_hash_trust": false,
+      "description": "Read and write private plugin-scoped key-value data managed by the host."
+    },
+    {
+      "id": "events.subscribe",
+      "risk": "medium",
+      "requires_content_hash_trust": false,
+      "description": "Receive lifecycle and document events through the bounded dormant queue."
+    },
+    {
+      "id": "doc.propose_edit",
+      "risk": "medium",
+      "requires_content_hash_trust": false,
+      "description": "Emit revision-checked TransactionOrigin::Plugin edit proposals for user review."
+    },
+    {
+      "id": "doc.write_tx",
+      "risk": "medium",
+      "requires_content_hash_trust": false,
+      "description": "Stage multi-edit document mutations wrapped in a single atomic undo transaction with dry_run support."
+    },
+    {
+      "id": "fs.read_dir",
+      "risk": "high",
+      "requires_content_hash_trust": true,
+      "description": "Read files inside user-approved local directories bound to the plugin script SHA-256 hash."
+    },
+    {
+      "id": "fs.write_dir",
+      "risk": "high",
+      "requires_content_hash_trust": true,
+      "description": "Write files inside user-approved local directories bound to the plugin script SHA-256 hash."
+    },
+    {
+      "id": "net.http",
+      "risk": "high",
+      "requires_content_hash_trust": true,
+      "description": "Issue host-proxied HTTPS requests exclusively to user-approved domains bound to the script SHA-256 hash."
+    },
+    {
+      "id": "process.exec",
+      "risk": "high",
+      "requires_content_hash_trust": true,
+      "description": "Execute user-approved direct-argv external binaries bound to the script SHA-256 hash."
+    },
+    {
+      "id": "secrets.proxy",
+      "risk": "high",
+      "requires_content_hash_trust": true,
+      "description": "Inject {{secret:name}} placeholders on approved HTTPS hosts without exposing plaintext secrets to plugin memory."
+    }
+  ],
+  "operations": [
+    {
+      "id": "doc.read",
+      "required_permission": "doc.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ path: string; section_slug?: string; block_ref?: string; line_range?: { start: number; end: number } }",
+      "result_ts": "{ path: string; revision: number; text: string }",
+      "description": "Read document text by whole file, section slug, block ref, or line range."
+    },
+    {
+      "id": "doc.outline",
+      "required_permission": "doc.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ path: string }",
+      "result_ts": "{ path: string; headings: Array<{ level: number; text: string; slug: string; block_ref: string }> }",
+      "description": "Read document headings and indexed CST block fingerprints."
+    },
+    {
+      "id": "doc.frontmatter",
+      "required_permission": "doc.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ path: string }",
+      "result_ts": "{ path: string; frontmatter: Record<string, unknown> | null }",
+      "description": "Read parsed YAML/TOML document frontmatter."
+    },
+    {
+      "id": "doc.diagnostics",
+      "required_permission": "doc.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ path: string }",
+      "result_ts": "{ path: string; diagnostics: Array<{ code: string; severity: string; message: string }> }",
+      "description": "List CST structural, semantic, and lint diagnostics for a document."
+    },
+    {
+      "id": "doc.backlinks",
+      "required_permission": "doc.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ path: string }",
+      "result_ts": "{ path: string; incoming: string[]; outgoing: string[] }",
+      "description": "List incoming and outgoing Markdown links for a document."
+    },
+    {
+      "id": "doc.ast",
+      "required_permission": "doc.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ path: string }",
+      "result_ts": "{ path: string; blocks: unknown[] }",
+      "description": "Read structured AST blocks generated from Pica's single CST."
+    },
+    {
+      "id": "workspace.list",
+      "required_permission": "workspace.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ dir?: string }",
+      "result_ts": "{ entries: Array<{ path: string; is_dir: boolean }> }",
+      "description": "List workspace files and subdirectories."
+    },
+    {
+      "id": "workspace.search",
+      "required_permission": "workspace.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ query: string; regex?: boolean; case_sensitive?: boolean; limit?: number }",
+      "result_ts": "{ matches: Array<{ path: string; line: number; preview: string }> }",
+      "description": "Search workspace Markdown files with line previews."
+    },
+    {
+      "id": "workspace.tags",
+      "required_permission": "workspace.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ prefix?: string; limit?: number }",
+      "result_ts": "{ tags: Array<{ tag: string; count: number }> }",
+      "description": "List workspace frontmatter and inline #tags with counts."
+    },
+    {
+      "id": "editor.get_context",
+      "required_permission": "doc.read",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "Record<string, never>",
+      "result_ts": "{ path: string | null; revision: number | null; has_selection: boolean; read_only: boolean }",
+      "description": "Read active editor document path, revision, selection flag, and read-only status."
+    },
+    {
+      "id": "doc.propose_edit",
+      "required_permission": "doc.propose_edit",
+      "mutating": true,
+      "supports_dry_run": true,
+      "args_ts": "{ path: string; expected_revision: number; summary: string; edits: Array<{ start: number; end: number; replacement: string }>; dry_run?: boolean }",
+      "result_ts": "{ accepted: boolean; edit_count: number; dry_run: boolean; preview_text?: string }",
+      "description": "Propose revision-checked edits wrapped as one atomic TransactionOrigin::Plugin undo step."
+    },
+    {
+      "id": "doc.apply_edits",
+      "required_permission": "doc.write_tx",
+      "mutating": true,
+      "supports_dry_run": true,
+      "args_ts": "{ path: string; expected_revision: number; edits: Array<{ block_ref?: string; start?: number; end?: number; replacement: string }>; dry_run?: boolean }",
+      "result_ts": "{ applied: boolean; edit_count: number; dry_run: boolean; preview_text?: string }",
+      "description": "Stage atomic CST/byte edits in the active plugin transaction with automatic rollback on error."
+    },
+    {
+      "id": "doc.edit_section",
+      "required_permission": "doc.write_tx",
+      "mutating": true,
+      "supports_dry_run": true,
+      "args_ts": "{ path: string; expected_revision: number; section_slug?: string; block_ref?: string; mode: 'replace' | 'append' | 'prepend' | 'insert_after'; markdown: string; dry_run?: boolean }",
+      "result_ts": "{ applied: boolean; dry_run: boolean; preview_text?: string }",
+      "description": "Replace, append, prepend, or insert after a heading section atomically."
+    },
+    {
+      "id": "doc.update_frontmatter",
+      "required_permission": "doc.write_tx",
+      "mutating": true,
+      "supports_dry_run": true,
+      "args_ts": "{ path: string; expected_revision: number; patch?: Record<string, unknown>; remove_keys?: string[]; dry_run?: boolean }",
+      "result_ts": "{ applied: boolean; dry_run: boolean; preview_text?: string }",
+      "description": "Patch or remove YAML/TOML frontmatter keys within the plugin undo transaction."
+    },
+    {
+      "id": "doc.apply_lint_fixes",
+      "required_permission": "doc.write_tx",
+      "mutating": true,
+      "supports_dry_run": true,
+      "args_ts": "{ path: string; expected_revision: number; dry_run?: boolean }",
+      "result_ts": "{ applied: boolean; fix_count: number; dry_run: boolean }",
+      "description": "Apply all safe VML lint fixes to a document atomically."
+    },
+    {
+      "id": "kv.get",
+      "required_permission": "storage.kv",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ key: string }",
+      "result_ts": "{ key: string; value: string | null }",
+      "description": "Read a plugin-private key-value entry from host storage."
+    },
+    {
+      "id": "kv.set",
+      "required_permission": "storage.kv",
+      "mutating": true,
+      "supports_dry_run": false,
+      "args_ts": "{ key: string; value: string | null }",
+      "result_ts": "{ stored: boolean }",
+      "description": "Write or delete a plugin-private key-value entry in host storage."
+    },
+    {
+      "id": "http.request",
+      "required_permission": "net.http",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; url: string; headers?: Record<string, string>; body?: string }",
+      "result_ts": "{ status: number; body: string; headers: Record<string, string> }",
+      "description": "Perform an HTTPS request through the host domain-allowlist and {{secret:name}} proxy."
+    },
+    {
+      "id": "ui.render",
+      "required_permission": "ui.panel",
+      "mutating": false,
+      "supports_dry_run": false,
+      "args_ts": "{ slot: PicaUiSlot; tree: PicaUiElement }",
+      "result_ts": "{ accepted: boolean }",
+      "description": "Submit a whitelisted declarative native Rune UI tree for a declared slot."
+    }
+  ],
+  "events": [
+    {
+      "id": "document.opened",
+      "payload_ts": "{ path: string; revision: number }",
+      "description": "Fired after a document tab opens in the workbench."
+    },
+    {
+      "id": "document.changed",
+      "payload_ts": "{ path: string; revision: number }",
+      "description": "Fired after a document transaction commits."
+    },
+    {
+      "id": "document.saved",
+      "payload_ts": "{ path: string; revision: number }",
+      "description": "Fired after a document atomically saves to disk."
+    },
+    {
+      "id": "selection.changed",
+      "payload_ts": "{ path: string; has_selection: boolean }",
+      "description": "Fired when the active editor selection changes."
+    },
+    {
+      "id": "workspace.changed",
+      "payload_ts": "{ workspace_root: string | null }",
+      "description": "Fired when the active workspace changes or refreshes."
+    },
+    {
+      "id": "command.invoked",
+      "payload_ts": "{ command_id: string; path: string | null }",
+      "description": "Fired when the user triggers a plugin-registered command."
+    },
+    {
+      "id": "action.invoked",
+      "payload_ts": "{ action: string; path: string | null; revision: number | null }",
+      "description": "Fired when the user clicks a declarative plugin UI button."
+    },
+    {
+      "id": "plugin.hot_reloaded",
+      "payload_ts": "{ plugin_id: string; content_hash: string }",
+      "description": "Fired in development hot-reload mode after a plugin bundle reloads."
+    }
+  ],
+  "ui_slots": [
+    {
+      "id": "sidebar.panel",
+      "required_permission": "ui.panel",
+      "description": "Workbench sidebar dock panel rendered natively with Rune."
+    },
+    {
+      "id": "fenced.block",
+      "required_permission": "ui.fenced_block",
+      "description": "Inline fenced code block card rendered inside Live Preview."
+    },
+    {
+      "id": "status.item",
+      "required_permission": "ui.status_bar",
+      "description": "Compact status bar readout item."
+    },
+    {
+      "id": "command.palette",
+      "required_permission": "ui.command",
+      "description": "Command palette action registration."
+    },
+    {
+      "id": "editor.card",
+      "required_permission": "ui.panel",
+      "description": "Contextual read-only card displayed beside the active document."
+    },
+    {
+      "id": "settings.card",
+      "required_permission": "ui.panel",
+      "description": "Inline plugin configuration card inside Settings -> Plugins."
+    }
+  ],
+  "ui_components": [
+    {
+      "name": "Card",
+      "interactive": false,
+      "props_ts": "{ title: string; subtitle?: string; badge?: string; tone?: PicaUiTone; children?: PicaUiElement[] }",
+      "description": "Themed surface card container with optional header badge."
+    },
+    {
+      "name": "Col",
+      "interactive": false,
+      "props_ts": "{ gap?: number; children?: PicaUiElement[] }",
+      "description": "Vertical flex container."
+    },
+    {
+      "name": "Row",
+      "interactive": false,
+      "props_ts": "{ gap?: number; children?: PicaUiElement[] }",
+      "description": "Horizontal flex container."
+    },
+    {
+      "name": "List",
+      "interactive": false,
+      "props_ts": "{ items: PicaUiElement[] }",
+      "description": "Vertical list container."
+    },
+    {
+      "name": "Text",
+      "interactive": false,
+      "props_ts": "{ content: string; tone?: PicaUiTone; bold?: boolean }",
+      "description": "Native themed text span."
+    },
+    {
+      "name": "Badge",
+      "interactive": false,
+      "props_ts": "{ label: string; tone?: PicaUiTone }",
+      "description": "Compact pill badge."
+    },
+    {
+      "name": "KeyValue",
+      "interactive": false,
+      "props_ts": "{ key: string; value: string; tone?: PicaUiTone }",
+      "description": "Key-value metric row."
+    },
+    {
+      "name": "Button",
+      "interactive": true,
+      "props_ts": "{ id: string; label: string; action: string; tone?: PicaUiTone }",
+      "description": "Host-dispatched declarative button."
+    },
+    {
+      "name": "Input",
+      "interactive": true,
+      "props_ts": "{ id: string; placeholder?: string; value?: string }",
+      "description": "Host-owned text input preserving cursor and undo state across hot reloads."
+    },
+    {
+      "name": "Toggle",
+      "interactive": true,
+      "props_ts": "{ id: string; label: string; checked: boolean; action: string }",
+      "description": "Host-dispatched boolean toggle switch."
+    },
+    {
+      "name": "Progress",
+      "interactive": false,
+      "props_ts": "{ value?: number; message?: string }",
+      "description": "Determinate or indeterminate progress bar."
+    },
+    {
+      "name": "Divider",
+      "interactive": false,
+      "props_ts": "Record<string, never>",
+      "description": "Hairline horizontal rule."
+    },
+    {
+      "name": "MarkdownFragment",
+      "interactive": false,
+      "props_ts": "{ markdown: string }",
+      "description": "Lightweight Markdown snippet rendered via Pica's native CST styling."
+    },
+    {
+      "name": "Svg",
+      "interactive": false,
+      "props_ts": "{ width: number; height: number; markup: string }",
+      "description": "Sanitized static vector SVG markup (scripts and event handlers forbidden)."
+    }
+  ]
+}

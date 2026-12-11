@@ -446,3 +446,276 @@ standalone = true
         card_m.memory_bytes,
     );
 }
+
+struct MockDormantBackend {
+    kind: PluginBackendKind,
+    id: &'static str,
+    warm: AtomicBool,
+    wake_count: AtomicU64,
+    reclaim_count: AtomicU64,
+}
+
+impl MockDormantBackend {
+    fn new(kind: PluginBackendKind, id: &'static str) -> Self {
+        Self {
+            kind,
+            id,
+            warm: AtomicBool::new(false),
+            wake_count: AtomicU64::new(0),
+            reclaim_count: AtomicU64::new(0),
+        }
+    }
+}
+
+impl PluginBackend for MockDormantBackend {
+    fn kind(&self) -> PluginBackendKind {
+        self.kind
+    }
+
+    fn manifest(&self) -> SandboxPluginManifest {
+        SandboxPluginManifest {
+            id: self.id.to_owned(),
+            name: "Mock Dormant Backend".to_owned(),
+            version: "1.0.0".to_owned(),
+            description: "Tests dormant lifecycle, lazy wake, and dry_run options.".to_owned(),
+            layer: 1,
+            fenced_languages: vec!["mock-ps".to_owned()],
+            panel_title: None,
+            permissions: vec!["doc.read".to_owned(), "doc.write_tx".to_owned()],
+            limits: ExecutionLimits::default(),
+        }
+    }
+
+    fn is_warm(&self) -> bool {
+        self.warm.load(Ordering::Acquire)
+    }
+
+    fn wake(&self) -> Result<(), SandboxAbort> {
+        self.warm.store(true, Ordering::Release);
+        self.wake_count.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn reclaim(&self) {
+        self.warm.store(false, Ordering::Release);
+        self.reclaim_count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn invoke_backend(
+        &self,
+        _request: &PluginRequest,
+        options: &TransactionalExecutionOptions,
+        ctx: &SandboxContext,
+    ) -> Result<PluginResponse, SandboxAbort> {
+        ctx.consume_fuel(10)?;
+        let label = if options.dry_run { "dry-run" } else { "commit" };
+        Ok(PluginResponse {
+            ui: Some(PluginUiNode::Text {
+                content: format!("{}:{label}", self.kind.slug()),
+                tone: UiTone::Accent,
+                bold: false,
+            }),
+            proposals: Vec::new(),
+            memory_bytes: 8192,
+        })
+    }
+}
+
+#[test]
+fn dormant_backend_wakes_lazily_buffers_events_within_cap_and_reclaims_on_idle() {
+    let ps_backend = Arc::new(MockDormantBackend::new(
+        PluginBackendKind::Psychoscript,
+        "ext.mock-psychoscript",
+    ));
+    let wasmi_backend = Arc::new(MockDormantBackend::new(
+        PluginBackendKind::Wasmi,
+        "ext.mock-wasmi",
+    ));
+
+    let mut host = PluginHost::new();
+    let summary = host.register_dormant_backend(Arc::clone(&ps_backend) as Arc<dyn PluginBackend>);
+    assert_eq!(summary.metrics.memory_bytes, 0);
+    assert_eq!(
+        host.lifecycle_state("ext.mock-psychoscript"),
+        Some(&DormantLifecycleState::Dormant)
+    );
+    assert_eq!(
+        host.backend_kind("ext.mock-psychoscript"),
+        Some(PluginBackendKind::Psychoscript)
+    );
+    assert!(!ps_backend.is_warm());
+    assert_eq!(ps_backend.wake_count.load(Ordering::Relaxed), 0);
+
+    // Register reserved Wasmi slot as well.
+    let _ = host.register_dormant_backend(Arc::clone(&wasmi_backend) as Arc<dyn PluginBackend>);
+    assert_eq!(
+        host.backend_kind("ext.mock-wasmi"),
+        Some(PluginBackendKind::Wasmi)
+    );
+    assert_eq!(host.total_memory_bytes(), 0);
+
+    // Queue events while dormant without waking VM.
+    assert!(host.enqueue_dormant_event(
+        "ext.mock-psychoscript",
+        "document.opened",
+        r#"{"path":"note.md","revision":1}"#,
+    ));
+    assert!(!ps_backend.is_warm());
+    // Oversized dormant event (> 64 KiB) is dropped cleanly.
+    let huge = "a".repeat(crate::plugin_contract::DORMANT_QUEUE_MAX_BYTES + 16);
+    assert!(!host.enqueue_dormant_event("ext.mock-psychoscript", "document.changed", huge));
+
+    let drained = host.drain_dormant_events("ext.mock-psychoscript");
+    assert_eq!(drained.len(), 1);
+    assert_eq!(drained[0].event, "document.opened");
+
+    // First invocation wakes lazily and honors TransactionalExecutionOptions.
+    let res = host
+        .invoke_with_options(
+            "ext.mock-psychoscript",
+            PluginRequest::RenderFencedBlock {
+                language: "mock-ps".to_owned(),
+                body: "hello".to_owned(),
+            },
+            TransactionalExecutionOptions {
+                dry_run: true,
+                undo_group_label: Some("Preview".to_owned()),
+                expected_revision: Some(Revision::new(1)),
+            },
+        )
+        .unwrap();
+    assert!(ps_backend.is_warm());
+    assert_eq!(ps_backend.wake_count.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        host.lifecycle_state("ext.mock-psychoscript"),
+        Some(&DormantLifecycleState::Active)
+    );
+    assert!(matches!(
+        res.ui,
+        Some(PluginUiNode::Text { ref content, .. }) if content == "psychoscript:dry-run"
+    ));
+
+    // Reclaim idle resets memory to 0 and returns to IdleReclaimed.
+    assert!(host.reclaim_idle("ext.mock-psychoscript"));
+    assert!(!ps_backend.is_warm());
+    assert_eq!(ps_backend.reclaim_count.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        host.lifecycle_state("ext.mock-psychoscript"),
+        Some(&DormantLifecycleState::IdleReclaimed)
+    );
+    assert_eq!(
+        host.metrics("ext.mock-psychoscript").unwrap().memory_bytes,
+        0
+    );
+}
+
+#[test]
+fn transaction_batch_supports_dry_run_single_atomic_undo_and_full_rollback() {
+    let original = Rope::from("Hello world\nSecond line\n");
+    let rev = Revision::new(4);
+
+    let proposals = vec![
+        PluginEditProposal {
+            plugin_id: "ext.batch".to_owned(),
+            base_revision: rev,
+            summary: "Update greeting".to_owned(),
+            edits: vec![TextEdit::replace(
+                BufferOffset::new(0)..BufferOffset::new(5),
+                "Hi",
+            )],
+        },
+        PluginEditProposal {
+            plugin_id: "ext.batch".to_owned(),
+            base_revision: rev,
+            summary: "Update second line".to_owned(),
+            edits: vec![TextEdit::replace(
+                BufferOffset::new(12)..BufferOffset::new(18),
+                "2nd",
+            )],
+        },
+    ];
+
+    let batch = PluginTransactionBatch::from_proposals(
+        "ext.batch",
+        rev,
+        Some("Plugin batch".to_owned()),
+        &proposals,
+    )
+    .unwrap();
+
+    // 1. dry_run previews combined edits without mutating original Rope or emitting a committed tx.
+    let preview = batch.preview_dry_run(&original, rev).unwrap();
+    assert!(preview.dry_run);
+    assert_eq!(preview.edit_count, 2);
+    assert!(preview.transaction.is_none());
+    assert_eq!(preview.resulting_text, "Hi world\n2nd line\n");
+    assert_eq!(original.to_string(), "Hello world\nSecond line\n");
+
+    // 2. commit_or_rollback merges both proposals into ONE atomic TransactionOrigin::Plugin boundary.
+    let (updated, committed) = batch.commit_or_rollback(&original, rev).unwrap();
+    assert!(!committed.dry_run);
+    assert_eq!(updated.to_string(), "Hi world\n2nd line\n");
+    let tx = committed.transaction.expect("atomic transaction");
+    assert_eq!(tx.undo_policy, UndoPolicy::Boundary);
+    assert_eq!(
+        tx.origin,
+        TransactionOrigin::Plugin {
+            plugin_id: "ext.batch".to_owned(),
+        }
+    );
+
+    // 3. Stale revision rejects and rolls back without touching original Rope.
+    assert!(matches!(
+        batch.commit_or_rollback(&original, Revision::new(5)),
+        Err(PluginHostError::StaleRevision { .. })
+    ));
+
+    // 4. Overlapping edits in a batch fail atomically (no partial mutation).
+    let bad_batch = PluginTransactionBatch {
+        plugin_id: "ext.batch".to_owned(),
+        base_revision: rev,
+        undo_group_label: None,
+        edits: vec![
+            TextEdit::replace(BufferOffset::new(0)..BufferOffset::new(6), "A"),
+            TextEdit::replace(BufferOffset::new(4)..BufferOffset::new(10), "B"),
+        ],
+    };
+    assert!(matches!(
+        bad_batch.commit_or_rollback(&original, rev),
+        Err(PluginHostError::ExecutionFailed { .. })
+    ));
+}
+
+#[test]
+fn payload_budget_rejects_excessive_depth_nodes_and_bytes() {
+    let deep = format!("{}{}", "[".repeat(17), "]".repeat(17));
+    assert!(matches!(
+        validate_default_payload_budget(&deep),
+        Err(PayloadBudgetError::DepthExceeded { limit: 16 })
+    ));
+
+    let too_many_nodes = format!(
+        "[{}]",
+        std::iter::repeat_n("0", 4096).collect::<Vec<_>>().join(",")
+    );
+    assert!(matches!(
+        validate_default_payload_budget(&too_many_nodes),
+        Err(PayloadBudgetError::NodesExceeded { limit: 4096 })
+    ));
+
+    let oversized = format!(
+        "\"{}\"",
+        "x".repeat(crate::plugin_contract::PAYLOAD_MAX_BYTES + 1)
+    );
+    assert!(matches!(
+        validate_default_payload_budget(&oversized),
+        Err(PayloadBudgetError::BytesExceeded { .. })
+    ));
+
+    let custom = validate_payload_budget(
+        r#"{"op":"doc.read","args":{"path":"guide.md"}}"#,
+        PayloadBudget::default(),
+    )
+    .unwrap();
+    assert_eq!(custom.depth, 2);
+}

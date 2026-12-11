@@ -23,8 +23,17 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pica_buffer::{BufferOffset, Revision, TextEdit, Transaction, TransactionOrigin, UndoPolicy};
+use pica_buffer::{
+    BufferOffset, Revision, Rope, SelectionSet, TextEdit, Transaction, TransactionOrigin,
+    UndoPolicy,
+};
 use pica_settings::PluginSettings;
+
+use crate::plugin_contract::DORMANT_QUEUE_MAX_BYTES;
+pub use crate::plugin_json::{
+    PayloadBudget, PayloadBudgetError, PayloadStats, validate_default_payload_budget,
+    validate_payload_budget,
+};
 
 /// Default bounded message queue depth between caller and a plugin worker.
 pub const PLUGIN_CHANNEL_CAPACITY: usize = 32;
@@ -502,8 +511,415 @@ impl SandboxContext {
     }
 }
 
+/// Execution backend category powering a Layer 1/2 sandbox plugin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PluginBackendKind {
+    /// Compiled-in native Rust reference plugin (transitional until PR2 external examples ship).
+    Builtin,
+    /// Pure-Rust `rune-psychoscript` JS/TS runtime (zero `unsafe`, lands in #502-PR2).
+    Psychoscript,
+    /// Reserved pure-Rust `wasmi` interpreter ABI slot (zero `unsafe`, zero Wasmtime JIT).
+    Wasmi,
+}
+
+impl PluginBackendKind {
+    /// Stable lowercase backend slug matching `plugin-contract.json`.
+    #[must_use]
+    pub const fn slug(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Psychoscript => "psychoscript",
+            Self::Wasmi => "wasmi",
+        }
+    }
+}
+
+/// Dormant-first lifecycle state of a registered plugin backend (Issue #502).
+///
+/// External plugins register statically from `plugin.toml` in [`Self::Dormant`]
+/// with zero VM memory/CPU overhead, wake lazily into [`Self::Active`] on first
+/// trigger, and return to [`Self::IdleReclaimed`] when reclaimed after inactivity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DormantLifecycleState {
+    /// Registered statically; zero VM/worker memory allocated until first trigger.
+    Dormant,
+    /// Worker and runtime backend are warm and serving requests.
+    Active,
+    /// Previously active backend reclaimed after idle timeout; wakes lazily on next call.
+    IdleReclaimed,
+    /// Disabled by user; all memory and queued events released.
+    Disabled,
+    /// Circuit-broken after consecutive timeouts or failures.
+    Paused {
+        /// Auto-pause reason.
+        reason: String,
+    },
+}
+
+/// One event buffered while a plugin backend is dormant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueuedPluginEvent {
+    /// Event identifier matching `plugin-contract.json` (`events`).
+    pub event: String,
+    /// JSON-encoded event payload.
+    pub payload_json: String,
+}
+
+/// Bounded non-reactive FIFO event queue for dormant plugins (capped at
+/// [`DORMANT_QUEUE_MAX_BYTES`] = 64 KiB). Uses plain `VecDeque` so UI hosts can
+/// wrap it in `RefCell` without triggering spurious UI redraws.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DormantEventBuffer {
+    events: VecDeque<QueuedPluginEvent>,
+    buffered_bytes: usize,
+    max_bytes: usize,
+    dropped_count: u64,
+}
+
+impl DormantEventBuffer {
+    /// Creates a dormant event buffer capped at `max_bytes`.
+    #[must_use]
+    pub fn with_capacity_bytes(max_bytes: usize) -> Self {
+        Self {
+            events: VecDeque::new(),
+            buffered_bytes: 0,
+            max_bytes,
+            dropped_count: 0,
+        }
+    }
+
+    /// Creates a dormant event buffer using the contract cap (`64 KiB`).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_capacity_bytes(DORMANT_QUEUE_MAX_BYTES)
+    }
+
+    /// Enqueues an event if it fits within `max_bytes`; drops oversized events
+    /// without allocating unbounded memory.
+    pub fn push(&mut self, event: impl Into<String>, payload_json: impl Into<String>) -> bool {
+        let event = event.into();
+        let payload_json = payload_json.into();
+        let entry_bytes = event.len().saturating_add(payload_json.len());
+        if entry_bytes > self.max_bytes {
+            self.dropped_count = self.dropped_count.saturating_add(1);
+            return false;
+        }
+        while self.buffered_bytes.saturating_add(entry_bytes) > self.max_bytes {
+            let Some(evicted) = self.events.pop_front() else {
+                break;
+            };
+            self.buffered_bytes = self.buffered_bytes.saturating_sub(
+                evicted
+                    .event
+                    .len()
+                    .saturating_add(evicted.payload_json.len()),
+            );
+            self.dropped_count = self.dropped_count.saturating_add(1);
+        }
+        self.buffered_bytes = self.buffered_bytes.saturating_add(entry_bytes);
+        self.events.push_back(QueuedPluginEvent {
+            event,
+            payload_json,
+        });
+        true
+    }
+
+    /// Drains all buffered events in arrival order when the VM wakes.
+    pub fn drain(&mut self) -> Vec<QueuedPluginEvent> {
+        self.buffered_bytes = 0;
+        self.events.drain(..).collect()
+    }
+
+    /// Clears all buffered events without resetting `dropped_count`.
+    pub fn clear(&mut self) {
+        self.events.clear();
+        self.buffered_bytes = 0;
+    }
+
+    /// Current buffered payload bytes.
+    #[must_use]
+    pub const fn buffered_bytes(&self) -> usize {
+        self.buffered_bytes
+    }
+
+    /// Number of queued events currently waiting for wake-up.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    /// Whether no events are queued.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    /// Total number of events dropped due to the byte cap.
+    #[must_use]
+    pub const fn dropped_count(&self) -> u64 {
+        self.dropped_count
+    }
+}
+
+/// Transactional execution options passed to [`PluginBackend::invoke_backend`]
+/// and [`PluginHost::invoke_with_options`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TransactionalExecutionOptions {
+    /// Preview staged edits without committing them to the live buffer.
+    pub dry_run: bool,
+    /// Optional human-readable undo group label for a single atomic `Mod+Z` step.
+    pub undo_group_label: Option<String>,
+    /// Optional expected buffer revision guard.
+    pub expected_revision: Option<Revision>,
+}
+
+/// Result of previewing (`dry_run`) or committing a batched plugin edit
+/// transaction against a live document [`Rope`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginTransactionOutcome {
+    /// Originating plugin identifier.
+    pub plugin_id: String,
+    /// Whether this run was a non-mutating `dry_run` preview.
+    pub dry_run: bool,
+    /// Base revision validated before applying.
+    pub base_revision: Revision,
+    /// Number of individual [`TextEdit`] items merged into the single atomic undo step.
+    pub edit_count: usize,
+    /// Preview or committed text after applying the merged transaction.
+    pub resulting_text: String,
+    /// Single atomic [`Transaction`] (`UndoPolicy::Boundary` + `TransactionOrigin::Plugin`),
+    /// `None` when `dry_run == true`.
+    pub transaction: Option<Transaction>,
+}
+
+/// Collects one or more [`PluginEditProposal`]s emitted during a single plugin
+/// invocation and merges them into ONE atomic [`Transaction`] (`UndoPolicy::Boundary`,
+/// `TransactionOrigin::Plugin`) with `dry_run` preview and full rollback on any error.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginTransactionBatch {
+    /// Originating plugin identifier.
+    pub plugin_id: String,
+    /// Base document revision expected by all staged proposals.
+    pub base_revision: Revision,
+    /// Optional user-facing undo group description.
+    pub undo_group_label: Option<String>,
+    /// Staged non-overlapping edits in pre-edit byte coordinates.
+    pub edits: Vec<TextEdit>,
+}
+
+impl PluginTransactionBatch {
+    /// Builds a transactional batch from all proposals emitted by a plugin invocation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError::StaleRevision`] if any proposal's base revision
+    /// disagrees with `current_revision`, or [`PluginHostError::ExecutionFailed`]
+    /// if a proposal carries a mismatched `plugin_id`.
+    pub fn from_proposals(
+        plugin_id: impl Into<String>,
+        current_revision: Revision,
+        undo_group_label: Option<String>,
+        proposals: &[PluginEditProposal],
+    ) -> Result<Self, PluginHostError> {
+        let plugin_id = plugin_id.into();
+        let mut edits = Vec::new();
+        for proposal in proposals {
+            if proposal.plugin_id != plugin_id {
+                return Err(PluginHostError::ExecutionFailed {
+                    plugin_id: plugin_id.clone(),
+                    reason: format!(
+                        "proposal plugin_id '{}' does not match invoking plugin '{plugin_id}'",
+                        proposal.plugin_id
+                    ),
+                });
+            }
+            proposal.validate_revision(current_revision)?;
+            edits.extend(proposal.edits.iter().cloned());
+        }
+        Ok(Self {
+            plugin_id,
+            base_revision: current_revision,
+            undo_group_label,
+            edits,
+        })
+    }
+
+    /// Builds a single atomic [`Transaction`] attributed to [`TransactionOrigin::Plugin`]
+    /// with [`UndoPolicy::Boundary`] so `Mod+Z` reverts the entire batch in one step.
+    #[must_use]
+    pub fn into_atomic_transaction(&self) -> Transaction {
+        Transaction::new(self.edits.clone())
+            .with_undo_policy(UndoPolicy::Boundary)
+            .with_origin(TransactionOrigin::Plugin {
+                plugin_id: self.plugin_id.clone(),
+            })
+    }
+
+    /// Previews the transactional batch against `rope` without mutating it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError::StaleRevision`] or [`PluginHostError::ExecutionFailed`]
+    /// if the revision is stale or any edit range is invalid/overlapping.
+    pub fn preview_dry_run(
+        &self,
+        rope: &Rope,
+        current_revision: Revision,
+    ) -> Result<PluginTransactionOutcome, PluginHostError> {
+        if self.base_revision != current_revision {
+            return Err(PluginHostError::StaleRevision {
+                plugin_id: self.plugin_id.clone(),
+                expected: self.base_revision,
+                actual: current_revision,
+            });
+        }
+        let tx = self.into_atomic_transaction();
+        let (preview_rope, _) = tx
+            .apply(rope, &SelectionSet::caret(BufferOffset::new(0)))
+            .map_err(|err| PluginHostError::ExecutionFailed {
+                plugin_id: self.plugin_id.clone(),
+                reason: format!("dry_run rollback (invalid edit batch): {err}"),
+            })?;
+        Ok(PluginTransactionOutcome {
+            plugin_id: self.plugin_id.clone(),
+            dry_run: true,
+            base_revision: self.base_revision,
+            edit_count: self.edits.len(),
+            resulting_text: preview_rope.to_string(),
+            transaction: None,
+        })
+    }
+
+    /// Applies the full batch atomically to `rope`, returning the updated `Rope`
+    /// and atomic [`Transaction`], or rolling back completely (leaving `rope`
+    /// untouched) on any validation/range/overlap error.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError::StaleRevision`] or [`PluginHostError::ExecutionFailed`].
+    pub fn commit_or_rollback(
+        &self,
+        rope: &Rope,
+        current_revision: Revision,
+    ) -> Result<(Rope, PluginTransactionOutcome), PluginHostError> {
+        if self.base_revision != current_revision {
+            return Err(PluginHostError::StaleRevision {
+                plugin_id: self.plugin_id.clone(),
+                expected: self.base_revision,
+                actual: current_revision,
+            });
+        }
+        let tx = self.into_atomic_transaction();
+        let (updated, _) = tx
+            .apply(rope, &SelectionSet::caret(BufferOffset::new(0)))
+            .map_err(|err| PluginHostError::ExecutionFailed {
+                plugin_id: self.plugin_id.clone(),
+                reason: format!("transaction rolled back (invalid edit batch): {err}"),
+            })?;
+        let outcome = PluginTransactionOutcome {
+            plugin_id: self.plugin_id.clone(),
+            dry_run: false,
+            base_revision: self.base_revision,
+            edit_count: self.edits.len(),
+            resulting_text: updated.to_string(),
+            transaction: Some(tx),
+        };
+        Ok((updated, outcome))
+    }
+}
+
+/// Unified pluggable runtime backend trait implemented by built-in adapters,
+/// `rune-psychoscript` (#502-PR2), and future pure-Rust `wasmi` interpreters
+/// (strictly zero `unsafe`).
+pub trait PluginBackend: Send + Sync + 'static {
+    /// Execution engine category.
+    fn kind(&self) -> PluginBackendKind;
+
+    /// Immutable manifest read statically without instantiating any VM.
+    fn manifest(&self) -> SandboxPluginManifest;
+
+    /// Whether the underlying VM/runtime instance is currently warm in memory.
+    fn is_warm(&self) -> bool;
+
+    /// Lazily instantiates or warms the backend on first trigger.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SandboxAbort`] if the runtime fails to initialize or compile.
+    fn wake(&self) -> Result<(), SandboxAbort>;
+
+    /// Releases VM/runtime memory when idle or disabled, returning to dormant state.
+    fn reclaim(&self);
+
+    /// Invokes one request on the plugin's background worker thread with
+    /// transactional options (`dry_run`, undo grouping) and resource guardrails.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SandboxAbort`] on fuel exhaustion, timeout, memory breach, or runtime error.
+    fn invoke_backend(
+        &self,
+        request: &PluginRequest,
+        options: &TransactionalExecutionOptions,
+        ctx: &SandboxContext,
+    ) -> Result<PluginResponse, SandboxAbort>;
+}
+
+/// Adapter bridging any [`SandboxPlugin`] implementation onto [`PluginBackend`]
+/// with [`PluginBackendKind::Builtin`].
+pub struct BuiltinBackendAdapter<P: SandboxPlugin> {
+    plugin: P,
+    warm: AtomicBool,
+}
+
+impl<P: SandboxPlugin> BuiltinBackendAdapter<P> {
+    /// Wraps `plugin` as a [`PluginBackendKind::Builtin`] backend.
+    #[must_use]
+    pub const fn new(plugin: P) -> Self {
+        Self {
+            plugin,
+            warm: AtomicBool::new(false),
+        }
+    }
+}
+
+impl<P: SandboxPlugin> PluginBackend for BuiltinBackendAdapter<P> {
+    fn kind(&self) -> PluginBackendKind {
+        PluginBackendKind::Builtin
+    }
+
+    fn manifest(&self) -> SandboxPluginManifest {
+        self.plugin.manifest()
+    }
+
+    fn is_warm(&self) -> bool {
+        self.warm.load(Ordering::Acquire)
+    }
+
+    fn wake(&self) -> Result<(), SandboxAbort> {
+        self.warm.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    fn reclaim(&self) {
+        self.warm.store(false, Ordering::Release);
+    }
+
+    fn invoke_backend(
+        &self,
+        request: &PluginRequest,
+        _options: &TransactionalExecutionOptions,
+        ctx: &SandboxContext,
+    ) -> Result<PluginResponse, SandboxAbort> {
+        if !self.is_warm() {
+            self.wake()?;
+        }
+        self.plugin.handle(request, ctx)
+    }
+}
+
 /// Trait implemented by every Layer 1 sandbox plugin (whether native reference
-/// prototype or future Wasmtime Component adapter).
+/// prototype or backend adapter).
 pub trait SandboxPlugin: Send + Sync + 'static {
     /// Immutable manifest describing ID, contribution points, and resource limits.
     fn manifest(&self) -> SandboxPluginManifest;
@@ -684,6 +1100,7 @@ pub enum PluginHostError {
 
 struct WorkerJob {
     request: PluginRequest,
+    options: TransactionalExecutionOptions,
     limits: ExecutionLimits,
     cancelled: Arc<AtomicBool>,
     reply: mpsc::SyncSender<Result<PluginResponse, SandboxAbort>>,
@@ -694,7 +1111,7 @@ struct WorkerHandle {
 }
 
 impl WorkerHandle {
-    fn spawn(plugin: Arc<dyn SandboxPlugin>, id: &str) -> Result<Self, String> {
+    fn spawn(backend: Arc<dyn PluginBackend>, id: &str) -> Result<Self, String> {
         let (tx, rx) = mpsc::sync_channel::<WorkerJob>(PLUGIN_CHANNEL_CAPACITY);
         let thread_name = format!("pica-plugin-{id}");
         thread::Builder::new()
@@ -703,7 +1120,10 @@ impl WorkerHandle {
                 while let Ok(job) = rx.recv() {
                     let ctx = SandboxContext::new(job.limits, Arc::clone(&job.cancelled));
                     let outcome = match catch_unwind(AssertUnwindSafe(|| {
-                        plugin.handle(&job.request, &ctx)
+                        if !backend.is_warm() {
+                            backend.wake()?;
+                        }
+                        backend.invoke_backend(&job.request, &job.options, &ctx)
                     })) {
                         Ok(Ok(mut response)) => {
                             if ctx.is_cancelled() {
@@ -746,8 +1166,10 @@ impl WorkerHandle {
 
 struct RegisteredPlugin {
     manifest: SandboxPluginManifest,
-    plugin: Arc<dyn SandboxPlugin>,
+    backend: Arc<dyn PluginBackend>,
     worker: Option<WorkerHandle>,
+    lifecycle: DormantLifecycleState,
+    dormant_queue: DormantEventBuffer,
     metrics: PluginMetrics,
     total_call_ms: f64,
     recent_durations: VecDeque<f64>,
@@ -781,21 +1203,29 @@ impl RegisteredPlugin {
         self.metrics.consecutive_failures = self.metrics.consecutive_failures.saturating_add(1);
         let limit = self.manifest.limits.max_consecutive_failures.max(1);
         if self.metrics.consecutive_failures >= limit {
+            self.backend.reclaim();
             self.worker = None;
             self.last_response = None;
+            self.dormant_queue.clear();
             self.metrics.memory_bytes = 0;
+            let pause_reason = format!(
+                "auto-paused after {} consecutive failures/timeouts ({reason})",
+                self.metrics.consecutive_failures
+            );
+            self.lifecycle = DormantLifecycleState::Paused {
+                reason: pause_reason.clone(),
+            };
             self.metrics.status = PluginRuntimeStatus::Paused {
-                reason: format!(
-                    "auto-paused after {} consecutive failures/timeouts ({reason})",
-                    self.metrics.consecutive_failures
-                ),
+                reason: pause_reason,
             };
         }
     }
 
     fn release_runtime_state(&mut self) {
+        self.backend.reclaim();
         self.worker = None;
         self.last_response = None;
+        self.dormant_queue.clear();
         self.metrics.memory_bytes = 0;
     }
 }
@@ -859,13 +1289,26 @@ impl PluginHost {
         plugin: P,
         enabled: bool,
     ) -> Result<PluginSummary, PluginHostError> {
+        self.register_backend(Arc::new(BuiltinBackendAdapter::new(plugin)), enabled)
+    }
+
+    /// Registers any pluggable [`PluginBackend`] (`Builtin`, `Psychoscript`, or
+    /// `Wasmi`) and starts its background worker if `enabled` is `true`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError::ExecutionFailed`] if spawning the worker fails.
+    pub fn register_backend(
+        &mut self,
+        backend: Arc<dyn PluginBackend>,
+        enabled: bool,
+    ) -> Result<PluginSummary, PluginHostError> {
         let start = Instant::now();
-        let manifest = plugin.manifest();
+        let manifest = backend.manifest();
         let id = manifest.id.clone();
-        let arc_plugin: Arc<dyn SandboxPlugin> = Arc::new(plugin);
         let worker = if enabled {
             Some(
-                WorkerHandle::spawn(Arc::clone(&arc_plugin), &id).map_err(|reason| {
+                WorkerHandle::spawn(Arc::clone(&backend), &id).map_err(|reason| {
                     PluginHostError::ExecutionFailed {
                         plugin_id: id.clone(),
                         reason,
@@ -903,6 +1346,11 @@ impl PluginHost {
                 PluginRuntimeStatus::Disabled
             },
         };
+        let lifecycle = if enabled {
+            DormantLifecycleState::Active
+        } else {
+            DormantLifecycleState::Disabled
+        };
         let summary = PluginSummary {
             manifest: manifest.clone(),
             metrics: metrics.clone(),
@@ -911,8 +1359,10 @@ impl PluginHost {
             id,
             RegisteredPlugin {
                 manifest,
-                plugin: arc_plugin,
+                backend,
                 worker,
+                lifecycle,
+                dormant_queue: DormantEventBuffer::new(),
                 metrics,
                 total_call_ms: 0.0,
                 recent_durations: VecDeque::with_capacity(LATENCY_WINDOW_CAP),
@@ -920,6 +1370,105 @@ impl PluginHost {
             },
         );
         Ok(summary)
+    }
+
+    /// Registers a pluggable [`PluginBackend`] in [`DormantLifecycleState::Dormant`]
+    /// with zero VM/worker memory or thread overhead at startup; the backend
+    /// wakes lazily on its first invocation.
+    pub fn register_dormant_backend(&mut self, backend: Arc<dyn PluginBackend>) -> PluginSummary {
+        let manifest = backend.manifest();
+        let id = manifest.id.clone();
+        let metrics = PluginMetrics {
+            load_ms: 0.0,
+            call_count: 0,
+            avg_call_ms: 0.0,
+            p95_call_ms: 0.0,
+            max_call_ms: 0.0,
+            slow_call_count: 0,
+            memory_bytes: 0,
+            memory_limit_bytes: manifest.limits.memory_limit_bytes,
+            timeout_count: 0,
+            failure_count: 0,
+            consecutive_failures: 0,
+            status: PluginRuntimeStatus::Enabled,
+        };
+        let summary = PluginSummary {
+            manifest: manifest.clone(),
+            metrics: metrics.clone(),
+        };
+        self.plugins.insert(
+            id,
+            RegisteredPlugin {
+                manifest,
+                backend,
+                worker: None,
+                lifecycle: DormantLifecycleState::Dormant,
+                dormant_queue: DormantEventBuffer::new(),
+                metrics,
+                total_call_ms: 0.0,
+                recent_durations: VecDeque::with_capacity(LATENCY_WINDOW_CAP),
+                last_response: None,
+            },
+        );
+        summary
+    }
+
+    /// Reclaims an active backend's VM/worker memory after idle timeout, moving
+    /// it into [`DormantLifecycleState::IdleReclaimed`] with `0 B` resident memory
+    /// so it wakes cleanly on the next invocation.
+    pub fn reclaim_idle(&mut self, id: &str) -> bool {
+        let Some(entry) = self.plugins.get_mut(id) else {
+            return false;
+        };
+        if !matches!(entry.metrics.status, PluginRuntimeStatus::Enabled) {
+            return false;
+        }
+        entry.backend.reclaim();
+        entry.worker = None;
+        entry.metrics.memory_bytes = 0;
+        entry.lifecycle = DormantLifecycleState::IdleReclaimed;
+        true
+    }
+
+    /// Returns the current dormant/active lifecycle state of `plugin_id`.
+    #[must_use]
+    pub fn lifecycle_state(&self, plugin_id: &str) -> Option<&DormantLifecycleState> {
+        self.plugins.get(plugin_id).map(|entry| &entry.lifecycle)
+    }
+
+    /// Returns the execution backend kind registered for `plugin_id`.
+    #[must_use]
+    pub fn backend_kind(&self, plugin_id: &str) -> Option<PluginBackendKind> {
+        self.plugins
+            .get(plugin_id)
+            .map(|entry| entry.backend.kind())
+    }
+
+    /// Enqueues an event into a dormant plugin's bounded non-reactive queue
+    /// without waking its VM.
+    pub fn enqueue_dormant_event(
+        &mut self,
+        plugin_id: &str,
+        event: impl Into<String>,
+        payload_json: impl Into<String>,
+    ) -> bool {
+        let Some(entry) = self.plugins.get_mut(plugin_id) else {
+            return false;
+        };
+        if !matches!(
+            entry.lifecycle,
+            DormantLifecycleState::Dormant | DormantLifecycleState::IdleReclaimed
+        ) {
+            return false;
+        }
+        entry.dormant_queue.push(event, payload_json)
+    }
+
+    /// Drains all buffered dormant events for `plugin_id` (e.g. upon lazy wake).
+    pub fn drain_dormant_events(&mut self, plugin_id: &str) -> Vec<QueuedPluginEvent> {
+        self.plugins
+            .get_mut(plugin_id)
+            .map_or_else(Vec::new, |entry| entry.dormant_queue.drain())
     }
 
     /// Enables or disables a plugin immediately.
@@ -938,13 +1487,14 @@ impl PluginHost {
         };
         if !enabled {
             entry.release_runtime_state();
+            entry.lifecycle = DormantLifecycleState::Disabled;
             entry.metrics.status = PluginRuntimeStatus::Disabled;
             return Ok(true);
         }
         let start = Instant::now();
         if entry.worker.is_none() {
             entry.worker = Some(
-                WorkerHandle::spawn(Arc::clone(&entry.plugin), &entry.manifest.id).map_err(
+                WorkerHandle::spawn(Arc::clone(&entry.backend), &entry.manifest.id).map_err(
                     |reason| PluginHostError::ExecutionFailed {
                         plugin_id: id.to_owned(),
                         reason,
@@ -954,6 +1504,7 @@ impl PluginHost {
             entry.metrics.load_ms = start.elapsed().as_secs_f64() * 1000.0;
         }
         entry.metrics.consecutive_failures = 0;
+        entry.lifecycle = DormantLifecycleState::Active;
         entry.metrics.status = PluginRuntimeStatus::Enabled;
         if entry.metrics.memory_bytes == 0 {
             entry.metrics.memory_bytes = std::mem::size_of::<RegisteredPlugin>() + 4096;
@@ -972,6 +1523,22 @@ impl PluginHost {
         &mut self,
         plugin_id: &str,
         request: PluginRequest,
+    ) -> Result<PluginResponse, PluginHostError> {
+        self.invoke_with_options(plugin_id, request, TransactionalExecutionOptions::default())
+    }
+
+    /// Invokes a registered plugin with explicit [`TransactionalExecutionOptions`]
+    /// (waking a dormant backend lazily if needed).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] if the plugin is unknown, disabled, paused,
+    /// saturated, timed out, or failed.
+    pub fn invoke_with_options(
+        &mut self,
+        plugin_id: &str,
+        request: PluginRequest,
+        options: TransactionalExecutionOptions,
     ) -> Result<PluginResponse, PluginHostError> {
         let Some(entry) = self.plugins.get_mut(plugin_id) else {
             return Err(PluginHostError::UnknownPlugin {
@@ -994,14 +1561,17 @@ impl PluginHost {
         }
 
         if entry.worker.is_none() {
+            let wake_start = Instant::now();
             entry.worker = Some(
-                WorkerHandle::spawn(Arc::clone(&entry.plugin), &entry.manifest.id).map_err(
+                WorkerHandle::spawn(Arc::clone(&entry.backend), &entry.manifest.id).map_err(
                     |reason| PluginHostError::ExecutionFailed {
                         plugin_id: plugin_id.to_owned(),
                         reason,
                     },
                 )?,
             );
+            entry.metrics.load_ms = wake_start.elapsed().as_secs_f64() * 1000.0;
+            entry.lifecycle = DormantLifecycleState::Active;
         }
 
         let limits = entry.manifest.limits;
@@ -1010,6 +1580,7 @@ impl PluginHost {
         let (reply_tx, reply_rx) = mpsc::sync_channel(1);
         let job = WorkerJob {
             request,
+            options,
             limits,
             cancelled: Arc::clone(&cancelled),
             reply: reply_tx,

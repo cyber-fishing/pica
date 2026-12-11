@@ -1,14 +1,14 @@
 //! `pica plugins`: inspect and toggle official built-in plugins, Layer 0
-//! declarative TOML packs, and Layer 1 reference sandbox plugins from the CLI,
-//! keeping `[plugins]` behavior consistent between `pica-cli` and desktop.
+//! declarative TOML packs/actions, and Layer 1 reference sandbox plugins from
+//! the CLI, consuming the single canonical catalog and pack discovery engine in
+//! `pica-settings`.
 
-use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 
 use pica_settings::{
-    PACK_MANIFEST_FILE, PackManifest, SettingsStore, ensure_contained_pack_path, user_packs_dir,
-    workspace_packs_dir,
+    LAYER1_REFERENCE_PLUGINS, OFFICIAL_PLUGINS, SettingsStore, default_enabled_for_plugin,
+    discover_pack_manifests,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -18,148 +18,6 @@ use crate::commands::control::notify_settings_reloaded;
 use crate::commands::{Outcome, open_settings_store};
 use crate::error::CliError;
 use crate::output::{write_json_pretty, write_line};
-
-/// Static catalog entry mirroring the 16 official built-in plugins in
-/// `pica-workbench::plugins::OFFICIAL_PLUGINS`.
-struct BuiltinPluginInfo {
-    id: &'static str,
-    layer: &'static str,
-    category: &'static str,
-    description: &'static str,
-    default_enabled: bool,
-}
-
-const OFFICIAL_PLUGIN_CATALOG: &[BuiltinPluginInfo] = &[
-    BuiltinPluginInfo {
-        id: "formatter",
-        layer: "official",
-        category: "writing",
-        description: "Lossless CST Markdown document formatter",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "code_highlighting",
-        layer: "official",
-        category: "writing",
-        description: "Background fenced code block syntax highlighting",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "mermaid",
-        layer: "official",
-        category: "writing",
-        description: "Native GPU vector Mermaid diagram renderer",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "math_preview",
-        layer: "official",
-        category: "writing",
-        description: "Inline and block LaTeX math preview (RaTeX)",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "table_operations",
-        layer: "official",
-        category: "writing",
-        description: "2D GFM table row/column and alignment actions",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "markdown_checks",
-        layer: "official",
-        category: "writing",
-        description: "Workspace Markdown diagnostics and quick fixes",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "pdf_reader",
-        layer: "official",
-        category: "browse",
-        description: "Read-only pure-Rust PDF viewer and #page=N links",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "media_preview",
-        layer: "official",
-        category: "browse",
-        description: "Standalone image, audio, and video preview tabs",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "note_media",
-        layer: "official",
-        category: "browse",
-        description: "Note-embedded media import and vault management",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "workspace_tools",
-        layer: "official",
-        category: "browse",
-        description: "Cross-file workspace search, outline, and draft tools",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "document_export",
-        layer: "official",
-        category: "publishing",
-        description: "Single-document Pandoc/Typst and portable Markdown export",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "site_publishing",
-        layer: "official",
-        category: "publishing",
-        description: "Static website export, preview, and Git/GitHub publishing",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "backup_sync",
-        layer: "official",
-        category: "connections",
-        description: "Content-addressed local/S3/WebDAV backup and 3-way sync",
-        default_enabled: true,
-    },
-    BuiltinPluginInfo {
-        id: "github",
-        layer: "official",
-        category: "connections",
-        description: "GitHub device sign-in and repository creation",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "feishu",
-        layer: "official",
-        category: "connections",
-        description: "Feishu online Docx bidirectional 3-way sync",
-        default_enabled: false,
-    },
-    BuiltinPluginInfo {
-        id: "agent_review",
-        layer: "official",
-        category: "agents",
-        description: "Agent Review Center and edit proposal queue",
-        default_enabled: false,
-    },
-];
-
-const LAYER1_REFERENCE_PLUGINS: &[BuiltinPluginInfo] = &[
-    BuiltinPluginInfo {
-        id: "pica.sample.callout-card",
-        layer: "layer1-sandbox",
-        category: "sandbox",
-        description: "Custom callout-card / stat-card fenced-block renderer (native Rune UI)",
-        default_enabled: true,
-    },
-    BuiltinPluginInfo {
-        id: "pica.sample.doc-stats",
-        layer: "layer1-sandbox",
-        category: "sandbox",
-        description: "Background document word/CJK/reading-time panel with Plugin edit proposals",
-        default_enabled: true,
-    },
-];
 
 #[derive(Serialize)]
 struct PluginEntryOut {
@@ -195,67 +53,6 @@ pub fn ensure_plugin_allowed(plugin_id: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn default_enabled_for(id: &str) -> bool {
-    if let Some(item) = OFFICIAL_PLUGIN_CATALOG.iter().find(|p| p.id == id) {
-        return item.default_enabled;
-    }
-    if let Some(item) = LAYER1_REFERENCE_PLUGINS.iter().find(|p| p.id == id) {
-        return item.default_enabled;
-    }
-    true
-}
-
-fn discover_layer0_packs(
-    config_dir: Option<&Path>,
-    workspace: Option<&Path>,
-) -> Vec<(PackManifest, &'static str)> {
-    let mut by_id: BTreeMap<String, (PackManifest, &'static str)> = BTreeMap::new();
-    let user_dir = user_packs_dir(config_dir);
-    scan_pack_dir(&user_dir, "user", &mut by_id);
-    if let Some(ws) = workspace {
-        let ws_dir = workspace_packs_dir(ws);
-        scan_pack_dir(&ws_dir, "workspace", &mut by_id);
-    }
-    by_id.into_values().collect()
-}
-
-fn scan_pack_dir(
-    root: &Path,
-    source: &'static str,
-    by_id: &mut BTreeMap<String, (PackManifest, &'static str)>,
-) {
-    if !root.is_dir() {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    let mut candidates = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            let manifest_path = path.join(PACK_MANIFEST_FILE);
-            if manifest_path.exists() {
-                candidates.push(manifest_path);
-            }
-        } else if path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|name| name == PACK_MANIFEST_FILE || name.ends_with(".pica-pack.toml"))
-        {
-            candidates.push(path);
-        }
-    }
-    candidates.sort();
-    for candidate in candidates.into_iter().take(64) {
-        if let Ok(canonical) = ensure_contained_pack_path(root, &candidate)
-            && let Ok(manifest) = PackManifest::load_file(&canonical)
-        {
-            by_id.insert(manifest.id.clone(), (manifest, source));
-        }
-    }
-}
-
 /// Runs `pica plugins <action>`.
 ///
 /// # Errors
@@ -268,27 +65,30 @@ pub fn run(args: &PluginsArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
             let plugins_cfg = &store.settings().plugins;
             let mut entries = Vec::new();
 
-            for item in OFFICIAL_PLUGIN_CATALOG {
+            for item in OFFICIAL_PLUGINS {
                 let explicit = plugins_cfg.explicit_enabled(item.id);
                 let enabled = explicit.unwrap_or(item.default_enabled);
                 entries.push(PluginEntryOut {
                     id: item.id.to_owned(),
-                    layer: item.layer.to_owned(),
-                    category: item.category.to_owned(),
+                    layer: "official".to_owned(),
+                    category: item.category.slug().to_owned(),
                     enabled,
                     explicit,
-                    description: item.description.to_owned(),
+                    description: item.cli_description.to_owned(),
                     version: None,
                     source: None,
                     memory_bytes: None,
                 });
             }
 
-            for (pack, source) in
-                discover_layer0_packs(args.settings.config_dir.as_deref(), workspace.as_deref())
-            {
+            let discovery =
+                discover_pack_manifests(args.settings.config_dir.as_deref(), workspace.as_deref());
+            for discovered in discovery.packs {
+                let pack = discovered.manifest;
                 let explicit = plugins_cfg.explicit_enabled(&pack.id);
-                let enabled = explicit.unwrap_or(true);
+                // Security invariant: externally discovered/imported Layer 0
+                // packs and actions default to disabled until opted in.
+                let enabled = explicit.unwrap_or(false);
                 let mem = if enabled {
                     pack.estimated_memory_bytes()
                 } else {
@@ -302,7 +102,7 @@ pub fn run(args: &PluginsArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
                     explicit,
                     description: pack.description,
                     version: Some(pack.version),
-                    source: Some(source.to_owned()),
+                    source: Some(discovered.source.slug().to_owned()),
                     memory_bytes: Some(mem),
                 });
             }
@@ -317,7 +117,7 @@ pub fn run(args: &PluginsArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
                     enabled,
                     explicit,
                     description: item.description.to_owned(),
-                    version: Some("1.0.0".to_owned()),
+                    version: Some(item.version.to_owned()),
                     source: Some("builtin".to_owned()),
                     memory_bytes: None,
                 });
@@ -387,7 +187,7 @@ fn set_plugin_toggle(
         return Err(CliError::Usage(format!("invalid plugin id '{id}'")));
     }
     let previous_explicit = store.settings().plugins.explicit_enabled(trimmed);
-    let previous_enabled = previous_explicit.unwrap_or_else(|| default_enabled_for(trimmed));
+    let previous_enabled = previous_explicit.unwrap_or_else(|| default_enabled_for_plugin(trimmed));
     let mut next = store.settings().clone();
     next.plugins.set_enabled(trimmed, enabled);
     let encoded = next
