@@ -467,6 +467,42 @@ fn resolve_ready_inline_math<S: WindowHost>(
     let Some(leaf) = find_matching_leaf(&block, leaf_hit) else {
         return Vec::new();
     };
+    let sheet = crate::settings_host::applied_stylesheet(&view, view.window.last_system_dark.get());
+    let scale = view.window.display_scale.max(1.0);
+    omitted_inline_spans_for_leaf(
+        state,
+        document,
+        block.index,
+        leaf,
+        policy,
+        &reveal,
+        true,
+        &sheet,
+        scale,
+    )
+}
+
+/// Returns the sorted buffer ranges omitted from Rune's rendered text for `leaf`
+/// because they were replaced inline by a ready math widget (`$...$` / `$$...$$`)
+/// or an unrevealed footnote chip (`[^id]`).
+///
+/// Shared by pointer hit-testing and visual keyboard navigation so both resolve
+/// identical rendered bytes to identical source [`BufferOffset`]s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn omitted_inline_spans_for_leaf<S: WindowHost>(
+    state: &S,
+    document: &pica_editor::DocumentSession,
+    block_index: usize,
+    leaf: &crate::document::LeafSnapshot,
+    policy: ProjectionPolicy,
+    reveal: &[Range<BufferOffset>],
+    math_enabled: bool,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
+    scale: f32,
+) -> Vec<Range<BufferOffset>> {
+    if !policy.is_rendered() {
+        return Vec::new();
+    }
     let span_revealed = |span: &Range<BufferOffset>| -> bool {
         reveal.iter().any(|r| {
             if r.start == r.end {
@@ -476,34 +512,37 @@ fn resolve_ready_inline_math<S: WindowHost>(
             }
         })
     };
-    let theme = crate::settings_host::applied_theme(&view, view.window.last_system_dark.get());
-    let sheet = crate::settings_host::applied_stylesheet(&view, view.window.last_system_dark.get());
-    let scale = view.window.display_scale.max(1.0);
-    let raw_runs: Vec<pica_editor::Run> = leaf
-        .runs
-        .iter()
-        .map(|r| pica_editor::Run {
-            range: r.range.clone(),
-            style: r.style,
-            class: r.class,
-            link: r.link.clone(),
-        })
-        .collect();
-    let math_size = sheet.inline_math_size(&leaf.kind);
-    let mut replaced: Vec<Range<BufferOffset>> = inline_math_spans(document.text(), &raw_runs)
-        .into_iter()
-        .filter_map(|sp| {
-            if !policy.is_read_only() && span_revealed(&sp.range) {
-                return None;
-            }
-            let body_src = document.text().slice(sp.body).to_string();
-            state
-                .math_inline_ready(&body_src, math_size, theme, scale)
-                .then_some(sp.range)
-        })
-        .collect();
+    let mut replaced: Vec<Range<BufferOffset>> = if math_enabled {
+        let raw_runs: Vec<pica_editor::Run> = leaf
+            .runs
+            .iter()
+            .map(|r| pica_editor::Run {
+                range: r.range.clone(),
+                style: r.style,
+                class: r.class,
+                link: r.link.clone(),
+            })
+            .collect();
+        let math_size = sheet.inline_math_size(&leaf.kind);
+        let math_color = sheet.block_for_leaf(&leaf.kind).color;
+        inline_math_spans(document.text(), &raw_runs)
+            .into_iter()
+            .filter_map(|sp| {
+                if !policy.is_read_only() && span_revealed(&sp.range) {
+                    return None;
+                }
+                let body_src = document.text().slice(sp.body).to_string();
+                state
+                    .math_inline_ready(&body_src, sp.display, math_size, math_color, scale)
+                    .then_some(sp.range)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     // Footnote references (`[^id]`) are also replaced inline by superscript pills in
-    // unrevealed rendered spans; skip those exact buffer spans so pointer offsets match.
+    // unrevealed rendered spans; skip those exact buffer spans so pointer and visual
+    // motion offsets match.
     if leaf
         .runs
         .iter()
@@ -512,7 +551,7 @@ fn resolve_ready_inline_math<S: WindowHost>(
         let cst_fn_ranges = crate::view::footnote_ref_node_ranges(
             document.syntax(),
             document.text(),
-            block.index,
+            block_index,
             &leaf.range,
         );
         for (fn_range, _) in crate::view::group_footnote_ref_runs(&leaf.runs, &cst_fn_ranges) {

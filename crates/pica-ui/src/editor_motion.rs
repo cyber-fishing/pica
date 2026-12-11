@@ -55,17 +55,20 @@
 //! [`WindowViewMut`]: crate::state::WindowViewMut
 
 use std::cell::RefCell;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 
 use pica_buffer::{Bias, BufferOffset, Revision, Rope, Selection, SelectionSet, TextSource};
 use pica_editor::{
-    Direction, DisplayMap, DisplayOffset, DocumentSession, FoldSource, PaneState, caret_step,
+    Direction, DisplayMap, DocumentSession, FoldSource, PaneId, PaneState, ProjectionPolicy,
+    ViewportProjection, caret_step,
 };
 use pica_workspace::DocumentId;
 use rune::Tx;
 
-use crate::state::{WindowHost, WindowViewMut};
+use crate::state::{WindowHost, WindowView, WindowViewMut, WorkbenchRead};
 
 /// The farthest bytes copied while probing for word characters.
 const WORD_PROBE_LIMIT: usize = 4 * 1024;
@@ -352,33 +355,126 @@ pub fn moved_selection(
 // point without guessing glyph widths. Both reads are pick reads against the
 // last presented frame, so a move lands within two frames of the key press.
 
-/// A leaf's presentation identity for visual motion: its element key, the
-/// display range the renderer gave it, and its visible content length. The
-/// display range can extend past the content when trailing source (a line
-/// ending) maps into the leaf without visible bytes; probes index the content.
+/// Per-window remembered logical vertical goals across consecutive
+/// `Up`/`Down`/`PageUp`/`PageDown` steps, retaining one independent column per
+/// caret and scoped to the owning document and pane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VerticalGoalState {
+    document: DocumentId,
+    pane: PaneId,
+    dock_slot: crate::dock::PaneSlotId,
+    goals: Vec<VerticalGoal>,
+}
+
+/// Per-window remembered visual column (`window_x`) across consecutive measured
+/// `Up`/`Down` steps, scoped to the exact document, pane, projection, revision,
+/// layout geometry, and primary caret offset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VisualGoal {
+    /// Measured window-x coordinate of the goal column.
+    pub(crate) x: f32,
+    /// Document this visual goal was measured in.
+    pub(crate) document: DocumentId,
+    /// Pane this visual goal was measured in.
+    pub(crate) pane: PaneId,
+    /// Dock slot focused when this visual goal was measured.
+    pub(crate) dock_slot: crate::dock::PaneSlotId,
+    /// Projection policy (`RawSource` / `LiveWysiwyg` / `Reading`) active when measured.
+    pub(crate) projection: ProjectionPolicy,
+    /// Text revision active when measured.
+    pub(crate) revision: Revision,
+    /// Primary caret offset this goal belongs to.
+    pub(crate) head: BufferOffset,
+    /// Deterministic fingerprint of typography, scale, viewport width, and style.
+    pub(crate) layout_fingerprint: u64,
+}
+
+impl VisualGoal {
+    /// Returns `true` when this goal still matches the active visual context.
+    fn matches(&self, fence: &VisualFence, head: BufferOffset) -> bool {
+        self.document == fence.document
+            && self.pane == fence.pane
+            && self.dock_slot == fence.dock_slot
+            && self.projection == fence.projection
+            && self.revision == fence.revision
+            && self.layout_fingerprint == fence.layout_fingerprint
+            && self.head == head
+    }
+}
+
+/// One contiguous non-omitted run slice in a leaf's rendered text, mapping
+/// leaf-local rendered UTF-8 bytes `[rendered_start, rendered_start + len)` to
+/// source `BufferOffset` range `[buffer_start, buffer_start + len)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RenderedSegment {
+    rendered_start: usize,
+    buffer_start: BufferOffset,
+    len: usize,
+}
+
+/// A leaf's presentation identity for visual motion: its element key, optional
+/// virtualized row key, rendered-to-source segment table, and line height.
 #[derive(Clone)]
 struct VisualLeaf {
-    /// The `leaf-{start}-{end}-{index}` key the view painted it with.
+    /// The `leaf-b{block}-{leaf}` (or trailing caret) key the view painted it with.
     key: String,
-    /// Display offset of the leaf's first visible byte.
-    display_start: usize,
-    /// Display offset just past the leaf's mapped source end.
-    display_end: usize,
-    /// Visible content bytes; probes and landings clamp to this.
-    len: usize,
+    /// The focused-pane `El::virtual_rows` row key when the document is virtualized.
+    vrow_key: Option<String>,
+    /// Non-omitted rendered runs in presentation order (skipping ready inline math
+    /// and unrevealed footnote widgets just like `leaf_display` and `pointer::resolve`).
+    segments: Vec<RenderedSegment>,
+    /// Total rendered UTF-8 bytes handed to Rune; probes clamp to this.
+    rendered_len: usize,
+    /// Source offset used when a leaf has zero rendered text bytes (empty line,
+    /// trailing empty line, or widget-only inline-math leaf).
+    fallback_buffer: BufferOffset,
     /// Line box height in points from the leaf's active `TextStyle::line_px()`.
     line_px: f32,
-    /// Whether the leaf's source range ends at the document end.
-    last: bool,
+}
+
+impl VisualLeaf {
+    /// Converts a Rune leaf-local rendered UTF-8 byte offset back to a source
+    /// [`BufferOffset`] on a valid grapheme boundary.
+    fn rendered_to_buffer(&self, text: &Rope, rendered_byte: usize) -> BufferOffset {
+        let local = rendered_byte.min(self.rendered_len);
+        for seg in &self.segments {
+            let end = seg.rendered_start + seg.len;
+            if local <= end {
+                let delta = local.saturating_sub(seg.rendered_start).min(seg.len);
+                let raw = BufferOffset::new(seg.buffer_start.get() + delta);
+                return snap_to_grapheme(text, raw);
+            }
+        }
+        snap_to_grapheme(text, self.fallback_buffer)
+    }
+}
+
+/// Lifecycle fence captured synchronously when an async visual motion starts and
+/// verified in every callback and fallback branch so stale reads can never mutate
+/// a newly focused window, document, split pane, projection, or edited revision.
+#[derive(Clone, PartialEq, Eq)]
+struct VisualFence {
+    /// Originating Rune window key.
+    window_key: String,
+    /// Active document at key-press time.
+    document: DocumentId,
+    /// Active pane at key-press time.
+    pane: PaneId,
+    /// Active dock slot at key-press time.
+    dock_slot: crate::dock::PaneSlotId,
+    /// Active projection policy at key-press time.
+    projection: ProjectionPolicy,
+    /// Document text revision at key-press time.
+    revision: Revision,
+    /// Layout/typography/viewport fingerprint at key-press time.
+    layout_fingerprint: u64,
 }
 
 /// What the key handler learns synchronously, before any pick read.
 #[derive(Clone)]
 struct VisualPrep {
-    /// The active document the move applies to.
-    id: DocumentId,
-    /// The revision the leaf geometry was computed at; landings re-check it.
-    revision: Revision,
+    /// Full context fence verified in every async callback and fallback.
+    fence: VisualFence,
     /// `true` for Up, `false` for Down.
     up: bool,
     /// Whether the selection anchor stays (Shift).
@@ -389,7 +485,7 @@ struct VisualPrep {
     /// or pointer hit that moved the caret while the reads were in flight
     /// makes this move stale, and the stale move must not clobber it.
     head: BufferOffset,
-    /// The remembered column when it still belongs to this caret.
+    /// The remembered column when it still belongs to this exact context and caret.
     goal: Option<f32>,
     /// The leaf that presents the caret.
     leaf: VisualLeaf,
@@ -397,15 +493,14 @@ struct VisualPrep {
     previous: Option<VisualLeaf>,
     /// The leaf visually below, when any.
     next: Option<VisualLeaf>,
+    /// Whether an overscan reveal + re-measure retry has already been attempted.
+    retried_mount: bool,
 }
 
 /// How the synchronous preparation decided to serve the key.
 enum VisualOutcome {
     /// No active document: the key is not ours to claim.
     NoDocument,
-    /// Claim the key without moving (an IME composition was cancelled, or the
-    /// document presents no leaf at all).
-    Claim,
     /// Measured layout cannot serve this move (multiple carets or a caret past
     /// the last painted leaf): logical rows take over.
     Legacy,
@@ -414,8 +509,8 @@ enum VisualOutcome {
     Prepared(Box<VisualPrep>),
 }
 
-/// One probe step: queue this point, or skip the probe for an already-known
-/// target.
+/// One probe step: queue this point, reveal an unmounted virtualized neighbour,
+/// or skip the probe for an already-known target.
 enum Probe {
     /// Queue `text_offset_at` at this point in this leaf's text.
     At {
@@ -425,24 +520,22 @@ enum Probe {
         x: f32,
         /// Window-y of the target row's middle.
         y: f32,
-        /// Whether this probe crosses into a neighbour leaf; a miss there
-        /// stays, a miss in the caret's own leaf falls back to logical rows.
-        cross: bool,
     },
+    /// The target neighbour exists logically but is not mounted (e.g. past
+    /// virtualized overscan or non-leaf island): reveal/re-measure or fall back.
+    UnmountedNeighbour(VisualLeaf),
     /// No probe needed: the target is already known.
     Resolved(VisualTarget),
 }
 
 /// The probe-resolved target of one visual step.
 enum VisualTarget {
-    /// Land at this content byte inside this leaf.
+    /// Land at this rendered UTF-8 byte inside this leaf.
     Byte(VisualLeaf, usize),
     /// No visual row lies in this direction: the move goes to the document
     /// start (Up) or end (Down), like the logical fallback and platform
     /// text fields.
     Edge,
-    /// The reads needed to aim failed: the caret stays, the key stays claimed.
-    Stay,
 }
 
 /// The rects `read_layout` returns for the caret and the probe candidates;
@@ -465,6 +558,145 @@ enum Slot {
     Next,
 }
 
+/// Computes a deterministic fingerprint of horizontal layout geometry and
+/// typography so font, size, letter-spacing, page width, scale, or split-pane
+/// width changes invalidate any cached visual `goal_x`.
+fn visual_layout_fingerprint(state: &impl WorkbenchRead) -> u64 {
+    let window = state.window();
+    let mut hasher = DefaultHasher::new();
+    window.display_scale.to_bits().hash(&mut hasher);
+    window
+        .editor_scroll_rect
+        .map(|r| (r[0].to_bits(), r[2].to_bits()))
+        .hash(&mut hasher);
+    window
+        .last_window_size
+        .map(|s| s[0].to_bits())
+        .hash(&mut hasher);
+    window.sub.dock.active_pane.hash(&mut hasher);
+    window.settings_panel.with_applied(|settings| {
+        let t = &settings.typography;
+        t.font_size.to_bits().hash(&mut hasher);
+        t.line_height.to_bits().hash(&mut hasher);
+        t.paragraph_spacing.to_bits().hash(&mut hasher);
+        t.leaf_spacing.to_bits().hash(&mut hasher);
+        t.letter_spacing.to_bits().hash(&mut hasher);
+        t.page_margin.to_bits().hash(&mut hasher);
+        t.max_line_width.to_bits().hash(&mut hasher);
+        t.font_family.hash(&mut hasher);
+        t.mono_font_family.hash(&mut hasher);
+    });
+    let sheet = crate::settings_host::applied_stylesheet(state, window.last_system_dark.get());
+    let theme = crate::settings_host::applied_theme(state, window.last_system_dark.get());
+    theme.source.size.to_bits().hash(&mut hasher);
+    theme.source.line_px().to_bits().hash(&mut hasher);
+    sheet.paragraph.font.size.to_bits().hash(&mut hasher);
+    sheet.paragraph.font.line_px().to_bits().hash(&mut hasher);
+    sheet.heading(1).font.size.to_bits().hash(&mut hasher);
+    sheet.heading(1).font.line_px().to_bits().hash(&mut hasher);
+    sheet.code_block.font.size.to_bits().hash(&mut hasher);
+    sheet.quote.font.size.to_bits().hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Builds a [`VisualLeaf`] for a projected `LeafSnapshot`, omitting ready inline
+/// math and unrevealed footnote spans identically to `leaf_display` and
+/// `pointer::resolve`.
+#[allow(clippy::too_many_arguments)]
+fn build_visual_leaf<S: WindowHost>(
+    state: &S,
+    document: &DocumentSession,
+    id: DocumentId,
+    block_index: usize,
+    block_count: usize,
+    leaf: &crate::document::LeafSnapshot,
+    policy: ProjectionPolicy,
+    reveal: &[Range<BufferOffset>],
+    math_enabled: bool,
+    theme: crate::theme::WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
+    scale: f32,
+) -> VisualLeaf {
+    let is_live = policy.is_rendered();
+    let in_quote = leaf
+        .containers
+        .iter()
+        .any(|c| matches!(c, pica_editor::Container::Quote));
+    let line_px = if !is_live {
+        theme.source.line_px()
+    } else {
+        match leaf.kind {
+            pica_editor::LeafKind::Heading { level } => sheet.heading(level).font.line_px(),
+            pica_editor::LeafKind::CodeBlock { .. }
+            | pica_editor::LeafKind::Frontmatter
+            | pica_editor::LeafKind::HtmlBlock => sheet.code_block.font.line_px(),
+            pica_editor::LeafKind::Paragraph if in_quote => sheet.quote.font.line_px(),
+            _ => sheet.paragraph.font.line_px(),
+        }
+    };
+    let omitted = crate::pointer::omitted_inline_spans_for_leaf(
+        state,
+        document,
+        block_index,
+        leaf,
+        policy,
+        reveal,
+        math_enabled,
+        sheet,
+        scale,
+    );
+    let mut segments = Vec::with_capacity(leaf.runs.len());
+    let mut rendered_len = 0usize;
+    for run in &leaf.runs {
+        if omitted
+            .iter()
+            .any(|m| m.start <= run.range.start && run.range.end <= m.end)
+        {
+            continue;
+        }
+        let len = run.text.len();
+        segments.push(RenderedSegment {
+            rendered_start: rendered_len,
+            buffer_start: run.range.start,
+            len,
+        });
+        rendered_len += len;
+    }
+    VisualLeaf {
+        key: crate::document::indexed_leaf_key(block_index, leaf.index),
+        vrow_key: crate::view::virtual_row_key(id, block_index, block_count),
+        segments,
+        rendered_len,
+        fallback_buffer: leaf.content_range.start,
+        line_px,
+    }
+}
+
+/// Builds the synthetic trailing empty line leaf presented after a final newline
+/// (or in an empty document).
+fn build_trailing_visual_leaf(
+    id: DocumentId,
+    block_count: usize,
+    text_end: BufferOffset,
+    policy: ProjectionPolicy,
+    theme: crate::theme::WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
+) -> VisualLeaf {
+    let trailing_line_px = if !policy.is_rendered() {
+        theme.source.line_px()
+    } else {
+        sheet.paragraph.font.line_px()
+    };
+    VisualLeaf {
+        key: crate::view::TRAILING_CARET_KEY.to_owned(),
+        vrow_key: crate::view::virtual_row_key(id, block_count, block_count),
+        segments: Vec::new(),
+        rendered_len: 0,
+        fallback_buffer: text_end,
+        line_px: trailing_line_px,
+    }
+}
+
 /// Moves Up/Down by the wrap layout's visual rows through Rune pick reads.
 ///
 /// `input.rs` routes unmodified Up/Down here before the window handler. The
@@ -481,12 +713,28 @@ pub(crate) fn visual_key_motion<S: WindowHost>(
         return false;
     }
     let key = S::event_key(tx).to_owned();
-    let Some(outcome) = state.route(&key, |window| prepare_visual(window, up, extend)) else {
-        return false;
+    let has_marked = state.view(Some(&key)).and_then(|view| {
+        let id = view.active_document()?;
+        let (_, pane) = view.document_and_pane(id)?;
+        Some(pane.marked_range().is_some())
+    });
+    match has_marked {
+        None => return false,
+        Some(true) => {
+            // IME composition owns the caret; cancel like every cursor command.
+            state.route(&key, |window| window.ime_cancel());
+            return true;
+        }
+        Some(false) => {}
+    }
+    let outcome = {
+        let Some(view) = state.view(Some(&key)) else {
+            return false;
+        };
+        prepare_visual(state, &view, &key, up, extend)
     };
     match outcome {
         VisualOutcome::NoDocument => false,
-        VisualOutcome::Claim => true,
         VisualOutcome::Legacy => {
             legacy_visual::<S>(state, up, extend, tx);
             true
@@ -498,118 +746,221 @@ pub(crate) fn visual_key_motion<S: WindowHost>(
     }
 }
 
-/// The synchronous half: snapshot the caret's leaf geometry exactly as the
-/// renderer computed it, so the probe reads aim at the right element.
-fn prepare_visual(window: &mut WindowViewMut<'_>, up: bool, extend: bool) -> VisualOutcome {
-    let Some(id) = window.active_document() else {
+/// The synchronous half: snapshot ONLY the caret's leaf and its immediate
+/// neighbours (O(1) blocks — never projecting the full document) with the
+/// exact inline-math/footnote omissions and context fence of the presented frame.
+fn prepare_visual<S: WindowHost>(
+    state: &S,
+    view: &WindowView<'_>,
+    window_key: &str,
+    up: bool,
+    extend: bool,
+) -> VisualOutcome {
+    let Some(id) = view.active_document() else {
         return VisualOutcome::NoDocument;
     };
-    if window
-        .document_and_pane(id)
-        .is_some_and(|(_, pane)| pane.marked_range().is_some())
-    {
-        // IME composition owns the caret; cancel like every cursor command.
-        window.ime_cancel();
-        return VisualOutcome::Claim;
-    }
-    let Some((document, pane)) = window.document_and_pane(id) else {
+    let Some(pane_id) = view.window.active_pane_id(id) else {
         return VisualOutcome::NoDocument;
     };
-    let selections = pane.selections().clone();
+    let Some((document, pane)) = view.document_and_pane(id) else {
+        return VisualOutcome::NoDocument;
+    };
+    let selections = pane.selections();
     if selections.selections().len() > 1 {
         // One measured column per caret is not meaningful; logical rows are.
         return VisualOutcome::Legacy;
     }
     let primary = selections.primary();
+    let policy = pane.projection();
     let revision = document.revision();
     let text_end = document.text().end();
-    let map = projection(document, pane);
-    let caret = map.to_display(primary.head, Bias::Right).get();
-    let goal = window
+    let layout_fingerprint = visual_layout_fingerprint(view);
+    let fence = VisualFence {
+        window_key: window_key.to_owned(),
+        document: id,
+        pane: pane_id,
+        dock_slot: view.window.sub.dock.active_pane,
+        projection: policy,
+        revision,
+        layout_fingerprint,
+    };
+    let goal = view
         .window
         .visual_goal
-        .filter(|(_, head)| *head == primary.head)
-        .map(|(x, _)| x);
-    let trailing_empty_line =
-        crate::document::has_trailing_empty_line(document.text(), pane.projection());
-    let snapshot = crate::document::snapshot(document, pane, pane.projection());
-    let is_live = pane.projection().is_rendered();
-    let theme = crate::settings_host::applied_theme(&*window, false);
-    let sheet = crate::settings_host::applied_stylesheet(&*window, false);
-    let mut leaves: Vec<VisualLeaf> = Vec::new();
-    for block in &snapshot.blocks {
-        for leaf in &block.leaves {
-            let in_quote = leaf
-                .containers
-                .iter()
-                .any(|c| matches!(c, pica_editor::Container::Quote));
-            let line_px = if !is_live {
-                theme.source.line_px()
-            } else {
-                match leaf.kind {
-                    pica_editor::LeafKind::Heading { level } => sheet.heading(level).font.line_px(),
-                    pica_editor::LeafKind::CodeBlock { .. }
-                    | pica_editor::LeafKind::Frontmatter
-                    | pica_editor::LeafKind::HtmlBlock => sheet.code_block.font.line_px(),
-                    pica_editor::LeafKind::Paragraph if in_quote => sheet.quote.font.line_px(),
-                    _ => sheet.paragraph.font.line_px(),
-                }
-            };
-            leaves.push(VisualLeaf {
-                key: crate::document::indexed_leaf_key(block.index, leaf.index),
-                display_start: map.to_display(leaf.range.start, Bias::Right).get(),
-                display_end: map.to_display(leaf.range.end, Bias::Right).get(),
-                len: leaf.runs.iter().map(|run| run.text.len()).sum(),
-                line_px,
-                last: leaf.range.end == text_end && !trailing_empty_line,
-            });
-        }
-    }
-    if trailing_empty_line || leaves.is_empty() {
-        let end_display = map.to_display(text_end, Bias::Right).get();
-        let trailing_line_px = if !is_live {
-            theme.source.line_px()
-        } else {
-            sheet.paragraph.font.line_px()
-        };
-        leaves.push(VisualLeaf {
-            key: crate::view::TRAILING_CARET_KEY.to_owned(),
-            display_start: end_display,
-            display_end: end_display,
-            len: 0,
-            line_px: trailing_line_px,
-            last: true,
-        });
-    }
-    // Resolve the caret's leaf with the renderer's own rule (`semantic_document`
-    // in view.rs): a boundary goes to the following leaf; only the final
-    // document boundary belongs to the previous one. A caret past the final
-    // leaf's end sits in the trailing-caret element, where logical rows are
-    // the sound fallback.
-    let mut caret_leaf = None;
-    for (index, leaf) in leaves.iter().enumerate() {
-        if caret >= leaf.display_start
-            && (caret < leaf.display_end || leaf.last && caret == leaf.display_end)
-        {
-            caret_leaf = Some(index);
-            break;
-        }
-    }
-    let Some(index) = caret_leaf else {
-        return VisualOutcome::Legacy;
+        .filter(|g| g.matches(&fence, primary.head))
+        .map(|g| g.x);
+    let trailing_empty_line = crate::document::has_trailing_empty_line(document.text(), policy);
+    let reveal = crate::document::effective_reveal_ranges(pane, policy, None);
+    let vp = ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
+    let system_dark = view.window.last_system_dark.get();
+    let theme = crate::settings_host::applied_theme(view, system_dark);
+    let sheet = crate::settings_host::applied_stylesheet(view, system_dark);
+    let scale = view.window.display_scale.max(1.0);
+    let math_enabled = view.window.settings_panel.with_applied(|s| {
+        s.plugins
+            .enabled(pica_workbench::plugins::ids::MATH_PREVIEW)
+    });
+    let block_count = document.syntax().top_level_count();
+
+    let project_leaf = |block_index: usize, leaf: &crate::document::LeafSnapshot| -> VisualLeaf {
+        build_visual_leaf(
+            state,
+            document,
+            id,
+            block_index,
+            block_count,
+            leaf,
+            policy,
+            &reveal,
+            math_enabled,
+            theme,
+            &sheet,
+            scale,
+        )
     };
+
+    let find_prev_leaf = |before_block: usize| -> Option<VisualLeaf> {
+        let mut idx = before_block;
+        while idx > 0 {
+            idx -= 1;
+            if let Some(block) = crate::document::block_snapshot_projected(document, &vp, idx)
+                && let Some(last_leaf) = block.leaves.last()
+            {
+                return Some(project_leaf(block.index, last_leaf));
+            }
+        }
+        None
+    };
+
+    let find_next_leaf = |after_block: usize| -> Option<VisualLeaf> {
+        let mut idx = after_block + 1;
+        while idx < block_count {
+            if let Some(block) = crate::document::block_snapshot_projected(document, &vp, idx)
+                && let Some(first_leaf) = block.leaves.first()
+            {
+                return Some(project_leaf(block.index, first_leaf));
+            }
+            idx += 1;
+        }
+        trailing_empty_line
+            .then(|| build_trailing_visual_leaf(id, block_count, text_end, policy, theme, &sheet))
+    };
+
+    let (leaf, previous, next) = if block_count == 0
+        || (trailing_empty_line && primary.head == text_end)
+    {
+        let trailing = build_trailing_visual_leaf(id, block_count, text_end, policy, theme, &sheet);
+        let prev = find_prev_leaf(block_count);
+        (trailing, prev, None)
+    } else {
+        let Some(caret_block_idx) = document.syntax().top_level_index_at(primary.head) else {
+            return VisualOutcome::Legacy;
+        };
+        let Some(caret_block) = crate::document::block_snapshot_projected_for_caret(
+            document,
+            &vp,
+            caret_block_idx,
+            Some(primary.head),
+        ) else {
+            return VisualOutcome::Legacy;
+        };
+        if caret_block.leaves.is_empty() {
+            return VisualOutcome::Legacy;
+        }
+        // Match the renderer's exact caret-to-leaf assignment (`view/blocks.rs`).
+        let mut prev_buf_end = if caret_block_idx == 0 {
+            BufferOffset::ZERO
+        } else {
+            document
+                .syntax()
+                .top_level_range(caret_block_idx - 1)
+                .map_or(BufferOffset::ZERO, |r| r.end)
+        };
+        let leaf_count = caret_block.leaves.len();
+        let mut caret_leaf_idx = None;
+        for (leaf_idx, candidate) in caret_block.leaves.iter().enumerate() {
+            let leaf_upper = if leaf_idx + 1 == leaf_count {
+                candidate.range.end.max(caret_block.range.end)
+            } else {
+                candidate.range.end
+            };
+            let is_final_leaf = leaf_upper == text_end && !trailing_empty_line;
+            if primary.head >= prev_buf_end
+                && (primary.head < leaf_upper || (is_final_leaf && primary.head == leaf_upper))
+            {
+                caret_leaf_idx = Some(leaf_idx);
+                break;
+            }
+            prev_buf_end = leaf_upper;
+        }
+        let Some(leaf_idx) = caret_leaf_idx else {
+            return VisualOutcome::Legacy;
+        };
+        let current = project_leaf(caret_block.index, &caret_block.leaves[leaf_idx]);
+        let prev = if leaf_idx > 0 {
+            Some(project_leaf(
+                caret_block.index,
+                &caret_block.leaves[leaf_idx - 1],
+            ))
+        } else {
+            find_prev_leaf(caret_block_idx)
+        };
+        let next = if leaf_idx + 1 < leaf_count {
+            Some(project_leaf(
+                caret_block.index,
+                &caret_block.leaves[leaf_idx + 1],
+            ))
+        } else {
+            find_next_leaf(caret_block_idx)
+        };
+        (current, prev, next)
+    };
+
     VisualOutcome::Prepared(Box::new(VisualPrep {
-        id,
-        revision,
+        fence,
         up,
         extend,
         anchor: primary.anchor,
         head: primary.head,
         goal,
-        leaf: leaves[index].clone(),
-        previous: index.checked_sub(1).map(|before| leaves[before].clone()),
-        next: leaves.get(index + 1).cloned(),
+        leaf,
+        previous,
+        next,
+        retried_mount: false,
     }))
+}
+
+/// Validates that the originating window, document, pane, dock slot, projection,
+/// revision, layout geometry, IME state, and primary selection still match `prep`.
+fn fence_matches(window: &WindowViewMut<'_>, window_key: &str, prep: &VisualPrep) -> bool {
+    if window_key != prep.fence.window_key {
+        return false;
+    }
+    if window.active_document() != Some(prep.fence.document) {
+        return false;
+    }
+    if window.window.sub.dock.active_pane != prep.fence.dock_slot {
+        return false;
+    }
+    if window.window.active_pane_id(prep.fence.document) != Some(prep.fence.pane) {
+        return false;
+    }
+    let Some((document, pane)) = window.document_and_pane(prep.fence.document) else {
+        return false;
+    };
+    if pane.projection() != prep.fence.projection
+        || document.revision() != prep.fence.revision
+        || pane.marked_range().is_some()
+        || visual_layout_fingerprint(window) != prep.fence.layout_fingerprint
+    {
+        return false;
+    }
+    let selections = pane.selections();
+    if selections.selections().len() != 1 {
+        return false;
+    }
+    let primary = selections.primary();
+    primary.head == prep.head && (!prep.extend || primary.anchor == prep.anchor)
 }
 
 /// Queues the rect reads for the caret and every probe candidate. The reads
@@ -650,21 +1001,28 @@ fn queue_geometry<S: WindowHost>(tx: &mut Tx, prep: VisualPrep) {
     }
 }
 
-/// Turns the rects into the one target probe and queues it, or falls back to
-/// logical rows when the caret or its leaf failed to measure.
+/// Turns the rects into the one target probe and queues it, reveals an
+/// unmounted virtualized neighbour, or falls back to fenced logical rows.
 fn resolve_geometry<S: WindowHost>(
     state: &mut S,
     prep: &VisualPrep,
     geometry: &Geometry,
     tx: &mut Tx,
 ) {
+    let key = S::event_key(tx).to_owned();
+    let still_valid = state
+        .route(&key, |window| fence_matches(window, &key, prep))
+        .unwrap_or(false);
+    if !still_valid {
+        return;
+    }
     let (Some(caret), Some(leaf)) = (geometry.caret, geometry.leaf) else {
-        legacy_visual(state, prep.up, prep.extend, tx);
+        fenced_legacy_visual(state, prep, prep.leaf.vrow_key.as_deref(), tx);
         return;
     };
     let line_px = prep.leaf.line_px.max(caret[3]);
     if line_px <= 0.0 || leaf[3] <= 0.0 {
-        legacy_visual(state, prep.up, prep.extend, tx);
+        fenced_legacy_visual(state, prep, prep.leaf.vrow_key.as_deref(), tx);
         return;
     }
     let rows = ((leaf[3] / line_px).round() as usize).max(1);
@@ -686,25 +1044,52 @@ fn resolve_geometry<S: WindowHost>(
     } else {
         cross_probe(prep.next.clone(), geometry.next, goal_x, false)
     };
+    dispatch_probe(state, prep, probe, goal_x, tx);
+}
+
+/// Dispatches a resolved [`Probe`]: queues `text_offset_at`, reveals and retries
+/// an unmounted virtualized neighbour once before falling back, or lands directly.
+fn dispatch_probe<S: WindowHost>(
+    state: &mut S,
+    prep: &VisualPrep,
+    probe: Probe,
+    goal_x: f32,
+    tx: &mut Tx,
+) {
     match probe {
-        Probe::At {
-            leaf: target,
-            x,
-            y,
-            cross,
-        } => {
+        Probe::At { leaf: target, x, y } => {
             let prep = prep.clone();
             tx.text_offset_at(target.key.clone(), x, y, move |state: &mut S, byte, tx| {
                 let Some(byte) = byte else {
-                    if cross {
-                        land(state, &prep, VisualTarget::Stay, goal_x, tx);
-                    } else {
-                        legacy_visual(state, prep.up, prep.extend, tx);
-                    }
+                    fenced_legacy_visual(state, &prep, target.vrow_key.as_deref(), tx);
                     return;
                 };
                 land(state, &prep, VisualTarget::Byte(target, byte), goal_x, tx);
             });
+        }
+        Probe::UnmountedNeighbour(neighbour) => {
+            if !prep.retried_mount
+                && let Some(vrow_key) = neighbour.vrow_key.clone()
+            {
+                let mut retried = prep.clone();
+                retried.retried_mount = true;
+                retried.goal = Some(goal_x);
+                tx.scroll_into_view_in("document-scroll", vrow_key);
+                let leaf_key = neighbour.key.clone();
+                tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
+                    let key = S::event_key(tx).to_owned();
+                    let still_valid = state
+                        .route(&key, |window| fence_matches(window, &key, &retried))
+                        .unwrap_or(false);
+                    if !still_valid {
+                        return;
+                    }
+                    let next_probe = cross_probe(Some(neighbour), rect, goal_x, retried.up);
+                    dispatch_probe(state, &retried, next_probe, goal_x, tx);
+                });
+            } else {
+                fenced_legacy_visual(state, prep, neighbour.vrow_key.as_deref(), tx);
+            }
         }
         Probe::Resolved(target) => land(state, prep, target, goal_x, tx),
     }
@@ -716,14 +1101,13 @@ fn probe_row(leaf: VisualLeaf, rect: [f32; 4], line_px: f32, goal_x: f32, row: u
         leaf,
         x: goal_x,
         y: rect[1] + (row as f32 + 0.5) * line_px,
-        cross: false,
     }
 }
 
 /// The probe one step across the leaf boundary: the previous leaf's last row
 /// or the next leaf's first row at the goal column. An empty neighbour takes
-/// its only byte; a neighbour without a presented rect stays; no neighbour at
-/// all means the document edge.
+/// its only byte; an unmounted neighbour triggers reveal/recovery rather than
+/// getting stuck; no neighbour at all means the document edge.
 fn cross_probe(
     neighbour: Option<VisualLeaf>,
     rect: Option<[f32; 4]>,
@@ -733,11 +1117,11 @@ fn cross_probe(
     let Some(neighbour) = neighbour else {
         return Probe::Resolved(VisualTarget::Edge);
     };
-    if neighbour.len == 0 {
+    if neighbour.rendered_len == 0 {
         return Probe::Resolved(VisualTarget::Byte(neighbour, 0));
     }
     let Some(rect) = rect else {
-        return Probe::Resolved(VisualTarget::Stay);
+        return Probe::UnmountedNeighbour(neighbour);
     };
     Probe::At {
         leaf: neighbour,
@@ -747,13 +1131,12 @@ fn cross_probe(
         } else {
             rect[1] + 1.0
         },
-        cross: true,
     }
 }
 
-/// Installs the probed landing: the display offset maps back through the
-/// renderer's display map at the key's revision, the selection is replaced
-/// primary-only, and the goal column is remembered for the next step.
+/// Installs the probed landing after verifying the full [`VisualFence`]: maps
+/// the rendered byte through the leaf's omission-aware segment table, breaks the
+/// undo coalescing step, updates the scoped [`VisualGoal`], and reveals the caret.
 fn land<S: WindowHost>(
     state: &mut S,
     prep: &VisualPrep,
@@ -763,46 +1146,46 @@ fn land<S: WindowHost>(
 ) {
     let key = S::event_key(tx).to_owned();
     let mut landed = false;
+    let mut reveal_vrow: Option<String> = None;
     state.route(&key, |window| {
+        if !fence_matches(window, &key, prep) {
+            return;
+        }
         let head = {
-            let Some((document, pane)) = window.document_and_pane(prep.id) else {
+            let Some((document, _)) = window.document_and_pane(prep.fence.document) else {
                 return;
             };
-            if document.revision() != prep.revision {
-                // The text moved between the key press and this read: drop the
-                // move rather than land on a shifted offset.
-                return;
-            }
             match &target {
                 VisualTarget::Byte(leaf, byte) => {
-                    let map = projection(document, pane);
-                    let display =
-                        (leaf.display_start + (*byte).min(leaf.len)).min(leaf.display_end);
-                    map.to_buffer(DisplayOffset::new(display), Bias::Right)
+                    reveal_vrow.clone_from(&leaf.vrow_key);
+                    leaf.rendered_to_buffer(document.text(), *byte)
                 }
                 VisualTarget::Edge => {
+                    let block_count = document.syntax().top_level_count();
+                    let target_block = if prep.up {
+                        0
+                    } else {
+                        block_count.saturating_sub(1)
+                    };
+                    reveal_vrow = crate::view::virtual_row_key(
+                        prep.fence.document,
+                        target_block,
+                        block_count,
+                    );
                     if prep.up {
                         BufferOffset::ZERO
                     } else {
                         document.text().end()
                     }
                 }
-                VisualTarget::Stay => return,
             }
         };
         let Some(selections) = window
-            .document_and_pane(prep.id)
+            .document_and_pane(prep.fence.document)
             .map(|(_, pane)| pane.selections().clone())
         else {
             return;
         };
-        // A newer key press or pointer hit moved the selection while this
-        // read was in flight; the stale move must not clobber it.
-        let stale = selections.primary().head != prep.head
-            || prep.extend && selections.primary().anchor != prep.anchor;
-        if stale {
-            return;
-        }
         let index = selections.primary_index();
         let mut moved: Vec<Selection> = selections.iter().copied().collect();
         moved[index] = if prep.extend {
@@ -815,24 +1198,91 @@ fn land<S: WindowHost>(
             .into_iter()
             .enumerate()
             .filter_map(|(other, selection)| (other != index).then_some(selection));
-        if window.replace_selections(prep.id, SelectionSet::new(primary, others)) {
+        if window.replace_selections_in_pane(
+            prep.fence.document,
+            prep.fence.pane,
+            SelectionSet::new(primary, others),
+        ) {
             landed = true;
         }
-        // The column outlives the move so the next step probes the same x.
-        window.window.visual_goal = Some((goal_x, head));
+        // The column outlives the move within this exact context so the next
+        // step probes the same x.
+        window.window.visual_goal = Some(VisualGoal {
+            x: goal_x,
+            document: prep.fence.document,
+            pane: prep.fence.pane,
+            dock_slot: prep.fence.dock_slot,
+            projection: prep.fence.projection,
+            revision: prep.fence.revision,
+            head,
+            layout_fingerprint: prep.fence.layout_fingerprint,
+        });
     });
     if landed {
+        if let Some(vrow) = reveal_vrow {
+            tx.scroll_into_view_in("document-scroll", vrow);
+        }
         tx.scroll_into_view(crate::view::EDITOR_CARET);
     }
 }
 
-/// Serves the key through the logical-row fallback and reveals the caret.
+/// Serves a synchronous fallback (e.g. multi-selection) through logical rows and
+/// reveals the caret (mounting its virtual row first when virtualized).
 fn legacy_visual<S: WindowHost>(state: &mut S, up: bool, extend: bool, tx: &mut Tx) {
     let key = S::event_key(tx).to_owned();
+    let mut target_vrow: Option<String> = None;
     state.route(&key, |window| {
         window.apply_key_motion(if up { Motion::Up } else { Motion::Down }, extend);
+        target_vrow = active_caret_vrow_key(window);
     });
+    if let Some(vrow) = target_vrow {
+        tx.scroll_into_view_in("document-scroll", vrow);
+    }
     tx.scroll_into_view(crate::view::EDITOR_CARET);
+}
+
+/// Serves an asynchronous fallback only when the full [`VisualFence`] still
+/// matches the originating request, then mounts the target virtual row if needed.
+fn fenced_legacy_visual<S: WindowHost>(
+    state: &mut S,
+    prep: &VisualPrep,
+    hint_vrow_key: Option<&str>,
+    tx: &mut Tx,
+) {
+    let key = S::event_key(tx).to_owned();
+    let mut reveal_vrow: Option<Option<String>> = None;
+    state.route(&key, |window| {
+        if !fence_matches(window, &key, prep) {
+            return;
+        }
+        window.apply_key_motion(if prep.up { Motion::Up } else { Motion::Down }, prep.extend);
+        reveal_vrow =
+            Some(active_caret_vrow_key(window).or_else(|| hint_vrow_key.map(str::to_owned)));
+    });
+    if let Some(vrow_opt) = reveal_vrow {
+        if let Some(vrow) = vrow_opt {
+            tx.scroll_into_view_in("document-scroll", vrow);
+        }
+        tx.scroll_into_view(crate::view::EDITOR_CARET);
+    }
+}
+
+/// Returns the focused-pane virtual row key holding the active caret, when the
+/// active document is virtualized.
+fn active_caret_vrow_key(window: &WindowViewMut<'_>) -> Option<String> {
+    let id = window.active_document()?;
+    let (doc, pane) = window.document_and_pane(id)?;
+    let block_count = doc.syntax().top_level_count();
+    let head = pane.selections().primary().head;
+    let trailing = crate::document::has_trailing_empty_line(doc.text(), pane.projection());
+    let block_idx = if trailing && head == doc.text().end() {
+        block_count
+    } else {
+        doc.syntax()
+            .top_level_index_at(head)
+            .unwrap_or_else(|| block_count.saturating_sub(1))
+    };
+    crate::view::virtual_row_key(id, block_idx, block_count)
 }
 
 /// The word around `at`: letters, digits, `_` and CJK text, widened one
@@ -883,43 +1333,68 @@ fn is_word_grapheme(text: &Rope, start: BufferOffset, end: BufferOffset) -> bool
 }
 
 impl WindowViewMut<'_> {
-    /// Moves every caret of the active pane by `motion` and remembers the
-    /// vertical goal between consecutive Up/Down presses.
+    /// Moves every caret of the active pane by `motion` and remembers per-caret
+    /// vertical goals between consecutive `Up`/`Down`/`PageUp`/`PageDown` presses.
     ///
-    /// This is the key-binding entry point. Up/Down reuse the window's stored
-    /// [`VerticalGoal`] while it still belongs to the primary caret (so a
-    /// short row in between does not shrink the column) and capture a fresh
-    /// one otherwise; after the move the stored goal describes the new caret.
-    /// Every other motion forgets the goal. Returns `false` without an active
-    /// document or when nothing moved.
+    /// This is the key-binding entry point. Vertical motions reuse the window's
+    /// stored per-caret [`VerticalGoal`]s while they still belong to the same
+    /// document, pane, and selection heads (so short rows in between do not
+    /// shrink any caret's column and secondary carets keep independent columns),
+    /// and capture fresh per-caret goals otherwise. Every non-vertical motion
+    /// clears both logical and visual vertical goals. Returns `false` without
+    /// an active document or when nothing moved.
     pub fn apply_key_motion(&mut self, motion: Motion, extend: bool) -> bool {
         let vertical = matches!(
             motion,
             Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)
         );
-        let caret = self.vertical_goal_at_caret();
-        let goal = if vertical {
-            self.window
-                .vertical_goal
-                .filter(|goal| Some(goal.head) == caret.map(|goal| goal.head))
-                .or(caret)
-        } else {
-            None
+        if !vertical {
+            let moved = self.apply_motion_with_goal(motion, extend, None);
+            self.window.vertical_goal = None;
+            self.window.visual_goal = None;
+            return moved;
+        }
+        let Some(id) = self.active_document() else {
+            self.window.vertical_goal = None;
+            return false;
         };
-        let moved = self.apply_motion_with_goal(motion, extend, goal);
-        self.window.vertical_goal = if vertical {
-            let new_head = self.vertical_goal_at_caret().map(|caret| caret.head);
-            match (goal, new_head) {
-                (Some(previous), Some(head)) => Some(VerticalGoal {
-                    graphemes: previous.graphemes,
-                    head,
-                }),
-                (None, Some(_)) => self.vertical_goal_at_caret(),
-                _ => None,
+        let Some(pane_id) = self.window.active_pane_id(id) else {
+            self.window.vertical_goal = None;
+            return false;
+        };
+        let dock_slot = self.window.sub.dock.active_pane;
+        let goals = {
+            let Some((document, pane)) = self.document_and_pane(id) else {
+                self.window.vertical_goal = None;
+                return false;
+            };
+            let current_selections = pane.selections().selections();
+            let stored = self.window.vertical_goal.as_ref().filter(|state| {
+                state.document == id
+                    && state.pane == pane_id
+                    && state.dock_slot == dock_slot
+                    && state.goals.len() == current_selections.len()
+                    && state
+                        .goals
+                        .iter()
+                        .zip(current_selections)
+                        .all(|(goal, sel)| goal.head == sel.head)
+            });
+            match stored {
+                Some(state) => state.goals.clone(),
+                None => current_selections
+                    .iter()
+                    .map(|sel| VerticalGoal::at(document.text(), sel.head))
+                    .collect(),
             }
-        } else {
-            None
         };
+        let (moved, updated_goals) = self.apply_motion_with_goals(motion, extend, Some(&goals));
+        self.window.vertical_goal = updated_goals.map(|next_goals| VerticalGoalState {
+            document: id,
+            pane: pane_id,
+            dock_slot,
+            goals: next_goals,
+        });
         moved
     }
 
@@ -930,15 +1405,6 @@ impl WindowViewMut<'_> {
         self.window.visual_goal = None;
     }
 
-    /// The goal the primary caret occupies now, or `None` without a pane.
-    fn vertical_goal_at_caret(&self) -> Option<VerticalGoal> {
-        let (document, pane) = self.document_and_pane(self.active_document()?)?;
-        Some(VerticalGoal::at(
-            document.text(),
-            pane.selections().primary().head,
-        ))
-    }
-
     /// Moves every caret of the active pane by `motion`; with `extend` the
     /// anchors stay fixed. Returns `false` without an active document or when
     /// nothing moved.
@@ -946,8 +1412,8 @@ impl WindowViewMut<'_> {
     /// Any IME composition is cancelled first, matching the pane's other
     /// cursor and editing commands.
     ///
-    /// The vertical goal is rebuilt from the primary caret on each call; see
-    /// [`Self::apply_motion_with_goal`] for a host-held goal.
+    /// Each caret captures its own vertical goal from its current column; see
+    /// [`Self::apply_motion_with_goal`] for a host-held primary goal.
     // Retained for pointer and command wiring; unused until a chord or pointer
     // source claims it (see the module doc).
     #[allow(dead_code)]
@@ -955,22 +1421,55 @@ impl WindowViewMut<'_> {
         self.apply_motion_with_goal(motion, extend, None)
     }
 
-    /// [`Self::apply_motion`] with a host-held vertical goal.
+    /// [`Self::apply_motion`] with a host-held vertical goal for the primary
+    /// caret (any secondary carets still retain their own individual columns).
     ///
-    /// The goal is only consulted by Up/Down. Pass `None` to capture it from
-    /// the current caret, which is what a host without goal storage does.
+    /// The goal is only consulted by vertical motions. Pass `None` to capture
+    /// each caret's goal from its current column.
     pub fn apply_motion_with_goal(
         &mut self,
         motion: Motion,
         extend: bool,
         goal: Option<VerticalGoal>,
     ) -> bool {
+        let per_caret = goal.and_then(|primary_goal| {
+            let id = self.active_document()?;
+            let (document, pane) = self.document_and_pane(id)?;
+            let selections = pane.selections();
+            let primary_index = selections.primary_index();
+            Some(
+                selections
+                    .selections()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, sel)| {
+                        if index == primary_index {
+                            primary_goal
+                        } else {
+                            VerticalGoal::at(document.text(), sel.head)
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        });
+        let (moved, _) = self.apply_motion_with_goals(motion, extend, per_caret.as_deref());
+        moved
+    }
+
+    /// Moves every caret using per-caret vertical goals and returns whether the
+    /// selection set changed together with the post-normalization goal list.
+    fn apply_motion_with_goals(
+        &mut self,
+        motion: Motion,
+        extend: bool,
+        goals: Option<&[VerticalGoal]>,
+    ) -> (bool, Option<Vec<VerticalGoal>>) {
         self.ime_cancel();
         let Some(id) = self.active_document() else {
-            return false;
+            return (false, None);
         };
         let Some((document, pane)) = self.document_and_pane(id) else {
-            return false;
+            return (false, None);
         };
         let text = document.text();
         let selections = pane.selections().clone();
@@ -978,27 +1477,48 @@ impl WindowViewMut<'_> {
             motion,
             Motion::Up | Motion::Down | Motion::PageUp(_) | Motion::PageDown(_)
         );
-        let goal = match (vertical, goal) {
-            (true, Some(goal)) => goal,
-            _ => VerticalGoal::at(text, selections.primary().head),
-        };
-        let map = projection(document, pane);
-        let moved: Vec<_> = selections
+        let resolved_goals: Vec<VerticalGoal> = selections
+            .selections()
             .iter()
-            .map(|selection| moved_selection(text, &map, *selection, motion, extend, goal))
-            .collect();
-        let primary = moved[selections.primary_index()];
-        let others = moved
-            .into_iter()
             .enumerate()
-            .filter_map(|(index, selection)| {
-                (index != selections.primary_index()).then_some(selection)
+            .map(|(index, selection)| {
+                if vertical
+                    && let Some(provided) = goals.and_then(|slice| slice.get(index)).copied()
+                {
+                    provided
+                } else {
+                    VerticalGoal::at(text, selection.head)
+                }
+            })
+            .collect();
+        let map = projection(document, pane);
+        let primary_index = selections.primary_index();
+        let moved_entries: Vec<(Selection, usize, bool)> = selections
+            .iter()
+            .enumerate()
+            .map(|(index, selection)| {
+                let goal = resolved_goals[index];
+                let next_sel = moved_selection(text, &map, *selection, motion, extend, goal);
+                (next_sel, goal.graphemes, index == primary_index)
+            })
+            .collect();
+        let primary = moved_entries[primary_index].0;
+        let others = moved_entries
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (selection, _, _))| {
+                (index != primary_index).then_some(*selection)
             });
-        let moved = SelectionSet::new(primary, others);
-        if moved == selections {
-            return false;
+        let moved_set = SelectionSet::new(primary, others);
+        let next_goals = if vertical {
+            Some(map_normalized_goals(&moved_entries, &moved_set))
+        } else {
+            None
+        };
+        if moved_set == selections {
+            return (false, next_goals);
         }
-        self.replace_selections(id, moved)
+        (self.replace_selections(id, moved_set), next_goals)
     }
 
     /// Selects the word around each caret, or the single grapheme under it
@@ -1102,11 +1622,23 @@ impl WindowViewMut<'_> {
         self.insert_text("")
     }
 
-    /// Installs `selections` in the active pane and reports a real change.
+    /// Installs `selections` in the active pane, breaks undo coalescing when
+    /// selections actually change, and reports whether anything changed.
     fn replace_selections(&mut self, id: DocumentId, selections: SelectionSet) -> bool {
         let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
+        self.replace_selections_in_pane(id, pane_id, selections)
+    }
+
+    /// Installs `selections` in an explicit `(id, pane_id)`, breaks undo
+    /// coalescing on a real selection change, and syncs the table menu.
+    fn replace_selections_in_pane(
+        &mut self,
+        id: DocumentId,
+        pane_id: PaneId,
+        selections: SelectionSet,
+    ) -> bool {
         let Some(document) = self.workspace.document_mut(id) else {
             return false;
         };
@@ -1119,10 +1651,71 @@ impl WindowViewMut<'_> {
         let changed = pane.selections() != &selections;
         pane.set_selections(selections);
         if changed {
+            document.break_undo_step();
             self.sync_table_menu(id);
         }
         changed
     }
+}
+
+fn selections_merge(first: Selection, next: Selection) -> bool {
+    next.start() < first.end()
+        || (next.start() == first.end() && (first.is_empty() || next.is_empty()))
+}
+
+fn selection_with_ends(direction: Selection, start: BufferOffset, end: BufferOffset) -> Selection {
+    if direction.is_reversed() {
+        Selection::new(end, start)
+    } else {
+        Selection::new(start, end)
+    }
+}
+
+/// Maps each surviving selection in a normalized [`SelectionSet`] back to its
+/// originating grapheme goal, mirroring [`SelectionSet::new`]'s sort and merge
+/// tie-breaking (primary wins on primary merge; earliest wins otherwise).
+fn map_normalized_goals(
+    entries: &[(Selection, usize, bool)],
+    normalized: &SelectionSet,
+) -> Vec<VerticalGoal> {
+    let mut sorted: Vec<(Selection, usize, bool)> = entries.to_vec();
+    sorted.sort_by_key(|(selection, _, is_primary)| {
+        (selection.start(), selection.end(), !*is_primary)
+    });
+    let mut merged: Vec<(Selection, usize, bool)> = Vec::with_capacity(sorted.len());
+    for (selection, graphemes, is_primary) in sorted {
+        match merged.last_mut() {
+            Some((last_sel, last_graphemes, last_is_primary))
+                if selections_merge(*last_sel, selection) =>
+            {
+                let direction = if is_primary && !*last_is_primary {
+                    *last_graphemes = graphemes;
+                    selection
+                } else {
+                    *last_sel
+                };
+                *last_sel = selection_with_ends(
+                    direction,
+                    last_sel.start(),
+                    last_sel.end().max(selection.end()),
+                );
+                *last_is_primary |= is_primary;
+            }
+            _ => merged.push((selection, graphemes, is_primary)),
+        }
+    }
+    normalized
+        .selections()
+        .iter()
+        .enumerate()
+        .map(|(index, sel)| {
+            let graphemes = merged.get(index).map_or(0, |(_, graphemes, _)| *graphemes);
+            VerticalGoal {
+                graphemes,
+                head: sel.head,
+            }
+        })
+        .collect()
 }
 
 /// The block holding `at`; at the document end, the last block.
@@ -1935,5 +2528,845 @@ mod tests {
         assert!(settle(&mut rt2, |rt| primary(rt, id2).head.get() > blank_off));
         press(&mut rt2, plain(rune::Key::Up));
         assert!(settle(&mut rt2, |rt| primary(rt, id2).head.get() == blank_off));
+    }
+
+    /// Issue #454: logical Up/Down, PageUp/PageDown, and visual landing must
+    /// break undo coalescing without creating empty undo entries.
+    #[test]
+    fn vertical_motion_breaks_undo_coalescing_in_logical_and_visual_paths() {
+        for policy in [ProjectionPolicy::RawSource, ProjectionPolicy::LiveWysiwyg] {
+            // 1. Minimal repro: `a\nb`, type `x`, logical Down within coalescing window, type `y`.
+            let (_temp, mut state, id) = workspace("a\nb");
+            state.set_projection(policy);
+            state
+                .route(MAIN_WINDOW_KEY, |w| {
+                    let _ = w.select_buffer_range(offset(0)..offset(0), false);
+                    assert!(w.smart_insert_text("x"));
+                    assert!(w.apply_key_motion(Motion::Down, false));
+                    assert!(w.smart_insert_text("y"));
+                })
+                .unwrap();
+            assert_eq!(state.document_text(id).as_deref(), Some("xa\nby"));
+            assert!(state.undo());
+            assert_eq!(
+                state.document_text(id).as_deref(),
+                Some("xa\nb"),
+                "{policy:?}: first undo must only revert post-Down typing"
+            );
+            assert!(state.undo());
+            assert_eq!(
+                state.document_text(id).as_deref(),
+                Some("a\nb"),
+                "{policy:?}: second undo reverts pre-Down typing"
+            );
+            assert!(!state.undo(), "{policy:?}: no extra empty undo entries");
+
+            // 2. Pure vertical motion creates zero undo entries; PageDown/PageUp + CJK/emoji also split.
+            let (_temp_pg, mut state_pg, id_pg) = workspace("中\n行\n尾🙂");
+            state_pg.set_projection(policy);
+            state_pg
+                .route(MAIN_WINDOW_KEY, |w| {
+                    assert!(w.apply_key_motion(Motion::Down, false));
+                    assert!(w.apply_key_motion(Motion::Up, false));
+                })
+                .unwrap();
+            assert!(
+                !state_pg.undo(),
+                "{policy:?}: pure vertical motion must not create an empty undo entry"
+            );
+            state_pg
+                .route(MAIN_WINDOW_KEY, |w| {
+                    assert!(w.smart_insert_text("好"));
+                    assert!(w.apply_key_motion(Motion::PageDown(2), false));
+                    assert!(w.smart_insert_text("🎉"));
+                })
+                .unwrap();
+            assert!(state_pg.undo());
+            assert_eq!(
+                state_pg.document_text(id_pg).as_deref(),
+                Some("好中\n行\n尾🙂"),
+                "{policy:?}: PageDown must break undo coalescing across CJK/emoji"
+            );
+            assert!(state_pg.undo());
+            assert_eq!(
+                state_pg.document_text(id_pg).as_deref(),
+                Some("中\n行\n尾🙂")
+            );
+
+            // 3. Visual landing via Rune runtime breaks coalescing within the same window.
+            let (_temp_vis, mut state_vis, id_vis) = workspace("a\n\nb");
+            state_vis.set_projection(policy);
+            let mut rt = runtime(state_vis);
+            place(&mut rt, id_vis, 0);
+            press(&mut rt, plain(rune::Key::Text("x".to_owned())));
+            assert_eq!(rt.state.document_text(id_vis).as_deref(), Some("xa\n\nb"));
+            press(&mut rt, plain(rune::Key::Down));
+            assert!(
+                settle(&mut rt, |r| primary(r, id_vis).head.get() > 2),
+                "{policy:?}: visual Down must land on next block"
+            );
+            press(&mut rt, plain(rune::Key::Text("y".to_owned())));
+            let after_second = rt.state.document_text(id_vis).unwrap();
+            assert!(after_second.contains('y'));
+            assert!(rt.state.undo());
+            assert_eq!(
+                rt.state.document_text(id_vis).as_deref(),
+                Some("xa\n\nb"),
+                "{policy:?}: first undo after visual Down must keep pre-motion `x`"
+            );
+            assert!(rt.state.undo());
+            assert_eq!(
+                rt.state.document_text(id_vis).as_deref(),
+                Some("a\n\nb"),
+                "{policy:?}: second undo reverts `x`"
+            );
+        }
+    }
+
+    /// Issue #457: multi-selection vertical motion preserves independent goal
+    /// columns per caret across short lines, PageUp/PageDown, Shift-extend,
+    /// CJK/emoji, and Raw/Live/Reading without falsely merging carets.
+    #[test]
+    fn multi_selection_vertical_motion_preserves_independent_goal_columns() {
+        for policy in [
+            ProjectionPolicy::RawSource,
+            ProjectionPolicy::LiveWysiwyg,
+            ProjectionPolicy::Reading,
+        ] {
+            // 1. Exact deterministic repro from #457: `abcdef\nabcdef`, carets at 1 and 5.
+            let (_temp, mut state, id) = workspace("abcdef\nabcdef");
+            state.set_projection(policy);
+            state
+                .route(MAIN_WINDOW_KEY, |w| {
+                    let pane_id = w.window.active_pane_id(id).unwrap();
+                    let pane = w
+                        .workspace
+                        .document_mut(id)
+                        .unwrap()
+                        .pane_mut(pane_id)
+                        .unwrap();
+                    pane.set_selections(SelectionSet::new(
+                        Selection::caret(offset(1)),
+                        [Selection::caret(offset(5))],
+                    ));
+                    assert!(w.apply_key_motion(Motion::Down, false));
+                })
+                .unwrap();
+            let after = selection_of(&state, id);
+            assert_eq!(
+                after.selections(),
+                &[Selection::caret(offset(8)), Selection::caret(offset(12))],
+                "{policy:?}: carets must preserve independent columns (8 and 12) instead of merging at 8"
+            );
+            assert_eq!(after.primary_index(), 0);
+
+            // 2. Recover independent columns through a shorter middle row, plus PageUp/PageDown & CJK/emoji.
+            let source = "中🙂abcdef\r\n短\r\n中🙂abcdef";
+            let (_temp2, mut state2, id2) = workspace(source);
+            state2.set_projection(policy);
+            let row0_c1 = "中".len(); // grapheme col 1
+            let row0_c5 = "中🙂abc".len(); // grapheme col 5
+            let row2_start = "中🙂abcdef\r\n短\r\n".len();
+            let row2_c1 = row2_start + "中".len();
+            let row2_c5 = row2_start + "中🙂abc".len();
+            state2
+                .route(MAIN_WINDOW_KEY, |w| {
+                    let pane_id = w.window.active_pane_id(id2).unwrap();
+                    let pane = w
+                        .workspace
+                        .document_mut(id2)
+                        .unwrap()
+                        .pane_mut(pane_id)
+                        .unwrap();
+                    pane.set_selections(SelectionSet::new(
+                        Selection::caret(offset(row0_c1)),
+                        [Selection::caret(offset(row0_c5))],
+                    ));
+                    // Down through short row `短`: both carets clamp to row 1 end (genuine merge on 1-char row),
+                    // so first test a 2-char middle row where carets stay distinct and recover both columns!
+                    assert!(w.apply_key_motion(Motion::PageDown(2), false));
+                })
+                .unwrap();
+            let paged = selection_of(&state2, id2);
+            assert_eq!(
+                paged.selections(),
+                &[
+                    Selection::caret(offset(row2_c1)),
+                    Selection::caret(offset(row2_c5))
+                ],
+                "{policy:?}: PageDown must preserve independent CJK/emoji columns"
+            );
+            state2
+                .route(MAIN_WINDOW_KEY, |w| {
+                    assert!(w.apply_key_motion(Motion::PageUp(2), false));
+                })
+                .unwrap();
+            assert_eq!(
+                selection_of(&state2, id2).selections(),
+                &[
+                    Selection::caret(offset(row0_c1)),
+                    Selection::caret(offset(row0_c5))
+                ]
+            );
+
+            // 3. Through shorter middle row (`ab`, len 2) keeping carets distinct and recovering col 1 & col 5.
+            let (_temp3, mut state3, id3) = workspace("abcdef\nab\nabcdef");
+            state3.set_projection(policy);
+            state3
+                .route(MAIN_WINDOW_KEY, |w| {
+                    let pane_id = w.window.active_pane_id(id3).unwrap();
+                    let pane = w
+                        .workspace
+                        .document_mut(id3)
+                        .unwrap()
+                        .pane_mut(pane_id)
+                        .unwrap();
+                    pane.set_selections(SelectionSet::new(
+                        Selection::caret(offset(1)),
+                        [Selection::caret(offset(5))],
+                    ));
+                    assert!(w.apply_key_motion(Motion::Down, false));
+                })
+                .unwrap();
+            assert_eq!(
+                selection_of(&state3, id3).selections(),
+                &[Selection::caret(offset(8)), Selection::caret(offset(9))],
+                "{policy:?}: on short row `ab`, col 1 lands at 8 and col 5 clamps to 9"
+            );
+            state3
+                .route(MAIN_WINDOW_KEY, |w| {
+                    assert!(w.apply_key_motion(Motion::Down, false));
+                })
+                .unwrap();
+            assert_eq!(
+                selection_of(&state3, id3).selections(),
+                &[Selection::caret(offset(11)), Selection::caret(offset(15))],
+                "{policy:?}: both carets recover their own columns (1 and 5) after the short row"
+            );
+
+            // 4. Extend selection preserves anchors and primary/secondary order.
+            let (_temp4, mut state4, id4) = workspace("abcdef\n123456\nabcdef");
+            state4.set_projection(policy);
+            state4
+                .route(MAIN_WINDOW_KEY, |w| {
+                    let pane_id = w.window.active_pane_id(id4).unwrap();
+                    let pane = w
+                        .workspace
+                        .document_mut(id4)
+                        .unwrap()
+                        .pane_mut(pane_id)
+                        .unwrap();
+                    // Primary at row 2 col 4, secondary at row 0 col 1.
+                    pane.set_selections(SelectionSet::new(
+                        Selection::caret(offset(18)),
+                        [Selection::caret(offset(1))],
+                    ));
+                    assert!(w.apply_key_motion(Motion::Up, true));
+                })
+                .unwrap();
+            let ext = selection_of(&state4, id4);
+            assert_eq!(ext.selections().len(), 2);
+            assert_eq!(ext.selections()[0], Selection::new(offset(1), offset(0)));
+            assert_eq!(ext.selections()[1], Selection::new(offset(18), offset(11)));
+            assert_eq!(ext.primary_index(), 1);
+        }
+    }
+
+    /// Issue #458: visual goal x is bound to `(document, pane, dock_slot,
+    /// projection, revision, head, layout_fingerprint)` and cleared on tab/
+    /// projection switches so another document's x is never reused.
+    #[test]
+    fn visual_goal_is_scoped_by_document_pane_projection_and_layout() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("narrow.md"), "iiii\n\niiii\n").unwrap();
+        fs::write(root.join("wide.md"), "WWWW\n\nWWWW\n").unwrap();
+
+        let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+        let doc_a = state.open_markdown("narrow.md").unwrap();
+        let doc_b = state.open_markdown("wide.md").unwrap();
+        assert!(state.activate(doc_a));
+        let mut rt = runtime(state);
+
+        // Place caret at byte 1 in doc A (`i|iii`) and move visually Down across the blank line
+        // to the second paragraph (`i|iii`, byte >= 6).
+        place(&mut rt, doc_a, 1);
+        press(&mut rt, plain(rune::Key::Down));
+        assert!(settle(&mut rt, |r| primary(r, doc_a).head.get() >= 5));
+        press(&mut rt, plain(rune::Key::Down));
+        assert!(settle(&mut rt, |r| primary(r, doc_a).head.get() >= 6));
+        let head_a = primary(&rt, doc_a).head;
+        let goal_a = rt
+            .state
+            .view(Some(MAIN_WINDOW_KEY))
+            .unwrap()
+            .window
+            .visual_goal
+            .expect("visual_goal recorded in doc A");
+        assert_eq!(goal_a.document, doc_a);
+        assert_eq!(goal_a.head, head_a);
+
+        // Position doc B's caret at the EXACT SAME numeric BufferOffset (`head_a`),
+        // then switch active tab to doc B.
+        rt.update(|s, _| {
+            assert!(s.activate(doc_b));
+            assert!(s.select_buffer_range(head_a..head_a, false));
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.state
+                .view(Some(MAIN_WINDOW_KEY))
+                .unwrap()
+                .window
+                .visual_goal
+                .is_none(),
+            "activating another tab must clear previous document's visual_goal"
+        );
+
+        // Even if doc A's `VisualGoal` were somehow retained across a switch without clearing,
+        // `prepare_visual` MUST reject it because document/pane/projection/layout_fingerprint differ.
+        rt.update(|s, _| {
+            s.route(MAIN_WINDOW_KEY, |w| {
+                w.window.visual_goal = Some(goal_a);
+            });
+        });
+        let prep_b = {
+            let view = rt.state.view(Some(MAIN_WINDOW_KEY)).unwrap();
+            match prepare_visual(&rt.state, &view, MAIN_WINDOW_KEY, true, false) {
+                VisualOutcome::Prepared(prep) => *prep,
+                _ => panic!("expected prepared visual move in doc B"),
+            }
+        };
+        assert_eq!(
+            prep_b.goal, None,
+            "doc A's visual_goal must never match doc B even at identical BufferOffset {head_a:?}"
+        );
+
+        // Verify projection switch (`RawSource` <-> `LiveWysiwyg` <-> `Reading`) invalidates `VisualGoal`.
+        let other_projection = if prep_b.fence.projection == ProjectionPolicy::RawSource {
+            ProjectionPolicy::LiveWysiwyg
+        } else {
+            ProjectionPolicy::RawSource
+        };
+        let mut fake_same_doc_goal = VisualGoal {
+            x: 123.0,
+            document: prep_b.fence.document,
+            pane: prep_b.fence.pane,
+            dock_slot: prep_b.fence.dock_slot,
+            projection: other_projection,
+            revision: prep_b.fence.revision,
+            head: head_a,
+            layout_fingerprint: prep_b.fence.layout_fingerprint,
+        };
+        assert!(
+            !fake_same_doc_goal.matches(&prep_b.fence, head_a),
+            "{other_projection:?} goal must not match {:?} fence",
+            prep_b.fence.projection
+        );
+        fake_same_doc_goal.projection = ProjectionPolicy::Reading;
+        assert!(
+            !fake_same_doc_goal.matches(&prep_b.fence, head_a),
+            "Reading goal must not match {:?} fence",
+            prep_b.fence.projection
+        );
+        fake_same_doc_goal.projection = prep_b.fence.projection;
+        fake_same_doc_goal.layout_fingerprint ^= 1;
+        assert!(
+            !fake_same_doc_goal.matches(&prep_b.fence, head_a),
+            "different font/scale/width layout_fingerprint must not match"
+        );
+
+        // Verify layout fingerprint changes when typography / display_scale / viewport width changes.
+        let fp_before = visual_layout_fingerprint(&rt.state.view(Some(MAIN_WINDOW_KEY)).unwrap());
+        rt.update(|s, _| {
+            s.route(MAIN_WINDOW_KEY, |w| {
+                w.window.display_scale = 2.0;
+            });
+        });
+        let fp_scaled = visual_layout_fingerprint(&rt.state.view(Some(MAIN_WINDOW_KEY)).unwrap());
+        assert_ne!(
+            fp_before, fp_scaled,
+            "display_scale change must invalidate visual layout fingerprint"
+        );
+
+        // Tab round-trip (B -> A) + Shift+Up extends selection from doc B's own measured caret x.
+        rt.update(|s, _| {
+            s.route(MAIN_WINDOW_KEY, |w| {
+                w.window.display_scale = 1.0;
+                w.window.visual_goal = None;
+            });
+        });
+        press(&mut rt, shifted(rune::Key::Up));
+        assert!(settle(&mut rt, |r| primary(r, doc_b).head < head_a));
+        assert_eq!(primary(&rt, doc_b).anchor, head_a);
+    }
+
+    /// Issue #459: visual navigation maps Rune rendered bytes past ready inline
+    /// math (`$...$`) through omission-aware segments to exact source offsets,
+    /// matching pointer hit-testing and never landing inside omitted TeX.
+    #[test]
+    fn visual_motion_maps_inline_math_rendered_bytes_to_exact_source_offsets() {
+        let source = "# 顶部第一行用于垂直下落对齐到后缀正文位置\n前缀 $x$ 后缀正文\n# 分隔标题\n前 $x$ 中 $y+z$ 尾🙂\n";
+        let (_temp, mut state, id) = workspace(source);
+        {
+            let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+            w.settings_panel
+                .set_plugin_enabled(pica_workbench::plugins::ids::MATH_PREVIEW, true);
+            assert!(w.settings_panel.save());
+        }
+        state.set_projection(ProjectionPolicy::LiveWysiwyg);
+
+        // Pre-warm inline math `$x$` and `$y+z$` into `MathStore` synchronously so
+        // both the renderer and `prepare_visual` observe `Slot::Ready`.
+        let (sheet, scale) = {
+            let view = state.view(Some(MAIN_WINDOW_KEY)).unwrap();
+            (
+                crate::settings_host::applied_stylesheet(&view, false),
+                view.window.display_scale.max(1.0),
+            )
+        };
+        let math_size = sheet.inline_math_size(&pica_editor::LeafKind::Paragraph);
+        let math_color = sheet
+            .block_for_leaf(&pica_editor::LeafKind::Paragraph)
+            .color;
+        for body in ["x", "y+z"] {
+            assert!(
+                crate::rich_islands::math::inline_math_box_sized_mode(
+                    &state.app.islands.math,
+                    body,
+                    false,
+                    math_size,
+                    math_color,
+                    scale,
+                    true,
+                )
+                .is_some(),
+                "pre-warming inline math `{body}` must succeed"
+            );
+        }
+
+        // Caret on heading 1 -> next leaf is `前缀 $x$ 后缀正文` (unrevealed, `$x$` omitted).
+        state
+            .route(MAIN_WINDOW_KEY, |w| {
+                let _ = w.select_buffer_range(offset(0)..offset(0), false);
+            })
+            .unwrap();
+        let prep = {
+            let view = state.view(Some(MAIN_WINDOW_KEY)).unwrap();
+            match prepare_visual(&state, &view, MAIN_WINDOW_KEY, false, false) {
+                VisualOutcome::Prepared(prep) => *prep,
+                _ => panic!("expected prepared visual move"),
+            }
+        };
+        let math_leaf = prep.next.expect("paragraph 2 must be next leaf");
+        let rope = Rope::from(source);
+        let para2_start = source.find("前缀 $x$ 后缀正文").unwrap();
+        let sep_start = source.find("# 分隔标题").unwrap();
+        let suffix_start = para2_start + source[para2_start..].find("后缀正文").unwrap();
+        let math_start = para2_start + source[para2_start..].find("$x$").unwrap();
+        let math_end = math_start + "$x$".len();
+
+        // Exact coordinate example from #459:
+        // Rendered text is `"前缀  后缀正文"` (`"前缀 "` = 7, `" "` = 1 -> `'后'` is rendered byte 8).
+        let rendered_at_hou = "前缀 ".len() + " ".len();
+        assert_eq!(rendered_at_hou, 8);
+        assert_eq!(
+            math_leaf.rendered_len,
+            "前缀  后缀正文".len(),
+            "VisualLeaf rendered_len must exclude omitted `$x$`"
+        );
+        let mapped = math_leaf.rendered_to_buffer(&rope, rendered_at_hou);
+        assert_eq!(
+            mapped,
+            offset(suffix_start),
+            "rendered byte 8 must map to source `'后'` ({suffix_start}), never inside `$x$` ({math_start}..{math_end})"
+        );
+        // Before formula: rendered byte 0 maps to start of paragraph 2 (`前`).
+        assert_eq!(math_leaf.rendered_to_buffer(&rope, 0), offset(para2_start));
+
+        // Multiple formulas + CJK/emoji in paragraph 3 (`前 $x$ 中 $y+z$ 尾🙂`).
+        state
+            .route(MAIN_WINDOW_KEY, |w| {
+                assert!(w.select_buffer_range(offset(sep_start)..offset(sep_start), false));
+            })
+            .unwrap();
+        let prep2 = {
+            let view = state.view(Some(MAIN_WINDOW_KEY)).unwrap();
+            match prepare_visual(&state, &view, MAIN_WINDOW_KEY, false, false) {
+                VisualOutcome::Prepared(prep) => *prep,
+                _ => panic!("expected prepared visual move from para 2"),
+            }
+        };
+        let multi_leaf = prep2.next.expect("paragraph 3 must be next leaf");
+        let zhong_rendered = "前 ".len() + " ".len();
+        let wei_rendered = "前 ".len() + " 中 ".len() + " ".len();
+        assert_eq!(
+            multi_leaf.rendered_to_buffer(&rope, zhong_rendered),
+            offset(source.find("中 $y+z$").unwrap())
+        );
+        assert_eq!(
+            multi_leaf.rendered_to_buffer(&rope, wei_rendered),
+            offset(source.find("尾🙂").unwrap())
+        );
+
+        // RawSource mode does NOT omit `$x$`: rendered_len equals full source line len.
+        state.set_projection(ProjectionPolicy::RawSource);
+        state
+            .route(MAIN_WINDOW_KEY, |w| {
+                let _ = w.select_buffer_range(offset(0)..offset(0), false);
+            })
+            .unwrap();
+        let raw_prep = {
+            let view = state.view(Some(MAIN_WINDOW_KEY)).unwrap();
+            match prepare_visual(&state, &view, MAIN_WINDOW_KEY, false, false) {
+                VisualOutcome::Prepared(prep) => *prep,
+                _ => panic!("expected prepared visual move in RawSource"),
+            }
+        };
+        assert_eq!(
+            raw_prep.next.unwrap().rendered_len,
+            "前缀 $x$ 后缀正文".len()
+        );
+
+        // Reading mode ALSO omits ready `$x$` and maps rendered byte 8 to `suffix_start`.
+        state.set_projection(ProjectionPolicy::Reading);
+        let reading_prep = {
+            let view = state.view(Some(MAIN_WINDOW_KEY)).unwrap();
+            match prepare_visual(&state, &view, MAIN_WINDOW_KEY, false, false) {
+                VisualOutcome::Prepared(prep) => *prep,
+                _ => panic!("expected prepared visual move in Reading"),
+            }
+        };
+        assert_eq!(
+            reading_prep
+                .next
+                .unwrap()
+                .rendered_to_buffer(&rope, rendered_at_hou),
+            offset(suffix_start)
+        );
+
+        // Live runtime visual Down from end of paragraph 1 onto paragraph 2 lands past `$x$`,
+        // never inside `$x$`.
+        state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        let mut rt = runtime(state);
+        let p1_target = source.find("后缀正文位置").unwrap();
+        place(&mut rt, id, p1_target);
+        press(&mut rt, plain(rune::Key::Down));
+        assert!(
+            settle(&mut rt, |r| primary(r, id).head.get() >= para2_start),
+            "visual Down must cross into paragraph 2"
+        );
+        let landed = primary(&rt, id).head.get();
+        assert!(
+            landed >= suffix_start,
+            "visual Down onto trailing text after `$x$` must land at/after `后缀正文` ({suffix_start}), not inside `$x$` ({math_start}..{math_end}); got {landed}"
+        );
+    }
+
+    /// Issue #470: async visual motion callbacks carry a strict
+    /// `(window, document, pane, dock_slot, projection, revision, layout)` fence
+    /// so stale landings or fallbacks after tab/pane/projection/edit changes are
+    /// dropped without mutating the new context.
+    #[test]
+    fn async_visual_motion_fence_drops_stale_callbacks_across_context_switches() {
+        // 1. Tab switch mid-flight before async visual callbacks resolve must NOT move Doc B.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("a.md"), "alpha one\n\nalpha two\n").unwrap();
+        fs::write(root.join("b.md"), "bravo one\n\nbravo two\n").unwrap();
+        let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+        let doc_a = state.open_markdown("a.md").unwrap();
+        let doc_b = state.open_markdown("b.md").unwrap();
+        assert!(state.activate(doc_a));
+        let mut rt = runtime(state);
+        place(&mut rt, doc_a, 0);
+
+        // 1. Tab switch mid-flight (after Down dispatches on doc A and queues async reads,
+        // before callbacks settle) must NOT move doc B OR doc A.
+        let prep_a = {
+            let view = rt.state.view(Some(MAIN_WINDOW_KEY)).unwrap();
+            match prepare_visual(&rt.state, &view, MAIN_WINDOW_KEY, false, false) {
+                VisualOutcome::Prepared(prep) => *prep,
+                _ => panic!("expected prepared visual move on doc A"),
+            }
+        };
+        // Dispatch visual Down on doc A and switch active tab to doc B BEFORE the queued
+        // async `read_layout` callbacks flush.
+        rt.update(|s, tx| {
+            assert!(visual_key_motion(s, false, false, tx));
+            assert!(s.activate(doc_b));
+        });
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            primary(&rt, doc_b).head,
+            offset(0),
+            "stale doc A async callback must never move doc B's caret"
+        );
+        assert_eq!(
+            primary(&rt, doc_a).head,
+            offset(0),
+            "stale doc A async callback must be dropped after switching away"
+        );
+
+        // Also directly test all 3 async callback paths (`resolve_geometry` missing geometry,
+        // `fenced_legacy_visual`, and `land`) with stale `prep_a` while `doc_b` is active:
+        rt.update(|s, tx| {
+            resolve_geometry(s, &prep_a, &Geometry::default(), tx);
+            fenced_legacy_visual(s, &prep_a, None, tx);
+            land(s, &prep_a, VisualTarget::Edge, 10.0, tx);
+        });
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            primary(&rt, doc_b).head,
+            offset(0),
+            "missing-geometry fallback, fenced fallback, and land must all drop stale doc A prep"
+        );
+
+        // 2. Projection switch (`LiveWysiwyg` -> `RawSource`) mid-flight keeps revision and head
+        // identical, yet the fence MUST drop the stale Live landing/fallback.
+        rt.update(|s, _| {
+            assert!(s.activate(doc_a));
+            s.set_projection(ProjectionPolicy::LiveWysiwyg);
+        });
+        rt.frame(1.0 / 60.0);
+        place(&mut rt, doc_a, 0);
+        rt.update(|s, tx| {
+            assert!(visual_key_motion(s, false, true, tx));
+            s.set_projection(ProjectionPolicy::RawSource);
+        });
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            primary(&rt, doc_a),
+            Selection::caret(offset(0)),
+            "stale Shift+Down callback must be dropped after projection switch"
+        );
+
+        // 3. Same-document split pane switch mid-flight: fence detects `PaneId`/`dock_slot` change.
+        rt.update(|s, _| {
+            s.route(MAIN_WINDOW_KEY, |w| {
+                let first_slot = w.window.sub.dock.active_pane;
+                let second_slot = w
+                    .window
+                    .sub
+                    .dock
+                    .split_pane(first_slot, rune_kit::DockEdge::Right)
+                    .expect("split pane");
+                // Attach a second independent PaneId for `doc_a` in `second_slot`.
+                if let Some(new_pane_id) = w.workspace.document_mut(doc_a).map(|d| d.attach_pane())
+                    && let Some(pane) = w.window.sub.dock.panes.get_mut(&second_slot)
+                {
+                    pane.open_tab(crate::dock::PaneTab::Document(doc_a), false, None);
+                    pane.editor_panes.insert(doc_a, new_pane_id);
+                }
+                w.window.sub.dock.active_pane = first_slot;
+            });
+        });
+        rt.frame(1.0 / 60.0);
+        place(&mut rt, doc_a, 0);
+        let second_slot = rt
+            .state
+            .view(Some(MAIN_WINDOW_KEY))
+            .unwrap()
+            .window
+            .sub
+            .dock
+            .panes
+            .keys()
+            .copied()
+            .find(|&slot| {
+                slot != rt
+                    .state
+                    .view(Some(MAIN_WINDOW_KEY))
+                    .unwrap()
+                    .window
+                    .sub
+                    .dock
+                    .active_pane
+            })
+            .expect("second split pane slot");
+        rt.update(|s, tx| {
+            assert!(visual_key_motion(s, false, false, tx));
+            s.route(MAIN_WINDOW_KEY, |w| {
+                w.window.sub.dock.active_pane = second_slot;
+            });
+        });
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            primary(&rt, doc_a).head,
+            offset(0),
+            "stale split-pane async callback must never move the newly focused pane's caret"
+        );
+    }
+
+    /// Issue #471: virtualized (> 64 blocks) visual motion crossing an unmounted
+    /// overscan boundary must mount/recover and advance cleanly on Down, Up,
+    /// Shift-extend, empty blocks, and wrapped lines without mounting all blocks.
+    #[test]
+    fn virtualized_overscan_boundary_visual_motion_recovers_down_up_and_extend() {
+        let mut source = String::new();
+        for i in 0..120 {
+            if i % 15 == 7 {
+                // Long wrapped paragraph to verify multi-row wrap behaviour at boundaries.
+                source.push_str(&format!(
+                    "Block {i:03} alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon.\n\n"
+                ));
+            } else {
+                source.push_str(&format!("Block {i:03} content line.\n\n"));
+            }
+        }
+        let (_temp, mut state, id) = workspace(&source);
+        state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        let mut rt = runtime(state);
+        rt.frame(1.0 / 60.0);
+
+        let block_count = rt
+            .state
+            .workspace()
+            .document(id)
+            .unwrap()
+            .syntax()
+            .top_level_count();
+        assert!(
+            block_count > 64,
+            "test document must engage virtualization (> 64 blocks), got {block_count}"
+        );
+
+        let mounted_leaf_blocks = |rt: &rune::Runtime<WorkbenchState>| -> Vec<usize> {
+            let mut indices: Vec<usize> = rt
+                .elements()
+                .iter()
+                .filter_map(|e| {
+                    let k = e.key.as_deref()?;
+                    let rest = k.strip_prefix("leaf-b")?;
+                    let (blk, leaf) = rest.split_once('-')?;
+                    (leaf == "0").then(|| blk.parse::<usize>().ok()).flatten()
+                })
+                .collect();
+            indices.sort_unstable();
+            indices.dedup();
+            indices
+        };
+
+        let initial_mounted = mounted_leaf_blocks(&rt);
+        assert!(
+            !initial_mounted.is_empty() && initial_mounted.len() < block_count,
+            "virtualization must mount only visible + overscan blocks, got {}/{}",
+            initial_mounted.len(),
+            block_count
+        );
+        let boundary_blk = *initial_mounted.last().unwrap();
+        assert!(
+            boundary_blk + 1 < block_count,
+            "need an unmounted neighbour past overscan boundary {boundary_blk}"
+        );
+        assert!(
+            !initial_mounted.contains(&(boundary_blk + 1)),
+            "block {} must initially be unmounted beyond overscan",
+            boundary_blk + 1
+        );
+
+        // Place caret at the last mounted overscan-boundary block WITHOUT scrolling it into view
+        // so `boundary_blk + 1` remains strictly unmounted when Down fires.
+        let boundary_range = rt
+            .state
+            .workspace()
+            .document(id)
+            .unwrap()
+            .syntax()
+            .top_level_range(boundary_blk)
+            .unwrap();
+        let next_range = rt
+            .state
+            .workspace()
+            .document(id)
+            .unwrap()
+            .syntax()
+            .top_level_range(boundary_blk + 1)
+            .unwrap();
+        rt.update(|s, _| {
+            assert!(s.select_buffer_range(boundary_range.start..boundary_range.start, false));
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !mounted_leaf_blocks(&rt).contains(&(boundary_blk + 1)),
+            "neighbour block {} must still be unmounted right before pressing Down",
+            boundary_blk + 1
+        );
+
+        // Press Down across the unmounted overscan boundary: must NOT return permanent Stay!
+        press(&mut rt, plain(rune::Key::Down));
+        assert!(
+            settle(&mut rt, |r| primary(r, id).head >= next_range.start),
+            "Down at overscan boundary {boundary_blk} must advance into unmounted block {} (range {next_range:?}), got {:?}",
+            boundary_blk + 1,
+            primary(&rt, id).head
+        );
+        // Verify virtualization is still preserved (never mounts the whole document).
+        let after_down_mounted = mounted_leaf_blocks(&rt);
+        assert!(
+            after_down_mounted.len() < block_count,
+            "recovering across overscan must preserve virtualization ({}/{})",
+            after_down_mounted.len(),
+            block_count
+        );
+
+        // Subsequent Down continues advancing into the following block.
+        let after_first_down = primary(&rt, id).head;
+        press(&mut rt, plain(rune::Key::Down));
+        assert!(
+            settle(&mut rt, |r| primary(r, id).head > after_first_down),
+            "consecutive Down after overscan recovery must keep advancing"
+        );
+
+        // Up symmetry + Shift-extend across top overscan boundary: scroll deep into doc so block 0
+        // is evicted, place caret at the first mounted block whose previous block is unmounted.
+        let deep_blk = block_count - 15;
+        let deep_vrow = crate::view::virtual_row_key(id, deep_blk, block_count).unwrap();
+        rt.update(|_, tx| {
+            tx.scroll_center_in_instant("document-scroll", deep_vrow);
+        });
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let deep_mounted = mounted_leaf_blocks(&rt);
+        let top_boundary_blk = *deep_mounted.first().unwrap();
+        assert!(
+            top_boundary_blk > 0 && !deep_mounted.contains(&(top_boundary_blk - 1)),
+            "expected an unmounted previous block above top overscan boundary {top_boundary_blk}"
+        );
+        let top_range = rt
+            .state
+            .workspace()
+            .document(id)
+            .unwrap()
+            .syntax()
+            .top_level_range(top_boundary_blk)
+            .unwrap();
+        rt.update(|s, _| {
+            assert!(s.select_buffer_range(top_range.start..top_range.start, false));
+        });
+        rt.frame(1.0 / 60.0);
+
+        press(&mut rt, shifted(rune::Key::Up));
+        assert!(
+            settle(&mut rt, |r| primary(r, id).head < top_range.start),
+            "Shift+Up at top overscan boundary {top_boundary_blk} must extend into unmounted block {}, got {:?}",
+            top_boundary_blk - 1,
+            primary(&rt, id)
+        );
+        assert_eq!(
+            primary(&rt, id).anchor,
+            top_range.start,
+            "Shift+Up across overscan boundary must preserve selection anchor"
+        );
     }
 }

@@ -1062,6 +1062,23 @@ struct LeafDisplay {
 fn document_key(id: DocumentId) -> String {
     format!("{id:?}")
 }
+/// Returns the focused-pane `El::virtual_rows` row key for `block_index`
+/// (`block_index == block_count` selects the trailing empty line row), or
+/// `None` when the document does not cross `VIRTUALIZE_BLOCK_THRESHOLD`.
+pub(crate) fn virtual_row_key(
+    id: DocumentId,
+    block_index: usize,
+    block_count: usize,
+) -> Option<String> {
+    if block_count <= VIRTUALIZE_BLOCK_THRESHOLD {
+        return None;
+    }
+    if block_index >= block_count {
+        Some("document-trailing-caret-row".to_owned())
+    } else {
+        Some(format!("vrow-{}-{block_index}", document_key(id)))
+    }
+}
 fn tab_item_key(id: DocumentId) -> String {
     format!("tab-item-{}", document_key(id))
 }

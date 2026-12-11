@@ -241,6 +241,8 @@ pub(crate) fn activate_pane_tab(
 ) {
     if let Some(window) = state.windows.get_mut(window_key) {
         window.sub.dock.active_pane = slot;
+        window.vertical_goal = None;
+        window.visual_goal = None;
         if let Some(pane) = window.sub.dock.panes.get_mut(&slot)
             && let Some(handle) = pane.handle_of(tab)
         {

@@ -1730,6 +1730,7 @@ impl MathStore {
     pub(crate) fn is_inline_sized_ready(
         &self,
         source: &str,
+        display: bool,
         font_size: f32,
         color: Color,
         scale: f32,
@@ -1738,7 +1739,7 @@ impl MathStore {
         if trimmed.is_empty() {
             return false;
         }
-        let key = MathKey::new(trimmed, false, font_size, color, scale);
+        let key = MathKey::new(trimmed, display, font_size, color, scale);
         let mut inner = lock(&self.shared.inner);
         matches!(inner.cache.get(&key), Some(Slot::Ready(_)))
     }

@@ -166,11 +166,12 @@ pub(crate) struct WindowState {
     pub(crate) pane: WorkspacePane,
     pub(crate) find: FindPanel,
     pub(crate) palette: Palette,
-    pub(crate) vertical_goal: Option<crate::editor_motion::VerticalGoal>,
-    /// The remembered visual column of consecutive Up/Down presses: the
-    /// window-x coordinate the caret occupied when the column was captured,
-    /// and the caret it belongs to (stale after any other caret move).
-    pub(crate) visual_goal: Option<(f32, pica_buffer::BufferOffset)>,
+    pub(crate) vertical_goal: Option<crate::editor_motion::VerticalGoalState>,
+    /// The remembered visual column of consecutive Up/Down presses, scoped by
+    /// document, pane, projection, revision, layout geometry, and primary head
+    /// so switching tabs, splits, projections, or typography never reuses an
+    /// incompatible x coordinate.
+    pub(crate) visual_goal: Option<crate::editor_motion::VisualGoal>,
     composition: Option<Composition>,
     pub(crate) status: Option<String>,
     pub(crate) notice: Option<String>,
@@ -544,8 +545,9 @@ pub(crate) trait WindowHost: 'static {
     fn math_inline_ready(
         &self,
         _source: &str,
+        _display: bool,
         _font_size: f32,
-        _theme: crate::theme::WorkbenchTheme,
+        _color: rune::Color,
         _scale: f32,
     ) -> bool {
         false
@@ -605,14 +607,15 @@ impl WindowHost for WorkbenchState {
     fn math_inline_ready(
         &self,
         source: &str,
+        display: bool,
         font_size: f32,
-        theme: crate::theme::WorkbenchTheme,
+        color: rune::Color,
         scale: f32,
     ) -> bool {
         self.app
             .islands
             .math
-            .is_inline_sized_ready(source, font_size, theme.ink, scale)
+            .is_inline_sized_ready(source, display, font_size, color, scale)
     }
 
     fn route<R>(
@@ -1609,6 +1612,7 @@ impl WindowViewMut<'_> {
     /// or cannot be opened as a document.
     pub fn open_markdown(&mut self, relative: &str) -> Result<DocumentId, WorkbenchError> {
         self.ime_cancel();
+        self.clear_vertical_goal();
         let id = self
             .window
             .pane
@@ -1661,6 +1665,7 @@ impl WindowViewMut<'_> {
     /// Returns workspace sandbox, I/O, or UTF-8 decoding errors.
     pub fn open_text_document(&mut self, relative: &str) -> Result<DocumentId, WorkbenchError> {
         self.ime_cancel();
+        self.clear_vertical_goal();
         let id = self.window.pane.open_document(self.workspace, relative)?;
         self.window.status = None;
         let primary_pane_id = self.window.pane.pane(id);
@@ -1687,6 +1692,7 @@ impl WindowViewMut<'_> {
     /// open the `PaneTab` with the requested `preview` flag.
     pub fn attach_open_document(&mut self, id: DocumentId) -> Result<DocumentId, WorkbenchError> {
         self.ime_cancel();
+        self.clear_vertical_goal();
         let id = self.window.pane.attach_open_document(self.workspace, id)?;
         self.window.status = None;
         self.window
@@ -1714,6 +1720,7 @@ impl WindowViewMut<'_> {
         }
         self.window.sub.autosave.clear_conflict(id);
         self.ime_cancel();
+        self.clear_vertical_goal();
         let extra_panes: Vec<PaneId> = self
             .window
             .sub
@@ -1791,9 +1798,15 @@ impl WindowViewMut<'_> {
         let known = self.window.pane.tabs().contains(id);
         if known && self.window.pane.tabs().active() != Some(id) {
             self.ime_cancel();
+            self.clear_vertical_goal();
         }
         let changed = self.window.pane.activate(id);
         if known {
+            if let Some(dock_pane) = self.window.sub.dock.active_mut()
+                && let Some(handle) = dock_pane.handle_of(&crate::dock::PaneTab::Document(id))
+            {
+                dock_pane.strip.activate(handle);
+            }
             self.window
                 .sub
                 .problems
@@ -1827,6 +1840,7 @@ impl WindowViewMut<'_> {
         }
 
         self.ime_cancel();
+        self.clear_vertical_goal();
         let extra_panes: Vec<PaneId> = self
             .window
             .sub
@@ -2024,7 +2038,6 @@ impl WindowViewMut<'_> {
         if self.is_read_only() {
             return false;
         }
-        self.ime_cancel();
         let Some(id) = self.active_document() else {
             return false;
         };
@@ -2035,6 +2048,10 @@ impl WindowViewMut<'_> {
             doc.pane(pane_id)
                 .and_then(|p| commands::smart_insert_text(doc, p, text))
         });
+        // Cancel any active IME composition only after core's smart-pair guard
+        // has observed `pane.marked_range()`, preserving the composition freeze
+        // while still clearing transient preedit before committing the text once.
+        self.ime_cancel();
         match decision {
             Some(commands::SmartInput::Edit(tx)) => self.edit(|_, _| Some(tx)),
             Some(commands::SmartInput::MoveCaret(at)) => {
@@ -2497,6 +2514,7 @@ impl WindowViewMut<'_> {
             if let Some(doc) = self.workspace.document_mut(id) {
                 doc.break_undo_step();
             }
+            self.clear_vertical_goal();
             self.sync_table_menu(id);
         }
         changed
@@ -2546,6 +2564,7 @@ impl WindowViewMut<'_> {
             if let Some(doc) = self.workspace.document_mut(id) {
                 doc.break_undo_step();
             }
+            self.clear_vertical_goal();
             self.sync_table_menu(id);
         }
         changed
@@ -2666,6 +2685,9 @@ impl WindowViewMut<'_> {
         };
         let changed = pane.projection() != policy;
         pane.set_projection(policy);
+        if changed {
+            self.clear_vertical_goal();
+        }
         if !policy.is_rendered() {
             self.window.media_player_focus_index = None;
         }
@@ -3461,5 +3483,96 @@ mod tests {
         let map = cached.block_cache.borrow();
         assert!(map.contains_key(&(total - 1)));
         assert!(!map.contains_key(&0));
+    }
+
+    #[test]
+    fn ime_preedit_freezes_smart_pair_wrap_and_skip_over_across_modes() {
+        for policy in [ProjectionPolicy::RawSource, ProjectionPolicy::LiveWysiwyg] {
+            let (temp, mut state) = workspace();
+            write(&temp, "pair.md", "()");
+            let id = state.open_markdown("pair.md").unwrap();
+            state.set_projection(policy);
+            assert!(state.select_buffer_range(BufferOffset::new(1)..BufferOffset::new(1), false));
+
+            // Active CJK preedit establishes `marked_range = 1..1`: calling `smart_insert_text("(")`
+            // must NOT prematurely cancel marked_range before core's composition guard runs.
+            state.ime_preedit("か".to_owned());
+            assert_eq!(
+                state.document_and_pane(id).unwrap().1.marked_range(),
+                Some(BufferOffset::new(1)..BufferOffset::new(1))
+            );
+            assert!(state.test_main().smart_insert_text("("));
+            assert_eq!(
+                state.document_text(id).as_deref(),
+                Some("(()"),
+                "{policy:?}: active IME composition must freeze auto-pair and insert literal `(`"
+            );
+            assert_eq!(state.composition_text(), None);
+            assert_eq!(state.document_and_pane(id).unwrap().1.marked_range(), None);
+
+            // Closing delimiter during active preedit must NOT skip over; inserts literal `)`.
+            let _ = state.select_buffer_range(BufferOffset::new(2)..BufferOffset::new(2), false);
+            state.ime_preedit("日本語🙂".to_owned());
+            assert!(state.test_main().smart_insert_text(")"));
+            assert_eq!(
+                state.document_text(id).as_deref(),
+                Some("(())"),
+                "{policy:?}: active IME composition must freeze closing-delimiter skip-over"
+            );
+            assert_eq!(state.composition_text(), None);
+            assert_eq!(state.document_and_pane(id).unwrap().1.marked_range(), None);
+
+            // Markdown delimiters during active preedit on a non-empty selection must NOT wrap.
+            let end = BufferOffset::new(state.document_text(id).unwrap().len());
+            assert!(state.select_buffer_range(BufferOffset::ZERO..end, false));
+            assert!(state.insert_text("word"));
+            assert!(state.select_buffer_range(BufferOffset::ZERO..BufferOffset::new(4), false));
+            state.ime_preedit("漢".to_owned());
+            assert!(state.test_main().smart_insert_text("*"));
+            assert_eq!(
+                state.document_text(id).as_deref(),
+                Some("*"),
+                "{policy:?}: active IME composition must freeze selection wrapping"
+            );
+            assert_eq!(state.composition_text(), None);
+
+            // Non-composition smart auto-pair, selection wrap, and skip-over remain intact.
+            assert!(state.select_buffer_range(BufferOffset::ZERO..BufferOffset::new(1), false));
+            assert!(state.insert_text("()"));
+            assert!(state.select_buffer_range(BufferOffset::new(1)..BufferOffset::new(1), false));
+            assert!(state.test_main().smart_insert_text("("));
+            assert_eq!(
+                state.document_text(id).as_deref(),
+                Some("(())"),
+                "{policy:?}: ordinary non-IME typing still auto-pairs"
+            );
+            assert!(state.test_main().smart_insert_text(")"));
+            assert_eq!(
+                state.document_text(id).as_deref(),
+                Some("(())"),
+                "{policy:?}: ordinary non-IME closing delimiter still skips over"
+            );
+            assert_eq!(
+                state
+                    .document_and_pane(id)
+                    .unwrap()
+                    .1
+                    .selections()
+                    .primary()
+                    .head,
+                BufferOffset::new(3)
+            );
+        }
+
+        // Reading mode rejects both preedit and smart insert without mutating text.
+        let (temp, mut state) = workspace();
+        write(&temp, "ro.md", "()");
+        let id = state.open_markdown("ro.md").unwrap();
+        state.set_projection(ProjectionPolicy::Reading);
+        assert!(state.select_buffer_range(BufferOffset::new(1)..BufferOffset::new(1), false));
+        state.ime_preedit("か".to_owned());
+        assert_eq!(state.composition_text(), None);
+        assert!(!state.test_main().smart_insert_text("("));
+        assert_eq!(state.document_text(id).as_deref(), Some("()"));
     }
 }
