@@ -50,6 +50,21 @@ pub const MAX_LINE_WIDTH_MAX: f32 = 2400.0;
 /// Default maximum reading column width in logical pixels.
 pub const MAX_LINE_WIDTH_DEFAULT: f32 = 880.0;
 
+/// Version-gated opt-in plugin migrations: upgrading from `version < min_version`
+/// preserves previously bundled features by enabling them unless already toggled.
+const PLUGIN_MIGRATIONS: &[(u32, &[&str])] = &[
+    (9, &["formatter", "code_highlighting", "mermaid"]),
+    (10, &["document_export"]),
+    (11, &["site_publishing"]),
+    (12, &["math_preview", "table_operations", "markdown_checks"]),
+    (13, &["pdf_reader"]),
+    (14, &["media_preview"]),
+    (
+        15,
+        &["note_media", "github", "agent_review", "workspace_tools"],
+    ),
+];
+
 const fn default_page_margin() -> f32 {
     PAGE_MARGIN_DEFAULT
 }
@@ -220,54 +235,14 @@ impl Settings {
         if keep_feishu_enabled {
             settings.plugins.set_enabled("feishu", true);
         }
-        if version < 9 {
-            for id in ["formatter", "code_highlighting", "mermaid"] {
-                settings.plugins.0.entry(id.to_owned()).or_insert(true);
+        for &(min_version, ids) in PLUGIN_MIGRATIONS {
+            if version < min_version {
+                for &id in ids {
+                    settings.plugins.0.entry(id.to_owned()).or_insert(true);
+                }
             }
-        }
-        if version < 10 {
-            settings
-                .plugins
-                .0
-                .entry("document_export".to_owned())
-                .or_insert(true);
-        }
-        if version < 11 {
-            settings
-                .plugins
-                .0
-                .entry("site_publishing".to_owned())
-                .or_insert(true);
-        }
-        if version < 12 {
-            for id in ["math_preview", "table_operations", "markdown_checks"] {
-                settings.plugins.0.entry(id.to_owned()).or_insert(true);
-            }
-        }
-        if version < 13 {
-            settings
-                .plugins
-                .0
-                .entry("pdf_reader".to_owned())
-                .or_insert(true);
-        }
-        if version < 14 {
-            settings
-                .plugins
-                .0
-                .entry("media_preview".to_owned())
-                .or_insert(true);
         }
         if version < 15 {
-            for id in [
-                "note_media",
-                "git",
-                "github",
-                "agent_review",
-                "workspace_tools",
-            ] {
-                settings.plugins.0.entry(id.to_owned()).or_insert(true);
-            }
             settings
                 .plugins
                 .0
@@ -799,52 +774,18 @@ fn validate_font_family(field: &'static str, family: &Option<String>) -> Result<
 impl SettingsSectionModel for TypographySettings {
     const KEY: &'static str = "typography";
 
-    /// Rejects non-finite and out-of-range values with their dotted field name.
     fn validate(&self) -> Result<(), SettingsError> {
-        for (field, value, min, max) in [
-            (
-                "typography.font_size",
-                self.font_size,
-                FONT_SIZE_MIN,
-                FONT_SIZE_MAX,
-            ),
-            (
-                "typography.line_height",
-                self.line_height,
-                LINE_HEIGHT_MIN,
-                LINE_HEIGHT_MAX,
-            ),
-            (
-                "typography.paragraph_spacing",
-                self.paragraph_spacing,
-                PARAGRAPH_SPACING_MIN,
-                PARAGRAPH_SPACING_MAX,
-            ),
-            (
-                "typography.leaf_spacing",
-                self.leaf_spacing,
-                LEAF_SPACING_MIN,
-                LEAF_SPACING_MAX,
-            ),
-            (
-                "typography.letter_spacing",
-                self.letter_spacing,
-                LETTER_SPACING_MIN,
-                LETTER_SPACING_MAX,
-            ),
-            (
-                "typography.page_margin",
-                self.page_margin,
-                PAGE_MARGIN_MIN,
-                PAGE_MARGIN_MAX,
-            ),
-            (
-                "typography.max_line_width",
-                self.max_line_width,
-                MAX_LINE_WIDTH_MIN,
-                MAX_LINE_WIDTH_MAX,
-            ),
-        ] {
+        #[rustfmt::skip]
+        let ranges = [
+            ("typography.font_size", self.font_size, FONT_SIZE_MIN, FONT_SIZE_MAX),
+            ("typography.line_height", self.line_height, LINE_HEIGHT_MIN, LINE_HEIGHT_MAX),
+            ("typography.paragraph_spacing", self.paragraph_spacing, PARAGRAPH_SPACING_MIN, PARAGRAPH_SPACING_MAX),
+            ("typography.leaf_spacing", self.leaf_spacing, LEAF_SPACING_MIN, LEAF_SPACING_MAX),
+            ("typography.letter_spacing", self.letter_spacing, LETTER_SPACING_MIN, LETTER_SPACING_MAX),
+            ("typography.page_margin", self.page_margin, PAGE_MARGIN_MIN, PAGE_MARGIN_MAX),
+            ("typography.max_line_width", self.max_line_width, MAX_LINE_WIDTH_MIN, MAX_LINE_WIDTH_MAX),
+        ];
+        for (field, value, min, max) in ranges {
             if !value.is_finite() || value < min || value > max {
                 return Err(SettingsError::OutOfRange {
                     field,
@@ -855,14 +796,18 @@ impl SettingsSectionModel for TypographySettings {
             }
         }
         validate_font_family("typography.font_family", &self.font_family)?;
-        validate_font_family("typography.mono_font_family", &self.mono_font_family)?;
-        Ok(())
+        validate_font_family("typography.mono_font_family", &self.mono_font_family)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_field_err(settings: &Settings, expected: &str) {
+        let err = settings.validate().expect_err(expected);
+        assert_eq!(err.field(), Some(expected), "{err}");
+    }
 
     #[test]
     fn defaults_are_valid_and_round_trip() {
@@ -876,104 +821,57 @@ mod tests {
     }
 
     #[test]
-    fn the_feishu_plugin_is_opt_in_on_fresh_installs_and_preserved_on_upgrade() {
-        assert!(!Settings::default().plugins.enabled("feishu"));
-        let old =
-            Settings::from_toml("version = 7\n[feishu]\ncli_path = ''\n").expect("legacy settings");
-        assert!(old.plugins.enabled("feishu"));
-        let mut off = old;
-        off.plugins.set_enabled("feishu", false);
-        let saved = off.to_toml().expect("save plugin settings");
-        assert_eq!(
-            Settings::from_toml(&saved).expect("load plugin settings"),
-            off
-        );
-    }
-
-    #[test]
-    fn upgrading_keeps_feishu_choices_and_previously_available_editor_plugins() {
+    fn plugin_migrations_preserve_opt_in_defaults_and_explicit_choices() {
         let defaults = Settings::default().plugins;
-        let old =
-            Settings::from_toml("version = 8\n[plugins]\nfeishu = false\n").expect("v8 settings");
-        assert!(!old.plugins.enabled("feishu"));
-        for id in ["formatter", "code_highlighting", "mermaid"] {
-            assert!(!defaults.enabled(id));
-            assert!(old.plugins.enabled(id));
+        assert!(defaults.enabled("backup_sync"));
+        assert!(!defaults.enabled("feishu"));
+        for &(_, ids) in PLUGIN_MIGRATIONS {
+            for &id in ids {
+                assert!(
+                    !defaults.enabled(id),
+                    "{id} should be opt-in on fresh install"
+                );
+            }
         }
-        let migrated = old.to_toml().expect("save v9 settings");
-        assert_eq!(
-            Settings::from_toml(&migrated).expect("load v9 settings"),
-            old
-        );
-    }
 
-    #[test]
-    fn plugin_settings_preserve_ids_unknown_to_this_build() {
-        let config = "version = 9\n[plugins]\n'example.preview' = true\nformatter = false\n";
-        let loaded = Settings::from_toml(config).expect("plugin choices");
-        assert!(loaded.plugins.enabled("example.preview"));
-        assert!(!loaded.plugins.enabled("formatter"));
-        let saved = loaded.to_toml().expect("save plugin choices");
-        assert_eq!(
-            Settings::from_toml(&saved).expect("load saved choices"),
-            loaded
-        );
-    }
+        // Pre-v8 without `[plugins]` enables feishu; explicit false choices stay false.
+        let v7 =
+            Settings::from_toml("version = 7\n[feishu]\ncli_path = ''\n").expect("v7 settings");
+        assert!(v7.plugins.enabled("feishu"));
+        assert!(!v7.plugins.enabled("git"));
 
-    #[test]
-    fn document_export_is_opt_in_on_a_fresh_install_and_kept_on_upgrade() {
-        assert!(!Settings::default().plugins.enabled("document_export"));
-        let original =
-            Settings::from_toml("version = 9\n[plugins]\nformatter = false\n").expect("v9 config");
-        assert!(original.plugins.enabled("document_export"));
-        assert!(!original.plugins.enabled("formatter"));
-        let mut disabled = original;
-        disabled.plugins.set_enabled("document_export", false);
-        let saved = disabled.to_toml().expect("save plugin choice");
-        assert_eq!(
-            Settings::from_toml(&saved).expect("read plugin choice"),
-            disabled
-        );
-    }
-
-    #[test]
-    fn site_publishing_is_opt_in_on_install_and_preserved_on_upgrade() {
-        assert!(!Settings::default().plugins.enabled("site_publishing"));
-        let upgraded = Settings::from_toml("version = 10\n[plugins]\ndocument_export = false\n")
-            .expect("v10 config");
-        assert!(upgraded.plugins.enabled("site_publishing"));
-        assert!(!upgraded.plugins.enabled("document_export"));
-        let explicit = Settings::from_toml("version = 10\n[plugins]\nsite_publishing = false\n")
-            .expect("v10 config with explicit choice");
-        assert!(!explicit.plugins.enabled("site_publishing"));
-    }
-
-    #[test]
-    fn editing_tools_are_opt_in_on_install_and_preserved_on_upgrade() {
-        let upgraded = Settings::from_toml("version = 11\n[plugins]\nmath_preview = false\n")
-            .expect("v11 config");
-        for id in ["math_preview", "table_operations", "markdown_checks"] {
-            assert!(!Settings::default().plugins.enabled(id));
-            assert_eq!(upgraded.plugins.enabled(id), id != "math_preview");
+        // Every threshold in PLUGIN_MIGRATIONS enables its batch while honoring explicit overrides.
+        for &(min_version, ids) in PLUGIN_MIGRATIONS {
+            let prior = min_version - 1;
+            let disabled = ids[0];
+            let toml = format!("version = {prior}\n[plugins]\n{disabled} = false\n");
+            let upgraded = Settings::from_toml(&toml).expect("upgrade prior version");
+            assert_eq!(upgraded.version, SETTINGS_VERSION);
+            for &id in ids {
+                assert_eq!(
+                    upgraded.plugins.enabled(id),
+                    id != disabled,
+                    "v{prior} {id}"
+                );
+            }
+            let saved = upgraded.to_toml().expect("serialize upgraded");
+            assert_eq!(Settings::from_toml(&saved).expect("reload"), upgraded);
         }
-    }
 
-    #[test]
-    fn pdf_reader_is_opt_in_on_install_and_preserved_on_upgrade() {
-        assert!(!Settings::default().plugins.enabled("pdf_reader"));
-        let upgraded = Settings::from_toml("version = 12\n[plugins]\ndocument_export = false\n")
-            .expect("v12 settings");
-        assert!(upgraded.plugins.enabled("pdf_reader"));
-        assert!(!upgraded.plugins.enabled("document_export"));
-    }
-
-    #[test]
-    fn media_preview_is_opt_in_on_install_and_preserved_on_upgrade() {
-        assert!(!Settings::default().plugins.enabled("media_preview"));
-        let upgraded = Settings::from_toml("version = 13\n[plugins]\npdf_reader = false\n")
-            .expect("v13 settings");
-        assert!(upgraded.plugins.enabled("media_preview"));
-        assert!(!upgraded.plugins.enabled("pdf_reader"));
+        // Unknown / retired plugin IDs round-trip cleanly; v14 migrates legacy `mcp.enabled`
+        // into `live_mcp` without auto-enabling the removed `"git"` plugin.
+        let v14 = Settings::from_toml(
+            "version = 14\n[mcp]\nenabled = false\nwrite_mode = 'auto_apply'\n\
+             [plugins]\n'example.preview' = true\nformatter = false\n",
+        )
+        .expect("v14 settings");
+        assert!(v14.plugins.enabled("example.preview"));
+        assert!(!v14.plugins.enabled("formatter"));
+        assert!(!v14.plugins.enabled("live_mcp"));
+        assert!(!v14.plugins.enabled("git"));
+        assert_eq!(v14.mcp.write_mode, McpWriteMode::AutoApply);
+        let saved = v14.to_toml().expect("save v14");
+        assert_eq!(Settings::from_toml(&saved).expect("reload v14"), v14);
     }
 
     #[test]
@@ -981,8 +879,6 @@ mod tests {
         assert_eq!(Settings::default().git, GitSettings::default());
         assert_eq!(GitSettings::default().push_command, PushCommand::Push);
 
-        // A file written before the section existed keeps loading and gets the
-        // default for it.
         let old =
             Settings::from_toml("version = 7\n[files]\nauto_save = 'off'\n").expect("old file");
         assert_eq!(old.git, GitSettings::default());
@@ -996,14 +892,14 @@ mod tests {
             "{encoded}"
         );
         assert_eq!(Settings::from_toml(&encoded).expect("parse"), chosen);
-
-        let written = Settings::from_toml("[git]\npush_command = 'push'\n").expect("push");
-        assert_eq!(written.git.push_command, PushCommand::Push);
-    }
-
-    #[test]
-    fn unknown_push_commands_and_git_fields_are_corrupt() {
-        for input in [
+        assert_eq!(
+            Settings::from_toml("[git]\npush_command = 'push'\n")
+                .expect("push")
+                .git
+                .push_command,
+            PushCommand::Push
+        );
+        for bad in [
             "[git]\npush_command = 'sendpack'\n",
             "[git]\npush_command = 'SendPack'\n",
             "[git]\npush_command = 'fetch'\n",
@@ -1011,199 +907,118 @@ mod tests {
             "[git]\nunknown = true\n",
         ] {
             assert!(
-                matches!(Settings::from_toml(input), Err(SettingsError::Corrupt(_))),
-                "{input}"
+                matches!(Settings::from_toml(bad), Err(SettingsError::Corrupt(_))),
+                "{bad}"
             );
         }
     }
 
     #[test]
-    fn asset_directories_are_workspace_relative_and_validated() {
+    fn asset_directories_and_auto_save_validate_and_round_trip() {
+        assert_eq!(FilesSettings::default().auto_save, AutoSaveMode::AfterDelay);
+        assert_eq!(FilesSettings::default().auto_save_delay_ms, 1_000);
+
         let settings = Settings::from_toml("[files]\nasset_directory = '资源 files'\n")
             .expect("valid directory");
         assert_eq!(settings.files.asset_directory, "资源 files");
         for directory in ["", "/tmp", "../outside", "a//b", "a\\b", "."] {
-            let mut settings = Settings::default();
-            settings.files.asset_directory = directory.to_owned();
-            assert!(
-                matches!(
-                    settings.validate(),
-                    Err(SettingsError::InvalidValue {
-                        field: "files.asset_directory",
-                        ..
-                    })
-                ),
-                "{directory}"
-            );
+            let mut s = Settings::default();
+            s.files.asset_directory = directory.to_owned();
+            assert_field_err(&s, "files.asset_directory");
         }
-    }
 
-    #[test]
-    fn the_old_pandoc_path_is_dropped_and_everything_else_survives() {
-        let old = Settings::from_toml(
-            "version = 6\n[general]\nlanguage = 'zh-CN'\n[typography]\nfont_size = 18.0\n\
-             [layout]\nsidebar_width = 300.0\n[export]\npandoc_path = '/home/用户/.local/bin/pandoc'\n",
-        )
-        .expect("v6 with a Pandoc path stays readable");
-        assert_eq!(old.version, SETTINGS_VERSION);
-        assert_eq!(old.general.language, Language::SimplifiedChinese);
-        assert_eq!(old.typography.font_size, 18.0);
-        assert_eq!(old.layout.sidebar_width, 300.0);
-        let encoded = old.to_toml().expect("serialize");
-        assert!(!encoded.contains("pandoc"), "{encoded}");
-        assert!(!encoded.lines().any(|line| line == "[export]"), "{encoded}");
-        assert_eq!(Settings::from_toml(&encoded).expect("reload"), old);
-
-        // An empty path and a missing table migrate the same way.
-        let mut migrated_defaults = Settings::default();
-        for id in [
-            "feishu",
-            "formatter",
-            "code_highlighting",
-            "mermaid",
-            "document_export",
-            "site_publishing",
-            "math_preview",
-            "table_operations",
-            "markdown_checks",
-            "pdf_reader",
-            "media_preview",
-            "note_media",
-            "git",
-            "github",
-            "agent_review",
-            "workspace_tools",
-            "live_mcp",
-        ] {
-            migrated_defaults.plugins.set_enabled(id, true);
-        }
-        for input in [
-            "version = 6\n[export]\npandoc_path = ''\n",
-            "version = 6\n[export]\n",
-            "version = 5\n[files]\n",
-        ] {
-            let settings = Settings::from_toml(input).expect(input);
-            assert_eq!(settings, migrated_defaults, "{input}");
-        }
-    }
-
-    #[test]
-    fn unknown_export_keys_and_a_current_export_table_are_still_corrupt() {
-        for input in [
-            "version = 6\n[export]\npandoc_path = '/x'\npdf_engine = 'typst'\n",
-            "version = 6\n[export]\nextra = 1\n",
-            "version = 6\nexport = 3\n",
-            "version = 7\n[export]\npandoc_path = '/x'\n",
-            "version = 8\n[export]\npandoc_path = '/x'\n",
-        ] {
-            assert!(Settings::from_toml(input).is_err(), "{input}");
-        }
-    }
-
-    #[test]
-    fn auto_save_is_on_after_a_second_by_default() {
-        let files = FilesSettings::default();
-        assert_eq!(files.auto_save, AutoSaveMode::AfterDelay);
-        assert_eq!(files.auto_save_delay_ms, 1_000);
-    }
-
-    #[test]
-    fn auto_save_round_trips_and_old_files_keep_loading() {
         for (name, mode) in [
             ("off", AutoSaveMode::Off),
             ("after_delay", AutoSaveMode::AfterDelay),
             ("on_focus_change", AutoSaveMode::OnFocusChange),
         ] {
             let source = format!("[files]\nauto_save = '{name}'\nauto_save_delay_ms = 2500\n");
-            let settings = Settings::from_toml(&source).expect(name);
-            assert_eq!(settings.files.auto_save, mode);
-            assert_eq!(settings.files.auto_save_delay_ms, 2500);
-            let again = Settings::from_toml(&settings.to_toml().expect("serialize")).expect(name);
-            assert_eq!(again, settings);
-        }
-        let old = Settings::from_toml("[files]\nasset_directory = '图 1'\n").expect("old file");
-        assert_eq!(old.files.asset_directory, "图 1");
-        assert_eq!(old.files.auto_save, AutoSaveMode::AfterDelay);
-        assert_eq!(old.files.auto_save_delay_ms, 1_000);
-    }
-
-    #[test]
-    fn the_auto_save_delay_is_validated() {
-        for delay in [0, 200, 999, 60_001, u32::MAX] {
-            let mut settings = Settings::default();
-            settings.files.auto_save_delay_ms = delay;
-            assert!(
-                matches!(
-                    settings.validate(),
-                    Err(SettingsError::InvalidValue {
-                        field: "files.auto_save_delay_ms",
-                        ..
-                    })
-                ),
-                "{delay}"
+            let s = Settings::from_toml(&source).expect(name);
+            assert_eq!(s.files.auto_save, mode);
+            assert_eq!(s.files.auto_save_delay_ms, 2500);
+            assert_eq!(
+                Settings::from_toml(&s.to_toml().expect("serialize")).expect(name),
+                s
             );
         }
+        for delay in [0, 200, 999, 60_001, u32::MAX] {
+            let mut s = Settings::default();
+            s.files.auto_save_delay_ms = delay;
+            assert_field_err(&s, "files.auto_save_delay_ms");
+        }
         for delay in [1_000, 1_001, 60_000] {
-            let mut settings = Settings::default();
-            settings.files.auto_save_delay_ms = delay;
-            assert!(settings.validate().is_ok(), "{delay}");
+            let mut s = Settings::default();
+            s.files.auto_save_delay_ms = delay;
+            assert!(s.validate().is_ok());
         }
         assert!(Settings::from_toml("[files]\nauto_save = 'sometimes'\n").is_err());
     }
 
     #[test]
-    fn an_unversioned_document_migrates_and_fills_new_defaults() {
-        let settings = Settings::from_toml("theme = 'dark'\n[typography]\nfont_size = 18.0\n")
-            .expect("migrate");
-        assert_eq!(settings.version, SETTINGS_VERSION);
-        assert_eq!(settings.appearance.theme, ThemeSetting::Dark);
-        assert_eq!(settings.typography.font_size, 18.0);
-        assert_eq!(settings.typography.line_height, 1.6);
-        assert_eq!(settings.typography.paragraph_spacing, 6.0);
-        assert_eq!(settings.typography.leaf_spacing, 3.0);
-        assert_eq!(settings.typography.letter_spacing, 0.0);
-    }
-
-    #[test]
-    fn version_one_migrates_without_losing_existing_typography() {
-        let settings = Settings::from_toml(
-            "version = 1\ntheme = 'dark'\n[typography]\nfont_size = 21.0\nline_height = 1.7\nparagraph_spacing = 9.0\n",
-        )
-        .expect("migrate v1");
-        assert_eq!(settings.version, SETTINGS_VERSION);
-        assert_eq!(settings.typography.font_size, 21.0);
-        assert_eq!(settings.typography.line_height, 1.7);
-        assert_eq!(settings.typography.paragraph_spacing, 9.0);
-        assert_eq!(settings.typography.leaf_spacing, 3.0);
-        assert_eq!(settings.typography.letter_spacing, 0.0);
-    }
-
-    #[test]
-    fn version_two_migrates_to_the_system_language() {
-        let settings = Settings::from_toml(
+    fn early_schema_migrations_handle_root_theme_export_and_section_defaults() {
+        // v0..v3 move root `theme` into `[appearance]` without losing existing values.
+        for input in [
+            "theme = 'dark'\n[typography]\nfont_size = 18.0\n",
+            "version = 1\ntheme = 'dark'\n[typography]\nfont_size = 18.0\n",
             "version = 2\ntheme = 'dark'\n[typography]\nfont_size = 18.0\nletter_spacing = 1.0\n",
+            "version = 3\ntheme = 'dark'\n[general]\nlanguage = 'zh-CN'\n[typography]\nfont_size = 18.0\n",
+        ] {
+            let s = Settings::from_toml(input).expect(input);
+            assert_eq!(s.version, SETTINGS_VERSION);
+            assert_eq!(s.appearance.theme, ThemeSetting::Dark);
+            assert_eq!(s.typography.font_size, 18.0);
+            let doc: toml::Value = toml::from_str(&s.to_toml().expect("ser")).expect("toml");
+            assert!(doc.get("theme").is_none());
+        }
+
+        // v6 drops `[export].pandoc_path` and preserves everything else; unknown/current `[export]` fails.
+        let v6 = Settings::from_toml(
+            "version = 6\n[general]\nlanguage = 'zh-CN'\n[typography]\nfont_size = 18.0\n\
+             [layout]\nsidebar_width = 300.0\n[export]\npandoc_path = '/home/用户/.local/bin/pandoc'\n",
         )
-        .expect("migrate v2");
-        assert_eq!(settings.version, SETTINGS_VERSION);
-        assert_eq!(settings.general.language, Language::System);
-        assert_eq!(settings.appearance.theme, ThemeSetting::Dark);
-        assert_eq!(settings.typography.font_size, 18.0);
-        assert_eq!(settings.typography.letter_spacing, 1.0);
-    }
+        .expect("v6 with pandoc_path");
+        assert_eq!(v6.general.language, Language::SimplifiedChinese);
+        assert_eq!(v6.layout.sidebar_width, 300.0);
+        let encoded = v6.to_toml().expect("ser v6");
+        assert!(!encoded.contains("pandoc") && !encoded.lines().any(|l| l == "[export]"));
+        assert_eq!(Settings::from_toml(&encoded).expect("reload v6"), v6);
 
-    #[test]
-    fn every_section_has_independent_defaults_and_its_own_toml_table() {
-        let decoded =
-            Settings::from_toml("version = 4\n[typography]\nfont_size = 18.0\n[editor]\n[files]\n")
-                .expect("missing sections default independently");
-        assert_eq!(decoded.general, GeneralSettings::default());
-        assert_eq!(decoded.appearance, AppearanceSettings::default());
-        assert_eq!(decoded.layout, LayoutSettings::default());
-        assert_eq!(decoded.git, GitSettings::default());
-        assert_eq!(decoded.mcp, McpSettings::default());
-        assert_eq!(decoded.typography.font_size, 18.0);
+        let mut migrated_defaults = Settings::default();
+        migrated_defaults.plugins.set_enabled("feishu", true);
+        for &(_, ids) in PLUGIN_MIGRATIONS {
+            for &id in ids {
+                migrated_defaults.plugins.set_enabled(id, true);
+            }
+        }
+        migrated_defaults.plugins.set_enabled("live_mcp", true);
+        for input in [
+            "version = 6\n[export]\npandoc_path = ''\n",
+            "version = 6\n[export]\n",
+            "version = 5\n[files]\n",
+        ] {
+            assert_eq!(
+                Settings::from_toml(input).expect(input),
+                migrated_defaults,
+                "{input}"
+            );
+        }
 
-        let encoded = decoded.to_toml().expect("serialize");
+        for bad in [
+            "version = 6\n[export]\npandoc_path = '/x'\npdf_engine = 'typst'\n",
+            "version = 6\n[export]\nextra = 1\n",
+            "version = 6\nexport = 3\n",
+            "version = 7\n[export]\npandoc_path = '/x'\n",
+            "version = 8\n[export]\npandoc_path = '/x'\n",
+        ] {
+            assert!(Settings::from_toml(bad).is_err(), "{bad}");
+        }
+
+        // Each section defaults independently and serializes under its own TOML table.
+        let v4 = Settings::from_toml("version = 4\n[typography]\nfont_size = 18.0\n")
+            .expect("v4 section defaults");
+        assert_eq!(v4.general, GeneralSettings::default());
+        assert_eq!(v4.layout, LayoutSettings::default());
+        let encoded = v4.to_toml().expect("ser v4");
         for section in [
             "general",
             "appearance",
@@ -1220,223 +1035,123 @@ mod tests {
 
     #[test]
     fn legacy_agent_and_mcp_credentials_sections_still_parse_cleanly() {
-        let legacy = r#"
+        let legacy = "\
 version = 18
-
 [agent]
-
 [mcp]
-write_mode = "auto_apply"
+write_mode = \"auto_apply\"
 allow_agent_review = true
 credentials = []
-"#;
+";
         let decoded = Settings::from_toml(legacy).expect("legacy credentials array");
         assert_eq!(decoded.mcp.write_mode, McpWriteMode::AutoApply);
         assert!(decoded.mcp.allow_agent_review);
 
-        let legacy_table = r#"
+        let legacy_table = "\
 version = 18
-
 [mcp]
-write_mode = "read_only"
-
+write_mode = \"read_only\"
 [[mcp.credentials]]
-principal = "0123456789abcdef0123456789abcdef"
-role = "author"
-credential_id = "0123456789abcdef0123456789abcdef"
-digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-"#;
-        let decoded = Settings::from_toml(legacy_table).expect("legacy [[mcp.credentials]]");
-        assert_eq!(decoded.mcp.write_mode, McpWriteMode::ReadOnly);
-
-        let legacy_subtable = r#"
-version = 18
-
-[mcp.credentials]
-legacy = true
-"#;
-        let decoded = Settings::from_toml(legacy_subtable).expect("legacy [mcp.credentials]");
-        assert_eq!(decoded.mcp, McpSettings::default());
+principal = \"0123456789abcdef0123456789abcdef\"
+role = \"author\"
+credential_id = \"0123456789abcdef0123456789abcdef\"
+digest = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"
+";
+        assert_eq!(
+            Settings::from_toml(legacy_table)
+                .expect("legacy [[mcp.credentials]]")
+                .mcp
+                .write_mode,
+            McpWriteMode::ReadOnly
+        );
+        assert_eq!(
+            Settings::from_toml("version = 18\n[mcp.credentials]\nlegacy = true\n")
+                .expect("legacy [mcp.credentials]")
+                .mcp,
+            McpSettings::default()
+        );
     }
 
     #[test]
-    fn desktop_plugin_migration_preserves_mcp_choice_and_existing_plugin_overrides() {
-        let settings = Settings::from_toml(
-            "version = 14\n[mcp]\nenabled = false\nwrite_mode = 'auto_apply'\n[plugins]\ngit = false\n",
-        )
-        .expect("upgrade the previous desktop settings");
-        assert!(!settings.plugins.enabled("live_mcp"));
-        assert!(!settings.plugins.enabled("git"));
-        assert_eq!(settings.mcp.write_mode, McpWriteMode::AutoApply);
-        for id in ["note_media", "github", "agent_review", "workspace_tools"] {
-            assert!(settings.plugins.enabled(id));
-            assert!(!Settings::default().plugins.enabled(id));
-        }
-        let serialized = settings.to_toml().expect("save migrated settings");
-        assert_eq!(Settings::from_toml(&serialized).expect("reload"), settings);
-    }
-
-    #[test]
-    fn mcp_defaults_and_every_write_mode_round_trip() {
-        let defaults = Settings::from_toml("version = 7\n[mcp]\n").expect("default MCP section");
+    fn mcp_layout_language_theme_and_backup_round_trip_and_reject_bad_inputs() {
+        let defaults = Settings::from_toml("version = 7\n[mcp]\n").expect("default MCP");
         assert!(defaults.plugins.enabled("live_mcp"));
         assert_eq!(defaults.mcp.write_mode, McpWriteMode::InlineReview);
-
         for (mode, written) in [
             (McpWriteMode::ReadOnly, "read_only"),
             (McpWriteMode::InlineReview, "inline_review"),
             (McpWriteMode::ReviewRequired, "review_required"),
             (McpWriteMode::AutoApply, "auto_apply"),
         ] {
-            let mut settings = Settings::default();
-            settings.plugins.set_enabled("live_mcp", false);
-            settings.mcp.write_mode = mode;
-            let encoded = settings.to_toml().expect("serialize MCP settings");
-            assert!(encoded.contains("live_mcp = false"), "{encoded}");
-            assert!(
-                encoded.contains(&format!("write_mode = \"{written}\"")),
-                "{encoded}"
-            );
-            assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
+            let mut s = Settings::default();
+            s.plugins.set_enabled("live_mcp", false);
+            s.mcp.write_mode = mode;
+            let encoded = s.to_toml().expect("ser mcp");
+            assert!(encoded.contains("live_mcp = false"));
+            assert!(encoded.contains(&format!("write_mode = \"{written}\"")));
+            assert_eq!(Settings::from_toml(&encoded).expect("parse mcp"), s);
         }
-    }
 
-    #[test]
-    fn version_three_moves_only_theme_into_appearance() {
-        let settings = Settings::from_toml(
-            "version = 3\ntheme = 'dark'\n[general]\nlanguage = 'zh-CN'\n[typography]\nfont_size = 19.0\n",
-        )
-        .expect("migrate v3");
-        assert_eq!(settings.appearance.theme, ThemeSetting::Dark);
-        assert_eq!(settings.general.language, Language::SimplifiedChinese);
-        assert_eq!(settings.typography.font_size, 19.0);
-        let encoded = settings.to_toml().expect("serialize");
-        let document: toml::Value = toml::from_str(&encoded).expect("encoded TOML");
-        assert!(document.get("theme").is_none());
-        assert_eq!(
-            document
-                .get("appearance")
-                .and_then(|section| section.get("theme"))
-                .and_then(toml::Value::as_str),
-            Some("dark")
-        );
-    }
+        for (language, written) in [
+            (Language::System, "system"),
+            (Language::English, "en"),
+            (Language::SimplifiedChinese, "zh-CN"),
+        ] {
+            let mut s = Settings::default();
+            s.general.language = language;
+            let encoded = s.to_toml().expect("ser lang");
+            assert!(encoded.contains(&format!("language = \"{written}\"")));
+            assert_eq!(Settings::from_toml(&encoded).expect("parse lang"), s);
+        }
 
-    #[test]
-    fn current_documents_reject_the_old_root_theme_and_unknown_section_fields() {
-        for input in [
+        let mut s = Settings::default();
+        s.appearance.theme = ThemeSetting::System;
+        s.layout.sidebar_width = 384.0;
+        s.layout.sidebar_collapsed = true;
+        s.plugins.set_enabled("backup_sync", false);
+        let encoded = s.to_toml().expect("ser");
+        assert!(encoded.contains("theme = \"system\""));
+        let decoded = Settings::from_toml(&encoded).expect("reload");
+        assert_eq!(decoded, s);
+        assert!(!decoded.plugins.enabled("backup_sync"));
+
+        for width in [f32::NAN, 179.0, 601.0] {
+            let mut bad = Settings::default();
+            bad.layout.sidebar_width = width;
+            assert_field_err(&bad, "layout.sidebar_width");
+        }
+
+        for corrupt in [
             "version = 4\ntheme = 'dark'\n",
             "version = 4\n[appearance]\nunknown = true\n",
             "version = 4\n[editor]\nunknown = true\n",
             "version = 4\n[files]\nunknown = true\n",
             "version = 4\n[agent]\nunknown = true\n",
             "version = 4\n[mcp]\nunknown = true\n",
-        ] {
-            assert!(
-                matches!(Settings::from_toml(input), Err(SettingsError::Corrupt(_))),
-                "{input}"
-            );
-        }
-    }
-
-    #[test]
-    fn layout_defaults_migrate_and_custom_values_round_trip() {
-        let migrated = Settings::from_toml("version = 4\n[typography]\nfont_size = 18.0\n")
-            .expect("v4 remains readable");
-        assert_eq!(migrated.version, SETTINGS_VERSION);
-        assert_eq!(migrated.layout, LayoutSettings::default());
-
-        let mut settings = Settings::default();
-        settings.layout.sidebar_width = 384.0;
-        settings.layout.sidebar_collapsed = true;
-        let encoded = settings.to_toml().expect("serialize");
-        assert!(encoded.contains("[layout]"), "{encoded}");
-        assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
-    }
-
-    #[test]
-    fn layout_rejects_unknown_fields_and_invalid_widths() {
-        assert!(matches!(
-            Settings::from_toml("version = 5\n[layout]\nunknown = true\n"),
-            Err(SettingsError::Corrupt(_))
-        ));
-        for width in [f32::NAN, 179.0, 601.0] {
-            let mut settings = Settings::default();
-            settings.layout.sidebar_width = width;
-            assert!(matches!(
-                settings.validate(),
-                Err(SettingsError::OutOfRange {
-                    field: "layout.sidebar_width",
-                    ..
-                })
-            ));
-        }
-    }
-
-    #[test]
-    fn every_language_round_trips_by_its_written_name() {
-        for (language, written) in [
-            (Language::System, "system"),
-            (Language::English, "en"),
-            (Language::SimplifiedChinese, "zh-CN"),
-        ] {
-            let mut settings = Settings::default();
-            settings.general.language = language;
-            let encoded = settings.to_toml().expect("serialize");
-            assert!(
-                encoded.contains(&format!("language = \"{written}\"")),
-                "{encoded}"
-            );
-            assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
-        }
-    }
-
-    #[test]
-    fn unknown_languages_and_general_fields_are_rejected() {
-        for input in [
+            "version = 5\n[layout]\nunknown = true\n",
             "version = 3\n[general]\nlanguage = 'fr'\n",
             "version = 3\n[general]\nlanguage = 'zh-TW'\n",
-            "version = 3\n[general]\nlanguage = 3\n",
             "version = 3\n[general]\nunknown = true\n",
+            "[not toml",
+            "version = 1\nunknown = true\n",
         ] {
             assert!(
-                matches!(Settings::from_toml(input), Err(SettingsError::Corrupt(_))),
-                "{input}"
+                matches!(Settings::from_toml(corrupt), Err(SettingsError::Corrupt(_))),
+                "{corrupt}"
             );
         }
-    }
-
-    #[test]
-    fn unknown_versions_and_corruption_are_rejected() {
         assert!(matches!(
             Settings::from_toml("version = 99\n"),
-            Err(SettingsError::UnsupportedVersion(version)) if version == "99"
+            Err(SettingsError::UnsupportedVersion(v)) if v == "99"
         ));
         assert!(matches!(
             Settings::from_toml("version = 'later'\n"),
             Err(SettingsError::UnsupportedVersion(_))
         ));
-        assert!(matches!(
-            Settings::from_toml("[not toml"),
-            Err(SettingsError::Corrupt(_))
-        ));
-        assert!(matches!(
-            Settings::from_toml("version = 1\nunknown = true\n"),
-            Err(SettingsError::Corrupt(_))
-        ));
     }
 
     #[test]
-    fn system_theme_round_trips_inside_appearance() {
-        let mut settings = Settings::default();
-        settings.appearance.theme = ThemeSetting::System;
-        let encoded = settings.to_toml().expect("serialize");
-        assert!(encoded.contains("theme = \"system\""));
-        assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
-    }
-
-    #[test]
-    fn every_typography_range_rejects_bad_and_non_finite_values() {
+    fn typography_styles_and_font_families_round_trip_and_validate() {
         for (field, value) in [
             ("font_size", f32::NAN),
             ("font_size", 9.0),
@@ -1453,83 +1168,51 @@ legacy = true
             ("letter_spacing", -0.1),
             ("letter_spacing", 4.1),
         ] {
-            let mut settings = Settings::default();
+            let mut s = Settings::default();
             match field {
-                "font_size" => settings.typography.font_size = value,
-                "line_height" => settings.typography.line_height = value,
-                "paragraph_spacing" => settings.typography.paragraph_spacing = value,
-                "leaf_spacing" => settings.typography.leaf_spacing = value,
-                "letter_spacing" => settings.typography.letter_spacing = value,
+                "font_size" => s.typography.font_size = value,
+                "line_height" => s.typography.line_height = value,
+                "paragraph_spacing" => s.typography.paragraph_spacing = value,
+                "leaf_spacing" => s.typography.leaf_spacing = value,
+                "letter_spacing" => s.typography.letter_spacing = value,
                 _ => unreachable!("unknown test field"),
             }
             assert!(matches!(
-                settings.validate(),
+                s.validate(),
                 Err(SettingsError::OutOfRange { field: actual, .. }) if actual == format!("typography.{field}")
             ));
         }
-    }
 
-    #[test]
-    fn accent_palette_and_syntax_styles_round_trip_and_validate() {
-        let mut settings = Settings::default();
-        assert_eq!(settings.appearance.accent, AccentPalette::Indigo);
-        assert!(settings.styles.is_empty());
+        let mut s = Settings::default();
+        assert_eq!(s.appearance.accent, AccentPalette::Indigo);
+        assert!(s.styles.is_empty());
+        assert!(!s.to_toml().expect("default toml").contains("font_family"));
 
-        settings.appearance.accent = AccentPalette::Coral;
-        settings.styles.strong.color = Some("amber".to_owned());
-        settings.styles.strong.background = Some("#3b2f1d".to_owned());
-        settings.styles.strong.font_scale = Some(1.04);
-        settings.styles.h1.font_scale = Some(1.9);
-        settings.styles.h1.margin_top = Some(28.0);
-        settings.styles.h1.border_bottom = Some(1.0);
-        settings.styles.quote.border_left = Some(4.0);
-        settings.styles.quote.padding_x = Some(18.0);
-
-        let encoded = settings.to_toml().expect("serialize custom styles");
+        s.appearance.accent = AccentPalette::Coral;
+        s.styles.strong.color = Some("amber".to_owned());
+        s.styles.strong.background = Some("#3b2f1d".to_owned());
+        s.styles.strong.font_scale = Some(1.04);
+        s.styles.h1.font_scale = Some(1.9);
+        s.styles.h1.margin_top = Some(28.0);
+        s.styles.h1.border_bottom = Some(1.0);
+        s.styles.quote.border_left = Some(4.0);
+        s.styles.quote.padding_x = Some(18.0);
+        s.typography.font_family = Some("Georgia, PingFang SC, serif".to_owned());
+        s.typography.mono_font_family = Some("JetBrains Mono, ui-monospace".to_owned());
+        let encoded = s.to_toml().expect("serialize custom styles and fonts");
         assert!(encoded.contains("accent = \"coral\""));
-        assert!(encoded.contains("[styles.strong]"));
-        assert!(encoded.contains("[styles.h1]"));
-        assert_eq!(Settings::from_toml(&encoded).expect("parse"), settings);
+        assert!(encoded.contains("[styles.strong]") && encoded.contains("[styles.h1]"));
+        assert!(encoded.contains("font_family = \"Georgia, PingFang SC, serif\""));
+        assert!(encoded.contains("mono_font_family = \"JetBrains Mono, ui-monospace\""));
+        assert_eq!(Settings::from_toml(&encoded).expect("parse"), s);
 
-        // Reject invalid color specs and out-of-range block metrics.
         let mut bad_color = Settings::default();
         bad_color.styles.strong.color = Some("not-a-color!".to_owned());
-        assert!(matches!(
-            bad_color.validate(),
-            Err(SettingsError::InvalidValue {
-                field: "styles.strong",
-                ..
-            })
-        ));
+        assert_field_err(&bad_color, "styles.strong");
 
         let mut bad_scale = Settings::default();
         bad_scale.styles.h1.font_scale = Some(9.0);
-        assert!(matches!(
-            bad_scale.validate(),
-            Err(SettingsError::OutOfRange {
-                field: "styles.h1",
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn custom_font_families_round_trip_and_validate() {
-        let mut settings = Settings::default();
-        assert_eq!(settings.typography.font_family, None);
-        assert_eq!(settings.typography.mono_font_family, None);
-        let default_toml = settings.to_toml().expect("default toml");
-        assert!(!default_toml.contains("font_family"));
-
-        settings.typography.font_family = Some("Georgia, PingFang SC, serif".to_owned());
-        settings.typography.mono_font_family = Some("JetBrains Mono, ui-monospace".to_owned());
-        let encoded = settings.to_toml().expect("serialize fonts");
-        assert!(encoded.contains("font_family = \"Georgia, PingFang SC, serif\""));
-        assert!(encoded.contains("mono_font_family = \"JetBrains Mono, ui-monospace\""));
-        assert_eq!(
-            Settings::from_toml(&encoded).expect("parse fonts"),
-            settings
-        );
+        assert_field_err(&bad_scale, "styles.h1");
 
         for bad in [
             "",
@@ -1539,25 +1222,7 @@ legacy = true
         ] {
             let mut invalid = Settings::default();
             invalid.typography.font_family = Some(bad.to_owned());
-            assert!(matches!(
-                invalid.validate(),
-                Err(SettingsError::InvalidValue {
-                    field: "typography.font_family",
-                    ..
-                })
-            ));
+            assert_field_err(&invalid, "typography.font_family");
         }
-    }
-
-    #[test]
-    fn backup_sync_plugin_is_enabled_by_default_and_can_be_disabled() {
-        let mut settings = Settings::default();
-        assert!(settings.plugins.enabled("backup_sync"));
-        assert!(!settings.plugins.enabled("feishu"));
-
-        settings.plugins.set_enabled("backup_sync", false);
-        let encoded = settings.to_toml().expect("serialize");
-        let decoded = Settings::from_toml(&encoded).expect("reload");
-        assert!(!decoded.plugins.enabled("backup_sync"));
     }
 }

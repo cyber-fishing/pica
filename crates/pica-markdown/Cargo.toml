@@ -8,6 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+aho-corasick.workspace = true
 bitflags.workspace = true
 pica-buffer.workspace = true
 regex.workspace = true

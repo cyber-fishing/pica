@@ -3,7 +3,7 @@
 //! strings (CommonMark §2.4, §2.5).
 
 use super::chars::is_ascii_punctuation;
-use super::entities_table::ENTITIES;
+use super::entities_table;
 
 /// The longest hexadecimal numeric reference digits (`&#x10FFFF;`).
 const MAX_HEX_DIGITS: usize = 6;
@@ -37,10 +37,7 @@ fn decode_inner(inner: &str) -> Option<String> {
     if !well_formed {
         return None;
     }
-    let index = ENTITIES
-        .binary_search_by(|(name, _)| name.as_bytes().cmp(bytes))
-        .ok()?;
-    ENTITIES.get(index).map(|&(_, text)| text.to_owned())
+    entities_table::lookup(bytes).map(str::to_owned)
 }
 
 /// Returns the end of the character reference starting with the `&` at `at`

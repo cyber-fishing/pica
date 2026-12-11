@@ -8,10 +8,11 @@
 //! (`pica-cli`), and Pandoc/Markdown export (`pica-export`) so hover expansion,
 //! validation, and graceful export degradation share one canonical model.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, Input, MatchKind};
 use pica_buffer::{BufferOffset, Rope, TextSource};
 use serde_json::Value;
 
@@ -157,190 +158,108 @@ pub struct ParsedGlossaryFile {
     pub body: String,
 }
 
-/// One state in the byte-level Aho-Corasick automaton.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-struct AcState {
-    edges: Vec<(u8, u32)>,
-    fail: u32,
-    /// `(pattern_byte_len, entry_index)` for the pattern terminating at this state.
-    output: Option<(u32, u32)>,
-    /// Nearest suffix state that has `output.is_some()`, or `0` if none.
-    dict_link: u32,
-}
-
-/// Byte-level Aho-Corasick multi-pattern automaton with O(1) root dispatch and
-/// dictionary suffix links, supporting 2,000+ CJK/English terms + aliases in
-/// single-digit millisecond build time and sub-millisecond prose scanning.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Multi-pattern Aho-Corasick matcher supporting 2,000+ CJK/English terms and
+/// aliases with `MatchKind::LeftmostLongest` and ASCII word-boundary checks.
+#[derive(Clone, Debug, Default)]
 struct TermAutomaton {
-    root_next: [u32; 256],
-    states: Vec<AcState>,
-}
-
-impl Default for TermAutomaton {
-    fn default() -> Self {
-        Self {
-            root_next: [0; 256],
-            states: vec![AcState::default()],
-        }
-    }
+    ac: Option<AhoCorasick>,
+    pattern_entries: Vec<usize>,
 }
 
 impl TermAutomaton {
     fn build(entries: &[GlossaryEntry]) -> Self {
-        let mut states = vec![AcState::default()];
-        let mut seen_patterns: HashSet<&str> = HashSet::new();
-
+        let mut patterns = Vec::new();
+        let mut pattern_entries = Vec::new();
+        let mut seen = HashSet::new();
         for (entry_idx, entry) in entries.iter().enumerate() {
-            let Ok(entry_u32) = u32::try_from(entry_idx) else {
-                break;
-            };
-            let patterns = std::iter::once(entry.term.as_str())
-                .chain(entry.aliases.iter().map(String::as_str));
-            for pat in patterns {
+            for pat in
+                std::iter::once(entry.term.as_str()).chain(entry.aliases.iter().map(String::as_str))
+            {
                 let pat = pat.trim();
-                if pat.is_empty() || !seen_patterns.insert(pat) {
-                    continue;
-                }
-                let Ok(len_u32) = u32::try_from(pat.len()) else {
-                    continue;
-                };
-                let mut cur = 0_usize;
-                for &b in pat.as_bytes() {
-                    let next = match states[cur].edges.binary_search_by_key(&b, |&(k, _)| k) {
-                        Ok(pos) => states[cur].edges[pos].1 as usize,
-                        Err(pos) => {
-                            let Some(new_id) = u32::try_from(states.len()).ok() else {
-                                break;
-                            };
-                            states.push(AcState::default());
-                            states[cur].edges.insert(pos, (b, new_id));
-                            new_id as usize
-                        }
-                    };
-                    cur = next;
-                }
-                if states[cur].output.is_none() {
-                    states[cur].output = Some((len_u32, entry_u32));
+                if !pat.is_empty() && seen.insert(pat) {
+                    patterns.push(pat);
+                    pattern_entries.push(entry_idx);
                 }
             }
         }
-
-        let mut root_next = [0_u32; 256];
-        let mut queue = VecDeque::new();
-        for &(b, child) in &states[0].edges {
-            root_next[b as usize] = child;
-            queue.push_back(child as usize);
-        }
-
-        while let Some(u) = queue.pop_front() {
-            let edges = states[u].edges.clone();
-            for (b, v_u32) in edges {
-                let v = v_u32 as usize;
-                let mut f = states[u].fail as usize;
-                let target = loop {
-                    if f == 0 {
-                        break root_next[b as usize];
-                    }
-                    if let Ok(pos) = states[f].edges.binary_search_by_key(&b, |&(k, _)| k) {
-                        break states[f].edges[pos].1;
-                    }
-                    f = states[f].fail as usize;
-                };
-                let fail_state = if target == v_u32 { 0 } else { target };
-                states[v].fail = fail_state;
-                states[v].dict_link = if states[fail_state as usize].output.is_some() {
-                    fail_state
-                } else {
-                    states[fail_state as usize].dict_link
-                };
-                queue.push_back(v);
-            }
-        }
-
-        Self { root_next, states }
-    }
-
-    #[inline]
-    fn step(&self, mut state: usize, byte: u8) -> usize {
-        if state == 0 {
-            return self.root_next[byte as usize] as usize;
-        }
-        loop {
-            let edges = &self.states[state].edges;
-            if let Ok(pos) = edges.binary_search_by_key(&byte, |&(k, _)| k) {
-                return edges[pos].1 as usize;
-            }
-            state = self.states[state].fail as usize;
-            if state == 0 {
-                return self.root_next[byte as usize] as usize;
-            }
+        let ac = (!patterns.is_empty()).then(|| {
+            AhoCorasickBuilder::new()
+                .match_kind(MatchKind::LeftmostLongest)
+                .build(&patterns)
+                .ok()
+        });
+        Self {
+            ac: ac.flatten(),
+            pattern_entries,
         }
     }
 
     fn find_matches(&self, prose: &str) -> Vec<TermMatch> {
-        if self.states.len() <= 1 || prose.is_empty() {
+        let Some(ac) = &self.ac else {
             return Vec::new();
-        }
-        let mut candidates = Vec::new();
-        let mut state = 0_usize;
-
-        for (idx, &byte) in prose.as_bytes().iter().enumerate() {
-            state = self.step(state, byte);
-            let mut cur = state;
-            while cur != 0 {
-                let node = &self.states[cur];
-                if let Some((pat_len, entry_index)) = node.output {
-                    let end = idx + 1;
-                    let pat_len = pat_len as usize;
-                    if end >= pat_len {
-                        let start = end - pat_len;
-                        if prose.is_char_boundary(start)
-                            && prose.is_char_boundary(end)
-                            && boundaries_ok(prose, start, end, &prose[start..end])
-                        {
-                            candidates.push(TermMatch {
-                                start,
-                                end,
-                                entry_index: entry_index as usize,
-                            });
-                        }
-                    }
-                }
-                cur = node.dict_link as usize;
+        };
+        let mut matches = Vec::new();
+        let mut pos = 0_usize;
+        while pos < prose.len() {
+            let Some(m) = ac.find(Input::new(prose).span(pos..prose.len())) else {
+                break;
+            };
+            let start = m.start();
+            if let Some(hit) = self.accept_at(ac, prose, start, m.end(), m.pattern().as_usize()) {
+                pos = hit.end;
+                matches.push(hit);
+            } else {
+                pos = prose
+                    .get(start..)
+                    .and_then(|s| s.chars().next())
+                    .map_or(prose.len(), |c| start + c.len_utf8());
             }
         }
+        matches
+    }
 
-        if candidates.len() <= 1 {
-            return candidates;
+    fn accept_at(
+        &self,
+        ac: &AhoCorasick,
+        prose: &str,
+        start: usize,
+        mut end: usize,
+        mut pat_idx: usize,
+    ) -> Option<TermMatch> {
+        if !prose.is_char_boundary(start) {
+            return None;
         }
-
-        // Longest-match-first, breaking ties by earliest start then entry priority.
-        candidates.sort_by(|a, b| {
-            let len_a = a.end - a.start;
-            let len_b = b.end - b.start;
-            len_b
-                .cmp(&len_a)
-                .then_with(|| a.start.cmp(&b.start))
-                .then_with(|| a.entry_index.cmp(&b.entry_index))
-        });
-
-        let mut accepted: Vec<TermMatch> = Vec::with_capacity(candidates.len().min(32));
-        for cand in candidates {
-            let overlaps = accepted
-                .iter()
-                .any(|m| cand.start < m.end && cand.end > m.start);
-            if !overlaps {
-                accepted.push(cand);
+        let left_blocked = prose[start..].chars().next().is_some_and(is_ascii_word)
+            && prose[..start]
+                .chars()
+                .next_back()
+                .is_some_and(is_ascii_word);
+        if left_blocked {
+            return None;
+        }
+        loop {
+            if prose.is_char_boundary(end) && boundaries_ok(prose, start, end, &prose[start..end]) {
+                return Some(TermMatch {
+                    start,
+                    end,
+                    entry_index: self.pattern_entries[pat_idx],
+                });
             }
+            let limit = prose.floor_char_boundary(end.saturating_sub(1));
+            if limit <= start {
+                return None;
+            }
+            let shorter = ac
+                .find(Input::new(prose).span(start..limit))
+                .filter(|m| m.start() == start)?;
+            end = shorter.end();
+            pat_idx = shorter.pattern().as_usize();
         }
-        accepted.sort_by_key(|m| m.start);
-        accepted
     }
 }
 
 /// Complete document-level footnote & glossary definition index.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct GlossaryIndex {
     /// Merged glossary entries (document-local overrides workspace, which overrides global).
     pub entries: Vec<GlossaryEntry>,
@@ -357,6 +276,19 @@ pub struct GlossaryIndex {
     /// Compiled multi-pattern Aho-Corasick matcher shared cheaply across clones.
     automaton: Arc<TermAutomaton>,
 }
+
+impl PartialEq for GlossaryIndex {
+    fn eq(&self, other: &Self) -> bool {
+        self.entries == other.entries
+            && self.blocks == other.blocks
+            && self.footnotes == other.footnotes
+            && self.term_refs == other.term_refs
+            && self.exact_lookup == other.exact_lookup
+            && self.folded_lookup == other.folded_lookup
+    }
+}
+
+impl Eq for GlossaryIndex {}
 
 impl GlossaryIndex {
     /// Extracts footnotes and document-local `*[Term]: Definition` blocks from `tree`,
@@ -833,25 +765,21 @@ fn parse_glossary_paragraph(raw: &str, base: BufferOffset) -> Option<Vec<Glossar
     (!entries.is_empty()).then_some(entries)
 }
 
-fn boundaries_ok(prose: &str, start: usize, end: usize, term: &str) -> bool {
-    let first_ascii_word = term
-        .chars()
-        .next()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
-    let last_ascii_word = term
-        .chars()
-        .next_back()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+fn is_ascii_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
 
-    if first_ascii_word
-        && let Some(prev) = prose[..start].chars().next_back()
-        && (prev.is_ascii_alphanumeric() || prev == '_')
+fn boundaries_ok(prose: &str, start: usize, end: usize, term: &str) -> bool {
+    if term.chars().next().is_some_and(is_ascii_word)
+        && prose[..start]
+            .chars()
+            .next_back()
+            .is_some_and(is_ascii_word)
     {
         return false;
     }
-    if last_ascii_word
-        && let Some(next) = prose[end..].chars().next()
-        && (next.is_ascii_alphanumeric() || next == '_')
+    if term.chars().next_back().is_some_and(is_ascii_word)
+        && prose[end..].chars().next().is_some_and(is_ascii_word)
     {
         return false;
     }
@@ -1078,5 +1006,28 @@ mastered: true
             matches.len(),
             elapsed_ms
         );
+    }
+
+    #[test]
+    fn boundary_fallback_recovers_shorter_prefix_and_inner_terms() {
+        let mut kv = GlossaryEntry::simple("KV Cache", "Full", GlossarySource::Document, None);
+        kv.aliases = vec!["KV".to_owned()];
+        let index = GlossaryIndex::from_entries(vec![
+            kv,
+            GlossaryEntry::simple("Cache", "Short", GlossarySource::Document, None),
+            GlossaryEntry::simple("注意力", "Attention", GlossarySource::Document, None),
+        ]);
+        let terms = |s: &'static str| -> Vec<&'static str> {
+            index
+                .find_term_matches(s)
+                .into_iter()
+                .map(|m| &s[m.start..m.end])
+                .collect()
+        };
+        assert_eq!(
+            terms("Use KV CacheXYZ and KV Cache here"),
+            vec!["KV", "KV Cache"]
+        );
+        assert_eq!(terms("xKV Cache与注意力机制"), vec!["Cache", "注意力"]);
     }
 }

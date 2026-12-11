@@ -2709,8 +2709,7 @@ pub(crate) fn custom_syntax_section<S: 'static>(
     // 4. Interactive Live Test Preview & Conflict Highlight box.
     let preview_edit_l = Rc::clone(&lens);
     let test_text = &panel.cs_test_preview_text().text;
-    let draft_rules = crate::custom_syntax::settings_to_rule_set(custom_settings);
-    let safe_rules = draft_rules.active_safe_subset();
+    let safe_rules = custom_settings.active_safe_subset();
     let compiled = pica_markdown::CompiledSyntaxRules::compile(&safe_rules);
     let sample_rope = pica_buffer::Rope::from(test_text.as_str());
     let sample_tree =

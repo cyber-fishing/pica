@@ -7,83 +7,13 @@ use std::path::Path;
 use pica_buffer::BufferOffset;
 use pica_editor::{LeafKind, RunStyle};
 use pica_markdown::{
-    BlockExportStrategy, CompiledSyntaxRules, CustomBlockKind, CustomBlockMatch, CustomBlockRule,
-    CustomInlineRule, CustomSyntaxRuleSet, InlineExportStrategy, InlineRuleMatch,
+    CompiledSyntaxRules, CustomBlockMatch, CustomSyntaxRuleSet, InlineRuleMatch,
     WORKSPACE_SYNTAX_FILE,
-};
-use pica_settings::{
-    BlockExportStrategySetting, CustomBlockKindSetting, CustomBlockRuleSetting,
-    CustomInlineRuleSetting, CustomSyntaxSettings, InlineExportStrategySetting,
 };
 use rune::{Color, Cursor, El, Span, TextStyle, Tx, col, el, row, text};
 
 use crate::layout_engine::{DocumentStyleSheet, ResolvedCustomBlockBox, ResolvedCustomInlineStyle};
 use crate::theme::WorkbenchTheme;
-
-/// Converts persisted [`CustomSyntaxSettings`] into a [`CustomSyntaxRuleSet`].
-#[must_use]
-pub(crate) fn settings_to_rule_set(settings: &CustomSyntaxSettings) -> CustomSyntaxRuleSet {
-    CustomSyntaxRuleSet {
-        inline: settings.inline.iter().map(inline_setting_to_rule).collect(),
-        block: settings.block.iter().map(block_setting_to_rule).collect(),
-    }
-}
-
-fn inline_setting_to_rule(s: &CustomInlineRuleSetting) -> CustomInlineRule {
-    CustomInlineRule {
-        id: s.id.clone(),
-        name: s.name.clone(),
-        enabled: s.enabled,
-        start: s.start.clone(),
-        end: s.end.clone(),
-        pattern: s.pattern.clone(),
-        color: s.color.clone(),
-        background: s.background.clone(),
-        border_radius: s.border_radius,
-        font_scale: s.font_scale,
-        icon_prefix: s.icon_prefix.clone(),
-        bold: s.bold,
-        italic: s.italic,
-        export: match s.export {
-            InlineExportStrategySetting::PlainText => InlineExportStrategy::PlainText,
-            InlineExportStrategySetting::Bold => InlineExportStrategy::Bold,
-            InlineExportStrategySetting::Italic => InlineExportStrategy::Italic,
-            InlineExportStrategySetting::Code => InlineExportStrategy::Code,
-            InlineExportStrategySetting::Brackets => InlineExportStrategy::Brackets,
-        },
-    }
-}
-
-fn block_setting_to_rule(s: &CustomBlockRuleSetting) -> CustomBlockRule {
-    CustomBlockRule {
-        id: s.id.clone(),
-        name: s.name.clone(),
-        enabled: s.enabled,
-        kind: match s.kind {
-            CustomBlockKindSetting::Fenced => CustomBlockKind::Fenced,
-            CustomBlockKindSetting::Directive => CustomBlockKind::Directive,
-        },
-        fence_type: s.fence_type.clone(),
-        background: s.background.clone(),
-        border_color: s.border_color.clone(),
-        border_radius: s.border_radius,
-        accent_bar_color: s.accent_bar_color.clone(),
-        top_bar: s.top_bar,
-        margin_y: s.margin_y,
-        padding_x: s.padding_x,
-        padding_y: s.padding_y,
-        collapsible: s.collapsible,
-        default_collapsed: s.default_collapsed,
-        max_width: s.max_width,
-        columns: s.columns,
-        export: match s.export {
-            BlockExportStrategySetting::Blockquote => BlockExportStrategy::Blockquote,
-            BlockExportStrategySetting::TitledSection => BlockExportStrategy::TitledSection,
-            BlockExportStrategySetting::PlainBody => BlockExportStrategy::PlainBody,
-            BlockExportStrategySetting::HtmlDetails => BlockExportStrategy::HtmlDetails,
-        },
-    }
-}
 
 /// Loads workspace-local custom syntax rules from `<root>/.pica-syntax.toml`.
 ///
@@ -103,15 +33,13 @@ pub(crate) fn load_workspace_custom_syntax(root: &Path) -> CustomSyntaxRuleSet {
 /// rules via [`CustomSyntaxRuleSet::active_safe_subset`].
 #[must_use]
 pub(crate) fn effective_custom_syntax(
-    global: &CustomSyntaxSettings,
+    global: &CustomSyntaxRuleSet,
     workspace: &CustomSyntaxRuleSet,
 ) -> CustomSyntaxRuleSet {
     if global.is_empty() && workspace.is_empty() {
         return CustomSyntaxRuleSet::default();
     }
-    let global_rules = settings_to_rule_set(global);
-    let merged = CustomSyntaxRuleSet::merge(&global_rules, workspace);
-    merged.active_safe_subset()
+    CustomSyntaxRuleSet::merge(global, workspace).active_safe_subset()
 }
 
 /// Returns `true` when `kind` participates in Live/Reading custom inline syntax

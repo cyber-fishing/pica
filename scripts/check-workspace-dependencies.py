@@ -37,7 +37,7 @@ PRODUCTION = {
         "pica-pdf", "pica-publish", "pica-settings", "pica-sync",
         "pica-workbench", "pica-workspace",
     },
-    "pica-settings": set(),
+    "pica-settings": {"pica-markdown"},
     "pica-sync": set(),
     "pica-workspace": {"pica-buffer", "pica-editor", "pica-markdown", "pica-media"},
 }

@@ -6,6 +6,9 @@
 //! users and the Settings UI can customize every syntax element down to exact
 //! colors, typography scale, line height, margins, padding, borders, and radius.
 
+pub use pica_markdown::custom_syntax::{
+    SEMANTIC_COLOR_TOKENS, is_valid_color_token as is_valid_color_spec,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{SettingsError, SettingsSectionModel};
@@ -87,45 +90,15 @@ impl AccentPalette {
     /// Parses a case-insensitive accent palette slug.
     #[must_use]
     pub fn from_slug(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "indigo" => Some(Self::Indigo),
-            "amber" => Some(Self::Amber),
-            "coral" => Some(Self::Coral),
-            "violet" => Some(Self::Violet),
-            "cyan" => Some(Self::Cyan),
-            "graphite" => Some(Self::Graphite),
-            _ => None,
-        }
+        let norm = raw.trim();
+        Self::ALL
+            .into_iter()
+            .find(|p| p.slug().eq_ignore_ascii_case(norm))
     }
-}
-
-/// Supported semantic color token names accepted anywhere a custom color string
-/// is allowed (in addition to `#RGB` / `#RRGGBB` hex colors).
-pub const SEMANTIC_COLOR_TOKENS: [&str; 9] = [
-    "accent", "ink", "muted", "indigo", "amber", "coral", "violet", "cyan", "rose",
-];
-
-/// Returns whether `raw` is a valid semantic token name or `#RGB` / `#RRGGBB` hex color.
-#[must_use]
-pub fn is_valid_color_spec(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.is_empty() || s.len() > 24 {
-        return false;
-    }
-    if SEMANTIC_COLOR_TOKENS
-        .iter()
-        .any(|token| token.eq_ignore_ascii_case(s))
-    {
-        return true;
-    }
-    if let Some(hex) = s.strip_prefix('#') {
-        return matches!(hex.len(), 3 | 6) && hex.bytes().all(|b| b.is_ascii_hexdigit());
-    }
-    false
 }
 
 /// Optional style overrides for an inline Markdown syntax construct
-/// (`strong`, `emphasis`, `inline_code`, `link`, `strikethrough`).
+/// (`strong`, `emphasis`, `inline_code`, `link`, `strikethrough`, `highlight`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InlineStyleOverride {
@@ -156,52 +129,23 @@ impl InlineStyleOverride {
     /// Whether every override field is `None`.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.color.is_none()
-            && self.background.is_none()
-            && self.font_scale.is_none()
-            && self.weight.is_none()
-            && self.italic.is_none()
-            && self.underline.is_none()
-            && self.radius.is_none()
+        *self == Self::default()
     }
 
     fn validate(&self, field_prefix: &'static str) -> Result<(), SettingsError> {
-        if let Some(color) = &self.color
-            && !is_valid_color_spec(color)
-        {
-            return Err(SettingsError::InvalidValue {
-                field: field_prefix,
-                reason: "color must be #RGB, #RRGGBB, or a semantic token (accent, ink, muted, indigo, amber, coral, violet, cyan, rose)",
-            });
-        }
-        if let Some(bg) = &self.background
-            && !is_valid_color_spec(bg)
-        {
-            return Err(SettingsError::InvalidValue {
-                field: field_prefix,
-                reason: "background must be #RGB, #RRGGBB, or a semantic token",
-            });
-        }
-        if let Some(scale) = self.font_scale {
-            validate_range(
-                field_prefix,
-                scale,
-                INLINE_FONT_SCALE_MIN,
-                INLINE_FONT_SCALE_MAX,
-            )?;
-        }
-        if let Some(weight) = self.weight
-            && !(FONT_WEIGHT_MIN..=FONT_WEIGHT_MAX).contains(&weight)
-        {
-            return Err(SettingsError::InvalidValue {
-                field: field_prefix,
-                reason: "weight must be in 300..=800",
-            });
-        }
-        if let Some(radius) = self.radius {
-            validate_range(field_prefix, radius, 0.0, INLINE_RADIUS_MAX)?;
-        }
-        Ok(())
+        validate_override(
+            field_prefix,
+            &[&self.color, &self.background],
+            self.weight,
+            &[
+                (
+                    self.font_scale,
+                    INLINE_FONT_SCALE_MIN,
+                    INLINE_FONT_SCALE_MAX,
+                ),
+                (self.radius, 0.0, INLINE_RADIUS_MAX),
+            ],
+        )
     }
 }
 
@@ -259,96 +203,66 @@ impl BlockStyleOverride {
     /// Whether every override field is `None`.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.color.is_none()
-            && self.background.is_none()
-            && self.accent_color.is_none()
-            && self.font_scale.is_none()
-            && self.line_height.is_none()
-            && self.weight.is_none()
-            && self.italic.is_none()
-            && self.margin_top.is_none()
-            && self.margin_bottom.is_none()
-            && self.padding_x.is_none()
-            && self.padding_y.is_none()
-            && self.border_left.is_none()
-            && self.border_bottom.is_none()
-            && self.radius.is_none()
+        *self == Self::default()
     }
 
     fn validate(&self, field_prefix: &'static str) -> Result<(), SettingsError> {
-        for color in [&self.color, &self.background, &self.accent_color]
-            .into_iter()
-            .flatten()
-        {
-            if !is_valid_color_spec(color) {
-                return Err(SettingsError::InvalidValue {
-                    field: field_prefix,
-                    reason: "color must be #RGB, #RRGGBB, or a semantic token (accent, ink, muted, indigo, amber, coral, violet, cyan, rose)",
-                });
-            }
-        }
-        if let Some(scale) = self.font_scale {
-            validate_range(
-                field_prefix,
-                scale,
-                BLOCK_FONT_SCALE_MIN,
-                BLOCK_FONT_SCALE_MAX,
-            )?;
-        }
-        if let Some(lh) = self.line_height {
-            validate_range(
-                field_prefix,
-                lh,
-                BLOCK_LINE_HEIGHT_MIN,
-                BLOCK_LINE_HEIGHT_MAX,
-            )?;
-        }
-        if let Some(weight) = self.weight
-            && !(FONT_WEIGHT_MIN..=FONT_WEIGHT_MAX).contains(&weight)
-        {
-            return Err(SettingsError::InvalidValue {
-                field: field_prefix,
-                reason: "weight must be in 300..=800",
-            });
-        }
-        if let Some(mt) = self.margin_top {
-            validate_range(field_prefix, mt, 0.0, BLOCK_MARGIN_MAX)?;
-        }
-        if let Some(mb) = self.margin_bottom {
-            validate_range(field_prefix, mb, 0.0, BLOCK_MARGIN_MAX)?;
-        }
-        if let Some(px) = self.padding_x {
-            validate_range(field_prefix, px, 0.0, BLOCK_PADDING_X_MAX)?;
-        }
-        if let Some(py) = self.padding_y {
-            validate_range(field_prefix, py, 0.0, BLOCK_PADDING_Y_MAX)?;
-        }
-        if let Some(bl) = self.border_left {
-            validate_range(field_prefix, bl, 0.0, BLOCK_BORDER_LEFT_MAX)?;
-        }
-        if let Some(bb) = self.border_bottom {
-            validate_range(field_prefix, bb, 0.0, BLOCK_BORDER_BOTTOM_MAX)?;
-        }
-        if let Some(r) = self.radius {
-            validate_range(field_prefix, r, 0.0, BLOCK_RADIUS_MAX)?;
-        }
-        Ok(())
+        validate_override(
+            field_prefix,
+            &[&self.color, &self.background, &self.accent_color],
+            self.weight,
+            &[
+                (self.font_scale, BLOCK_FONT_SCALE_MIN, BLOCK_FONT_SCALE_MAX),
+                (
+                    self.line_height,
+                    BLOCK_LINE_HEIGHT_MIN,
+                    BLOCK_LINE_HEIGHT_MAX,
+                ),
+                (self.margin_top, 0.0, BLOCK_MARGIN_MAX),
+                (self.margin_bottom, 0.0, BLOCK_MARGIN_MAX),
+                (self.padding_x, 0.0, BLOCK_PADDING_X_MAX),
+                (self.padding_y, 0.0, BLOCK_PADDING_Y_MAX),
+                (self.border_left, 0.0, BLOCK_BORDER_LEFT_MAX),
+                (self.border_bottom, 0.0, BLOCK_BORDER_BOTTOM_MAX),
+                (self.radius, 0.0, BLOCK_RADIUS_MAX),
+            ],
+        )
     }
 }
 
-fn validate_range(
+fn validate_override(
     field: &'static str,
-    value: f32,
-    min: f32,
-    max: f32,
+    colors: &[&Option<String>],
+    weight: Option<u16>,
+    ranges: &[(Option<f32>, f32, f32)],
 ) -> Result<(), SettingsError> {
-    if !value.is_finite() || value < min || value > max {
-        return Err(SettingsError::OutOfRange {
+    if colors
+        .iter()
+        .filter_map(|opt| opt.as_deref())
+        .any(|c| !is_valid_color_spec(c))
+    {
+        return Err(SettingsError::InvalidValue {
             field,
-            value,
-            min,
-            max,
+            reason: "color must be #RGB, #RRGGBB, or a semantic token (accent, ink, muted, indigo, amber, coral, violet, cyan, rose)",
         });
+    }
+    if weight.is_some_and(|w| !(FONT_WEIGHT_MIN..=FONT_WEIGHT_MAX).contains(&w)) {
+        return Err(SettingsError::InvalidValue {
+            field,
+            reason: "weight must be in 300..=800",
+        });
+    }
+    for &(opt, min, max) in ranges {
+        if let Some(value) = opt
+            && (!value.is_finite() || value < min || value > max)
+        {
+            return Err(SettingsError::OutOfRange {
+                field,
+                value,
+                min,
+                max,
+            });
+        }
     }
     Ok(())
 }
@@ -411,137 +325,87 @@ pub struct SyntaxStylesSettings {
     pub thematic_break: BlockStyleOverride,
 }
 
-impl SyntaxStylesSettings {
-    /// Whether all inline and block overrides are empty (pure theme defaults).
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.strong.is_empty()
-            && self.emphasis.is_empty()
-            && self.inline_code.is_empty()
-            && self.link.is_empty()
-            && self.strikethrough.is_empty()
-            && self.highlight.is_empty()
-            && self.h1.is_empty()
-            && self.h2.is_empty()
-            && self.h3.is_empty()
-            && self.h4.is_empty()
-            && self.paragraph.is_empty()
-            && self.quote.is_empty()
-            && self.callout.is_empty()
-            && self.code_block.is_empty()
-            && self.table.is_empty()
-            && self.math_block.is_empty()
-            && self.thematic_break.is_empty()
-    }
+/// Central table of all 17 syntax style targets so `is_empty`, `validate`,
+/// `set_field`, and `reset_target` never repeat the field list.
+macro_rules! for_style_targets {
+    ($cb:ident) => {
+        $cb!(
+            inline: [strong, emphasis, inline_code, link, strikethrough, highlight],
+            block: [
+                h1, h2, h3, h4, paragraph, quote, callout, code_block, table, math_block,
+                thematic_break
+            ]
+        );
+    };
 }
 
-impl SettingsSectionModel for SyntaxStylesSettings {
-    const KEY: &'static str = "styles";
-
-    fn validate(&self) -> Result<(), SettingsError> {
-        self.strong.validate("styles.strong")?;
-        self.emphasis.validate("styles.emphasis")?;
-        self.inline_code.validate("styles.inline_code")?;
-        self.link.validate("styles.link")?;
-        self.strikethrough.validate("styles.strikethrough")?;
-        self.highlight.validate("styles.highlight")?;
-        self.h1.validate("styles.h1")?;
-        self.h2.validate("styles.h2")?;
-        self.h3.validate("styles.h3")?;
-        self.h4.validate("styles.h4")?;
-        self.paragraph.validate("styles.paragraph")?;
-        self.quote.validate("styles.quote")?;
-        self.callout.validate("styles.callout")?;
-        self.code_block.validate("styles.code_block")?;
-        self.table.validate("styles.table")?;
-        self.math_block.validate("styles.math_block")?;
-        self.thematic_break.validate("styles.thematic_break")?;
-        Ok(())
-    }
-}
-
-impl SyntaxStylesSettings {
-    /// Sets or clears one style field by dotted target & property name (e.g.
-    /// `target = "strong"`, `property = "color"`, `value = Some("#e5a93c")`).
-    ///
-    /// Validates the resulting stylesheet atomically before mutating `self`.
-    pub fn set_field(
-        &mut self,
-        target: &str,
-        property: &str,
-        value: Option<&str>,
-    ) -> Result<(), String> {
-        let mut candidate = self.clone();
-        let target_norm = target.trim().to_ascii_lowercase().replace('-', "_");
-        let prop_norm = property.trim().to_ascii_lowercase().replace('-', "_");
-        let cleaned = value.map(str::trim).filter(|s| {
-            !s.is_empty()
-                && !s.eq_ignore_ascii_case("default")
-                && !s.eq_ignore_ascii_case("none")
-                && !s.eq_ignore_ascii_case("unset")
-        });
-
-        match target_norm.as_str() {
-            "strong" => apply_inline_field(&mut candidate.strong, &prop_norm, cleaned)?,
-            "emphasis" => apply_inline_field(&mut candidate.emphasis, &prop_norm, cleaned)?,
-            "inline_code" => apply_inline_field(&mut candidate.inline_code, &prop_norm, cleaned)?,
-            "link" => apply_inline_field(&mut candidate.link, &prop_norm, cleaned)?,
-            "strikethrough" => {
-                apply_inline_field(&mut candidate.strikethrough, &prop_norm, cleaned)?;
+macro_rules! impl_syntax_styles_ops {
+    (inline: [$($in_f:ident),*], block: [$($bl_f:ident),*]) => {
+        impl SyntaxStylesSettings {
+            /// Whether all inline and block overrides are empty (pure theme defaults).
+            #[must_use]
+            pub fn is_empty(&self) -> bool {
+                $(self.$in_f.is_empty() &&)* $(self.$bl_f.is_empty() &&)* true
             }
-            "highlight" => {
-                apply_inline_field(&mut candidate.highlight, &prop_norm, cleaned)?;
+
+            /// Sets or clears one style field by dotted target & property name (e.g.
+            /// `target = "strong"`, `property = "color"`, `value = Some("#e5a93c")`).
+            ///
+            /// Validates the resulting stylesheet atomically before mutating `self`.
+            pub fn set_field(
+                &mut self,
+                target: &str,
+                property: &str,
+                value: Option<&str>,
+            ) -> Result<(), String> {
+                let mut candidate = self.clone();
+                let target_norm = target.trim().to_ascii_lowercase().replace('-', "_");
+                let prop_norm = property.trim().to_ascii_lowercase().replace('-', "_");
+                let cleaned = value.map(str::trim).filter(|s| {
+                    !s.is_empty()
+                        && !s.eq_ignore_ascii_case("default")
+                        && !s.eq_ignore_ascii_case("none")
+                        && !s.eq_ignore_ascii_case("unset")
+                });
+                match target_norm.as_str() {
+                    $(stringify!($in_f) => apply_inline_field(&mut candidate.$in_f, &prop_norm, cleaned)?,)*
+                    $(stringify!($bl_f) => apply_block_field(&mut candidate.$bl_f, &prop_norm, cleaned)?,)*
+                    other => {
+                        return Err(format!(
+                            "unknown style target '{other}' (expected strong, emphasis, inline_code, link, strikethrough, highlight, h1..h4, paragraph, quote, callout, code_block, table, math_block, thematic_break)"
+                        ));
+                    }
+                }
+                candidate.validate().map_err(|err| err.to_string())?;
+                *self = candidate;
+                Ok(())
             }
-            "h1" => apply_block_field(&mut candidate.h1, &prop_norm, cleaned)?,
-            "h2" => apply_block_field(&mut candidate.h2, &prop_norm, cleaned)?,
-            "h3" => apply_block_field(&mut candidate.h3, &prop_norm, cleaned)?,
-            "h4" => apply_block_field(&mut candidate.h4, &prop_norm, cleaned)?,
-            "paragraph" => apply_block_field(&mut candidate.paragraph, &prop_norm, cleaned)?,
-            "quote" => apply_block_field(&mut candidate.quote, &prop_norm, cleaned)?,
-            "callout" => apply_block_field(&mut candidate.callout, &prop_norm, cleaned)?,
-            "code_block" => apply_block_field(&mut candidate.code_block, &prop_norm, cleaned)?,
-            "table" => apply_block_field(&mut candidate.table, &prop_norm, cleaned)?,
-            "math_block" => apply_block_field(&mut candidate.math_block, &prop_norm, cleaned)?,
-            "thematic_break" => {
-                apply_block_field(&mut candidate.thematic_break, &prop_norm, cleaned)?;
-            }
-            other => {
-                return Err(format!(
-                    "unknown style target '{other}' (expected strong, emphasis, inline_code, link, strikethrough, h1..h4, paragraph, quote, callout, code_block, table, math_block, thematic_break)"
-                ));
+
+            /// Resets one named syntax target back to theme defaults.
+            pub fn reset_target(&mut self, target: &str) -> Result<(), String> {
+                let target_norm = target.trim().to_ascii_lowercase().replace('-', "_");
+                match target_norm.as_str() {
+                    $(stringify!($in_f) => self.$in_f = InlineStyleOverride::default(),)*
+                    $(stringify!($bl_f) => self.$bl_f = BlockStyleOverride::default(),)*
+                    other => return Err(format!("unknown style target '{other}'")),
+                }
+                Ok(())
             }
         }
-        candidate.validate().map_err(|err| err.to_string())?;
-        *self = candidate;
-        Ok(())
-    }
 
-    /// Resets one named syntax target back to theme defaults.
-    pub fn reset_target(&mut self, target: &str) -> Result<(), String> {
-        let target_norm = target.trim().to_ascii_lowercase().replace('-', "_");
-        match target_norm.as_str() {
-            "strong" => self.strong = InlineStyleOverride::default(),
-            "emphasis" => self.emphasis = InlineStyleOverride::default(),
-            "inline_code" => self.inline_code = InlineStyleOverride::default(),
-            "link" => self.link = InlineStyleOverride::default(),
-            "strikethrough" => self.strikethrough = InlineStyleOverride::default(),
-            "highlight" => self.highlight = InlineStyleOverride::default(),
-            "h1" => self.h1 = BlockStyleOverride::default(),
-            "h2" => self.h2 = BlockStyleOverride::default(),
-            "h3" => self.h3 = BlockStyleOverride::default(),
-            "h4" => self.h4 = BlockStyleOverride::default(),
-            "paragraph" => self.paragraph = BlockStyleOverride::default(),
-            "quote" => self.quote = BlockStyleOverride::default(),
-            "callout" => self.callout = BlockStyleOverride::default(),
-            "code_block" => self.code_block = BlockStyleOverride::default(),
-            "table" => self.table = BlockStyleOverride::default(),
-            "math_block" => self.math_block = BlockStyleOverride::default(),
-            "thematic_break" => self.thematic_break = BlockStyleOverride::default(),
-            other => return Err(format!("unknown style target '{other}'")),
+        impl SettingsSectionModel for SyntaxStylesSettings {
+            const KEY: &'static str = "styles";
+
+            fn validate(&self) -> Result<(), SettingsError> {
+                $(self.$in_f.validate(concat!("styles.", stringify!($in_f)))?;)*
+                $(self.$bl_f.validate(concat!("styles.", stringify!($bl_f)))?;)*
+                Ok(())
+            }
         }
-        Ok(())
-    }
+    };
 }
+
+for_style_targets!(impl_syntax_styles_ops);
 
 fn parse_bool_str(raw: &str) -> Result<bool, String> {
     match raw.to_ascii_lowercase().as_str() {
@@ -551,14 +415,16 @@ fn parse_bool_str(raw: &str) -> Result<bool, String> {
     }
 }
 
-fn parse_f32_str(prop: &str, raw: &str) -> Result<f32, String> {
-    raw.parse::<f32>()
-        .map_err(|_| format!("{prop} must be a number, got '{raw}'"))
-}
-
-fn parse_u16_str(prop: &str, raw: &str) -> Result<u16, String> {
-    raw.parse::<u16>()
-        .map_err(|_| format!("{prop} must be an integer, got '{raw}'"))
+fn parse_opt<T: std::str::FromStr>(
+    val: Option<&str>,
+    prop: &str,
+    kind: &str,
+) -> Result<Option<T>, String> {
+    val.map(|s| {
+        s.parse::<T>()
+            .map_err(|_| format!("{prop} must be {kind}, got '{s}'"))
+    })
+    .transpose()
 }
 
 fn apply_inline_field(
@@ -569,13 +435,11 @@ fn apply_inline_field(
     match prop {
         "color" => ov.color = val.map(str::to_owned),
         "background" | "bg" => ov.background = val.map(str::to_owned),
-        "font_scale" | "scale" => {
-            ov.font_scale = val.map(|s| parse_f32_str(prop, s)).transpose()?;
-        }
-        "weight" => ov.weight = val.map(|s| parse_u16_str(prop, s)).transpose()?,
+        "font_scale" | "scale" => ov.font_scale = parse_opt(val, prop, "a number")?,
+        "weight" => ov.weight = parse_opt(val, prop, "an integer")?,
         "italic" => ov.italic = val.map(parse_bool_str).transpose()?,
         "underline" => ov.underline = val.map(parse_bool_str).transpose()?,
-        "radius" => ov.radius = val.map(|s| parse_f32_str(prop, s)).transpose()?,
+        "radius" => ov.radius = parse_opt(val, prop, "a number")?,
         _ => {
             return Err(format!(
                 "unknown inline style property '{prop}' (expected color, background, font_scale, weight, italic, underline, radius)"
@@ -594,19 +458,17 @@ fn apply_block_field(
         "color" => ov.color = val.map(str::to_owned),
         "background" | "bg" => ov.background = val.map(str::to_owned),
         "accent_color" | "accent" => ov.accent_color = val.map(str::to_owned),
-        "font_scale" | "scale" => {
-            ov.font_scale = val.map(|s| parse_f32_str(prop, s)).transpose()?;
-        }
-        "line_height" => ov.line_height = val.map(|s| parse_f32_str(prop, s)).transpose()?,
-        "weight" => ov.weight = val.map(|s| parse_u16_str(prop, s)).transpose()?,
+        "font_scale" | "scale" => ov.font_scale = parse_opt(val, prop, "a number")?,
+        "line_height" => ov.line_height = parse_opt(val, prop, "a number")?,
+        "weight" => ov.weight = parse_opt(val, prop, "an integer")?,
         "italic" => ov.italic = val.map(parse_bool_str).transpose()?,
-        "margin_top" => ov.margin_top = val.map(|s| parse_f32_str(prop, s)).transpose()?,
-        "margin_bottom" => ov.margin_bottom = val.map(|s| parse_f32_str(prop, s)).transpose()?,
-        "padding_x" => ov.padding_x = val.map(|s| parse_f32_str(prop, s)).transpose()?,
-        "padding_y" => ov.padding_y = val.map(|s| parse_f32_str(prop, s)).transpose()?,
-        "border_left" => ov.border_left = val.map(|s| parse_f32_str(prop, s)).transpose()?,
-        "border_bottom" => ov.border_bottom = val.map(|s| parse_f32_str(prop, s)).transpose()?,
-        "radius" => ov.radius = val.map(|s| parse_f32_str(prop, s)).transpose()?,
+        "margin_top" => ov.margin_top = parse_opt(val, prop, "a number")?,
+        "margin_bottom" => ov.margin_bottom = parse_opt(val, prop, "a number")?,
+        "padding_x" => ov.padding_x = parse_opt(val, prop, "a number")?,
+        "padding_y" => ov.padding_y = parse_opt(val, prop, "a number")?,
+        "border_left" => ov.border_left = parse_opt(val, prop, "a number")?,
+        "border_bottom" => ov.border_bottom = parse_opt(val, prop, "a number")?,
+        "radius" => ov.radius = parse_opt(val, prop, "a number")?,
         _ => {
             return Err(format!(
                 "unknown block style property '{prop}' (expected color, background, accent_color, font_scale, line_height, weight, italic, margin_top, margin_bottom, padding_x, padding_y, border_left, border_bottom, radius)"
@@ -638,6 +500,40 @@ pub enum StylePresetId {
     FocusContrast,
 }
 
+macro_rules! preset_field_val {
+    (color, $v:expr) => {
+        Some($v.to_owned())
+    };
+    (background, $v:expr) => {
+        Some($v.to_owned())
+    };
+    (accent_color, $v:expr) => {
+        Some($v.to_owned())
+    };
+    ($other:ident, $v:expr) => {
+        Some($v)
+    };
+}
+
+macro_rules! preset_styles {
+    (
+        $(inline $in_target:ident { $($in_k:ident : $in_v:expr),* $(,)? })*
+        $(block $bl_target:ident { $($bl_k:ident : $bl_v:expr),* $(,)? })*
+    ) => {{
+        SyntaxStylesSettings {
+            $($in_target: InlineStyleOverride {
+                $($in_k: preset_field_val!($in_k, $in_v),)*
+                ..InlineStyleOverride::default()
+            },)*
+            $($bl_target: BlockStyleOverride {
+                $($bl_k: preset_field_val!($bl_k, $bl_v),)*
+                ..BlockStyleOverride::default()
+            },)*
+            ..SyntaxStylesSettings::default()
+        }
+    }};
+}
+
 impl StylePresetId {
     /// Every built-in style preset in display order.
     pub const ALL: [Self; 5] = [
@@ -648,16 +544,20 @@ impl StylePresetId {
         Self::FocusContrast,
     ];
 
+    const fn meta(self) -> (&'static str, AccentPalette, (f32, f32)) {
+        match self {
+            Self::Default => ("default", AccentPalette::Indigo, (1.6, 6.0)),
+            Self::Technical => ("technical", AccentPalette::Indigo, (1.62, 7.0)),
+            Self::Academic => ("academic", AccentPalette::Graphite, (1.72, 8.0)),
+            Self::WarmReading => ("warm-reading", AccentPalette::Amber, (1.78, 10.0)),
+            Self::FocusContrast => ("focus-contrast", AccentPalette::Violet, (1.65, 8.0)),
+        }
+    }
+
     /// Stable kebab-case identifier used in UI keys and CLI arguments.
     #[must_use]
     pub const fn slug(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::Technical => "technical",
-            Self::Academic => "academic",
-            Self::WarmReading => "warm-reading",
-            Self::FocusContrast => "focus-contrast",
-        }
+        self.meta().0
     }
 
     /// Parses a case-insensitive preset slug (accepting both `-` and `_`).
@@ -676,249 +576,59 @@ impl StylePresetId {
     /// The coordinated non-green workbench accent palette for this preset.
     #[must_use]
     pub const fn accent(self) -> AccentPalette {
-        match self {
-            Self::Default | Self::Technical => AccentPalette::Indigo,
-            Self::Academic => AccentPalette::Graphite,
-            Self::WarmReading => AccentPalette::Amber,
-            Self::FocusContrast => AccentPalette::Violet,
-        }
+        self.meta().1
     }
 
     /// The tuned `(line_height, paragraph_spacing)` rhythm for this preset.
     #[must_use]
     pub const fn typography_rhythm(self) -> (f32, f32) {
-        match self {
-            Self::Default => (1.6, 6.0),
-            Self::Technical => (1.62, 7.0),
-            Self::Academic => (1.72, 8.0),
-            Self::WarmReading => (1.78, 10.0),
-            Self::FocusContrast => (1.65, 8.0),
-        }
+        self.meta().2
     }
 
     /// Builds the declarative `[styles]` overrides for this preset.
     #[must_use]
     pub fn syntax_styles(self) -> SyntaxStylesSettings {
-        let mut s = SyntaxStylesSettings::default();
         match self {
-            Self::Default => {}
-            Self::Technical => {
-                s.strong = InlineStyleOverride {
-                    color: Some("amber".to_owned()),
-                    weight: Some(680),
-                    ..InlineStyleOverride::default()
-                };
-                s.inline_code = InlineStyleOverride {
-                    color: Some("cyan".to_owned()),
-                    background: Some("indigo".to_owned()),
-                    radius: Some(4.0),
-                    ..InlineStyleOverride::default()
-                };
-                s.link = InlineStyleOverride {
-                    color: Some("indigo".to_owned()),
-                    underline: Some(true),
-                    ..InlineStyleOverride::default()
-                };
-                s.h1 = BlockStyleOverride {
-                    accent_color: Some("indigo".to_owned()),
-                    border_left: Some(3.0),
-                    border_bottom: Some(1.0),
-                    padding_x: Some(10.0),
-                    margin_top: Some(26.0),
-                    margin_bottom: Some(10.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.h2 = BlockStyleOverride {
-                    accent_color: Some("indigo".to_owned()),
-                    border_left: Some(2.0),
-                    padding_x: Some(8.0),
-                    margin_top: Some(20.0),
-                    margin_bottom: Some(8.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.quote = BlockStyleOverride {
-                    accent_color: Some("cyan".to_owned()),
-                    border_left: Some(3.0),
-                    padding_x: Some(16.0),
-                    padding_y: Some(10.0),
-                    radius: Some(6.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.code_block = BlockStyleOverride {
-                    accent_color: Some("indigo".to_owned()),
-                    padding_x: Some(16.0),
-                    padding_y: Some(12.0),
-                    radius: Some(8.0),
-                    ..BlockStyleOverride::default()
-                };
-            }
-            Self::Academic => {
-                s.strong = InlineStyleOverride {
-                    color: Some("ink".to_owned()),
-                    weight: Some(700),
-                    ..InlineStyleOverride::default()
-                };
-                s.emphasis = InlineStyleOverride {
-                    color: Some("muted".to_owned()),
-                    italic: Some(true),
-                    ..InlineStyleOverride::default()
-                };
-                s.link = InlineStyleOverride {
-                    color: Some("indigo".to_owned()),
-                    underline: Some(true),
-                    ..InlineStyleOverride::default()
-                };
-                s.h1 = BlockStyleOverride {
-                    font_scale: Some(1.75),
-                    weight: Some(650),
-                    border_bottom: Some(1.0),
-                    margin_top: Some(28.0),
-                    margin_bottom: Some(12.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.h2 = BlockStyleOverride {
-                    font_scale: Some(1.42),
-                    weight: Some(620),
-                    border_bottom: Some(1.0),
-                    margin_top: Some(22.0),
-                    margin_bottom: Some(8.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.quote = BlockStyleOverride {
-                    italic: Some(true),
-                    border_left: Some(2.0),
-                    padding_x: Some(18.0),
-                    padding_y: Some(8.0),
-                    radius: Some(4.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.math_block = BlockStyleOverride {
-                    padding_x: Some(16.0),
-                    padding_y: Some(12.0),
-                    margin_top: Some(10.0),
-                    margin_bottom: Some(12.0),
-                    radius: Some(6.0),
-                    ..BlockStyleOverride::default()
-                };
-            }
-            Self::WarmReading => {
-                s.strong = InlineStyleOverride {
-                    color: Some("coral".to_owned()),
-                    weight: Some(660),
-                    ..InlineStyleOverride::default()
-                };
-                s.emphasis = InlineStyleOverride {
-                    color: Some("amber".to_owned()),
-                    italic: Some(true),
-                    ..InlineStyleOverride::default()
-                };
-                s.inline_code = InlineStyleOverride {
-                    color: Some("coral".to_owned()),
-                    radius: Some(4.0),
-                    ..InlineStyleOverride::default()
-                };
-                s.link = InlineStyleOverride {
-                    color: Some("amber".to_owned()),
-                    underline: Some(true),
-                    ..InlineStyleOverride::default()
-                };
-                s.h1 = BlockStyleOverride {
-                    color: Some("amber".to_owned()),
-                    font_scale: Some(1.85),
-                    margin_top: Some(28.0),
-                    margin_bottom: Some(12.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.h2 = BlockStyleOverride {
-                    color: Some("coral".to_owned()),
-                    font_scale: Some(1.45),
-                    margin_top: Some(22.0),
-                    margin_bottom: Some(8.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.quote = BlockStyleOverride {
-                    accent_color: Some("amber".to_owned()),
-                    background: Some("amber".to_owned()),
-                    border_left: Some(3.0),
-                    padding_x: Some(16.0),
-                    padding_y: Some(10.0),
-                    radius: Some(8.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.code_block = BlockStyleOverride {
-                    accent_color: Some("amber".to_owned()),
-                    radius: Some(8.0),
-                    padding_x: Some(16.0),
-                    padding_y: Some(12.0),
-                    ..BlockStyleOverride::default()
-                };
-            }
-            Self::FocusContrast => {
-                s.strong = InlineStyleOverride {
-                    color: Some("amber".to_owned()),
-                    background: Some("amber".to_owned()),
-                    weight: Some(700),
-                    radius: Some(4.0),
-                    ..InlineStyleOverride::default()
-                };
-                s.inline_code = InlineStyleOverride {
-                    color: Some("cyan".to_owned()),
-                    background: Some("cyan".to_owned()),
-                    radius: Some(4.0),
-                    ..InlineStyleOverride::default()
-                };
-                s.link = InlineStyleOverride {
-                    color: Some("violet".to_owned()),
-                    underline: Some(true),
-                    ..InlineStyleOverride::default()
-                };
-                s.h1 = BlockStyleOverride {
-                    color: Some("violet".to_owned()),
-                    background: Some("violet".to_owned()),
-                    accent_color: Some("violet".to_owned()),
-                    border_left: Some(4.0),
-                    padding_x: Some(12.0),
-                    padding_y: Some(6.0),
-                    radius: Some(6.0),
-                    margin_top: Some(26.0),
-                    margin_bottom: Some(10.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.h2 = BlockStyleOverride {
-                    color: Some("cyan".to_owned()),
-                    accent_color: Some("cyan".to_owned()),
-                    border_left: Some(3.0),
-                    padding_x: Some(10.0),
-                    padding_y: Some(4.0),
-                    radius: Some(4.0),
-                    margin_top: Some(20.0),
-                    margin_bottom: Some(8.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.quote = BlockStyleOverride {
-                    accent_color: Some("violet".to_owned()),
-                    background: Some("violet".to_owned()),
-                    border_left: Some(4.0),
-                    padding_x: Some(16.0),
-                    padding_y: Some(10.0),
-                    radius: Some(6.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.code_block = BlockStyleOverride {
-                    accent_color: Some("violet".to_owned()),
-                    padding_x: Some(16.0),
-                    padding_y: Some(12.0),
-                    radius: Some(8.0),
-                    ..BlockStyleOverride::default()
-                };
-                s.table = BlockStyleOverride {
-                    accent_color: Some("violet".to_owned()),
-                    radius: Some(8.0),
-                    ..BlockStyleOverride::default()
-                };
-            }
+            Self::Default => SyntaxStylesSettings::default(),
+            Self::Technical => preset_styles! {
+                inline strong { color: "amber", weight: 680 }
+                inline inline_code { color: "cyan", background: "indigo", radius: 4.0 }
+                inline link { color: "indigo", underline: true }
+                block h1 { accent_color: "indigo", border_left: 3.0, border_bottom: 1.0, padding_x: 10.0, margin_top: 26.0, margin_bottom: 10.0 }
+                block h2 { accent_color: "indigo", border_left: 2.0, padding_x: 8.0, margin_top: 20.0, margin_bottom: 8.0 }
+                block quote { accent_color: "cyan", border_left: 3.0, padding_x: 16.0, padding_y: 10.0, radius: 6.0 }
+                block code_block { accent_color: "indigo", padding_x: 16.0, padding_y: 12.0, radius: 8.0 }
+            },
+            Self::Academic => preset_styles! {
+                inline strong { color: "ink", weight: 700 }
+                inline emphasis { color: "muted", italic: true }
+                inline link { color: "indigo", underline: true }
+                block h1 { font_scale: 1.75, weight: 650, border_bottom: 1.0, margin_top: 28.0, margin_bottom: 12.0 }
+                block h2 { font_scale: 1.42, weight: 620, border_bottom: 1.0, margin_top: 22.0, margin_bottom: 8.0 }
+                block quote { italic: true, border_left: 2.0, padding_x: 18.0, padding_y: 8.0, radius: 4.0 }
+                block math_block { padding_x: 16.0, padding_y: 12.0, margin_top: 10.0, margin_bottom: 12.0, radius: 6.0 }
+            },
+            Self::WarmReading => preset_styles! {
+                inline strong { color: "coral", weight: 660 }
+                inline emphasis { color: "amber", italic: true }
+                inline inline_code { color: "coral", radius: 4.0 }
+                inline link { color: "amber", underline: true }
+                block h1 { color: "amber", font_scale: 1.85, margin_top: 28.0, margin_bottom: 12.0 }
+                block h2 { color: "coral", font_scale: 1.45, margin_top: 22.0, margin_bottom: 8.0 }
+                block quote { accent_color: "amber", background: "amber", border_left: 3.0, padding_x: 16.0, padding_y: 10.0, radius: 8.0 }
+                block code_block { accent_color: "amber", radius: 8.0, padding_x: 16.0, padding_y: 12.0 }
+            },
+            Self::FocusContrast => preset_styles! {
+                inline strong { color: "amber", background: "amber", weight: 700, radius: 4.0 }
+                inline inline_code { color: "cyan", background: "cyan", radius: 4.0 }
+                inline link { color: "violet", underline: true }
+                block h1 { color: "violet", background: "violet", accent_color: "violet", border_left: 4.0, padding_x: 12.0, padding_y: 6.0, radius: 6.0, margin_top: 26.0, margin_bottom: 10.0 }
+                block h2 { color: "cyan", accent_color: "cyan", border_left: 3.0, padding_x: 10.0, padding_y: 4.0, radius: 4.0, margin_top: 20.0, margin_bottom: 8.0 }
+                block quote { accent_color: "violet", background: "violet", border_left: 4.0, padding_x: 16.0, padding_y: 10.0, radius: 6.0 }
+                block code_block { accent_color: "violet", padding_x: 16.0, padding_y: 12.0, radius: 8.0 }
+                block table { accent_color: "violet", radius: 8.0 }
+            },
         }
-        s
     }
 
     /// Applies this preset's accent palette, syntax styles, and rhythm onto `settings`.

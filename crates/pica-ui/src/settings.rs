@@ -1974,8 +1974,7 @@ impl SettingsPanel {
     /// Runs the built-in Syntax Conflict & Safety Checker over the current draft rules.
     #[must_use]
     pub(crate) fn custom_syntax_check_report(&self) -> pica_markdown::SyntaxCheckReport {
-        let rules = crate::custom_syntax::settings_to_rule_set(&self.draft.custom_syntax);
-        pica_markdown::check_syntax_rules(&rules)
+        pica_markdown::check_syntax_rules(&self.draft.custom_syntax)
     }
 
     /// Read-only handle to the custom syntax live test preview input.
@@ -2502,8 +2501,7 @@ impl SettingsPanel {
         next.styles = self.draft.styles.clone();
         next.custom_syntax = self.draft.custom_syntax.clone();
         if !next.custom_syntax.is_empty() {
-            let rule_set = crate::custom_syntax::settings_to_rule_set(&next.custom_syntax);
-            let check = pica_markdown::check_syntax_rules(&rule_set);
+            let check = pica_markdown::check_syntax_rules(&next.custom_syntax);
             if let Some(first_err) = check.errors().next() {
                 return Err(first_err.reason.clone());
             }

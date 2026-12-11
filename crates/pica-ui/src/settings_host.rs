@@ -95,12 +95,11 @@ pub(crate) fn stylesheet_for_settings(
     system_dark: bool,
 ) -> crate::layout_engine::DocumentStyleSheet {
     let theme = theme_for_settings(settings, system_dark);
-    let global_custom = crate::custom_syntax::settings_to_rule_set(&settings.custom_syntax);
     crate::layout_engine::DocumentStyleSheet::resolve_with_custom_syntax(
         theme,
         &settings.typography,
         &settings.styles,
-        &global_custom,
+        &settings.custom_syntax,
     )
 }
 
