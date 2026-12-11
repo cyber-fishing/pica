@@ -482,6 +482,11 @@ pub(crate) fn mount_overlays(
         mount_location_siblings_popover(popover, window_key, theme, overlays);
     }
 
+    // 10b3. Code Block Language Picker Popover
+    if let Some(popover) = window.sub.code_lang_popover.as_ref() {
+        mount_code_lang_popover(popover, window_key, theme, overlays);
+    }
+
     // 10c. Discard Recovery Draft Confirmation Dialog
     if let Some(draft) = window.sub.discard_recovery_confirm.clone() {
         let kit = theme.kit();
@@ -1627,4 +1632,272 @@ pub(crate) fn apply_editor_quickfix_popover(
         state.notify_document_mutated(window_key, doc_id);
     }
     res
+}
+
+const CODE_BLOCK_LANGUAGES: &[(&str, &str)] = &[
+    ("", ""),
+    ("rust", "Rust"),
+    ("typescript", "TypeScript"),
+    ("javascript", "JavaScript"),
+    ("python", "Python"),
+    ("bash", "Bash"),
+    ("json", "JSON"),
+    ("yaml", "YAML"),
+    ("toml", "TOML"),
+    ("html", "HTML"),
+    ("css", "CSS"),
+    ("sql", "SQL"),
+    ("go", "Go"),
+    ("c", "C"),
+    ("cpp", "C++"),
+    ("java", "Java"),
+    ("markdown", "Markdown"),
+    ("mermaid", "Mermaid"),
+    ("diff", "Diff"),
+    ("latex", "LaTeX"),
+];
+
+fn apply_code_language_choice(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    block_index: usize,
+    rel_offset: usize,
+    language: &str,
+    tx: &mut Tx,
+) {
+    let clean: String = language
+        .trim()
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != '`')
+        .collect();
+    if let Some(w) = state.windows.get_mut(window_key) {
+        w.sub.code_lang_popover = None;
+    }
+    let _ = crate::state::WindowHost::route(state, window_key, |w| {
+        if w.active_document() != Some(doc_id) {
+            return;
+        }
+        let target_offset = w.workspace.document(doc_id).and_then(|doc| {
+            let start = doc.syntax().top_level_range(block_index)?.start.get();
+            let end = doc.text().end().get();
+            Some(pica_buffer::BufferOffset::new(
+                start.saturating_add(rel_offset).min(end),
+            ))
+        });
+        if let Some(off) = target_offset {
+            let _ = w.set_code_block_language_at(off, &clean);
+        } else {
+            let _ = w.set_code_block_language(&clean);
+        }
+    });
+    tx.focus(crate::view::EDITOR_KEY, false);
+}
+
+fn mount_code_lang_popover(
+    popover: &crate::workbench_host::CodeLanguagePopover,
+    window_key: &str,
+    theme: WorkbenchTheme,
+    overlays: &mut Vec<El>,
+) {
+    let query = popover.filter.text.trim().to_ascii_lowercase();
+    let plain_label = tr("code.language_plain");
+    let current_lower = popover.current_language.trim().to_ascii_lowercase();
+
+    let mut filtered: Vec<(String, String)> = CODE_BLOCK_LANGUAGES
+        .iter()
+        .filter_map(|&(id, label)| {
+            let display = if id.is_empty() {
+                plain_label.clone()
+            } else {
+                label.to_owned()
+            };
+            if query.is_empty()
+                || id.contains(&query)
+                || display.to_ascii_lowercase().contains(&query)
+            {
+                Some((id.to_owned(), display))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    // Allow choosing any custom language token typed into the filter box.
+    if !query.is_empty()
+        && !filtered.iter().any(|(id, _)| id == &query)
+        && !query.contains(char::is_whitespace)
+    {
+        filtered.push((query.clone(), query.clone()));
+    }
+
+    let k_edit = window_key.to_owned();
+    let k_submit = window_key.to_owned();
+    let doc_id = popover.doc_id;
+    let block_index = popover.block_index;
+    let rel_offset = popover.rel_offset;
+    let first_choice = filtered
+        .first()
+        .map(|(id, _)| id.clone())
+        .unwrap_or_else(|| query.clone());
+
+    let search_input = rune::text_input(&popover.filter, theme.ui)
+        .key("code-lang-filter-input")
+        .label(tr("code.change_language"))
+        .placeholder(tr("code.language_search_placeholder"), theme.muted)
+        .single_line()
+        .w_full()
+        .h(28.0)
+        .px(8.0)
+        .color(theme.ink)
+        .caret(theme.accent, theme.selection)
+        .radius(6.0)
+        .fill(theme.sunken)
+        .border(1.0, theme.rule)
+        .on_edit(move |s: &mut WorkbenchState| {
+            &mut s
+                .windows
+                .get_mut(&k_edit)
+                .unwrap_or_else(|| unreachable!("window exists"))
+                .sub
+                .code_lang_popover
+                .as_mut()
+                .unwrap_or_else(|| unreachable!("code lang popover open"))
+                .filter
+        })
+        .on_submit(move |s: &mut WorkbenchState, tx: &mut Tx| {
+            apply_code_language_choice(
+                s,
+                &k_submit,
+                doc_id,
+                block_index,
+                rel_offset,
+                &first_choice,
+                tx,
+            );
+        });
+
+    let mut list = col().w_full().min_w(0.0).px(4.0).py(4.0).gap(2.0);
+    for (lang_id, display) in filtered {
+        let is_current = lang_id == current_lower;
+        let opt_key = if lang_id.is_empty() {
+            "code-lang-opt-plain".to_owned()
+        } else {
+            format!("code-lang-opt-{lang_id}")
+        };
+        let k_pick = window_key.to_owned();
+        let lang_cb = lang_id.clone();
+        let row_btn = row()
+            .key(opt_key)
+            .role("option")
+            .label(display.clone())
+            .focusable(true)
+            .w_full()
+            .min_w(0.0)
+            .px(8.0)
+            .py(5.0)
+            .gap(8.0)
+            .items_center()
+            .justify_between()
+            .radius(5.0)
+            .cursor(Cursor::Pointer)
+            .fill(if is_current {
+                theme.active_tab
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(theme.hover)
+            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                apply_code_language_choice(
+                    s,
+                    &k_pick,
+                    doc_id,
+                    block_index,
+                    rel_offset,
+                    &lang_cb,
+                    tx,
+                );
+            })
+            .child(
+                row()
+                    .gap(6.0)
+                    .items_center()
+                    .min_w(0.0)
+                    .grow(1.0)
+                    .child(
+                        text(display)
+                            .font(theme.ui)
+                            .color(theme.ink)
+                            .truncate()
+                            .min_w(0.0)
+                            .shrink(),
+                    )
+                    .child(
+                        text(if lang_id.is_empty() {
+                            String::new()
+                        } else {
+                            lang_id
+                        })
+                        .font(theme.mono_xs)
+                        .color(theme.muted)
+                        .shrink_by(0.0),
+                    ),
+            )
+            .child(
+                text(if is_current { "✓" } else { "" })
+                    .font(theme.detail)
+                    .color(theme.accent)
+                    .shrink_by(0.0)
+                    .a11y_hidden(),
+            );
+        list = list.child(row_btn);
+    }
+
+    let k_close = window_key.to_owned();
+    let card = crate::theme::frosted_surface(
+        col()
+            .key("code-lang-popover")
+            .role("dialog")
+            .label(tr("code.change_language"))
+            .w(236.0)
+            .max_w(260.0)
+            .clip_rounded(10.0)
+            .on_press_tx(|_s: &mut WorkbenchState, tx| {
+                tx.live_only();
+            })
+            .child(
+                col()
+                    .w_full()
+                    .px(8.0)
+                    .py(8.0)
+                    .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.5))
+                    .child(search_input),
+            )
+            .child(
+                rune_kit::scroll_bar(&theme.kit(), "code-lang-list", "code-lang-scrollbar", list)
+                    .w_full()
+                    .max_h(260.0),
+            ),
+        theme,
+        10.0,
+    )
+    .anchored_fit(
+        &popover.anchor_key,
+        rune::Side::Bottom,
+        rune::Align::Start,
+        4.0,
+    )
+    .anchored_margin(8.0);
+
+    overlays.push(
+        col()
+            .key("code-lang-popover-scrim")
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .on_press(move |s: &mut WorkbenchState| {
+                if let Some(w) = s.windows.get_mut(&k_close) {
+                    w.sub.code_lang_popover = None;
+                }
+            }),
+    );
+    overlays.push(card);
 }

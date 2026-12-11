@@ -263,3 +263,79 @@ fn runtime_rows_emit_host_effects_and_skip_disabled_commands() {
     assert_eq!(runtime.state.effects, [CommandEffect::NewWindow]);
     assert!(runtime.state.workbench.tabs().is_empty());
 }
+
+#[test]
+fn markdown_formatting_and_insert_commands_search_and_execute_end_to_end() {
+    let (temp, mut state) = workspace();
+    note(&temp, "hello world");
+    let id = state.open_markdown("note.md").unwrap();
+    let mut tx = Tx::default();
+
+    // Bilingual EN + CJK palette search discovers new commands.
+    let mut palette = Palette::default();
+    for (query, expected) in [
+        ("插入表格", CommandId::InsertTable),
+        ("insert table", CommandId::InsertTable),
+        ("二级标题", CommandId::SetHeading2),
+        ("任务列表", CommandId::ToggleTaskList),
+        ("引用块", CommandId::ToggleBlockquote),
+        ("切换代码块语言", CommandId::SetCodeBlockLanguage),
+    ] {
+        palette.open();
+        *palette.query_edit() = TextEdit::new(query);
+        palette.refilter();
+        assert_eq!(
+            palette.selected_id(),
+            Some(expected),
+            "query {query:?} should select {expected:?}"
+        );
+    }
+
+    // Execute Heading 2, Paragraph, Task List, Task Toggle, and Insert Table end-to-end.
+    assert_eq!(execute(&mut state, &mut tx, CommandId::SetHeading2), None);
+    assert_eq!(state.document_text(id).as_deref(), Some("## hello world"));
+
+    assert_eq!(execute(&mut state, &mut tx, CommandId::SetParagraph), None);
+    assert_eq!(state.document_text(id).as_deref(), Some("hello world"));
+
+    assert_eq!(
+        execute(&mut state, &mut tx, CommandId::ToggleTaskList),
+        None
+    );
+    assert_eq!(
+        state.document_text(id).as_deref(),
+        Some("- [ ] hello world")
+    );
+
+    assert_eq!(
+        execute(&mut state, &mut tx, CommandId::ToggleTaskCheckbox),
+        None
+    );
+    assert_eq!(
+        state.document_text(id).as_deref(),
+        Some("- [x] hello world")
+    );
+
+    assert_eq!(execute(&mut state, &mut tx, CommandId::InsertTable), None);
+    let after_table = state.document_text(id).unwrap();
+    assert!(after_table.contains("| --- | --- | --- |"));
+
+    assert_eq!(
+        execute(&mut state, &mut tx, CommandId::SetCodeBlockLanguage),
+        Some(CommandEffect::OpenCodeLanguagePicker)
+    );
+
+    // Read-only mode blocks mutating Markdown formatting commands cleanly.
+    assert_eq!(
+        execute(&mut state, &mut tx, CommandId::ReadingProjection),
+        None
+    );
+    assert_eq!(
+        availability(&state, CommandId::InsertTable),
+        Err(READ_ONLY_REASON)
+    );
+    assert_eq!(
+        availability(&state, CommandId::SetHeading1),
+        Err(READ_ONLY_REASON)
+    );
+}

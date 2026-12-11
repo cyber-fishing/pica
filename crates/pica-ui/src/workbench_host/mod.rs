@@ -287,6 +287,23 @@ pub(crate) enum PendingDirtyAction {
     QuitApp,
 }
 
+/// Active anchored code-block language picker popover (`FencedCodeBlock` badge or Command Palette).
+#[derive(Clone, Debug)]
+pub(crate) struct CodeLanguagePopover {
+    /// Target document owning the fenced code block.
+    pub(crate) doc_id: DocumentId,
+    /// Top-level block index of the fenced code block.
+    pub(crate) block_index: usize,
+    /// Byte offset inside the block (relative to `top_level_range(block_index).start`) for live offset resolution.
+    pub(crate) rel_offset: usize,
+    /// Rune element key to anchor the popover beneath.
+    pub(crate) anchor_key: String,
+    /// Current info-string language when the picker opened.
+    pub(crate) current_language: String,
+    /// Filter / custom language input.
+    pub(crate) filter: rune::TextEdit,
+}
+
 /// Active right-click context menu anchored to a tab in a specific split pane.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TabContextMenuState {
@@ -555,6 +572,10 @@ pub(crate) struct WindowSubsystems {
     pub(crate) toggled_custom_blocks: BTreeSet<(DocumentId, usize)>,
     /// Collapsible callout blocks (`(DocumentId, block_index)`) whose fold state (`[!TYPE]-`/`+`) was toggled by the user.
     pub(crate) toggled_callouts: BTreeSet<(DocumentId, usize)>,
+    /// Collapsible HTML `<details>` blocks (`(DocumentId, start_block_index)`) whose fold state was toggled by the user.
+    pub(crate) toggled_details_blocks: BTreeSet<(DocumentId, usize)>,
+    /// Active anchored code-block language picker popover, if any.
+    pub(crate) code_lang_popover: Option<CodeLanguagePopover>,
     /// Full vault records powering the Glossary Vault browser & quick actions.
     pub(crate) workspace_glossary_records: Vec<pica_workspace::GlossaryRecord>,
     /// Monotonic epoch bumped whenever `workspace_glossary` reloads or mutates.
@@ -567,6 +588,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) mermaid_zoom: MermaidZoomMap,
     /// Currently open top-level menu in the cross-platform in-window menubar.
     pub(crate) open_menu: Option<String>,
+    /// Currently open nested submenu inside the cross-platform in-window menubar.
+    pub(crate) open_submenu: Option<String>,
     /// Latest measured window viewport width (for compact chrome breakpoints).
     pub(crate) viewport_width: f32,
     /// Theme epoch counter for invalidating math/mermaid caches on dark/font changes.
@@ -832,9 +855,12 @@ impl WindowSubsystems {
             },
             toggled_custom_blocks: BTreeSet::new(),
             toggled_callouts: BTreeSet::new(),
+            toggled_details_blocks: BTreeSet::new(),
+            code_lang_popover: None,
             table_menu: TableMenuState::new(),
             mermaid_zoom: MermaidZoomMap::new(),
             open_menu: None,
+            open_submenu: None,
             viewport_width: 1200.0,
             theme_epoch: 1,
             last_theme_key: None,

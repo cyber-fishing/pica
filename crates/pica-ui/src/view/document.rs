@@ -1179,6 +1179,9 @@ pub(super) fn make_table_callbacks(
         on_open_definition: Some(Rc::new(move |s, pop, _| {
             open_definition_popover(s, &wkey_def, doc_id, pop);
         })),
+        on_follow_link: Some(Rc::new(move |s, dest, tx| {
+            s.follow_link(dest, tx);
+        })),
     }
 }
 
@@ -1357,8 +1360,13 @@ pub(super) fn virtualized_document(
                     .collect()
             })
             .unwrap_or_default();
-        let model =
-            TableModel::from_table(document.text(), &table_view, &runs, document.revision());
+        let model = TableModel::from_table(
+            document.text(),
+            document.syntax(),
+            &table_view,
+            &runs,
+            document.revision(),
+        );
         let cbs = make_table_callbacks(window_key, id);
         mount_active_table_menu_overlay(
             &model,
@@ -1705,6 +1713,10 @@ pub(super) fn virtualized_document(
                         .custom_blocks
                         .iter()
                         .any(|cb| index >= cb.start_block_index && index <= cb.end_block_index);
+                    let is_html_details_block = shared_for_build
+                        .html_details_blocks
+                        .iter()
+                        .any(|d| index >= d.start_block_index && index <= d.end_block_index);
                     if is_oversized
                         || caret_in_block
                         || revealed_in_block
@@ -1713,6 +1725,7 @@ pub(super) fn virtualized_document(
                         || may_have_media
                         || is_glossary_block
                         || is_custom_block
+                        || is_html_details_block
                     {
                         return build_row();
                     }
@@ -1945,6 +1958,10 @@ pub(super) fn semantic_document(
             .custom_blocks
             .iter()
             .any(|cb| block.index >= cb.start_block_index && block.index <= cb.end_block_index);
+        let is_html_details_block = shared
+            .html_details_blocks
+            .iter()
+            .any(|d| block.index >= d.start_block_index && block.index <= d.end_block_index);
 
         let block_el = if block.oversized_bytes.is_some()
             || caret_in_block
@@ -1954,6 +1971,7 @@ pub(super) fn semantic_document(
             || may_have_media
             || is_glossary_block
             || is_custom_block
+            || is_html_details_block
         {
             render_semantic_block(
                 &ctx,

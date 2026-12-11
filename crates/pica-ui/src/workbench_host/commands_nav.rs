@@ -12,8 +12,10 @@ pub(crate) fn build_menu_snapshot(
     let Some(window) = state.windows.get(window_key) else {
         return crate::menus::MenuSnapshot {
             open_menu: None,
+            open_submenu: None,
             plugins: pica_settings::PluginSettings::default(),
             target,
+            is_read_only: false,
             recents: Vec::new(),
             can_undo: false,
             can_redo: false,
@@ -29,10 +31,18 @@ pub(crate) fn build_menu_snapshot(
     let (can_undo, can_redo) = active_doc
         .and_then(|id| state.workspace.document(id))
         .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
+    let is_read_only = active_doc
+        .and_then(|id| {
+            let pid = window.active_pane_id(id)?;
+            state.workspace.document(id)?.pane(pid)
+        })
+        .is_some_and(|p| p.projection().is_read_only());
     crate::menus::MenuSnapshot {
         open_menu: window.sub.open_menu.clone(),
+        open_submenu: window.sub.open_submenu.clone(),
         plugins: window.settings_panel.applied_settings().plugins,
         target,
+        is_read_only,
         recents: window.sub.session_persistence.app_state.recents().to_vec(),
         can_undo,
         can_redo,
@@ -109,6 +119,13 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
         let (can_undo, can_redo) = active_doc
             .and_then(|id| state.workspace.document(id))
             .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
+        let is_read_only = active_doc
+            .and_then(|id| {
+                let pid = window.active_pane_id(id)?;
+                state.workspace.document(id)?.pane(pid)
+            })
+            .is_some_and(|p| p.projection().is_read_only());
+        is_read_only.hash(&mut hasher);
         can_undo.hash(&mut hasher);
         can_redo.hash(&mut hasher);
         window.sub.dock.history.has_previous().hash(&mut hasher);
@@ -119,6 +136,7 @@ fn live_menu_signature(state: &WorkbenchState, window_key: &str) -> u64 {
         (is_ws && !window.sub.sidebar_collapsed).hash(&mut hasher);
     } else {
         0_usize.hash(&mut hasher);
+        false.hash(&mut hasher);
         false.hash(&mut hasher);
         false.hash(&mut hasher);
         false.hash(&mut hasher);
@@ -157,6 +175,7 @@ pub(crate) fn menu_snapshot_signature(
     for recent in snapshot.recents.iter().take(10) {
         recent.path.hash(&mut hasher);
     }
+    snapshot.is_read_only.hash(&mut hasher);
     snapshot.can_undo.hash(&mut hasher);
     snapshot.can_redo.hash(&mut hasher);
     snapshot.can_go_back.hash(&mut hasher);
@@ -749,6 +768,9 @@ pub(crate) fn dispatch_command_effect(
                 window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
             }
         }
+        CommandEffect::OpenCodeLanguagePicker => {
+            open_code_lang_popover_at_caret(state, window_key, tx);
+        }
         CommandEffect::OpenFolders => {
             if state.has_workspace
                 && state
@@ -1025,6 +1047,102 @@ pub(crate) fn dispatch_menu_command(
             state.route(window_key, |w| {
                 let _ = w.select_all();
             });
+        }
+        MenuCommand::ToggleBold => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Strong);
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::ToggleItalic => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Emphasis);
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::ToggleCode => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Code);
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::ToggleStrikethrough => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Strikethrough);
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::ToggleHighlight => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_inline(pica_editor::commands::InlineFormat::Highlight);
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::InsertLink => {
+            state.route(window_key, |w| {
+                let _ = w.insert_link_template();
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::SetHeadingLevel(level) => {
+            state.route(window_key, |w| {
+                let _ = w.set_heading_level(level);
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::ToggleUnorderedList => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_unordered_list();
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::ToggleOrderedList => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_ordered_list();
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::ToggleTaskList => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_task_list();
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::ToggleTaskCheckbox => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_task_at_caret();
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::ToggleBlockquote => {
+            state.route(window_key, |w| {
+                let _ = w.toggle_blockquote();
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::InsertTable => {
+            state.route(window_key, |w| {
+                let _ = w.insert_table(2, 3);
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::InsertCodeBlock => {
+            state.route(window_key, |w| {
+                let _ = w.insert_code_block("");
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::InsertMathBlock => {
+            state.route(window_key, |w| {
+                let _ = w.insert_math_block();
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
+        }
+        MenuCommand::InsertHorizontalRule => {
+            state.route(window_key, |w| {
+                let _ = w.insert_horizontal_rule();
+            });
+            tx.focus(crate::view::EDITOR_KEY, false);
         }
         MenuCommand::Find => {
             dispatch_command_effect(state, window_key, CommandEffect::Find, tx);
@@ -1621,4 +1739,66 @@ pub(crate) fn open_source_text_path(
     }
     tx.focus(crate::view::EDITOR_KEY, false);
     Ok(())
+}
+
+/// Opens the anchored code-block language picker for the fenced code block containing
+/// the active caret (used by Command Palette `editor.code_block.language`).
+pub(crate) fn open_code_lang_popover_at_caret(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) {
+    let found = state.windows.get(window_key).and_then(|w| {
+        let doc_id = w.pane.tabs().active()?;
+        let pid = w.active_pane_id(doc_id)?;
+        let doc = state.workspace.document(doc_id)?;
+        let pane = doc.pane(pid)?;
+        if pane.projection().is_read_only() {
+            return None;
+        }
+        let head = pane.selections().primary().head;
+        let block_index = doc.syntax().top_level_index_at(head)?;
+        let block_node = doc.syntax().top_level_block(block_index)?;
+        let block_start = block_node.range().start.get();
+        // Walk down to the innermost FencedCodeBlock covering `head`.
+        let mut cur = block_node;
+        let mut fence_node = None;
+        loop {
+            if cur.kind() == pica_markdown::SyntaxKind::FencedCodeBlock {
+                fence_node = Some(cur.clone());
+            }
+            let next = cur
+                .child_nodes()
+                .find(|c| c.range().start <= head && head <= c.range().end);
+            match next {
+                Some(n) => cur = n,
+                None => break,
+            }
+        }
+        let fence = fence_node?;
+        let rel_offset = fence.range().start.get().saturating_sub(block_start);
+        let current_language = fence
+            .child_nodes()
+            .find(|c| c.kind() == pica_markdown::SyntaxKind::InfoString)
+            .map(|ci| {
+                use pica_buffer::TextSource as _;
+                let raw = doc.text().slice(ci.range());
+                raw.split_whitespace().next().unwrap_or("").to_owned()
+            })
+            .unwrap_or_default();
+        Some((doc_id, block_index, rel_offset, current_language))
+    });
+    if let Some((doc_id, block_index, rel_offset, current_language)) = found
+        && let Some(w) = state.windows.get_mut(window_key)
+    {
+        w.sub.code_lang_popover = Some(CodeLanguagePopover {
+            doc_id,
+            block_index,
+            rel_offset,
+            anchor_key: crate::view::EDITOR_KEY.to_owned(),
+            current_language,
+            filter: rune::TextEdit::default(),
+        });
+        tx.focus("code-lang-filter-input", false);
+    }
 }

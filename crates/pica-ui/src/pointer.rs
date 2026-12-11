@@ -644,6 +644,9 @@ fn is_opaque_above_leaf(key: &str) -> bool {
         || base.starts_with("glossary-edit-")
         || base.starts_with("definition-popover")
         || base.starts_with("code-copy-btn-")
+        || base.starts_with("code-lang-btn-")
+        || base.starts_with("code-lang-popover")
+        || base.starts_with("html-details-")
         || base.starts_with("math-live-preview-")
         || base.starts_with("agent-hunk-")
         || base.starts_with("agent-inline-")
@@ -1053,6 +1056,29 @@ fn resolve(
         None
     };
 
+    let inline_annotations = if policy.is_rendered()
+        && !matches!(
+            leaf.kind,
+            pica_editor::LeafKind::CodeBlock { .. }
+                | pica_editor::LeafKind::MathBlock
+                | pica_editor::LeafKind::Frontmatter
+                | pica_editor::LeafKind::HtmlBlock
+                | pica_editor::LeafKind::Table
+                | pica_editor::LeafKind::Blank
+        ) {
+        let ann = crate::view::collect_inline_rich_annotations(
+            document.syntax(),
+            document.text(),
+            block_idx,
+            &leaf.range,
+            &reveal,
+            policy.is_read_only(),
+        );
+        (!ann.replacements.is_empty()).then_some(ann)
+    } else {
+        None
+    };
+
     let mut emitted = 0usize;
     let mut last_end: Option<BufferOffset> = None;
     for run in &leaf.runs {
@@ -1065,6 +1091,24 @@ fn resolve(
         let ov_start = run.range.start.max(clip.start);
         let ov_end = run.range.end.min(clip.end);
         if ov_start >= ov_end {
+            continue;
+        }
+        if ov_start == run.range.start
+            && ov_end == run.range.end
+            && let Some(ann) = inline_annotations.as_ref()
+            && let Some(proj) =
+                crate::view::RunProjection::build(&run.range, &run.text, emitted, &ann.replacements)
+        {
+            if local <= proj.rendered_range.end
+                && let Some(raw_buf) = proj.map_rendered_offset(local)
+            {
+                return Some(crate::editor_motion::snap_to_nearest_grapheme(
+                    document.text(),
+                    raw_buf,
+                ));
+            }
+            emitted = proj.rendered_range.end;
+            last_end = Some(ov_end);
             continue;
         }
         if ov_start == run.range.start

@@ -652,8 +652,10 @@ impl VisualMotionQueue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RenderedSegment {
     rendered_start: usize,
+    rendered_len: usize,
     buffer_start: BufferOffset,
-    len: usize,
+    buffer_end: BufferOffset,
+    identity: bool,
 }
 
 /// A leaf's presentation identity for visual motion: its element key, optional
@@ -689,10 +691,21 @@ impl VisualLeaf {
     fn rendered_to_buffer(&self, text: &Rope, rendered_byte: usize) -> BufferOffset {
         let local = rendered_byte.min(self.rendered_len);
         for seg in &self.segments {
-            let end = seg.rendered_start + seg.len;
+            let end = seg.rendered_start + seg.rendered_len;
             if local <= end {
-                let delta = local.saturating_sub(seg.rendered_start).min(seg.len);
-                let raw = BufferOffset::new(seg.buffer_start.get() + delta);
+                let raw = if seg.identity {
+                    let delta = local
+                        .saturating_sub(seg.rendered_start)
+                        .min(seg.rendered_len);
+                    BufferOffset::new(seg.buffer_start.get() + delta)
+                } else {
+                    let mid = seg.rendered_start + (seg.rendered_len / 2);
+                    if local <= mid {
+                        seg.buffer_start
+                    } else {
+                        seg.buffer_end
+                    }
+                };
                 return snap_to_grapheme(text, raw);
             }
         }
@@ -919,6 +932,28 @@ fn build_visual_leaf<S: WindowHost>(
         sheet,
         scale,
     );
+    let inline_annotations = if is_live
+        && !matches!(
+            leaf.kind,
+            pica_editor::LeafKind::CodeBlock { .. }
+                | pica_editor::LeafKind::MathBlock
+                | pica_editor::LeafKind::Frontmatter
+                | pica_editor::LeafKind::HtmlBlock
+                | pica_editor::LeafKind::Table
+                | pica_editor::LeafKind::Blank
+        ) {
+        let ann = crate::view::collect_inline_rich_annotations(
+            document.syntax(),
+            document.text(),
+            block_index,
+            &leaf.range,
+            reveal,
+            policy.is_read_only(),
+        );
+        (!ann.replacements.is_empty()).then_some(ann)
+    } else {
+        None
+    };
     let mut segments = Vec::with_capacity(leaf.runs.len());
     let mut rendered_len = 0usize;
     let mut hard_newlines = 0usize;
@@ -929,18 +964,65 @@ fn build_visual_leaf<S: WindowHost>(
         {
             continue;
         }
+        if let Some(ann) = inline_annotations.as_ref()
+            && let Some(proj) = crate::view::RunProjection::build(
+                &run.range,
+                &run.text,
+                rendered_len,
+                &ann.replacements,
+            )
+        {
+            hard_newlines += proj
+                .rendered_text
+                .as_bytes()
+                .iter()
+                .filter(|&&b| b == b'\n')
+                .count();
+            for piece in proj.pieces {
+                match piece {
+                    crate::view::ProjectedPiece::Identity { src, dst } => {
+                        segments.push(RenderedSegment {
+                            rendered_start: dst.start,
+                            rendered_len: dst.len(),
+                            buffer_start: src.start,
+                            buffer_end: src.end,
+                            identity: true,
+                        });
+                    }
+                    crate::view::ProjectedPiece::Replaced { src, dst } => {
+                        if dst.start < dst.end {
+                            segments.push(RenderedSegment {
+                                rendered_start: dst.start,
+                                rendered_len: dst.len(),
+                                buffer_start: src.start,
+                                buffer_end: src.end,
+                                identity: false,
+                            });
+                        }
+                    }
+                }
+            }
+            rendered_len = proj.rendered_range.end;
+            continue;
+        }
         let len = run.text.len();
         hard_newlines += run.text.as_bytes().iter().filter(|&&b| b == b'\n').count();
         segments.push(RenderedSegment {
             rendered_start: rendered_len,
+            rendered_len: len,
             buffer_start: run.range.start,
-            len,
+            buffer_end: run.range.end,
+            identity: true,
         });
         rendered_len += len;
     }
     let non_text_island = is_live
-        && matches!(leaf.kind, pica_editor::LeafKind::ThematicBreak)
-        && !crate::document::leaf_touches_reveal(&leaf.range, document.text(), reveal);
+        && ((matches!(leaf.kind, pica_editor::LeafKind::ThematicBreak)
+            && !crate::document::leaf_touches_reveal(&leaf.range, document.text(), reveal))
+            || (matches!(
+                leaf.kind,
+                pica_editor::LeafKind::Definition | pica_editor::LeafKind::HtmlBlock
+            ) && leaf.runs.is_empty()));
     VisualLeaf {
         block_index: Some(block_index),
         key: crate::document::indexed_leaf_key(block_index, leaf.index),

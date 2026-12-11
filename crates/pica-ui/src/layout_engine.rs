@@ -955,9 +955,17 @@ impl DocumentStyleSheet {
                 let level = heading_level_for_block(syntax, text, block_index);
                 self.heading(level).margin_bottom
             }
-            SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock | SyntaxKind::HtmlBlock => {
+            SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock => {
                 self.code_block.margin_bottom
             }
+            SyntaxKind::HtmlBlock => {
+                if crate::view::is_non_visual_folded_block(syntax, text, block_index) {
+                    0.0
+                } else {
+                    self.code_block.margin_bottom
+                }
+            }
+            SyntaxKind::LinkReferenceDefinition => 0.0,
             SyntaxKind::Table => self.table.margin_bottom,
             SyntaxKind::MathBlock => self.math_block.margin_bottom,
             SyntaxKind::ThematicBreak => self.thematic_break.margin_bottom,
@@ -1005,21 +1013,32 @@ impl DocumentStyleSheet {
             return (block_index == 0, 0.0);
         }
         let mut prev = block_index - 1;
-        if syntax.top_level_kind(prev) == Some(SyntaxKind::BlankLines) {
-            let newlines = syntax.top_level_range(prev).map_or(0, |r| {
-                text.slice(r)
-                    .as_bytes()
-                    .iter()
-                    .filter(|&&b| b == b'\n')
-                    .count()
-            });
-            if newlines > 1 {
-                return (false, 0.0);
+        loop {
+            if syntax.top_level_kind(prev) == Some(SyntaxKind::BlankLines) {
+                let newlines = syntax.top_level_range(prev).map_or(0, |r| {
+                    text.slice(r)
+                        .as_bytes()
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count()
+                });
+                if newlines > 1 {
+                    return (false, 0.0);
+                }
+                if prev == 0 {
+                    return (true, 0.0);
+                }
+                prev -= 1;
+                continue;
             }
-            if prev == 0 {
-                return (true, 0.0);
+            if crate::view::is_non_visual_folded_block(syntax, text, prev) {
+                if prev == 0 {
+                    return (true, 0.0);
+                }
+                prev -= 1;
+                continue;
             }
-            prev -= 1;
+            break;
         }
         if syntax.top_level_kind(prev) == Some(SyntaxKind::Frontmatter) && frontmatter_card_shown {
             return (false, frontmatter_gap.max(0.0));

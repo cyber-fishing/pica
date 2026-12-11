@@ -9,7 +9,7 @@
 use pica_settings::{PluginSettings, RecentEntry};
 use pica_workbench::actions::{self, ActionSurface, ActionTarget, MenuSection};
 use rune::{El, Tx};
-use rune_kit::{ControlSize, Kit, Menu, MenuItem as KitMenuItem, Menubar, MenubarMenu};
+use rune_kit::{ControlSize, Kit, Menu, MenuEntry, MenuItem as KitMenuItem, Menubar, MenubarMenu};
 
 use crate::i18n::tr;
 use crate::keybindings::KeybindingsHost;
@@ -55,6 +55,38 @@ pub(crate) enum MenuCommand {
     Paste,
     /// Select all.
     SelectAll,
+    /// Toggle bold (`Mod+B`).
+    ToggleBold,
+    /// Toggle italic (`Mod+I`).
+    ToggleItalic,
+    /// Toggle inline code (`Mod+E`).
+    ToggleCode,
+    /// Toggle strikethrough (`Mod+Shift+X`).
+    ToggleStrikethrough,
+    /// Toggle highlight (`Mod+Shift+H`).
+    ToggleHighlight,
+    /// Insert or wrap Markdown link (`Mod+Shift+K`).
+    InsertLink,
+    /// Set heading level (`0` = paragraph, `1..=6` = H1..H6).
+    SetHeadingLevel(u8),
+    /// Toggle unordered bullet list (`Mod+Shift+8`).
+    ToggleUnorderedList,
+    /// Toggle ordered numbered list (`Mod+Shift+7`).
+    ToggleOrderedList,
+    /// Toggle task list (`Mod+Shift+9`).
+    ToggleTaskList,
+    /// Toggle task checkbox on the caret line (`Mod+Enter`).
+    ToggleTaskCheckbox,
+    /// Toggle blockquote (`Mod+Shift+.`).
+    ToggleBlockquote,
+    /// Insert a GFM table (2 body rows × 3 columns).
+    InsertTable,
+    /// Insert a fenced code block.
+    InsertCodeBlock,
+    /// Insert a display math block.
+    InsertMathBlock,
+    /// Insert a horizontal rule (`---`).
+    InsertHorizontalRule,
     /// Open in-document Find bar.
     Find,
     /// Toggle left sidebar visibility (`Mod+Shift+B`).
@@ -97,10 +129,15 @@ pub(crate) struct MenuSnapshot {
     /// Currently open top-level menu key in the in-window menubar, if any.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub open_menu: Option<String>,
+    /// Currently open nested submenu key inside the in-window menubar, if any.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub open_submenu: Option<String>,
     /// Active plugin configuration.
     pub plugins: PluginSettings,
     /// Active action target for target-gated menu items.
     pub target: ActionTarget,
+    /// Whether the active editor pane is in read-only Reading mode.
+    pub is_read_only: bool,
     /// Recent files/folders for File → Open Recent.
     pub recents: Vec<RecentEntry>,
     /// Whether the active document can undo.
@@ -127,6 +164,7 @@ enum ShortcutSpec {
     Action(&'static str),
     Mod(&'static str),
     ModShift(&'static str),
+    ModAlt(&'static str),
     Fixed(&'static str),
     Platform {
         disp_mac: &'static str,
@@ -149,6 +187,11 @@ impl ShortcutSpec {
             Self::Action(id) => keybindings.label(id),
             Self::Mod(k) => Some(format!("{primary}{k}")),
             Self::ModShift(k) => Some(format!("{primary}Shift+{k}")),
+            Self::ModAlt(k) => Some(if cfg!(target_os = "macos") {
+                format!("⌥⌘{k}")
+            } else {
+                format!("Ctrl+Alt+{k}")
+            }),
             Self::Fixed(k) => Some(k.to_owned()),
             Self::Platform {
                 disp_mac,
@@ -176,6 +219,7 @@ impl ShortcutSpec {
             Self::Action(id) => action_shortcut(keybindings, id),
             Self::Mod(k) => format!("{prefix}+{k}").parse().ok(),
             Self::ModShift(k) => format!("{prefix}+Shift+{k}").parse().ok(),
+            Self::ModAlt(k) => format!("{prefix}+Alt+{k}").parse().ok(),
             Self::Fixed(k) => k.parse().ok(),
             Self::Platform {
                 native_mac,
@@ -210,6 +254,11 @@ struct MenuItemSpec {
 
 enum MenuEntrySpec {
     Item(MenuItemSpec),
+    Submenu {
+        id: &'static str,
+        title: String,
+        entries: Vec<MenuEntrySpec>,
+    },
     Separator(MenuScope),
     Recents,
     PluginSection(MenuSection),
@@ -299,6 +348,14 @@ macro_rules! menu_entries {
         $out.push(MenuEntrySpec::PluginSection($sec));
         menu_entries!(@push $out; $($rest)*);
     };
+    (@push $out:ident; sub $id:literal, $title:expr => [$($inner:tt)*]; $($rest:tt)*) => {
+        $out.push(MenuEntrySpec::Submenu {
+            id: $id,
+            title: $title,
+            entries: menu_entries![$($inner)*],
+        });
+        menu_entries!(@push $out; $($rest)*);
+    };
     ($($tt:tt)*) => {{
         #[allow(unused_imports)]
         use MenuCommand as C;
@@ -315,6 +372,7 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
     let has_doc = snapshot.target.document().is_some();
     let has_tab = snapshot.target != ActionTarget::NoDocument;
     let is_pdf = matches!(snapshot.target, ActionTarget::Pdf);
+    let can_edit_md = snapshot.target.is_markdown() && !snapshot.is_read_only;
 
     vec![
         MenuSpec {
@@ -354,6 +412,40 @@ fn build_menu_specs(snapshot: &MenuSnapshot) -> Vec<MenuSpec> {
                 item "native-edit-copy", tr("menu.copy"), S::Mod("C"), has_doc => C::Copy;
                 item "native-edit-paste", tr("menu.paste"), S::Mod("V"), has_doc => C::Paste;
                 item "native-edit-select-all", tr("menu.select_all"), S::Mod("A"), has_doc => C::SelectAll;
+                sep;
+                sub "native-edit-format", tr("menu.format") => [
+                    item "native-format-bold", tr("menu.bold"), S::Mod("B"), can_edit_md => C::ToggleBold;
+                    item "native-format-italic", tr("menu.italic"), S::Mod("I"), can_edit_md => C::ToggleItalic;
+                    item "native-format-code", tr("menu.inline_code"), S::Mod("E"), can_edit_md => C::ToggleCode;
+                    item "native-format-strike", tr("menu.strikethrough"), S::ModShift("X"), can_edit_md => C::ToggleStrikethrough;
+                    item "native-format-highlight", tr("menu.highlight"), S::ModShift("H"), can_edit_md => C::ToggleHighlight;
+                    sep;
+                    item "native-format-link", tr("menu.insert_link"), S::ModShift("K"), can_edit_md => C::InsertLink;
+                ];
+                sub "native-edit-heading", tr("menu.heading") => [
+                    item "native-heading-0", tr("menu.paragraph"), S::ModAlt("0"), can_edit_md => C::SetHeadingLevel(0);
+                    sep;
+                    item "native-heading-1", tr("menu.heading_1"), S::ModAlt("1"), can_edit_md => C::SetHeadingLevel(1);
+                    item "native-heading-2", tr("menu.heading_2"), S::ModAlt("2"), can_edit_md => C::SetHeadingLevel(2);
+                    item "native-heading-3", tr("menu.heading_3"), S::ModAlt("3"), can_edit_md => C::SetHeadingLevel(3);
+                    item "native-heading-4", tr("menu.heading_4"), S::ModAlt("4"), can_edit_md => C::SetHeadingLevel(4);
+                    item "native-heading-5", tr("menu.heading_5"), S::ModAlt("5"), can_edit_md => C::SetHeadingLevel(5);
+                    item "native-heading-6", tr("menu.heading_6"), S::ModAlt("6"), can_edit_md => C::SetHeadingLevel(6);
+                ];
+                sub "native-edit-lists", tr("menu.lists_blocks") => [
+                    item "native-list-unordered", tr("menu.unordered_list"), S::ModShift("8"), can_edit_md => C::ToggleUnorderedList;
+                    item "native-list-ordered", tr("menu.ordered_list"), S::ModShift("7"), can_edit_md => C::ToggleOrderedList;
+                    item "native-list-task", tr("menu.task_list"), S::ModShift("9"), can_edit_md => C::ToggleTaskList;
+                    item "native-task-toggle", tr("menu.toggle_task"), S::Platform { disp_mac: "⌘↵", disp_other: "Ctrl+Enter", native_mac: "Cmd+Return", native_other: "Ctrl+Return" }, can_edit_md => C::ToggleTaskCheckbox;
+                    sep;
+                    item "native-blockquote", tr("menu.blockquote"), S::ModShift("."), can_edit_md => C::ToggleBlockquote;
+                ];
+                sub "native-edit-insert", tr("menu.insert") => [
+                    item "native-insert-table", tr("menu.insert_table"), S::None, can_edit_md => C::InsertTable;
+                    item "native-insert-code", tr("menu.insert_code_block"), S::None, can_edit_md => C::InsertCodeBlock;
+                    item "native-insert-math", tr("menu.insert_math_block"), S::None, can_edit_md => C::InsertMathBlock;
+                    item "native-insert-hr", tr("menu.insert_horizontal_rule"), S::None, can_edit_md => C::InsertHorizontalRule;
+                ];
                 sep;
                 item "native-edit-find", tr("menu.find"), S::Mod("F"), has_doc || is_pdf => C::Find;
                 plugins MenuSection::Edit;
@@ -410,9 +502,11 @@ pub(crate) fn menubar_view<S: 'static>(
     kit: &Kit,
     overlays: &mut Vec<El>,
     on_open_change: impl Fn(&mut S, Option<String>) + Clone + 'static,
+    on_submenu_change: impl Fn(&mut S, Option<String>) + Clone + 'static,
     on_command: impl Fn(&mut S, MenuCommand, &mut Tx) + Clone + 'static,
 ) -> El {
     let open = snapshot.open_menu.as_deref();
+    let open_sub = snapshot.open_submenu.as_deref();
     let make_item = |label: String,
                      shortcut: Option<String>,
                      enabled: bool,
@@ -420,6 +514,7 @@ pub(crate) fn menubar_view<S: 'static>(
                      cmd: MenuCommand| {
         let on_cmd = on_command.clone();
         let on_close = on_open_change.clone();
+        let on_close_sub = on_submenu_change.clone();
         let mut entry = KitMenuItem::new(label).disabled(!enabled);
         if let Some(sc) = shortcut {
             entry = entry.shortcut(sc);
@@ -428,6 +523,7 @@ pub(crate) fn menubar_view<S: 'static>(
             entry = entry.checked(is_checked);
         }
         entry.on_select_tx(move |state: &mut S, tx| {
+            on_close_sub(state, None);
             on_close(state, None);
             on_cmd(state, cmd.clone(), tx);
         })
@@ -438,7 +534,11 @@ pub(crate) fn menubar_view<S: 'static>(
         .open(open)
         .on_open_change({
             let on_change = on_open_change.clone();
-            move |state: &mut S, next| on_change(state, next.map(str::to_owned))
+            let on_sub = on_submenu_change.clone();
+            move |state: &mut S, next| {
+                on_sub(state, None);
+                on_change(state, next.map(str::to_owned));
+            }
         });
 
     for spec in build_menu_specs(snapshot) {
@@ -453,6 +553,34 @@ pub(crate) fn menubar_view<S: 'static>(
                         it.checked,
                         it.cmd,
                     ));
+                }
+                MenuEntrySpec::Submenu { id, title, entries } => {
+                    let mut sub_entries = Vec::with_capacity(entries.len());
+                    for sub_entry in entries {
+                        match sub_entry {
+                            MenuEntrySpec::Item(it) => {
+                                sub_entries.push(MenuEntry::item(make_item(
+                                    it.label,
+                                    it.shortcut.display_label(keybindings),
+                                    it.enabled,
+                                    it.checked,
+                                    it.cmd,
+                                )));
+                            }
+                            MenuEntrySpec::Separator(_) => sub_entries.push(MenuEntry::Separator),
+                            _ => {}
+                        }
+                    }
+                    let on_sub = on_submenu_change.clone();
+                    let sub_id = id.to_owned();
+                    menu = menu.item(
+                        KitMenuItem::new(title)
+                            .key(id)
+                            .submenu(sub_entries, open_sub == Some(id))
+                            .on_submenu(move |state: &mut S, is_open| {
+                                on_sub(state, is_open.then(|| sub_id.clone()));
+                            }),
+                    );
                 }
                 MenuEntrySpec::Separator(_) => menu = menu.separator(),
                 MenuEntrySpec::Recents => {
@@ -602,6 +730,38 @@ pub(crate) fn native_menu_items<S: 'static>(
                     ));
                 }
                 MenuEntrySpec::Item(_) => {}
+                MenuEntrySpec::Submenu { id, title, entries } => {
+                    let mut children = Vec::with_capacity(entries.len());
+                    for sub_entry in entries {
+                        match sub_entry {
+                            MenuEntrySpec::Item(it) if it.scope == MenuScope::Both => {
+                                let cb = dispatch.clone();
+                                let cmd = it.cmd;
+                                let mut child = rune::MenuItem::with_action(
+                                    it.label,
+                                    move |s: &mut S, tx: &mut Tx| {
+                                        cb(s, cmd.clone(), tx);
+                                    },
+                                )
+                                .id(it.native_id)
+                                .enabled(it.enabled)
+                                .keys_first();
+                                if let Some(sc) = it.shortcut.native_shortcut(keybindings) {
+                                    child = child.key_equivalent(sc);
+                                }
+                                if let Some(is_checked) = it.checked {
+                                    child = child.checked(is_checked);
+                                }
+                                children.push(child);
+                            }
+                            MenuEntrySpec::Separator(MenuScope::Both) => {
+                                children.push(rune::MenuItem::separator());
+                            }
+                            _ => {}
+                        }
+                    }
+                    items.push(rune::MenuItem::submenu(title, children).id(id).menu(top));
+                }
                 MenuEntrySpec::Separator(MenuScope::Both) => {
                     items.push(rune::MenuItem::separator().menu(top));
                 }
@@ -702,8 +862,10 @@ mod tests {
     fn single_spec_builds_all_five_menus_and_native_items() {
         let snapshot = MenuSnapshot {
             open_menu: None,
+            open_submenu: None,
             plugins: PluginSettings::default(),
             target: ActionTarget::NoDocument,
+            is_read_only: false,
             recents: Vec::new(),
             can_undo: false,
             can_redo: false,
@@ -721,5 +883,87 @@ mod tests {
         let kb = KeybindingsHost::default();
         let native = native_menu_items::<()>(&snapshot, &kb, |_, _, _| {});
         assert!(native.len() >= 30);
+    }
+
+    #[test]
+    fn edit_menu_exposes_markdown_formatting_submenus_and_respects_read_only() {
+        let (_temp, state, ids) = crate::test_support::TestWorkbench::new()
+            .with_file("note.md", "hi")
+            .open_markdown("note.md")
+            .into_state_and_ids();
+        let md_target = ActionTarget::OpenMarkdown {
+            document: ids[0],
+            revision: state.workspace.document(ids[0]).unwrap().revision(),
+        };
+        let editable = MenuSnapshot {
+            open_menu: Some("menu-edit".to_owned()),
+            open_submenu: Some("native-edit-heading".to_owned()),
+            plugins: PluginSettings::default(),
+            target: md_target.clone(),
+            is_read_only: false,
+            recents: Vec::new(),
+            can_undo: true,
+            can_redo: false,
+            can_go_back: false,
+            can_go_forward: false,
+            has_closed_tab: false,
+            can_split: true,
+            can_close_pane: false,
+            sidebar_visible: true,
+        };
+        let specs = build_menu_specs(&editable);
+        let edit_spec = specs.iter().find(|s| s.native_top == "Edit").unwrap();
+        let submenu_ids: Vec<&str> = edit_spec
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                MenuEntrySpec::Submenu { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            submenu_ids,
+            [
+                "native-edit-format",
+                "native-edit-heading",
+                "native-edit-lists",
+                "native-edit-insert"
+            ]
+        );
+        // All formatting/insert submenu items are enabled when Markdown is editable.
+        for e in &edit_spec.entries {
+            if let MenuEntrySpec::Submenu { entries, .. } = e {
+                for sub in entries {
+                    if let MenuEntrySpec::Item(it) = sub {
+                        assert!(
+                            it.enabled,
+                            "{} should be enabled in editable MD",
+                            it.native_id
+                        );
+                    }
+                }
+            }
+        }
+
+        // In Reading mode (`is_read_only: true`), all mutating Markdown submenu items disable.
+        let readonly = MenuSnapshot {
+            is_read_only: true,
+            ..editable
+        };
+        let ro_specs = build_menu_specs(&readonly);
+        let ro_edit = ro_specs.iter().find(|s| s.native_top == "Edit").unwrap();
+        for e in &ro_edit.entries {
+            if let MenuEntrySpec::Submenu { entries, .. } = e {
+                for sub in entries {
+                    if let MenuEntrySpec::Item(it) = sub {
+                        assert!(
+                            !it.enabled,
+                            "{} must be disabled in read-only mode",
+                            it.native_id
+                        );
+                    }
+                }
+            }
+        }
     }
 }

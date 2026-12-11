@@ -24,6 +24,7 @@ pub(super) fn leaf_display(
     inline_anchors: Vec<(BufferOffset, f32, El)>,
     glossary_ctx: Option<(&pica_markdown::GlossaryIndex, DocumentId, usize, &str, &str)>,
     custom_inline_ctx: Option<(&pica_markdown::CompiledSyntaxRules, &[Range<usize>])>,
+    inline_annotations: Option<&InlineRichAnnotations>,
     preedit: Option<&str>,
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
@@ -32,6 +33,8 @@ pub(super) fn leaf_display(
     let mut content = String::new();
     let mut spans = Vec::new();
     let mut strikes: Vec<(usize, usize, Option<Color>)> = Vec::new();
+    let mut baseline_offsets: Vec<(Range<usize>, f32)> = Vec::new();
+    let mut span_boxes: Vec<(Range<usize>, rune::SpanBox)> = Vec::new();
     let mut caret_at = None;
     let mut fallback_caret_after: Option<usize> = None;
     let mut fallback_caret_before: Option<usize> = None;
@@ -120,14 +123,21 @@ pub(super) fn leaf_display(
             continue;
         }
         let start = content.len();
-        let custom_hits = if crate::custom_syntax::run_supports_custom_inline(run.style)
+        let html_run_proj = inline_annotations
+            .filter(|ann| !ann.replacements.is_empty())
+            .and_then(|ann| RunProjection::build(&run.range, &run.text, start, &ann.replacements));
+        let custom_hits = if html_run_proj.is_none()
+            && crate::custom_syntax::run_supports_custom_inline(run.style)
             && let Some((compiled, protected)) = custom_inline_ctx
         {
             compiled.scan_inline(&run.text, run.range.start.get(), protected)
         } else {
             Vec::new()
         };
-        let custom_run_map = if !custom_hits.is_empty()
+        let custom_run_map = if let Some(proj) = &html_run_proj {
+            content.push_str(&proj.rendered_text);
+            None
+        } else if !custom_hits.is_empty()
             && let Some((compiled, _)) = custom_inline_ctx
         {
             let map = crate::custom_syntax::build_custom_inline_run_map(
@@ -216,6 +226,11 @@ pub(super) fn leaf_display(
             slot.end = Some(end);
         }
         let map_buf_offset = |off: BufferOffset, buf: &str| -> usize {
+            if let Some(proj) = &html_run_proj
+                && let Some(at) = proj.map_source_offset(off, buf)
+            {
+                return at;
+            }
             if let Some(map) = &custom_run_map
                 && let Some(at) = map.map_source_offset(off, buf)
             {
@@ -229,6 +244,9 @@ pub(super) fn leaf_display(
             at
         };
         let map_buf_range = |range: &Range<BufferOffset>, buf: &str| -> Option<Range<usize>> {
+            if let Some(proj) = &html_run_proj {
+                return proj.map_source_range(range, buf);
+            }
             if let Some(map) = &custom_run_map {
                 return map.map_source_range(range, buf);
             }
@@ -267,6 +285,41 @@ pub(super) fn leaf_display(
                     sp = sp.color(theme.muted);
                 }
                 spans.push(sp);
+            }
+            if is_live
+                && let Some(offset_pt) =
+                    baseline_offset_for_style(run.style, host_font_sz, host_line_px)
+            {
+                baseline_offsets.push((start..end, offset_pt));
+            }
+            if is_live
+                && let Some(ann) = inline_annotations
+                && !ann.styles.is_empty()
+            {
+                let host_color = if is_completed_task {
+                    theme.muted
+                } else {
+                    host_box.color
+                };
+                for st in &ann.styles {
+                    if st.range.end <= run.range.start || st.range.start >= run.range.end {
+                        continue;
+                    }
+                    if let Some(mapped) = map_buf_range(&st.range, &content) {
+                        apply_safe_html_style(
+                            st.kind,
+                            mapped,
+                            host_font_sz,
+                            host_line_px,
+                            host_color,
+                            theme,
+                            sheet,
+                            &mut spans,
+                            &mut baseline_offsets,
+                            &mut span_boxes,
+                        );
+                    }
+                }
             }
             if (run.style.contains(RunStyle::STRIKETHROUGH) || is_completed_task)
                 && !run.style.contains(RunStyle::SYNTAX)
@@ -443,6 +496,8 @@ pub(super) fn leaf_display(
         let len = preedit.map_or(0, str::len);
         shift_spans_and_strikes(&mut spans, &mut strikes, start, len);
         shift_highlights(&mut highlights, start, len);
+        shift_ranged_items(&mut baseline_offsets, start, len);
+        shift_ranged_items(&mut span_boxes, start, len);
         for (w_at, ..) in &mut inline_widgets {
             if *w_at > start {
                 *w_at += len;
@@ -468,6 +523,8 @@ pub(super) fn leaf_display(
         text: content,
         spans,
         strikes,
+        baseline_offsets,
+        span_boxes,
         caret_at,
         highlights,
         inline_widgets,
@@ -615,6 +672,7 @@ pub(super) fn leaf_element(
     window_key: Option<&str>,
     diag_target: (DocumentId, pica_editor::PaneId),
     code_copy: Option<(DocumentId, String, bool)>,
+    code_lang_picker: Option<(DocumentId, usize, String)>,
     source_start_line: Option<usize>,
     user_sans_family: Option<&str>,
 ) -> El {
@@ -622,6 +680,8 @@ pub(super) fn leaf_element(
         text: content,
         spans,
         strikes,
+        baseline_offsets,
+        span_boxes,
         caret_at,
         highlights,
         inline_widgets,
@@ -706,6 +766,12 @@ pub(super) fn leaf_element(
     if !cjk_punct_styles.is_empty() {
         element = element.span_styles(cjk_punct_styles);
     }
+    if !baseline_offsets.is_empty() {
+        element = element.span_baseline_offsets(baseline_offsets);
+    }
+    if !span_boxes.is_empty() {
+        element = element.span_boxes(span_boxes);
+    }
     // Preserve 1:1 visual alignment with line-number gutters for Live code blocks
     // and structured multi-line Source blocks (code, math, frontmatter, tables, HTML)
     // by scrolling horizontally, while prose paragraphs soft-wrap naturally.
@@ -760,6 +826,65 @@ pub(super) fn leaf_element(
             .filter(|s| !s.is_empty())
             .unwrap_or("code");
         let card_bg = cb.background.unwrap_or(theme.sunken);
+        let lang_widget = if let Some((doc_id, rel_off, cur_lang)) = code_lang_picker
+            && let Some(wkey) = window_key
+        {
+            let btn_key = format!("{key_prefix}code-lang-btn-b{block_index}-{}", leaf.index);
+            let anchor_cb = btn_key.clone();
+            let wkey_cb = wkey.to_owned();
+            let cur_lang_cb = cur_lang.clone();
+            let display_lang = if cur_lang.trim().is_empty() {
+                crate::i18n::tr("code.language_plain")
+            } else {
+                cur_lang
+            };
+            button_base(btn_key, crate::i18n::tr("code.change_language"), theme)
+                .preserve_focus_on_press(true)
+                .h(20.0)
+                .px(6.0)
+                .gap(4.0)
+                .items_center()
+                .radius(4.0)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    if let Some(w) = s.windows.get_mut(&wkey_cb) {
+                        let already_open = w
+                            .sub
+                            .code_lang_popover
+                            .as_ref()
+                            .is_some_and(|p| p.anchor_key == anchor_cb);
+                        if already_open {
+                            w.sub.code_lang_popover = None;
+                        } else {
+                            w.sub.code_lang_popover =
+                                Some(crate::workbench_host::CodeLanguagePopover {
+                                    doc_id,
+                                    block_index,
+                                    rel_offset: rel_off,
+                                    anchor_key: anchor_cb.clone(),
+                                    current_language: cur_lang_cb.clone(),
+                                    filter: rune::TextEdit::default(),
+                                });
+                            tx.focus("code-lang-filter-input", false);
+                        }
+                    }
+                })
+                .child(
+                    text(display_lang)
+                        .font(theme.mono_sm)
+                        .color(theme.muted)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text("▾")
+                        .font(theme.micro)
+                        .color(theme.muted.alpha(0.75))
+                        .a11y_hidden(),
+                )
+        } else {
+            text(lang_label.to_owned())
+                .font(theme.mono_sm)
+                .color(theme.muted)
+        };
         let mut header = row()
             .w_full()
             .px(cb.padding_x)
@@ -768,11 +893,7 @@ pub(super) fn leaf_element(
             .justify_between()
             .fill(card_bg)
             .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
-            .child(
-                text(lang_label.to_owned())
-                    .font(theme.mono_sm)
-                    .color(theme.muted),
-            );
+            .child(lang_widget);
         if content_line_count >= 10 {
             header = header.sticky_top(0.0).stuck_shadow(Shadow {
                 x: 0.0,
@@ -1160,8 +1281,10 @@ pub(super) fn run_span(
 /// (`view/leaves.rs`), interactive 2D GFM tables (`rich_islands/table.rs`), and
 /// rich definition popovers (`definitions.rs`).
 ///
-/// Returns `(span, strike_color)` where `strike_color` is `Some(color)` when
-/// the run should also register a Rune strikethrough range.
+/// Returns `(span, strike_color, baseline_offset)` where `strike_color` is
+/// `Some(color)` when the run should also register a Rune strikethrough range,
+/// and `baseline_offset` is `Some(points)` when the run should shift its
+/// vertical baseline (`^sup^` raised positive, `~sub~` lowered negative).
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub(crate) fn styled_run_span(
@@ -1175,7 +1298,7 @@ pub(crate) fn styled_run_span(
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
     is_live: bool,
-) -> (Span, Option<Color>) {
+) -> (Span, Option<Color>, Option<f32>) {
     let mut span = Span::new(range.start, range.end);
     let is_syntax = style.contains(RunStyle::SYNTAX);
 
@@ -1232,7 +1355,7 @@ pub(crate) fn styled_run_span(
     } else if (style.contains(RunStyle::SUPERSCRIPT) || style.contains(RunStyle::SUBSCRIPT))
         && !is_syntax
     {
-        span = span.size((host_size * 0.82).max(10.0));
+        span = span.size(script_font_size(host_size));
     }
     if style.contains(RunStyle::LINK) {
         let lk = sheet.link;
@@ -1276,5 +1399,10 @@ pub(crate) fn styled_run_span(
     if is_syntax {
         span = span.color(theme.muted);
     }
-    (span, strike)
+    let baseline = if is_live {
+        baseline_offset_for_style(style, host_size, host_lh)
+    } else {
+        None
+    };
+    (span, strike, baseline)
 }

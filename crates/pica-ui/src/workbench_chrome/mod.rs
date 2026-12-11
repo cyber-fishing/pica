@@ -103,11 +103,19 @@ pub(crate) fn menubar_section(
         let (can_undo, can_redo) = active_doc
             .and_then(|id| state.workspace.document(id))
             .map_or((false, false), |doc| (doc.can_undo(), doc.can_redo()));
+        let is_read_only = active_doc
+            .and_then(|id| {
+                let pid = window.active_pane_id(id)?;
+                state.workspace.document(id)?.pane(pid)
+            })
+            .is_some_and(|p| p.projection().is_read_only());
         let target = active_action_target(state, window_key);
         let snapshot = MenuSnapshot {
             open_menu: window.sub.open_menu.clone(),
+            open_submenu: window.sub.open_submenu.clone(),
             plugins: applied.plugins.clone(),
             target,
+            is_read_only,
             recents: window.sub.session_persistence.app_state.recents().to_vec(),
             can_undo,
             can_redo,
@@ -121,6 +129,7 @@ pub(crate) fn menubar_section(
         let keybindings = window.settings_panel.keybindings();
         let kit = theme.kit();
         let key_open = window_key.to_owned();
+        let key_sub = window_key.to_owned();
         let key_cmd = window_key.to_owned();
         row()
             .key("workbench-menubar-bar")
@@ -136,6 +145,11 @@ pub(crate) fn menubar_section(
                 move |s, open| {
                     if let Some(w) = s.windows.get_mut(&key_open) {
                         w.sub.open_menu = open;
+                    }
+                },
+                move |s, sub| {
+                    if let Some(w) = s.windows.get_mut(&key_sub) {
+                        w.sub.open_submenu = sub;
                     }
                 },
                 move |s, cmd, tx| dispatch_menu_command(s, &key_cmd, cmd, tx),

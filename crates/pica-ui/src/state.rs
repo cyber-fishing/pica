@@ -110,6 +110,7 @@ pub(crate) struct CachedDocMetadata {
     pub(crate) compiled_custom_syntax: std::rc::Rc<pica_markdown::CompiledSyntaxRules>,
     pub(crate) custom_blocks: std::rc::Rc<Vec<pica_markdown::CustomBlockMatch>>,
     pub(crate) protected_ranges: std::rc::Rc<Vec<Range<usize>>>,
+    pub(crate) html_details_blocks: std::rc::Rc<Vec<crate::view::HtmlDetailsBlock>>,
 }
 
 /// Maximum projected `BlockSnapshot` entries retained inside one virtualized
@@ -1869,6 +1870,19 @@ impl WindowViewMut<'_> {
             .sub
             .toggled_custom_blocks
             .retain(|(d, _)| *d != id);
+        self.window
+            .sub
+            .toggled_details_blocks
+            .retain(|(d, _)| *d != id);
+        if self
+            .window
+            .sub
+            .code_lang_popover
+            .as_ref()
+            .is_some_and(|p| p.doc_id == id)
+        {
+            self.window.sub.code_lang_popover = None;
+        }
         let last = WorkspacePane::is_last_pane(self.workspace, id);
         self.window.pane.detach_pane(self.workspace, id);
         if last {
@@ -1998,6 +2012,19 @@ impl WindowViewMut<'_> {
             .sub
             .toggled_custom_blocks
             .retain(|(d, _)| *d != id);
+        self.window
+            .sub
+            .toggled_details_blocks
+            .retain(|(d, _)| *d != id);
+        if self
+            .window
+            .sub
+            .code_lang_popover
+            .as_ref()
+            .is_some_and(|p| p.doc_id == id)
+        {
+            self.window.sub.code_lang_popover = None;
+        }
         let last = WorkspacePane::is_last_pane(self.workspace, id);
         self.window.pane.detach_pane(self.workspace, id);
         if last {
@@ -2279,44 +2306,85 @@ impl WindowViewMut<'_> {
     }
 
     /// Inserts or wraps the primary selection in a Markdown link template
-    /// (`[selected](|)` when text is selected, or `[|]()` when empty).
+    /// via `pica-editor::commands::insert_link_template`, respecting code blocks,
+    /// inline code, math, frontmatter, block markers, and existing links.
     pub fn insert_link_template(&mut self) -> bool {
         self.ime_cancel();
-        self.edit(|document, pane| {
-            let sel = pane.selections().primary();
-            let range = sel.range();
-            let text_len = document.text().end().get();
-            if range.end.get() > text_len {
-                return None;
-            }
-            let (edits, after) = if range.is_empty() {
-                (
-                    vec![pica_buffer::TextEdit::insert(range.start, "[]()")],
-                    SelectionSet::caret(BufferOffset::new(range.start.get() + 1)),
-                )
-            } else {
-                let caret_in_parens = BufferOffset::new(range.end.get() + 3);
-                (
-                    vec![
-                        pica_buffer::TextEdit::insert(range.start, "["),
-                        pica_buffer::TextEdit::insert(range.end, "]()"),
-                    ],
-                    SelectionSet::caret(caret_in_parens),
-                )
-            };
-            Some(
-                pica_buffer::Transaction::new(edits)
-                    .with_origin(pica_buffer::TransactionOrigin::User)
-                    .with_selection(after)
-                    .with_undo_policy(pica_buffer::UndoPolicy::Boundary),
-            )
-        })
+        self.edit(commands::insert_link_template)
     }
 
     /// Toggles the task list checkbox at `offset`.
     pub fn toggle_task_at(&mut self, offset: BufferOffset) -> bool {
         self.ime_cancel();
         self.edit(|document, pane| commands::toggle_task(document, pane, offset))
+    }
+
+    /// Toggles the task list checkbox on the line under the primary caret.
+    pub fn toggle_task_at_caret(&mut self) -> bool {
+        self.ime_cancel();
+        self.edit(commands::toggle_task_at_caret)
+    }
+
+    /// Toggles an unordered bullet list (`- `) on the current line or selection.
+    pub fn toggle_unordered_list(&mut self) -> bool {
+        self.ime_cancel();
+        self.edit(commands::toggle_unordered_list)
+    }
+
+    /// Toggles an ordered numbered list (`1. `) on the current line or selection.
+    pub fn toggle_ordered_list(&mut self) -> bool {
+        self.ime_cancel();
+        self.edit(commands::toggle_ordered_list)
+    }
+
+    /// Toggles a GFM task list (`- [ ] `) on the current line or selection.
+    pub fn toggle_task_list(&mut self) -> bool {
+        self.ime_cancel();
+        self.edit(commands::toggle_task_list)
+    }
+
+    /// Toggles a blockquote prefix (`> `) on the current line or selection.
+    pub fn toggle_blockquote(&mut self) -> bool {
+        self.ime_cancel();
+        self.edit(commands::toggle_blockquote)
+    }
+
+    /// Inserts a GFM table with `rows` body rows and `cols` columns at the caret.
+    pub fn insert_table(&mut self, rows: usize, cols: usize) -> bool {
+        self.ime_cancel();
+        self.edit(|document, pane| commands::insert_table(document, pane, rows, cols))
+    }
+
+    /// Inserts a fenced code block (optionally tagged with `language`) at the caret.
+    pub fn insert_code_block(&mut self, language: &str) -> bool {
+        self.ime_cancel();
+        self.edit(|document, pane| commands::insert_code_block(document, pane, language))
+    }
+
+    /// Inserts a display math block (`$$ ... $$`) at the caret.
+    pub fn insert_math_block(&mut self) -> bool {
+        self.ime_cancel();
+        self.edit(commands::insert_math_block)
+    }
+
+    /// Inserts a horizontal rule (`---`) at the caret.
+    pub fn insert_horizontal_rule(&mut self) -> bool {
+        self.ime_cancel();
+        self.edit(commands::insert_horizontal_rule)
+    }
+
+    /// Updates the fenced code block language info string at the primary caret.
+    pub fn set_code_block_language(&mut self, language: &str) -> bool {
+        self.ime_cancel();
+        self.edit(|document, pane| commands::set_code_block_language(document, pane, language))
+    }
+
+    /// Updates the fenced code block language info string for the fence containing `offset`.
+    pub fn set_code_block_language_at(&mut self, offset: BufferOffset, language: &str) -> bool {
+        self.ime_cancel();
+        self.edit(|document, pane| {
+            commands::set_code_block_language_at(document, pane, offset, language)
+        })
     }
 
     /// Whether the active pane is locked in read-only reading mode.

@@ -6,7 +6,7 @@
 //! text is inserted only by [`Ime::Commit`].
 
 use pica_editor::{Direction, commands::InlineFormat};
-use rune::{ClipboardContent, Ime, Key, KeyEvent, Tx};
+use rune::{ClipboardContent, Ime, Key, KeyEvent, PhysicalKeyCode, Tx};
 
 use crate::editor_motion::Motion;
 use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
@@ -262,63 +262,60 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         return handled;
     }
 
-    // Primary-modifier chords with Shift or Alt (Rune's `edit_command()` filters
-    // Shift/Alt on all keys except Shift+Z, so route formatting and link chords here).
+    // Primary-modifier chords with Shift or Alt, plus Mod+Enter task toggling.
+    // Rune's `edit_command()` filters Shift/Alt on all keys except Shift+Z, so
+    // route cross-platform heading, formatting, list, blockquote, and link chords here.
     let mac = cfg!(any(target_os = "macos", target_os = "ios"));
-    let chord_char = match &event.key {
-        Key::Command(ch) if !event.mods.logo => {
-            let wrong_primary = if mac { event.mods.ctrl } else { event.mods.cmd };
-            (!wrong_primary).then_some(ch.to_ascii_lowercase())
-        }
-        Key::Text(s)
-            if s.chars().count() == 1
-                && !event.mods.logo
-                && (if mac {
-                    event.mods.cmd && !event.mods.ctrl
-                } else {
-                    event.mods.ctrl && !event.mods.cmd
-                }) =>
-        {
-            s.chars().next().map(|c| c.to_ascii_lowercase())
-        }
-        _ => None,
-    };
-    if let Some(command) = chord_char {
-        let handled = match command {
-            'x' if event.mods.shift && !event.mods.alt => {
-                if tx.key_repeat() {
-                    true
-                } else {
-                    state.toggle_inline(InlineFormat::Strikethrough)
-                }
-            }
-            'h' if event.mods.shift && !event.mods.alt => {
-                if tx.key_repeat() {
-                    true
-                } else {
-                    state.toggle_inline(InlineFormat::Highlight)
-                }
-            }
-            'k' if event.mods.shift && !event.mods.alt => {
-                if tx.key_repeat() {
-                    true
-                } else {
-                    state.insert_link_template()
-                }
-            }
-            '0'..='6' if event.mods.alt && !event.mods.shift => {
-                if tx.key_repeat() {
-                    true
-                } else {
-                    let level = (command as u8).saturating_sub(b'0');
-                    state.set_heading_level(level)
-                }
-            }
-            _ => false,
+    let primary = is_primary_shortcut(event, mac);
+    let physical = tx.physical_key();
+    let key_base = tx.key_base();
+
+    if primary && !event.mods.alt && !event.mods.shift && matches!(event.key, Key::Enter) {
+        let handled = if tx.key_repeat() {
+            true
+        } else {
+            state.toggle_task_at_caret()
         };
         if handled {
             reveal_caret(tx);
             return true;
+        }
+    }
+
+    if let Some(level) = resolve_heading_shortcut(event, physical, key_base, mac) {
+        let handled = if tx.key_repeat() {
+            true
+        } else {
+            state.set_heading_level(level)
+        };
+        if handled {
+            reveal_caret(tx);
+            return true;
+        }
+    }
+
+    if primary && event.mods.shift && !event.mods.alt {
+        let shift_action = resolve_primary_shift_action(event, physical, key_base);
+        if let Some(action) = shift_action {
+            let handled = if tx.key_repeat() {
+                true
+            } else {
+                match action {
+                    PrimaryShiftAction::Strikethrough => {
+                        state.toggle_inline(InlineFormat::Strikethrough)
+                    }
+                    PrimaryShiftAction::Highlight => state.toggle_inline(InlineFormat::Highlight),
+                    PrimaryShiftAction::InsertLink => state.insert_link_template(),
+                    PrimaryShiftAction::OrderedList => state.toggle_ordered_list(),
+                    PrimaryShiftAction::UnorderedList => state.toggle_unordered_list(),
+                    PrimaryShiftAction::TaskList => state.toggle_task_list(),
+                    PrimaryShiftAction::Blockquote => state.toggle_blockquote(),
+                }
+            };
+            if handled {
+                reveal_caret(tx);
+                return true;
+            }
         }
     }
 
@@ -493,6 +490,136 @@ fn paste_window(state: &mut WindowViewMut<'_>, text: &str, tx: &mut Tx) {
 
 pub(crate) fn reveal_caret(tx: &mut Tx) {
     tx.scroll_into_view(crate::view::EDITOR_CARET);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrimaryShiftAction {
+    Strikethrough,
+    Highlight,
+    InsertLink,
+    OrderedList,
+    UnorderedList,
+    TaskList,
+    Blockquote,
+}
+
+/// Returns `true` when the platform primary shortcut modifier (`Cmd` on macOS/iOS,
+/// `Ctrl` on Windows/Linux) is held without the `logo` (Win/Super) modifier.
+///
+/// On Linux and Windows, Rune sets both `mods.ctrl` and `mods.cmd` on `Key::Command`
+/// chords, so non-macOS detection accepts `ctrl` without rejecting `cmd`.
+#[must_use]
+pub(crate) fn is_primary_shortcut(event: &KeyEvent, is_mac: bool) -> bool {
+    if event.mods.logo {
+        return false;
+    }
+    if is_mac {
+        event.mods.cmd && !event.mods.ctrl
+    } else {
+        event.mods.ctrl || (matches!(event.key, Key::Command(_)) && event.mods.cmd)
+    }
+}
+
+/// Resolves cross-platform heading shortcuts (`Mod+Alt+0..=6`) across macOS, Windows,
+/// and Linux while remaining immune to macOS Option-digit characters (`º¡™£¢∞§`),
+/// Windows `Ctrl+Alt` (AltGr) `Key::Text` symbol remapping (`²`, `³`), and non-Latin layouts.
+#[must_use]
+pub(crate) fn resolve_heading_shortcut(
+    event: &KeyEvent,
+    physical: Option<PhysicalKeyCode>,
+    key_base: Option<char>,
+    is_mac: bool,
+) -> Option<u8> {
+    if !is_primary_shortcut(event, is_mac) || !event.mods.alt || event.mods.shift {
+        return None;
+    }
+    if let Some(code) = physical {
+        let level = match code {
+            PhysicalKeyCode::Digit0 | PhysicalKeyCode::Numpad0 => Some(0),
+            PhysicalKeyCode::Digit1 | PhysicalKeyCode::Numpad1 => Some(1),
+            PhysicalKeyCode::Digit2 | PhysicalKeyCode::Numpad2 => Some(2),
+            PhysicalKeyCode::Digit3 | PhysicalKeyCode::Numpad3 => Some(3),
+            PhysicalKeyCode::Digit4 | PhysicalKeyCode::Numpad4 => Some(4),
+            PhysicalKeyCode::Digit5 | PhysicalKeyCode::Numpad5 => Some(5),
+            PhysicalKeyCode::Digit6 | PhysicalKeyCode::Numpad6 => Some(6),
+            _ => None,
+        };
+        if level.is_some() {
+            return level;
+        }
+    }
+    if let Some(ch @ '0'..='6') = key_base {
+        return Some((ch as u8) - b'0');
+    }
+    let ch = match &event.key {
+        Key::Command(c) => Some(*c),
+        Key::Text(s) if s.chars().count() == 1 => s.chars().next(),
+        _ => None,
+    }?;
+    match ch {
+        '0'..='6' => Some((ch as u8) - b'0'),
+        // macOS US Option+0..=6 non-ASCII fallbacks when backend omits physical_key/key_base.
+        'º' => Some(0),
+        '¡' => Some(1),
+        '™' | '²' => Some(2),
+        '£' | '³' => Some(3),
+        '¢' => Some(4),
+        '∞' => Some(5),
+        '§' => Some(6),
+        _ => None,
+    }
+}
+
+fn resolve_primary_shift_action(
+    event: &KeyEvent,
+    physical: Option<PhysicalKeyCode>,
+    key_base: Option<char>,
+) -> Option<PrimaryShiftAction> {
+    if let Some(code) = physical {
+        match code {
+            PhysicalKeyCode::KeyX => return Some(PrimaryShiftAction::Strikethrough),
+            PhysicalKeyCode::KeyH => return Some(PrimaryShiftAction::Highlight),
+            PhysicalKeyCode::KeyK => return Some(PrimaryShiftAction::InsertLink),
+            PhysicalKeyCode::Digit7 | PhysicalKeyCode::Numpad7 => {
+                return Some(PrimaryShiftAction::OrderedList);
+            }
+            PhysicalKeyCode::Digit8 | PhysicalKeyCode::Numpad8 => {
+                return Some(PrimaryShiftAction::UnorderedList);
+            }
+            PhysicalKeyCode::Digit9 | PhysicalKeyCode::Numpad9 => {
+                return Some(PrimaryShiftAction::TaskList);
+            }
+            PhysicalKeyCode::Period => return Some(PrimaryShiftAction::Blockquote),
+            _ => {}
+        }
+    }
+    if let Some(base) = key_base {
+        match base.to_ascii_lowercase() {
+            'x' => return Some(PrimaryShiftAction::Strikethrough),
+            'h' => return Some(PrimaryShiftAction::Highlight),
+            'k' => return Some(PrimaryShiftAction::InsertLink),
+            '7' => return Some(PrimaryShiftAction::OrderedList),
+            '8' => return Some(PrimaryShiftAction::UnorderedList),
+            '9' => return Some(PrimaryShiftAction::TaskList),
+            '.' => return Some(PrimaryShiftAction::Blockquote),
+            _ => {}
+        }
+    }
+    let ch = match &event.key {
+        Key::Command(c) => Some(c.to_ascii_lowercase()),
+        Key::Text(s) if s.chars().count() == 1 => s.chars().next().map(|c| c.to_ascii_lowercase()),
+        _ => None,
+    }?;
+    match ch {
+        'x' => Some(PrimaryShiftAction::Strikethrough),
+        'h' => Some(PrimaryShiftAction::Highlight),
+        'k' => Some(PrimaryShiftAction::InsertLink),
+        '7' | '&' => Some(PrimaryShiftAction::OrderedList),
+        '8' | '*' => Some(PrimaryShiftAction::UnorderedList),
+        '9' | '(' => Some(PrimaryShiftAction::TaskList),
+        '.' | '>' => Some(PrimaryShiftAction::Blockquote),
+        _ => None,
+    }
 }
 
 #[cfg(test)]

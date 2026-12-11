@@ -148,6 +148,7 @@ fn table_island_view_renders_accessible_grid_anchored_menu_and_preview_bars() {
                 app.applied.push(op);
             }),
             on_open_definition: None,
+            on_follow_link: None,
         };
         let table = table_island_view(
             &s.model,
@@ -236,6 +237,7 @@ fn table_cells_render_inline_math_in_headers_and_body_cells() {
             on_hover_op: Rc::new(|_, _, _| {}),
             on_apply_op: Rc::new(|_, _, _, _| {}),
             on_open_definition: None,
+            on_follow_link: None,
         };
         table_island_view_with_edit(
             &s.model,
@@ -249,6 +251,8 @@ fn table_cells_render_inline_math_in_headers_and_body_cells() {
                 store: &s.math,
                 scale: 2.0,
             }),
+            None,
+            None,
             None,
             None,
         )
@@ -388,4 +392,191 @@ fn navigate_table_vertical_blocked_in_raw_source_and_reading_while_live_fill_and
     doc.undo(Some(pane)).unwrap().unwrap();
     assert_eq!(doc.text().to_string(), ragged);
     assert_eq!(doc.revision(), rev_before);
+}
+
+#[test]
+fn table_rich_cells_support_br_multiline_links_images_sup_sub_math_display_and_selection() {
+    let md = concat!(
+        "| Multiline & Link | Media & Scripts | Math & Term |\n",
+        "| --- | --- | --- |\n",
+        "| Line 1<br>Line 2<br />Line 3 | ![](empty.png) and x^2^ H~2~O | $$E=mc^2$$ and [[term:Pica]] |\n",
+        "| [Pica Docs](https://pica.dev) | ![Chart](chart.png) | $a+b$ &mdash; ok |\n",
+    );
+    let (doc, _) = session(md);
+    let model = first_table_model(&doc);
+
+    // 1. `<br>` / `<br />` project to real `\n` while source Rope stays lossless.
+    assert_eq!(model.body[0][0], "Line 1\nLine 2\nLine 3");
+    assert!(doc.text().to_string().contains("<br>"));
+    assert!(doc.text().to_string().contains("<br />"));
+
+    // 2. Empty-alt and named images both populate `CellImageSpan`.
+    assert_eq!(model.body_images[0][1].len(), 1);
+    assert_eq!(model.body_images[0][1][0].destination, "empty.png");
+    assert_eq!(model.body_images[1][1].len(), 1);
+    assert_eq!(model.body_images[1][1][0].destination, "chart.png");
+    assert_eq!(model.body_images[1][1][0].alt, "Chart");
+
+    // 3. Superscript, subscript, link destination, entity decode, and math display mode preserved.
+    assert!(
+        model.body_spans[0][1]
+            .iter()
+            .any(|s| s.style.contains(RunStyle::SUPERSCRIPT))
+    );
+    assert!(
+        model.body_spans[0][1]
+            .iter()
+            .any(|s| s.style.contains(RunStyle::SUBSCRIPT))
+    );
+    assert!(
+        model.body_spans[1][0]
+            .iter()
+            .any(|s| s.link.as_deref() == Some("https://pica.dev"))
+    );
+    assert_eq!(model.body_math[0][2].len(), 1);
+    assert!(model.body_math[0][2][0].display);
+    assert_eq!(model.body_math[1][2].len(), 1);
+    assert!(!model.body_math[1][2][0].display);
+    assert!(model.body[1][2].contains('—'));
+
+    // 4. Headless Rune render: verify `role="img"`, glossary popover trigger,
+    //    `Cmd/Ctrl+Click` link navigation, and cross-table selection highlight!
+    let glossary = pica_markdown::GlossaryIndex::extract(doc.syntax(), doc.text(), &[]);
+    let full_selection = BufferOffset::ZERO..doc.text().end();
+
+    struct App {
+        model: TableModel,
+        menu: TableMenuState,
+        glossary: pica_markdown::GlossaryIndex,
+        selection: Option<Range<BufferOffset>>,
+        clicked_cells: Vec<(usize, usize)>,
+        followed_links: Vec<String>,
+        opened_defs: usize,
+    }
+    fn view(s: &App, _cx: &mut Cx<App>) -> El {
+        let callbacks = TableCallbacks::<App> {
+            on_cell_click: Rc::new(|app, _, r, c, _| app.clicked_cells.push((r, c))),
+            on_toggle_menu: Rc::new(|_, _, _, _| {}),
+            on_close_menu: Rc::new(|_, _| {}),
+            on_hover_op: Rc::new(|_, _, _| {}),
+            on_apply_op: Rc::new(|_, _, _, _| {}),
+            on_open_definition: Some(Rc::new(|app, _, _| app.opened_defs += 1)),
+            on_follow_link: Some(Rc::new(|app, dest, _| {
+                app.followed_links.push(dest.to_owned());
+            })),
+        };
+        table_island_view_with_edit(
+            &s.model,
+            &s.menu,
+            WorkbenchTheme::new(false),
+            callbacks,
+            None,
+            false,
+            None,
+            None,
+            None,
+            Some(&s.glossary),
+            None,
+            s.selection.as_ref(),
+        )
+    }
+
+    let table_key = model.element_key();
+    let mut rt = Runtime::new(
+        App {
+            model,
+            menu: TableMenuState::new(),
+            glossary,
+            selection: Some(full_selection),
+            clicked_cells: Vec::new(),
+            followed_links: Vec::new(),
+            opened_defs: 0,
+        },
+        view,
+        (900.0, 640.0),
+        Env::new(false, 1.0),
+    );
+    rt.frame(0.0);
+
+    let els = rt.elements();
+    // Cross-table selection marks inactive cells as selected (`item_selected`).
+    let selected_cells = els
+        .iter()
+        .filter(|e| (e.role == "cell" || e.role == "columnheader") && e.item_selected)
+        .count();
+    assert_eq!(
+        selected_cells, 9,
+        "all 9 header+body cells should be selected"
+    );
+
+    // Empty-alt image and named image mount visible non-blank `role="img"` elements.
+    let imgs: Vec<_> = els
+        .iter()
+        .filter(|e| e.role == "img" && e.rect[2] > 10.0 && e.rect[3] > 10.0)
+        .collect();
+    assert_eq!(
+        imgs.len(),
+        2,
+        "both empty-alt and named table images must render non-blank"
+    );
+
+    // Multiline `<br>` cell is taller than a single-line cell.
+    let multi_rect = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&format!("{table_key}-r1-c0")))
+        .expect("multiline cell")
+        .rect;
+    let single_rect = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some(&format!("{table_key}-r2-c0")))
+        .expect("single-line cell")
+        .rect;
+    assert!(
+        multi_rect[3] > single_rect[3] + 16.0,
+        "3-line <br> cell ({}) must be taller than 1-line cell ({})",
+        multi_rect[3],
+        single_rect[3]
+    );
+
+    // Click `[[term:Pica]]` glossary trigger -> opens popover callback.
+    let term_key = els
+        .iter()
+        .find_map(|e| {
+            e.key
+                .as_ref()
+                .filter(|k| k.starts_with("glossary-term-"))
+                .cloned()
+        })
+        .expect("table glossary term chip");
+    rt.click(&term_key);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.opened_defs, 1);
+
+    // Clear selection and test `Cmd/Ctrl+Click` on non-active link cell `(2, 0)`.
+    rt.state.selection = None;
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    let link_cell_key = format!("{table_key}-r2-c0");
+    let link_rect = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(link_cell_key.as_str()))
+        .expect("link cell")
+        .rect;
+    let (cx, cy) = (
+        link_rect[0] + link_rect[2] * 0.5,
+        link_rect[1] + link_rect[3] * 0.5,
+    );
+    rt.physical_input(rune::PhysicalInput::Modifiers(
+        crate::test_support::platform_primary_mods(),
+    ));
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    rt.physical_input(rune::PhysicalInput::Modifiers(rune::Mods::default()));
+    assert_eq!(rt.state.followed_links, vec!["https://pica.dev".to_owned()]);
+    assert!(
+        rt.state.clicked_cells.is_empty(),
+        "Mod+Click on link cell must open link without entering cell edit mode"
+    );
 }

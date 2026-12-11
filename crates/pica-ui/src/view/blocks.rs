@@ -47,7 +47,16 @@ pub(super) fn render_semantic_block(
                 .toggled_custom_blocks
                 .contains(&(doc_id, custom_match.start_block_index));
             let is_collapsed = default_collapsed ^ toggled;
-            let card = crate::custom_syntax::render_custom_block_card::<WorkbenchState>(
+            let math_ctx = ctx
+                .math_enabled
+                .then_some((&ctx.host.app.islands.math, ctx.scale));
+            let follow_link_cb: crate::custom_syntax::FollowLinkCallback<WorkbenchState> = Rc::new(
+                move |s: &mut WorkbenchState, dest: &str, tx: &mut rune::Tx| {
+                    use crate::state::WindowHost as _;
+                    s.follow_link(dest, tx);
+                },
+            );
+            let card = crate::custom_syntax::render_custom_block_card_rich::<WorkbenchState>(
                 format!(
                     "{}custom-syntax-card-{}",
                     ctx.key_prefix, custom_match.start_block_index
@@ -59,6 +68,8 @@ pub(super) fn render_semantic_block(
                 ctx.avail_width,
                 theme,
                 &ctx.sheet,
+                math_ctx,
+                Some(follow_link_cb),
                 move |s, blk_idx, _| {
                     if let Some(w) = s.windows.get_mut(&wkey_tog) {
                         let pair = (doc_id, blk_idx);
@@ -76,6 +87,76 @@ pub(super) fn render_semantic_block(
                 },
             );
             return col().key(root_block_key).w_full().min_w(0.0).child(card);
+        }
+    }
+
+    // Native collapsible `<details>` / `<summary>` rendering when `safe_inline_html` is enabled.
+    let mut inside_expanded_details = false;
+    if is_live
+        && let Some(details) = ctx
+            .html_details_blocks
+            .iter()
+            .find(|d| block.index >= d.start_block_index && block.index <= d.end_block_index)
+    {
+        let root_block_key = format!("{}{}", ctx.key_prefix, block_key(ctx.id, block.index));
+        let toggled = ctx
+            .state
+            .window
+            .sub
+            .toggled_details_blocks
+            .contains(&(ctx.id, details.start_block_index));
+        let expanded = details.default_open ^ toggled;
+
+        if !details.is_multi_block() {
+            let full_range = BufferOffset::new(details.byte_range.start)
+                ..BufferOffset::new(details.byte_range.end);
+            let revealed = !ctx.policy.is_read_only()
+                && (range_touches_reveal(&full_range, ctx.reveal)
+                    || (ctx.caret_buffer >= full_range.start && ctx.caret_buffer < full_range.end));
+            if !revealed {
+                let card = render_html_details_card(ctx, details, expanded);
+                return col()
+                    .key(root_block_key)
+                    .w_full()
+                    .min_w(0.0)
+                    .py(4.0)
+                    .child(card);
+            }
+        } else if block.index == details.start_block_index {
+            let open_range = BufferOffset::new(details.opener_byte_range.start)
+                ..BufferOffset::new(details.opener_byte_range.end);
+            let revealed = !ctx.policy.is_read_only()
+                && (range_touches_reveal(&open_range, ctx.reveal)
+                    || (ctx.caret_buffer >= open_range.start && ctx.caret_buffer < open_range.end));
+            if !revealed {
+                let card = render_html_details_card(ctx, details, expanded);
+                return col()
+                    .key(root_block_key)
+                    .w_full()
+                    .min_w(0.0)
+                    .pt(4.0)
+                    .pb(if expanded { 2.0 } else { 4.0 })
+                    .child(card);
+            }
+        } else if block.index == details.end_block_index {
+            let close_range = BufferOffset::new(details.closer_byte_range.start)
+                ..BufferOffset::new(details.closer_byte_range.end);
+            let revealed = !ctx.policy.is_read_only()
+                && (range_touches_reveal(&close_range, ctx.reveal)
+                    || (ctx.caret_buffer >= close_range.start
+                        && ctx.caret_buffer < close_range.end));
+            if !revealed {
+                return el().key(root_block_key).w_full().h(0.0).no_scroll_anchor();
+            }
+        } else {
+            let interior_revealed = !ctx.policy.is_read_only()
+                && (range_touches_reveal(&block.range, ctx.reveal)
+                    || (ctx.caret_buffer >= block.range.start
+                        && ctx.caret_buffer < block.range.end));
+            if !expanded && !interior_revealed {
+                return el().key(root_block_key).w_full().h(0.0).no_scroll_anchor();
+            }
+            inside_expanded_details = true;
         }
     }
 
@@ -294,6 +375,17 @@ pub(super) fn render_semantic_block(
             continue;
         }
 
+        // Collapse completely folded LinkReferenceDefinition and HTML comment blocks
+        // when unrevealed/Reading so they leave zero ghost gap or empty padding.
+        if is_live
+            && !leaf_revealed
+            && matches!(leaf.kind, LeafKind::Definition | LeafKind::HtmlBlock)
+            && leaf.runs.is_empty()
+        {
+            prev_buf_end = leaf_upper;
+            continue;
+        }
+
         // In Read-Only (`Reading`) mode, collapse single BlankLines separators so
         // `paragraph.margin_bottom` sets a crisp book rhythm without adding a full
         // empty line between paragraphs.
@@ -343,6 +435,7 @@ pub(super) fn render_semantic_block(
                 hr_el,
                 theme,
                 &ctx.sheet,
+                ctx.glossary,
                 is_live,
                 skip_outermost_container,
             ));
@@ -468,6 +561,7 @@ pub(super) fn render_semantic_block(
                 math_el,
                 theme,
                 &ctx.sheet,
+                ctx.glossary,
                 is_live,
                 skip_outermost_container,
             ));
@@ -544,6 +638,7 @@ pub(super) fn render_semantic_block(
                 diagram,
                 theme,
                 &ctx.sheet,
+                ctx.glossary,
                 is_live,
                 skip_outermost_container,
             ));
@@ -552,17 +647,21 @@ pub(super) fn render_semantic_block(
         }
 
         // Live Interactive 2D GFM Table (`TableModel` + anchored `TableMenuState`).
-        // Stays a crisp 2D grid even while actively editing inside a single cell!
+        // Stays a crisp 2D grid while editing inside a single cell OR when a range
+        // selection (`Cmd/Ctrl+A`, cross-table drag) spans across cells!
         if is_live
             && matches!(leaf.kind, LeafKind::Table)
             && let Some(table_view) = TableView::at(ctx.document.syntax(), leaf.content_range.start)
         {
             let active_cell_edit = if leaf_revealed {
-                build_active_table_cell(ctx, leaf, &table_view)
+                build_active_table_cell(ctx, block.index, leaf, &table_view)
             } else {
                 None
             };
-            if !leaf_revealed || active_cell_edit.is_some() {
+            let has_cross_table_selection = !ctx.selection_buffer.is_empty()
+                && ctx.selection_buffer.start < leaf.range.end
+                && ctx.selection_buffer.end > leaf.range.start;
+            if !leaf_revealed || active_cell_edit.is_some() || has_cross_table_selection {
                 if active_cell_edit.is_some() {
                     *caret_rendered = true;
                 }
@@ -578,6 +677,7 @@ pub(super) fn render_semantic_block(
                     .collect();
                 let model = TableModel::from_table(
                     ctx.document.text(),
+                    ctx.document.syntax(),
                     &table_view,
                     &proj_runs,
                     ctx.document.revision(),
@@ -589,6 +689,14 @@ pub(super) fn render_semantic_block(
                             store: &ctx.host.app.islands.math,
                             scale: ctx.scale,
                         });
+                let table_media =
+                    ctx.note_media_enabled
+                        .then_some(crate::rich_islands::TableMediaContext {
+                            store: &ctx.host.app.islands.media,
+                            doc_rel: ctx.doc_rel,
+                        });
+                let table_selection =
+                    (!ctx.selection_buffer.is_empty()).then_some(&ctx.selection_buffer);
                 let table_el = table_island_view_with_edit(
                     &model,
                     &ctx.state.window.sub.table_menu,
@@ -598,9 +706,17 @@ pub(super) fn render_semantic_block(
                     ctx.table_ops_enabled,
                     active_cell_edit.as_ref(),
                     table_math,
+                    table_media,
                     Some(ctx.glossary),
                     Some(&ctx.sheet),
+                    table_selection,
                 );
+                if active_cell_edit.is_some()
+                    && ctx.math_enabled
+                    && let Some(ref mut ov) = overlays
+                {
+                    mount_live_math_edit_previews(ctx, block.index, leaf, ov);
+                }
                 block_element = block_element.child(wrap_containers(
                     block.index,
                     block.range.start,
@@ -608,6 +724,7 @@ pub(super) fn render_semantic_block(
                     table_el,
                     theme,
                     &ctx.sheet,
+                    ctx.glossary,
                     is_live,
                     skip_outermost_container,
                 ));
@@ -824,6 +941,29 @@ pub(super) fn render_semantic_block(
             && !ctx.compiled_custom_syntax.inline_rules().is_empty())
         .then_some((ctx.compiled_custom_syntax, ctx.protected_ranges));
 
+        let inline_annotations = if is_live
+            && !matches!(
+                leaf.kind,
+                LeafKind::CodeBlock { .. }
+                    | LeafKind::MathBlock
+                    | LeafKind::Frontmatter
+                    | LeafKind::HtmlBlock
+                    | LeafKind::Table
+                    | LeafKind::Blank
+            ) {
+            let ann = collect_inline_rich_annotations(
+                ctx.document.syntax(),
+                ctx.document.text(),
+                block.index,
+                &leaf.range,
+                ctx.reveal,
+                ctx.policy.is_read_only(),
+            );
+            (!ann.is_empty()).then_some(ann)
+        } else {
+            None
+        };
+
         let display = leaf_display(
             leaf,
             caret_here.then_some(ctx.caret_buffer),
@@ -838,6 +978,7 @@ pub(super) fn render_semantic_block(
             inline_anchors,
             glossary_for_leaf,
             custom_inline_for_leaf,
+            inline_annotations.as_ref(),
             ctx.preedit,
             theme,
             &ctx.sheet,
@@ -916,6 +1057,20 @@ pub(super) fn render_semantic_block(
             } else {
                 None
             };
+            let code_lang_picker = if is_live
+                && !ctx.policy.is_read_only()
+                && let LeafKind::CodeBlock { language } = &leaf.kind
+                && is_fenced_code_leaf(ctx.document, block.index, leaf)
+            {
+                let rel_off = leaf
+                    .content_range
+                    .start
+                    .get()
+                    .saturating_sub(block.range.start.get());
+                Some((ctx.id, rel_off, language.clone().unwrap_or_default()))
+            } else {
+                None
+            };
             let source_start_line = (!is_live)
                 .then(|| ctx.document.text().offset_to_point(leaf.range.start).row as usize + 1);
             let mut base = leaf_element(
@@ -934,6 +1089,7 @@ pub(super) fn render_semantic_block(
                 Some(ctx.window_key),
                 (ctx.id, ctx.pane_id),
                 code_copy_info,
+                code_lang_picker,
                 source_start_line,
                 ctx.typography.font_family.as_deref(),
             );
@@ -1069,6 +1225,7 @@ pub(super) fn render_semantic_block(
             rendered_leaf,
             theme,
             &ctx.sheet,
+            ctx.glossary,
             is_live,
             skip_outermost_container,
         );
@@ -1080,6 +1237,18 @@ pub(super) fn render_semantic_block(
         }
         block_element = block_element.child(leaf_node);
         prev_buf_end = leaf_upper;
+    }
+
+    let all_hidden_folded = is_live
+        && !block.leaves.is_empty()
+        && block.leaves.iter().all(|l| {
+            matches!(l.kind, LeafKind::Definition | LeafKind::HtmlBlock)
+                && l.runs.is_empty()
+                && !(!ctx.policy.is_read_only()
+                    && leaf_touches_reveal(&l.range, ctx.document.text(), ctx.reveal))
+        });
+    if all_hidden_folded && block_level_hunks.is_empty() {
+        return el().key(root_block_key).w_full().h(0.0).no_scroll_anchor();
     }
 
     let mut outer_box = block
@@ -1160,6 +1329,14 @@ pub(super) fn render_semantic_block(
     } else {
         0.0
     };
+    if inside_expanded_details {
+        block_element = col()
+            .w_full()
+            .min_w(0.0)
+            .pl(14.0)
+            .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.6))
+            .child(block_element);
+    }
     let block_root = if mt > 0.0 || mb > 0.0 || !block_level_hunks.is_empty() {
         col()
             .key(root_block_key)
@@ -1602,6 +1779,7 @@ pub(crate) fn commit_image_width_resize(
 /// while editing text directly inside `DocumentSession`.
 pub(super) fn build_active_table_cell(
     ctx: &BlockRenderCtx<'_>,
+    block_index: usize,
     leaf: &LeafSnapshot,
     table_view: &TableView,
 ) -> Option<ActiveCellDisplay> {
@@ -1616,10 +1794,56 @@ pub(super) fn build_active_table_cell(
         return None;
     }
     let cell_range = table_view.cell_range(cell.0, cell.1)?;
+    let cell_font = if cell.0 == 0 {
+        ctx.sheet.table_header_font
+    } else {
+        ctx.sheet.table_body_font
+    };
+    let anchor_h = cell_font.size.max(1.0);
+
+    // Stamp zero-width anchors for revealed `$math$` spans inside this active table cell
+    // so `mount_live_math_edit_previews` floats a live preview right below the formula.
+    let mut pending_math_anchors: Vec<(BufferOffset, Option<El>)> = if ctx.math_enabled {
+        let raw_runs: Vec<pica_editor::Run> = leaf
+            .runs
+            .iter()
+            .map(|r| pica_editor::Run {
+                range: r.range.clone(),
+                style: r.style,
+                class: r.class,
+                link: r.link.clone(),
+            })
+            .collect();
+        inline_math_spans(ctx.document.text(), &raw_runs)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(span_idx, sp)| {
+                if sp.range.end <= cell_range.start || sp.range.start >= cell_range.end {
+                    return None;
+                }
+                if ctx.policy.is_read_only() || !range_touches_reveal(&sp.range, ctx.reveal) {
+                    return None;
+                }
+                let anchor_key = format!(
+                    "{}math-inline-anchor-b{block_index}-l{}-s{span_idx}",
+                    ctx.key_prefix, leaf.index
+                );
+                Some((
+                    sp.range.start.max(cell_range.start),
+                    Some(el().key(anchor_key).size(0.0, anchor_h).a11y_hidden()),
+                ))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let mut content = String::new();
     let mut spans = Vec::new();
     let mut strikes = Vec::new();
+    let mut baseline_offsets = Vec::new();
+    let mut span_boxes = Vec::new();
+    let mut inline_anchors: Vec<(usize, f32, El)> = Vec::new();
     let mut highlights = Vec::new();
     let mut caret_at = None;
     let mut fallback_after: Option<usize> = None;
@@ -1637,6 +1861,19 @@ pub(super) fn build_active_table_cell(
         let start = content.len();
         content.push_str(slice);
         let end = content.len();
+        for (anchor_off, slot) in &mut pending_math_anchors {
+            if *anchor_off >= ov_start
+                && *anchor_off <= ov_end
+                && let Some(anchor_el) = slot.take()
+            {
+                let delta = (anchor_off.get() - ov_start.get()).min(end - start);
+                let mut at = start + delta;
+                while at > start && !content.is_char_boundary(at) {
+                    at -= 1;
+                }
+                inline_anchors.push((at, anchor_h, anchor_el));
+            }
+        }
         if end > start {
             spans.push(run_span(
                 run,
@@ -1646,6 +1883,11 @@ pub(super) fn build_active_table_cell(
                 &ctx.sheet,
                 ctx.is_live,
             ));
+            if let Some(off) =
+                baseline_offset_for_style(run.style, cell_font.size, cell_font.line_px())
+            {
+                baseline_offsets.push((start..end, off));
+            }
             if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX)
             {
                 strikes.push((start, end, Some(ctx.theme.muted)));
@@ -1708,11 +1950,19 @@ pub(super) fn build_active_table_cell(
         && let Some(text_pre) = ctx.preedit
         && !text_pre.is_empty()
     {
+        let pre_len = text_pre.len();
         content.insert_str(at, text_pre);
-        shift_spans_and_strikes(&mut spans, &mut strikes, at, text_pre.len());
-        shift_highlights(&mut highlights, at, text_pre.len());
+        shift_spans_and_strikes(&mut spans, &mut strikes, at, pre_len);
+        shift_highlights(&mut highlights, at, pre_len);
+        shift_ranged_items(&mut baseline_offsets, at, pre_len);
+        shift_ranged_items(&mut span_boxes, at, pre_len);
+        for (a_at, ..) in &mut inline_anchors {
+            if *a_at > at {
+                *a_at += pre_len;
+            }
+        }
         spans.push(
-            Span::new(at, at + text_pre.len())
+            Span::new(at, at + pre_len)
                 .color(ctx.theme.preedit)
                 .underline(ctx.theme.preedit),
         );
@@ -1723,6 +1973,9 @@ pub(super) fn build_active_table_cell(
         text: content,
         spans,
         strikes,
+        baseline_offsets,
+        span_boxes,
+        inline_anchors,
         caret_at,
         highlights,
         caret: ctx.caret.clone(),
@@ -1912,7 +2165,176 @@ pub(super) fn extract_code_body_text(
         }
         return content.trim_end_matches(['\r', '\n']).to_owned();
     }
+    let mut from_runs = String::new();
+    for run in &leaf.runs {
+        if run.style.contains(RunStyle::CODE) && !run.style.contains(RunStyle::SYNTAX) {
+            from_runs.push_str(&run.text);
+        }
+    }
+    if !from_runs.is_empty() {
+        return from_runs.trim_end_matches(['\r', '\n']).to_owned();
+    }
     extract_fenced_code_body_with_start(document.text(), &leaf.content_range).0
+}
+
+/// Returns `true` when `leaf` represents a `SyntaxKind::FencedCodeBlock` (as opposed to
+/// a 4-space `IndentedCodeBlock`), checking both top-level and nested container blocks.
+fn is_fenced_code_leaf(
+    document: &pica_editor::DocumentSession,
+    block_index: usize,
+    leaf: &LeafSnapshot,
+) -> bool {
+    let Some(block_node) = document.syntax().top_level_block(block_index) else {
+        return false;
+    };
+    let mut stack = vec![block_node];
+    while let Some(node) = stack.pop() {
+        let range = node.range();
+        if range.end <= leaf.content_range.start || range.start >= leaf.content_range.end {
+            continue;
+        }
+        match node.kind() {
+            pica_markdown::SyntaxKind::FencedCodeBlock => return true,
+            pica_markdown::SyntaxKind::IndentedCodeBlock => return false,
+            _ => {
+                for child in node.child_nodes() {
+                    stack.push(child);
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Renders one collapsible `<details>` / `<summary>` card when `safe_inline_html` is enabled.
+fn render_html_details_card(
+    ctx: &BlockRenderCtx<'_>,
+    details: &HtmlDetailsBlock,
+    expanded: bool,
+) -> El {
+    let theme = ctx.theme;
+    let doc_id = ctx.id;
+    let start_idx = details.start_block_index;
+    let wkey_tog = ctx.window_key.to_owned();
+    let wkey_edit = ctx.window_key.to_owned();
+    let edit_offset = BufferOffset::new(details.opener_byte_range.start);
+    let summary_text = if details.summary.trim().is_empty() {
+        crate::i18n::tr("editor.details_default_summary")
+    } else {
+        details.summary.clone()
+    };
+    let chevron = if expanded { "▾" } else { "▸" };
+    let toggle_btn = button_base(
+        format!("{}html-details-toggle-{start_idx}", ctx.key_prefix),
+        summary_text.clone(),
+        theme,
+    )
+    .grow(1.0)
+    .min_w(0.0)
+    .items_center()
+    .gap(8.0)
+    .on_press_tx(move |s: &mut WorkbenchState, _| {
+        if let Some(w) = s.windows.get_mut(&wkey_tog) {
+            let pair = (doc_id, start_idx);
+            if !w.sub.toggled_details_blocks.remove(&pair) {
+                w.sub.toggled_details_blocks.insert(pair);
+            }
+        }
+    })
+    .child(
+        text(chevron)
+            .shrink_by(0.0)
+            .font(theme.label_sm)
+            .color(theme.accent)
+            .a11y_hidden(),
+    )
+    .child(
+        text(summary_text)
+            .grow(1.0)
+            .min_w(0.0)
+            .font(
+                TextStyle::new(ctx.sheet.paragraph.font.size, 600.0).lh(ctx
+                    .sheet
+                    .paragraph
+                    .font
+                    .line_px()),
+            )
+            .color(theme.ink)
+            .wrap_anywhere(),
+    );
+
+    let mut header = row()
+        .w_full()
+        .min_w(0.0)
+        .items_center()
+        .gap(8.0)
+        .child(toggle_btn);
+    if !ctx.policy.is_read_only() {
+        let edit_label = crate::i18n::tr("custom_syntax.edit_block_source");
+        header = header.child(
+            button_base(
+                format!("{}html-details-edit-{start_idx}", ctx.key_prefix),
+                edit_label.clone(),
+                theme,
+            )
+            .shrink_by(0.0)
+            .px(6.0)
+            .py(2.0)
+            .radius(4.0)
+            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                use crate::state::WindowHost as _;
+                let _ = s.route(&wkey_edit, |w| {
+                    w.select_buffer_range(edit_offset..edit_offset, false);
+                });
+                tx.focus(EDITOR_KEY, false);
+            })
+            .child(text(edit_label).font(theme.micro).color(theme.muted)),
+        );
+    }
+
+    let mut card = col()
+        .key(format!("{}html-details-card-{start_idx}", ctx.key_prefix))
+        .w_full()
+        .min_w(0.0)
+        .px(12.0)
+        .py(8.0)
+        .gap(8.0)
+        .radius(8.0)
+        .fill(theme.sunken.alpha(if theme.dark { 0.55 } else { 0.65 }))
+        .border(1.0, theme.rule.alpha(0.7))
+        .child(header);
+
+    if expanded && !details.inline_body.trim().is_empty() {
+        let math_ctx = ctx
+            .math_enabled
+            .then_some((&ctx.host.app.islands.math, ctx.scale));
+        let follow_link_cb: crate::custom_syntax::FollowLinkCallback<WorkbenchState> = Rc::new(
+            move |s: &mut WorkbenchState, dest: &str, tx: &mut rune::Tx| {
+                use crate::state::WindowHost as _;
+                s.follow_link(dest, tx);
+            },
+        );
+        card = card.child(
+            col()
+                .key(format!("{}html-details-body-{start_idx}", ctx.key_prefix))
+                .w_full()
+                .min_w(0.0)
+                .pt(2.0)
+                .child(crate::custom_syntax::render_markdown_snippet::<
+                    WorkbenchState,
+                >(
+                    &details.inline_body,
+                    Some(ctx.compiled_custom_syntax),
+                    ctx.sheet.paragraph.font,
+                    ctx.sheet.paragraph.color,
+                    theme,
+                    &ctx.sheet,
+                    math_ctx,
+                    Some(follow_link_cb),
+                )),
+        );
+    }
+    card
 }
 
 pub(super) fn extract_fenced_code_body_with_start(
@@ -2058,21 +2480,36 @@ pub(super) fn mount_live_math_edit_previews(
         if trimmed.is_empty() {
             continue;
         }
-        let content = if let Some((_, _, _, img_el)) = inline_math_box_sized_mode(
-            &ctx.host.app.islands.math,
-            trimmed,
-            sp.display,
-            math_size,
-            math_color,
-            ctx.scale,
-            true,
-        ) {
-            row().items_center().child(img_el)
+        let max_pill_w = ctx.avail_width.clamp(120.0, 460.0);
+        let (content, pill_min_w, pill_min_h) = if let Some((w, h, _, img_el)) =
+            inline_math_box_sized_mode(
+                &ctx.host.app.islands.math,
+                trimmed,
+                sp.display,
+                math_size,
+                math_color,
+                ctx.scale,
+                true,
+            ) {
+            (
+                row()
+                    .w(w)
+                    .h(h)
+                    .shrink_by(0.0)
+                    .items_center()
+                    .child(img_el.shrink_by(0.0)),
+                (w + 16.0).min(max_pill_w),
+                h + 10.0,
+            )
         } else {
-            row()
-                .gap(4.0)
-                .items_center()
-                .child(text("LaTeX …").font(theme.mono_sm).color(theme.muted))
+            (
+                row()
+                    .gap(4.0)
+                    .items_center()
+                    .child(text("LaTeX …").font(theme.mono_sm).color(theme.muted)),
+                76.0,
+                26.0,
+            )
         };
         let key = format!(
             "{}math-live-preview-b{block_index}-l{}-s{span_idx}",
@@ -2084,7 +2521,9 @@ pub(super) fn mount_live_math_edit_previews(
         );
         let pill = row()
             .key(key)
-            .max_w(ctx.avail_width.min(460.0))
+            .min_w(pill_min_w)
+            .max_w(max_pill_w)
+            .min_h(pill_min_h)
             .px(8.0)
             .py(5.0)
             .items_center()
@@ -2137,6 +2576,7 @@ pub(super) fn wrap_containers(
     inner: El,
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
+    glossary: &pica_markdown::GlossaryIndex,
     is_live: bool,
     skip_outermost_container: bool,
 ) -> El {
@@ -2262,17 +2702,49 @@ pub(super) fn wrap_containers(
                 };
                 out = col().w_full().min_w(0.0).pl(indent_px).child(out);
             }
-            Container::Footnote { first: true, .. } => {
-                // `pica-editor` keeps `[^id]:` editable inside the leaf text;
-                // frame the footnote definition with a quiet left hairline instead
-                // of rendering a duplicate `[^id]` label beside `[^id]:`.
+            Container::Footnote { id, first: true } => {
+                // `pica-editor` folds `[^id]: ` when unrevealed/Reading and reveals it
+                // when editing; render a compact quiet label only while `[^id]:` is folded
+                // so the badge never duplicates the revealed syntax marker.
+                let marker_revealed = leaf
+                    .runs
+                    .first()
+                    .is_some_and(|r| r.text.trim_start().starts_with("[^"));
+                let content = if marker_revealed {
+                    out
+                } else {
+                    let badge_label = glossary
+                        .footnote(id)
+                        .and_then(|f| f.number)
+                        .map_or_else(|| format!("[{id}]"), |n| format!("{n}."));
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(6.0)
+                        .items_start()
+                        .child(
+                            row()
+                                .key(format!("footnote-def-badge-b{block_index}-{}", leaf.index))
+                                .min_w(20.0)
+                                .justify_end()
+                                .shrink_by(0.0)
+                                .pt(bullet_top_pad)
+                                .child(
+                                    text(badge_label)
+                                        .font(theme.caption_strong)
+                                        .color(theme.accent)
+                                        .a11y_hidden(),
+                                ),
+                        )
+                        .child(col().grow(1.0).min_w(0.0).child(out))
+                };
                 out = col()
                     .w_full()
                     .min_w(0.0)
                     .pl(12.0)
                     .py(1.0)
                     .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.75))
-                    .child(out);
+                    .child(content);
             }
             Container::Footnote { first: false, .. } => {
                 out = col()

@@ -168,6 +168,84 @@ menu:
   reopen_closed_tab:
     en: "Reopen Closed Tab"
     zh-CN: "重新打开已关闭的标签页"
+  format:
+    en: "Format"
+    zh-CN: "格式"
+  heading:
+    en: "Heading"
+    zh-CN: "标题"
+  lists_blocks:
+    en: "Lists & Blocks"
+    zh-CN: "列表与块"
+  insert:
+    en: "Insert"
+    zh-CN: "插入"
+  bold:
+    en: "Bold"
+    zh-CN: "加粗"
+  italic:
+    en: "Italic"
+    zh-CN: "斜体"
+  inline_code:
+    en: "Inline Code"
+    zh-CN: "行内代码"
+  strikethrough:
+    en: "Strikethrough"
+    zh-CN: "删除线"
+  highlight:
+    en: "Highlight"
+    zh-CN: "高亮"
+  insert_link:
+    en: "Insert Link"
+    zh-CN: "插入链接"
+  paragraph:
+    en: "Paragraph"
+    zh-CN: "正文"
+  heading_1:
+    en: "Heading 1"
+    zh-CN: "一级标题"
+  heading_2:
+    en: "Heading 2"
+    zh-CN: "二级标题"
+  heading_3:
+    en: "Heading 3"
+    zh-CN: "三级标题"
+  heading_4:
+    en: "Heading 4"
+    zh-CN: "四级标题"
+  heading_5:
+    en: "Heading 5"
+    zh-CN: "五级标题"
+  heading_6:
+    en: "Heading 6"
+    zh-CN: "六级标题"
+  unordered_list:
+    en: "Bulleted List"
+    zh-CN: "无序列表"
+  ordered_list:
+    en: "Numbered List"
+    zh-CN: "有序列表"
+  task_list:
+    en: "Task List"
+    zh-CN: "任务列表"
+  toggle_task:
+    en: "Toggle Task Checkbox"
+    zh-CN: "切换任务完成状态"
+  blockquote:
+    en: "Blockquote"
+    zh-CN: "引用块"
+  insert_table:
+    en: "Insert Table"
+    zh-CN: "插入表格"
+  insert_code_block:
+    en: "Insert Code Block"
+    zh-CN: "插入代码块"
+  insert_math_block:
+    en: "Insert Math Block"
+    zh-CN: "插入公式块"
+  insert_horizontal_rule:
+    en: "Insert Horizontal Rule"
+    zh-CN: "插入分隔线"
 
 editor:
   copy_code:
@@ -206,6 +284,20 @@ editor:
   perf_monitor_disabled:
     en: "Performance monitor disabled"
     zh-CN: "已关闭性能监视器"
+  details_default_summary:
+    en: "Details"
+    zh-CN: "详情"
+
+code:
+  language_plain:
+    en: "Plain Text"
+    zh-CN: "纯文本"
+  change_language:
+    en: "Change Code Language"
+    zh-CN: "切换代码块语言"
+  language_search_placeholder:
+    en: "Filter or enter language…"
+    zh-CN: "搜索或输入语言…"
 
 history:
   button:

@@ -301,6 +301,7 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 || w.sub.location_siblings.take().is_some()
                 || w.sub.quickfix_popover.take().is_some()
                 || w.sub.definition_popover.take().is_some()
+                || w.sub.code_lang_popover.take().is_some()
                 || std::mem::take(&mut w.sub.glossary_browser.open)
                 || w.sub.move_to_workspace_modal.take().is_some())
         {
@@ -387,11 +388,12 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
 
     // 1. User-rebindable product actions (`keybindings.toml`, single- and multi-stroke
     //    chords) ALWAYS take precedence over built-in hardcoded shortcuts.
-    let chord_match = state
-        .app
-        .keybindings
-        .borrow_mut()
-        .match_key_event(event, Instant::now());
+    let chord_match =
+        state
+            .app
+            .keybindings
+            .borrow_mut()
+            .match_key_event_with_tx(event, tx, Instant::now());
     match chord_match {
         crate::keybindings::ChordMatch::Matched(action_id) => {
             if !tx.key_repeat() {

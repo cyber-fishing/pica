@@ -63,6 +63,7 @@ use crate::workspace_search::{self, OpenRequest};
 mod blocks;
 mod chrome_tabs;
 mod document;
+mod inline_html;
 mod launcher;
 mod leaves;
 #[cfg(test)]
@@ -75,7 +76,7 @@ pub(crate) use self::blocks::{footnote_ref_node_ranges, group_footnote_ref_runs}
 use self::chrome_tabs::{fast_hash_bytes, surface_tab_view, tab_view};
 use self::launcher::welcome_window_view;
 use self::leaves::collect_math_block_numbers;
-pub(crate) use self::{chrome_tabs::*, document::*, launcher::*, leaves::*};
+pub(crate) use self::{chrome_tabs::*, document::*, inline_html::*, launcher::*, leaves::*};
 
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
@@ -599,6 +600,7 @@ struct BlockRenderCtx<'a> {
     compiled_custom_syntax: &'a pica_markdown::CompiledSyntaxRules,
     custom_blocks: &'a [pica_markdown::CustomBlockMatch],
     protected_ranges: &'a [Range<usize>],
+    html_details_blocks: &'a [HtmlDetailsBlock],
     active_diags: &'a [crate::problems::ProblemRow],
     doc_path: Option<&'a pica_workspace::WorkspacePath>,
     doc_rel: &'a str,
@@ -629,6 +631,7 @@ struct SharedDocMeta {
     compiled_custom_syntax: std::rc::Rc<pica_markdown::CompiledSyntaxRules>,
     custom_blocks: std::rc::Rc<Vec<pica_markdown::CustomBlockMatch>>,
     protected_ranges: std::rc::Rc<Vec<Range<usize>>>,
+    html_details_blocks: std::rc::Rc<Vec<HtmlDetailsBlock>>,
     custom_syntax_sig: u64,
     doc_path: Option<pica_workspace::WorkspacePath>,
     doc_rel: String,
@@ -739,6 +742,7 @@ impl SharedDocMeta {
             } else {
                 pica_markdown::collect_protected_ranges(document.syntax(), document.text())
             };
+            let html_details_blocks = scan_html_details_blocks(document.syntax(), document.text());
             let built = crate::state::CachedDocMetadata {
                 ws_glossary_len: ws_glossary_epoch,
                 glossary: std::rc::Rc::new(glossary),
@@ -749,6 +753,7 @@ impl SharedDocMeta {
                 compiled_custom_syntax: std::rc::Rc::new(compiled_custom),
                 custom_blocks: std::rc::Rc::new(custom_blocks),
                 protected_ranges: std::rc::Rc::new(protected_ranges),
+                html_details_blocks: std::rc::Rc::new(html_details_blocks),
             };
             *entry.doc_meta.borrow_mut() = Some(built.clone());
             Some(built)
@@ -761,6 +766,7 @@ impl SharedDocMeta {
             compiled_custom_syntax,
             custom_blocks,
             protected_ranges,
+            html_details_blocks,
             custom_syntax_sig,
         ) = if is_live {
             if let Some(m) = cached_meta {
@@ -777,6 +783,7 @@ impl SharedDocMeta {
                     m.compiled_custom_syntax,
                     m.custom_blocks,
                     m.protected_ranges,
+                    m.html_details_blocks,
                     m.custom_syntax_sig,
                 )
             } else {
@@ -808,6 +815,8 @@ impl SharedDocMeta {
                 } else {
                     pica_markdown::collect_protected_ranges(document.syntax(), document.text())
                 };
+                let html_details_blocks =
+                    scan_html_details_blocks(document.syntax(), document.text());
                 (
                     std::rc::Rc::new(g),
                     g_sig,
@@ -816,6 +825,7 @@ impl SharedDocMeta {
                     std::rc::Rc::new(compiled_custom),
                     std::rc::Rc::new(custom_blocks),
                     std::rc::Rc::new(protected_ranges),
+                    std::rc::Rc::new(html_details_blocks),
                     custom_rules_sig,
                 )
             }
@@ -826,6 +836,7 @@ impl SharedDocMeta {
                 std::rc::Rc::new(std::collections::BTreeMap::new()),
                 0,
                 std::rc::Rc::new(pica_markdown::CompiledSyntaxRules::default()),
+                std::rc::Rc::new(Vec::new()),
                 std::rc::Rc::new(Vec::new()),
                 std::rc::Rc::new(Vec::new()),
                 0,
@@ -909,6 +920,7 @@ impl SharedDocMeta {
             compiled_custom_syntax,
             custom_blocks,
             protected_ranges,
+            html_details_blocks,
             custom_syntax_sig,
             doc_path,
             doc_rel,
@@ -1021,6 +1033,7 @@ impl<'a> BlockRenderCtx<'a> {
             compiled_custom_syntax: &shared.compiled_custom_syntax,
             custom_blocks: &shared.custom_blocks,
             protected_ranges: &shared.protected_ranges,
+            html_details_blocks: &shared.html_details_blocks,
             active_diags,
             doc_path: shared.doc_path.as_ref(),
             doc_rel: &shared.doc_rel,
@@ -1042,6 +1055,8 @@ struct LeafDisplay {
     text: String,
     spans: Vec<Span>,
     strikes: Vec<(usize, usize, Option<Color>)>,
+    baseline_offsets: Vec<(Range<usize>, f32)>,
+    span_boxes: Vec<(Range<usize>, rune::SpanBox)>,
     caret_at: Option<usize>,
     highlights: Vec<(Range<usize>, Color)>,
     inline_widgets: Vec<(usize, f32, f32, f32, El)>,

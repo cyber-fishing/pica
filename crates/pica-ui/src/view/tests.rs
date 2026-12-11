@@ -95,6 +95,7 @@ fn call_leaf_display<'a>(
         Vec::new(),
         None,
         custom,
+        None,
         preedit,
         theme,
         sheet,
@@ -1839,4 +1840,310 @@ fn issue_496_inline_math_uses_native_inline_image_with_bleed_and_click_reveal() 
     rt.pointer_up(mx, my);
     rt.settle_frames(8);
     assert!(rt.caret_head(doc_id) >= src.find("前面有文字").unwrap());
+}
+
+#[test]
+fn issue_490_table_active_cell_math_popover_and_cmd_a_selection_preserve_2d_grid() {
+    let md = concat!(
+        "Intro\n\n",
+        "| Col A | Col B |\n",
+        "| --- | --- |\n",
+        "| Line 1<br>Line 2 | Formula $a^2 + b^2$ |\n",
+        "| ![](empty.png) | [[term:Alpha]] |\n\n",
+        "*[Alpha]: First letter.\n",
+    );
+    let (temp, state, ids) = TestWorkbench::new()
+        .enable_all_plugins()
+        .with_binary_files(&[("empty.png", crate::test_support::MINIMAL_PNG_BYTES)])
+        .with_file("tbl.md", md)
+        .open_markdown("tbl.md")
+        .live()
+        .into_state_and_ids();
+    let doc_id = ids[0];
+    let mut rt = TestRuntime::boot_app(Some(temp), state, (960.0, 680.0), true, false);
+    rt.settle_until(2_000, 6, |r| {
+        matches!(
+            r.state.app.islands.media.snapshot("tbl.md", "empty.png"),
+            Some(crate::rich_islands::MediaSlot::ImageReady { .. })
+        )
+    });
+    assert!(
+        matches!(
+            rt.state.app.islands.media.snapshot("tbl.md", "empty.png"),
+            Some(crate::rich_islands::MediaSlot::ImageReady { .. })
+        ),
+        "media store must detect and decode inline images inside 2D table cells"
+    );
+    let img_el = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.ends_with("-img-0")))
+        .expect("empty-alt table image must render non-blank thumbnail");
+    assert!(img_el.rect[2] >= 16.0 && img_el.rect[3] >= 16.0);
+
+    // 1. Place caret strictly inside `$a^2 + b^2$` inside the 2D table cell ->
+    //    2D table stays rendered AND live floating math preview mounts non-collapsed!
+    let formula_off = md.find("a^2").unwrap() + 1;
+    rt.place_caret(formula_off);
+    rt.settle_frames(6);
+    assert!(
+        rt.elements()
+            .iter()
+            .any(|e| !e.exiting && e.role == "table"),
+        "2D table must stay rendered while editing cell math"
+    );
+    let preview = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("math-live-preview-"))
+        })
+        .unwrap_or_else(|| {
+            let keys: Vec<_> = rt
+                .elements()
+                .into_iter()
+                .filter_map(|e| (!e.exiting).then_some(e.key).flatten())
+                .collect();
+            panic!(
+                "live math preview popover must mount for active table cell formula; keys={keys:?}"
+            );
+        });
+    assert!(
+        preview.rect[2] >= 20.0 && preview.rect[3] >= 16.0,
+        "table cell math preview must not collapse: {:?}",
+        preview.rect
+    );
+
+    // 2. Click `[[term:Alpha]]` chip inside inactive table cell -> opens definition popover.
+    let term_key = rt
+        .find_key_prefix("glossary-term-")
+        .expect("glossary term chip in table");
+    rt.click_frame(&term_key);
+    assert!(rt.main_win().sub.definition_popover.is_some());
+
+    // 3. `Cmd/Ctrl+A` selects entire document: 2D table stays rendered AND marks cells selected!
+    rt.with_tx(|s, _| {
+        s.select_all();
+    });
+    let els = rt.elements();
+    assert!(
+        els.iter().any(|e| !e.exiting && e.role == "table"),
+        "Cmd/Ctrl+A must keep 2D table rendered"
+    );
+    let selected_cells = els
+        .iter()
+        .filter(|e| !e.exiting && (e.role == "cell" || e.role == "columnheader") && e.item_selected)
+        .count();
+    assert_eq!(selected_cells, 6);
+    assert_eq!(rt.doc_text(doc_id), md);
+}
+
+#[test]
+fn issue_491_sup_sub_entities_safe_html_folds_and_custom_block_markdown() {
+    // 1. Baseline offset helpers raise superscripts (+) and lower subscripts (-).
+    let sup_off = baseline_offset_for_style(RunStyle::SUPERSCRIPT, 15.0, 24.0).unwrap();
+    let sub_off = baseline_offset_for_style(RunStyle::SUBSCRIPT, 15.0, 24.0).unwrap();
+    assert!(sup_off > 0.0, "superscript must raise baseline: {sup_off}");
+    assert!(sub_off < 0.0, "subscript must lower baseline: {sub_off}");
+
+    let md = concat!(
+        "Setext Title\n",
+        "===\n\n",
+        "[ref]: https://example.com\n\n",
+        "<!-- hidden html comment -->\n\n",
+        "Entities &amp; &mdash; &copy; &#35; &#x1F600; and code `&amp;` plus x^2^ H~2~O.\n\n",
+        "Safe <kbd>Ctrl</kbd>+<kbd>K</kbd> <u>under</u> <mark>hi</mark> <sup>2</sup> <sub>i</sub> line1<br>line2.\n\n",
+        "<details>\n<summary>Single Details</summary>\n**Bold** inside single details.\n</details>\n\n",
+        "<details>\n<summary>Multi Details</summary>\n\nParagraph inside multi details.\n\n</details>\n\n",
+        "    let indented_code = 42;\n\n",
+        "Footnote ref[^1].\n\n",
+        "[^1]: Footnote body text.\n\n",
+        ":::card Card Title\n",
+        "**Bold** and *italic* and `code` &mdash; item\n\n",
+        "- List bullet inside card\n",
+        ":::\n",
+    );
+    let (temp, mut state, ids) = TestWorkbench::new()
+        .with_file("syntax.md", md)
+        .open_markdown("syntax.md")
+        .live()
+        .into_state_and_ids();
+    let doc_id = ids[0];
+    state
+        .windows
+        .get_mut(MAIN_WINDOW_KEY)
+        .unwrap()
+        .sub
+        .workspace_custom_syntax
+        .block
+        .push(pica_markdown::CustomBlockRule::preset_card());
+    let mut rt = TestRuntime::boot_app(Some(temp), state, (980.0, 1200.0), true, false);
+
+    // Place caret at the very start of the Setext title so later blocks are unrevealed.
+    rt.place_caret(0);
+    let els = rt.elements();
+
+    // 2. LinkRefDef and HTML comment blocks collapse cleanly to 0px height (no ghost gap!).
+    let ref_block = rt.element_rect(&format!("block-{doc_id:?}-2"));
+    let comment_block = rt.element_rect(&format!("block-{doc_id:?}-4"));
+    assert_eq!(ref_block[3], 0.0, "hidden LinkRefDef must have 0 height");
+    assert_eq!(
+        comment_block[3], 0.0,
+        "hidden HTML comment must have 0 height"
+    );
+
+    // 3. HTML entities decode in Live unrevealed text while inline code stays literal `&amp;`.
+    let entity_el = els
+        .iter()
+        .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("Entities")))
+        .expect("entities leaf");
+    let entity_text = entity_el.text.as_deref().unwrap();
+    assert!(entity_text.contains("Entities & — © # 😀"));
+    assert!(entity_text.contains("code &amp;"));
+    assert!(!entity_text.contains("&mdash;"));
+
+    // Stepping strictly inside `&mdash;` reveals raw entity without mutating Rope.
+    let mdash_pos = md.find("&mdash;").unwrap() + 2;
+    rt.place_caret(mdash_pos);
+    let revealed_entity = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("Entities")))
+        .and_then(|e| e.text)
+        .unwrap();
+    assert!(revealed_entity.contains("&mdash;"));
+    assert_eq!(rt.doc_text(doc_id), md);
+
+    // Move caret back to start so safe HTML & footnote def are unrevealed.
+    rt.place_caret(0);
+    let els = rt.elements();
+
+    // 4. Safe inline HTML renders without raw `<kbd>`/`<u>`/`<mark>`/`<sup>`/`<sub>`/`<br>` tags!
+    let safe_el = els
+        .iter()
+        .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("Safe ")))
+        .expect("safe inline html leaf");
+    let safe_txt = safe_el.text.as_deref().unwrap();
+    assert!(safe_txt.contains("Ctrl+K under hi 2 i line1\nline2."));
+    assert!(!safe_txt.contains("<kbd>"));
+    assert!(!safe_txt.contains("<br>"));
+
+    // 5. Single-block and multi-block `<details>` toggle cleanly on click.
+    let details_toggles = rt.keys_with_prefix("html-details-toggle-");
+    assert_eq!(
+        details_toggles.len(),
+        2,
+        "both single and multi <details> must mount"
+    );
+    assert!(
+        !els.iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("inside single details"))),
+        "closed <details> must hide body initially"
+    );
+    assert!(
+        !els.iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Paragraph inside multi details"))),
+        "closed multi-block <details> must hide interior paragraphs"
+    );
+    rt.click_frame(&details_toggles[0]);
+    rt.click_frame(&details_toggles[1]);
+    let expanded_els = rt.elements();
+    assert!(
+        expanded_els.iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Bold inside single details.") && !t.contains("**"))),
+        "expanded single <details> must render Markdown body without raw **"
+    );
+    assert!(
+        expanded_els.iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Paragraph inside multi details."))),
+        "expanded multi-block <details> must reveal interior paragraph"
+    );
+
+    // 6. 4-space indented code block hides 4 leading spaces in rendered text.
+    let code_el = expanded_els
+        .iter()
+        .find(|e| {
+            !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("let indented_code"))
+        })
+        .expect("indented code leaf");
+    assert_eq!(code_el.text.as_deref(), Some("let indented_code = 42;"));
+
+    // 7. Footnote definition renders quiet badge when folded, hides badge when revealed.
+    assert!(rt.has_key_prefix("footnote-def-badge-"));
+    let fn_def_off = md.find("Footnote body").unwrap();
+    rt.place_caret(fn_def_off);
+    assert!(!rt.has_key_prefix("footnote-def-badge-"));
+
+    // 8. Custom syntax `:::card` body renders standard Markdown (bold/italic/code/list/entity)!
+    rt.place_caret(0);
+    let card_els = rt.elements();
+    assert!(
+        card_els.iter().any(|e| !e.exiting
+            && e.text.as_deref().is_some_and(
+                |t| t.contains("Bold and italic and code — item") && !t.contains("**")
+            )),
+        "custom block card body must render standard Markdown without raw ** or &mdash;"
+    );
+    assert!(
+        card_els.iter().any(|e| !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("List bullet inside card"))),
+        "custom block card must render standard Markdown list items"
+    );
+}
+
+#[test]
+fn issue_492_outer_edge_reveal_non_jitter_and_code_block_language_picker() {
+    let md = "Hello **bold** world\n\n```\nfn main() {}\n```\n";
+    let (temp, state, ids) = TestWorkbench::new()
+        .with_file("edit.md", md)
+        .open_markdown("edit.md")
+        .live()
+        .into_state_and_ids();
+    let doc_id = ids[0];
+    let mut rt = TestRuntime::boot_app(Some(temp), state, (920.0, 640.0), true, false);
+
+    // 1. Caret at outer right edge `Hello **bold**| world` keeps `**` folded (zero jitter!).
+    let right_edge = md.find("** world").unwrap() + 2;
+    rt.place_caret(right_edge);
+    assert_eq!(
+        rt.element("leaf-b0-0").text.as_deref(),
+        Some("Hello bold world")
+    );
+    // Caret strictly inside `Hello **bo|ld** world` reveals raw `**bold**`.
+    let inside = md.find("bold").unwrap() + 2;
+    rt.place_caret(inside);
+    assert_eq!(
+        rt.element("leaf-b0-0").text.as_deref(),
+        Some("Hello **bold** world")
+    );
+
+    // 2. Click fenced code block language badge -> opens picker -> selecting `rust` rewrites fence!
+    let lang_btn = rt
+        .find_key_prefix("code-lang-btn-")
+        .expect("clickable language badge on fenced code block");
+    rt.click_frame(&lang_btn);
+    assert!(rt.has_key("code-lang-popover"));
+    rt.click_frame("code-lang-opt-rust");
+    assert!(!rt.has_key("code-lang-popover"));
+    assert!(
+        rt.doc_text(doc_id).contains("```rust\nfn main() {}\n```"),
+        "language picker must rewrite fenced code block info string: {:?}",
+        rt.doc_text(doc_id)
+    );
 }

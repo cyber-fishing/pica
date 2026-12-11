@@ -493,11 +493,11 @@ pub(crate) fn leaf_media_embeds(
     (embeds, false)
 }
 
-struct ExtractedCstEmbed {
-    destination: String,
-    alt: String,
-    size_spec: Option<ImageSizeSpec>,
-    node_range: Range<BufferOffset>,
+pub(crate) struct ExtractedCstEmbed {
+    pub(crate) destination: String,
+    pub(crate) alt: String,
+    pub(crate) size_spec: Option<ImageSizeSpec>,
+    pub(crate) node_range: Range<BufferOffset>,
 }
 
 /// Extracts every `SyntaxKind::Image` and `<img src="...">` inside `content_range`,
@@ -526,50 +526,117 @@ fn media_embeds_in_cst(
             else {
                 return Vec::new();
             };
-            let inline = syntax.inline(rope, &inline_content);
             let mut out = Vec::new();
-            let mut stack: Vec<RedNode> = inline.child_nodes().collect();
+            extract_inline_embeds(rope, syntax, &inline_content, &mut out);
+            out
+        }
+        LeafKind::Table => {
+            let Some(table) = find_cst_node_at(syntax, content_range, SyntaxKind::Table) else {
+                return Vec::new();
+            };
+            let mut out = Vec::new();
+            let mut stack: Vec<RedNode> = table.child_nodes().collect();
             stack.reverse();
             while let Some(node) = stack.pop() {
-                match node.kind() {
-                    SyntaxKind::Image => {
-                        if let Some(target) = pica_markdown::cst::link_target(rope, syntax, &node)
-                            && !target.destination.is_empty()
-                        {
-                            let raw_alt = node
-                                .child_nodes()
-                                .find(|n| n.kind() == SyntaxKind::LinkText)
-                                .map(|lt| {
-                                    let s = rope.slice(lt.range()).into_owned();
-                                    s.strip_prefix('[')
-                                        .and_then(|s| s.strip_suffix(']'))
-                                        .unwrap_or(&s)
-                                        .to_owned()
-                                })
-                                .unwrap_or_default();
-                            let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
-                            out.push(ExtractedCstEmbed {
-                                destination: target.destination,
-                                alt: clean_alt.to_owned(),
-                                size_spec,
-                                node_range: node.range(),
-                            });
-                        }
-                    }
-                    SyntaxKind::InlineHtml => {
-                        let r = node.range();
-                        let raw = rope.slice(r.clone()).into_owned();
-                        out.extend(extract_all_html_imgs(&raw, r.start));
-                    }
-                    _ => {
-                        let children: Vec<RedNode> = node.child_nodes().collect();
-                        stack.extend(children.into_iter().rev());
-                    }
+                if node.kind() == SyntaxKind::InlineContent {
+                    extract_inline_embeds(rope, syntax, &node, &mut out);
+                } else {
+                    let children: Vec<RedNode> = node.child_nodes().collect();
+                    stack.extend(children.into_iter().rev());
                 }
             }
             out
         }
         _ => Vec::new(),
+    }
+}
+
+/// Extracts all inline media embeds (`![alt](url)`, empty-alt `![](url)`, `<img ...>`)
+/// from a single table cell CST range.
+#[must_use]
+pub(crate) fn extract_table_cell_embeds(
+    rope: &Rope,
+    syntax: &SyntaxTree,
+    table_range: &Range<BufferOffset>,
+    cell_range: &Range<BufferOffset>,
+) -> Vec<ExtractedCstEmbed> {
+    if cell_range.start >= cell_range.end || !slice_may_contain_media(rope, cell_range) {
+        return Vec::new();
+    }
+    let Some(table) = find_cst_node_at(syntax, table_range, SyntaxKind::Table) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut stack: Vec<RedNode> = table.child_nodes().collect();
+    stack.reverse();
+    while let Some(node) = stack.pop() {
+        let r = node.range();
+        if r.end <= cell_range.start || r.start >= cell_range.end {
+            continue;
+        }
+        if node.kind() == SyntaxKind::InlineContent {
+            let mut cell_embeds = Vec::new();
+            extract_inline_embeds(rope, syntax, &node, &mut cell_embeds);
+            for emb in cell_embeds {
+                if emb.node_range.start >= cell_range.start && emb.node_range.end <= cell_range.end
+                {
+                    out.push(emb);
+                }
+            }
+        } else {
+            let children: Vec<RedNode> = node.child_nodes().collect();
+            stack.extend(children.into_iter().rev());
+        }
+    }
+    out.sort_by_key(|e| e.node_range.start);
+    out
+}
+
+fn extract_inline_embeds(
+    rope: &Rope,
+    syntax: &SyntaxTree,
+    inline_content: &RedNode,
+    out: &mut Vec<ExtractedCstEmbed>,
+) {
+    let inline = syntax.inline(rope, inline_content);
+    let mut stack: Vec<RedNode> = inline.child_nodes().collect();
+    stack.reverse();
+    while let Some(node) = stack.pop() {
+        match node.kind() {
+            SyntaxKind::Image => {
+                if let Some(target) = pica_markdown::cst::link_target(rope, syntax, &node)
+                    && !target.destination.is_empty()
+                {
+                    let raw_alt = node
+                        .child_nodes()
+                        .find(|n| n.kind() == SyntaxKind::LinkText)
+                        .map(|lt| {
+                            let s = rope.slice(lt.range()).into_owned();
+                            s.strip_prefix('[')
+                                .and_then(|s| s.strip_suffix(']'))
+                                .unwrap_or(&s)
+                                .to_owned()
+                        })
+                        .unwrap_or_default();
+                    let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
+                    out.push(ExtractedCstEmbed {
+                        destination: target.destination,
+                        alt: clean_alt.to_owned(),
+                        size_spec,
+                        node_range: node.range(),
+                    });
+                }
+            }
+            SyntaxKind::InlineHtml => {
+                let r = node.range();
+                let raw = rope.slice(r.clone()).into_owned();
+                out.extend(extract_all_html_imgs(&raw, r.start));
+            }
+            _ => {
+                let children: Vec<RedNode> = node.child_nodes().collect();
+                stack.extend(children.into_iter().rev());
+            }
+        }
     }
 }
 

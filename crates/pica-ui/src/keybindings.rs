@@ -195,7 +195,30 @@ impl KeybindingsHost {
     }
 
     /// Matches a live Rune [`KeyEvent`] against single- and multi-stroke bindings.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn match_key_event(&mut self, event: &KeyEvent, now: Instant) -> ChordMatch {
+        self.match_key_event_with_hints(event, None, None, now)
+    }
+
+    /// Like [`Self::match_key_event`], consulting Rune's `Tx::physical_key()` and
+    /// `Tx::key_base()` so user-rebindable `Alt`/`Shift` chords work across macOS
+    /// Option characters, Windows AltGr layouts, and non-Latin keyboards.
+    pub(crate) fn match_key_event_with_tx(
+        &mut self,
+        event: &KeyEvent,
+        tx: &rune::Tx,
+        now: Instant,
+    ) -> ChordMatch {
+        self.match_key_event_with_hints(event, tx.physical_key(), tx.key_base(), now)
+    }
+
+    fn match_key_event_with_hints(
+        &mut self,
+        event: &KeyEvent,
+        physical: Option<rune::PhysicalKeyCode>,
+        key_base: Option<char>,
+        now: Instant,
+    ) -> ChordMatch {
         if let Some((_, started)) = &self.pending_prefix
             && now.duration_since(*started) > CHORD_TIMEOUT
         {
@@ -205,7 +228,8 @@ impl KeybindingsHost {
             self.pending_prefix = None;
             return ChordMatch::PendingPrefix;
         }
-        let Some(stroke) = key_event_to_stroke(event, self.platform) else {
+        let Some(stroke) = key_event_to_stroke_with_hints(event, physical, key_base, self.platform)
+        else {
             return ChordMatch::None;
         };
 
@@ -262,23 +286,42 @@ pub(crate) enum RebindError {
 }
 
 /// Converts a Rune [`KeyEvent`] into a canonical [`KeyStroke`] for matching or recording.
+#[cfg(test)]
 #[must_use]
 pub(crate) fn key_event_to_stroke(
     event: &KeyEvent,
     platform: ShortcutPlatform,
 ) -> Option<KeyStroke> {
+    key_event_to_stroke_with_hints(event, None, None, platform)
+}
+
+/// Converts a Rune [`KeyEvent`] plus optional physical-key / layout-base hints into a
+/// canonical [`KeyStroke`], preserving ASCII digit/letter keys under Alt/Option/AltGr.
+#[must_use]
+pub(crate) fn key_event_to_stroke_with_hints(
+    event: &KeyEvent,
+    physical: Option<rune::PhysicalKeyCode>,
+    key_base: Option<char>,
+    platform: ShortcutPlatform,
+) -> Option<KeyStroke> {
     let key = match &event.key {
         Key::Command(ch) => ch.to_ascii_lowercase().to_string(),
         Key::Text(text) => {
-            let mut chars = text.chars();
-            let ch = chars.next()?;
-            if chars.next().is_some() {
-                return None;
-            }
-            if ch == ' ' {
-                "space".to_owned()
+            if let Some(base) = key_base.filter(|c| c.is_ascii_graphic()) {
+                base.to_ascii_lowercase().to_string()
+            } else if let Some(phys_key) = physical.and_then(physical_key_to_stroke_name) {
+                phys_key.to_owned()
             } else {
-                ch.to_ascii_lowercase().to_string()
+                let mut chars = text.chars();
+                let ch = chars.next()?;
+                if chars.next().is_some() {
+                    return None;
+                }
+                if ch == ' ' {
+                    "space".to_owned()
+                } else {
+                    ch.to_ascii_lowercase().to_string()
+                }
             }
         }
         Key::Enter => "enter".to_owned(),
@@ -315,6 +358,24 @@ pub(crate) fn key_event_to_stroke(
         alt: event.mods.alt,
         shift: event.mods.shift,
         key,
+    })
+}
+
+fn physical_key_to_stroke_name(code: rune::PhysicalKeyCode) -> Option<&'static str> {
+    use rune::PhysicalKeyCode as P;
+    Some(match code {
+        P::Digit0 | P::Numpad0 => "0",
+        P::Digit1 | P::Numpad1 => "1",
+        P::Digit2 | P::Numpad2 => "2",
+        P::Digit3 | P::Numpad3 => "3",
+        P::Digit4 | P::Numpad4 => "4",
+        P::Digit5 | P::Numpad5 => "5",
+        P::Digit6 | P::Numpad6 => "6",
+        P::Digit7 | P::Numpad7 => "7",
+        P::Digit8 | P::Numpad8 => "8",
+        P::Digit9 | P::Numpad9 => "9",
+        P::Period => ".",
+        _ => return None,
     })
 }
 

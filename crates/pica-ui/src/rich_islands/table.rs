@@ -16,18 +16,24 @@ use pica_editor::{
 };
 #[cfg(test)]
 use pica_editor::{Leaf, LeafKind};
-#[cfg(test)]
 use pica_markdown::SyntaxTree;
 use rune::{
-    Align, Color, El, GridTrack, InlineBox, Side, Span, TextHighlight, TextStyle, Tx, col, el,
-    icon, row, spacer, text,
+    Align, Color, Cursor, El, GridTrack, InlineBox, PointerButton, Side, Span, TextHighlight,
+    TextStyle, Tx, col, el, icon, row, spacer, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, Menu, Placement};
 
 use crate::i18n::tr;
 use crate::layout_engine::DocumentStyleSheet;
-use crate::rich_islands::math::{MathStore, inline_math_box_sized, inline_math_spans};
+#[cfg(test)]
+use crate::rich_islands::math::inline_math_box_sized;
+use crate::rich_islands::math::{MathStore, inline_math_box_sized_mode, inline_math_spans};
+use crate::rich_islands::media::{MediaIslandStore, MediaSlot, extract_table_cell_embeds};
 use crate::theme::{WorkbenchTheme, focus_color};
+use crate::view::{
+    RunProjection, SafeInlineHtmlKind, TextReplacement, apply_safe_html_style,
+    collect_inline_rich_annotations_in_node, is_br_tag,
+};
 
 /// Thickness in logical points of the geometric insertion preview bar.
 const INSERT_PREVIEW_BAR_PT: f32 = 3.0;
@@ -51,8 +57,12 @@ pub(crate) enum TableApplyError {
 pub(crate) struct CellRunSpan {
     /// UTF-8 byte range inside the cell's projected text.
     pub range: Range<usize>,
-    /// Inline Markdown presentation style (`STRONG`, `EMPHASIS`, `CODE`, `LINK`, `STRIKETHROUGH`).
+    /// Exact source buffer range for glossary term lookup and partial selection mapping.
+    pub buf_range: Range<BufferOffset>,
+    /// Inline Markdown presentation style (`STRONG`, `EMPHASIS`, `CODE`, `LINK`, `STRIKETHROUGH`, `SUPERSCRIPT`, `SUBSCRIPT`, `TERM_REF`, etc.).
     pub style: RunStyle,
+    /// Optional resolved Markdown link destination (`[text](url)` / reference link).
+    pub link: Option<String>,
 }
 
 /// Inline LaTeX math span (`$...$` / `$$...$$`) inside a projected read-only table cell,
@@ -63,6 +73,22 @@ pub(crate) struct CellMathSpan {
     pub range: Range<usize>,
     /// Trimmed LaTeX body source.
     pub source: String,
+    /// Whether this formula uses display-style (`$$...$$`) typesetting.
+    pub display: bool,
+}
+
+/// Inline image embed (`![alt](img.png)`, empty-alt `![](img.png)`, or `<img ...>`)
+/// inside a projected read-only table cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CellImageSpan {
+    /// UTF-8 byte range inside the cell's projected text (`start == end` for empty-alt images).
+    pub range: Range<usize>,
+    /// Resolved image source path or URL.
+    pub destination: String,
+    /// Clean alt text (may be empty).
+    pub alt: String,
+    /// Optional user-specified pixel width override (`![alt|120](img.png)`).
+    pub width_px: Option<u32>,
 }
 
 /// Optional math rendering context passed into [`table_island_view_with_edit`].
@@ -72,6 +98,24 @@ pub(crate) struct TableMathContext<'a> {
     pub store: &'a MathStore,
     /// Window display scale factor (`tx.scale()`).
     pub scale: f32,
+}
+
+/// Optional media store context for rendering inline image thumbnails inside table cells.
+#[derive(Clone, Copy)]
+pub(crate) struct TableMediaContext<'a> {
+    /// Shared asynchronous media decoding store.
+    pub store: &'a MediaIslandStore,
+    /// Workspace-relative path of the owning Markdown document.
+    pub doc_rel: &'a str,
+}
+
+/// Safe inline HTML style range inside a projected table cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CellSafeHtmlSpan {
+    /// UTF-8 byte range inside the cell's projected text.
+    pub range: Range<usize>,
+    /// Safe HTML tag styling (`<kbd>`, `<u>`, `<mark>`, `<sup>`, `<sub>`).
+    pub kind: SafeInlineHtmlKind,
 }
 
 /// Read-only 2D projection of one CST `Table` leaf at a single document revision.
@@ -87,12 +131,20 @@ pub(crate) struct TableModel {
     pub header_spans: Vec<Vec<CellRunSpan>>,
     /// Inline LaTeX math spans for each header cell, aligned with [`Self::header`].
     pub header_math: Vec<Vec<CellMathSpan>>,
+    /// Inline image spans for each header cell, aligned with [`Self::header`].
+    pub header_images: Vec<Vec<CellImageSpan>>,
+    /// Safe inline HTML style spans for each header cell, aligned with [`Self::header`].
+    pub header_safe_html: Vec<Vec<CellSafeHtmlSpan>>,
     /// Projected body cell strings row-by-row, each padded to [`Self::columns`].
     pub body: Vec<Vec<String>>,
     /// Inline styles for each body cell, aligned with [`Self::body`].
     pub body_spans: Vec<Vec<Vec<CellRunSpan>>>,
     /// Inline LaTeX math spans for each body cell, aligned with [`Self::body`].
     pub body_math: Vec<Vec<Vec<CellMathSpan>>>,
+    /// Inline image spans for each body cell, aligned with [`Self::body`].
+    pub body_images: Vec<Vec<Vec<CellImageSpan>>>,
+    /// Safe inline HTML style spans for each body cell, aligned with [`Self::body`].
+    pub body_safe_html: Vec<Vec<Vec<CellSafeHtmlSpan>>>,
     /// Column alignments parsed from the delimiter row.
     pub alignments: Vec<ColumnAlignment>,
     /// Number of displayed columns (widest row across header and body).
@@ -117,65 +169,102 @@ impl TableModel {
             return None;
         }
         let table = TableView::at(syntax, leaf.content_range.start)?;
-        Some(Self::from_table(rope, &table, &leaf.runs, revision))
+        Some(Self::from_table(rope, syntax, &table, &leaf.runs, revision))
     }
 
     /// Builds a [`TableModel`] directly from a [`TableView`] and its projected `runs`.
     #[must_use]
     pub(crate) fn from_table(
         rope: &Rope,
+        syntax: &SyntaxTree,
         table: &TableView,
         runs: &[Run],
         revision: Revision,
     ) -> Self {
         let columns = table.display_column_count();
         let schema_columns = table.column_count();
+        let table_range = table.range();
         let table_math_spans = inline_math_spans(rope, runs);
+        let table_cst = syntax.top_level_block_at(table_range.start);
         let cell_rich = |row_idx: usize, col_idx: usize| {
             table.cell_range(row_idx, col_idx).map_or_else(
-                || (String::new(), Vec::new(), Vec::new()),
-                |content| projected_cell_rich(rope, runs, &table_math_spans, &content),
+                || {
+                    (
+                        String::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                        Vec::new(),
+                    )
+                },
+                |content| {
+                    projected_cell_rich(
+                        rope,
+                        syntax,
+                        table_cst.clone(),
+                        &table_range,
+                        runs,
+                        &table_math_spans,
+                        &content,
+                    )
+                },
             )
         };
         let mut header = Vec::with_capacity(columns);
         let mut header_spans = Vec::with_capacity(columns);
         let mut header_math = Vec::with_capacity(columns);
+        let mut header_images = Vec::with_capacity(columns);
+        let mut header_safe_html = Vec::with_capacity(columns);
         for col in 0..columns {
-            let (txt, sp, math) = cell_rich(0, col);
+            let (txt, sp, math, imgs, shtml) = cell_rich(0, col);
             header.push(txt);
             header_spans.push(sp);
             header_math.push(math);
+            header_images.push(imgs);
+            header_safe_html.push(shtml);
         }
         let body_count = table.body_row_count();
         let mut body = Vec::with_capacity(body_count);
         let mut body_spans = Vec::with_capacity(body_count);
         let mut body_math = Vec::with_capacity(body_count);
+        let mut body_images = Vec::with_capacity(body_count);
+        let mut body_safe_html = Vec::with_capacity(body_count);
         for r in 1..=body_count {
             let mut row_texts = Vec::with_capacity(columns);
             let mut row_spans = Vec::with_capacity(columns);
             let mut row_math = Vec::with_capacity(columns);
+            let mut row_images = Vec::with_capacity(columns);
+            let mut row_safe_html = Vec::with_capacity(columns);
             for c in 0..columns {
-                let (txt, sp, math) = cell_rich(r, c);
+                let (txt, sp, math, imgs, shtml) = cell_rich(r, c);
                 row_texts.push(txt);
                 row_spans.push(sp);
                 row_math.push(math);
+                row_images.push(imgs);
+                row_safe_html.push(shtml);
             }
             body.push(row_texts);
             body_spans.push(row_spans);
             body_math.push(row_math);
+            body_images.push(row_images);
+            body_safe_html.push(row_safe_html);
         }
         let cell_ranges: Vec<Vec<Option<Range<BufferOffset>>>> = (0..=body_count)
             .map(|r| (0..columns).map(|c| table.cell_range(r, c)).collect())
             .collect();
         Self {
             revision,
-            range: table.range(),
+            range: table_range,
             header,
             header_spans,
             header_math,
+            header_images,
+            header_safe_html,
             body,
             body_spans,
             body_math,
+            body_images,
+            body_safe_html,
             alignments: table.alignments().to_vec(),
             columns,
             schema_columns,
@@ -206,16 +295,56 @@ impl TableModel {
     }
 }
 
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn projected_cell_rich(
     rope: &Rope,
+    syntax: &SyntaxTree,
+    table_cst: Option<pica_markdown::RedNode>,
+    table_range: &Range<BufferOffset>,
     runs: &[Run],
     table_math: &[crate::rich_islands::math::InlineMathSpan],
     content: &Range<BufferOffset>,
-) -> (String, Vec<CellRunSpan>, Vec<CellMathSpan>) {
+) -> (
+    String,
+    Vec<CellRunSpan>,
+    Vec<CellMathSpan>,
+    Vec<CellImageSpan>,
+    Vec<CellSafeHtmlSpan>,
+) {
     let mut out = String::new();
     let mut spans = Vec::new();
     let mut math_spans: Vec<CellMathSpan> = Vec::new();
+    let mut safe_html_spans: Vec<CellSafeHtmlSpan> = Vec::new();
     let mut active_math_idx: Option<usize> = None;
+
+    let mut annotations = table_cst
+        .map(|node| collect_inline_rich_annotations_in_node(syntax, rope, node, content, &[], true))
+        .unwrap_or_default();
+
+    // Ensure GFM `<br>` / `<br/>` / `<br />` inside table cells always render as real
+    // visual line breaks even if a custom dialect toggled `safe_inline_html` off.
+    if !syntax.dialect().safe_inline_html {
+        for run in runs {
+            if !run.style.contains(RunStyle::HTML) || run.style.contains(RunStyle::SYNTAX) {
+                continue;
+            }
+            let s = run.range.start.max(content.start);
+            let e = run.range.end.min(content.end);
+            if s < e && is_br_tag(&rope.slice(s..e)) {
+                annotations.replacements.push(TextReplacement {
+                    range: s..e,
+                    display: "\n".to_owned(),
+                });
+            }
+        }
+        annotations
+            .replacements
+            .sort_by_key(|r| (r.range.start, r.range.end));
+    }
+
+    let cell_embeds = extract_table_cell_embeds(rope, syntax, table_range, content);
+    let mut embed_ranges: Vec<Option<Range<usize>>> = vec![None; cell_embeds.len()];
+    let mut embed_placed: Vec<bool> = vec![false; cell_embeds.len()];
 
     for run in runs {
         if run.style.contains(RunStyle::SYNTAX) {
@@ -224,9 +353,40 @@ fn projected_cell_rich(
         let start = run.range.start.max(content.start);
         let end = run.range.end.min(content.end);
         if start < end {
+            // Any earlier empty-alt image whose source ended at or before this run
+            // anchors cleanly at `out.len()` right before this run starts.
+            for (ei, emb) in cell_embeds.iter().enumerate() {
+                if !embed_placed[ei] && emb.node_range.end <= start {
+                    embed_ranges[ei] = Some(out.len()..out.len());
+                    embed_placed[ei] = true;
+                }
+            }
+
+            let slice = rope.slice(start..end);
             let local_start = out.len();
-            out.push_str(&rope.slice(start..end));
+            let run_range = start..end;
+            let html_proj = (!annotations.replacements.is_empty())
+                .then(|| {
+                    RunProjection::build(&run_range, &slice, local_start, &annotations.replacements)
+                })
+                .flatten();
+            if let Some(proj) = &html_proj {
+                out.push_str(&proj.rendered_text);
+            } else {
+                out.push_str(&slice);
+            }
             let local_end = out.len();
+
+            // Record text range occupied by any CST image node overlapping this run.
+            for (ei, emb) in cell_embeds.iter().enumerate() {
+                if start >= emb.node_range.start && end <= emb.node_range.end {
+                    match &mut embed_ranges[ei] {
+                        Some(r) => r.end = local_end,
+                        slot @ None => *slot = Some(local_start..local_end),
+                    }
+                    embed_placed[ei] = true;
+                }
+            }
 
             if run.style.contains(RunStyle::MATH)
                 && let Some((math_idx, sp)) = table_math
@@ -244,6 +404,7 @@ fn projected_cell_rich(
                         math_spans.push(CellMathSpan {
                             range: local_start..local_end,
                             source: trimmed,
+                            display: sp.display,
                         });
                         active_math_idx = Some(math_idx);
                     }
@@ -252,25 +413,84 @@ fn projected_cell_rich(
             }
             active_math_idx = None;
 
-            if local_end > local_start
-                && run.style.intersects(
-                    RunStyle::STRONG
-                        | RunStyle::EMPHASIS
-                        | RunStyle::CODE
-                        | RunStyle::LINK
-                        | RunStyle::STRIKETHROUGH
-                        | RunStyle::HIGHLIGHT
-                        | RunStyle::FOOTNOTE_REF,
-                )
-            {
-                spans.push(CellRunSpan {
-                    range: local_start..local_end,
-                    style: run.style,
-                });
+            if local_end > local_start {
+                let is_inside_image = cell_embeds
+                    .iter()
+                    .any(|emb| start >= emb.node_range.start && end <= emb.node_range.end);
+                if !is_inside_image
+                    && (run.link.is_some()
+                        || run.style.intersects(
+                            RunStyle::STRONG
+                                | RunStyle::EMPHASIS
+                                | RunStyle::CODE
+                                | RunStyle::LINK
+                                | RunStyle::STRIKETHROUGH
+                                | RunStyle::HIGHLIGHT
+                                | RunStyle::FOOTNOTE_REF
+                                | RunStyle::SUPERSCRIPT
+                                | RunStyle::SUBSCRIPT
+                                | RunStyle::TERM_REF,
+                        ))
+                {
+                    spans.push(CellRunSpan {
+                        range: local_start..local_end,
+                        buf_range: run_range.clone(),
+                        style: run.style,
+                        link: run.link.as_ref().map(|l| l.destination.clone()),
+                    });
+                }
+                if !annotations.styles.is_empty() {
+                    for st in &annotations.styles {
+                        if st.range.end <= start || st.range.start >= end {
+                            continue;
+                        }
+                        let mapped = if let Some(proj) = &html_proj {
+                            proj.map_source_range(&st.range, &out)
+                        } else {
+                            let ov_s = st.range.start.max(start);
+                            let ov_e = st.range.end.min(end);
+                            if ov_s < ov_e {
+                                let s_off = local_start
+                                    + (ov_s.get() - start.get()).min(local_end - local_start);
+                                let e_off = local_start
+                                    + (ov_e.get() - start.get()).min(local_end - local_start);
+                                (s_off < e_off
+                                    && out.is_char_boundary(s_off)
+                                    && out.is_char_boundary(e_off))
+                                .then_some(s_off..e_off)
+                            } else {
+                                None
+                            }
+                        };
+                        if let Some(r) = mapped {
+                            safe_html_spans.push(CellSafeHtmlSpan {
+                                range: r,
+                                kind: st.kind,
+                            });
+                        }
+                    }
+                }
             }
         }
     }
-    (out, spans, math_spans)
+
+    let mut image_spans = Vec::with_capacity(cell_embeds.len());
+    for (ei, emb) in cell_embeds.into_iter().enumerate() {
+        let range = embed_ranges[ei].clone().unwrap_or(out.len()..out.len());
+        image_spans.push(CellImageSpan {
+            range,
+            destination: emb.destination,
+            alt: emb.alt,
+            width_px: emb.size_spec.and_then(|s| match s {
+                crate::rich_islands::media::ImageSizeSpec::Pixels(px) => {
+                    Some(px.round().max(1.0) as u32)
+                }
+                crate::rich_islands::media::ImageSizeSpec::Percent(_) => None,
+            }),
+        });
+    }
+
+    (out, spans, math_spans, image_spans, safe_html_spans)
 }
 
 /// Transient UI state for one window's interactive table actions menu and preview overlay.
@@ -734,6 +954,7 @@ type TableCloseMenuCb<S> = Rc<dyn Fn(&mut S, &mut Tx)>;
 type TableHoverOpCb<S> = Rc<dyn Fn(&mut S, Option<TableOp>, &mut Tx)>;
 type TableApplyOpCb<S> = Rc<dyn Fn(&mut S, Range<BufferOffset>, TableOp, &mut Tx)>;
 type TableOpenDefinitionCb<S> = Rc<dyn Fn(&mut S, crate::definitions::DefinitionPopover, &mut Tx)>;
+type TableFollowLinkCb<S> = Rc<dyn Fn(&mut S, &str, &mut Tx)>;
 
 /// Event callbacks wired by the host view into [`table_island_view`].
 pub(crate) struct TableCallbacks<S: 'static> {
@@ -749,6 +970,8 @@ pub(crate) struct TableCallbacks<S: 'static> {
     pub on_apply_op: TableApplyOpCb<S>,
     /// Optional handler opening an anchored footnote/term popover from a table cell.
     pub on_open_definition: Option<TableOpenDefinitionCb<S>>,
+    /// Optional handler following a Markdown link on `Cmd/Ctrl+Click` inside a non-active cell.
+    pub on_follow_link: Option<TableFollowLinkCb<S>>,
 }
 
 /// Live projected text, inline spans, caret, IME preedit, and highlights for the
@@ -762,6 +985,12 @@ pub(crate) struct ActiveCellDisplay {
     pub spans: Vec<Span>,
     /// Strikethrough byte ranges.
     pub strikes: Vec<(usize, usize, Option<Color>)>,
+    /// Superscript / subscript vertical baseline offsets.
+    pub baseline_offsets: Vec<(Range<usize>, f32)>,
+    /// Keycap or inline box decorations (e.g. `<kbd>`).
+    pub span_boxes: Vec<(Range<usize>, rune::SpanBox)>,
+    /// Zero-width inline anchors (e.g. for live floating `$math$` edit micro-popovers).
+    pub inline_anchors: Vec<(usize, f32, El)>,
     /// Caret byte offset within `text`, if inside this cell.
     pub caret_at: Option<usize>,
     /// Selection, find-match, inline-code, diagnostic, and agent highlights.
@@ -812,6 +1041,8 @@ pub(crate) fn table_island_view_configured<S: 'static>(
         None,
         None,
         None,
+        None,
+        None,
     )
 }
 
@@ -828,8 +1059,10 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     show_ops_menu: bool,
     active_edit: Option<&ActiveCellDisplay>,
     math_ctx: Option<TableMathContext<'_>>,
+    media_ctx: Option<TableMediaContext<'_>>,
     glossary: Option<&pica_markdown::GlossaryIndex>,
     stylesheet: Option<&DocumentStyleSheet>,
+    selection: Option<&Range<BufferOffset>>,
 ) -> El {
     let fallback_sheet;
     let sheet = match stylesheet {
@@ -880,6 +1113,8 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         &model.header,
         &model.header_spans,
         &model.header_math,
+        &model.header_images,
+        &model.header_safe_html,
         columns,
         &tracks,
         header_font,
@@ -890,7 +1125,9 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         theme,
         sheet,
         math_ctx,
+        media_ctx,
         glossary,
+        selection,
         &callbacks,
     );
     if model.body.len() >= 6 {
@@ -912,6 +1149,8 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
         }
         let row_spans = model.body_spans.get(idx).map_or(&[][..], Vec::as_slice);
         let row_math = model.body_math.get(idx).map_or(&[][..], Vec::as_slice);
+        let row_images = model.body_images.get(idx).map_or(&[][..], Vec::as_slice);
+        let row_safe_html = model.body_safe_html.get(idx).map_or(&[][..], Vec::as_slice);
         grid = grid.child(build_row(
             model,
             row_idx,
@@ -919,6 +1158,8 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
             cells,
             row_spans,
             row_math,
+            row_images,
+            row_safe_html,
             columns,
             &tracks,
             body_font,
@@ -929,7 +1170,9 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
             theme,
             sheet,
             math_ctx,
+            media_ctx,
             glossary,
+            selection,
             &callbacks,
         ));
     }
@@ -1060,21 +1303,36 @@ fn compute_column_tracks(model: &TableModel) -> (Vec<GridTrack>, f32) {
     let cols = model.columns.max(1);
     let mut max_ems = vec![4.0_f32; cols];
     let measure = |s: &str| -> f32 {
-        let mut width = 0.0_f32;
-        for ch in s.chars() {
-            width += if (ch as u32) >= 0x1100 { 1.85 } else { 0.95 };
-        }
-        width
+        s.split('\n')
+            .map(|line| {
+                let mut width = 0.0_f32;
+                for ch in line.chars() {
+                    width += if (ch as u32) >= 0x1100 { 1.85 } else { 0.95 };
+                }
+                width
+            })
+            .fold(0.0_f32, f32::max)
     };
     for (c, cell) in model.header.iter().enumerate() {
         if let Some(slot) = max_ems.get_mut(c) {
             *slot = slot.max(measure(cell));
+            if model.header_images.get(c).is_some_and(|v| !v.is_empty()) {
+                *slot = slot.max(10.0);
+            }
         }
     }
-    for row_cells in &model.body {
+    for (r_idx, row_cells) in model.body.iter().enumerate() {
         for (c, cell) in row_cells.iter().enumerate() {
             if let Some(slot) = max_ems.get_mut(c) {
                 *slot = slot.max(measure(cell));
+                if model
+                    .body_images
+                    .get(r_idx)
+                    .and_then(|row| row.get(c))
+                    .is_some_and(|v| !v.is_empty())
+                {
+                    *slot = slot.max(10.0);
+                }
             }
         }
     }
@@ -1098,6 +1356,8 @@ fn build_row<S: 'static>(
     cells: &[String],
     row_spans: &[Vec<CellRunSpan>],
     row_math: &[Vec<CellMathSpan>],
+    row_images: &[Vec<CellImageSpan>],
+    row_safe_html: &[Vec<CellSafeHtmlSpan>],
     columns: usize,
     tracks: &[GridTrack],
     font: TextStyle,
@@ -1108,7 +1368,9 @@ fn build_row<S: 'static>(
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
     math_ctx: Option<TableMathContext<'_>>,
+    media_ctx: Option<TableMediaContext<'_>>,
     glossary: Option<&pica_markdown::GlossaryIndex>,
+    selection: Option<&Range<BufferOffset>>,
     callbacks: &TableCallbacks<S>,
 ) -> El {
     let delete_row_hit = matches!(preview_op, Some(TableOp::DeleteRow { row }) if *row == row_idx);
@@ -1150,6 +1412,8 @@ fn build_row<S: 'static>(
         let value = cells.get(col_idx).map_or("", String::as_str);
         let spans = row_spans.get(col_idx).map_or(&[][..], Vec::as_slice);
         let cell_math = row_math.get(col_idx).map_or(&[][..], Vec::as_slice);
+        let cell_images = row_images.get(col_idx).map_or(&[][..], Vec::as_slice);
+        let cell_safe_html = row_safe_html.get(col_idx).map_or(&[][..], Vec::as_slice);
         let cell_edit = active_edit.filter(|e| e.cell == (row_idx, col_idx));
         let extra_pr = reserve_corner_trigger && col_idx + 1 == columns;
         r = r.child(build_cell(
@@ -1160,6 +1424,8 @@ fn build_row<S: 'static>(
             value,
             spans,
             cell_math,
+            cell_images,
+            cell_safe_html,
             align_of(model.alignment(col_idx)),
             font,
             active_cell == Some((row_idx, col_idx)),
@@ -1169,14 +1435,16 @@ fn build_row<S: 'static>(
             theme,
             sheet,
             math_ctx,
+            media_ctx,
             glossary,
+            selection,
             callbacks,
         ));
     }
     r
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn build_cell<S: 'static>(
     model: &TableModel,
     row_idx: usize,
@@ -1185,6 +1453,8 @@ fn build_cell<S: 'static>(
     value: &str,
     cell_spans: &[CellRunSpan],
     cell_math: &[CellMathSpan],
+    cell_images: &[CellImageSpan],
+    cell_safe_html: &[CellSafeHtmlSpan],
     align: Align,
     font: TextStyle,
     is_active: bool,
@@ -1194,14 +1464,38 @@ fn build_cell<S: 'static>(
     theme: WorkbenchTheme,
     sheet: &DocumentStyleSheet,
     math_ctx: Option<TableMathContext<'_>>,
+    media_ctx: Option<TableMediaContext<'_>>,
     glossary: Option<&pica_markdown::GlossaryIndex>,
+    selection: Option<&Range<BufferOffset>>,
     callbacks: &TableCallbacks<S>,
 ) -> El {
-    let label = if value.is_empty() {
-        format!("Empty cell, row {}, column {}", row_idx + 1, col_idx + 1)
-    } else {
+    let label = if !value.is_empty() {
         value.to_owned()
+    } else if let Some(img) = cell_images.first() {
+        if !img.alt.is_empty() {
+            img.alt.clone()
+        } else {
+            img.destination
+                .rsplit('/')
+                .next()
+                .unwrap_or(&img.destination)
+                .to_owned()
+        }
+    } else {
+        format!("Empty cell, row {}, column {}", row_idx + 1, col_idx + 1)
     };
+
+    let cell_buf_range = model
+        .cell_ranges
+        .get(row_idx)
+        .and_then(|r| r.get(col_idx))
+        .and_then(|o| o.as_ref());
+    let inactive_sel = selection.filter(|sel| {
+        cell_edit.is_none()
+            && sel.start < sel.end
+            && (cell_buf_range.is_some_and(|cr| sel.start < cr.end && sel.end > cr.start)
+                || (sel.start <= model.range.start && sel.end >= model.range.end))
+    });
 
     let col_tint = match preview_op {
         Some(TableOp::DeleteColumn { column }) if *column == col_idx => {
@@ -1210,7 +1504,7 @@ fn build_cell<S: 'static>(
         Some(TableOp::SetAlignment { column, .. }) if *column == col_idx => {
             Some(theme.accent.alpha(if theme.dark { 0.20 } else { 0.14 }))
         }
-        _ => None,
+        _ => inactive_sel.map(|_| theme.selection.alpha(if theme.dark { 0.32 } else { 0.24 })),
     };
 
     let insert_left = matches!(preview_op, Some(TableOp::InsertColumn { at }) if *at == col_idx);
@@ -1219,15 +1513,25 @@ fn build_cell<S: 'static>(
         Some(TableOp::InsertColumn { at }) if *at == model.columns && col_idx + 1 == model.columns
     );
 
+    let cell_key = format!("{}-r{row_idx}-c{col_idx}", model.element_key());
+    let cell_text_key = format!("{cell_key}-text");
+    let cell_links_raw: Vec<(Range<usize>, String)> = cell_spans
+        .iter()
+        .filter_map(|cs| cs.link.as_ref().map(|d| (cs.range.clone(), d.clone())))
+        .collect();
+
     let range_click = model.range.clone();
     let on_click = Rc::clone(&callbacks.on_cell_click);
+    let on_follow_for_press = callbacks.on_follow_link.clone();
+    let single_link_dest = (cell_links_raw.len() == 1).then(|| cell_links_raw[0].1.clone());
+    let has_multi_links = cell_links_raw.len() > 1;
     let range_ctx = model.range.clone();
     let on_ctx = Rc::clone(&callbacks.on_toggle_menu);
 
     let cell_px = sheet.table.padding_x.max(8.0);
     let cell_py = sheet.table.padding_y.max(5.0);
     let mut cell = col()
-        .key(format!("{}-r{row_idx}-c{col_idx}", model.element_key()))
+        .key(cell_key.clone())
         .role(if is_header { "columnheader" } else { "cell" })
         .column_index(col_idx + 1)
         .label(label)
@@ -1243,11 +1547,29 @@ fn build_cell<S: 'static>(
         .clip_soft(0.0)
         .hover(theme.hover)
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
+            let mods = tx.mods();
+            let mod_down = if cfg!(any(target_os = "macos", target_os = "ios")) {
+                mods.cmd && !mods.ctrl
+            } else {
+                mods.ctrl
+            };
+            if mod_down && let Some(follow) = &on_follow_for_press {
+                if let Some(dest) = &single_link_dest {
+                    follow(s, dest, tx);
+                    return;
+                }
+                if has_multi_links {
+                    return;
+                }
+            }
             on_click(s, range_click.clone(), row_idx, col_idx, tx);
         })
         .on_secondary_press(move |s: &mut S, _pos, tx: &mut Tx| {
             on_ctx(s, range_ctx.clone(), (row_idx, col_idx), tx);
         });
+    if inactive_sel.is_some() {
+        cell = cell.focus_selected(true).a11y_selected(true);
+    }
 
     if let Some(tint) = col_tint {
         cell = cell.fill(tint);
@@ -1275,6 +1597,19 @@ fn build_cell<S: 'static>(
         if !cjk_styles.is_empty() {
             t = t.span_styles(cjk_styles);
         }
+        if !edit.baseline_offsets.is_empty() {
+            t = t.span_baseline_offsets(edit.baseline_offsets.clone());
+        }
+        if !edit.span_boxes.is_empty() {
+            t = t.span_boxes(edit.span_boxes.clone());
+        }
+        for (at, ah, anchor_el) in &edit.inline_anchors {
+            t = t.inline(
+                *at,
+                InlineBox::new(0.0, *ah).baseline(*ah * 0.82),
+                anchor_el.clone(),
+            );
+        }
         if let Some(at) = edit.caret_at
             && let crate::view::CaretDisplay::Visible {
                 blink_on,
@@ -1296,20 +1631,22 @@ fn build_cell<S: 'static>(
             t = t.text_highlight(TextHighlight::new(range.clone(), *color));
         }
         cell = cell.child(t);
-    } else if !value.is_empty() {
-        // Resolve ready inline math widgets AND clickable footnote chips (`[^id]`)
-        // for this cell in ascending byte order.
+    } else if !value.is_empty() || !cell_images.is_empty() {
+        // Resolve ready inline math widgets, inline image thumbnails, and clickable
+        // footnote chips (`[^id]`) for this cell in ascending byte order.
         let mut ready_widgets: Vec<(Range<usize>, f32, f32, f32, El)> = Vec::new();
         if let Some(mc) = math_ctx
             && !cell_math.is_empty()
         {
             for (idx, m) in cell_math.iter().enumerate() {
-                if let Some((w, h, baseline, el)) = inline_math_box_sized(
+                if let Some((w, h, baseline, el)) = inline_math_box_sized_mode(
                     mc.store,
                     &m.source,
+                    m.display,
                     font.size,
                     sheet.table.color,
                     mc.scale,
+                    false,
                 ) {
                     let math_key =
                         format!("{}-r{row_idx}-c{col_idx}-math-{idx}", model.element_key());
@@ -1321,6 +1658,86 @@ fn build_cell<S: 'static>(
                         row().key(math_key).px(2.0).items_center().child(el),
                     ));
                 }
+            }
+        }
+        if !cell_images.is_empty() {
+            for (img_idx, img) in cell_images.iter().enumerate() {
+                let img_key = format!("{cell_key}-img-{img_idx}");
+                let img_label = if !img.alt.is_empty() {
+                    img.alt.clone()
+                } else {
+                    img.destination
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&img.destination)
+                        .to_owned()
+                };
+                let slot = media_ctx.and_then(|mc| mc.store.snapshot(mc.doc_rel, &img.destination));
+                let (w, h, baseline, widget) = match slot {
+                    Some(MediaSlot::ImageReady { pixels, size, .. }) => {
+                        let nat_w = (size[0] as f32).max(1.0);
+                        let nat_h = (size[1] as f32).max(1.0);
+                        let max_w = img
+                            .width_px
+                            .map_or(160.0_f32, |px| (px as f32).clamp(24.0, 240.0));
+                        let max_h = 96.0_f32;
+                        let scale = (max_w / nat_w).min(max_h / nat_h).min(1.0);
+                        let tw = (nat_w * scale).max(20.0).round();
+                        let th = (nat_h * scale).max(20.0).round();
+                        let thumb = el()
+                            .key(img_key)
+                            .role("img")
+                            .label(img_label)
+                            .w(tw)
+                            .h(th)
+                            .radius(4.0)
+                            .clip_rounded(4.0)
+                            .pixels(&pixels);
+                        (
+                            tw + 4.0,
+                            th,
+                            th * 0.85,
+                            row().px(2.0).items_center().child(thumb),
+                        )
+                    }
+                    _ => {
+                        let chip_text = format!("🖼 {img_label}");
+                        let est_w = (chip_text
+                            .chars()
+                            .map(|c| if (c as u32) >= 0x1100 { 12.0 } else { 7.0 })
+                            .sum::<f32>()
+                            + 16.0)
+                            .clamp(48.0, 180.0);
+                        let chip_h = (font.line_px()).max(20.0);
+                        let chip = row()
+                            .key(img_key)
+                            .role("img")
+                            .label(img_label)
+                            .w(est_w)
+                            .h(chip_h)
+                            .px(6.0)
+                            .items_center()
+                            .radius(4.0)
+                            .fill(theme.sunken)
+                            .border(1.0, theme.rule.alpha(0.8))
+                            .child(
+                                text(chip_text)
+                                    .font(theme.caption)
+                                    .color(theme.muted)
+                                    .truncate()
+                                    .min_w(0.0)
+                                    .shrink()
+                                    .a11y_hidden(),
+                            );
+                        (
+                            est_w + 4.0,
+                            chip_h,
+                            chip_h * 0.82,
+                            row().px(2.0).items_center().child(chip),
+                        )
+                    }
+                };
+                ready_widgets.push((img.range.clone(), w, h, baseline, widget));
             }
         }
         if let Some(open_def) = &callbacks.on_open_definition {
@@ -1370,12 +1787,19 @@ fn build_cell<S: 'static>(
         }
         ready_widgets.sort_by_key(|(r, ..)| r.start);
 
-        let (display_text, inline_boxes, remapped_spans): (
+        type RemappedCellWidgets = (
             String,
             Vec<(usize, InlineBox, El)>,
             Vec<CellRunSpan>,
-        ) = if ready_widgets.is_empty() {
-            (value.to_owned(), Vec::new(), cell_spans.to_vec())
+            Vec<CellSafeHtmlSpan>,
+        );
+        let (display_text, mut inline_boxes, remapped_spans, remapped_safe_html): RemappedCellWidgets = if ready_widgets.is_empty() {
+            (
+                value.to_owned(),
+                Vec::new(),
+                cell_spans.to_vec(),
+                cell_safe_html.to_vec(),
+            )
         } else {
             let mut out = String::with_capacity(value.len());
             let mut boxes = Vec::with_capacity(ready_widgets.len());
@@ -1388,7 +1812,9 @@ fn build_cell<S: 'static>(
                 out.push_str(&value[cursor..range.start]);
                 let at = out.len();
                 boxes.push((at, InlineBox::new(w, h).baseline(baseline), widget_el));
-                removed.push((range.start, range.end - range.start));
+                if range.end > range.start {
+                    removed.push((range.start, range.end - range.start));
+                }
                 cursor = range.end;
             }
             out.push_str(&value[cursor..]);
@@ -1408,19 +1834,40 @@ fn build_cell<S: 'static>(
                 .filter_map(|cs| {
                     let s = remap(cs.range.start);
                     let e = remap(cs.range.end);
-                    (s < e).then_some(CellRunSpan {
+                    (s < e).then(|| CellRunSpan {
                         range: s..e,
+                        buf_range: cs.buf_range.clone(),
                         style: cs.style,
+                        link: cs.link.clone(),
                     })
                 })
                 .collect();
-            (out, boxes, shifted)
+            let shifted_html: Vec<CellSafeHtmlSpan> = cell_safe_html
+                .iter()
+                .filter_map(|hs| {
+                    let s = remap(hs.range.start);
+                    let e = remap(hs.range.end);
+                    (s < e).then_some(CellSafeHtmlSpan {
+                        range: s..e,
+                        kind: hs.kind,
+                    })
+                })
+                .collect();
+            (out, boxes, shifted, shifted_html)
         };
 
         let mut spans = Vec::with_capacity(remapped_spans.len());
         let mut strikes = Vec::new();
+        let mut baseline_offsets: Vec<(Range<usize>, f32)> = Vec::new();
+        let mut span_boxes: Vec<(Range<usize>, rune::SpanBox)> = Vec::new();
+        let mut glossary_hit_counter = 0_usize;
+        let remapped_links: Vec<(Range<usize>, String)> = remapped_spans
+            .iter()
+            .filter_map(|cs| cs.link.as_ref().map(|d| (cs.range.clone(), d.clone())))
+            .collect();
+
         for cs in &remapped_spans {
-            let (sp, strike) = crate::view::styled_run_span(
+            let (sp, strike, baseline) = crate::view::styled_run_span(
                 cs.style,
                 None,
                 cs.range.clone(),
@@ -1435,31 +1882,216 @@ fn build_cell<S: 'static>(
             if let Some(sk_color) = strike {
                 strikes.push((cs.range.start, cs.range.end, Some(sk_color)));
             }
+            if let Some(off) = baseline {
+                baseline_offsets.push((cs.range.clone(), off));
+            }
             spans.push(sp);
+
+            // Glossary term chips (`[[term:...]]`) inside table cells with working popovers.
+            if cs.style.contains(RunStyle::TERM_REF)
+                && let Some(open_def) = &callbacks.on_open_definition
+                && cs.range.end <= display_text.len()
+            {
+                let display_slice = &display_text[cs.range.clone()];
+                let canonical = glossary
+                    .and_then(|gl| gl.term_ref_at(cs.buf_range.start))
+                    .map_or(display_slice, |occ| occ.term.as_str());
+                let resolved = glossary
+                    .and_then(|gl| gl.lookup(canonical))
+                    .map(|(_, e)| e.clone());
+                let fallback;
+                let entry = match resolved.as_ref() {
+                    Some(found) => found,
+                    None => {
+                        fallback = pica_markdown::GlossaryEntry::simple(
+                            canonical.to_owned(),
+                            String::new(),
+                            pica_markdown::GlossarySource::Document,
+                            None,
+                        );
+                        &fallback
+                    }
+                };
+                let underline_color = if entry.mastered {
+                    theme.muted.alpha(0.45)
+                } else {
+                    theme.accent.alpha(0.55)
+                };
+                spans.push(Span::new(cs.range.start, cs.range.end).underline(underline_color));
+                let anchor = format!("glossary-term-{cell_key}-{glossary_hit_counter}");
+                glossary_hit_counter += 1;
+                let cb = Rc::clone(open_def);
+                let (tw, th, trigger) = crate::definitions::glossary_trigger_widget::<S>(
+                    anchor,
+                    entry,
+                    font.size,
+                    theme,
+                    move |s, pop, tx| cb(s, pop, tx),
+                );
+                inline_boxes.push((
+                    cs.range.end,
+                    InlineBox::new(tw, th).baseline(th * 0.85),
+                    trigger,
+                ));
+            }
         }
-        let cjk_styles = crate::theme::cjk_punctuation_span_styles(&display_text, &spans, None);
-        let mut t = text(display_text)
-            .font(font)
-            .color(sheet.table.color)
-            .align(align)
-            .w_full()
-            .wrap_anywhere();
-        if inline_boxes.is_empty() {
-            t = t.a11y_hidden();
+        // Auto-matched workspace/document glossary terms inside plain cell text.
+        if let Some(gl) = glossary
+            && !gl.entries.is_empty()
+            && let Some(open_def) = &callbacks.on_open_definition
+            && !display_text.is_empty()
+        {
+            let skip_style = RunStyle::CODE
+                | RunStyle::MATH
+                | RunStyle::LINK
+                | RunStyle::IMAGE
+                | RunStyle::HTML
+                | RunStyle::FOOTNOTE_REF
+                | RunStyle::TERM_REF;
+            for m in gl.find_term_matches(&display_text) {
+                let blocked = remapped_spans.iter().any(|cs| {
+                    cs.style.intersects(skip_style)
+                        && cs.range.start < m.end
+                        && cs.range.end > m.start
+                });
+                if blocked {
+                    continue;
+                }
+                let entry = &gl.entries[m.entry_index];
+                let underline_color = if entry.mastered {
+                    theme.muted.alpha(0.42)
+                } else {
+                    theme.accent.alpha(0.52)
+                };
+                spans.push(Span::new(m.start, m.end).underline(underline_color));
+                let anchor = format!("glossary-term-{cell_key}-{glossary_hit_counter}");
+                glossary_hit_counter += 1;
+                let cb = Rc::clone(open_def);
+                let (tw, th, trigger) = crate::definitions::glossary_trigger_widget::<S>(
+                    anchor,
+                    entry,
+                    font.size,
+                    theme,
+                    move |s, pop, tx| cb(s, pop, tx),
+                );
+                inline_boxes.push((m.end, InlineBox::new(tw, th).baseline(th * 0.85), trigger));
+            }
         }
-        if !spans.is_empty() {
-            t = t.spans(spans);
+        for hs in &remapped_safe_html {
+            apply_safe_html_style(
+                hs.kind,
+                hs.range.clone(),
+                font.size,
+                font.line_px(),
+                sheet.table.color,
+                theme,
+                sheet,
+                &mut spans,
+                &mut baseline_offsets,
+                &mut span_boxes,
+            );
         }
-        if !cjk_styles.is_empty() {
-            t = t.span_styles(cjk_styles);
+
+        // For multi-link cells, attach precise pointer hit-testing via `tx.text_offset_at`
+        // so `Cmd/Ctrl+Click` opens whichever specific link was clicked.
+        if remapped_links.len() > 1
+            && let Some(on_follow) = &callbacks.on_follow_link
+        {
+            let links_cb = remapped_links.clone();
+            let follow_cb = Rc::clone(on_follow);
+            let tkey_cb = cell_text_key.clone();
+            cell = cell.on_any_press(move |_s: &mut S, button, ev, tx: &mut Tx| {
+                if button != PointerButton::Primary {
+                    return;
+                }
+                let inside = (0.0..=ev.w).contains(&ev.x) && (0.0..=ev.h).contains(&ev.y);
+                if !inside {
+                    return;
+                }
+                let mods = tx.mods();
+                let mod_down = if cfg!(any(target_os = "macos", target_os = "ios")) {
+                    mods.cmd && !mods.ctrl
+                } else {
+                    mods.ctrl
+                };
+                if !mod_down {
+                    return;
+                }
+                let links_inner = links_cb.clone();
+                let follow_inner = Rc::clone(&follow_cb);
+                tx.text_offset_at(
+                    tkey_cb.clone(),
+                    ev.window_x,
+                    ev.window_y,
+                    move |s: &mut S, at, tx| {
+                        let target = at
+                            .and_then(|off| {
+                                links_inner
+                                    .iter()
+                                    .find(|(r, _)| off >= r.start && off <= r.end)
+                                    .map(|(_, d)| d.as_str())
+                            })
+                            .or_else(|| links_inner.first().map(|(_, d)| d.as_str()));
+                        if let Some(dest) = target {
+                            follow_inner(s, dest, tx);
+                        }
+                    },
+                );
+            });
         }
-        if !strikes.is_empty() {
-            t = t.strikes(strikes);
+        if !remapped_links.is_empty() && callbacks.on_follow_link.is_some() {
+            cell = cell.cursor(Cursor::Pointer);
         }
-        for (at, slot, widget) in inline_boxes {
-            t = t.inline(at, slot, widget);
+
+        if display_text.is_empty() && !inline_boxes.is_empty() {
+            // Standalone image/math/widget cell with no text (e.g. empty-alt `![](img.png)`):
+            // mount directly so the cell is crisp, non-blank, and never relies on dummy chars.
+            let mut widget_row = row().w_full().min_w(0.0).gap(4.0).items_center();
+            widget_row = match align {
+                Align::Center => widget_row.justify_center(),
+                Align::End => widget_row.justify_end(),
+                Align::Start => widget_row.justify_start(),
+            };
+            for (_, _, widget) in inline_boxes {
+                widget_row = widget_row.child(widget);
+            }
+            cell = cell.child(widget_row);
+        } else {
+            inline_boxes.sort_by_key(|(at, ..)| *at);
+            let cjk_styles = crate::theme::cjk_punctuation_span_styles(&display_text, &spans, None);
+            let mut t = text(display_text.clone())
+                .key(cell_text_key)
+                .font(font)
+                .color(sheet.table.color)
+                .align(align)
+                .w_full()
+                .wrap_anywhere();
+            if inline_boxes.is_empty() {
+                t = t.a11y_hidden();
+            }
+            if !spans.is_empty() {
+                t = t.spans(spans);
+            }
+            if !cjk_styles.is_empty() {
+                t = t.span_styles(cjk_styles);
+            }
+            if !baseline_offsets.is_empty() {
+                t = t.span_baseline_offsets(baseline_offsets);
+            }
+            if !span_boxes.is_empty() {
+                t = t.span_boxes(span_boxes);
+            }
+            if !strikes.is_empty() {
+                t = t.strikes(strikes);
+            }
+            if inactive_sel.is_some() && !display_text.is_empty() {
+                t = t.text_highlight(TextHighlight::new(0..display_text.len(), theme.selection));
+            }
+            for (at, slot, widget) in inline_boxes {
+                t = t.inline(at, slot, widget);
+            }
+            cell = cell.child(t);
         }
-        cell = cell.child(t);
     }
     cell
 }

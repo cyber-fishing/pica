@@ -115,6 +115,8 @@ pub enum CommandEffect {
     PrintDocument,
     /// Toggle the live Rune frame & cache performance monitor HUD.
     TogglePerfMonitor,
+    /// Open the code-block language picker for the fenced code block at the caret.
+    OpenCodeLanguagePicker,
 }
 
 const NO_WS: u8 = 1 << 0;
@@ -243,11 +245,29 @@ registry![
     OpenPublish: "workbench.publish", "Publish panel", "发布面板 publish targets", ("", ""), Some("activity.publish"), WS_ONLY | NO_DOC, Some(plugin_ids::SITE_PUBLISHING), Some(CommandEffect::OpenPublish);
     FormatDocument: wb_actions::FORMAT_DOCUMENT_ID, "Format document", "格式化 排版 format", ("⌥⇧F", "Alt+Shift+F"), None, MD_ONLY, Some(plugin_ids::FORMATTER), None;
     ToggleDraft: wb_actions::TOGGLE_DRAFT_ID, "Toggle draft status", "草稿 状态 draft frontmatter", ("", ""), None, MD_ONLY, Some(plugin_ids::WORKSPACE_TOOLS), None;
-    ToggleBold: "editor.bold", "Bold", "加粗 bold strong", ("⌘B", "Ctrl+B"), None, MD_ONLY, None, None;
-    ToggleItalic: "editor.italic", "Italic", "斜体 italic emphasis", ("⌘I", "Ctrl+I"), None, MD_ONLY, None, None;
-    ToggleCode: "editor.code", "Inline code", "行内代码 code", ("⌘E", "Ctrl+E"), None, MD_ONLY, None, None;
-    ToggleStrikethrough: "editor.strikethrough", "Strikethrough", "删除线 strikethrough", ("⇧⌘X", "Ctrl+Shift+X"), None, MD_ONLY, None, None;
-    ToggleHighlight: "editor.highlight", "Highlight", "高亮 荧光笔 highlight mark", ("⇧⌘H", "Ctrl+Shift+H"), Some("settings.style_target_highlight"), MD_ONLY, None, None;
+    ToggleBold: "editor.bold", "Bold", "加粗 bold strong", ("⌘B", "Ctrl+B"), Some("menu.bold"), MD_ONLY | NO_RO, None, None;
+    ToggleItalic: "editor.italic", "Italic", "斜体 italic emphasis", ("⌘I", "Ctrl+I"), Some("menu.italic"), MD_ONLY | NO_RO, None, None;
+    ToggleCode: "editor.code", "Inline code", "行内代码 code", ("⌘E", "Ctrl+E"), Some("menu.inline_code"), MD_ONLY | NO_RO, None, None;
+    ToggleStrikethrough: "editor.strikethrough", "Strikethrough", "删除线 strikethrough", ("⇧⌘X", "Ctrl+Shift+X"), Some("menu.strikethrough"), MD_ONLY | NO_RO, None, None;
+    ToggleHighlight: "editor.highlight", "Highlight", "高亮 荧光笔 highlight mark", ("⇧⌘H", "Ctrl+Shift+H"), Some("menu.highlight"), MD_ONLY | NO_RO, None, None;
+    InsertLink: "editor.insert_link", "Insert link", "插入链接 链接 link url", ("⇧⌘K", "Ctrl+Shift+K"), Some("menu.insert_link"), MD_ONLY | NO_RO, None, None;
+    SetParagraph: "editor.heading.0", "Paragraph", "正文 段落 普通文本 paragraph body", ("⌥⌘0", "Ctrl+Alt+0"), Some("menu.paragraph"), MD_ONLY | NO_RO, None, None;
+    SetHeading1: "editor.heading.1", "Heading 1", "一级标题 标题 heading h1", ("⌥⌘1", "Ctrl+Alt+1"), Some("menu.heading_1"), MD_ONLY | NO_RO, None, None;
+    SetHeading2: "editor.heading.2", "Heading 2", "二级标题 标题 heading h2", ("⌥⌘2", "Ctrl+Alt+2"), Some("menu.heading_2"), MD_ONLY | NO_RO, None, None;
+    SetHeading3: "editor.heading.3", "Heading 3", "三级标题 标题 heading h3", ("⌥⌘3", "Ctrl+Alt+3"), Some("menu.heading_3"), MD_ONLY | NO_RO, None, None;
+    SetHeading4: "editor.heading.4", "Heading 4", "四级标题 标题 heading h4", ("⌥⌘4", "Ctrl+Alt+4"), Some("menu.heading_4"), MD_ONLY | NO_RO, None, None;
+    SetHeading5: "editor.heading.5", "Heading 5", "五级标题 标题 heading h5", ("⌥⌘5", "Ctrl+Alt+5"), Some("menu.heading_5"), MD_ONLY | NO_RO, None, None;
+    SetHeading6: "editor.heading.6", "Heading 6", "六级标题 标题 heading h6", ("⌥⌘6", "Ctrl+Alt+6"), Some("menu.heading_6"), MD_ONLY | NO_RO, None, None;
+    ToggleUnorderedList: "editor.list.unordered", "Bulleted list", "无序列表 项目符号 bullet unordered list ul", ("⇧⌘8", "Ctrl+Shift+8"), Some("menu.unordered_list"), MD_ONLY | NO_RO, None, None;
+    ToggleOrderedList: "editor.list.ordered", "Numbered list", "有序列表 编号列表 ordered numbered list ol", ("⇧⌘7", "Ctrl+Shift+7"), Some("menu.ordered_list"), MD_ONLY | NO_RO, None, None;
+    ToggleTaskList: "editor.list.task", "Task list", "任务列表 待办 todo checkbox task list", ("⇧⌘9", "Ctrl+Shift+9"), Some("menu.task_list"), MD_ONLY | NO_RO, None, None;
+    ToggleTaskCheckbox: "editor.task.toggle", "Toggle task checkbox", "勾选 完成 切换任务 toggle task checkbox done", ("⌘↵", "Ctrl+Enter"), Some("menu.toggle_task"), MD_ONLY | NO_RO, None, None;
+    ToggleBlockquote: "editor.blockquote", "Blockquote", "引用 引用块 quote blockquote", ("⇧⌘.", "Ctrl+Shift+."), Some("menu.blockquote"), MD_ONLY | NO_RO, None, None;
+    InsertTable: "editor.insert.table", "Insert table", "插入表格 表格 table grid", ("", ""), Some("menu.insert_table"), MD_ONLY | NO_RO, None, None;
+    InsertCodeBlock: "editor.insert.code_block", "Insert code block", "插入代码块 代码块 code block fence", ("", ""), Some("menu.insert_code_block"), MD_ONLY | NO_RO, None, None;
+    InsertMathBlock: "editor.insert.math_block", "Insert math block", "插入公式块 数学公式 math latex equation", ("", ""), Some("menu.insert_math_block"), MD_ONLY | NO_RO, None, None;
+    InsertHorizontalRule: "editor.insert.horizontal_rule", "Insert horizontal rule", "插入分隔线 分割线 divider hr horizontal rule", ("", ""), Some("menu.insert_horizontal_rule"), MD_ONLY | NO_RO, None, None;
+    SetCodeBlockLanguage: "editor.code_block.language", "Change code language", "切换代码块语言 代码语言 syntax language fence", ("", ""), Some("code.change_language"), MD_ONLY | NO_RO, None, Some(CommandEffect::OpenCodeLanguagePicker);
     InsertMedia: wb_actions::INSERT_MEDIA_ID, "Insert image or media", "插入图片 媒体 音频 视频 insert media image", ("", ""), None, MD_ONLY | NO_RO, Some(plugin_ids::NOTE_MEDIA), Some(CommandEffect::InsertMedia);
     CollectMedia: "media.collect", "Consolidate scattered media into vault", "收纳 整理 散落 媒体 图片 资源库 collect consolidate vault media", ("", ""), Some("media_vault.command_collect"), WS_ONLY | NO_DOC, None, Some(CommandEffect::CollectMedia);
     CleanEmptyFolders: "workspace.clean_empty_folders", "Clean up empty folders", "清理 空文件夹 空目录 整理 clean empty folders directories prune", ("", ""), Some("workspace_clean.command_title"), WS_ONLY | NO_DOC, None, Some(CommandEffect::CleanEmptyFolders);
@@ -417,6 +437,23 @@ pub fn execute<S: WindowHost>(
                 CommandId::ToggleHighlight => {
                     ignore(window.toggle_inline(InlineFormat::Highlight));
                 }
+                CommandId::InsertLink => ignore(window.insert_link_template()),
+                CommandId::SetParagraph => ignore(window.set_heading_level(0)),
+                CommandId::SetHeading1 => ignore(window.set_heading_level(1)),
+                CommandId::SetHeading2 => ignore(window.set_heading_level(2)),
+                CommandId::SetHeading3 => ignore(window.set_heading_level(3)),
+                CommandId::SetHeading4 => ignore(window.set_heading_level(4)),
+                CommandId::SetHeading5 => ignore(window.set_heading_level(5)),
+                CommandId::SetHeading6 => ignore(window.set_heading_level(6)),
+                CommandId::ToggleUnorderedList => ignore(window.toggle_unordered_list()),
+                CommandId::ToggleOrderedList => ignore(window.toggle_ordered_list()),
+                CommandId::ToggleTaskList => ignore(window.toggle_task_list()),
+                CommandId::ToggleTaskCheckbox => ignore(window.toggle_task_at_caret()),
+                CommandId::ToggleBlockquote => ignore(window.toggle_blockquote()),
+                CommandId::InsertTable => ignore(window.insert_table(2, 3)),
+                CommandId::InsertCodeBlock => ignore(window.insert_code_block("")),
+                CommandId::InsertMathBlock => ignore(window.insert_math_block()),
+                CommandId::InsertHorizontalRule => ignore(window.insert_horizontal_rule()),
                 _ => {}
             }
             None

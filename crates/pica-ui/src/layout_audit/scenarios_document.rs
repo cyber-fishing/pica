@@ -1171,3 +1171,74 @@ fn issue_522_block_math_live_preview_overlay_no_width_collapse_and_single_border
         let _ = FRAME_DT;
     }
 }
+
+#[test]
+fn issue_490_491_rich_table_and_syntax_layout_audit_bilingual_light_dark_narrow() {
+    let md = concat!(
+        "Setext Heading\n",
+        "===\n\n",
+        "[docs]: https://pica.dev\n\n",
+        "<!-- comment should leave zero ghost height -->\n\n",
+        "Line one with x^2^ and H~2~O and &mdash; &copy; &#35; &#x1F600; and <kbd>Cmd</kbd>+<kbd>K</kbd> <u>underline</u> <mark>highlight</mark> <sup>sup</sup> <sub>sub</sub>.\n",
+        "Second wrapped line right beneath superscript and subscript to verify zero overlap.\n\n",
+        "| Column A | Column B | Column C |\n",
+        "| :--- | :---: | ---: |\n",
+        "| Line 1<br>Line 2<br />Line 3 | [Docs](https://pica.dev) &mdash; x^2^ | $E = mc^2$ |\n",
+        "| ![](thumb.png) | H~2~O & [[term:Pica]] | $$\\frac{1}{2}$$ |\n\n",
+        "<details open>\n<summary>Expanded Details &mdash; 详情</summary>\n**Bold** body with `code` and <kbd>Esc</kbd>.\n</details>\n\n",
+        "    fn indented() -> usize { 7 }\n\n",
+        "Footnote[^1].\n\n",
+        "[^1]: Footnote definition text.\n\n",
+        "*[Pica]: A Markdown workbench.\n",
+    );
+
+    let _locale_guard = crate::i18n::lock_global_locale_for_test();
+    for (locale, dark, size, label) in [
+        (
+            pica_settings::Language::English,
+            false,
+            (1080.0, 820.0),
+            "en-light-wide",
+        ),
+        (
+            pica_settings::Language::SimplifiedChinese,
+            true,
+            (1080.0, 820.0),
+            "zh-dark-wide",
+        ),
+        (
+            pica_settings::Language::SimplifiedChinese,
+            false,
+            (540.0, 760.0),
+            "zh-light-narrow",
+        ),
+    ] {
+        let (temp, mut state, _) = TestWorkbench::new()
+            .enable_all_plugins()
+            .with_file("showcase.md", md)
+            .open_markdown("showcase.md")
+            .live()
+            .into_state_and_ids();
+        state.app.locale.apply(locale);
+        let mut rt = TestRuntime::boot_app(Some(temp), state, size, true, dark);
+        settle_math_and_layout(&mut rt);
+        audit_runtime(&rt).assert_clean(&format!("issue-490-491-live-{label}"));
+
+        // Also audit active table cell math editing preview popover for zero overlap.
+        let math_off = md.find("E = mc^2").unwrap() + 1;
+        rt.place_caret(math_off);
+        settle_math_and_layout(&mut rt);
+        assert!(
+            rt.has_key_prefix("math-live-preview-"),
+            "active table cell math edit must mount live preview popover in {label}"
+        );
+        audit_runtime(&rt).assert_clean(&format!("issue-490-table-math-edit-{label}"));
+
+        // Also audit Reading mode projection.
+        rt.with_tx(|s, _| {
+            s.set_projection(pica_editor::ProjectionPolicy::Reading);
+        });
+        settle_math_and_layout(&mut rt);
+        audit_runtime(&rt).assert_clean(&format!("issue-490-491-reading-{label}"));
+    }
+}

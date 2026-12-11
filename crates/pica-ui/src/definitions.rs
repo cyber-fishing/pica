@@ -679,6 +679,7 @@ fn render_rich_definition_body(
     let mut display = String::new();
     let mut spans: Vec<Span> = Vec::new();
     let mut strikes: Vec<(usize, usize, Option<Color>)> = Vec::new();
+    let mut baseline_offsets: Vec<(std::ops::Range<usize>, f32)> = Vec::new();
     let mut inline_boxes: Vec<(usize, InlineBox, El)> = Vec::new();
     let mut math_idx = 0_usize;
 
@@ -700,6 +701,7 @@ fn render_rich_definition_body(
                 &mut display,
                 &mut spans,
                 &mut strikes,
+                &mut baseline_offsets,
                 &mut inline_boxes,
                 &mut math_idx,
             );
@@ -724,6 +726,9 @@ fn render_rich_definition_body(
         .wrap_anywhere()
         .spans(spans)
         .strikes(strikes);
+    if !baseline_offsets.is_empty() {
+        out = out.span_baseline_offsets(baseline_offsets);
+    }
     for (at, slot, widget) in inline_boxes {
         out = out.inline(at, slot, widget);
     }
@@ -741,49 +746,67 @@ fn collect_inline_preview(
     display: &mut String,
     spans: &mut Vec<Span>,
     strikes: &mut Vec<(usize, usize, Option<Color>)>,
+    baseline_offsets: &mut Vec<(std::ops::Range<usize>, f32)>,
     inline_boxes: &mut Vec<(usize, InlineBox, El)>,
     math_idx: &mut usize,
 ) {
     use pica_markdown::{RedElement, SyntaxKind};
 
-    let push_styled = |style: RunStyle,
-                       start: usize,
-                       end: usize,
-                       spans: &mut Vec<Span>,
-                       strikes: &mut Vec<(usize, usize, Option<Color>)>| {
-        if end > start {
-            let (sp, strike) = crate::view::styled_run_span(
-                style,
-                None,
-                start..end,
-                font.size,
-                font.line_px(),
-                false,
-                false,
-                theme,
-                sheet,
-                true,
-            );
-            spans.push(sp);
-            if let Some(sk) = strike {
-                strikes.push((start, end, Some(sk)));
+    let push_styled =
+        |style: RunStyle,
+         start: usize,
+         end: usize,
+         spans: &mut Vec<Span>,
+         strikes: &mut Vec<(usize, usize, Option<Color>)>,
+         baseline_offsets: &mut Vec<(std::ops::Range<usize>, f32)>| {
+            if end > start {
+                let (sp, strike, baseline) = crate::view::styled_run_span(
+                    style,
+                    None,
+                    start..end,
+                    font.size,
+                    font.line_px(),
+                    false,
+                    false,
+                    theme,
+                    sheet,
+                    true,
+                );
+                spans.push(sp);
+                if let Some(sk) = strike {
+                    strikes.push((start, end, Some(sk)));
+                }
+                if let Some(bl) = baseline {
+                    baseline_offsets.push((start..end, bl));
+                }
             }
-        }
-    };
+        };
 
     for child in node.children() {
         match child {
             RedElement::Token(tok) => display.push_str(&rope.slice(tok.range())),
             RedElement::Node(inner) => match inner.kind() {
                 SyntaxKind::OpenDelim | SyntaxKind::CloseDelim => {}
+                SyntaxKind::CharacterReference => {
+                    let raw = rope.slice(inner.range());
+                    if let Some(decoded) = pica_markdown::decode_reference(&raw) {
+                        display.push_str(&decoded);
+                    } else {
+                        display.push_str(&raw);
+                    }
+                }
                 SyntaxKind::Strong
                 | SyntaxKind::Emphasis
                 | SyntaxKind::Highlight
-                | SyntaxKind::Strikethrough => {
+                | SyntaxKind::Strikethrough
+                | SyntaxKind::Superscript
+                | SyntaxKind::Subscript => {
                     let style = match inner.kind() {
                         SyntaxKind::Strong => RunStyle::STRONG,
                         SyntaxKind::Emphasis => RunStyle::EMPHASIS,
                         SyntaxKind::Highlight => RunStyle::HIGHLIGHT,
+                        SyntaxKind::Superscript => RunStyle::SUPERSCRIPT,
+                        SyntaxKind::Subscript => RunStyle::SUBSCRIPT,
                         _ => RunStyle::STRIKETHROUGH,
                     };
                     let start = display.len();
@@ -797,15 +820,30 @@ fn collect_inline_preview(
                         display,
                         spans,
                         strikes,
+                        baseline_offsets,
                         inline_boxes,
                         math_idx,
                     );
-                    push_styled(style, start, display.len(), spans, strikes);
+                    push_styled(
+                        style,
+                        start,
+                        display.len(),
+                        spans,
+                        strikes,
+                        baseline_offsets,
+                    );
                 }
                 SyntaxKind::CodeSpan => {
                     let start = display.len();
                     display.push_str(&pica_markdown::cst::code_span_text(rope, &inner, false));
-                    push_styled(RunStyle::CODE, start, display.len(), spans, strikes);
+                    push_styled(
+                        RunStyle::CODE,
+                        start,
+                        display.len(),
+                        spans,
+                        strikes,
+                        baseline_offsets,
+                    );
                 }
                 SyntaxKind::InlineMath => {
                     let body = pica_markdown::cst::child_of_kind(&inner, SyntaxKind::MathBody)
@@ -856,7 +894,14 @@ fn collect_inline_preview(
                             .unwrap_or(&s);
                         display.push_str(stripped);
                     }
-                    push_styled(RunStyle::LINK, start, display.len(), spans, strikes);
+                    push_styled(
+                        RunStyle::LINK,
+                        start,
+                        display.len(),
+                        spans,
+                        strikes,
+                        baseline_offsets,
+                    );
                 }
                 _ => collect_inline_preview(
                     rope,
@@ -868,6 +913,7 @@ fn collect_inline_preview(
                     display,
                     spans,
                     strikes,
+                    baseline_offsets,
                     inline_boxes,
                     math_idx,
                 ),
