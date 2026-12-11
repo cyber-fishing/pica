@@ -1244,7 +1244,7 @@ fn audit_card_and_text_containment(
                 cur = parent_path(ap);
                 continue;
             };
-            if is_scroll_x_or_overlay(anc) {
+            if anc.scroll_axes[0] || is_scroll_x_or_overlay(anc) {
                 break;
             }
             let ak = key_of(anc);
@@ -5409,4 +5409,280 @@ fn issue_500_css_margin_collapse_matches_standard_and_virtual_paths_and_zero_bac
         "H1->H2 gap ({std_h1_h2}) must be collapsed below uncollapsed sum ({})",
         sheet.h1.margin_bottom + sheet.h2.margin_top
     );
+}
+
+#[test]
+fn issue_522_block_math_live_preview_overlay_no_width_collapse_and_single_border() {
+    let md = concat!(
+        "# UCB Action Selection\n\n",
+        "$$\n",
+        "A_t \\doteq \\arg\\max_a \\left[ Q_t(a) + c \\sqrt{\\frac{\\ln t}{N_t(a)}} \\right]\n",
+        "$$\n\n",
+        "Below the formula is body prose that must never bleed through the floating preview card.\n\n",
+        "$$\n",
+        "v_*(s) = \\max_a \\sum_{s', r} p(s', r \\mid s, a) \\left[ r + \\gamma v_*(s') \\right] \\tag{2.7}\n",
+        "$$\n\n",
+        "$$\n",
+        "\\mathcal{L}(\\theta) = \\mathbb{E}_{(s,a,r,s')\\sim\\mathcal{D}} \\left[ \\left( r + \\gamma \\max_{a'} Q_{\\bar{\\theta}}(s', a') - Q_\\theta(s, a) \\right)^2 + \\lambda_1 \\|\\theta\\|_2^2 + \\lambda_2 \\sum_{k=1}^{K} \\alpha_k \\log \\pi_\\theta(a_k \\mid s_k) + \\lambda_3 \\sum_{m=1}^{M} \\beta_m \\left( V_\\phi(s_m) - \\hat{R}_m \\right)^2 \\right]\n",
+        "$$\n\n",
+        "$$\n",
+        "\\frac{\\broken_unclosed{\n",
+        "$$\n",
+    );
+
+    let place_caret = |rt: &mut Runtime<WorkbenchState>, needle: &str| {
+        let doc_id = rt.state.active_document().unwrap();
+        let src = rt.state.document_text(doc_id).unwrap();
+        let off = src
+            .find(needle)
+            .unwrap_or_else(|| panic!("missing needle {needle:?} in document"));
+        rt.update(|s, _| {
+            use crate::state::WindowHost as _;
+            s.route(MAIN_WINDOW_KEY, |w| {
+                w.select_buffer_range(
+                    pica_buffer::BufferOffset::new(off)..pica_buffer::BufferOffset::new(off),
+                    false,
+                );
+            });
+        });
+        rt.frame(1.0 / 60.0);
+    };
+
+    for dark in [true, false] {
+        let mode_name = if dark { "dark" } else { "light" };
+        let (_tmp, state) = make_audit_workspace(&[("ucb.md", md)], "ucb.md", |_| {});
+        let mut rt = boot_strict(state, (1240.0, 900.0), dark);
+        settle_math_and_layout(&mut rt);
+
+        // 1. Auto-numbered UCB formula `$$ ... $$` -> `(1)`.
+        place_caret(&mut rt, r"\sqrt{\frac{\ln t}{N_t(a)}}");
+        audit_runtime(&rt).assert_clean(&format!("issue-522-ucb-preview-{mode_name}"));
+        let els = rt.elements();
+        let card = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("math-live-preview-b"))
+            })
+            .expect("math-live-preview-b* overlay must mount when caret enters $$ block");
+        let card_rect = AuditRect::from_raw(card.rect);
+        assert!(
+            card.fill.a >= 0.99 && card.border_color.is_some() && card.backdrop_blur == 0.0,
+            "preview card must be a single opaque solid surface without backdrop blur: fill={:?}, border={:?}, blur={}",
+            card.fill,
+            card.border_color,
+            card.backdrop_blur
+        );
+
+        let inner_img = els
+            .iter()
+            .find(|e| !e.exiting && e.role == "img" && e.path.starts_with(&card.path))
+            .expect("inner role=img container must mount inside math-live-preview-b*");
+        assert!(
+            inner_img.border_color.is_none() && inner_img.fill.a <= 0.01,
+            "floating preview inner container must not paint a duplicate nested border or fill: fill={:?}, border={:?}",
+            inner_img.fill,
+            inner_img.border_color
+        );
+
+        let raster = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("math-raster-px")
+                    && e.path.starts_with(&card.path)
+            })
+            .expect("math-raster-px must mount inside math-live-preview-b*");
+        let raster_rect = AuditRect::from_raw(raster.rect);
+        let raster_vis = AuditRect::from_raw(raster.visible);
+        assert!(
+            raster_rect.w >= 40.0 && raster_rect.h >= 12.0,
+            "math-raster-px must have non-collapsed layout size, got {:?}",
+            raster.rect
+        );
+        assert!(
+            raster_vis.w >= 40.0 && raster_vis.h >= 12.0 && raster_vis.w >= raster_rect.w - 1.5,
+            "math-raster-px must be fully visible (not clipped to 0px by scroll_x), rect={:?}, visible={:?}, card={:?}",
+            raster.rect,
+            raster.visible,
+            card.rect
+        );
+
+        let tag = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&card.path)
+                    && e.key.as_deref() == Some("math-preview-eq-num")
+            })
+            .expect("auto-numbered equation tag (1) must mount inside math-live-preview-b*");
+        let tag_text = els
+            .iter()
+            .find(|e| {
+                !e.exiting && e.path.starts_with(&tag.path) && e.text.as_deref() == Some("(1)")
+            })
+            .expect("equation number text '(1)' must render inside math-preview-eq-num");
+        let tag_rect = AuditRect::from_raw(tag.rect);
+        let tag_text_rect = AuditRect::from_raw(tag_text.rect);
+        assert!(
+            !raster_rect.overlaps(tag_rect, 0.5)
+                && !raster_rect.overlaps(tag_text_rect, 0.5)
+                && raster_rect.right() <= tag_rect.x + 0.5,
+            "equation number {:?} must sit cleanly to the right of math-raster-px {:?} without overlap",
+            tag.rect,
+            raster.rect
+        );
+        assert!(
+            !els.iter().any(|e| !e.exiting
+                && e.path.starts_with(&card.path)
+                && e.key.as_deref() == Some("math-preview-scroll-x")),
+            "non-overflowing UCB preview must not wrap formula in unnecessary scroll_x lane"
+        );
+        assert!(
+            card_rect.contains(raster_rect, 1.0) && card_rect.contains(tag_rect, 1.0),
+            "both math-raster-px {:?} and equation number {:?} must stay contained inside preview card {:?}",
+            raster.rect,
+            tag.rect,
+            card.rect
+        );
+
+        // 2. Explicit `\tag{2.7}` formula.
+        place_caret(&mut rt, r"\gamma v_*(s')");
+        audit_runtime(&rt).assert_clean(&format!("issue-522-explicit-tag-preview-{mode_name}"));
+        let els = rt.elements();
+        let card = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("math-live-preview-b"))
+            })
+            .expect("explicit-tag math-live-preview-b* must mount");
+        let card_rect = AuditRect::from_raw(card.rect);
+        let raster = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("math-raster-px")
+                    && e.path.starts_with(&card.path)
+            })
+            .expect("explicit-tag math-raster-px must mount");
+        let tag_text = els
+            .iter()
+            .find(|e| {
+                !e.exiting && e.path.starts_with(&card.path) && e.text.as_deref() == Some("(2.7)")
+            })
+            .expect("explicit tag '(2.7)' must mount inside preview");
+        let raster_rect = AuditRect::from_raw(raster.rect);
+        let tag_text_rect = AuditRect::from_raw(tag_text.rect);
+        assert!(
+            raster_rect.w >= 40.0
+                && raster.visible[2] >= 40.0
+                && !raster_rect.overlaps(tag_text_rect, 0.5)
+                && card_rect.contains(raster_rect, 1.0)
+                && card_rect.contains(tag_text_rect, 1.0),
+            "explicit-tag preview geometry invalid: card={:?}, raster={:?}, vis={:?}, tag={:?}",
+            card.rect,
+            raster.rect,
+            raster.visible,
+            tag_text.rect
+        );
+
+        // 3. Ultra-wide formula overflowing `max_card_w` uses fixed-width `scroll_x` lane (never 0px).
+        place_caret(&mut rt, r"\mathcal{L}(\theta)");
+        audit_runtime(&rt).assert_clean(&format!("issue-522-wide-scroll-preview-{mode_name}"));
+        let els = rt.elements();
+        let card = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("math-live-preview-b"))
+            })
+            .expect("wide math-live-preview-b* must mount");
+        let card_rect = AuditRect::from_raw(card.rect);
+        let raster = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some("math-raster-px")
+                    && e.path.starts_with(&card.path)
+            })
+            .expect("wide math-raster-px must mount");
+        let tag = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&card.path)
+                    && e.key.as_deref() == Some("math-preview-eq-num")
+            })
+            .expect("wide formula tag (2) must mount");
+        let scroll_lane = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.path.starts_with(&card.path)
+                    && e.key.as_deref() == Some("math-preview-scroll-x")
+            })
+            .expect("overflowing wide formula must mount fixed-width math-preview-scroll-x lane");
+        assert!(
+            scroll_lane.scroll_axes[0] && scroll_lane.rect[2] >= 200.0,
+            "wide formula scroll lane must be horizontally scrollable with non-collapsed width, got rect={:?}, axes={:?}",
+            scroll_lane.rect,
+            scroll_lane.scroll_axes
+        );
+        let tag_rect = AuditRect::from_raw(tag.rect);
+        assert!(
+            card_rect.w <= 641.0,
+            "wide preview card must stay clamped to max preview width, got {:?}",
+            card.rect
+        );
+        assert!(
+            raster.rect[2] >= 200.0 && raster.visible[2] >= 200.0 && raster.visible[3] >= 12.0,
+            "wide formula must remain visibly wide inside fixed scroll lane, rect={:?}, visible={:?}",
+            raster.rect,
+            raster.visible
+        );
+        assert!(
+            AuditRect::from_raw(raster.visible).right() <= tag_rect.x + 1.0
+                && card_rect.contains(tag_rect, 1.0),
+            "clipped wide formula {:?} must not overlap equation tag {:?} inside card {:?}",
+            raster.visible,
+            tag.rect,
+            card.rect
+        );
+
+        // 4. Syntax error formula (`Slot::Failed`) keeps readable non-zero width and single border.
+        place_caret(&mut rt, r"\broken_unclosed{");
+        audit_runtime(&rt).assert_clean(&format!("issue-522-failed-preview-{mode_name}"));
+        let els = rt.elements();
+        let card = els
+            .iter()
+            .find(|e| {
+                !e.exiting
+                    && e.key
+                        .as_deref()
+                        .is_some_and(|k| k.starts_with("math-live-preview-b"))
+            })
+            .expect("failed math-live-preview-b* must mount");
+        let err_region = els
+            .iter()
+            .find(|e| !e.exiting && e.role == "region" && e.path.starts_with(&card.path))
+            .expect("error region must mount inside failed preview");
+        assert!(
+            card.rect[2] >= 180.0 && card.rect[3] >= 36.0,
+            "failed math preview must maintain readable non-zero box, got {:?}",
+            card.rect
+        );
+        assert!(
+            err_region.border_color.is_none() && err_region.fill.a <= 0.01,
+            "failed floating preview must not paint a duplicate nested border or fill: fill={:?}, border={:?}",
+            err_region.fill,
+            err_region.border_color
+        );
+    }
 }

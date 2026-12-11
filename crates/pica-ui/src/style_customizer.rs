@@ -2216,7 +2216,7 @@ pub(crate) fn live_full_document_showcase<S: 'static>(
     let math_tex =
         r"v_\pi(s) = \sum_a \pi(a \mid s) \sum_{s', r} p(s', r \mid s, a)\,[r + \gamma v_\pi(s')]";
     let math_el = if let Some(store) = math_store {
-        crate::rich_islands::math::block_math_preview_immediate(
+        crate::rich_islands::math::block_math_element_styled_immediate(
             store,
             math_tex,
             theme,
@@ -2227,7 +2227,7 @@ pub(crate) fn live_full_document_showcase<S: 'static>(
         )
     } else {
         let local_store = crate::rich_islands::MathStore::new();
-        crate::rich_islands::math::block_math_preview_immediate(
+        crate::rich_islands::math::block_math_element_styled_immediate(
             &local_store,
             math_tex,
             theme,

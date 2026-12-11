@@ -2064,11 +2064,12 @@ pub(crate) fn block_math_element_styled_numbered(
     )
 }
 
-/// Immediate (`<1ms`) display-math renderer for the single active `$$ ... $$` block
-/// currently under the caret.
+/// Immediate (`<1ms`) styled display-math document block renderer for synchronous
+/// full-width previews (such as the Style Studio showcase) that preserve full
+/// `MathBlock` surface chrome (background, border, radius).
 #[allow(clippy::too_many_arguments)]
 #[must_use]
-pub(crate) fn block_math_preview_immediate(
+pub(crate) fn block_math_element_styled_immediate(
     store: &MathStore,
     source: &str,
     theme: WorkbenchTheme,
@@ -2088,6 +2089,258 @@ pub(crate) fn block_math_preview_immediate(
         avail_width,
         true,
     )
+}
+
+/// Immediate (`<1ms`) display-math renderer for the single active `$$ ... $$` block
+/// floating Live Preview overlay (`anchored_fit`) under the caret.
+///
+/// Computes an explicit content-fitted width clamped to `avail_width` so the
+/// formula never collapses to `0px` inside shrink-to-fit overlays, enables
+/// horizontal scrolling only inside a fixed-width lane when the formula genuinely
+/// overflows, and omits duplicate inner box chrome because the outer overlay card
+/// owns the solid surface fill and border.
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub(crate) fn block_math_preview_immediate(
+    store: &MathStore,
+    source: &str,
+    theme: WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
+    scale: f32,
+    eq_label: Option<&str>,
+    avail_width: Option<f32>,
+) -> El {
+    let render_source = if eq_label.is_some() {
+        strip_latex_tag(source)
+    } else {
+        std::borrow::Cow::Borrowed(source)
+    };
+    let trimmed = render_source.trim();
+    let mb = sheet.math_block;
+    let key = MathKey::new(trimmed, true, mb.font.size, mb.color, scale);
+    let slot = store.lookup_immediate(&key);
+    block_math_floating_preview_from_slot(slot, trimmed, theme, sheet, eq_label, avail_width)
+}
+
+fn preview_tag_width(tag: &str) -> f32 {
+    let glyph_w: f32 = tag
+        .chars()
+        .map(|c| if c.is_ascii() { 7.8 } else { 13.0 })
+        .sum();
+    (glyph_w + 10.0).clamp(40.0, 140.0)
+}
+
+fn estimate_preview_text_width(text_str: &str, font_size: f32) -> f32 {
+    text_str
+        .chars()
+        .map(|c| {
+            if c.is_ascii() {
+                font_size * 0.62
+            } else {
+                font_size * 1.05
+            }
+        })
+        .sum()
+}
+
+fn build_floating_preview_tag(tag: &str, tag_w: f32, theme: WorkbenchTheme) -> El {
+    row()
+        .key("math-preview-eq-num")
+        .w(tag_w)
+        .min_w(tag_w)
+        .max_w(tag_w)
+        .shrink_by(0.0)
+        .justify_end()
+        .items_center()
+        .child(
+            text(tag.to_owned())
+                .max_w(tag_w)
+                .min_w(0.0)
+                .font(rune::TextStyle::new(12.5, 440.0).lh(16.0).mono())
+                .color(theme.muted.alpha(0.88))
+                .truncate()
+                .a11y_hidden(),
+        )
+}
+
+fn block_math_floating_preview_from_slot(
+    slot: Slot<Arc<MathRaster>>,
+    trimmed: &str,
+    theme: WorkbenchTheme,
+    sheet: &crate::layout_engine::DocumentStyleSheet,
+    eq_label: Option<&str>,
+    avail_width: Option<f32>,
+) -> El {
+    let mb = sheet.math_block;
+    let font_size = mb.font.size;
+    let max_box_w = avail_width.unwrap_or(620.0).floor().max(120.0);
+    let pad_x = mb.padding_x.clamp(12.0, 16.0).round();
+    let pad_y = mb.padding_y.clamp(8.0, 12.0).round();
+    let gap = 10.0;
+    let inner_max_w = (max_box_w - pad_x * 2.0).floor().max(96.0);
+    let max_tag_w = (inner_max_w - 72.0 - gap).clamp(36.0, 140.0);
+    let tag_w = eq_label.map_or(0.0, |tag| preview_tag_width(tag).min(max_tag_w).ceil());
+    let tag_cost = if eq_label.is_some() { tag_w + gap } else { 0.0 };
+    let max_lane_w = (inner_max_w - tag_cost).floor().max(48.0);
+
+    match slot {
+        Slot::Ready(raster) => {
+            let fit_ratio = if raster.width > max_lane_w && raster.width > 1.0 {
+                (max_lane_w / raster.width).clamp(0.76, 1.0)
+            } else {
+                1.0
+            };
+            let raw_draw_w = (raster.width * fit_ratio).max(1.0);
+            let overflows_x = raw_draw_w > max_lane_w + 0.5;
+            let draw_w = if overflows_x {
+                raw_draw_w
+            } else {
+                raw_draw_w.min(max_lane_w)
+            };
+            let draw_h = (raster.height * fit_ratio).max(1.0);
+            let min_lane_w = 48.0_f32.min(max_lane_w);
+            let lane_w = if overflows_x {
+                max_lane_w
+            } else {
+                draw_w.ceil().clamp(min_lane_w, max_lane_w)
+            };
+            let target_w = (pad_x * 2.0 + lane_w + tag_cost).min(max_box_w);
+
+            let raster_el = el()
+                .key("math-raster-px")
+                .w(draw_w)
+                .h(draw_h)
+                .shrink_by(0.0)
+                .pixels(&raster.pixels)
+                .a11y_hidden();
+
+            let lane = if overflows_x {
+                row()
+                    .key("math-preview-scroll-x")
+                    .w(lane_w)
+                    .min_w(lane_w)
+                    .max_w(lane_w)
+                    .shrink_by(0.0)
+                    .items_center()
+                    .scroll_x()
+                    .child(raster_el)
+            } else {
+                row()
+                    .w(lane_w)
+                    .min_w(lane_w)
+                    .max_w(lane_w)
+                    .shrink_by(0.0)
+                    .justify_center()
+                    .items_center()
+                    .child(raster_el)
+            };
+
+            let mut container = row()
+                .role("img")
+                .label(match eq_label {
+                    Some(tag) => format!("Math formula {tag}: {trimmed}"),
+                    None => format!("Math formula: {trimmed}"),
+                })
+                .w(target_w)
+                .px(pad_x)
+                .py(pad_y)
+                .items_center()
+                .child(lane);
+            if let Some(tag) = eq_label {
+                container = container
+                    .gap(gap)
+                    .child(build_floating_preview_tag(tag, tag_w, theme));
+            }
+            container
+        }
+        Slot::Pending => {
+            let est_text_w = estimate_preview_text_width(trimmed, theme.source.size);
+            let min_lane_w = 120.0_f32.min(max_lane_w);
+            let lane_w = est_text_w.ceil().clamp(min_lane_w, max_lane_w);
+            let target_w = (pad_x * 2.0 + lane_w + tag_cost).min(max_box_w);
+
+            let lane = row()
+                .w(lane_w)
+                .min_w(lane_w)
+                .max_w(lane_w)
+                .shrink_by(0.0)
+                .justify_center()
+                .items_center()
+                .child(
+                    text(trimmed)
+                        .max_w(lane_w)
+                        .min_w(0.0)
+                        .font(theme.source)
+                        .color(theme.muted)
+                        .truncate()
+                        .a11y_hidden(),
+                );
+
+            let mut container = row()
+                .role("img")
+                .label(format!("Typesetting math formula: {trimmed}"))
+                .busy(true)
+                .w(target_w)
+                .min_h((font_size * 1.8).max(32.0))
+                .px(pad_x)
+                .py(pad_y)
+                .items_center()
+                .child(lane);
+            if let Some(tag) = eq_label {
+                container = container
+                    .gap(gap)
+                    .child(build_floating_preview_tag(tag, tag_w, theme));
+            }
+            container
+        }
+        Slot::Failed(err) => {
+            let kit = theme.kit();
+            let badge = Badge::new("LaTeX")
+                .variant(BadgeVariant::Warning)
+                .mono()
+                .build(&kit);
+            let src_display = if trimmed.is_empty() {
+                "(empty formula)"
+            } else {
+                trimmed
+            };
+            let err_line_w = 64.0 + estimate_preview_text_width(err.as_ref(), theme.detail.size);
+            let src_line_w = estimate_preview_text_width(src_display, theme.source.size);
+            let desired_w = err_line_w.max(src_line_w) + pad_x * 2.0;
+            let target_w = desired_w.ceil().clamp(220.0_f32.min(max_box_w), max_box_w);
+            col()
+                .role("region")
+                .label(format!("Math formula error: {err}"))
+                .w(target_w)
+                .px(pad_x)
+                .py(pad_y)
+                .gap(6.0)
+                .child(
+                    row()
+                        .w_full()
+                        .min_w(0.0)
+                        .gap(8.0)
+                        .items_center()
+                        .child(badge)
+                        .child(
+                            text(err.as_ref())
+                                .font(theme.detail)
+                                .color(theme.muted)
+                                .wrap_anywhere()
+                                .min_w(0.0)
+                                .shrink(),
+                        ),
+                )
+                .child(
+                    text(src_display)
+                        .w_full()
+                        .min_w(0.0)
+                        .font(theme.source)
+                        .color(theme.ink)
+                        .wrap_anywhere(),
+                )
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2992,5 +3245,99 @@ mod tests {
             "shared budget must stay within ceiling after enforcement: {:?}",
             hub.budget.snapshot()
         );
+    }
+
+    #[test]
+    fn floating_preview_ready_pending_and_failed_never_collapse_under_shrink_to_fit() {
+        enum PreviewCase {
+            ReadyUnnumbered,
+            PendingNumbered,
+            Failed,
+        }
+        struct State {
+            store: MathStore,
+            case: PreviewCase,
+        }
+        fn view(s: &State, _cx: &mut Cx<State>) -> El {
+            let theme = WorkbenchTheme::new(true);
+            let sheet = crate::layout_engine::DocumentStyleSheet::resolve(
+                theme,
+                &pica_settings::TypographySettings::default(),
+                &pica_settings::SyntaxStylesSettings::default(),
+            );
+            let inner = match s.case {
+                PreviewCase::ReadyUnnumbered => block_math_preview_immediate(
+                    &s.store,
+                    r"A_t \doteq \arg\max_a \left[ Q_t(a) + c \sqrt{\frac{\ln t}{N_t(a)}} \right]",
+                    theme,
+                    &sheet,
+                    1.0,
+                    None,
+                    Some(638.0),
+                ),
+                PreviewCase::PendingNumbered => block_math_floating_preview_from_slot(
+                    Slot::Pending,
+                    r"\sum_{i=1}^n x_i^2",
+                    theme,
+                    &sheet,
+                    Some("(3)"),
+                    Some(638.0),
+                ),
+                PreviewCase::Failed => block_math_floating_preview_from_slot(
+                    Slot::Failed(Arc::from("unexpected end of input")),
+                    r"\frac{",
+                    theme,
+                    &sheet,
+                    None,
+                    Some(638.0),
+                ),
+            };
+            // Mount inside a shrink-to-fit card (only `max_w`, no explicit `w`) matching `anchored_fit`.
+            col()
+                .w_full()
+                .h_full()
+                .items_start()
+                .child(col().key("shrink-card").max_w(640.0).child(inner))
+        }
+
+        let store = MathStore::new();
+        for (label, case, min_w) in [
+            ("ready-unnumbered", PreviewCase::ReadyUnnumbered, 120.0),
+            ("pending-numbered", PreviewCase::PendingNumbered, 120.0),
+            ("failed", PreviewCase::Failed, 180.0),
+        ] {
+            let mut rt = Runtime::new(
+                State {
+                    store: store.clone(),
+                    case,
+                },
+                view,
+                (800.0, 240.0),
+                Env::new(true, 1.0),
+            );
+            rt.frame(0.0);
+            let els = rt.elements();
+            let card = els
+                .iter()
+                .find(|e| e.key.as_deref() == Some("shrink-card"))
+                .unwrap_or_else(|| panic!("missing shrink-card for {label}"));
+            assert!(
+                card.rect[2] >= min_w && card.rect[3] >= 24.0,
+                "{label} floating preview collapsed under shrink-to-fit: {:?}",
+                card.rect
+            );
+            if label == "ready-unnumbered" {
+                let px = els
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some("math-raster-px"))
+                    .expect("math-raster-px must mount");
+                assert!(
+                    px.rect[2] >= 100.0 && px.visible[2] >= 100.0 && px.rect[3] >= 16.0,
+                    "unnumbered floating preview raster must be wide and visible: rect={:?}, vis={:?}",
+                    px.rect,
+                    px.visible
+                );
+            }
+        }
     }
 }

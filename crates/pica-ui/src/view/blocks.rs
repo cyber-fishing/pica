@@ -2200,6 +2200,7 @@ pub(super) fn mount_live_math_edit_previews(
             .get(&leaf.content_range.start.get())
             .or_else(|| ctx.math_block_numbers.get(&leaf.range.start.get()))
             .map(String::as_str);
+        let max_card_w = ctx.avail_width.clamp(120.0, 640.0);
         let rendered = block_math_preview_immediate(
             &ctx.host.app.islands.math,
             body,
@@ -2207,7 +2208,7 @@ pub(super) fn mount_live_math_edit_previews(
             &ctx.sheet,
             ctx.scale,
             eq_label,
-            Some(ctx.avail_width.min(620.0)),
+            Some((max_card_w - 2.0).max(120.0)),
         );
         let key = format!("{}math-live-preview-b{block_index}", ctx.key_prefix);
         let anchor_k = format!(
@@ -2217,13 +2218,21 @@ pub(super) fn mount_live_math_edit_previews(
         );
         let card = col()
             .key(key)
-            .max_w(ctx.avail_width.min(640.0))
-            .px(8.0)
-            .py(6.0)
+            .max_w(max_card_w)
+            .fill(theme.raised)
+            .radius(8.0)
+            .border(1.0, theme.rule)
+            .box_shadow(Shadow {
+                x: 0.0,
+                y: 8.0,
+                blur: 22.0,
+                spread: -4.0,
+                color: Color::BLACK.alpha(if theme.dark { 0.38 } else { 0.14 }),
+                inset: false,
+            })
             .child(rendered);
         overlays.push(
-            crate::theme::frosted_surface(card, theme, 8.0)
-                .anchored_fit(anchor_k, rune::Side::Bottom, rune::Align::Start, 6.0)
+            card.anchored_fit(anchor_k, rune::Side::Bottom, rune::Align::Start, 6.0)
                 .anchored_margin(8.0),
         );
         return;
