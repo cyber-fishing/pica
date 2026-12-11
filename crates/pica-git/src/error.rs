@@ -33,9 +33,6 @@ pub enum GitError {
     /// git has no committer name or email to record.
     #[error("git has no user.name / user.email configured")]
     IdentityMissing,
-    /// The branch has no upstream to compare with or pull from.
-    #[error("the current branch has no upstream branch")]
-    NoUpstream,
     /// The repository has no remote.
     #[error("the repository has no remote")]
     NoRemote,
@@ -45,17 +42,6 @@ pub enum GitError {
     /// Several remotes exist and none is called `origin`.
     #[error("several remotes exist ({0:?}); set an upstream branch first")]
     AmbiguousRemote(Vec<String>),
-    /// HEAD is not on a branch.
-    #[error("HEAD is detached; switch to a branch first")]
-    DetachedHead,
-    /// The branches diverged; Pica never merges or rebases on its own.
-    #[error("cannot fast-forward: {ahead} local and {behind} remote commits differ")]
-    NotFastForward {
-        /// Commits only the local branch has.
-        ahead: u32,
-        /// Commits only the remote branch has.
-        behind: u32,
-    },
     /// The remote refused the push because it is not a fast-forward.
     #[error("the remote rejected the push; pull first ({detail})")]
     PushRejected {
@@ -76,18 +62,6 @@ pub enum GitError {
     /// A push plan no longer matches the repository.
     #[error("the repository changed since the push was planned")]
     StalePlan,
-    /// Nothing is staged.
-    #[error("there is nothing staged to commit")]
-    NothingToCommit,
-    /// The commit message is blank.
-    #[error("the commit message is empty")]
-    EmptyMessage,
-    /// Conflicted files must be resolved before committing.
-    #[error("{0} file(s) still have unresolved conflicts")]
-    UnresolvedConflicts(usize),
-    /// Staged changes outside the workspace folder would be committed unseen.
-    #[error("{0} staged change(s) lie outside the workspace folder")]
-    StagedOutsideWorkspace(usize),
     /// The repository's own config names a program git would run.
     #[error(
         "the repository config sets `{key}`, which would run a program; Pica will not use this repository"
@@ -96,13 +70,6 @@ pub enum GitError {
         /// The offending config key, without its value.
         key: String,
     },
-    /// Taking one side of a conflict only makes sense inside a merge, rebase,
-    /// cherry-pick or revert.
-    #[error("no merge, rebase, cherry-pick or revert is in progress")]
-    NoOperationInProgress,
-    /// A path is not inside the workspace folder.
-    #[error("{0} is not inside the workspace folder")]
-    PathOutsideWorkspace(PathBuf),
     /// git ran and reported a failure.
     #[error("`git {command}` failed ({code:?}): {stderr}")]
     Failed {

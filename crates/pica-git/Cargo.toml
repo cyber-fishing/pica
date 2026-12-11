@@ -1,6 +1,6 @@
 [package]
 name = "pica-git"
-description = "Workspace Git for Pica: status, diff, stage, commit, fast-forward pull and push through the system git."
+description = "Workspace Git setup and static-site publisher for Pica through the system git."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -29,10 +29,6 @@ tempfile.workspace = true
 
 [lints]
 workspace = true
-
-[[test]]
-name = "workflow"
-path = "tests/workflow.rs"
 
 [[test]]
 name = "publish"

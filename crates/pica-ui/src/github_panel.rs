@@ -685,7 +685,6 @@ fn describe_git_error(error: &GitError) -> String {
         GitError::Busy => i18n::tr("git.err_busy"),
         GitError::AuthenticationNeeded { .. } => i18n::tr("git.err_auth"),
         GitError::IdentityMissing => i18n::tr("git.err_identity"),
-        GitError::NoUpstream => i18n::tr("git.err_no_upstream"),
         GitError::NoRemote => i18n::tr("git.err_no_remote"),
         GitError::PushRejected { .. } => i18n::tr("git.err_rejected"),
         GitError::PushTransportUnsupported { scheme } => i18n::text(

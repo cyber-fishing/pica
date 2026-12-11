@@ -152,6 +152,7 @@ impl<'a> Call<'a> {
         self
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn limit(mut self, bytes: usize) -> Self {
         self.stdout_limit = bytes;
         self
@@ -164,6 +165,7 @@ pub(crate) struct Output {
     pub(crate) code: Option<i32>,
     pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: String,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) truncated: bool,
 }
 

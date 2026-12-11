@@ -13,9 +13,9 @@ use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
-use pica_git::{GitError, HttpsAuth, PublishRequest, Publisher, PullOutcome};
+use pica_git::{GitError, HttpsAuth, PublishRequest, Publisher};
 use secrecy::SecretString;
-use support::{NAME, Sandbox, never_cancelled, write};
+use support::{Sandbox, never_cancelled, write};
 
 /// An obviously fake token, easy to search for in every file.
 const TOKEN: &str = "ghp_CANARY_TOKEN_0123456789";
@@ -54,67 +54,6 @@ fn refused_url(path: &str) -> String {
     let port = listener.local_addr().expect("address").port();
     drop(listener);
     format!("https://127.0.0.1:{port}/{path}")
-}
-
-/// Moves the sandbox remote's `main` to the one in `from` by fetching it.
-fn fetch_into_remote(sandbox: &Sandbox, from: &Path) {
-    let source = from.to_str().expect("utf-8");
-    sandbox.raw(&sandbox.remote, &["fetch", "-q", source, "main:main"]);
-}
-
-/// A clone of the sandbox remote whose `main` has one commit. The commit is
-/// fetched into the bare remote and then cloned, so nothing is pushed.
-fn seeded(sandbox: &Sandbox, name: &str) -> PathBuf {
-    let seed_name = format!("seed {name}");
-    sandbox.raw(
-        sandbox.dir.path(),
-        &["init", "-q", "-b", "main", seed_name.as_str()],
-    );
-    let seed = sandbox.dir.path().join(&seed_name);
-    sandbox.identify(&seed);
-    write(&seed, "readme.md", "# 起点\n");
-    sandbox.raw(&seed, &["add", "--all"]);
-    sandbox.raw(&seed, &["commit", "-q", "-m", "seed"]);
-    fetch_into_remote(sandbox, &seed);
-    sandbox.clone_remote(name)
-}
-
-#[test]
-fn a_pull_with_credentials_over_a_local_remote_works_and_leaves_no_token_behind() {
-    let sandbox = Sandbox::new();
-    let mine = seeded(&sandbox, NAME);
-    let theirs = sandbox.clone_remote("theirs");
-    write(&theirs, "new.md", "# 新页\n");
-    sandbox.raw(&theirs, &["add", "--all"]);
-    sandbox.raw(&theirs, &["commit", "-q", "-m", "theirs"]);
-    fetch_into_remote(&sandbox, &theirs);
-
-    let outcome = sandbox
-        .repo(&mine)
-        .pull(&never_cancelled(), Some(&auth(&sandbox)))
-        .expect("pull");
-    assert!(
-        matches!(outcome, PullOutcome::FastForwarded { commits: 1, .. }),
-        "{outcome:?}"
-    );
-    assert!(!sandbox.home.join(".git-credentials").exists());
-    assert!(files_containing(sandbox.dir.path(), TOKEN).is_empty());
-}
-
-#[test]
-fn an_https_pull_that_cannot_connect_fails_and_never_shows_or_stores_the_token() {
-    let sandbox = Sandbox::new();
-    let mine = seeded(&sandbox, NAME);
-    let url = refused_url("o/r.git");
-    sandbox.raw(&mine, &["remote", "set-url", "origin", url.as_str()]);
-
-    let error = sandbox
-        .repo(&mine)
-        .pull(&never_cancelled(), Some(&auth(&sandbox)))
-        .expect_err("nothing listens");
-    assert!(matches!(error, GitError::Failed { .. }), "{error:?}");
-    assert!(!error.to_string().contains(TOKEN), "{error}");
-    assert!(files_containing(sandbox.dir.path(), TOKEN).is_empty());
 }
 
 #[test]

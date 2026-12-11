@@ -118,10 +118,9 @@ fn names_drive(address: &str) -> bool {
         && matches!(bytes[2], b'/' | b'\\')
 }
 
-/// Where a push goes: a configured remote by name, or a bare address.
+/// Where a push goes: a bare address.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Target<'a> {
-    Remote(&'a str),
     Url(&'a str),
 }
 
@@ -134,27 +133,15 @@ pub(crate) struct Lease<'a> {
 
 impl Repo {
     /// The address a push to `target` ends at, resolved as `git push` resolves
-    /// it. A configured remote is resolved by git (`git remote get-url --push`),
-    /// so `pushurl`, `insteadOf` and `pushInsteadOf` count. A bare address
-    /// gets the rewrites applied here, by git's rule: the longest matching
-    /// `url.<base>.pushInsteadOf` prefix; else the `insteadOf` alias git
-    /// reports; else the address as given.
+    /// it, by git's rule: the longest matching `url.<base>.pushInsteadOf`
+    /// prefix; else the `insteadOf` alias git reports; else the address as
+    /// given.
     pub(crate) fn push_address(
         &self,
         target: Target<'_>,
         cancel: &CancelToken,
     ) -> Result<String, GitError> {
         match target {
-            Target::Remote(remote) => {
-                let mut call = self.call(Kind::Read, ["remote", "get-url", "--push", "--"]);
-                call.args.push(remote.into());
-                Ok(self
-                    .config
-                    .run_ok("remote", &call, cancel)?
-                    .text()
-                    .trim()
-                    .to_owned())
-            }
             Target::Url(url) => {
                 if let Some(address) = alias(url, &self.rewrite_rules(".pushinsteadof", cancel)?) {
                     return Ok(address);
@@ -210,29 +197,16 @@ impl Repo {
         address: &str,
         refspec: &str,
         lease: Option<Lease<'_>>,
-        remote_name: Option<&str>,
         auth: Option<&HttpsAuth>,
         cancel: &CancelToken,
     ) -> Result<(), GitError> {
         match transport(address) {
-            Transport::Http => self.remote_http_push(
-                "remote-http",
-                remote_name.unwrap_or(address),
-                address,
-                refspec,
-                lease,
-                auth,
-                cancel,
-            ),
-            Transport::Https => self.remote_http_push(
-                "remote-https",
-                remote_name.unwrap_or(address),
-                address,
-                refspec,
-                lease,
-                auth,
-                cancel,
-            ),
+            Transport::Http => {
+                self.remote_http_push("remote-http", address, refspec, lease, auth, cancel)
+            }
+            Transport::Https => {
+                self.remote_http_push("remote-https", address, refspec, lease, auth, cancel)
+            }
             Transport::Unreachable(scheme) => Err(GitError::PushTransportUnsupported { scheme }),
             Transport::Local | Transport::Ssh | Transport::Git => {
                 let mut call = self.call(Kind::Network, ["send-pack", "--quiet"]);
@@ -262,11 +236,9 @@ impl Repo {
     /// `remote-http` / `remote-https` helper (`gitremote-helpers(7)`), so
     /// `git push` is never invoked while HTTPS authentication (`GIT_ASKPASS`),
     /// TLS and `--force-with-lease` (`option cas`) work identically.
-    #[allow(clippy::too_many_arguments)]
     fn remote_http_push(
         &self,
         subcommand: &str,
-        remote_label: &str,
         address: &str,
         refspec: &str,
         lease: Option<Lease<'_>>,
@@ -285,13 +257,7 @@ impl Repo {
         let call = self
             .call(
                 Kind::Network,
-                [
-                    "-c",
-                    "http.version=HTTP/1.1",
-                    subcommand,
-                    remote_label,
-                    address,
-                ],
+                ["-c", "http.version=HTTP/1.1", subcommand, address, address],
             )
             .with_stdin(script.into_bytes());
         let call = auth::apply(call, address, auth);

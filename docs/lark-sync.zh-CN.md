@@ -1,15 +1,15 @@
-# 飞书云空间原生 Markdown 同步
+# 飞书在线文档同步
 
-> 对应 issue：#183（原生 `.md`）、#325（在线 Docx / 知识库）。
-> 当前交付：原生 `.md` 的同步核心与桌面连接检查（#183）；在线文档的导入、再次拉取与合并、推送、新建和桌面界面（#325，见第 12 节）。普通测试使用 fake transport / 脚本化 fake CLI。原生 `.md` 的桌面同步界面、链接已有文件的初始工作流与真实账户验收仍由 #183 跟踪。
+> 对应 issue：#325（在线 Docx / 知识库），历史设计参考 #183（已移除未接线的云盘原生 `.md` 代码，见 #509）。
+> 当前交付：在线 Docx / 知识库文档的导入、再次拉取与合并、推送、首次链接、新建和桌面界面（#325，见第 10 节），以及设置页中的 `lark-cli` 版本与 `auth status --json --verify` 连接检查。普通测试使用 `FakeLark` 假 CLI；真实账户验收需单独运行。
 
 ## 1. 目标与边界
 
-Pica 将当前本地 Markdown 与飞书云空间中作为普通文件保存的原生 `.md` 文件建立持续链接，并由用户显式执行创建、链接、立即同步、diff/冲突审阅和解除链接。
+Pica 将当前本地 Markdown 与飞书在线文档 / 知识库节点（`RemoteKind::Docx`）建立持续链接，并由用户显式执行导入、链接、新建、立即同步、diff/冲突审阅和解除链接。
 
-同步不是 `ExportFormat`，也不是一次性的 `ExportReport`。持续链接由三方状态、远端版本和本地 `Rope` 事务共同维护。
+同步不是 `ExportFormat`，也不是一次性的 `ExportReport`。持续链接由三方状态、远端 revision 和本地 `Rope` 事务共同维护。
 
-首版不包含：在线 Docx / Wiki Docx、Pandoc 或 DOCX 转换、Block API、媒体附件同步、实时协同、自动击键上传、批量同步、MCP/Agent 自动同步、权限或 owner 修改。
+不包含：未接线的飞书云盘原生 `.md` 引擎（已在 #509 移除）、Pandoc 或 DOCX 转换、实时协同、自动击键上传、批量同步、MCP/Agent 自动同步、权限或 owner 修改。
 
 ## 2. 模块所有权
 
@@ -17,12 +17,13 @@ Pica 将当前本地 Markdown 与飞书云空间中作为普通文件保存的�
 
 | 模块 | 责任 | 明确禁止 |
 | --- | --- | --- |
-| `cli` | 固定 argv、stdin、`--as user`、私有 cwd、环境白名单、deadline/cancel、有界输出、JSON envelope | shell 拼接、raw API、任意注入参数、读取工作区配置 |
-| `remote` | `FileToken` / `RemoteVersion` / `AccountId`、history 分页、可验证远端快照 | 把展示 `tag` 当 version；把 fetch 与无关联 version 拼成“原子快照” |
-| `merge` | Base/Local/Remote 精确比较、相对 Base 的编辑区间、三方合并与冲突 | last-write-wins、重叠区自动覆盖、CRLF/LF 规范化 |
-| `plan` | 冻结 Rope/revision/hash、计划身份、写前/写后核对、首次链接决策 | 用开始后的新编辑污染旧计划；把运行期 Revision 当持久身份 |
-| `store` | 用户级私有链接、Base 正文和竞态恢复记录；权限、原子替换、有界读取/清理 | 写入工作区/Git、保存 CLI 凭证、记录日志正文 |
-| `session` | 将批准的拉取/合并结果作为一个 `DocumentSession::commit` 提交 | 后台直接覆盖 Rope 或本地文件、静默 `mark_saved` |
+| `cli` | `lark-cli --version`、`auth status --json --verify`、`--as user`、私有 cwd、环境白名单、deadline/cancel、有界输出、JSON envelope | shell 拼接、raw API、任意注入参数、读取工作区配置 |
+| `remote` | `LarkTransport::current_account` 账户探测抽象 | 不再保留未接线的 Drive `.md` 快照/历史调用 |
+| `docx` | 在线文档 `DocxTransport`、CST/HTML 规范化、媒体本地化与上传、失真风险检测、Docx 计划/推送/创建/首次链接 | 重新实现 Markdown parser、绕过 `--revision-id` 乐观锁 |
+| `merge` / `resolve` | Base/Local/Remote 精确比较、相对 Base 的编辑区间、三方合并与逐块冲突选择 | last-write-wins、重叠区自动覆盖、CRLF/LF 规范化 |
+| `types` | `AccountId`、`FileToken`、`RemoteVersion`、`ContentHash`、`LinkId`、`BaseSnapshot`、`LocalSnapshot`、`PullKind` | 把运行期 Revision 当持久身份 |
+| `store` / `recovery` | 用户级私有链接、Base 正文和竞态恢复记录；权限、原子替换、有界读取/清理 | 写入工作区/Git、保存 CLI 凭证、记录日志正文 |
+| `session` | `commit_full_text` 将批准的拉取/合并结果作为一个 `DocumentSession::commit` 提交 | 后台直接覆盖 Rope 或本地文件、静默 `mark_saved` |
 
 `pica-lark` 可以依赖 `pica-buffer`、`pica-editor` 与 `pica-markdown`，不得依赖任何 UI 框架。桌面通过 `pica-ui`（`feishu_panel.rs`）调用 `pica-lark`。`pica-markdown` 仍是唯一 Markdown parser：在线文档需要定位图片、代码与 HTML 时只读取它的 CST；diff 和合并只处理文本及编辑区间，不重新解释 Markdown 语法。
 
@@ -32,51 +33,30 @@ Pica 将当前本地 Markdown 与飞书云空间中作为普通文件保存的�
 
 调查基线为 `larksuite/cli` **v1.0.100**。代码对已核实的 create/fetch/overwrite/version-history 及账户探测形状建立 fixture。仍需单独验收真实安装与登录；后续的指定版本正文和 diff 调用需要核实合约。
 
-所有云端操作固定以参数数组执行，并显式带 `--as user`：
+所有云端操作固定以参数数组执行，并显式带 `--as user`（具体 Docx 命令见第 10 节）：
 
-```text
-markdown +create     --name <name.md> --content - --as user
-markdown +fetch      --file-token <token> --as user
-markdown +overwrite  --file-token <token> --content - --as user
-drive +version-history --file-token <token> [--cursor <cursor>] --as user
-```
-
-- create/overwrite 的 Rope chunks 直接写 stdin，正文不进入 argv；fetch 不使用 `--output`。
+- 写入的正文经 stdin 或私有暂存目录传递，正文不进入 argv。
 - 每次调用使用新建、空、任务私有的工作目录，绝不把 workspace 当 cwd。
 - `env_clear` 后只传递官方 CLI 需要的用户配置、证书、代理和系统运行环境；所有可覆盖身份、token、endpoint 或命令行为的变量默认丢弃。CLI 自己管理 App Secret、access/refresh token、device code。
 - stdout/stderr 并发读取并继续排空管道；保留字节有硬上限，截断是错误，绝不解析前缀。stdin 写失败、超时、取消、非零退出和损坏 JSON 分别分类。
 - Markdown 和版本命令解析版本化 JSON envelope，云端 envelope 的 `identity` 必须为 `user`。账户探测使用官方 `auth status --json --verify`，该命令返回独立的状态对象。错误结果保留结构化 type/subtype/code，不把原始 stderr、正文或凭证写日志。
 - 正文、JSON、diff、历史页数/条数、运行时间、快照重试和恢复记录均有界。进程超时/取消在 Unix 杀死整个进程组并回收；其他平台只能保证杀死直接子进程。stdin/stdout/stderr 辅助任务拥有自己的句柄和冻结 Rope，不做无界 scoped join；即使非 Unix 后代继承并保持管道打开，调用也会在 drain 上限内报错返回，但不能谎称该后代已被终止。
 
-## 4. 远端快照不是原子分布式事务
-
-`+fetch` 不返回 version。首个可测试协议为：
-
-```text
-history(latest) → fetch(content) → history(latest)
-```
-
-三次调用必须满足：token/name 一致、name 以 `.md` 结尾、content 是严格 UTF-8、fetch 的 size 与真实字节及 history size 一致、前后 latest version 与版本条目身份一致。任一条件不满足则以有限次数重试；仍失败则不产生 Base。
-
-该协议能识别读取前后的版本变化，但**不宣称是远端原子读**。服务端一致性、读取期间删除/恢复和历史可见性仍受官方 API 语义约束。核实指定版本 `+version-get` 后，应优先以 version 定位准确正文，并保留同样的大小和身份核对。
-
-历史使用长数字字符串 `version`，不使用展示序号 `tag`。分页 cursor 原样回传，检测重复 cursor，并限制页数和版本总数。
-
-## 5. 账户、文件身份与链接
+## 4. 账户、文件身份与链接
 
 每条持久链接保存：
 
 - 随机生成的稳定 `LinkId`、canonical workspace root 和 canonical local path；
 - 经独立账户探测验证的非敏感 `AccountId`（必要时含 tenant 标识）；
-- `file_token`、`file_name`、`remote_kind = native_markdown`；
-- Base 的精确正文、SHA-256 和远端 version；
+- `file_token`、`file_name`、`remote_kind = docx` 与 `docx.source_url`；
+- Base 的精确正文、SHA-256 和远端 `revision_id`（`RemoteVersion`）；
 - 最近实际同步的本地内容 hash；运行期 Revision 只作诊断信息，不作重启后身份。
 
-账户标识组合 CLI 返回的品牌、App ID 和 app 范围内的用户 Open ID。高层创建和覆盖在实际写入前要求账户探测同时报告用户身份、可用状态及服务端验证成功。缺少明确账户或探测失败时请求停止。账户变化、token/name 不符、非 `.md`、基线损坏或 canonical path 变化均进入 `RelinkRequired`，不得写入。上游状态合约见 [v1.0.100 的 auth status 源码](https://github.com/larksuite/cli/blob/v1.0.100/cmd/auth/status.go)，真实账户仍需单独验收。
+账户标识组合 CLI 返回的品牌、App ID 和 app 范围内的用户 Open ID。高层创建、链接和覆盖在实际写入前要求账户探测同时报告用户身份、可用状态及服务端验证成功。缺少明确账户或探测失败时请求停止。账户变化、token 不符、基线损坏或 canonical path 变化均不得写入。上游状态合约见 [v1.0.100 的 auth status 源码](https://github.com/larksuite/cli/blob/v1.0.100/cmd/auth/status.go)，真实账户仍需单独验收。
 
 本地 rename 必须显式更新同一个 `LinkId` 的 canonical path；不能按同名文件自动重连。本地或远端删除都不自动删除另一侧。
 
-## 6. Base / Local / Remote 三方状态
+## 5. Base / Local / Remote 三方状态
 
 所有决策先比较精确字节，SHA-256 只作为计划和存储索引，不代替相等性判断：
 
@@ -102,11 +82,11 @@ history(latest) → fetch(content) → history(latest)
 - 合并只拼接原始行字节，行尾属于行内容，不做 Unicode、BOM、CRLF/LF 或尾部换行规范化；
 - 冲突返回区间元数据，不自动写冲突 marker，不伪造无冲突结果。
 
-首次链接不同文件时没有共同祖先：用户必须显式选择 Keep Local、Keep Remote 或提供手工合并结果。该一次性选择可以建立“以被替换侧为 Base”的单边计划，但不能称为三方自动合并。**当前核心切片尚未实现链接已有文件的 planner/executor**，因此没有暴露未接线的 `InitialResolution` API；上述规则是后续初始链接工作流必须满足的合约。
+首次链接不同文件时没有共同祖先：用户必须显式选择 Keep Local 或 Keep Remote，具体流程见第 10 节。
 
-## 7. 本地 Buffer-First 计划
+## 6. 本地 Buffer-First 事务
 
-计划开始时冻结 O(1) `Rope` clone、`Revision`、内容 hash、Base 和 Remote。计划在后台只读这些快照。
+计划开始时冻结 O(1) `Rope` clone、`Revision`、内容 hash、Base 和远端渲染。计划在后台只读这些快照。
 
 拉取或合并获得用户批准后：
 
@@ -119,31 +99,7 @@ history(latest) → fetch(content) → history(latest)
 
 `replace_from_disk` 不用于飞书拉取，因为它会改变 saved revision、清除 tracked selections 且没有 expected revision。
 
-## 8. 创建、推送、拉取与恢复
-
-### 8.1 从本地创建
-
-用户确认发送标题和正文后，以冻结 Rope 调用 `+create`。create 成功不代表基线完整：还要取得 §4 的可验证快照，并确认正文与冻结 Rope 完全相同，才保存链接/Base。否则保留恢复信息并报告验证失败，不能显示同步成功。即使正文验证已经成功，record 构造或私有存储失败也必须保留 observed snapshot 和 attempted body；不能因本地保存失败而丢失已经创建的远端文件线索。
-
-### 8.2 推送
-
-1. 高层操作先核实当前账户；重新读取私有 record，比较完整身份并重新验证 canonical location；重新获取 Remote，精确确认它仍等于计划 Remote；
-2. 用户明确确认本地 revision/hash、账户和 file token；
-3. 将冻结 Rope chunks 经 stdin 传给 `+overwrite`；
-4. 接收返回的新 version，再取得可验证快照；
-5. 返回 version、最终快照 version、冻结正文和 size 全部一致后，再检查版本历史：新 version 必须恰好是计划 Remote version 的直接后继。只有最终正文正确、但中间覆盖了协作者版本时，也必须视为失败；
-6. 以完整旧 record 为期望值执行条件替换后才推进 Base。Base 对应实际发送的冻结 Rope，而不是发送期间用户继续编辑的新 Rope；record 在写后已变化或 Base 保存失败时，receipt 和 observed snapshot 同样进入恢复记录；
-7. 任一核验失败都保留旧 Base，并保存 attempted body、计划版本、receipt（若有）和可获得的 observed snapshot，进入 `VerificationFailed` 或明确的存储错误。
-
-写前核对不是 CAS：最后一次检查与 overwrite 之间仍可能有协作者写入。写后核对也存在检查之后的竞态窗口。本功能不承诺绝对阻止并发覆盖，只提供可检测的不一致、版本历史和恢复资料；不自动 revert/delete。
-
-overwrite 返回传输错误时，远端可能已经改变。可以尽力读取 observed snapshot 供恢复，但没有完整 receipt + 写后核验时不得报告成功或推进 Base。
-
-### 8.3 拉取/合并
-
-只读快照形成计划，用户批准后走 §7 的唯一事务。单纯 Pull 或双方收敛时，Base 推进到批准结果及计划 Remote version；**Merge 时 Base 只推进到计划 Remote 正文/version，本地合并正文仅记录 hash，下一轮必须 Push**。后续本地新编辑不会错误地进入这次 Base。
-
-## 9. 私有同步存储
+## 7. 私有同步存储
 
 存储根由桌面宿主放在平台用户数据目录下，而非 workspace：
 
@@ -157,7 +113,7 @@ overwrite 返回传输错误时，远端可能已经改变。可以尽力读取 
 
 Base 是额外私人正文副本。设置/UI 后续必须说明位置、生命周期和清理入口。
 
-## 10. 状态、串行与 UI 后续边界
+## 8. 状态、串行与 UI 边界
 
 文档级状态至少包括：`NotLinked`、`Checking`、`UpToDate`、`LocalChanges`、`RemoteChanges`、`Conflict`、`ResourceLimit`、`Syncing`、`VerificationFailed`、`RelinkRequired`、`Error`。
 
@@ -165,19 +121,19 @@ Base 是额外私人正文副本。设置/UI 后续必须说明位置、生命�
 
 桌面端接入（`crates/pica-ui/src/feishu_panel.rs`）复用 `ActionRegistry`、后台线程、三层通知与 `SettingsPanel`，提供创建链接、链接已有、立即同步、Base/Local/Remote/Result diff、冲突操作和解除链接。覆盖远端与解除链接前显示影响；冲突不能只提供“覆盖”。
 
-## 11. 验证层级
+## 9. 验证层级
 
-1. **普通单元/集成测试**：fake transport、临时 fake CLI 可执行文件和合成文本；无真实网络。覆盖 argv/stdin/env/cwd、结构化错误、损坏/超大输出、超时/取消、孤儿管道写端有界返回、history 分页与直接版本链竞态、lone-CR/CRLF/LF 与连续两轮三方合并、CJK/emoji/长行、计划 stale、canonical rename/delete、完整 record 身份变化、单事务/Undo/dirty、多 Pane、写后 Base 保存失败恢复、并发私有存储与全局恢复上限。
+1. **普通单元/集成测试**：fake transport、临时 fake CLI 可执行文件和合成文本；无真实网络。覆盖 argv/stdin/env/cwd、结构化错误、损坏/超大输出、超时/取消、孤儿管道写端有界返回、lone-CR/CRLF/LF 与连续两轮三方合并、CJK/emoji/长行、计划 stale、canonical rename/delete、完整 record 身份变化、单事务/Undo/dirty、多 Pane、写后 Base 保存失败恢复、并发私有存储与全局恢复上限，以及第 10 节的全部 Docx 集成测试。
 2. **Rune 桌面集成测试**：`crates/pica-ui/src/feishu_panel.rs` 覆盖文档状态、冲突操作与窄窗口。
-3. **真实 CLI/账户验收**：独立 opt-in，核实 v1.0.100+ 的版本、账户探测、version-get/diff、scope、原生 `.md` 类型、双客户端竞态和重启恢复。当前未运行，不得以 fake 结果代替。
+3. **真实 CLI/账户验收**：独立 opt-in，核实 v1.0.100+ 的版本、账户探测与真实 Docx 文档流程。当前未运行，不得以 fake 结果代替。
 
-## 12. 在线文档（Docx / 知识库，#325）
+## 10. 在线文档（Docx / 知识库，#325）
 
-在线文档与第 1–11 节的原生 `.md` 是两种远端：`SyncRecord.remote_kind = docx`，`file_token` 是 Docx 的 `document_id`，`file_name` 是标题，`base.remote_version` 是整数 `revision_id`，额外的 `docx.source_url` 保存用户给的链接（已去掉 query 和 fragment）。两种链接共用同一个私有存储、`LinkId`、条件替换和恢复记录；Agent 与 MCP 仍没有任何飞书写入工具。
+在线文档使用 `SyncRecord.remote_kind = docx`，`file_token` 是 Docx 的 `document_id`，`file_name` 是标题，`base.remote_version` 是整数 `revision_id`，额外的 `docx.source_url` 保存用户给的链接（已去掉 query 和 fragment）。Agent 与 MCP 没有任何飞书写入工具。
 
 **Base 的定义**：在线文档链接的 Base 永远是“飞书对某个 revision 的渲染”，即把该 revision 取回、规范化、下载媒体后得到的本地文本，而不是本地发送出去的源文本。推送、新建和首次链接之后都会重新取回文档，用它的渲染作 Base；本地与渲染不同时，界面单独请用户确认是否把笔记更新成飞书的写法（可撤销）。这样下一次同步比较的是同一种写法，不会出现凭空的冲突。
 
-### 12.1 模块（`pica-lark::docx`，全部无 UI 框架依赖）
+### 10.1 模块（`pica-lark::docx`，全部无 UI 框架依赖）
 
 | 模块 | 责任 |
 | --- | --- |
@@ -194,7 +150,7 @@ Base 是额外私人正文副本。设置/UI 后续必须说明位置、生命�
 
 宿主边界：`pica-workspace::MediaFiles` 是可跨线程的工作区媒体句柄（沙箱校验、原子写入、永不覆盖）。上传解析只接受工作区内、对文件树可见（不隐藏、不被 `.gitignore` 忽略，且不受用户“显示隐藏/忽略文件”设置影响）的图片、音频和视频扩展名。`pica-lark` 依赖 `pica-markdown`（允许边由 `scripts/check-workspace-dependencies.py` 维护），不依赖 `pica-workspace`。
 
-### 12.2 导入后的本地形态
+### 10.2 导入后的本地形态
 
 ```markdown
 ---
@@ -212,7 +168,7 @@ title: 项目 进度 🙂
 - 超过 80 个字符的 alt 截短，原文保存在紧随其后的 `<!-- feishu-alt: … -->` 注释里；推送时注释被消费。用 token 复制的图片不再发送 alt：Markdown 写入会把 alt 当成可见题注，而原图未必有题注。
 - 表格里的视频在 Pica 中显示为链接，不能内嵌播放（Pica 的 HTML 安全策略没有 `<video>`）。
 
-### 12.3 桌面入口
+### 10.3 桌面入口
 
 命令面板与文件树右键菜单：从飞书导入…、与飞书同步、查看与飞书的差异、链接到飞书文档…、从笔记新建飞书文档…、解除飞书链接。
 
@@ -222,11 +178,11 @@ title: 项目 进度 🙂
 - 新建先选位置（我的空间、我的文档库、粘贴文件夹或知识库节点链接），再确认标题、上传的每个文件和不上传的引用。
 - 所有写入都有确认；导入、检查、应用、推送、链接、比较和新建都是可取消的 TaskCenter 任务。
 
-### 12.4 验证
+### 10.4 验证
 
 全部测试只用 `pica_lark::testing::FakeLark`。假 CLI 会按 `--revision-id` 读取历史版本，并拒绝锁定到过期 revision 的 `+update`，所以乐观锁有测试覆盖；`--token=` 形式、`reference_map` 计数、下载中途超限、CST 下的代码区域、`\- x` 往返保持字面、逐块冲突与恢复副本、首次链接、渲染作为 Base 都有回归测试；桌面部分由 `feishu_panel.rs` 单元测试覆盖。
 
-### 12.5 只能用真实账户手动验收的步骤
+### 10.5 只能用真实账户手动验收的步骤
 
 - `+update --revision-id` 对过期 revision 的真实错误形态（目前任何写入失败后都会重新取回：仍在 Base 则原样报错，否则保留恢复记录并报告无法核实）。
 - 覆盖后 `<img src="token"/>`、`<source token=…/>` 复制出的媒体是否保留原媒体；新 token 会让下一次拉取重新下载一份。

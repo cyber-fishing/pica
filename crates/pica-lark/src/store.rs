@@ -10,7 +10,6 @@ use pica_buffer::Rope;
 use serde::{Deserialize, Serialize};
 
 use crate::error::StoreError;
-use crate::remote::RemoteSnapshot;
 use crate::types::{
     AccountId, BaseSnapshot, ContentHash, FileToken, LinkId, MAX_CONTENT_BYTES, RemoteKind,
     RemoteVersion,
@@ -236,7 +235,6 @@ pub enum RecoveryReason {
 
 /// Private recovery data for an ambiguous or failed remote write.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct RecoveryRecord {
     /// Link whose Base must remain unchanged.
     pub link_id: LinkId,
@@ -252,8 +250,6 @@ pub struct RecoveryRecord {
     pub attempted_hash: ContentHash,
     /// Receipt version if overwrite returned one.
     pub receipt_version: Option<RemoteVersion>,
-    /// Best-effort observed remote snapshot, if available.
-    pub observed: Option<RemoteSnapshot>,
     /// Structured reason; no raw error/body/stderr text.
     pub reason: RecoveryReason,
 }
@@ -275,14 +271,6 @@ impl RecoveryRecord {
         if let Some(version) = &self.receipt_version {
             RemoteVersion::parse(version.as_str().to_owned()).map_err(StoreError::Corrupt)?;
         }
-        if let Some(observed) = &self.observed {
-            observed
-                .validate()
-                .map_err(|_| StoreError::Corrupt("invalid observed recovery snapshot"))?;
-            if observed.file_token != self.file_token {
-                return Err(StoreError::Corrupt("observed token differs from the link"));
-            }
-        }
         Ok(())
     }
 }
@@ -298,10 +286,6 @@ impl fmt::Debug for RecoveryRecord {
             .field("attempted_bytes", &self.attempted_content.len())
             .field("attempted_hash", &self.attempted_hash)
             .field("receipt_version", &self.receipt_version)
-            .field(
-                "observed_version",
-                &self.observed.as_ref().map(|value| &value.version),
-            )
             .field("reason", &self.reason)
             .finish_non_exhaustive()
     }
@@ -319,8 +303,6 @@ struct RecoveryBundle {
 pub struct SyncStore {
     root: PathBuf,
     operation: Arc<Mutex<()>>,
-    #[cfg(test)]
-    fail_next_save: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SyncStore {
@@ -329,8 +311,6 @@ impl SyncStore {
         let store = Self {
             root: root.into(),
             operation: Arc::new(Mutex::new(())),
-            #[cfg(test)]
-            fail_next_save: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         };
         prepare_private_directory(&store.root)?;
         prepare_private_directory(&store.root.join("links"))?;
@@ -371,13 +351,6 @@ impl SyncStore {
     }
 
     fn save_unlocked(&self, record: &SyncRecord) -> Result<(), StoreError> {
-        #[cfg(test)]
-        if self
-            .fail_next_save
-            .swap(false, std::sync::atomic::Ordering::AcqRel)
-        {
-            return Err(StoreError::Invalid("injected save failure"));
-        }
         record.validate()?;
         let bytes = serde_json::to_vec(record)
             .map_err(|_| StoreError::Corrupt("record cannot be serialized"))?;
@@ -525,12 +498,6 @@ impl SyncStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error) => Err(StoreError::io(path, error)),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fail_next_save(&self) {
-        self.fail_next_save
-            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     fn operation(&self) -> MutexGuard<'_, ()> {
@@ -855,7 +822,6 @@ mod tests {
                     format!("private body {version}").as_bytes(),
                 ),
                 receipt_version: Some(RemoteVersion::parse(version).expect("version")),
-                observed: None,
                 reason: RecoveryReason::VersionMismatch,
             };
             assert!(!format!("{recovery:?}").contains("private body"));
@@ -948,7 +914,6 @@ mod tests {
             attempted_content: "attempt".to_owned(),
             attempted_hash: ContentHash::from_bytes(b"attempt"),
             receipt_version: None,
-            observed: None,
             reason: RecoveryReason::BasePersist,
         };
         for index in 0..MAX_RECOVERY_BUNDLES {

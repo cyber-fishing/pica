@@ -9,9 +9,8 @@ use super::sync::{DocxPull, SyncContext};
 use super::transport::{CreateParent, DocReceipt, DocSource, RawDoc};
 use super::upload::{LocalMediaResolver, Upload, compose_upload};
 use crate::error::LarkError;
-use crate::plan::LocalSnapshot;
 use crate::store::{SyncRecord, SyncStore};
-use crate::types::BaseSnapshot;
+use crate::types::{BaseSnapshot, LocalSnapshot};
 
 /// Where the note lives and where the document goes.
 #[derive(Clone, Debug)]

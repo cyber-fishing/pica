@@ -375,7 +375,7 @@ impl Publisher {
                     }),
                     _ => None,
                 };
-                repo.send_pack(&address, &refspec, lease, None, auth, cancel)?;
+                repo.send_pack(&address, &refspec, lease, auth, cancel)?;
             }
         }
         Ok(PublishOutcome::Published(Published {
@@ -579,8 +579,9 @@ impl Repo {
     /// [`GitError::CredentialsInUrl`] when the stored URL holds a secret, and
     /// any [`GitError`] from running git.
     pub fn publish_remote_url(&self, cancel: &CancelToken) -> Result<String, GitError> {
-        let status = self.status(cancel)?;
-        let names: Vec<&str> = status.remotes.iter().map(|r| r.name.as_str()).collect();
+        self.ensure_safe_config(cancel)?;
+        let remotes = self.remotes(cancel)?;
+        let names: Vec<&str> = remotes.iter().map(|r| r.name.as_str()).collect();
         let name = match names.as_slice() {
             [] => return Err(GitError::NoRemote),
             [only] => (*only).to_owned(),

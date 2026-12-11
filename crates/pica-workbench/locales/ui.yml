@@ -2778,9 +2778,6 @@ git:
   err_identity:
     en: "Git has no author name or email. Set user.name and user.email in a terminal."
     zh-CN: "Git 没有作者姓名或邮箱。请在终端中设置 user.name 与 user.email。"
-  err_no_upstream:
-    en: "This branch has no upstream branch to pull from."
-    zh-CN: "当前分支没有可拉取的上游分支。"
   err_no_remote:
     en: "This repository has no remote."
     zh-CN: "此仓库没有远端。"

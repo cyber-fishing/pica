@@ -2,16 +2,23 @@
 
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use crate::cancel::CancelToken;
 use crate::error::GitError;
 use crate::lock::lock_or_recover;
-use crate::push::PushCommand;
 use crate::redact::redact_credentials;
 use crate::run::{Call, GitConfig, Kind};
-use crate::status::{InProgress, Porcelain, Remote, RepoStatus, parse_porcelain};
+
+/// A configured remote, credentials removed from its URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    /// The remote's name.
+    pub name: String,
+    /// Its fetch URL with any secret hidden.
+    pub url: String,
+}
 
 /// Repositories with a write operation running right now, process-wide, so
 /// two handles for one workspace still exclude each other.
@@ -112,26 +119,6 @@ impl Repo {
         }))
     }
 
-    /// The repository's top-level directory.
-    #[must_use]
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// The workspace folder this handle works for.
-    #[must_use]
-    pub fn workspace(&self) -> &Path {
-        &self.workspace
-    }
-
-    /// The same repository, with every push made by `push`
-    /// ([`GitConfig::with_push`]).
-    #[must_use]
-    pub fn with_push(mut self, push: PushCommand) -> Self {
-        self.config = self.config.with_push(push);
-        self
-    }
-
     pub(crate) fn call<I, S>(&self, kind: Kind, args: I) -> Call<'_>
     where
         I: IntoIterator<Item = S>,
@@ -155,53 +142,6 @@ impl Repo {
         }
     }
 
-    /// Rejects absolute paths and `..`: pathspecs stay inside the workspace.
-    pub(crate) fn check_relative(path: &Path) -> Result<(), GitError> {
-        let escapes = path.is_absolute()
-            || path
-                .components()
-                .any(|part| matches!(part, Component::ParentDir | Component::Prefix(_)));
-        if escapes {
-            Err(GitError::PathOutsideWorkspace(path.to_path_buf()))
-        } else {
-            Ok(())
-        }
-    }
-
-    /// Branch, remotes and every changed file of the workspace folder.
-    ///
-    /// # Errors
-    ///
-    /// Any [`GitError`] from running git.
-    pub fn status(&self, cancel: &CancelToken) -> Result<RepoStatus, GitError> {
-        self.ensure_safe_config(cancel)?;
-        let status = self.call(
-            Kind::Read,
-            [
-                "status",
-                "--porcelain=v2",
-                "-z",
-                "--branch",
-                "--untracked-files=all",
-            ],
-        );
-        let raw = self.config.run_ok("status", &status, cancel)?;
-        let Porcelain {
-            branch,
-            entries,
-            outside_changes,
-            outside_staged,
-        } = parse_porcelain(&raw.stdout, &self.prefix)?;
-        Ok(RepoStatus {
-            branch,
-            remotes: self.remotes(cancel)?,
-            entries,
-            outside_changes,
-            outside_staged,
-            in_progress: self.in_progress(),
-        })
-    }
-
     /// The remotes, with their addresses hidden of any secret.
     pub(crate) fn remotes(&self, cancel: &CancelToken) -> Result<Vec<Remote>, GitError> {
         let call = self.call(Kind::Read, ["remote", "-v"]);
@@ -218,33 +158,5 @@ impl Repo {
                 })
             })
             .collect())
-    }
-
-    fn in_progress(&self) -> Option<InProgress> {
-        let marker = |name: &str| self.git_dir.join(name).exists();
-        if marker("rebase-merge") || marker("rebase-apply") {
-            Some(InProgress::Rebase)
-        } else if marker("MERGE_HEAD") {
-            Some(InProgress::Merge)
-        } else if marker("CHERRY_PICK_HEAD") {
-            Some(InProgress::CherryPick)
-        } else if marker("REVERT_HEAD") {
-            Some(InProgress::Revert)
-        } else {
-            None
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pathspecs_may_not_leave_the_workspace() {
-        assert!(Repo::check_relative(Path::new("a/笔记 🙂.md")).is_ok());
-        assert!(Repo::check_relative(Path::new("../x.md")).is_err());
-        assert!(Repo::check_relative(Path::new("a/../../x.md")).is_err());
-        assert!(Repo::check_relative(Path::new("/etc/passwd")).is_err());
     }
 }

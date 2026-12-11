@@ -9,13 +9,12 @@ use super::rendering::render_for;
 use super::transport::{DocSource, DocxTransport};
 use crate::error::LarkError;
 use crate::merge::{SyncDecision, decide};
-use crate::plan::{LocalSnapshot, PullKind};
 use crate::process::CancelToken;
 use crate::recovery::{Outcome, RecoveryTarget};
 use crate::resolve::{Blocks, ConflictBlock, Keep, conflict_blocks};
 use crate::session::commit_full_text;
 use crate::store::{RecoveryReason, SyncRecord, SyncStore};
-use crate::types::{BaseSnapshot, LinkId, RemoteVersion};
+use crate::types::{BaseSnapshot, LinkId, LocalSnapshot, PullKind, RemoteVersion};
 
 /// Result of comparing Base, the note and the online document.
 #[derive(Clone, Debug)]

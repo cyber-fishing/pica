@@ -159,46 +159,6 @@ pub(crate) fn apply<'a>(mut call: Call<'a>, url: &str, auth: Option<&HttpsAuth>)
 }
 
 impl Repo {
-    /// Wires a fetch from the default remote, the branch's upstream remote as
-    /// `git fetch` picks it, judged by the URL it fetches from. Without `auth`
-    /// nothing is looked up.
-    pub(crate) fn apply_fetch_auth<'a>(
-        &'a self,
-        call: Call<'a>,
-        auth: Option<&HttpsAuth>,
-        cancel: &CancelToken,
-    ) -> Result<Call<'a>, GitError> {
-        if auth.is_none() {
-            return Ok(call);
-        }
-        let lookup = self.call(Kind::Read, ["ls-remote", "--get-url"]);
-        Ok(match self.url_of(&lookup, cancel)? {
-            Some(url) => apply(call, &url, auth),
-            None => call,
-        })
-    }
-
-    /// Wires a push to `remote`, judged by the URL it pushes to, so a
-    /// `pushurl` and `insteadOf` rewrites count. Without `auth` nothing is
-    /// looked up.
-    pub(crate) fn apply_push_auth<'a>(
-        &'a self,
-        call: Call<'a>,
-        remote: &str,
-        auth: Option<&HttpsAuth>,
-        cancel: &CancelToken,
-    ) -> Result<Call<'a>, GitError> {
-        if auth.is_none() {
-            return Ok(call);
-        }
-        let mut lookup = self.call(Kind::Read, ["remote", "get-url", "--push", "--"]);
-        lookup.args.push(remote.into());
-        Ok(match self.url_of(&lookup, cancel)? {
-            Some(url) => apply(call, &url, auth),
-            None => call,
-        })
-    }
-
     /// Wires a call that contacts `url` directly, with no remote name, judged
     /// by the URL git resolves for it. Without `auth` nothing is looked up.
     pub(crate) fn apply_direct_auth<'a>(

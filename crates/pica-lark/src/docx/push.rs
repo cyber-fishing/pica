@@ -13,11 +13,10 @@ use super::sync::{DocxPull, SyncContext};
 use super::transport::{DocSource, DocxTransport, StagedMedia};
 use super::upload::{LocalMediaResolver, Upload, compose_upload};
 use crate::error::LarkError;
-use crate::plan::LocalSnapshot;
 use crate::process::CancelToken;
 use crate::recovery::{Outcome, RecoveryTarget};
 use crate::store::{RecoveryReason, SyncRecord, SyncStore};
-use crate::types::{AccountId, ContentHash, FileToken, LinkId, RemoteVersion};
+use crate::types::{AccountId, ContentHash, FileToken, LinkId, LocalSnapshot, RemoteVersion};
 
 /// A reviewed overwrite waiting for the user's confirmation.
 #[derive(Clone, Debug)]
@@ -209,7 +208,6 @@ impl DocxPush {
         };
         let outcome = Outcome {
             receipt_version,
-            observed: None,
             reason,
         };
         match target.retain(store, self.local.rope.to_string(), outcome) {

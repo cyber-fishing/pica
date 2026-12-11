@@ -129,12 +129,7 @@ mod tests {
     }
 
     fn origin_url(repo: &Repo, cancel: &CancelToken) -> Option<String> {
-        let status = repo.status(cancel).expect("status");
-        status
-            .remotes
-            .into_iter()
-            .find(|remote| remote.name == ORIGIN)
-            .map(|remote| remote.url)
+        repo.origin_url(cancel).expect("origin")
     }
 
     #[test]
@@ -144,9 +139,13 @@ mod tests {
         let cancel = CancelToken::new();
         let repo = Repo::init(&dir, &cancel).expect("init");
         assert!(dir.join(".git").is_dir());
-        assert_eq!(repo.workspace(), dir.as_path());
-        let status = repo.status(&cancel).expect("status");
-        assert_eq!(status.branch.head.as_deref(), Some("main"));
+        assert_eq!(repo.workspace, dir.as_path());
+        let call = repo.call(Kind::Read, ["symbolic-ref", "--short", "HEAD"]);
+        let head = repo
+            .config
+            .run_ok("symbolic-ref", &call, &cancel)
+            .expect("HEAD");
+        assert_eq!(head.text().trim(), "main");
     }
 
     #[test]
@@ -217,7 +216,7 @@ mod tests {
             origin_url(&repo, &cancel).as_deref(),
             Some("https://github.com/octo/new.git")
         );
-        assert_eq!(repo.status(&cancel).expect("status").remotes.len(), 1);
+        assert_eq!(repo.remotes(&cancel).expect("remotes").len(), 1);
     }
 
     #[test]

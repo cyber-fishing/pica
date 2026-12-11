@@ -1,6 +1,6 @@
 [package]
 name = "pica-lark"
-description = "Headless Feishu native Markdown sync: safe lark-cli adaptation, verified snapshots, three-way merge and private bases."
+description = "Headless Feishu Docx synchronization: safe lark-cli adaptation, three-way merge, media localization and private bases."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

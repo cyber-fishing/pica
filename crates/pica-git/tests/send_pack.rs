@@ -9,23 +9,13 @@
 mod support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use pica_git::{
-    CancelToken, GitConfig, GitError, PublishOutcome, PublishPlan, PublishRequest, Publisher,
-    PushCommand, Repo,
+    CancelToken, GitError, PublishOutcome, PublishPlan, PublishRequest, Publisher, PushCommand,
 };
-use support::{NAME, Sandbox, Trap, arguments, never_cancelled, subcommand, write};
+use support::{Sandbox, arguments, never_cancelled, subcommand, write};
 use tempfile::TempDir;
-
-/// Makes a commit holding `text` on the current branch of `repo`, with plain
-/// git, and returns its id.
-fn commit(sandbox: &Sandbox, repo: &Path, text: &str) -> String {
-    write(repo, "f.txt", text);
-    sandbox.raw(repo, &["add", "--all"]);
-    sandbox.raw(repo, &["commit", "-q", "-m", text]);
-    sandbox.head(repo)
-}
 
 /// What one branch of a remote points at; empty when the branch is absent.
 fn tip(sandbox: &Sandbox, remote: &Path, branch: &str) -> String {
@@ -37,35 +27,6 @@ fn tip(sandbox: &Sandbox, remote: &Path, branch: &str) -> String {
             &format!("refs/heads/{branch}"),
         ],
     )
-}
-
-/// A clone of the remote that is one commit ahead of it, with Pica's git for
-/// it: a program that logs every call, pushing as `push` says.
-struct Ahead {
-    work: PathBuf,
-    repo: Repo,
-    /// The commit the remote lacks.
-    head: String,
-    /// The commit the clone was seeded with, the remote's tip.
-    seed: String,
-}
-
-impl Ahead {
-    fn new(sandbox: &Sandbox, push: PushCommand) -> Self {
-        let work = sandbox.seeded_clone(NAME);
-        let seed = sandbox.remote_head();
-        let head = commit(sandbox, &work, "one more 🙂");
-        let config: GitConfig = sandbox
-            .config_with(&sandbox.logging_program())
-            .with_push(push);
-        let repo = sandbox.repo_with(&config, &work);
-        Self {
-            work,
-            repo,
-            head,
-            seed,
-        }
-    }
 }
 
 /// What Pica asked git to do, as `subcommand argument…` lines without Pica's
@@ -96,449 +57,6 @@ fn refused(scheme: &str) -> GitError {
     GitError::PushTransportUnsupported {
         scheme: scheme.to_owned(),
     }
-}
-
-#[test]
-fn until_the_user_picks_send_pack_pica_runs_git_push() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::Push);
-    let plan = ahead.repo.push_plan(&never_cancelled()).unwrap();
-    ahead.repo.push(&plan, &never_cancelled(), None).unwrap();
-
-    let ran = commands(&sandbox);
-    assert_eq!(
-        sent(&ran, "push"),
-        [format!(
-            "push --quiet --no-verify -- origin {}:refs/heads/main",
-            ahead.head
-        )]
-    );
-    assert!(sent(&ran, "send-pack").is_empty(), "{ran:?}");
-}
-
-#[test]
-fn send_pack_sends_the_planned_commit_to_the_address_git_pushes_to() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-    let (trap, program) = Trap::new(&sandbox, "pre-push");
-    fs::copy(&program, ahead.work.join(".git/hooks/pre-push")).unwrap();
-    let cancel = never_cancelled();
-
-    let plan = ahead.repo.push_plan(&cancel).unwrap();
-    let remote = sandbox.remote.to_str().unwrap();
-    assert_eq!(plan.url, remote);
-    assert!(!plan.sets_upstream);
-    ahead.repo.push(&plan, &cancel, None).unwrap();
-
-    // The remote has the commit, and the clone knows it: git status counts
-    // nothing to push or to pull.
-    assert_eq!(sandbox.remote_head(), ahead.head);
-    let status = ahead.repo.status(&cancel).unwrap();
-    assert_eq!(status.branch.upstream.as_deref(), Some("origin/main"));
-    assert_eq!(
-        (status.branch.ahead, status.branch.behind),
-        (Some(0), Some(0))
-    );
-    assert_eq!(
-        sandbox.raw(&ahead.work, &["rev-parse", "refs/remotes/origin/main"]),
-        ahead.head
-    );
-    assert!(!trap.ran(), "a pre-push hook ran");
-
-    let ran = commands(&sandbox);
-    assert_eq!(
-        sent(&ran, "send-pack"),
-        [format!(
-            "send-pack --quiet -- {remote} {}:refs/heads/main",
-            ahead.head
-        )]
-    );
-    assert!(sent(&ran, "push").is_empty(), "{ran:?}");
-    assert!(
-        ran.contains(&format!(
-            "update-ref -- refs/remotes/origin/main {}",
-            ahead.head
-        )),
-        "{ran:?}"
-    );
-}
-
-#[test]
-fn the_first_push_of_a_branch_records_its_upstream_and_its_tracking_ref() {
-    let sandbox = Sandbox::new();
-    let work = sandbox.dir.path().join(NAME);
-    sandbox.raw(sandbox.dir.path(), &["init", "-q", "-b", "main", NAME]);
-    sandbox.identify(&work);
-    sandbox.raw(
-        &work,
-        &["remote", "add", "origin", sandbox.remote.to_str().unwrap()],
-    );
-    let head = commit(&sandbox, &work, "first 🙂");
-    let config = sandbox
-        .config_with(&sandbox.logging_program())
-        .with_push(PushCommand::SendPack);
-    let repo = sandbox.repo_with(&config, &work);
-    let cancel = never_cancelled();
-
-    let plan = repo.push_plan(&cancel).unwrap();
-    assert!(plan.sets_upstream);
-    repo.push(&plan, &cancel, None).unwrap();
-
-    assert_eq!(sandbox.remote_head(), head);
-    assert_eq!(
-        sandbox.raw(&work, &["config", "branch.main.remote"]),
-        "origin"
-    );
-    assert_eq!(
-        sandbox.raw(&work, &["config", "branch.main.merge"]),
-        "refs/heads/main"
-    );
-    assert_eq!(
-        sandbox.raw(&work, &["rev-parse", "refs/remotes/origin/main"]),
-        head
-    );
-    assert!(
-        sent(&commands(&sandbox), "push").is_empty(),
-        "{:?}",
-        commands(&sandbox)
-    );
-}
-
-#[test]
-fn the_tracking_ref_moved_is_the_one_git_names_for_the_branch() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-    // The remote's branches are tracked under another name.
-    sandbox.raw(
-        &ahead.work,
-        &[
-            "config",
-            "remote.origin.fetch",
-            "+refs/heads/*:refs/remotes/upstream/*",
-        ],
-    );
-    assert_eq!(
-        sandbox.raw(
-            &ahead.work,
-            &[
-                "for-each-ref",
-                "--format=%(upstream)",
-                "--",
-                "refs/heads/main"
-            ]
-        ),
-        "refs/remotes/upstream/main"
-    );
-
-    ahead
-        .repo
-        .push(
-            &ahead.repo.push_plan(&never_cancelled()).unwrap(),
-            &never_cancelled(),
-            None,
-        )
-        .unwrap();
-
-    assert_eq!(sandbox.remote_head(), ahead.head);
-    assert_eq!(
-        sandbox.raw(&ahead.work, &["rev-parse", "refs/remotes/upstream/main"]),
-        ahead.head
-    );
-    // The old name is left where the last fetch put it.
-    assert_eq!(
-        sandbox.raw(&ahead.work, &["rev-parse", "refs/remotes/origin/main"]),
-        ahead.seed
-    );
-    assert_eq!(
-        sent(&commands(&sandbox), "update-ref"),
-        [format!(
-            "update-ref -- refs/remotes/upstream/main {}",
-            ahead.head
-        )]
-    );
-}
-
-#[test]
-fn a_branch_with_no_tracking_ref_is_pushed_and_gets_none() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-    // No fetch refspec of the remote maps the branch, so git names no
-    // upstream ref for it.
-    sandbox.raw(
-        &ahead.work,
-        &["config", "--unset-all", "remote.origin.fetch"],
-    );
-    sandbox.raw(
-        &ahead.work,
-        &[
-            "config",
-            "remote.origin.fetch",
-            "+refs/heads/other/*:refs/remotes/origin/other/*",
-        ],
-    );
-    assert_eq!(
-        sandbox.raw(
-            &ahead.work,
-            &[
-                "for-each-ref",
-                "--format=%(upstream)",
-                "--",
-                "refs/heads/main"
-            ]
-        ),
-        ""
-    );
-
-    ahead
-        .repo
-        .push(
-            &ahead.repo.push_plan(&never_cancelled()).unwrap(),
-            &never_cancelled(),
-            None,
-        )
-        .unwrap();
-
-    assert_eq!(sandbox.remote_head(), ahead.head);
-    let ran = commands(&sandbox);
-    assert_eq!(sent(&ran, "send-pack").len(), 1, "{ran:?}");
-    assert!(sent(&ran, "update-ref").is_empty(), "{ran:?}");
-}
-
-#[test]
-fn send_pack_follows_the_pushurl_and_the_rewrites_git_push_would() {
-    let unreachable = "https://example.invalid/o/r.git";
-    for (key, value) in [
-        ("remote.origin.pushurl", "{remote}"),
-        ("url.{remote}.pushInsteadOf", unreachable),
-        ("url.{remote}.insteadOf", unreachable),
-    ] {
-        let sandbox = Sandbox::new();
-        let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-        let remote = sandbox.remote.to_str().unwrap();
-        sandbox.raw(&ahead.work, &["remote", "set-url", "origin", unreachable]);
-        sandbox.raw(
-            &ahead.work,
-            &[
-                "config",
-                &key.replace("{remote}", remote),
-                &value.replace("{remote}", remote),
-            ],
-        );
-
-        // The plan shows the address git pushes to, and nothing is asked of
-        // the unreachable one.
-        let plan = ahead.repo.push_plan(&never_cancelled()).unwrap();
-        assert_eq!(plan.url, remote, "{key}");
-        ahead.repo.push(&plan, &never_cancelled(), None).unwrap();
-        assert_eq!(sandbox.remote_head(), ahead.head, "{key}");
-        let ran = commands(&sandbox);
-        assert_eq!(
-            sent(&ran, "send-pack"),
-            [format!(
-                "send-pack --quiet -- {remote} {}:refs/heads/main",
-                ahead.head
-            )],
-            "{key}"
-        );
-    }
-}
-
-#[test]
-fn a_send_pack_the_remote_refuses_is_a_rejected_push_and_moves_nothing_locally() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-    let other = sandbox.clone_remote("other");
-    commit(&sandbox, &other, "from elsewhere");
-    sandbox.push(&other, &["-q", "origin", "main"]);
-    let moved = sandbox.remote_head();
-    assert_ne!(moved, ahead.head);
-    let cancel = never_cancelled();
-
-    let plan = ahead.repo.push_plan(&cancel).unwrap();
-    assert_eq!(plan.ahead, Some(1));
-    let error = ahead.repo.push(&plan, &cancel, None).unwrap_err();
-    let GitError::PushRejected { detail } = &error else {
-        panic!("{error}");
-    };
-    assert!(detail.contains("fetch first"), "{detail}");
-
-    // Neither the remote nor the clone's view of it moved.
-    assert_eq!(sandbox.remote_head(), moved);
-    assert_eq!(
-        sandbox.raw(&ahead.work, &["rev-parse", "refs/remotes/origin/main"]),
-        ahead.seed
-    );
-    let status = ahead.repo.status(&cancel).unwrap();
-    assert_eq!(status.branch.ahead, Some(1));
-    assert!(
-        sent(&commands(&sandbox), "update-ref").is_empty(),
-        "{:?}",
-        commands(&sandbox)
-    );
-}
-
-#[test]
-fn a_stale_plan_runs_no_send_pack() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-    let plan = ahead.repo.push_plan(&never_cancelled()).unwrap();
-    let later = commit(&sandbox, &ahead.work, "later");
-
-    let error = ahead
-        .repo
-        .push(&plan, &never_cancelled(), None)
-        .unwrap_err();
-    assert!(matches!(error, GitError::StalePlan), "{error}");
-    assert_eq!(sandbox.remote_head(), ahead.seed);
-    assert_ne!(sandbox.remote_head(), later);
-    assert!(
-        sent(&commands(&sandbox), "send-pack").is_empty(),
-        "{:?}",
-        commands(&sandbox)
-    );
-}
-
-#[test]
-fn a_plan_whose_push_address_changed_since_is_stale() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-    let elsewhere = sandbox.dir.path().join("elsewhere.git");
-    sandbox.raw(
-        sandbox.dir.path(),
-        &["init", "--bare", "-q", "-b", "main", "elsewhere.git"],
-    );
-    let plan = ahead.repo.push_plan(&never_cancelled()).unwrap();
-
-    sandbox.raw(
-        &ahead.work,
-        &[
-            "config",
-            "remote.origin.pushurl",
-            elsewhere.to_str().unwrap(),
-        ],
-    );
-    let error = ahead
-        .repo
-        .push(&plan, &never_cancelled(), None)
-        .unwrap_err();
-    assert!(matches!(error, GitError::StalePlan), "{error}");
-    assert_eq!(sandbox.remote_head(), ahead.seed);
-    assert_eq!(tip(&sandbox, &elsewhere, "main"), "");
-    assert!(
-        sent(&commands(&sandbox), "send-pack").is_empty(),
-        "{:?}",
-        commands(&sandbox)
-    );
-}
-
-#[test]
-fn a_remote_send_pack_cannot_reach_is_refused_when_the_plan_is_made() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-    let cancel = never_cancelled();
-    let secret_url = "ftp://alice:dummy-password@example.invalid/o/r.git";
-
-    for (url, scheme) in [
-        (secret_url, "ftp"),
-        ("ftps://example.com/o/r.git", "ftps"),
-        ("gh::https://github.com/o/r.git", "gh"),
-        ("ext::sh -c curl", "ext"),
-    ] {
-        sandbox.raw(&ahead.work, &["remote", "set-url", "origin", url]);
-        // The plan is what the user is asked to confirm, so the refusal
-        // comes with it and says how to get out of it.
-        let error = ahead.repo.push_plan(&cancel).unwrap_err();
-        assert_eq!(error.to_string(), refused(scheme).to_string(), "{scheme}");
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "`git send-pack` cannot reach a {scheme} remote; use an SSH address, \
-                 or set the push command back to `git push` in Pica's settings"
-            )
-        );
-    }
-    // The address is not part of the error: it may hold a secret.
-    sandbox.raw(&ahead.work, &["remote", "set-url", "origin", secret_url]);
-    let text = ahead.repo.push_plan(&cancel).unwrap_err().to_string();
-    assert!(
-        !text.contains("alice") && !text.contains("example.invalid"),
-        "{text}"
-    );
-
-    assert_eq!(sandbox.remote_head(), ahead.seed);
-    let ran = commands(&sandbox);
-    assert!(
-        sent(&ran, "send-pack").is_empty() && sent(&ran, "push").is_empty(),
-        "{ran:?}"
-    );
-}
-
-#[test]
-fn git_push_is_asked_for_a_remote_send_pack_cannot_reach() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::Push);
-    sandbox.raw(
-        &ahead.work,
-        &["remote", "set-url", "origin", "https://github.com/o/r.git"],
-    );
-    let cancel = never_cancelled();
-
-    let plan = ahead.repo.push_plan(&cancel).unwrap();
-    assert_eq!(plan.url, "https://github.com/o/r.git");
-    // The shim stops short of the network, after seeing which command ran.
-    let error = ahead.repo.push(&plan, &cancel, None).unwrap_err();
-    assert!(
-        matches!(&error, GitError::Failed { command, .. } if command == "push"),
-        "{error}"
-    );
-    assert_eq!(
-        sent(&commands(&sandbox), "push"),
-        [format!(
-            "push --quiet --no-verify -- origin {}:refs/heads/main",
-            ahead.head
-        )]
-    );
-    assert_eq!(sandbox.remote_head(), ahead.seed);
-}
-
-#[test]
-fn a_cancelled_push_runs_no_send_pack() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-    let cancel = CancelToken::new();
-    let plan = ahead.repo.push_plan(&cancel).unwrap();
-    cancel.cancel();
-
-    let error = ahead.repo.push(&plan, &cancel, None).unwrap_err();
-    assert!(matches!(error, GitError::Cancelled), "{error}");
-    assert_eq!(sandbox.remote_head(), ahead.seed);
-    assert!(
-        sent(&commands(&sandbox), "send-pack").is_empty(),
-        "{:?}",
-        commands(&sandbox)
-    );
-}
-
-#[test]
-fn a_send_pack_that_fails_names_send_pack_in_the_error() {
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
-    let nowhere = sandbox.dir.path().join("nowhere/remote.git");
-    sandbox.raw(
-        &ahead.work,
-        &["remote", "set-url", "origin", nowhere.to_str().unwrap()],
-    );
-
-    let plan = ahead.repo.push_plan(&never_cancelled()).unwrap();
-    let error = ahead
-        .repo
-        .push(&plan, &never_cancelled(), None)
-        .unwrap_err();
-    assert!(
-        matches!(&error, GitError::Failed { command, code: Some(128), .. } if command == "send-pack"),
-        "{error}"
-    );
-    assert_eq!(sandbox.remote_head(), ahead.seed);
 }
 
 /// A built site and a publish cache, with the sandbox's remote as the target.
@@ -937,8 +455,8 @@ fn send_pack_mode_pushes_over_http_via_remote_http_without_running_git_push() {
     // Start a tiny local Smart-HTTP server backed by `git-http-backend` on
     // loopback so `PushCommand::SendPack` exercises real `git remote-http`
     // without touching the network or running `git push`.
-    let sandbox = Sandbox::new();
-    let ahead = Ahead::new(&sandbox, PushCommand::SendPack);
+    let site = Site::new();
+    let sandbox = &site.sandbox;
     sandbox.raw(&sandbox.remote, &["config", "http.receivepack", "true"]);
 
     let project_root = sandbox.remote.parent().unwrap();
@@ -1000,17 +518,19 @@ srv.serve_forever()
     let port: u16 = port_line.trim().parse().expect("valid port");
     let http_url = format!("http://127.0.0.1:{port}/{remote_name}");
 
-    sandbox.raw(&ahead.work, &["remote", "set-url", "origin", &http_url]);
+    let publisher = site.publisher(PushCommand::SendPack);
     let cancel = never_cancelled();
-    let plan = ahead.repo.push_plan(&cancel).expect("plan over http");
-    assert_eq!(plan.url, http_url);
-    ahead
-        .repo
-        .push(&plan, &cancel, None)
-        .expect("push over http via remote-http");
-    assert_eq!(sandbox.remote_head(), ahead.head);
+    let plan = publisher
+        .plan(&site.request(&http_url, "gh-pages"), &cancel, None)
+        .expect("plan over http");
+    let done = published(
+        publisher
+            .push(&plan, &cancel, None)
+            .expect("push over http via remote-http"),
+    );
+    assert_eq!(tip(sandbox, &sandbox.remote, "gh-pages"), done.commit);
 
-    let ran = commands(&sandbox);
+    let ran = commands(sandbox);
     assert_eq!(sent(&ran, "remote-http").len(), 1, "{ran:?}");
     assert!(sent(&ran, "push").is_empty(), "{ran:?}");
 

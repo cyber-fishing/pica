@@ -13,7 +13,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pica_git::testing::push_shim;
-use pica_git::{CancelToken, GitConfig, GitEnv, GitError, Repo, Timeouts};
+use pica_git::{
+    CancelToken, GitConfig, GitEnv, GitError, PublishOutcome, PublishRequest, Publisher, Repo,
+    Timeouts,
+};
 use support::{NAME, Sandbox, Trap, never_cancelled, script, write};
 
 const CANARY: &str = "CANARY-5f1c9e-secret";
@@ -29,24 +32,28 @@ fn files_under(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// A sandbox whose clone `work` talks to an "ssh" that is the script `body`.
-fn with_ssh(body: &str) -> (Sandbox, PathBuf, GitConfig) {
+/// A sandbox whose publisher talks to an "ssh" that is the script `body`.
+fn with_ssh(body: &str) -> (Sandbox, PathBuf, PathBuf, GitConfig) {
     let sandbox = Sandbox::new();
-    let work = sandbox.seeded_clone(NAME);
-    sandbox.raw(
-        &work,
-        &[
-            "remote",
-            "set-url",
-            "origin",
-            "ssh://git@example.invalid/r.git",
-        ],
-    );
+    let site = sandbox.dir.path().join("site");
+    let cache = sandbox.dir.path().join("cache");
+    write(&site, "index.html", "<h1>页</h1>");
     let ssh = script(sandbox.dir.path(), "fake-ssh", body);
     let mut vars = sandbox.vars();
     vars.push(("GIT_SSH_COMMAND".into(), ssh.into()));
     let config = GitConfig::new(push_shim(), GitEnv::from_vars(vars));
-    (sandbox, work, config)
+    (sandbox, site, cache, config)
+}
+
+fn request<'a>(site: &'a Path, cache: &'a Path, url: &'a str) -> PublishRequest<'a> {
+    PublishRequest {
+        site,
+        cache,
+        url,
+        branch: "gh-pages",
+        subdir: None,
+        replace_history: false,
+    }
 }
 
 fn discover(config: &GitConfig, work: &Path) -> Repo {
@@ -58,12 +65,9 @@ fn discover(config: &GitConfig, work: &Path) -> Repo {
 #[test]
 fn a_full_workflow_writes_no_credential_anywhere() {
     let sandbox = Sandbox::new();
-    let work = sandbox.seeded_clone(NAME);
-    let second = sandbox.clone_remote("second");
-    write(&second, "r.md", "remote\n");
-    sandbox.raw(&second, &["add", "--all"]);
-    sandbox.raw(&second, &["commit", "-q", "-m", "remote"]);
-    sandbox.push(&second, &["-q", "origin", "main"]);
+    let site = sandbox.dir.path().join("site");
+    let cache = sandbox.dir.path().join("cache");
+    write(&site, "index.html", "<h1>页</h1>\n");
 
     // Secrets and redirections in the parent environment must not reach git.
     let mut vars = sandbox.vars();
@@ -77,15 +81,17 @@ fn a_full_workflow_writes_no_credential_anywhere() {
         vars.push((name.into(), CANARY.into()));
     }
     let config = GitConfig::new(push_shim(), GitEnv::from_vars(vars));
-    let repo = discover(&config, &work);
+    let publisher = Publisher::new(config);
+    let url = sandbox.remote.to_str().unwrap().to_owned();
     let cancel = never_cancelled();
 
-    repo.pull(&cancel, None).unwrap();
-    write(&work, "local.md", "local\n");
-    repo.stage(&[PathBuf::from("local.md")], &cancel).unwrap();
-    repo.commit("local", &cancel).unwrap();
-    let plan = repo.push_plan(&cancel).unwrap();
-    repo.push(&plan, &cancel, None).unwrap();
+    let plan = publisher
+        .plan(&request(&site, &cache, &url), &cancel, None)
+        .unwrap();
+    assert!(matches!(
+        publisher.push(&plan, &cancel, None).unwrap(),
+        PublishOutcome::Published(_)
+    ));
 
     let mut files = Vec::new();
     files_under(sandbox.dir.path(), &mut files);
@@ -111,16 +117,31 @@ fn urls_with_secrets_are_hidden_in_every_surface() {
     let repo = sandbox.repo(&work);
     let cancel = never_cancelled();
 
-    let status = repo.status(&cancel).unwrap();
-    assert_eq!(status.remotes[0].url, "https://***@127.0.0.1:9/r.git");
-    let plan = repo.push_plan(&cancel).unwrap();
-    assert!(!plan.url.contains(CANARY), "{}", plan.url);
+    assert_eq!(
+        repo.origin_url(&cancel).unwrap().as_deref(),
+        Some("https://***@127.0.0.1:9/r.git")
+    );
+    let exists = repo
+        .add_origin("https://example.com/other.git", &cancel)
+        .unwrap_err();
+    assert!(matches!(exists, GitError::OriginExists(_)), "{exists}");
+    assert!(!format!("{exists} / {exists:?}").contains(CANARY));
 
-    let error = repo.push(&plan, &cancel, None).unwrap_err();
-    let shown = format!("{error} / {error:?} / {plan:?} / {status:?}");
-    assert!(!shown.contains(CANARY), "{shown}");
-    let pull = repo.pull(&cancel, None).unwrap_err();
-    assert!(!format!("{pull} / {pull:?}").contains(CANARY));
+    let remote_err = repo.publish_remote_url(&cancel).unwrap_err();
+    assert!(
+        matches!(remote_err, GitError::CredentialsInUrl),
+        "{remote_err}"
+    );
+    assert!(!format!("{remote_err} / {remote_err:?}").contains(CANARY));
+
+    let site = sandbox.dir.path().join("site");
+    let cache = sandbox.dir.path().join("cache");
+    write(&site, "index.html", "<h1>页</h1>");
+    let plan_err = Publisher::new(sandbox.config())
+        .plan(&request(&site, &cache, &url), &cancel, None)
+        .unwrap_err();
+    assert!(matches!(plan_err, GitError::CredentialsInUrl), "{plan_err}");
+    assert!(!format!("{plan_err} / {plan_err:?}").contains(CANARY));
 
     // What the user configured stays exactly where it was; nothing else got it.
     let mut files = Vec::new();
@@ -136,21 +157,26 @@ fn urls_with_secrets_are_hidden_in_every_surface() {
 
 #[test]
 fn unavailable_credentials_say_to_sign_in_in_a_terminal() {
-    let (_sandbox, work, config) =
+    let (_sandbox, site, cache, config) =
         with_ssh("echo 'git@example.invalid: Permission denied (publickey).' >&2\nexit 255");
-    let repo = discover(&config, &work);
-    let cancel = never_cancelled();
-    let pull = repo.pull(&cancel, None).unwrap_err();
+    let publisher = Publisher::new(config);
+    let error = publisher
+        .plan(
+            &request(&site, &cache, "ssh://git@example.invalid/r.git"),
+            &never_cancelled(),
+            None,
+        )
+        .unwrap_err();
     assert!(
-        matches!(pull, GitError::AuthenticationNeeded { .. }),
-        "{pull}"
+        matches!(error, GitError::AuthenticationNeeded { .. }),
+        "{error}"
     );
 }
 
 #[test]
 fn a_hanging_remote_can_be_cancelled_and_times_out() {
-    let (_sandbox, work, config) = with_ssh("sleep 30");
-    let repo = discover(&config, &work);
+    let (_sandbox, site, cache, config) = with_ssh("sleep 30");
+    let publisher = Publisher::new(config.clone());
     let cancel = CancelToken::new();
     let remote = cancel.clone();
     let canceller = thread::spawn(move || {
@@ -158,50 +184,71 @@ fn a_hanging_remote_can_be_cancelled_and_times_out() {
         remote.cancel();
     });
     let started = Instant::now();
-    let error = repo.pull(&cancel, None).unwrap_err();
+    let error = publisher
+        .plan(
+            &request(&site, &cache, "ssh://git@example.invalid/r.git"),
+            &cancel,
+            None,
+        )
+        .unwrap_err();
     canceller.join().unwrap();
     assert!(matches!(error, GitError::Cancelled), "{error}");
     assert!(started.elapsed() < Duration::from_secs(10));
 
-    let impatient = config.with_timeouts(Timeouts {
+    let impatient = Publisher::new(config.with_timeouts(Timeouts {
         network: Duration::from_millis(300),
         ..Timeouts::default()
-    });
-    let repo = discover(&impatient, &work);
-    let error = repo.pull(&never_cancelled(), None).unwrap_err();
+    }));
+    let req = request(&site, &cache, "ssh://git@example.invalid/r.git");
+    let error = impatient.plan(&req, &never_cancelled(), None).unwrap_err();
     assert!(matches!(error, GitError::Timeout(_)), "{error}");
     // The write slot is free again after a failure.
     assert!(matches!(
-        repo.pull(&never_cancelled(), None),
+        impatient.plan(&req, &never_cancelled(), None),
         Err(GitError::Timeout(_))
     ));
 }
 
 #[test]
 fn only_one_write_runs_per_repository_even_across_handles() {
-    let (_sandbox, work, config) = with_ssh("sleep 30");
-    let slow = discover(&config, &work);
-    let other = discover(&config, &work);
+    let (_sandbox, site, cache, config) = with_ssh("sleep 30");
+    let url = "ssh://git@example.invalid/r.git";
+    let slow = Publisher::new(config.clone());
+    let other = Publisher::new(config);
     let cancel = CancelToken::new();
     let remote = cancel.clone();
-    let worker = thread::spawn(move || slow.pull(&remote, None));
+    let site_bg = site.clone();
+    let cache_bg = cache.clone();
+    let worker =
+        thread::spawn(move || slow.plan(&request(&site_bg, &cache_bg, url), &remote, None));
     thread::sleep(Duration::from_millis(500));
 
-    write(&work, "n.md", "n\n");
-    let busy = other.stage(&[PathBuf::from("n.md")], &never_cancelled());
+    let req = request(&site, &cache, url);
+    let busy = other.plan(&req, &never_cancelled(), None);
     assert!(matches!(busy, Err(GitError::Busy)), "{busy:?}");
-    // Reads are not writes.
-    other.status(&never_cancelled()).unwrap();
 
     cancel.cancel();
     assert!(matches!(worker.join().unwrap(), Err(GitError::Cancelled)));
-    other
-        .stage(&[PathBuf::from("n.md")], &never_cancelled())
+
+    // Reads are not writes, and the write slot is free again once cancelled.
+    let clone_path = fs::read_dir(&cache)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let clone_repo = discover(
+        &GitConfig::new(push_shim(), GitEnv::from_vars(_sandbox.vars())),
+        &clone_path,
+    );
+    clone_repo.origin_url(&never_cancelled()).unwrap();
+    clone_repo
+        .add_origin("https://example.com/r.git", &never_cancelled())
         .unwrap();
 }
 
 #[test]
-fn repository_config_cannot_run_programs_on_a_status_check() {
+fn repository_config_cannot_run_programs_on_a_remote_check() {
     let sandbox = Sandbox::new();
     let work = sandbox.seeded_clone(NAME);
     let marker = sandbox.dir.path().join("ran");
@@ -218,10 +265,10 @@ fn repository_config_cannot_run_programs_on_a_status_check() {
     fs::remove_file(&marker).unwrap();
 
     let repo = sandbox.repo(&work);
-    repo.status(&never_cancelled()).unwrap();
+    repo.publish_remote_url(&never_cancelled()).unwrap();
     assert!(
         !marker.exists(),
-        "Pica's status ran the repository's fsmonitor"
+        "Pica's remote lookup ran the repository's fsmonitor"
     );
 }
 
@@ -262,25 +309,40 @@ fn hooks_in_the_repository_never_run() {
     for trap in &traps {
         trap.reset();
     }
-    // Only a real `git push` runs the pre-push hook; its control is in
-    // real_push.rs. Here the push goes through the shim, which runs no hook.
-    sandbox.push(&work, &["-q", "origin", "main"]);
 
-    let second = sandbox.clone_remote("second");
-    write(&second, "r.md", "remote\n");
-    sandbox.raw(&second, &["add", "--all"]);
-    sandbox.raw(&second, &["commit", "-q", "-m", "remote"]);
-    sandbox.push(&second, &["-q", "origin", "main"]);
-
-    let repo = sandbox.repo(&work);
+    let site = sandbox.dir.path().join("site");
+    let cache = sandbox.dir.path().join("cache");
+    write(&site, "笔记 🙂.html", "<p>n</p>\n");
+    let url = sandbox.remote.to_str().unwrap().to_owned();
+    let publisher = Publisher::new(sandbox.config());
     let cancel = never_cancelled();
-    repo.pull(&cancel, None).unwrap();
-    write(&work, "笔记 🙂.md", "n\n");
-    repo.stage(&[PathBuf::from("笔记 🙂.md")], &cancel).unwrap();
-    repo.commit("local", &cancel).unwrap();
-    let plan = repo.push_plan(&cancel).unwrap();
-    repo.push(&plan, &cancel, None).unwrap();
-    assert_eq!(sandbox.remote_head(), sandbox.head(&work));
+    let req = request(&site, &cache, &url);
+
+    // Seed the private clone, then plant the live hook traps inside it.
+    let _ = publisher.plan(&req, &cancel, None).unwrap();
+    let clone_path = fs::read_dir(&cache)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let clone_hooks = clone_path.join(".git/hooks");
+    fs::create_dir_all(&clone_hooks).unwrap();
+    for hook in [
+        "pre-commit",
+        "commit-msg",
+        "post-commit",
+        "post-merge",
+        "pre-push",
+    ] {
+        fs::copy(hooks.join(hook), clone_hooks.join(hook)).unwrap();
+    }
+
+    let plan = publisher.plan(&req, &cancel, None).unwrap();
+    assert!(matches!(
+        publisher.push(&plan, &cancel, None).unwrap(),
+        PublishOutcome::Published(_)
+    ));
     for trap in &traps {
         assert!(!trap.ran(), "{} ran", trap.marker.display());
     }
@@ -305,20 +367,37 @@ fn a_repository_clean_filter_is_refused_and_never_runs() {
 
     let repo = sandbox.repo(&work);
     let cancel = never_cancelled();
-    let error = repo.status(&cancel).unwrap_err();
+    let error = repo.publish_remote_url(&cancel).unwrap_err();
     assert!(
         matches!(&error, GitError::UnsafeRepoConfig { key } if key == "filter.evil.clean"),
         "{error}"
     );
-    let staged = repo.stage(&[PathBuf::from("n.md")], &cancel);
-    assert!(matches!(staged, Err(GitError::UnsafeRepoConfig { .. })));
-    let diff = repo.diff(
-        Path::new("n.md"),
-        pica_git::DiffSide::Unstaged,
-        true,
-        &cancel,
+    let add_err = repo.replace_origin("https://example.com/r.git", &cancel);
+    assert!(matches!(add_err, Err(GitError::UnsafeRepoConfig { .. })));
+
+    // Also refused in a private publish cache clone.
+    let site = sandbox.dir.path().join("site");
+    let cache = sandbox.dir.path().join("cache");
+    write(&site, "index.html", "<h1>页</h1>");
+    let url = sandbox.remote.to_str().unwrap().to_owned();
+    let publisher = Publisher::new(sandbox.config());
+    let req = request(&site, &cache, &url);
+    let _ = publisher.plan(&req, &cancel, None).unwrap();
+    let clone_path = fs::read_dir(&cache)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    sandbox.raw(
+        &clone_path,
+        &["config", "filter.evil.clean", program.to_str().unwrap()],
     );
-    assert!(matches!(diff, Err(GitError::UnsafeRepoConfig { .. })));
+    let clone_err = publisher.plan(&req, &cancel, None).unwrap_err();
+    assert!(
+        matches!(&clone_err, GitError::UnsafeRepoConfig { key } if key == "filter.evil.clean"),
+        "{clone_err}"
+    );
     assert!(!trap.ran(), "the clean filter ran");
 }
 
@@ -338,11 +417,11 @@ fn a_repository_credential_helper_is_refused_and_never_runs() {
     let repo = sandbox.repo(&work);
     let cancel = never_cancelled();
     assert!(matches!(
-        repo.pull(&cancel, None),
+        repo.publish_remote_url(&cancel),
         Err(GitError::UnsafeRepoConfig { .. })
     ));
     assert!(matches!(
-        repo.push_plan(&cancel),
+        repo.replace_origin("https://example.com/r.git", &cancel),
         Err(GitError::UnsafeRepoConfig { .. })
     ));
     assert!(!trap.ran(), "the credential helper ran");
@@ -358,18 +437,29 @@ fn the_users_global_credential_helper_is_not_a_repository_setting() {
     )
     .unwrap();
     let repo = sandbox.repo(&work);
-    repo.status(&never_cancelled()).unwrap();
+    repo.publish_remote_url(&never_cancelled()).unwrap();
 }
 
 #[test]
-fn a_remote_name_that_looks_like_an_option_is_refused() {
+fn a_remote_url_that_looks_like_an_option_is_refused() {
     let sandbox = Sandbox::new();
     let work = sandbox.seeded_clone(NAME);
-    sandbox.raw(&work, &["config", "branch.main.remote", "--upload-pack=x"]);
     let repo = sandbox.repo(&work);
-    let error = repo.push_plan(&never_cancelled()).unwrap_err();
+    let cancel = never_cancelled();
+    let error = repo.replace_origin("--upload-pack=x", &cancel).unwrap_err();
     assert!(
-        matches!(error, GitError::UnsafeRepoConfig { .. }),
+        matches!(error, GitError::InvalidPublishTarget(_)),
+        "{error}"
+    );
+
+    let site = sandbox.dir.path().join("site");
+    let cache = sandbox.dir.path().join("cache");
+    write(&site, "index.html", "<h1>页</h1>");
+    let error = Publisher::new(sandbox.config())
+        .plan(&request(&site, &cache, "--upload-pack=x"), &cancel, None)
+        .unwrap_err();
+    assert!(
+        matches!(error, GitError::InvalidPublishTarget(_)),
         "{error}"
     );
 }

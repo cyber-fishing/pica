@@ -2,9 +2,12 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pica_buffer::Rope;
+use pica_buffer::{Revision, Rope};
+use pica_editor::DocumentSession;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+use crate::error::LarkError;
 
 /// Largest native Markdown body accepted by one sync operation (8 MiB).
 pub const MAX_CONTENT_BYTES: usize = 8 * 1024 * 1024;
@@ -292,6 +295,71 @@ impl fmt::Debug for BaseSnapshot {
             .field("remote_version", &self.remote_version)
             .finish_non_exhaustive()
     }
+}
+
+/// O(1) frozen local text plus its runtime revision and exact hash.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LocalSnapshot {
+    /// Frozen copy-on-write document body, without a file BOM.
+    pub rope: Rope,
+    /// Runtime revision paired with `rope`.
+    pub revision: Revision,
+    /// SHA-256 of the exact rope chunks.
+    pub content_hash: ContentHash,
+}
+
+impl LocalSnapshot {
+    /// Captures the current shared document session.
+    #[must_use]
+    pub fn capture(session: &DocumentSession) -> Self {
+        Self {
+            rope: session.text().clone(),
+            revision: session.revision(),
+            content_hash: ContentHash::from_rope(session.text()),
+        }
+    }
+
+    /// Validates a deserialized/external snapshot.
+    pub fn validate(&self) -> Result<(), LarkError> {
+        if self.rope.len() > MAX_CONTENT_BYTES {
+            return Err(LarkError::InvalidInput("local body exceeds the size limit"));
+        }
+        if self.content_hash != ContentHash::from_rope(&self.rope) {
+            return Err(LarkError::InvalidInput("local content hash does not match"));
+        }
+        Ok(())
+    }
+
+    /// Rejects use after the local session moved away from the frozen text.
+    pub fn verify_current(&self, session: &DocumentSession) -> Result<(), LarkError> {
+        if session.revision() == self.revision && session.text() == &self.rope {
+            Ok(())
+        } else {
+            Err(LarkError::StalePlan)
+        }
+    }
+}
+
+impl fmt::Debug for LocalSnapshot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LocalSnapshot")
+            .field("content_bytes", &self.rope.len())
+            .field("revision", &self.revision)
+            .field("content_hash", &self.content_hash)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a local plan has a result that may need one transaction.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PullKind {
+    /// Only Remote changed.
+    Pull,
+    /// Both changed and non-overlapping edits were merged.
+    Merge,
+    /// Both independently produced the same body; no text transaction is needed.
+    Converged,
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

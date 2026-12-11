@@ -16,9 +16,8 @@ use super::rendering::preview_for;
 use super::sync::{DocxPull, SyncContext};
 use super::transport::DocSource;
 use crate::error::LarkError;
-use crate::plan::LocalSnapshot;
 use crate::store::{SyncRecord, SyncStore};
-use crate::types::BaseSnapshot;
+use crate::types::{BaseSnapshot, LocalSnapshot};
 
 /// The note and the document a first link joins.
 #[derive(Clone, Debug)]

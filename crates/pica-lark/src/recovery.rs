@@ -1,9 +1,7 @@
 //! Retaining a copy of text the user could otherwise lose: a write whose
-//! outcome is uncertain, or a note about to be replaced by a pull. One helper
-//! for native Markdown and online-document links.
+//! outcome is uncertain, or a note about to be replaced by a pull.
 
 use crate::error::LarkError;
-use crate::remote::RemoteSnapshot;
 use crate::store::{RecoveryReason, RecoveryRecord, SyncStore};
 use crate::types::{AccountId, ContentHash, FileToken, LinkId, RemoteVersion};
 
@@ -18,7 +16,6 @@ pub(crate) struct RecoveryTarget<'a> {
 /// What happened besides the retained text.
 pub(crate) struct Outcome {
     pub receipt_version: Option<RemoteVersion>,
-    pub observed: Option<RemoteSnapshot>,
     pub reason: RecoveryReason,
 }
 
@@ -27,7 +24,6 @@ impl Outcome {
     pub(crate) fn reason(reason: RecoveryReason) -> Self {
         Self {
             receipt_version: None,
-            observed: None,
             reason,
         }
     }
@@ -49,7 +45,6 @@ impl RecoveryTarget<'_> {
             attempted_hash: ContentHash::from_bytes(content.as_bytes()),
             attempted_content: content,
             receipt_version: outcome.receipt_version,
-            observed: outcome.observed,
             reason: outcome.reason,
         })?;
         Ok(())

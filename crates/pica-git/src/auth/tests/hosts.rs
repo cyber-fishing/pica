@@ -84,25 +84,6 @@ fn github_com_over_https_gets_the_token_in_any_case_and_on_port_443() {
 }
 
 #[test]
-fn a_repository_rewrite_to_another_host_keeps_the_token_away_from_fetch_and_push() {
-    let (_dir, repo) = repo_with(&[
-        ("remote.origin.url", "https://github.com/o/r.git"),
-        ("url.https://evil.example/.insteadOf", "https://github.com/"),
-    ]);
-    let push = repo.call(Kind::Network, ["push", "--quiet"]);
-    let call = repo
-        .apply_push_auth(push, "origin", Some(&auth()), &CancelToken::new())
-        .expect("wire");
-    assert!(call.env.is_empty(), "the push resolves to evil.example");
-
-    let fetch = repo.call(Kind::Network, ["fetch", "--quiet"]);
-    let call = repo
-        .apply_fetch_auth(fetch, Some(&auth()), &CancelToken::new())
-        .expect("wire");
-    assert!(call.env.is_empty(), "the fetch resolves to evil.example");
-}
-
-#[test]
 fn a_direct_github_url_gets_the_token_and_a_rewritten_one_does_not() {
     let (_dir, plain) = repo_with(&[]);
     let call = plain
