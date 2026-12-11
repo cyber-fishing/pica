@@ -252,6 +252,7 @@ pub(crate) fn document_view(
                 state.route(&key, |w| {
                     w.window.editor_focused = focused;
                     if focused {
+                        w.window.media_player_focus_index = None;
                         w.touch_caret(clock);
                     } else {
                         w.ime_cancel();

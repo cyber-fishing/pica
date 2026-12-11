@@ -38,8 +38,7 @@ use std::time::Duration;
 
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_editor::{
-    DocumentSession, Leaf, LeafKind, PaneState, ProjectionPolicy, RunStyle, ViewportProjection,
-    present_block,
+    DocumentSession, Leaf, LeafKind, PaneState, RunStyle, ViewportProjection, present_block,
 };
 use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
 use pica_media::{
@@ -384,15 +383,15 @@ pub(crate) fn slice_may_contain_media(rope: &Rope, range: &Range<BufferOffset>) 
 /// Detects all media embeds (`![alt](destination)`, `![](destination)`,
 /// reference images `![alt][ref]`, inline images inside multi-line paragraphs such
 /// as `如图所示：\n![](fig.png)`, and `<img src="...">` HTML embeds) in `document`
-/// when `pane` is in Live preview mode.
+/// when `pane` is in a rendered projection (`LiveWysiwyg` or `Reading`).
 ///
-/// Always includes every embed in the document regardless of where the caret sits
-/// so moving the caret off an image reveals a ready preview immediately instead of
-/// stalling on a permanent loading card.
+/// Returns an empty list in `RawSource` mode. Always includes every embed in the
+/// document regardless of where the caret sits so moving the caret off an image
+/// reveals a ready preview immediately instead of stalling on a permanent loading card.
 #[must_use]
 pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) -> Vec<MediaEmbed> {
     let policy = pane.projection();
-    if policy != ProjectionPolicy::LiveWysiwyg {
+    if !policy.is_rendered() {
         return Vec::new();
     }
     let revision = document.revision();
@@ -413,33 +412,50 @@ pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) 
             continue;
         };
         for leaf in &block.leaves {
-            let found = media_embeds_in_cst(
+            if let Some(item) = standalone_media_in_cst(
                 document.text(),
                 document.syntax(),
                 &leaf.kind,
                 &leaf.content_range,
-            );
-            if !found.is_empty() {
-                for item in found {
-                    embeds.push(MediaEmbed {
-                        revision,
-                        destination: item.destination,
-                        alt: item.alt,
-                        size_spec: item.size_spec,
-                        range: leaf.range.clone(),
-                        node_range: item.node_range,
-                    });
-                }
-            } else if let Some((destination, raw_alt)) = standalone_media(document.text(), leaf) {
-                let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
+            ) {
                 embeds.push(MediaEmbed {
                     revision,
-                    destination,
-                    alt: clean_alt.to_owned(),
-                    size_spec,
+                    destination: item.destination,
+                    alt: item.alt,
+                    size_spec: item.size_spec,
                     range: leaf.range.clone(),
-                    node_range: leaf.content_range.clone(),
+                    node_range: item.node_range,
                 });
+            } else {
+                let found = media_embeds_in_cst(
+                    document.text(),
+                    document.syntax(),
+                    &leaf.kind,
+                    &leaf.content_range,
+                );
+                if !found.is_empty() {
+                    for item in found {
+                        embeds.push(MediaEmbed {
+                            revision,
+                            destination: item.destination,
+                            alt: item.alt,
+                            size_spec: item.size_spec,
+                            range: leaf.range.clone(),
+                            node_range: item.node_range,
+                        });
+                    }
+                } else if let Some((destination, raw_alt)) = standalone_media(document.text(), leaf)
+                {
+                    let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
+                    embeds.push(MediaEmbed {
+                        revision,
+                        destination,
+                        alt: clean_alt.to_owned(),
+                        size_spec,
+                        range: leaf.range.clone(),
+                        node_range: leaf.content_range.clone(),
+                    });
+                }
             }
         }
     }
@@ -1391,7 +1407,31 @@ struct Entry {
     size_pt: f32,
     state: EntryState,
     upgrade: Option<UpgradeState>,
+    needs_commit: bool,
     last_used: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PlayerObservedState {
+    loading: bool,
+    playing: bool,
+    failed: Option<String>,
+    natural_size: Option<(u32, u32)>,
+    duration_ms: Option<u64>,
+}
+
+impl PlayerObservedState {
+    fn capture(player: &EmbeddedPlayer) -> Self {
+        Self {
+            loading: player.is_loading(),
+            playing: player.is_playing(),
+            failed: player.failure(),
+            natural_size: player.natural_size(),
+            duration_ms: player
+                .duration()
+                .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        }
+    }
 }
 
 enum UpgradeState {
@@ -1416,6 +1456,7 @@ enum EntryState {
     },
     PlayerReady {
         player: EmbeddedPlayer,
+        observed: PlayerObservedState,
     },
     Failed {
         message: String,
@@ -1425,7 +1466,7 @@ enum EntryState {
 
 impl EntryState {
     fn stop_if_player(&self) {
-        if let Self::PlayerReady { player } = self {
+        if let Self::PlayerReady { player, .. } = self {
             player.stop();
         }
     }
@@ -1461,6 +1502,7 @@ struct MediaInner {
     generation: u64,
     clock: u64,
     last_player_tick: f64,
+    pending_commit: bool,
 }
 
 struct MediaShared {
@@ -1542,6 +1584,7 @@ impl MediaIslandStore {
                     generation: 0,
                     clock: 0,
                     last_player_tick: 0.0,
+                    pending_commit: false,
                 }),
                 image_cache: ImageCache::new(proxy_waker.clone()),
                 waker: waker_slot,
@@ -1731,6 +1774,7 @@ impl MediaIslandStore {
                             size_pt: target_size_pt,
                             state: EntryState::Pending,
                             upgrade: None,
+                            needs_commit: false,
                             last_used: recency,
                         },
                     );
@@ -1812,6 +1856,7 @@ impl MediaIslandStore {
                     size_pt: size_pt.clamp(64.0, IMAGE_BOX_POINTS),
                     state: EntryState::Pending,
                     upgrade: None,
+                    needs_commit: false,
                     last_used: clock,
                 },
             );
@@ -1907,6 +1952,7 @@ impl MediaIslandStore {
             inner.wanted.clear();
             inner.revisions.clear();
             inner.queued_fetches.clear();
+            inner.pending_commit = false;
         }
         self.shared.budget.set_bytes(0);
     }
@@ -1941,8 +1987,14 @@ impl MediaIslandStore {
         let mut in_flight_decodes = 0_usize;
         {
             let mut inner = lock(&self.shared.inner);
-            for (key, entry) in &inner.slots {
-                match &entry.state {
+            if std::mem::take(&mut inner.pending_commit) {
+                changed = true;
+            }
+            for (key, entry) in &mut inner.slots {
+                if std::mem::take(&mut entry.needs_commit) {
+                    changed = true;
+                }
+                match &mut entry.state {
                     EntryState::DecodingImage { image } => {
                         if !image.is_ready() {
                             in_flight_decodes = in_flight_decodes.saturating_add(1);
@@ -1968,7 +2020,12 @@ impl MediaIslandStore {
                     EntryState::FetchedImage { .. } => {
                         decode_candidates.push((entry.last_used, key.clone(), false));
                     }
-                    EntryState::PlayerReady { player } => {
+                    EntryState::PlayerReady { player, observed } => {
+                        let current = PlayerObservedState::capture(player);
+                        if *observed != current {
+                            *observed = current;
+                            changed = true;
+                        }
                         if player.is_playing() {
                             any_playing = true;
                         }
@@ -2157,7 +2214,7 @@ impl MediaIslandStore {
                 size: *size,
                 revision: entry.requested_at,
             },
-            EntryState::PlayerReady { player } => MediaSlot::PlayerReady {
+            EntryState::PlayerReady { player, .. } => MediaSlot::PlayerReady {
                 player: player.clone(),
                 revision: entry.requested_at,
             },
@@ -2188,12 +2245,31 @@ impl MediaIslandStore {
         lock(&self.shared.inner).slots.values().any(|entry| {
             matches!(
                 &entry.state,
-                EntryState::PlayerReady { player } if player.is_playing()
+                EntryState::PlayerReady { player, .. } if player.is_playing()
             )
         })
     }
 
-    /// Returns the element keys of all ready embedded players in `document`, ordered by `embeds`.
+    /// Returns `true` when a background worker or native player transitioned to a new
+    /// visible state (`PlayerReady`, `Failed`, or header/error change) that has not yet
+    /// been reported by `poll` / `poll_deferred`.
+    #[must_use]
+    pub(crate) fn has_deferred_ready(&self) -> bool {
+        let inner = lock(&self.shared.inner);
+        inner.pending_commit
+            || inner.slots.values().any(|entry| {
+                entry.needs_commit
+                    || matches!(
+                        &entry.state,
+                        EntryState::PlayerReady { player, observed }
+                            if *observed != PlayerObservedState::capture(player)
+                    )
+            })
+    }
+
+    /// Returns the mounted per-instance element keys of all focusable ready embedded
+    /// players in `document`, preserving exact document order (including repeated
+    /// embeds of the same destination).
     #[must_use]
     pub(crate) fn player_element_keys(&self, document: &str, embeds: &[MediaEmbed]) -> Vec<String> {
         let inner = lock(&self.shared.inner);
@@ -2205,9 +2281,9 @@ impl MediaIslandStore {
             };
             if matches!(
                 inner.slots.get(&key).map(|e| &e.state),
-                Some(EntryState::PlayerReady { .. })
+                Some(EntryState::PlayerReady { player, .. }) if player.failure().is_none()
             ) {
-                let elem = media_element_key(document, &embed.destination);
+                let elem = media_instance_element_key(document, embed);
                 if !keys.contains(&elem) {
                     keys.push(elem);
                 }
@@ -2289,6 +2365,7 @@ impl MediaIslandStore {
                         player.stop();
                     }
                     inner.slots.remove(key);
+                    inner.pending_commit = true;
                     should_wake = true;
                 } else {
                     if let Some(entry) = inner.slots.get_mut(key) {
@@ -2307,18 +2384,22 @@ impl MediaIslandStore {
                                 }
                             }
                         } else {
-                            let state = match outcome {
+                            let (state, visible_landed) = match outcome {
                                 FetchedOutcome::ImageBytes { bytes, is_svg } => {
-                                    EntryState::FetchedImage { bytes, is_svg }
+                                    (EntryState::FetchedImage { bytes, is_svg }, false)
                                 }
                                 FetchedOutcome::Player(player) => {
-                                    EntryState::PlayerReady { player }
+                                    let observed = PlayerObservedState::capture(&player);
+                                    (EntryState::PlayerReady { player, observed }, true)
                                 }
                                 FetchedOutcome::Failed { message, kind } => {
-                                    EntryState::Failed { message, kind }
+                                    (EntryState::Failed { message, kind }, true)
                                 }
                             };
                             entry.state = state;
+                            if visible_landed {
+                                entry.needs_commit = true;
+                            }
                         }
                     }
                     should_wake = true;
@@ -2521,13 +2602,24 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Stable Rune element key for one media embed of `document`.
+/// Stable Rune element key for one media embed destination of `document`.
 #[must_use]
 pub(crate) fn media_element_key(document: &str, destination: &str) -> String {
     let mut hasher = DefaultHasher::new();
     document.hash(&mut hasher);
     destination.hash(&mut hasher);
     format!("rich-media-{:016x}", hasher.finish())
+}
+
+/// Stable Rune element key for one mounted media embed instance in `document`,
+/// disambiguating repeated embeds of the same destination by source byte offset.
+#[must_use]
+pub(crate) fn media_instance_element_key(document: &str, embed: &MediaEmbed) -> String {
+    format!(
+        "{}-n{}",
+        media_element_key(document, &embed.destination),
+        embed.node_range.start.get()
+    )
 }
 
 type MediaSimpleCb<S> = Rc<dyn Fn(&mut S, String, String, &mut Tx)>;
@@ -2593,11 +2685,7 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
     live_drag_width: Option<f32>,
     callbacks: &MediaCallbacks<S>,
 ) -> El {
-    let key = format!(
-        "{}-n{}",
-        media_element_key(document, &embed.destination),
-        embed.node_range.start.get()
-    );
+    let key = media_instance_element_key(document, embed);
     let display_name = if embed.alt.is_empty() {
         embed.destination.clone()
     } else {
@@ -2910,7 +2998,8 @@ fn media_player_card<S: 'static>(
     .on_press_tx(move |s: &mut S, tx: &mut Tx| {
         on_play(s, doc_play.clone(), dest_play.clone(), tx);
     })
-    .build(&kit);
+    .build(&kit)
+    .key(format!("{key}-play"));
 
     let doc_seek = document.to_owned();
     let dest_seek = destination.to_owned();
@@ -2942,7 +3031,8 @@ fn media_player_card<S: 'static>(
     .on_press_tx(move |s: &mut S, tx: &mut Tx| {
         on_mute(s, doc_mute.clone(), dest_mute.clone(), tx);
     })
-    .build(&kit);
+    .build(&kit)
+    .key(format!("{key}-mute"));
 
     let doc_vol = document.to_owned();
     let dest_vol = destination.to_owned();
@@ -3073,7 +3163,8 @@ fn media_error_card<S: 'static>(
         .on_press_tx(move |s: &mut S, tx: &mut Tx| {
             on_retry(s, doc_retry.clone(), dest_retry.clone(), tx);
         })
-        .build(&kit);
+        .build(&kit)
+        .key(format!("{key}-retry"));
 
     col()
         .key(key.to_owned())
@@ -3775,5 +3866,738 @@ mod tests {
             wider[0] > narrow[0] && wider[0] <= 1200,
             "expected widened image to upgrade cleanly ({narrow:?} -> {wider:?})"
         );
+    }
+
+    fn boot_media_workbench(
+        note_src: &str,
+        files: &[(&str, &[u8])],
+        projection: pica_editor::ProjectionPolicy,
+    ) -> (TempDir, Runtime<crate::state::WorkbenchState>) {
+        use crate::state::{MAIN_WINDOW_KEY, WindowHost as _, WorkbenchState};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("note.md"), note_src).unwrap();
+        for (rel, bytes) in files {
+            let path = root.join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let mut state = WorkbenchState::open_unwatched_for_tests(&root).unwrap();
+        {
+            let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+            w.settings_panel
+                .set_plugin_enabled(pica_workbench::plugins::ids::NOTE_MEDIA, true);
+            assert!(w.settings_panel.save());
+        }
+        state.open_markdown("note.md").unwrap();
+        let _ = state.route(MAIN_WINDOW_KEY, |w| {
+            w.set_projection(projection);
+        });
+        let rt = crate::window::app(state).headless_runtime((1100.0, 900.0), Env::new(false, 1.0));
+        (temp, rt)
+    }
+
+    fn wait_until_media_settled_without_polling(store: &MediaIslandStore) {
+        let start = Instant::now();
+        while !store.is_settled() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "background media worker did not settle"
+            );
+            thread::sleep(Duration::from_millis(4));
+        }
+    }
+
+    fn press_key(rt: &mut Runtime<crate::state::WorkbenchState>, event: KeyEvent) {
+        rt.key(event);
+        rt.frame(1.0 / 60.0);
+    }
+
+    #[test]
+    fn reading_and_live_detect_identical_embeds_while_raw_source_is_empty() {
+        use pica_editor::ProjectionPolicy;
+
+        let src = concat!(
+            "# 媒体文档\n\n",
+            "![封面图](assets/cover.png)\n\n",
+            "![播客 🎙️](audio/clip.wav)\n\n",
+            "正文紧接内联图：\n![](assets/inline.png)\n\n",
+            "<p align=\"center\"><img src=\"assets/html.png\" alt=\"HTML\" /></p>\n\n",
+            "![重复音频 🔁](audio/clip.wav)\n",
+        );
+        let (mut doc, pane) = doc_at_end(src);
+
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_projection(ProjectionPolicy::LiveWysiwyg);
+        let live_embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+        assert_eq!(live_embeds.len(), 5);
+
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_projection(ProjectionPolicy::Reading);
+        let reading_embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+        assert_eq!(
+            reading_embeds, live_embeds,
+            "Reading and LiveWysiwyg must detect identical MediaEmbeds"
+        );
+
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_projection(ProjectionPolicy::RawSource);
+        assert!(
+            detect_media_embeds(&doc, doc.pane(pane).unwrap()).is_empty(),
+            "RawSource must continue returning no media embeds"
+        );
+    }
+
+    #[test]
+    fn reading_mode_loads_audio_without_input_and_supports_mouse_controls() {
+        use pica_editor::ProjectionPolicy;
+
+        let wav = wav_bytes(8_000, 80_000); // 10s silent PCM
+        let src = "只读模式测试\n\n![播客 🎙️](audio/clip.wav)\n";
+        let (_temp, mut rt) =
+            boot_media_workbench(src, &[("audio/clip.wav", &wav)], ProjectionPolicy::Reading);
+        // Frame 0 + Frame 1 trigger startup & initial media sync (Loading card).
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+
+        // Wait for the background worker to finish WITHOUT clicking or scrolling.
+        wait_until_media_settled_without_polling(&rt.state.app.islands.media);
+        assert!(matches!(
+            rt.state
+                .app
+                .islands
+                .media
+                .snapshot("note.md", "audio/clip.wav"),
+            Some(MediaSlot::PlayerReady { .. })
+        ));
+
+        // Advance only resting frames (zero clicks/scrolls): Loading must transition
+        // automatically to the mounted interactive player card.
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+
+        let id = rt.state.active_document().unwrap();
+        let (doc, pane) = rt.state.document_and_pane(id).unwrap();
+        let embeds = detect_media_embeds(doc, pane);
+        assert_eq!(embeds.len(), 1);
+        let root_key = media_instance_element_key("note.md", &embeds[0]);
+        let loading_key = format!("{root_key}-loading");
+        let play_key = format!("{root_key}-play");
+        let mute_key = format!("{root_key}-mute");
+        let scrub_key = format!("{root_key}-scrub");
+        let vol_key = format!("{root_key}-volume");
+
+        let elems = rt.elements();
+        assert!(
+            !elems
+                .iter()
+                .any(|e| !e.exiting && e.key.as_deref() == Some(loading_key.as_str())),
+            "Loading placeholder must be replaced automatically in Reading mode"
+        );
+        assert!(
+            elems.iter().any(|e| {
+                !e.exiting
+                    && e.key.as_deref() == Some(root_key.as_str())
+                    && e.role == "region"
+                    && e.focusable
+            }),
+            "focusable player root {root_key} must be mounted in Reading mode"
+        );
+        for control_key in [&play_key, &mute_key, &scrub_key, &vol_key] {
+            assert!(
+                elems
+                    .iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some(control_key.as_str())),
+                "player control {control_key} must be mounted in Reading mode"
+            );
+        }
+
+        // Mouse Play/Pause and Mute controls work directly in Reading mode.
+        let player = rt
+            .state
+            .app
+            .islands
+            .media
+            .player("note.md", "audio/clip.wav")
+            .unwrap();
+        assert!(!player.is_playing());
+
+        rt.click(&play_key);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            player.is_playing(),
+            "Play button must start playback in Reading"
+        );
+
+        rt.click(&play_key);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !player.is_playing(),
+            "Pause button must pause playback in Reading"
+        );
+
+        assert!(!player.muted());
+        rt.click(&mute_key);
+        rt.frame(1.0 / 60.0);
+        assert!(player.muted(), "Mute button must toggle mute in Reading");
+
+        player.stop();
+    }
+
+    #[test]
+    fn live_to_reading_preserves_active_player_without_stopping_or_rewinding() {
+        use pica_editor::ProjectionPolicy;
+
+        let wav = wav_bytes(8_000, 80_000); // 10s silent PCM
+        let src = "实时预览切只读\n\n![演示音频](audio/demo.wav)\n";
+        let (_temp, mut rt) = boot_media_workbench(
+            src,
+            &[("audio/demo.wav", &wav)],
+            ProjectionPolicy::LiveWysiwyg,
+        );
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        wait_until_media_settled_without_polling(&rt.state.app.islands.media);
+        rt.frame(1.0 / 60.0);
+
+        let player = rt
+            .state
+            .app
+            .islands
+            .media
+            .player("note.md", "audio/demo.wav")
+            .expect("audio player ready in Live mode");
+        player.seek(Duration::from_secs(4), false);
+        player.play();
+        assert!(player.is_playing());
+        assert!(player.position() >= Duration::from_secs(3));
+
+        // Switch Live -> Reading and run several frames so `poll_all` executes media re-sync.
+        assert!(rt.state.set_projection(ProjectionPolicy::Reading));
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+
+        let after = rt
+            .state
+            .app
+            .islands
+            .media
+            .player("note.md", "audio/demo.wav")
+            .expect("switching Live -> Reading must keep player slot alive");
+        assert!(
+            after.is_playing(),
+            "switching Live -> Reading must not stop active playback"
+        );
+        assert!(
+            after.position() >= Duration::from_secs(3),
+            "switching Live -> Reading must not rewind active playback (got {:?})",
+            after.position()
+        );
+
+        let id = rt.state.active_document().unwrap();
+        let (doc, pane) = rt.state.document_and_pane(id).unwrap();
+        let embeds = detect_media_embeds(doc, pane);
+        let play_key = format!("{}-play", media_instance_element_key("note.md", &embeds[0]));
+        rt.click(&play_key);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            !after.is_playing(),
+            "Pause button must remain interactive after Live -> Reading switch"
+        );
+
+        after.stop();
+    }
+
+    #[test]
+    fn multi_window_wanted_union_preserves_players_across_live_reading_and_raw_source() {
+        use pica_editor::ProjectionPolicy;
+
+        let wav = wav_bytes(8_000, 80_000);
+        let (_temp, _session, media) = workspace(&[("audio/shared.wav", &wav)]);
+        let (mut doc, pane_a) = doc_at_end("![共享音频](audio/shared.wav)\n");
+        let pane_b = doc.attach_pane();
+
+        doc.pane_mut(pane_a)
+            .unwrap()
+            .set_projection(ProjectionPolicy::Reading);
+        doc.pane_mut(pane_b)
+            .unwrap()
+            .set_projection(ProjectionPolicy::LiveWysiwyg);
+
+        let embeds_a = detect_media_embeds(&doc, doc.pane(pane_a).unwrap());
+        let embeds_b = detect_media_embeds(&doc, doc.pane(pane_b).unwrap());
+        assert_eq!(embeds_a.len(), 1);
+        assert_eq!(embeds_a, embeds_b);
+
+        let store = MediaIslandStore::new_silent_for_test();
+        store.sync_media(
+            "win-reading",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds_a,
+            IMAGE_BOX_POINTS,
+        );
+        store.sync_media(
+            "win-live",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds_b,
+            IMAGE_BOX_POINTS,
+        );
+        settle(&store);
+
+        let player = store.player("note.md", "audio/shared.wav").unwrap();
+        player.seek(Duration::from_secs(3), false);
+        player.play();
+
+        // Window B switches to RawSource: Window A (Reading) MUST keep the active player intact.
+        doc.pane_mut(pane_b)
+            .unwrap()
+            .set_projection(ProjectionPolicy::RawSource);
+        let raw_embeds_b = detect_media_embeds(&doc, doc.pane(pane_b).unwrap());
+        assert!(raw_embeds_b.is_empty());
+        store.sync_media(
+            "win-live",
+            "note.md",
+            doc.revision(),
+            &media,
+            &raw_embeds_b,
+            IMAGE_BOX_POINTS,
+        );
+        assert!(store.player("note.md", "audio/shared.wav").is_some());
+        assert!(player.is_playing());
+        assert!(player.position() >= Duration::from_secs(2));
+
+        // Window B switches back to Live and Window A switches to RawSource: still preserved!
+        doc.pane_mut(pane_b)
+            .unwrap()
+            .set_projection(ProjectionPolicy::LiveWysiwyg);
+        store.sync_media(
+            "win-live",
+            "note.md",
+            doc.revision(),
+            &media,
+            &detect_media_embeds(&doc, doc.pane(pane_b).unwrap()),
+            IMAGE_BOX_POINTS,
+        );
+        doc.pane_mut(pane_a)
+            .unwrap()
+            .set_projection(ProjectionPolicy::RawSource);
+        store.sync_media(
+            "win-reading",
+            "note.md",
+            doc.revision(),
+            &media,
+            &detect_media_embeds(&doc, doc.pane(pane_a).unwrap()),
+            IMAGE_BOX_POINTS,
+        );
+        assert!(store.player("note.md", "audio/shared.wav").is_some());
+        assert!(player.is_playing());
+
+        // Only when BOTH windows drop it does the slot evict and stop the player.
+        store.sync_media(
+            "win-live",
+            "note.md",
+            doc.revision(),
+            &media,
+            &[],
+            IMAGE_BOX_POINTS,
+        );
+        assert!(store.snapshot("note.md", "audio/shared.wav").is_none());
+        assert!(!player.is_playing());
+        assert_eq!(player.position(), Duration::ZERO);
+    }
+
+    #[test]
+    fn resting_poll_commits_unplayed_player_ready_and_failed_once_without_sync_waker() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use pica_editor::ProjectionPolicy;
+
+        // 1. Store-level state machine: unplayed PlayerReady & Failed each report changed ONCE,
+        //    respect scroll deferral via `has_deferred_ready`, never spin, and never call waker synchronously.
+        let wav = wav_bytes(8_000, 16_000);
+        let (_temp, _session, media) = workspace(&[("audio/ok.wav", &wav)]);
+        let (doc, pane) = doc_at_end("![ok](audio/ok.wav)\n\n![missing](audio/missing.mp4)\n");
+        let embeds = detect_media_embeds(&doc, doc.pane(pane).unwrap());
+        assert_eq!(embeds.len(), 2);
+
+        let store = MediaIslandStore::new_silent_for_test();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let wakes_cb = Arc::clone(&wakes);
+        store.install_waker(Arc::new(move || {
+            wakes_cb.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        assert!(store.sync_media(
+            "main",
+            "note.md",
+            doc.revision(),
+            &media,
+            &embeds,
+            IMAGE_BOX_POINTS,
+        ));
+        wait_until_media_settled_without_polling(&store);
+        assert!(
+            matches!(
+                store.snapshot("note.md", "audio/ok.wav"),
+                Some(MediaSlot::PlayerReady { ref player, .. }) if !player.is_playing()
+            ),
+            "audio player must land in unplayed PlayerReady"
+        );
+        assert!(
+            matches!(
+                store.snapshot("note.md", "audio/missing.mp4"),
+                Some(MediaSlot::Failed { .. })
+            ),
+            "missing media must land in Failed"
+        );
+        assert!(
+            store.has_deferred_ready(),
+            "store must report pending visible commit after worker lands PlayerReady/Failed"
+        );
+
+        // Deferred while scrolling: no commit yet, pending flag preserved.
+        wakes.store(0, Ordering::SeqCst);
+        assert!(!store.poll_deferred(2.0, 1.0, false));
+        assert!(store.has_deferred_ready());
+
+        // First resting poll commits ONCE; subsequent steady-state polls return false.
+        assert!(
+            store.poll_deferred(2.0, 1.05, true),
+            "first resting poll after unplayed PlayerReady + Failed landing must return true"
+        );
+        assert!(!store.has_deferred_ready());
+        assert!(
+            !store.poll_deferred(2.0, 1.10, true),
+            "steady-state poll after commit must return false (zero dirty spin)"
+        );
+        assert!(!store.poll_deferred(2.0, 1.25, true));
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            0,
+            "poll must never invoke proxy waker synchronously"
+        );
+
+        // 2. Full Rune Runtime test: unplayed PlayerReady replaces Loading on resting frame.
+        {
+            let (_t, mut rt) = boot_media_workbench(
+                "![待播放音频](audio/ok.wav)\n",
+                &[("audio/ok.wav", &wav)],
+                ProjectionPolicy::LiveWysiwyg,
+            );
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let id = rt.state.active_document().unwrap();
+            let (d, p) = rt.state.document_and_pane(id).unwrap();
+            let em = detect_media_embeds(d, p);
+            let root_key = media_instance_element_key("note.md", &em[0]);
+            let loading_key = format!("{root_key}-loading");
+
+            wait_until_media_settled_without_polling(&rt.state.app.islands.media);
+            // Resting frame only — no clicks, no scrolls, and player is NOT playing.
+            rt.frame(1.0 / 60.0);
+            let player = rt
+                .state
+                .app
+                .islands
+                .media
+                .player("note.md", "audio/ok.wav")
+                .unwrap();
+            assert!(!player.is_playing());
+            let elems = rt.elements();
+            assert!(
+                !elems
+                    .iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some(loading_key.as_str())),
+                "unplayed PlayerReady must replace Loading card on resting poll"
+            );
+            assert!(
+                elems.iter().any(|e| !e.exiting
+                    && e.key.as_deref() == Some(root_key.as_str())
+                    && e.role == "region"),
+                "mounted player card must appear automatically without clicks/scrolls"
+            );
+            // Subsequent steady-state poll must stay clean (false).
+            assert!(
+                !rt.state.app.islands.media.poll_deferred(1.0, 5.0, true),
+                "resting unplayed player must not spin dirty"
+            );
+        }
+
+        // 3. Full Rune Runtime test: Failed replaces Loading on resting frame.
+        {
+            let (_t, mut rt) = boot_media_workbench(
+                "![丢失视频](video/missing.mp4)\n",
+                &[],
+                ProjectionPolicy::LiveWysiwyg,
+            );
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            let id = rt.state.active_document().unwrap();
+            let (d, p) = rt.state.document_and_pane(id).unwrap();
+            let em = detect_media_embeds(d, p);
+            let root_key = media_instance_element_key("note.md", &em[0]);
+            let loading_key = format!("{root_key}-loading");
+            let error_msg_key = format!("{root_key}-error-message");
+            let retry_key = format!("{root_key}-retry");
+
+            wait_until_media_settled_without_polling(&rt.state.app.islands.media);
+            // Resting frame only — no clicks, no scrolls.
+            rt.frame(1.0 / 60.0);
+            let elems = rt.elements();
+            assert!(
+                !elems
+                    .iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some(loading_key.as_str())),
+                "Failed landing must replace Loading card on resting poll"
+            );
+            assert!(
+                elems
+                    .iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some(error_msg_key.as_str())),
+                "error message must mount automatically on resting poll"
+            );
+            assert!(
+                elems
+                    .iter()
+                    .any(|e| !e.exiting && e.key.as_deref() == Some(retry_key.as_str())),
+                "Retry button must mount automatically on resting poll"
+            );
+            assert!(
+                !rt.state.app.islands.media.poll_deferred(1.0, 5.0, true),
+                "resting Failed slot must not spin dirty"
+            );
+        }
+    }
+
+    #[test]
+    fn f6_and_shift_f6_cycle_exact_mounted_player_keys_including_duplicates_in_live_and_reading() {
+        use pica_editor::ProjectionPolicy;
+
+        let wav_a = wav_bytes(8_000, 80_000); // 10s
+        let wav_b = wav_bytes(8_000, 80_000); // 10s
+        let src = concat!(
+            "开头段落\n\n",
+            "![音频A1 🎵](audio/a.wav)\n\n",
+            "![音频B 🎙️](audio/b.wav)\n\n",
+            "![音频A2 🔁](audio/a.wav)\n",
+        );
+
+        for projection in [ProjectionPolicy::LiveWysiwyg, ProjectionPolicy::Reading] {
+            let (_temp, mut rt) = boot_media_workbench(
+                src,
+                &[("audio/a.wav", &wav_a), ("audio/b.wav", &wav_b)],
+                projection,
+            );
+            rt.frame(0.0);
+            rt.frame(1.0 / 60.0);
+            wait_until_media_settled_without_polling(&rt.state.app.islands.media);
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+
+            let id = rt.state.active_document().unwrap();
+            let (doc, pane) = rt.state.document_and_pane(id).unwrap();
+            let embeds = detect_media_embeds(doc, pane);
+            assert_eq!(embeds.len(), 3, "mode={projection:?}");
+            let keys = rt
+                .state
+                .app
+                .islands
+                .media
+                .player_element_keys("note.md", &embeds);
+            assert_eq!(
+                keys.len(),
+                3,
+                "duplicate-destination embeds must produce distinct per-instance keys ({projection:?}): {keys:?}"
+            );
+            assert_ne!(
+                keys[0], keys[2],
+                "repeated embeds of audio/a.wav must have distinct node-offset keys"
+            );
+            for (i, embed) in embeds.iter().enumerate() {
+                assert_eq!(keys[i], media_instance_element_key("note.md", embed));
+                assert!(
+                    rt.elements().iter().any(|e| {
+                        !e.exiting
+                            && e.key.as_deref() == Some(keys[i].as_str())
+                            && e.role == "region"
+                            && e.focusable
+                    }),
+                    "player_element_keys[{i}] ({}) must match a mounted focusable player root ({projection:?})",
+                    keys[i]
+                );
+            }
+
+            // Focus editor by clicking the opening prose paragraph leaf (avoiding clicking
+            // the geometric center of EDITOR_KEY which overlaps one of the stacked players).
+            let intro_leaf = rt
+                .elements()
+                .into_iter()
+                .find(|e| !e.exiting && e.text.as_deref().is_some_and(|t| t.contains("开头段落")))
+                .and_then(|e| e.key)
+                .expect("opening paragraph leaf must be mounted");
+            rt.click(&intro_leaf);
+            rt.frame(1.0 / 60.0);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rt.presented_focus_key(), Some(crate::view::EDITOR_KEY));
+
+            let f6 = KeyEvent {
+                key: Key::Function(6),
+                mods: Mods::default(),
+            };
+            let shift_f6 = KeyEvent {
+                key: Key::Function(6),
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            };
+            let space = KeyEvent {
+                key: Key::Text(" ".to_owned()),
+                mods: Mods::default(),
+            };
+            let right = KeyEvent {
+                key: Key::Right,
+                mods: Mods::default(),
+            };
+            let left = KeyEvent {
+                key: Key::Left,
+                mods: Mods::default(),
+            };
+            let mute_m = KeyEvent {
+                key: Key::Text("m".to_owned()),
+                mods: Mods::default(),
+            };
+            let escape = KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            };
+
+            let player_a = rt
+                .state
+                .app
+                .islands
+                .media
+                .player("note.md", "audio/a.wav")
+                .unwrap();
+            let player_b = rt
+                .state
+                .app
+                .islands
+                .media
+                .player("note.md", "audio/b.wav")
+                .unwrap();
+
+            // Forward F6: Editor -> Player 0 -> controls -> Player 1 -> Player 2 (duplicate) -> Editor.
+            press_key(&mut rt, f6.clone());
+            assert_eq!(
+                rt.presented_focus_key(),
+                Some(keys[0].as_str()),
+                "F6 #1 must focus first mounted player ({projection:?})"
+            );
+
+            press_key(&mut rt, space.clone());
+            assert!(
+                player_a.is_playing(),
+                "Space must play focused player ({projection:?})"
+            );
+            press_key(&mut rt, right.clone());
+            assert!(
+                player_a.position() >= Duration::from_secs(4),
+                "Right arrow must seek forward ({projection:?})"
+            );
+            press_key(&mut rt, left.clone());
+            assert!(
+                player_a.position() < Duration::from_secs(2),
+                "Left arrow must seek backward ({projection:?})"
+            );
+            press_key(&mut rt, mute_m.clone());
+            assert!(
+                player_a.muted(),
+                "M must mute focused player ({projection:?})"
+            );
+            press_key(&mut rt, mute_m.clone());
+            assert!(
+                !player_a.muted(),
+                "M must unmute focused player ({projection:?})"
+            );
+            press_key(&mut rt, space.clone());
+            assert!(
+                !player_a.is_playing(),
+                "Space must pause focused player ({projection:?})"
+            );
+
+            press_key(&mut rt, f6.clone());
+            assert_eq!(
+                rt.presented_focus_key(),
+                Some(keys[1].as_str()),
+                "F6 #2 must focus second mounted player ({projection:?})"
+            );
+            press_key(&mut rt, space.clone());
+            assert!(
+                player_b.is_playing(),
+                "Space must control second player ({projection:?})"
+            );
+            assert!(!player_a.is_playing());
+            press_key(&mut rt, space.clone());
+            assert!(!player_b.is_playing());
+
+            press_key(&mut rt, f6.clone());
+            assert_eq!(
+                rt.presented_focus_key(),
+                Some(keys[2].as_str()),
+                "F6 #3 must focus duplicate-destination third player instance ({projection:?})"
+            );
+
+            press_key(&mut rt, f6.clone());
+            assert_eq!(
+                rt.presented_focus_key(),
+                Some(crate::view::EDITOR_KEY),
+                "F6 #4 must return focus cleanly to editor ({projection:?})"
+            );
+
+            // Backward Shift+F6: Editor -> Player 2 -> Player 1 -> Player 0 -> Editor.
+            press_key(&mut rt, shift_f6.clone());
+            assert_eq!(rt.presented_focus_key(), Some(keys[2].as_str()));
+            press_key(&mut rt, shift_f6.clone());
+            assert_eq!(rt.presented_focus_key(), Some(keys[1].as_str()));
+            press_key(&mut rt, shift_f6.clone());
+            assert_eq!(rt.presented_focus_key(), Some(keys[0].as_str()));
+            press_key(&mut rt, shift_f6.clone());
+            assert_eq!(rt.presented_focus_key(), Some(crate::view::EDITOR_KEY));
+
+            // Escape pauses active playback and returns focus to editor without mutating document.
+            press_key(&mut rt, f6.clone());
+            assert_eq!(rt.presented_focus_key(), Some(keys[0].as_str()));
+            press_key(&mut rt, space.clone());
+            assert!(player_a.is_playing());
+            press_key(&mut rt, escape);
+            assert!(
+                !player_a.is_playing(),
+                "Escape must pause active playback ({projection:?})"
+            );
+            assert_eq!(
+                rt.presented_focus_key(),
+                Some(crate::view::EDITOR_KEY),
+                "Escape must return focus to editor ({projection:?})"
+            );
+            assert_eq!(
+                rt.state.document_text(id).as_deref(),
+                Some(src),
+                "F6/Space/M/Escape controls must never insert text into the document ({projection:?})"
+            );
+
+            player_a.stop();
+            player_b.stop();
+        }
     }
 }

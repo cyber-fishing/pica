@@ -2547,6 +2547,9 @@ impl WindowViewMut<'_> {
         };
         let changed = pane.projection() != policy;
         pane.set_projection(policy);
+        if !policy.is_rendered() {
+            self.window.media_player_focus_index = None;
+        }
         if let Some(dock_pane) = self.window.sub.dock.active_mut() {
             dock_pane.projections.insert(id, policy);
         }
