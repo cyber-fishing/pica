@@ -31,7 +31,7 @@ pub mod plugins;
 pub mod position;
 /// Double-press quit confirmation guard.
 pub mod quit;
-/// Bounded async render queue and byte-budget LRU cache.
+/// Byte-budgeted single-flight LRU cache for async sub-renderers.
 pub mod render_queue;
 mod review;
 /// Session tab restoration budget distribution.
@@ -47,8 +47,8 @@ pub use history::{CLOSED_CAP, ClosedStack, HISTORY_CAP, History, Place};
 pub use notices::{NoticeCollection, NoticeDraft, NoticeEntry, NoticeKind, NoticeSeverity};
 pub use panel_gate::{PanelGate, Pending};
 pub use position::{LineColumn, line_column};
-pub use quit::{QUIT_CONFIRMATION, QuitAttempt, QuitConfirmation, QuitDecision, QuitInput};
+pub use quit::{QuitAttempt, QuitConfirmation, QuitDecision, QuitInput};
 pub use review::{ReviewError, ReviewSession};
 pub use session_cap::{MAX_RESTORED_TABS, tabs_to_restore};
 pub use tabs::TabStrip;
-pub use workspace::{WorkspacePane, WorkspacePaneError, WorkspaceRegistry};
+pub use workspace::{WorkspacePane, WorkspacePaneError};

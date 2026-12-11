@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 /// Window within which a second distinct quit keypress confirms exit.
-pub const QUIT_CONFIRMATION: Duration = Duration::from_secs(2);
+const QUIT_CONFIRMATION: Duration = Duration::from_secs(2);
 
 /// How a quit request entered the application.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

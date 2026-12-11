@@ -11,7 +11,6 @@ use crate::TabStrip;
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::path::Path;
 
 /// A window or pane that shares a workspace but owns its tabs and selections.
 pub struct WorkspacePane {
@@ -210,44 +209,6 @@ impl Error for WorkspacePaneError {
 impl From<WorkspaceError> for WorkspacePaneError {
     fn from(error: WorkspaceError) -> Self {
         Self::Workspace(error)
-    }
-}
-
-/// A process-local collection of canonical folder workspaces.
-///
-/// Opening the same folder through a symlink shares its sessions; unrelated
-/// roots have independent documents. This does not coordinate other processes.
-#[derive(Default)]
-pub struct WorkspaceRegistry {
-    sessions: BTreeMap<std::path::PathBuf, WorkspaceSession>,
-}
-
-impl WorkspaceRegistry {
-    /// Opens or reuses the canonical workspace at `root`.
-    ///
-    /// # Errors
-    /// Returns the same root/configuration errors as `WorkspaceSession::open`.
-    pub fn open(&mut self, root: &Path) -> Result<&mut WorkspaceSession, WorkspaceError> {
-        let workspace = WorkspaceSession::open(root, Default::default())?;
-        let root = workspace.root().to_owned();
-        if !self.sessions.contains_key(&root) {
-            self.sessions.insert(root.clone(), workspace);
-        }
-        self.sessions
-            .get_mut(&root)
-            .ok_or(WorkspaceError::NotFound { path: root })
-    }
-
-    /// An already opened canonical root, without filesystem I/O.
-    #[must_use]
-    pub fn get(&self, root: &Path) -> Option<&WorkspaceSession> {
-        self.sessions.get(root)
-    }
-
-    /// An already opened canonical root for editing operations.
-    #[must_use]
-    pub fn get_mut(&mut self, root: &Path) -> Option<&mut WorkspaceSession> {
-        self.sessions.get_mut(root)
     }
 }
 

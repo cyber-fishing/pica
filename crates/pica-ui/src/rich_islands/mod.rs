@@ -126,7 +126,6 @@ impl RichIslandHub {
     pub(crate) fn with_budget_for_test(limit_bytes: usize) -> Self {
         let budget = RichIslandMemoryBudget::new(limit_bytes);
         let math = MathStore::with_budget(&budget);
-        math.isolate_gate();
         Self {
             math,
             mermaid: MermaidStore::with_budget(&budget),

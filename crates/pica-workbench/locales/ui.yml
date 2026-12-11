@@ -1,9 +1,6 @@
 _version: 2
 
 menu:
-  app:
-    en: "Pica"
-    zh-CN: "Pica"
   settings:
     en: "Settings…"
     zh-CN: "设置…"
@@ -158,12 +155,6 @@ menu:
   window:
     en: "Window"
     zh-CN: "窗口"
-  minimize:
-    en: "Minimize"
-    zh-CN: "最小化"
-  zoom_window:
-    en: "Zoom"
-    zh-CN: "缩放"
   # P9: navigation
   go:
     en: "Go"
@@ -179,30 +170,12 @@ menu:
     zh-CN: "重新打开已关闭的标签页"
 
 editor:
-  insert_image_prompt:
-    en: "Choose images, audio or video to import"
-    zh-CN: "选择要导入的图片、音频或视频"
-  importing:
-    en: "Importing media… %{percent}%"
-    zh-CN: "正在导入媒体… %{percent}%"
-  importing_large:
-    en: "Copying a large file into the workspace in the background. You can keep editing."
-    zh-CN: "正在后台把大文件复制到工作区，可以继续编辑。"
-  cancel_import:
-    en: "Cancel"
-    zh-CN: "取消"
-  import_cancelled:
-    en: "Media import cancelled. Files that were already copied stay in the asset folder."
-    zh-CN: "已取消媒体导入。已复制完成的文件会保留在资源目录中。"
   copy_code:
     en: "Copy"
     zh-CN: "复制"
   copied_code:
     en: "Copied"
     zh-CN: "已复制"
-  math_live_preview:
-    en: "Live Formula Preview"
-    zh-CN: "实时公式预览"
   oversized_block_notice:
     en: "Fast raw mode for oversized single block (%{kb} KiB) — lossless Rope intact"
     zh-CN: "超长单块快速模式（%{kb} KiB）— 原文 Rope 完整保留"
@@ -365,29 +338,15 @@ panels:
   search:
     en: "Search"
     zh-CN: "搜索"
-  agent:
-    en: "Agent"
-    zh-CN: "Agent"
   problems:
     en: "Problems"
     zh-CN: "问题"
+
+activity:
   sync:
     en: "Backup & Sync"
     zh-CN: "备份与同步"
 
-activity:
-  files:
-    en: "Files"
-    zh-CN: "文件"
-  outline:
-    en: "Outline"
-    zh-CN: "大纲"
-  search:
-    en: "Search (%{mod}+Shift+F)"
-    zh-CN: "搜索 (%{mod}+Shift+F)"
-  sync:
-    en: "Backup & Sync"
-    zh-CN: "备份与同步"
 files:
   nav_drill_down:
     en: "Drill-down"
@@ -398,15 +357,9 @@ files:
   nav_up:
     en: "Up"
     zh-CN: "上一级"
-  nav_root:
-    en: "Root"
-    zh-CN: "根目录"
   starred_section:
     en: "Starred"
     zh-CN: "星标"
-  recent_section:
-    en: "Recent"
-    zh-CN: "最近编辑"
   star_note:
     en: "Star note"
     zh-CN: "收藏到星标"
@@ -428,9 +381,6 @@ files:
   choose_move_folder:
     en: "Choose a destination in this workspace"
     zh-CN: "在当前工作区中选择目标文件夹"
-  move_outside_workspace:
-    en: "Choose an existing folder in this workspace."
-    zh-CN: "请选择当前工作区中已存在的文件夹。"
   move_same_folder:
     en: "The item is already in this folder."
     zh-CN: "该项目已在这个文件夹中。"
@@ -482,9 +432,6 @@ files:
   workspace_root:
     en: "workspace root"
     zh-CN: "工作区根目录"
-  new_in:
-    en: "New in %{target}"
-    zh-CN: "在 %{target} 中新建"
   new_kind:
     en: "New %{kind}"
     zh-CN: "新建%{kind}"
@@ -573,12 +520,6 @@ files:
   open_file:
     en: "Open a Markdown or PDF file from the sidebar."
     zh-CN: "从侧栏打开一个 Markdown 或 PDF 文件。"
-  open_folder:
-    en: "Open a folder of Markdown notes to start."
-    zh-CN: "打开一个 Markdown 笔记文件夹以开始使用。"
-  open_folder_action:
-    en: "Open Folder…"
-    zh-CN: "打开文件夹…"
 
 search:
   in_workspace:
@@ -590,9 +531,6 @@ search:
   summary:
     en: "%{hits}%{more} results in %{files} files"
     zh-CN: "在 %{files} 个文件中有 %{hits}%{more} 个结果"
-  results:
-    en: "Results"
-    zh-CN: "结果"
   regex:
     en: "Use Regular Expression"
     zh-CN: "使用正则表达式"
@@ -614,9 +552,6 @@ search:
   no_results_description:
     en: "Try a different query or matching option."
     zh-CN: "请尝试其他查询内容或匹配选项。"
-  failed:
-    en: "Search failed"
-    zh-CN: "搜索失败"
   idle_hint:
     en: "Type to search this workspace"
     zh-CN: "输入关键词搜索工作区"
@@ -637,9 +572,6 @@ search:
     zh-CN: "%{path} · 第 %{line} 行"
 
 find:
-  options:
-    en: "Find options"
-    zh-CN: "查找选项"
   placeholder_find:
     en: "Find"
     zh-CN: "查找"
@@ -655,18 +587,12 @@ find:
   found:
     en: "%{total} found"
     zh-CN: "找到 %{total} 个"
-  searching:
-    en: "Searching…"
-    zh-CN: "正在搜索…"
   replace:
     en: "Replace"
     zh-CN: "替换"
   replace_tooltip:
     en: "Replace (Enter)"
     zh-CN: "替换 (Enter)"
-  replace_all:
-    en: "All"
-    zh-CN: "全部"
   replace_all_tooltip:
     en: "Replace All"
     zh-CN: "全部替换"
@@ -702,9 +628,6 @@ find:
     zh-CN: "全部替换"
 
 outline:
-  untitled:
-    en: "(untitled)"
-    zh-CN: "（无标题）"
   no_document:
     en: "No document open"
     zh-CN: "没有打开的文档"
@@ -740,36 +663,15 @@ problems:
   severity_info:
     en: "Info"
     zh-CN: "提示"
-  no_document:
-    en: "No focused document"
-    zh-CN: "没有获得焦点的文档"
-  no_document_description:
-    en: "Open a Markdown document to see its diagnostics."
-    zh-CN: "打开 Markdown 文档以查看其诊断。"
-  none:
-    en: "No problems"
-    zh-CN: "没有问题"
-  none_description:
-    en: "The active document has no diagnostics."
-    zh-CN: "当前文档没有诊断。"
   expand_details:
     en: "Expand Problem Details"
     zh-CN: "展开问题详情"
   collapse_details:
     en: "Collapse Problem Details"
     zh-CN: "折叠问题详情"
-  count_one:
-    en: "%{count} problem"
-    zh-CN: "%{count} 个问题"
-  count_many:
-    en: "%{count} problems"
-    zh-CN: "%{count} 个问题"
   rule:
     en: "Rule: %{code} · %{severity} · bytes %{start}..%{end}"
     zh-CN: "规则：%{code} · %{severity} · 字节 %{start}..%{end}"
-  fix_all_lints:
-    en: "Fix all lint problems"
-    zh-CN: "修复所有 lint 问题"
   workspace_title:
     en: "Workspace problems"
     zh-CN: "工作区问题"
@@ -862,9 +764,6 @@ review:
   show_in_document:
     en: Show in document
     zh-CN: 在文档中定位
-  empty_chunk:
-    en: No text
-    zh-CN: 无文字
   ready:
     en: "ready for review"
     zh-CN: "可以审阅"
@@ -916,9 +815,6 @@ review:
   inline_revert_all:
     en: "Revert all"
     zh-CN: "全部撤回"
-  inline_deleted_label:
-    en: "Removed"
-    zh-CN: "已移除"
   inline_edits_badge:
     en: "%{client} · %{count} edits"
     zh-CN: "%{client} · %{count} 处编辑"
@@ -946,9 +842,6 @@ review:
   page_description:
     en: "Select a proposal, inspect every diff page, then accept or reject it. Stale or incompletely reviewed changes cannot be accepted."
     zh-CN: "选择提案并逐页检查完整差异后再接受或拒绝。已过期或未完整审阅的更改不能被接受。"
-  at_byte:
-    en: "%{kind} @ byte %{offset}"
-    zh-CN: "%{kind} @ 字节 %{offset}"
   client_kind:
     en: "%{client} · %{kind}"
     zh-CN: "%{client} · %{kind}"
@@ -979,9 +872,6 @@ review:
   navigation_stale:
     en: "This hunk belongs to an older revision. Its historical offsets are not highlighted as current text; recreate the proposal to navigate it."
     zh-CN: "此差异属于旧修订，不会把历史偏移当作当前正文高亮；请重新创建提案后再定位。"
-  edit_at_byte:
-    en: "Edit #%{edit} · %{path} @ byte %{offset}"
-    zh-CN: "编辑 #%{edit} · %{path} @ 字节 %{offset}"
   rename_partial:
     en: "Moved, but %{failed} of %{total} link updates failed: %{paths}. The rest is queued for review again."
     zh-CN: "已移动，但 %{total} 个链接更新中有 %{failed} 个失败：%{paths}。其余更新已重新加入审阅队列。"
@@ -1032,21 +922,12 @@ status:
   review_short:
     en: "Review"
     zh-CN: "审阅"
-  live:
-    en: "Live"
-    zh-CN: "实时"
   source:
     en: "Source"
     zh-CN: "源码"
   toggle_sidebar:
     en: "Toggle Sidebar (%{mod}+Shift+B)"
     zh-CN: "切换侧栏 (%{mod}+Shift+B)"
-  projection_live:
-    en: "Live Preview — Switch to Source (%{mod}+/)"
-    zh-CN: "实时预览 — 切换到源码 (%{mod}+/)"
-  projection_source:
-    en: "Source — Switch to Live Preview (%{mod}+/)"
-    zh-CN: "源码 — 切换到实时预览 (%{mod}+/)"
   notice_center:
     en: "Notifications (%{count})"
     zh-CN: "通知（%{count}）"
@@ -1080,12 +961,6 @@ status:
   notice_kind_watch:
     en: "File watching"
     zh-CN: "文件监听"
-  agent_applied:
-    en: "%{client} modified %{path}"
-    zh-CN: "%{client} 修改了 %{path}"
-  agent_save_failed:
-    en: "%{client} modified %{path}, but saving failed: %{error}"
-    zh-CN: "%{client} 修改了 %{path}，但保存失败：%{error}"
 
 pdf:
   loading:
@@ -1127,26 +1002,6 @@ pdf:
   page_link_label:
     en: "%{name} · page %{page}"
     zh-CN: "%{name} · 第 %{page} 页"
-  no_page_link_target:
-    en: "Open a loaded PDF in the other pane and keep a Markdown note active here."
-    zh-CN: "请在另一窗格打开已加载的 PDF，并在此窗格激活 Markdown 笔记。"
-  link_insert_failed:
-    en: "The PDF page link could not be inserted while text composition is active."
-    zh-CN: "文本输入组合期间无法插入 PDF 页链接。"
-
-window:
-  title:
-    en: "Pica"
-    zh-CN: "Pica"
-  title_file:
-    en: "%{dirty}%{name} — %{folder} — Pica"
-    zh-CN: "%{dirty}%{name} — %{folder} — Pica"
-  title_folder:
-    en: "%{folder} — Pica"
-    zh-CN: "%{folder} — Pica"
-  dirty_marker:
-    en: "• "
-    zh-CN: "• "
 
 shell:
   quick_note_badge:
@@ -1167,12 +1022,6 @@ shell:
   open_launcher:
     en: "Workspace Launcher"
     zh-CN: "打开启动台"
-  new_quick_note:
-    en: "New Quick Note"
-    zh-CN: "新建随手记"
-  quick_note_saved_toast:
-    en: "Saved to Inbox"
-    zh-CN: "已保存到随手记收件箱"
   moved_to_workspace_toast:
     en: "Moved to %{workspace} (%{media} media migrated)"
     zh-CN: "已移入 %{workspace}（同步迁移 %{media} 个媒体资源）"
@@ -1236,21 +1085,9 @@ shell:
   load_disk:
     en: "Load Disk"
     zh-CN: "加载磁盘版本"
-  load_disk_title:
-    en: "Load the disk version of %{name}?"
-    zh-CN: "加载 %{name} 的磁盘版本？"
-  load_disk_confirm:
-    en: "Replace the unsaved edits in every pane? A restorable recovery copy of the current edits will be kept. Save As is the non-destructive alternative."
-    zh-CN: "要替换所有窗格中未保存的编辑吗？当前编辑会保留为可恢复的崩溃草稿。另存为是非破坏性替代方案。"
   load_disk_failed:
     en: "Cannot load the disk version: %{error}"
     zh-CN: "无法加载磁盘版本：%{error}"
-  split:
-    en: "Split"
-    zh-CN: "分屏"
-  split_tooltip:
-    en: "Split Editor Right (%{mod}+\\)"
-    zh-CN: "向右分屏 (%{mod}+\\)"
   new_window_btn:
     en: "New window"
     zh-CN: "新建窗口"
@@ -1272,18 +1109,9 @@ shell:
   pane_limit:
     en: Close a pane before opening another split
     zh-CN: 请先关闭一个窗格，再打开新的分屏
-  close_pane:
-    en: "Close Editor Pane (%{mod}+Shift+W)"
-    zh-CN: "关闭编辑器窗格 (%{mod}+Shift+W)"
-  close_tab:
-    en: "Close Tab (%{mod}+W)"
-    zh-CN: "关闭标签页 (%{mod}+W)"
   tab_overflow:
     en: "Open Tabs"
     zh-CN: "打开的标签页"
-  export_current:
-    en: "Export current document"
-    zh-CN: "导出当前文档"
   format_unchanged:
     en: Already formatted
     zh-CN: 已符合格式
@@ -1296,12 +1124,6 @@ shell:
   format_short:
     en: "Format"
     zh-CN: "格式化"
-  settings_tooltip:
-    en: "Settings (%{mod}+,)"
-    zh-CN: "设置 (%{mod}+,)"
-  layout_save_failed:
-    en: "Cannot save layout: %{error}"
-    zh-CN: "无法保存布局：%{error}"
   hide_conflict_notice:
     en: "Hide this notice"
     zh-CN: "收起此提示"
@@ -1317,9 +1139,6 @@ shell:
   discard:
     en: "Discard"
     zh-CN: "放弃"
-  open_folder_title:
-    en: "Open Folder"
-    zh-CN: "打开文件夹"
   # P5: new file, open file, about
   open_file_title:
     en: "Open File"
@@ -1327,9 +1146,6 @@ shell:
   untitled_stem:
     en: "Untitled"
     zh-CN: "未命名"
-  about_message:
-    en: "Pica %{version}"
-    zh-CN: "Pica %{version}"
 
 welcome:
   quick_note:
@@ -1371,18 +1187,9 @@ welcome:
   launcher_footer_settings:
     en: "Settings"
     zh-CN: "设置"
-  workspaces_title:
-    en: "Workspaces"
-    zh-CN: "工作区"
   workspaces_empty:
     en: "No recent workspaces yet. Choose Open Workspace above to add a folder."
     zh-CN: "暂无最近工作区，选择上方「打开工作区…」添加本地目录。"
-  recent_files_title:
-    en: "Recent Single Files"
-    zh-CN: "最近单文件"
-  filter_placeholder:
-    en: "Filter workspaces…"
-    zh-CN: "筛选工作区…"
   pin_workspace:
     en: "Pin workspace"
     zh-CN: "置顶工作区"
@@ -1401,24 +1208,6 @@ welcome:
   quick_open_hint:
     en: "Quick Open"
     zh-CN: "快速跳转"
-  title:
-    en: "Welcome to Pica"
-    zh-CN: "欢迎使用 Pica"
-  subtitle:
-    en: "Open a local folder of Markdown notes to start writing."
-    zh-CN: "打开本地 Markdown 笔记文件夹，开始专注写作。"
-  open_folder:
-    en: "Open Folder…"
-    zh-CN: "打开文件夹…"
-  open_file:
-    en: "Open File…"
-    zh-CN: "打开文件…"
-  recent_title:
-    en: "Recent"
-    zh-CN: "最近打开"
-  recent_empty:
-    en: "No recent folders or files yet."
-    zh-CN: "暂无最近打开的文件夹或文件。"
   missing:
     en: "Missing"
     zh-CN: "路径不存在"
@@ -1460,9 +1249,6 @@ tabs:
   copy_path:
     en: "Copy Path"
     zh-CN: "复制路径"
-  cannot_move:
-    en: "Cannot move the tab: %{error}"
-    zh-CN: "无法移动标签页：%{error}"
   # P9: navigation
   reopen_closed:
     en: "Reopen Closed Tab"
@@ -1472,15 +1258,9 @@ documents:
   opening_tab:
     en: "Opening %{name}…"
     zh-CN: "正在打开 %{name}…"
-  opening_cancel:
-    en: "Cancel Opening"
-    zh-CN: "取消打开"
   cannot_open:
     en: "Cannot open %{path}: %{error}"
     zh-CN: "无法打开 %{path}：%{error}"
-  cannot_split:
-    en: "Cannot split the editor: %{error}"
-    zh-CN: "无法分屏：%{error}"
   cannot_open_folder:
     en: "Cannot open the folder: %{error}"
     zh-CN: "无法打开文件夹：%{error}"
@@ -1510,18 +1290,9 @@ documents:
     zh-CN: "放弃"
 
 disk:
-  not_saved_untouched:
-    en: "Not saved: %{error}. The file on disk was left untouched and your edits are kept."
-    zh-CN: "未保存：%{error}。磁盘上的文件未被改动，你的编辑已保留。"
-  not_saved:
-    en: "Not saved: %{error}. Your edits are kept."
-    zh-CN: "未保存：%{error}。你的编辑已保留。"
   reloaded:
     en: "%{name} reloaded from disk."
     zh-CN: "%{name} 已从磁盘重新加载。"
-  cannot_compare:
-    en: "%{name}: cannot compare with the disk: %{error}"
-    zh-CN: "%{name}：无法与磁盘比较：%{error}"
   conflict:
     en: "%{name} changed on disk while you have unsaved edits. Not saved: the file on disk and your edits are both kept."
     zh-CN: "%{name} 在磁盘上被修改时仍有未保存编辑。未保存：磁盘文件和你的编辑均已保留。"
@@ -1539,33 +1310,9 @@ disk:
     zh-CN: "实时文件监听已停止：%{reason}。窗口重新激活时仍会检查文件变化。"
 
 recovery:
-  disabled:
-    en: "Crash recovery is disabled: %{error}"
-    zh-CN: "崩溃恢复已停用：%{error}"
-  failed:
-    en: "Crash recovery: %{error}"
-    zh-CN: "崩溃恢复：%{error}"
-  draft_not_updated:
-    en: "Crash draft not updated: %{error}"
-    zh-CN: "崩溃草稿未更新：%{error}"
-  draft_not_queued:
-    en: "Crash draft not queued: %{error}"
-    zh-CN: "崩溃草稿未入队：%{error}"
-  cleanup_not_queued:
-    en: "Crash draft cleanup was not queued: %{error}"
-    zh-CN: "崩溃草稿清理未入队：%{error}"
-  cannot_scan:
-    en: "Cannot scan crash drafts: %{error}"
-    zh-CN: "无法扫描崩溃草稿：%{error}"
-  unreadable:
-    en: "%{count} crash draft(s) were retained but could not be read."
-    zh-CN: "%{count} 份崩溃草稿已保留，但无法读取。"
   cannot_restore:
     en: "Cannot restore draft: %{error}"
     zh-CN: "无法恢复草稿：%{error}"
-  cannot_discard:
-    en: "Cannot discard draft: %{error}"
-    zh-CN: "无法放弃草稿：%{error}"
   discard_title:
     en: "Discard recovery draft?"
     zh-CN: "放弃恢复草稿？"
@@ -1575,9 +1322,6 @@ recovery:
   draft_metadata:
     en: "Captured (Unix ms) %{updated} · base %{base_bytes} bytes (%{checksum}) · draft %{bytes} bytes"
     zh-CN: "捕获时间（Unix 毫秒）%{updated} · 基础版本 %{base_bytes} 字节（%{checksum}）· 草稿 %{bytes} 字节"
-  empty_preview:
-    en: "(empty draft)"
-    zh-CN: "（空草稿）"
 
 links:
   no_heading:
@@ -1610,9 +1354,6 @@ links:
   reason_outside:
     en: "it points outside the workspace"
     zh-CN: "指向工作区之外"
-  reason_markdown_only:
-    en: "only Markdown and PDF files can be opened"
-    zh-CN: "只能打开 Markdown 或 PDF 文件"
   reason_pdf_page:
     en: "the PDF page must be one unique decimal page=N, starting at 1"
     zh-CN: "PDF 页码必须是唯一的十进制 page=N，且从 1 开始"
@@ -1744,9 +1485,6 @@ settings:
   file_open_location:
     en: "Open files in"
     zh-CN: "文件打开位置"
-  file_open_location_description:
-    en: "Choose where to open files kept from the file tree. Previews stay in the current pane."
-    zh-CN: "选择从文件树保留打开文件的位置。预览显示在当前窗格。"
   file_open_current_window:
     en: "Current window"
     zh-CN: "当前窗口"
@@ -1756,9 +1494,6 @@ settings:
   file_open_gesture:
     en: Open files
     zh-CN: 打开文件
-  file_open_gesture_description:
-    en: Choose what a single click does in the file tree. Enter keeps the selected file open.
-    zh-CN: 选择单击文件树中的文件时执行的操作。按 Enter 保留打开选中的文件。
   file_click_preview:
     en: Preview
     zh-CN: 预览
@@ -1768,18 +1503,9 @@ settings:
   file_double_click:
     en: Select
     zh-CN: 选中
-  agent_skill:
-    en: Install the Pica Agent skill
-    zh-CN: 安装 Pica Agent skill
-  adjust_failed:
-    en: "Cannot save the setting: %{error}"
-    zh-CN: "无法保存该设置：%{error}"
   title:
     en: "Settings"
     zh-CN: "设置"
-  close:
-    en: "Close"
-    zh-CN: "关闭"
   theme:
     en: "Theme"
     zh-CN: "主题"
@@ -1867,30 +1593,6 @@ settings:
   image_resize_hint:
     en: "Drag right edge or pick a width preset to resize image"
     zh-CN: "拖动右侧边缘或点击比例按钮调整图片尺寸"
-  range_px:
-    en: "px, %{min}–%{max}"
-    zh-CN: "像素，%{min}–%{max}"
-  range_multiplier:
-    en: "×, %{min}–%{max}"
-    zh-CN: "倍，%{min}–%{max}"
-  restore_defaults:
-    en: "Restore defaults"
-    zh-CN: "恢复默认"
-  cancel:
-    en: "Discard changes"
-    zh-CN: "撤销更改"
-  save:
-    en: "Save"
-    zh-CN: "保存"
-  saved:
-    en: "Saved"
-    zh-CN: "已保存"
-  conflict:
-    en: "Another window changed the same setting. Your unsaved values were kept. Save to overwrite the other change, or Cancel to reload the saved settings."
-    zh-CN: "另一窗口已修改同一设置。你的未保存值已保留；保存可覆盖另一窗口的修改，取消则重新载入已保存设置。"
-  must_be_number:
-    en: "%{name} must be a number, got %{text}"
-    zh-CN: "%{name} 必须是数字，当前为 %{text}"
   search:
     en: "Search settings"
     zh-CN: "搜索设置"
@@ -1900,21 +1602,12 @@ settings:
   reset:
     en: "Reset"
     zh-CN: "恢复默认"
-  invalid_numbers:
-    en: "Correct the highlighted numeric values before saving."
-    zh-CN: "请先修正标出的数值，再保存。"
   section_general:
     en: "General"
     zh-CN: "通用"
-  section_general_description:
-    en: "Language and application-wide preferences."
-    zh-CN: "语言和应用程序通用选项。"
   section_appearance:
     en: "Appearance"
     zh-CN: "外观"
-  section_appearance_description:
-    en: "Colors for the editor and window controls."
-    zh-CN: "编辑器与窗口控件的颜色。"
   section_typography:
     en: "Typography"
     zh-CN: "排版"
@@ -1924,33 +1617,12 @@ settings:
   section_editor:
     en: "Editor"
     zh-CN: "编辑器"
-  section_editor_description:
-    en: "Editing behavior preferences."
-    zh-CN: "编辑行为相关的偏好设置。"
   section_files:
     en: "Files"
     zh-CN: "文件"
   section_files_description:
     en: "Auto save and the folder for pasted and imported media."
     zh-CN: "自动保存，以及粘贴、导入媒体资源的存放位置。"
-  section_git:
-    en: "Git"
-    zh-CN: "Git"
-  section_git_description:
-    en: "How Pica pushes to Git remotes."
-    zh-CN: "Pica 向 Git 远端推送的方式。"
-  section_agent:
-    en: "Agent"
-    zh-CN: "Agent"
-  section_agent_description:
-    en: "Review and collaboration preferences."
-    zh-CN: "审阅与协作选项。"
-  section_mcp:
-    en: "MCP"
-    zh-CN: "MCP"
-  section_mcp_description:
-    en: "Built-in MCP server behavior."
-    zh-CN: "内置 MCP 服务器行为。"
   section_plugins:
     en: "Official Plugins"
     zh-CN: "官方插件"
@@ -1993,9 +1665,6 @@ settings:
   plugin_pdf_reader_description:
     en: "Read, search, and link to local PDF pages."
     zh-CN: "阅读、搜索本地 PDF 并链接到指定页。"
-  plugin_enable_pdf_reader:
-    en: "Enable PDF Reader in Settings → Official Plugins to open PDFs."
-    zh-CN: "在「设置 → 官方插件」启用 PDF 阅读器后即可打开 PDF。"
   plugin_feishu:
     en: "Feishu Sync"
     zh-CN: "飞书同步"
@@ -2020,12 +1689,6 @@ settings:
   plugin_note_media_description:
     en: "Play media in notes and import images, audio, and video."
     zh-CN: "在笔记内播放音视频并导入图片和音视频。"
-  plugin_git:
-    en: "Git"
-    zh-CN: "Git"
-  plugin_git_description:
-    en: "Review changes and manage the workspace Git repository."
-    zh-CN: "查看变更并管理工作区 Git 仓库。"
   plugin_github:
     en: "GitHub"
     zh-CN: "GitHub"
@@ -2047,12 +1710,6 @@ settings:
   plugin_github_description:
     en: "Connect an account and create repositories on GitHub."
     zh-CN: "连接账号并在 GitHub 上创建仓库。"
-  plugin_live_mcp:
-    en: "Live MCP"
-    zh-CN: "Live MCP"
-  plugin_live_mcp_description:
-    en: "Connect agents to the open workspace and configure their permissions."
-    zh-CN: "将 Agent 连接到当前工作区并配置权限。"
   plugin_agent_review:
     en: "Agent Review"
     zh-CN: "Agent 审阅"
@@ -2080,15 +1737,6 @@ settings:
   plugins_category_agents:
     en: "Agents and review"
     zh-CN: "Agent 与审阅"
-  plugins_enabled_only:
-    en: "Enabled only"
-    zh-CN: "仅显示已启用"
-  plugins_empty_enabled:
-    en: "No enabled plugins match your search."
-    zh-CN: "当前范围内没有已启用的插件。"
-  plugins_show_all:
-    en: "Show all plugins"
-    zh-CN: "显示所有插件"
   plugin_show_settings:
     en: "Show settings"
     zh-CN: "展开设置"
@@ -2131,15 +1779,9 @@ settings:
   plugin_note_media_use:
     en: "Media in notes or Insert Image or Media in the Edit menu"
     zh-CN: "笔记内的媒体，或「编辑 → 插入图片或媒体」"
-  plugin_git_use:
-    en: "Git panel in the sidebar"
-    zh-CN: "左侧的 Git 面板"
   plugin_github_use:
     en: "Account button at the bottom of the sidebar"
     zh-CN: "左侧底部的账号按钮"
-  plugin_live_mcp_use:
-    en: "Copy a client configuration from this plugin’s settings"
-    zh-CN: "在此插件的设置中复制客户端配置"
   plugin_agent_review_use:
     en: "Agent Review in the status bar"
     zh-CN: "状态栏中的「Agent 审阅」"
@@ -2212,9 +1854,6 @@ settings:
   feishu_cli_path_description:
     en: "Use an absolute path or leave it empty to look up lark-cli on PATH."
     zh-CN: "填写绝对路径，留空时会从 PATH 查找 lark-cli。"
-  feishu_use_path:
-    en: "Use lark-cli from PATH"
-    zh-CN: "使用 PATH 中的 lark-cli"
   feishu_check:
     en: "Check connection"
     zh-CN: "检查连接"
@@ -2224,39 +1863,9 @@ settings:
   feishu_checking:
     en: "Checking the CLI version and account…"
     zh-CN: "正在检查 CLI 版本和账号…"
-  feishu_verified:
-    en: "Lark CLI %{version} · Verified account %{account}"
-    zh-CN: "Lark CLI %{version} · 已验证账号 %{account}"
-  feishu_manual_check:
-    en: "Checking contacts Feishu through the CLI. Note contents stay local."
-    zh-CN: "检查时 CLI 会连接飞书，笔记正文留在本地。"
-  feishu_missing:
-    en: "Lark CLI is unavailable. Install the official CLI or change its path."
-    zh-CN: "找不到 Lark CLI。请安装官方 CLI 或修改路径。"
-  feishu_old:
-    en: "This Lark CLI version is too old. Run lark-cli update and try again."
-    zh-CN: "Lark CLI 版本过低。运行 lark-cli update 后重试。"
-  feishu_sign_in:
-    en: "Sign in with lark-cli auth login, then check again."
-    zh-CN: "运行 lark-cli auth login 登录后重试。"
-  feishu_unverified:
-    en: "The CLI could not verify the account. Check lark-cli auth status --verify in a terminal."
-    zh-CN: "CLI 无法验证账号。请在终端运行 lark-cli auth status --verify 查看状态。"
-  feishu_permission:
-    en: "Feishu denied authorization. Check the CLI permissions and try again."
-    zh-CN: "飞书拒绝授权。请检查 CLI 权限后重试。"
-  feishu_timeout:
-    en: "The connection check timed out. Check your network and try again."
-    zh-CN: "连接检查超时。请检查网络后重试。"
-  feishu_failed:
-    en: "The CLI returned an unexpected response. Check its version and auth status in a terminal."
-    zh-CN: "CLI 返回了无法识别的结果。请在终端检查它的版本和授权状态。"
   section_about:
     en: "About"
     zh-CN: "关于"
-  section_about_description:
-    en: "About this Markdown workbench and user-triggered update checks."
-    zh-CN: "关于这个 Markdown 工作台与手动触发的更新检查。"
   language_description:
     en: "Language of menus, dialogs and window controls. Applies to every window when you save."
     zh-CN: "菜单、对话框和窗口控件使用的语言。保存后对所有窗口生效。"
@@ -2473,42 +2082,12 @@ settings:
   font_preset_menlo:
     en: "Menlo / Consolas"
     zh-CN: "Menlo / Consolas"
-  body_font_size_description:
-    en: "Set the body text size without changing window controls."
-    zh-CN: "调整正文字号，不改变窗口控件字号。"
-  line_height_description:
-    en: "Multiply the body font size to set each line's height."
-    zh-CN: "以正文字号的倍数设置每行高度。"
-  paragraph_spacing_description:
-    en: "Add vertical space between top-level paragraphs and blocks."
-    zh-CN: "调整顶层段落与块之间的垂直间距。"
-  leaf_spacing_description:
-    en: "Extra space between the wrapped lines of one paragraph or block. Previewed live; kept when you Save."
-    zh-CN: "同一段落或块内换行之间的间距。实时预览，保存后保留。"
-  letter_spacing_description:
-    en: "Add space between graphemes, including CJK and emoji."
-    zh-CN: "调整字素之间的距离，包括中文和 emoji。"
   preview:
     en: "Live document preview"
     zh-CN: "实时文档预览"
-  preview_unavailable:
-    en: "Cannot create the live preview: %{error}"
-    zh-CN: "无法创建实时预览：%{error}"
-  asset_directory:
-    en: "Media asset folder"
-    zh-CN: "媒体资源目录"
-  asset_directory_description:
-    en: "Folder, relative to the workspace root, where pasted, dropped and inserted images, audio and video are copied, for example assets or 媒体/附件. Applies to files added after you save; media already in notes is not moved, and Portable directory exports use their own assets folder."
-    zh-CN: "粘贴、拖入和插入的图片、音频、视频会复制到这个目录，路径相对于工作区根目录，例如 assets 或 媒体/附件。保存后对之后添加的文件生效，已在笔记中的媒体不会被移动；“便携目录”导出使用自己的 assets 文件夹。"
-  asset_directory_placeholder:
-    en: "assets"
-    zh-CN: "assets"
   auto_save:
     en: "Auto save"
     zh-CN: "自动保存"
-  auto_save_description:
-    en: "Save edited notes by themselves. A file that changed on disk is never overwritten. Applies to every open note once saved."
-    zh-CN: "自动保存已编辑的笔记。磁盘上已被外部修改的文件不会被覆盖。保存设置后对所有已打开的笔记生效。"
   auto_save_off:
     en: "Off"
     zh-CN: "关闭"
@@ -2521,270 +2100,15 @@ settings:
   auto_save_delay:
     en: "Auto save delay"
     zh-CN: "自动保存延迟"
-  auto_save_delay_description:
-    en: "How long a note must be left untouched before it is saved."
-    zh-CN: "笔记停止修改多久后自动保存。"
-  auto_save_seconds:
-    en: "%{seconds} s"
-    zh-CN: "%{seconds} 秒"
-  auto_save_custom_seconds:
-    en: "Custom %{seconds} s"
-    zh-CN: "自定义 %{seconds} 秒"
-  push_command:
-    en: "Push command"
-    zh-CN: "推送命令"
-  push_command_description:
-    en: "Command used for every push Pica makes: the Git panel, GitHub docs site and pica publish-site. Use git send-pack where security software blocks git push; it pushes SSH, git:// and local remotes with git send-pack and HTTP(S) remotes with git remote-https."
-    zh-CN: "Pica 所有推送使用的命令，覆盖 Git 面板、GitHub 文档站与 pica publish-site。若安全软件会拦截 git push，可改用 git send-pack；SSH、git:// 与本地远端走 git send-pack，HTTP(S) 远端走 git remote-https，全程不调用 git push。"
-  push_command_push:
-    en: "git push"
-    zh-CN: "git push"
-  push_command_send_pack:
-    en: "git send-pack"
-    zh-CN: "git send-pack"
-  state_general:
-    en: "Available now: interface language."
-    zh-CN: "当前可设置：界面语言。"
-  state_appearance:
-    en: "Available now: light, dark or follow the system."
-    zh-CN: "当前可设置：浅色、深色或跟随系统。"
-  state_typography:
-    en: "Available now: body font size, line height, paragraph spacing, wrapped-line spacing and letter spacing."
-    zh-CN: "当前可设置：正文字号、行高、段落间距、块内换行间距和字间距。"
-  state_editor:
-    en: "Manage formatting and rendering extensions in Official Plugins."
-    zh-CN: "在「官方插件」管理格式化和渲染扩展。"
-  state_files:
-    en: "Configure auto save and file-opening behavior."
-    zh-CN: "配置自动保存和文件打开方式。"
-  state_git:
-    en: "Available now: push command."
-    zh-CN: "当前可设置：推送命令。"
-  state_agent:
-    en: "Preferences not implemented yet. Agent review itself works."
-    zh-CN: "偏好设置尚未实装。Agent 审阅功能本身可以正常使用。"
-  state_mcp:
-    en: "Available now: Live MCP enablement, write permissions, local status and copyable Live / Headless stdio configurations."
-    zh-CN: "当前可设置：Live MCP 启停、写入权限，并可查看本机状态、复制 Live / Headless stdio 配置。"
-  scope_general:
-    en: "Applies when you press Save, in every open window. Cancel discards the change."
-    zh-CN: "点击保存后在所有已打开的窗口生效；取消会放弃修改。"
-  scope_appearance:
-    en: "Previewed at once in every window. Save keeps it for the next launch; Cancel or Esc cancels only this window's preview."
-    zh-CN: "立即在所有窗口预览。保存后下次启动仍然保留；取消或按 Esc 只取消本窗口的预览。"
-  scope_typography:
-    en: "Previewed live below and in open documents. Save keeps it; Cancel or Esc rolls back only this window's preview. Zoom shortcuts change the body font size and save it immediately."
-    zh-CN: "在下方和已打开的文档中实时预览。保存后保留；取消或按 Esc 只回滚本窗口的预览。缩放快捷键会直接修改并保存正文字号。"
-  scope_files:
-    en: "Applies when you press Save."
-    zh-CN: "点击保存后生效。"
-  scope_git:
-    en: "Applies when you press Save, to every push from the Git panel, GitHub docs site and pica publish-site without restarting."
-    zh-CN: "点击保存后生效，无需重启；对 Git 面板、GitHub 文档站与 pica publish-site 的所有推送统一生效。"
-  scope_mcp:
-    en: "Save applies Live enablement and permissions immediately to this desktop and every connected client. Pending proposals are preserved. Independent Headless processes keep their own --mode."
-    zh-CN: "保存后，Live 启停与权限立即作用于当前桌面及所有已连接客户端，待审提案保留。独立 Headless 进程仍使用自己的 --mode。"
-  planned_title:
-    en: "Preferences planned, not available yet"
-    zh-CN: "计划中的偏好设置，尚不可用"
-  planned_mcp_approval:
-    en: "Multi-role approval flow (issue #79)"
-    zh-CN: "多角色审批流程（issue #79）"
-  mcp_enabled:
-    en: "Enable Live MCP"
-    zh-CN: "启用 Live MCP"
-  mcp_enabled_description:
-    en: "Allow MCP clients to attach to this desktop workspace. Turning this off rejects requests on new and existing connections, while desktop activation, open-file IPC and pending proposals remain available."
-    zh-CN: "允许 MCP 客户端连接当前桌面工作区。关闭后，新连接和已有连接上的请求都会被拒绝；桌面激活、打开文件的 IPC 和待审提案不受影响。"
-  mcp_enabled_switch:
-    en: "Accept Live MCP requests"
-    zh-CN: "接受 Live MCP 请求"
-  mcp_write_mode:
-    en: "Live write permission"
-    zh-CN: "Live 写入权限"
-  mcp_write_mode_description:
-    en: "Read only refuses document writes. Review required keeps writes pending for review. Auto apply commits and saves valid writes immediately. Revision checks and the workspace sandbox always remain enforced."
-    zh-CN: "只读会拒绝文档写入；需审阅会把写入保留为待审提案；自动应用会立即提交并保存合法写入。revision 校验与工作区沙箱始终有效。"
-  mcp_mode_read_only:
-    en: "Read only"
-    zh-CN: "只读"
-  mcp_mode_review_required:
-    en: "Review required"
-    zh-CN: "需审阅"
-  mcp_mode_auto_apply:
-    en: "Auto apply"
-    zh-CN: "自动应用"
-  mcp_auto_apply_warning:
-    en: "After Save, agents can modify and save documents without another confirmation. Each accepted write remains one undoable transaction."
-    zh-CN: "保存后，Agent 无需再次确认即可修改并保存文档。每笔已接受的修改仍可一步撤销。"
-  mcp_agent_review:
-    en: "Allow registered Reviewers to decide"
-    zh-CN: "允许已登记的 Reviewer 审批"
-  mcp_agent_review_description:
-    en: "A Reviewer can accept or reject proposals from another registered Author. You can still review every proposal directly."
-    zh-CN: "Reviewer 可以接受或拒绝其他已登记 Author 的提案。你仍可直接处理任何提案。"
-  mcp_credentials:
-    en: "Live Agent credentials"
-    zh-CN: "Live Agent 凭证"
-  mcp_credentials_description:
-    en: "Registration copies a credential once. Use the fingerprint to identify it. Replacing or revoking a credential ends its current permissions immediately."
-    zh-CN: "登记时会复制一次凭证。用指纹识别凭证。更换或吊销后，旧凭证的权限立即失效。"
-  mcp_author:
-    en: "Author"
-    zh-CN: "Author（作者）"
-  mcp_reviewer:
-    en: "Reviewer"
-    zh-CN: "Reviewer（审阅者）"
-  mcp_register_author:
-    en: "Register Author and copy"
-    zh-CN: "登记 Author 并复制凭证"
-  mcp_register_reviewer:
-    en: "Register Reviewer and copy"
-    zh-CN: "登记 Reviewer 并复制凭证"
-  mcp_rotate_credential:
-    en: "Rotate and copy"
-    zh-CN: "更换并复制凭证"
-  mcp_make_author:
-    en: "Switch to Author and copy"
-    zh-CN: "改为 Author 并复制凭证"
-  mcp_make_reviewer:
-    en: "Switch to Reviewer and copy"
-    zh-CN: "改为 Reviewer 并复制凭证"
-  mcp_revoke_credential:
-    en: "Revoke credential"
-    zh-CN: "吊销凭证"
-  mcp_credential_copied:
-    en: "Credential copied. Paste it into the client’s PICA_MCP_CREDENTIAL setting."
-    zh-CN: "已复制凭证。请粘贴到客户端的 PICA_MCP_CREDENTIAL 设置。"
-  mcp_credential_revoked:
-    en: "Credential revoked."
-    zh-CN: "凭证已吊销。"
-  mcp_registered_config:
-    en: "Registered Live client"
-    zh-CN: "已登记的 Live 客户端"
-  mcp_registered_config_description:
-    en: "Replace the environment placeholder with the credential issued to this client."
-    zh-CN: "用为此客户端签发的凭证替换环境变量占位符。"
-  mcp_copy_registered:
-    en: "Copy registered client template"
-    zh-CN: "复制已登记客户端模板"
-  mcp_registered_copied:
-    en: "Registered client template copied."
-    zh-CN: "已复制已登记客户端模板。"
-  mcp_workspace:
-    en: "Current workspace"
-    zh-CN: "当前工作区"
-  mcp_no_workspace:
-    en: "No workspace is open"
-    zh-CN: "尚未打开工作区"
-  mcp_live_status:
-    en: "Live availability"
-    zh-CN: "Live 可用状态"
-  mcp_status_disabled:
-    en: "Off: all Live MCP requests are refused"
-    zh-CN: "已关闭：所有 Live MCP 请求都会被拒绝"
-  mcp_status_unsupported:
-    en: "Unavailable: this platform currently supports Headless stdio only"
-    zh-CN: "不可用：当前平台仅支持 Headless stdio"
-  mcp_status_no_workspace:
-    en: "Enabled, but a workspace must be opened first"
-    zh-CN: "已启用，但需要先打开工作区"
-  mcp_status_ready:
-    en: "Enabled: this desktop accepts Live connections"
-    zh-CN: "已启用：当前桌面接受 Live 连接"
-  mcp_live_clients:
-    en: "Initialized Live clients"
-    zh-CN: "已初始化的 Live 客户端"
-  mcp_pending_reviews:
-    en: "Pending Agent reviews"
-    zh-CN: "待审 Agent 提案"
-  mcp_latest_activity:
-    en: "Latest applied Agent activity"
-    zh-CN: "最近一次已应用的 Agent 活动"
-  mcp_live_error:
-    en: "Latest Live connection error"
-    zh-CN: "最近一次 Live 连接错误"
-  mcp_transport:
-    en: "Transport"
-    zh-CN: "传输方式"
-  mcp_transport_unix:
-    en: "Client stdio plus a current-user Unix socket; no network listener"
-    zh-CN: "客户端 stdio + 当前用户 Unix socket；不监听网络端口"
-  mcp_transport_headless_only:
-    en: "Headless stdio; Live local IPC is not implemented on this platform"
-    zh-CN: "Headless stdio；当前平台尚未实现 Live 本地 IPC"
-  mcp_cli_path:
-    en: "Pica CLI"
-    zh-CN: "Pica CLI 路径"
-  mcp_cli_missing:
-    en: "Not found beside the desktop executable. Reinstall the complete package; PATH is not used as a fallback."
-    zh-CN: "未在桌面程序旁找到。请重新安装完整包；不会改用 PATH 中的其他程序。"
-  mcp_live_config:
-    en: "Live stdio configuration"
-    zh-CN: "Live stdio 配置"
-  mcp_live_config_description:
-    en: "Shares this desktop's live Rope and pending-review flow. Explicit --live never falls back to Headless."
-    zh-CN: "共享桌面当前的 Rope 与人工审阅流程。显式 --live 失败时不会降级为 Headless。"
-  mcp_headless_config:
-    en: "Headless stdio configuration"
-    zh-CN: "Headless stdio 配置"
-  mcp_headless_config_description:
-    en: "Starts an independent disk-backed process. Its --mode comes from the selected permission; this desktop switch does not manage that process."
-    zh-CN: "启动独立的磁盘工作区进程。--mode 取自当前所选权限；桌面启停开关不管理该进程。"
-  mcp_copy_live:
-    en: "Copy Live configuration"
-    zh-CN: "复制 Live 配置"
-  mcp_copy_headless:
-    en: "Copy Headless configuration"
-    zh-CN: "复制 Headless 配置"
-  mcp_live_copied:
-    en: "Live configuration copied"
-    zh-CN: "已复制 Live 配置"
-  mcp_headless_copied:
-    en: "Headless configuration copied"
-    zh-CN: "已复制 Headless 配置"
-  mcp_open_guide:
-    en: "Open MCP setup guide"
-    zh-CN: "打开 MCP 配置指南"
-  mcp_config_unavailable:
-    en: "Open a UTF-8 workspace and keep the packaged pica CLI beside the desktop executable to enable configuration copying. Live copying also requires a supported Unix transport."
-    zh-CN: "请先打开 UTF-8 路径的工作区，并保持随包 pica CLI 与桌面程序相邻，才能复制配置；复制 Live 配置还需要受支持的 Unix 传输。"
-  no_results:
-    en: "No settings match \"%{query}\"."
-    zh-CN: "没有匹配“%{query}”的设置。"
-  clear_search:
-    en: "Clear search"
-    zh-CN: "清除搜索"
-  about_version:
-    en: "Version"
-    zh-CN: "版本"
   about_platform:
     en: "Platform"
     zh-CN: "平台"
-  about_status:
-    en: "Export works from the desktop Export panel, the CLI and MCP, using the Pandoc and Typst installed with Pica. The status page lists what is done, partial, missing and only proposed."
-    zh-CN: "可从桌面 Export 面板、CLI 和 MCP 导出，使用随 Pica 安装的 Pandoc 与 Typst。状态页列出了已实装、部分实装、未实装和仅为提案的能力。"
-  about_status_page:
-    en: "Open the feature status page"
-    zh-CN: "打开能力状态页"
   about_check_updates:
     en: "Check for updates"
     zh-CN: "检查更新"
-  about_update_idle:
-    en: "Checks GitHub only when you ask. Nothing is downloaded or installed."
-    zh-CN: "仅在你点击时检查 GitHub，不下载或安装任何内容。"
   about_update_checking:
     en: "Checking for a stable release…"
     zh-CN: "正在检查稳定版本…"
-  about_update_available:
-    en: "Pica %{version} is available."
-    zh-CN: "Pica %{version} 已发布。"
-  about_update_current:
-    en: "You are using the latest stable version."
-    zh-CN: "当前已是最新稳定版本。"
-  about_update_unavailable:
-    en: "Updates cannot be checked right now. Editing is unaffected; try again later."
-    zh-CN: "暂时无法检查更新。编辑不受影响，请稍后重试。"
   about_open_release:
     en: "Open the release page"
     zh-CN: "打开发布页"
@@ -2880,33 +2204,12 @@ settings:
     zh-CN: "已是最新版本（v%{version}）"
 
 components:
-  ok:
-    en: "OK"
-    zh-CN: "确定"
   cancel:
     en: "Cancel"
     zh-CN: "取消"
   close:
     en: "Close"
     zh-CN: "关闭"
-  delete:
-    en: "Delete"
-    zh-CN: "删除"
-  rename:
-    en: "Rename"
-    zh-CN: "重命名"
-  create:
-    en: "Create"
-    zh-CN: "创建"
-  select_placeholder:
-    en: "Choose…"
-    zh-CN: "请选择…"
-  required:
-    en: "This field is required."
-    zh-CN: "此字段为必填项。"
-  number_range:
-    en: "Enter a number from %{min} to %{max}."
-    zh-CN: "请输入 %{min} 到 %{max} 之间的数字。"
 
 diagnostics:
   VMD001:
@@ -3026,6 +2329,7 @@ fixes:
   pad_emphasis_delimiter:
     en: "Add a space beside `%{delimiter}`"
     zh-CN: "在 `%{delimiter}` 旁加一个空格"
+
 table:
   rows:
     en: "Rows"
@@ -3081,6 +2385,7 @@ table:
   align_right:
     en: "Right"
     zh-CN: "右对齐"
+
 mermaid:
   rendering:
     en: "Rendering Mermaid diagram…"
@@ -3088,14 +2393,6 @@ mermaid:
   render_failed:
     en: "Mermaid preview unavailable"
     zh-CN: "Mermaid 预览不可用"
-
-editor_drop:
-  skipped:
-    en: "%{name} is not a file inside the workspace; skipped."
-    zh-CN: "%{name} 不是工作区内的文件，已跳过。"
-  folder:
-    en: "%{name} is a folder; drop the files inside it instead."
-    zh-CN: "%{name} 是文件夹，请拖入其中的文件。"
 
 quick_open:
   placeholder_enhanced:
@@ -3107,44 +2404,14 @@ quick_open:
   preview_pdf:
     en: "PDF document"
     zh-CN: "PDF 文档"
-  section_starred:
-    en: "Starred"
-    zh-CN: "星标"
-  section_recent:
-    en: "Recent"
-    zh-CN: "最近打开"
-  section_results:
-    en: "Results"
-    zh-CN: "匹配结果"
-  title:
-    en: "Go to file"
-    zh-CN: "转到文件"
-  placeholder:
-    en: "Type to find a file by name or path"
-    zh-CN: "输入文件名或路径以查找文件"
   empty:
     en: "No matching files"
     zh-CN: "没有匹配的文件"
-  scanning:
-    en: "Scanning the workspace…"
-    zh-CN: "正在扫描工作区…"
-  empty_workspace:
-    en: "This workspace has no Markdown or PDF files"
-    zh-CN: "此工作区里没有 Markdown 或 PDF 文件"
 
 command_palette:
   title:
     en: "Command palette"
     zh-CN: "命令面板"
-  placeholder:
-    en: "Type a command name"
-    zh-CN: "输入命令名称"
-  empty:
-    en: "No matching commands"
-    zh-CN: "没有匹配的命令"
-  unavailable_markdown:
-    en: "Open a Markdown editor to use this command."
-    zh-CN: "请先打开 Markdown 编辑器再使用此命令。"
   search_placeholder:
     en: "Search commands"
     zh-CN: "搜索命令"
@@ -3363,6 +2630,7 @@ export:
   overwrite_confirm:
     en: "Replace"
     zh-CN: "替换"
+
 media:
   play:
     en: "Play"
@@ -3450,26 +2718,14 @@ resource:
   io_error:
     en: "The resource could not be read"
     zh-CN: "无法读取此资源"
-  open_timeout:
-    en: "Opening %{path} timed out"
-    zh-CN: "打开 %{path} 超时"
   changed_while_opening:
     en: "%{path} changed while it was opening"
     zh-CN: "%{path} 在打开过程中发生了变化"
-  open_failed:
-    en: "Cannot open %{path}: %{error}"
-    zh-CN: "无法打开 %{path}：%{error}"
-  too_many_pending:
-    en: "Too many files are already being opened; try again after one finishes"
-    zh-CN: "正在打开的文件过多，请等部分文件完成后再试"
 
 save_state:
   saved:
     en: "Saved"
     zh-CN: "已保存"
-  unsaved:
-    en: "Unsaved"
-    zh-CN: "未保存"
   retry_save:
     en: "Retry save"
     zh-CN: "重试保存"
@@ -3486,295 +2742,33 @@ save_state:
     en: "Changed on disk — not saved"
     zh-CN: "磁盘文件已变化——未保存"
 
-search_notice:
-  truncated:
-    en: "Showing the first %{limit} matches; refine the query to see the rest"
-    zh-CN: "仅显示前 %{limit} 个匹配项，请缩小查询范围查看其余结果"
-  skipped:
-    en: "%{count} files could not be read and were skipped"
-    zh-CN: "有 %{count} 个文件无法读取，已跳过"
-
 keybindings:
   section_title:
     en: "Keyboard shortcuts"
     zh-CN: "键盘快捷键"
-  section_description:
-    en: "Change the shortcut of a command, remove it, or return it to its default."
-    zh-CN: "更改命令的快捷键、移除快捷键，或恢复默认值。"
-  state:
-    en: "Available now: commands that appear in the command palette and menus. Editing, PDF and file-tree shortcuts are fixed."
-    zh-CN: "目前可改键：出现在命令面板和菜单中的命令。编辑器、PDF 和文件树的快捷键固定不变。"
-  scope:
-    en: "Changes apply immediately in every window and are saved to keybindings.toml; Save and Cancel on this page do not affect them."
-    zh-CN: "更改会立即在所有窗口生效并保存到 keybindings.toml；本页的“保存”和“取消”不影响它们。"
-  hint:
-    en: "shortcut chord key binding keybindings.toml"
-    zh-CN: "快捷键 按键 组合键 键位 keybindings.toml"
-  change:
-    en: "Change"
-    zh-CN: "更改"
-  remove:
-    en: "Remove"
-    zh-CN: "移除"
   cancel:
     en: "Cancel"
     zh-CN: "取消"
   replace:
     en: "Replace"
     zh-CN: "替换"
-  keep:
-    en: "Keep both as they are"
-    zh-CN: "保持不变"
   reset_all:
     en: "Reset all shortcuts"
     zh-CN: "恢复全部默认快捷键"
-  recording:
-    en: "Press the new shortcut (Esc cancels)…"
-    zh-CN: "请按下新的快捷键（Esc 取消）…"
-  unbound:
-    en: "Not set"
-    zh-CN: "未设置"
-  no_default:
-    en: "No default shortcut."
-    zh-CN: "没有默认快捷键。"
-  default_is:
-    en: "Default: %{chord}"
-    zh-CN: "默认：%{chord}"
-  applied:
-    en: "Shortcut saved and applied."
-    zh-CN: "快捷键已保存并生效。"
-  file_location:
-    en: "Saved in %{path}"
-    zh-CN: "保存位置：%{path}"
-  error_empty:
-    en: "Press a key combination."
-    zh-CN: "请按下一个组合键。"
-  error_syntax:
-    en: "That is not a valid shortcut."
-    zh-CN: "这不是有效的快捷键。"
-  error_needs_modifier:
-    en: "Include Ctrl, Alt or Cmd so the shortcut does not take over typing, or use a function key."
-    zh-CN: "请包含 Ctrl、Alt 或 Cmd，以免占用普通输入；也可以使用功能键。"
   conflict_action:
     en: "%{chord} is already the shortcut of %{names}. Replacing it removes the shortcut from that command."
     zh-CN: "%{chord} 已是“%{names}”的快捷键。替换后该命令将不再有快捷键。"
-  conflict_fixed:
-    en: "%{chord} is reserved by %{names} and cannot be reassigned. Choose another shortcut."
-    zh-CN: "%{chord} 已被“%{names}”占用且无法重新分配，请换一个快捷键。"
-  file_unreadable:
-    en: "Cannot read the shortcuts file; defaults are in use: %{detail}"
-    zh-CN: "无法读取快捷键文件，正在使用默认值：%{detail}"
-  file_corrupt:
-    en: "The shortcuts file is not valid; defaults are in use and the file is kept as a .bak copy when you next change a shortcut: %{detail}"
-    zh-CN: "快捷键文件无效，正在使用默认值；下次更改快捷键时会把原文件保留为 .bak 副本：%{detail}"
-  file_version:
-    en: "The shortcuts file has an unsupported version (%{found}); defaults are in use."
-    zh-CN: "快捷键文件的版本不受支持（%{found}），正在使用默认值。"
-  entry_not_text:
-    en: "Ignored %{id}: the shortcut must be text."
-    zh-CN: "已忽略 %{id}：快捷键必须是文本。"
-  entry_unknown:
-    en: "Ignored %{id}: no such command."
-    zh-CN: "已忽略 %{id}：没有这个命令。"
-  entry_fixed:
-    en: "Ignored %{id}: this command's shortcut cannot be changed."
-    zh-CN: "已忽略 %{id}：该命令的快捷键不能更改。"
-  entry_invalid:
-    en: "Ignored %{id} = \"%{chord}\": %{reason}"
-    zh-CN: "已忽略 %{id} = \"%{chord}\"：%{reason}"
-  entry_conflict:
-    en: "Ignored %{id} = \"%{chord}\": already used by %{names}."
-    zh-CN: "已忽略 %{id} = \"%{chord}\"：已被“%{names}”使用。"
+
 git:
-  panel:
-    en: "Git"
-    zh-CN: "Git"
-  activity:
-    en: "Git"
-    zh-CN: "Git"
-  loading:
-    en: "Reading the repository…"
-    zh-CN: "正在读取仓库…"
-  no_repo_title:
-    en: "This folder is not a Git repository"
-    zh-CN: "此文件夹不是 Git 仓库"
-  no_repo_description:
-    en: "Run git init in a terminal to start tracking it."
-    zh-CN: "在终端运行 git init 即可开始跟踪。"
-  missing_title:
-    en: "Git is not installed"
-    zh-CN: "未找到 Git"
-  missing_description:
-    en: "Install git and make sure it is on your PATH."
-    zh-CN: "请安装 git，并确保它在 PATH 中。"
-  failed_title:
-    en: "Git could not read this repository"
-    zh-CN: "Git 无法读取此仓库"
-  branch_detached:
-    en: "Detached HEAD"
-    zh-CN: "游离 HEAD"
-  branch_unborn:
-    en: "%{branch} (no commits yet)"
-    zh-CN: "%{branch}（尚无提交）"
-  upstream_counts:
-    en: "%{upstream} · %{ahead} ahead, %{behind} behind"
-    zh-CN: "%{upstream} · 领先 %{ahead}，落后 %{behind}"
-  no_upstream:
-    en: "No upstream branch"
-    zh-CN: "没有上游分支"
-  section_conflicts:
-    en: "Conflicts"
-    zh-CN: "冲突"
-  section_staged:
-    en: "Staged changes"
-    zh-CN: "已暂存的更改"
-  section_changes:
-    en: "Changes"
-    zh-CN: "更改"
-  clean:
-    en: "No changes"
-    zh-CN: "没有更改"
-  outside:
-    en: "%{count} changes elsewhere in the repository are not shown"
-    zh-CN: "仓库其他位置还有 %{count} 处更改未显示"
-  in_progress_merge:
-    en: "A merge is in progress. Resolve the conflicts, then commit."
-    zh-CN: "合并进行中。请解决冲突后提交。"
-  in_progress_rebase:
-    en: "A rebase is in progress. Finish it in a terminal."
-    zh-CN: "变基进行中。请在终端中完成。"
-  in_progress_cherry_pick:
-    en: "A cherry-pick is in progress. Finish it in a terminal."
-    zh-CN: "拣选进行中。请在终端中完成。"
-  in_progress_revert:
-    en: "A revert is in progress. Finish it in a terminal."
-    zh-CN: "还原进行中。请在终端中完成。"
-  refresh:
-    en: "Refresh"
-    zh-CN: "刷新"
-  stage:
-    en: "Stage"
-    zh-CN: "暂存"
-  unstage:
-    en: "Unstage"
-    zh-CN: "取消暂存"
-  stage_all:
-    en: "Stage all"
-    zh-CN: "全部暂存"
-  unstage_all:
-    en: "Unstage all"
-    zh-CN: "全部取消暂存"
-  open_file:
-    en: "Open in the editor"
-    zh-CN: "在编辑器中打开"
   keep_local:
     en: "Keep local"
     zh-CN: "保留本地"
-  take_remote:
-    en: "Take remote"
-    zh-CN: "采用远端"
-  confirm_keep_local:
-    en: "Replace %{path} with your side of the merge? The file as it is now is stored as a Git object first."
-    zh-CN: "用你这一侧的版本替换 %{path}？当前文件内容会先保存为 Git 对象。"
-  confirm_take_remote:
-    en: "Replace %{path} with the remote side of the merge? The file as it is now is stored as a Git object first."
-    zh-CN: "用远端一侧的版本替换 %{path}？当前文件内容会先保存为 Git 对象。"
-  confirm_resolve_button:
-    en: "Replace file"
-    zh-CN: "确认替换"
-  resolved:
-    en: "Resolved %{path}. The previous content is kept as Git object %{id} (git cat-file -p %{id})."
-    zh-CN: "已解决 %{path}。原内容保留为 Git 对象 %{id}（git cat-file -p %{id}）。"
-  resolved_plain:
-    en: "Resolved %{path}."
-    zh-CN: "已解决 %{path}。"
-  mark_resolved:
-    en: "Mark resolved"
-    zh-CN: "标记为已解决"
-  message_placeholder:
-    en: "Commit message"
-    zh-CN: "提交说明"
-  commit:
-    en: "Commit"
-    zh-CN: "提交"
-  pull:
-    en: "Pull"
-    zh-CN: "拉取"
-  push:
-    en: "Push"
-    zh-CN: "推送"
-  cancel:
-    en: "Cancel"
-    zh-CN: "取消"
-  confirm_push:
-    en: "Push %{local} to %{remote}/%{branch} at %{url}?"
-    zh-CN: "将 %{local} 推送到 %{remote}/%{branch}（%{url}）？"
-  confirm_push_commits:
-    en: "Push %{count} commits from %{local} to %{remote}/%{branch} at %{url}?"
-    zh-CN: "将 %{local} 的 %{count} 个提交推送到 %{remote}/%{branch}（%{url}）？"
-  confirm_upstream:
-    en: "The remote branch becomes the upstream of %{local}."
-    zh-CN: "该远端分支将成为 %{local} 的上游分支。"
-  confirm_push_button:
-    en: "Push now"
-    zh-CN: "确认推送"
-  committed:
-    en: "Committed %{id}"
-    zh-CN: "已提交 %{id}"
-  pulled:
-    en: "Fast-forwarded %{commits} commits; %{files} files changed"
-    zh-CN: "已快进 %{commits} 个提交，%{files} 个文件有变化"
-  up_to_date:
-    en: "Already up to date"
-    zh-CN: "已是最新"
-  pushed:
-    en: "Pushed %{local} to %{remote}/%{branch}"
-    zh-CN: "已将 %{local} 推送到 %{remote}/%{branch}"
   cancelled:
     en: "Cancelled"
     zh-CN: "已取消"
-  running:
-    en: "Working…"
-    zh-CN: "处理中…"
-  save_failed:
-    en: "Some documents could not be saved, so nothing was done."
-    zh-CN: "有文档无法保存，因此未执行任何操作。"
   diff_empty:
     en: "No textual changes to show"
     zh-CN: "没有可显示的文本差异"
-  diff_truncated:
-    en: "The diff was cut off at 1 MiB"
-    zh-CN: "差异内容已在 1 MiB 处截断"
-  diff_staged:
-    en: "Staged"
-    zh-CN: "已暂存"
-  diff_unstaged:
-    en: "Unstaged"
-    zh-CN: "未暂存"
-  conflict_both_modified:
-    en: "Both modified"
-    zh-CN: "双方均已修改"
-  conflict_both_added:
-    en: "Both added"
-    zh-CN: "双方均已添加"
-  conflict_both_deleted:
-    en: "Both deleted"
-    zh-CN: "双方均已删除"
-  conflict_added_by_us:
-    en: "Added locally"
-    zh-CN: "本地新增"
-  conflict_added_by_them:
-    en: "Added remotely"
-    zh-CN: "远端新增"
-  conflict_deleted_by_us:
-    en: "Deleted locally"
-    zh-CN: "本地已删除"
-  conflict_deleted_by_them:
-    en: "Deleted remotely"
-    zh-CN: "远端已删除"
-  err_timeout:
-    en: "Git did not finish in time and was stopped."
-    zh-CN: "Git 未在限定时间内完成，已被停止。"
   err_busy:
     en: "Another Git operation is already running."
     zh-CN: "另一个 Git 操作正在运行。"
@@ -3790,15 +2784,6 @@ git:
   err_no_remote:
     en: "This repository has no remote."
     zh-CN: "此仓库没有远端。"
-  err_ambiguous_remote:
-    en: "Several remotes exist (%{names}); set an upstream branch in a terminal first."
-    zh-CN: "存在多个远端（%{names}）；请先在终端中设置上游分支。"
-  err_detached:
-    en: "HEAD is detached; switch to a branch first."
-    zh-CN: "HEAD 处于游离状态，请先切换到某个分支。"
-  err_not_ff:
-    en: "Cannot fast-forward: %{ahead} local and %{behind} remote commits differ. Pica never merges or rebases on its own; sync in a terminal."
-    zh-CN: "无法快进：本地有 %{ahead} 个、远端有 %{behind} 个不同的提交。Pica 不会自动合并或变基，请在终端中同步。"
   err_rejected:
     en: "The remote rejected the push because it has newer commits. Pull first."
     zh-CN: "远端有更新的提交，推送被拒绝。请先拉取。"
@@ -3808,27 +2793,6 @@ git:
   err_stale:
     en: "The repository changed since the push was planned. Try again."
     zh-CN: "自计划推送以来仓库已变化，请重试。"
-  err_nothing:
-    en: "Nothing is staged to commit."
-    zh-CN: "没有已暂存的内容可提交。"
-  err_empty_message:
-    en: "Write a commit message first."
-    zh-CN: "请先填写提交说明。"
-  err_conflicts:
-    en: "%{count} files still have conflicts. Resolve them first."
-    zh-CN: "仍有 %{count} 个文件存在冲突，请先解决。"
-  err_outside:
-    en: "%{count} staged changes lie outside this workspace folder; unstage them in a terminal first."
-    zh-CN: "有 %{count} 处已暂存的更改位于此工作区文件夹之外，请先在终端中取消暂存。"
-  err_unsafe_config:
-    en: "This repository's own config sets %{key}, which would make git run a program. Pica will not use it; remove that setting in a terminal."
-    zh-CN: "此仓库自身的配置设置了 %{key}，会让 git 运行外部程序。Pica 不会使用它，请在终端中移除该设置。"
-  err_no_operation:
-    en: "No merge, rebase, cherry-pick or revert is in progress, so there are no two sides to choose from. Edit the file and mark it resolved."
-    zh-CN: "当前没有进行中的合并、变基、拣选或还原，无法选择某一侧。请编辑文件后标记为已解决。"
-  err_outside_path:
-    en: "%{path} is not inside the workspace folder."
-    zh-CN: "%{path} 不在工作区文件夹内。"
   err_failed:
     en: "git %{command} failed: %{detail}"
     zh-CN: "git %{command} 失败：%{detail}"
@@ -3836,21 +2800,11 @@ git:
     en: "Git failed: %{detail}"
     zh-CN: "Git 出错：%{detail}"
 
-  no_remote_offer:
-    en: "This repository has no GitHub remote yet."
-    zh-CN: "此仓库还没有 GitHub 远端。"
-  init_repository:
-    en: "Initialize Git repository"
-    zh-CN: "初始化 Git 仓库"
-
 # Static site export (#140): the Files context menu entry and its results.
 site_export:
   choose_folder:
     en: "Choose an empty folder for the website"
     zh-CN: "选择用于存放网站的空文件夹"
-  no_workspace:
-    en: "Open a folder to export it as a website."
-    zh-CN: "请先打开一个文件夹，再导出为网站。"
   exporting:
     en: "Exporting the website…"
     zh-CN: "正在导出网站…"
@@ -3988,9 +2942,6 @@ github:
   already_signed_in:
     en: "Already signed in as %{login}."
     zh-CN: "已登录为 %{login}。"
-  not_signed_in:
-    en: "You are not signed in to GitHub."
-    zh-CN: "您尚未登录 GitHub。"
   signed_in_toast:
     en: "Signed in as %{login}"
     zh-CN: "已登录为 %{login}"
@@ -4051,9 +3002,6 @@ github:
   error_store:
     en: "Pica could not save your sign-in."
     zh-CN: "Pica 无法保存登录信息。"
-  unavailable:
-    en: "GitHub sign-in is not available in this build"
-    zh-CN: "此版本暂不支持 GitHub 登录"
   error_not_signed_in:
     en: "Sign in with GitHub first."
     zh-CN: "请先登录 GitHub。"
@@ -4063,9 +3011,6 @@ github:
   sign_in_expired:
     en: "Your GitHub sign-in expired. Sign in again."
     zh-CN: "您的 GitHub 登录已过期，请重新登录。"
-  sign_in_again:
-    en: "Sign in"
-    zh-CN: "登录"
   unreadable:
     en: "Could not read your saved GitHub sign-in"
     zh-CN: "无法读取已保存的 GitHub 登录信息"
@@ -4120,9 +3065,6 @@ github:
   create_repository:
     en: "Create repository on GitHub…"
     zh-CN: "在 GitHub 上创建仓库…"
-  open_folder_first:
-    en: "Open a folder before creating its repository on GitHub."
-    zh-CN: "请先打开一个文件夹，再在 GitHub 上创建其仓库。"
   repository_name:
     en: "Repository name"
     zh-CN: "仓库名称"
@@ -4177,9 +3119,6 @@ github:
   docs_preview_local:
     en: "Preview in browser"
     zh-CN: "在浏览器中预览"
-  docs_preview_unavailable:
-    en: "The local preview is unavailable. Return to the editor and build the site again."
-    zh-CN: "无法打开本地预览。请返回编辑，再次生成文档站。"
   docs_back_to_editor:
     en: "Back to editing"
     zh-CN: "返回编辑"
@@ -4220,7 +3159,6 @@ github:
     en: "The docs site could not be published: %{message}"
     zh-CN: "无法发布文档站：%{message}"
 
-
 publish_progress:
   check_target:
     en: "Checking the Git destination"
@@ -4240,9 +3178,6 @@ publish_progress:
   check_pages:
     en: "Checking the GitHub Pages source"
     zh-CN: "检查 GitHub Pages 发布来源"
-  configure_pages:
-    en: "Checking and applying Pages settings"
-    zh-CN: "检查并应用 Pages 设置"
   compare:
     en: "Fetching and comparing the remote branch"
     zh-CN: "获取并比较远端分支"
@@ -4311,69 +3246,15 @@ tasks:
   media_collect_title:
     en: "Collect & deduplicate media"
     zh-CN: "媒体收纳与去重"
-  save_all:
-    en: "Save documents"
-    zh-CN: "保存文档"
-  files_saved:
-    en: "Files saved"
-    zh-CN: "已保存文件"
-  copy_pages:
-    en: "Pages copied"
-    zh-CN: "已复制页面"
-  open_file:
-    en: "Open %{name}"
-    zh-CN: "打开 %{name}"
-  scan_recovery:
-    en: "Check recovery drafts"
-    zh-CN: "检查恢复草稿"
   rename_references:
     en: "Update links for file move"
     zh-CN: "更新移动文件的链接"
   import_files:
     en: "Import files and folders"
     zh-CN: "导入文件和文件夹"
-  rank_files:
-    en: "Matching file names"
-    zh-CN: "正在匹配文件名"
-  document_check:
-    en: "Check document"
-    zh-CN: "检查文档"
-  workspace_fix:
-    en: "Fix workspace problems"
-    zh-CN: "修复工作区问题"
-  git_status:
-    en: "Read Git status"
-    zh-CN: "读取 Git 状态"
-  git_resolve:
-    en: "Resolve Git conflict"
-    zh-CN: "解决 Git 冲突"
-  git_push_plan:
-    en: "Check Git push"
-    zh-CN: "检查 Git 推送"
-  document_search:
-    en: "Search document"
-    zh-CN: "搜索文档"
-  pdf_search:
-    en: "Search PDF"
-    zh-CN: "搜索 PDF"
-  pages:
-    en: "Pages searched"
-    zh-CN: "已搜索页面"
-  workspace_search:
-    en: "Search workspace"
-    zh-CN: "搜索工作区"
-  workspace_check:
-    en: "Check workspace"
-    zh-CN: "检查工作区"
-  workspace_index:
-    en: "Build workspace index"
-    zh-CN: "构建工作区索引"
   discover:
     en: "Finding files"
     zh-CN: "正在查找文件"
-  files:
-    en: "Files processed"
-    zh-CN: "已处理文件"
   title:
     en: "Task Center"
     zh-CN: "任务中心"
@@ -4392,9 +3273,6 @@ tasks:
   completed_unread:
     en: "Completed · Unread"
     zh-CN: "已完成 · 待查看"
-  unread_badge:
-    en: "New"
-    zh-CN: "未读"
   unread_label:
     en: "Task Center · %{count} completed"
     zh-CN: "任务中心 · %{count} 项已完成待查看"
@@ -4431,9 +3309,6 @@ tasks:
   retry:
     en: "Retry"
     zh-CN: "重试"
-  pages_cancelled:
-    en: "The Git push is already confirmed. You can resume GitHub Pages setup."
-    zh-CN: "Git 推送已确认。可继续配置 GitHub Pages。"
   queued:
     en: "Queued"
     zh-CN: "已排队"
@@ -4458,30 +3333,15 @@ tasks:
   cancelled:
     en: "Cancelled"
     zh-CN: "已取消"
-  import_title:
-    en: "Import media"
-    zh-CN: "导入媒体"
   import_file:
     en: "%{index}/%{total}  %{file}"
     zh-CN: "%{index}/%{total}  %{file}"
   status_progress:
     en: "%{file}\n%{percent}% complete"
     zh-CN: "%{file}\n已完成 %{percent}%"
-  import_failed:
-    en: "The media import could not finish."
-    zh-CN: "媒体导入未能完成。"
-  import_partial:
-    en: "Media imported with some errors."
-    zh-CN: "已导入部分媒体，部分文件处理失败。"
-  import_succeeded:
-    en: "Media imported."
-    zh-CN: "已导入媒体。"
 
 publish_center:
   panel:
-    en: "Publish"
-    zh-CN: "发布"
-  activity:
     en: "Publish"
     zh-CN: "发布"
   new:
@@ -4672,21 +3532,6 @@ site_publish:
   workspace_actions:
     en: "Workspace actions"
     zh-CN: "工作区操作"
-  publish_again:
-    en: "Publish website again…"
-    zh-CN: "再次发布网站…"
-  workspace_record:
-    en: "This workspace’s last website publication"
-    zh-CN: "此工作区的上次站点发布"
-  no_record:
-    en: "No publication is saved for this workspace."
-    zh-CN: "此工作区暂无发布记录。"
-  clear_record:
-    en: "Clear saved destination"
-    zh-CN: "清除已保存的发布目标"
-  clear_failed:
-    en: "Pica could not clear the publication record."
-    zh-CN: "Pica 无法清除发布记录。"
   just_now:
     en: "Published just now"
     zh-CN: "刚刚发布"
@@ -4707,18 +3552,12 @@ folders:
   browse:
     en: "Browse workspace folders"
     zh-CN: "浏览工作区文件夹"
-  ancestors:
-    en: "More folders in this path"
-    zh-CN: "路径中的更多目录"
   gallery:
     en: "Gallery"
     zh-CN: "画廊"
   list:
     en: "List"
     zh-CN: "列表"
-  columns:
-    en: "Columns"
-    zh-CN: "分栏"
   up:
     en: "Up one level"
     zh-CN: "上一级"
@@ -4737,21 +3576,12 @@ folders:
   by_name:
     en: "Sort: name"
     zh-CN: "排序：名称"
-  enter:
-    en: "Open folder"
-    zh-CN: "进入文件夹"
-  open_file:
-    en: "Open file"
-    zh-CN: "打开文件"
   retry:
     en: "Retry"
     zh-CN: "重试"
   rules_warning:
     en: ".picaignore needs attention. %{error}"
     zh-CN: "请检查 .picaignore。%{error}"
-  loading:
-    en: "Reading folder…"
-    zh-CN: "正在读取目录…"
   empty:
     en: "This folder is empty"
     zh-CN: "这个文件夹是空的"
@@ -4772,69 +3602,15 @@ folders:
     zh-CN: "收起 %{name}"
 
 workbench:
-  return_to_folder:
-    en: "Back to folder"
-    zh-CN: "返回目录"
-  return_to_note:
-    en: "Back to note"
-    zh-CN: "返回笔记"
-  return_to_results:
-    en: "Back to results"
-    zh-CN: "返回搜索结果"
-  save_copy:
-    en: "Save a copy…"
-    zh-CN: "另存副本…"
-  return_nearest:
-    en: "The original selection expired. Reopening %{path} at the nearest position."
-    zh-CN: "原选区已失效，正在重新打开 %{path} 并定位到最近的位置。"
-  document_details:
-    en: "Document details · Copy path"
-    zh-CN: "文档信息 · 复制路径"
   drop_into:
     en: "Move into %{path}"
     zh-CN: "移入 %{path}"
   invalid_drop:
     en: "Cannot move into %{path}"
     zh-CN: "无法移入 %{path}"
-  no_recent_to_clear:
-    en: "There are no recent locations to clear."
-    zh-CN: "还没有可清除的最近位置。"
-  action_unavailable:
-    en: "Unavailable for the current selection."
-    zh-CN: "当前选择无法执行此操作。"
-  search_text:
-    en: "Search document contents"
-    zh-CN: "用这个词搜正文"
-  find_file:
-    en: "Find a file by this name"
-    zh-CN: "用这个词找文件"
-  loading_versions:
-    en: "Reading both versions…"
-    zh-CN: "正在读取两个版本…"
-  recents:
-    en: "Recent places"
-    zh-CN: "最近打开"
-  locate:
-    en: "Locate…"
-    zh-CN: "重新定位…"
-  forget:
-    en: "Remove from recent places"
-    zh-CN: "从最近列表移除"
   new_note:
     en: "Create a note"
     zh-CN: "新建笔记"
-  open_note:
-    en: "Open a workspace file"
-    zh-CN: "打开工作区文件"
-  one_pane:
-    en: "Return to one pane · keep all tabs"
-    zh-CN: "回到单栏，保留所有标签"
-  results:
-    en: "Return to search results"
-    zh-CN: "返回搜索结果"
-  writing:
-    en: "Return to writing"
-    zh-CN: "返回写作"
   tech:
     en: "Technical details"
     zh-CN: "技术详情"
@@ -4850,39 +3626,6 @@ workbench:
   pending:
     en: "%{count} pending review"
     zh-CN: "%{count} 项待审"
-  unsaved:
-    en: "%{count} unsaved changes"
-    zh-CN: "%{count} 项更改未保存"
-  compare:
-    en: "Compare versions"
-    zh-CN: "比较两个版本"
-  mine:
-    en: "My unsaved text"
-    zh-CN: "我的未保存内容"
-  draft:
-    en: "Recovery draft"
-    zh-CN: "恢复草稿"
-  disk:
-    en: "Current file on disk"
-    zh-CN: "当前磁盘文件"
-  unknown_time:
-    en: "Time unavailable"
-    zh-CN: "时间未知"
-  no_text:
-    en: "Empty document"
-    zh-CN: "空文档"
-  shown:
-    en: "First %{count} characters shown"
-    zh-CN: "显示前 %{count} 个字符"
-  close_comparison:
-    en: "Close comparison"
-    zh-CN: "关闭比较"
-  recent_missing:
-    en: "This location is no longer available. Locate it again or remove it from the list."
-    zh-CN: "这个位置已失效。可以重新定位，或从列表中移除。"
-  recent_denied:
-    en: "Permission denied. Check file permissions or choose another location."
-    zh-CN: "没有读取权限。请检查文件权限，或重新定位。"
 
 feishu_sync:
   import_title:
@@ -4927,9 +3670,6 @@ feishu_sync:
   imported_skipped:
     en: "%{count} pictures or videos stayed online because they were too large or unavailable."
     zh-CN: "有 %{count} 个图片或视频因过大或无法下载而保留在线链接。"
-  checked:
-    en: "Checked"
-    zh-CN: "已检查"
   sync_title:
     en: "Sync with Feishu"
     zh-CN: "与飞书同步"
@@ -5089,9 +3829,6 @@ feishu_sync:
   diff_legend:
     en: "Lines starting with - are only in the note; lines starting with + are only in the Feishu document. Nothing is changed."
     zh-CN: "以 - 开头的行只在笔记里，以 + 开头的行只在飞书文档里。不会修改任何一边。"
-  diff_skipped:
-    en: "… %{count} unchanged lines …"
-    zh-CN: "…… %{count} 行未变 ……"
   close:
     en: "Close"
     zh-CN: "关闭"
@@ -5415,9 +4152,6 @@ sync:
   subtitle:
     en: "Fast, unencrypted content-addressed snapshots for notes & media. Defaults to Documents/Pica Backups."
     zh-CN: "高速免加密内容寻址去重备份，大图片零冗余存储，默认备份到本地 Documents/Pica Backups。"
-  backend_label:
-    en: "Storage Target"
-    zh-CN: "存储目标"
   backend_s3:
     en: "S3 / R2"
     zh-CN: "S3 / R2"
@@ -5466,12 +4200,6 @@ sync:
   reset_default_local:
     en: "Use Default Folder"
     zh-CN: "使用默认目录"
-  e2ee_toggle:
-    en: "End-to-End Encryption (ChaCha20-Poly1305)"
-    zh-CN: "端到端加密（ChaCha20-Poly1305）"
-  e2ee_passphrase:
-    en: "Encryption Passphrase"
-    zh-CN: "加密口令"
   keychain_hint:
     en: "Remote access keys stay in your OS Keychain — never written to the workspace."
     zh-CN: "远端访问密钥仅保存在系统钥匙串中，不会写入工作区文件。"
@@ -5562,9 +4290,6 @@ sync:
   err_missing_fields:
     en: "Please fill in the required target fields."
     zh-CN: "请填写必填的存储目标信息。"
-  err_missing_passphrase:
-    en: "Enter an encryption passphrase or turn off E2EE."
-    zh-CN: "请输入加密口令，或关闭端到端加密。"
   err_save_dirty:
     en: "Could not save open documents before running sync."
     zh-CN: "执行前保存已打开文档失败，已取消操作。"
@@ -5705,12 +4430,6 @@ media_vault:
   auto_backup_every_hours:
     en: "%{hours} hours"
     zh-CN: "%{hours} 小时"
-  auto_backup_status_on:
-    en: "Auto-backup active (every %{mins} min)"
-    zh-CN: "自动备份已开启（每 %{mins} 分钟检查改动）"
-  auto_backup_status_off:
-    en: "Manual backup only"
-    zh-CN: "仅手动备份"
   folder_show_ignored:
     en: "Show ignored"
     zh-CN: "显示忽略项"

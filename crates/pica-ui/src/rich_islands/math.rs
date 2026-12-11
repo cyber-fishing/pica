@@ -1861,11 +1861,6 @@ impl MathStore {
         inner.queued.is_empty() && inner.in_flight.is_empty() && inner.landed_visible.is_empty()
     }
 
-    #[cfg(test)]
-    pub(crate) fn isolate_gate(&self) {
-        // Each `MathStore` already owns its own isolated worker pool.
-    }
-
     fn spawn_workers(&self, count: usize) {
         for _ in 0..count {
             let store = self.clone();
@@ -3145,7 +3140,6 @@ mod tests {
     fn immediate_math_raster_accounts_into_shared_budget_and_enforces_fair_eviction() {
         let budget = RichIslandMemoryBudget::new(16 * 1024 * 1024);
         let store = MathStore::with_budget(&budget);
-        store.isolate_gate();
         let theme = WorkbenchTheme::new(false);
 
         let k1 = MathKey::new("E = mc^2", false, 16.0, theme.ink, 2.0);
