@@ -989,3 +989,80 @@ fn unknown_window_keys_are_refused_instead_of_falling_back_to_main() {
     assert_eq!(fixture.window_composition(MAIN_WINDOW_KEY), None);
     assert_ne!(fixture.runtime.state.document_revision(id), before);
 }
+
+#[test]
+fn runtime_key_text_during_active_ime_preedit_freezes_smart_pair_and_commits_once() {
+    for policy in [
+        pica_editor::ProjectionPolicy::RawSource,
+        pica_editor::ProjectionPolicy::LiveWysiwyg,
+    ] {
+        let (mut fixture, ids) = Fixture::new(&[("ime_pair.md", "()")], 0);
+        let id = ids[0];
+        fixture.runtime.state.set_projection(policy);
+        fixture.select(1..1, false);
+
+        // Interleave active CJK/emoji preedit with delimiter `Key::Text("(")`.
+        fixture.ime(Ime::Enabled);
+        fixture.ime(Ime::Preedit("か🙂".to_owned(), Some((0, 7)), Vec::new()));
+        assert_eq!(fixture.runtime.state.composition_text(), Some("か🙂"));
+        assert_eq!(
+            fixture
+                .runtime
+                .state
+                .document_and_pane(id)
+                .unwrap()
+                .1
+                .marked_range(),
+            Some(BufferOffset::new(1)..BufferOffset::new(1))
+        );
+
+        fixture.press(plain(Key::Text("(".to_owned())));
+        assert_eq!(
+            fixture.active_text(),
+            "(()",
+            "{policy:?}: Key::Text delimiter during active IME preedit must not auto-pair"
+        );
+        assert_eq!(fixture.runtime.state.composition_text(), None);
+        assert_eq!(
+            fixture
+                .runtime
+                .state
+                .document_and_pane(id)
+                .unwrap()
+                .1
+                .marked_range(),
+            None
+        );
+
+        // Markdown delimiter `*` during active preedit inserts literal `*` once.
+        fixture.ime(Ime::Preedit("星".to_owned(), None, Vec::new()));
+        fixture.press(plain(Key::Text("*".to_owned())));
+        assert_eq!(
+            fixture.active_text(),
+            "((*)",
+            "{policy:?}: Markdown delimiter during active IME preedit must not auto-pair"
+        );
+        assert_eq!(fixture.runtime.state.composition_text(), None);
+
+        // Disabled cancels preedit cleanly, after which ordinary typing resumes auto-pair.
+        fixture.ime(Ime::Preedit("消".to_owned(), None, Vec::new()));
+        fixture.ime(Ime::Disabled);
+        assert_eq!(fixture.runtime.state.composition_text(), None);
+        assert_eq!(fixture.active_text(), "((*)");
+        fixture.press(plain(Key::Text("[".to_owned())));
+        assert_eq!(
+            fixture.active_text(),
+            "((*[])",
+            "{policy:?}: after Disabled cancels IME, normal auto-pair resumes"
+        );
+
+        // Escape routed directly into `input::key` also cancels preedit without mutating text.
+        fixture.ime(Ime::Preedit("取".to_owned(), None, Vec::new()));
+        assert_eq!(fixture.runtime.state.composition_text(), Some("取"));
+        fixture.runtime.update(|state, tx| {
+            assert!(input::key(state, &plain(Key::Escape), tx));
+        });
+        assert_eq!(fixture.runtime.state.composition_text(), None);
+        assert_eq!(fixture.active_text(), "((*[])");
+    }
+}
