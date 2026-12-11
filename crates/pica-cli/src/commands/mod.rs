@@ -17,6 +17,7 @@ pub mod artifact;
 pub mod backup;
 pub mod check;
 pub mod clean;
+pub mod comment;
 pub mod control;
 pub mod daemon;
 pub mod export;

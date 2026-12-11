@@ -16,7 +16,7 @@ Use the `pica` CLI as the single interface for reading, searching, tagging, lint
    - Pass `--live` to require a live Desktop connection, or `--headless` to force one-shot disk execution.
 2. **Safe writes by default (`--dry-run`, `--json`, optimistic revisions)**:
    - Always pass `--json` in agent workflows so revisions, heading slugs, byte offsets, diff hunks, and error codes are machine-readable.
-   - Every write command (`doc create`, `edit-section`, `edit`, `insert`, `replace`, `delete`, `set-frontmatter`, `fix`, `rename`, `format`, `clean`, `style`, `plugins enable/disable`, `export`, `export-site`, `publish-site`, `backup init/run/sync/restore/gc`, `media`, `artifact publish`, `glossary add`, `call`) supports `--dry-run` to return exact diff hunks, file plans, or validation checklists with **zero disk or live-buffer mutation**.
+   - Every write command (`doc create`, `edit-section`, `edit`, `insert`, `replace`, `delete`, `set-frontmatter`, `fix`, `rename`, `comment add/reply/resolve/reopen/delete`, `format`, `clean`, `style`, `plugins enable/disable`, `export`, `export-site`, `publish-site`, `backup init/run/sync/restore/gc`, `media`, `artifact publish`, `glossary add`, `call`) supports `--dry-run` to return exact diff hunks, file plans, or validation checklists with **zero disk or live-buffer mutation**.
    - Read first (`pica doc read <path> --json` or `pica doc context <path> --json`) to capture the opaque `revision` token, and pass `--revision <REV>` on writes so concurrent human edits return `REVISION_CONFLICT` instead of being clobbered.
    - Default live Desktop write mode is **`inline-review`**: routine edits land in live memory (off disk until kept) with per-block `Keep` / `Undo` controls and a compact Inline Review Bar.
 
@@ -239,6 +239,30 @@ pica doc rename notes/old.md notes/new.md --dry-run --workspace . --json
 pica doc move notes/old.md notes/new.md --workspace . --json
 ```
 
+### 5b. Zero-Intrusion Review Comments (`pica comment`)
+Review and discuss Markdown notes via W3C `TextQuoteSelector` comment threads stored per-device under `.pica-comments/<device-id>/<doc-hash>.json` (strictly **zero `.md` byte mutation**; refused on standalone single files outside a folder workspace). All mutating subcommands support `--dry-run --json` with zero disk writes and auto-populate agent attribution via `--client` or env fingerprints (`CLAUDECODE`, `CODEX_SANDBOX`, `CURSOR_TRACE_ID`, `GEMINI_CLI`, `OPENCODE`, `AIDER_MODEL`):
+
+```bash
+# List threads with live relocated anchors (`exact` / `fuzzy` / `orphaned` + byte & line ranges)
+pica comment list notes/guide.md --status open --workspace . --json
+
+# Add a comment thread (auto-extracts 32-char prefix/suffix context when quote matches)
+pica comment add notes/guide.md \
+  --exact "lossless CST" \
+  --body "Clarify how incremental reparsing preserves whitespace." \
+  --dry-run --workspace . --json
+pica comment add notes/guide.md \
+  --exact "lossless CST" \
+  --body "Clarify how incremental reparsing preserves whitespace." \
+  --workspace . --json
+
+# Reply, resolve, reopen, or tombstone-delete a thread (all support --dry-run --json)
+pica comment reply notes/guide.md --thread cmt-... --body "Added a diagram in section 2." --workspace . --json
+pica comment resolve notes/guide.md --thread cmt-... --workspace . --json
+pica comment reopen notes/guide.md --thread cmt-... --workspace . --json
+pica comment delete notes/guide.md --thread cmt-... --workspace . --json
+```
+
 ### 6. Live Desktop UI, Styles, Inline Review & Proposals (`pica ui`, `pica style`, `pica proposal`, `pica call`)
 ```bash
 # Inspect live editor context, reveal a heading/offset, switch projection, save, focus, close, audit
@@ -301,11 +325,12 @@ pica plugins list --workspace . --json
 pica plugins enable mermaid --dry-run --json
 pica plugins disable backup_sync --dry-run --json
 
-# Batch lint, lossless format, safe empty-dir cleanup, single & batch export (all support --dry-run --json)
+# Batch lint, lossless format, safe empty-dir + stale sidecar cleanup, single & batch export (all support --dry-run --json)
 pica check --workspace . --format json
 pica format --workspace . --dry-run --json notes/guide.md
 pica format --workspace . --write --json notes/guide.md
-pica clean --workspace . --dry-run --json
+pica clean --workspace . --dry-run --json                # prunes empty folders + orphaned `.pica-meta/` & `.pica-comments/`
+pica clean --sidecars --workspace . --dry-run --json     # clean only orphaned sidecar records for deleted notes
 pica export notes/guide.md --to markdown --portable --assets-dir media --glossary-mode footnotes -o out/guide --dry-run --json
 pica export notes/guide.md --to pdf -o out/guide.pdf --dry-run --json
 pica export --workspace . --all --to markdown --portable --shared-assets-dir assets --exclude-drafts --incremental --output-dir ../kb-out --dry-run --json

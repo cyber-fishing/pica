@@ -12,14 +12,15 @@ use std::io::{BufRead, Write};
 
 pub use cli::{
     ArtifactAction, ArtifactArgs, BackupAction, BackupArgs, CallArgs, CheckArgs, CleanArgs, Cli,
-    Command, ConflictPolicyArg, ControlConnArgs, DaemonAction, DaemonArgs, DocAction, DocArgs,
-    DryRunJsonArgs, ExportArgs, ExportSiteArgs, FormatArgs, GlossaryAction, GlossaryAddArgs,
-    GlossaryArgs, GlossaryCheckArgs, GlossaryListArgs, GlossaryLookupArgs, GlossaryModeArg,
-    GlossarySearchArgs, IpcOutputArgs, MetadataAction, MetadataArgs, ModeArg, OpenArgs,
-    OutputFormat, PluginsAction, PluginsArgs, ProjectionArg, PromptAction, PromptArgs,
-    ProposalAction, ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs, SectionOpArg,
-    SettingsCommandArgs, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction, StyleArgs,
-    TargetFormat, TextPayloadArgs, UiAction, UiArgs, WatchArgs, WorkspaceJsonArgs,
+    Command, CommentAction, CommentAddArgs, CommentArgs, CommentListArgs, CommentReplyArgs,
+    CommentStatusFilter, CommentThreadArgs, ConflictPolicyArg, ControlConnArgs, DaemonAction,
+    DaemonArgs, DocAction, DocArgs, DryRunJsonArgs, ExportArgs, ExportSiteArgs, FormatArgs,
+    GlossaryAction, GlossaryAddArgs, GlossaryArgs, GlossaryCheckArgs, GlossaryListArgs,
+    GlossaryLookupArgs, GlossaryModeArg, GlossarySearchArgs, IpcOutputArgs, MetadataAction,
+    MetadataArgs, ModeArg, OpenArgs, OutputFormat, PluginsAction, PluginsArgs, ProjectionArg,
+    PromptAction, PromptArgs, ProposalAction, ProposalArgs, PublishSiteArgs, RangeArgs, SearchArgs,
+    SectionOpArg, SettingsCommandArgs, SiteBuildArgs, SiteTheme, StatusArgs, StyleAction,
+    StyleArgs, TargetFormat, TextPayloadArgs, UiAction, UiArgs, WatchArgs, WorkspaceJsonArgs,
 };
 pub use commands::Outcome;
 pub use error::CliError;
@@ -48,6 +49,7 @@ pub fn run(
         Command::Artifact(args) => commands::artifact::run(args, input, output),
         Command::Plugins(args) => commands::plugins::run(args, output),
         Command::Doc(args) => commands::control::run_doc(args, input, output),
+        Command::Comment(args) => commands::comment::run(args, output),
         Command::Proposal(args) => commands::control::run_proposal(args, output),
         Command::Call(args) => commands::control::run_call(args, output),
         Command::Check(args) => commands::check::run(args, output),

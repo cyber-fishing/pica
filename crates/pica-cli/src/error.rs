@@ -5,7 +5,7 @@ use std::process::ExitCode;
 
 use pica_buffer::DecodeError;
 use pica_export::ExportError;
-use pica_workspace::WorkspaceError;
+use pica_workspace::{SidecarError, WorkspaceError};
 use thiserror::Error;
 
 /// Why a command could not run to completion. Every variant exits with code 2.
@@ -86,6 +86,48 @@ impl CliError {
 impl From<ExportError> for CliError {
     fn from(error: ExportError) -> Self {
         Self::Export(error)
+    }
+}
+
+impl From<SidecarError> for CliError {
+    fn from(error: SidecarError) -> Self {
+        match error {
+            SidecarError::SingleFileModeDisallowed => Self::CommandFailed {
+                code: "SINGLE_FILE_DISALLOWED".to_owned(),
+                message: "sidecar storage is disallowed in single-file mode; pass --workspace <DIR> for a folder workspace".to_owned(),
+            },
+            SidecarError::PathOutsideWorkspace { path } => Self::CommandFailed {
+                code: "PATH_OUTSIDE_WORKSPACE".to_owned(),
+                message: format!(
+                    "path is outside workspace (standalone single-file sidecars are disallowed): {}",
+                    path.display()
+                ),
+            },
+            SidecarError::InvalidWorkspaceRoot { path, reason } => Self::CommandFailed {
+                code: "INVALID_WORKSPACE".to_owned(),
+                message: format!("invalid workspace root {}: {reason}", path.display()),
+            },
+            SidecarError::InvalidDeviceId { device_id } => Self::CommandFailed {
+                code: "INVALID_DEVICE_ID".to_owned(),
+                message: format!("invalid sidecar device id: '{device_id}'"),
+            },
+            SidecarError::InvalidDocumentPath { path, reason } => Self::CommandFailed {
+                code: "INVALID_DOCUMENT_PATH".to_owned(),
+                message: format!("invalid document path '{path}': {reason}"),
+            },
+            SidecarError::InvalidData { path, reason } => Self::CommandFailed {
+                code: "INVALID_SIDECAR_DATA".to_owned(),
+                message: format!("invalid sidecar data in {}: {reason}", path.display()),
+            },
+            SidecarError::NotFound { id } => Self::CommandFailed {
+                code: "COMMENT_NOT_FOUND".to_owned(),
+                message: format!("comment thread not found: {id}"),
+            },
+            SidecarError::Io { path, source } => {
+                Self::io(format!("sidecar i/o error on {}", path.display()), source)
+            }
+            SidecarError::Workspace(ws) => Self::Workspace(ws),
+        }
     }
 }
 

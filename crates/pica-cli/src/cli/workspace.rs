@@ -243,12 +243,15 @@ pub enum MediaAction {
 /// Arguments of `pica clean`.
 #[derive(Debug, Args)]
 pub struct CleanArgs {
-    /// Workspace root to prune empty directories inside (default: current directory).
+    /// Workspace root to clean empty directories and stale sidecars inside (default: current directory).
     #[arg(long, value_name = "DIR", default_value = ".")]
     pub workspace: PathBuf,
-    /// Preview which empty folders would be removed without touching disk.
+    /// Preview which empty folders and stale sidecar records would be removed without touching disk.
     #[arg(long)]
     pub dry_run: bool,
+    /// Only clean stale `.pica-meta/` and `.pica-comments/` sidecar records for deleted notes (skip empty-folder pruning).
+    #[arg(long)]
+    pub sidecars: bool,
     /// Output format (`text` or `json`).
     #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
     pub format: OutputFormat,
