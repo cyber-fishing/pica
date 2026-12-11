@@ -74,14 +74,7 @@ pub(crate) fn follow_document_link(
             } else {
                 reason
             };
-            let msg = crate::i18n::text(
-                "links.not_opened",
-                &[
-                    ("destination".to_owned(), target.trim().to_owned()),
-                    ("reason".to_owned(), reason_text),
-                ],
-                &format!("Link not opened: {}", target.trim()),
-            );
+            let msg = crate::i18n::tr_fmt!("links.not_opened", destination => target.trim(), reason => reason_text);
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.toasts.push_warning(msg, tx.clock(), Some(tx));
             }
@@ -112,11 +105,7 @@ pub(super) fn jump_active_document_to_heading(
         tx.focus(crate::view::EDITOR_KEY, false);
         tx.scroll_into_view(crate::view::EDITOR_CARET);
     } else if let Some(window) = state.windows.get_mut(window_key) {
-        let msg = crate::i18n::text(
-            "links.no_heading",
-            &[("fragment".to_owned(), fragment.to_owned())],
-            &format!("No heading #{fragment} in this document."),
-        );
+        let msg = crate::i18n::tr_fmt!("links.no_heading", fragment => fragment);
         window.sub.toasts.push_warning(msg, tx.clock(), Some(tx));
     }
 }
@@ -1064,11 +1053,7 @@ pub(super) fn restore_session_state_skipping(
                         Ok(OpenStart::Load(staged)) => {
                             if staged.byte_len() >= STAGED_OPEN_THRESHOLD_BYTES {
                                 if let Some(window) = state.windows.get_mut(window_key) {
-                                    let title = crate::i18n::text(
-                                        "documents.opening_tab",
-                                        &[("name".to_owned(), resolved.file_name().to_owned())],
-                                        &format!("Opening {}…", resolved.file_name()),
-                                    );
+                                    let title = crate::i18n::tr_fmt!("documents.opening_tab", name => resolved.file_name());
                                     let tok = window.sub.tasks.begin(
                                         TaskKind::Open,
                                         TaskScope::Workspace,
@@ -1271,14 +1256,7 @@ pub(super) fn report_restore_open_error(
     now: f64,
     tx: &mut Tx,
 ) {
-    let msg = crate::i18n::text(
-        "documents.cannot_open",
-        &[
-            ("path".to_owned(), path.as_str().to_owned()),
-            ("error".to_owned(), error.to_owned()),
-        ],
-        &format!("Cannot open {}: {error}", path.as_str()),
-    );
+    let msg = crate::i18n::tr_fmt!("documents.cannot_open", path => path.as_str(), error => error);
     if let Some(window) = state.windows.get_mut(window_key) {
         window.sub.toasts.push_error(msg, now, Some(tx));
     }
@@ -1338,11 +1316,7 @@ pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &
                         .notify_document_changed(Some(doc_id), &state.workspace);
                     window.sub.files_panel.sync_open_documents(&state.workspace);
                 }
-                let msg = crate::i18n::text(
-                    "disk.reloaded",
-                    &[("name".to_owned(), rel.file_name().to_owned())],
-                    &format!("{} reloaded from disk.", rel.file_name()),
-                );
+                let msg = crate::i18n::tr_fmt!("disk.reloaded", name => rel.file_name());
                 if let Some(window) = state.windows.get_mut(window_key) {
                     window.sub.toasts.push_info(msg, now, Some(tx));
                 }
@@ -1359,14 +1333,7 @@ pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &
                     }
                 }
                 if newly_marked && let Some(window) = state.windows.get_mut(window_key) {
-                    let detail = crate::i18n::text(
-                        "disk.conflict",
-                        &[("name".to_owned(), rel.file_name().to_owned())],
-                        &format!(
-                            "{} changed on disk while you have unsaved edits.",
-                            rel.file_name()
-                        ),
-                    );
+                    let detail = crate::i18n::tr_fmt!("disk.conflict", name => rel.file_name());
                     let summary = crate::i18n::tr("save_state.conflict");
                     window
                         .sub
@@ -1456,11 +1423,7 @@ pub(crate) fn load_disk_for_conflict(
             }
         }
         Err(err) => {
-            let msg = crate::i18n::text(
-                "shell.load_disk_failed",
-                &[("error".to_owned(), err.to_string())],
-                &format!("Cannot load the disk version: {err}"),
-            );
+            let msg = crate::i18n::tr_fmt!("shell.load_disk_failed", error => err);
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.toasts.push_error(msg, tx.clock(), Some(tx));
             }
@@ -1529,11 +1492,7 @@ pub(crate) fn restore_recovery_draft(
         open_source_text_path(state, window_key, &draft.path, false, tx)
     };
     if let Err(err) = open_res {
-        let msg = crate::i18n::text(
-            "recovery.cannot_restore",
-            &[("error".to_owned(), err.to_string())],
-            &format!("Cannot restore draft: {err}"),
-        );
+        let msg = crate::i18n::tr_fmt!("recovery.cannot_restore", error => err);
         if let Some(window) = state.windows.get_mut(window_key) {
             window.sub.toasts.push_error(msg, tx.clock(), Some(tx));
         }
@@ -1932,11 +1891,7 @@ pub(super) fn execute_pending_dirty_action(
                     crate::window::sync_launcher_window_size(state, window_key, tx);
                 }
                 Err(err) => {
-                    let msg = crate::i18n::text(
-                        "documents.cannot_open_folder",
-                        &[("error".to_owned(), err.to_string())],
-                        &format!("Cannot open the folder: {err}"),
-                    );
+                    let msg = crate::i18n::tr_fmt!("documents.cannot_open_folder", error => err);
                     if let Some(w) = state.windows.get_mut(window_key) {
                         w.sub.toasts.push_error(msg, tx.clock(), Some(tx));
                     }

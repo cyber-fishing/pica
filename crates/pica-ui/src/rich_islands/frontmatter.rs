@@ -10,10 +10,10 @@ use pica_editor::{
     FrontmatterPublication, FrontmatterSummary, PaneId, SessionError, frontmatter_draft,
     frontmatter_metadata, frontmatter_set_draft, frontmatter_summary, has_frontmatter,
 };
-use rune::{El, TextStyle, Tx, col, row, spacer, text};
+use rune::{El, Tx, col, row, spacer, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize};
 
-use crate::i18n::{text as i18n_text, tr};
+use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
 
 /// Leading frontmatter fence syntax detected from the document buffer.
@@ -189,7 +189,7 @@ pub(crate) fn frontmatter_card_view<S: 'static>(
         .items_center()
         .child(
             text(tr("frontmatter.title"))
-                .font(TextStyle::new(theme.ui.size, 620.0).lh(theme.ui.line_height))
+                .font(theme.ui_strong)
                 .color(theme.ink),
         )
         .child(format_badge)
@@ -262,11 +262,7 @@ pub(crate) fn frontmatter_card_view<S: 'static>(
     }
 
     if card.summary.omitted > 0 {
-        let more_label = i18n_text(
-            "frontmatter.more_fields",
-            &[("count".to_owned(), card.summary.omitted.to_string())],
-            &format!("+{} more", card.summary.omitted),
-        );
+        let more_label = tr_fmt!("frontmatter.more_fields", count => card.summary.omitted);
         root = root.child(
             row()
                 .key("frontmatter-more")

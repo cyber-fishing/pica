@@ -30,13 +30,11 @@ use crate::comparison::{ComparisonDialog, ComparisonKind, ComparisonResolution};
 use crate::dock::{ClosedTabTarget, PaneTab, ReturnOrigin, WindowDock};
 use crate::document_location::LocationAction;
 use crate::editor_decorations::{AgentDecorationStore, QuickFixPopover};
-use crate::export_panel::{ExportPanel, ExportTarget, ExportTerminalEvent, ExportToastKind};
+use crate::export_panel::{ExportPanel, ExportTarget, ExportTerminalEvent};
 use crate::feishu_panel::{FeishuCommand, FeishuHostAction, FeishuHostState};
 use crate::files_panel::{FilesAction, FilesPanel};
 use crate::folders::{FolderAction, FolderBrowserState};
-use crate::github_panel::{
-    DocsPublishContext, GitHubHostAction, GitHubHostState, GitHubNoticeKind,
-};
+use crate::github_panel::{DocsPublishContext, GitHubHostAction, GitHubHostState};
 use crate::i18n::LocaleHost;
 use crate::ipc_mcp_host::{
     IpcEvent, LiveWorkspace, SingleInstanceHost, map_write_mode, parse_write_mode_override,
@@ -54,7 +52,7 @@ use crate::persistence::{
 use crate::plugins::PluginTransition;
 use crate::problems::{ProblemsAction, ProblemsCommand, ProblemsState};
 use crate::publish_panel::{
-    PublishHostAction, PublishNoticeKind, PublishSidebarState, PublishWizardState, WizardLaunch,
+    PublishHostAction, PublishSidebarState, PublishWizardState, WizardLaunch,
 };
 use crate::quick_open::{QuickOpen, QuickOpenAction};
 use crate::resource_viewer::{ResourceAction, ResourceTabState};
@@ -64,7 +62,7 @@ use crate::rich_islands::mermaid::MermaidZoomMap;
 use crate::rich_islands::table::TableMenuState;
 use crate::site_export::{
     SaveAllOutcome, SiteExportCommand, SiteExportFlow, SiteExportTerminalEvent,
-    SiteExportToastKind, prompt_output_folder,
+    prompt_output_folder,
 };
 use crate::site_visibility::SiteVisibilityDialog;
 use crate::state::{WindowHost as _, WorkbenchError, WorkbenchRead, WorkbenchState};
@@ -971,6 +969,7 @@ impl WindowSubsystems {
         self.site_export.install_waker(waker.clone());
         self.site_visibility.install_waker(waker.clone());
         self.feishu.install_waker(waker.clone());
+        self.comparison.install_waker(waker.clone());
         self.save_flow.install_waker(waker.clone());
         self.local_history.install_waker(waker.clone());
         self.recovery.start_async_scan(waker.clone());

@@ -52,19 +52,7 @@ pub(crate) fn recovery_banner_view(
 
     for (idx, draft) in drafts.into_iter().enumerate() {
         let rel = draft.path.as_str().to_owned();
-        let meta = crate::i18n::text(
-            "recovery.draft_metadata",
-            &[
-                ("updated".to_owned(), draft.updated_at_ms.to_string()),
-                ("base_bytes".to_owned(), draft.base.len.to_string()),
-                (
-                    "checksum".to_owned(),
-                    format!("{:016x}", draft.base.checksum),
-                ),
-                ("bytes".to_owned(), draft.content.len().to_string()),
-            ],
-            &format!("{} bytes", draft.content.len()),
-        );
+        let meta = crate::i18n::tr_fmt!("recovery.draft_metadata", updated => draft.updated_at_ms, base_bytes => draft.base.len, checksum => format!("{:016x}", draft.base.checksum), bytes => draft.content.len());
         let k_cmp = window_key.to_owned();
         let k_res = window_key.to_owned();
         let k_dis = window_key.to_owned();
@@ -176,11 +164,7 @@ pub(super) fn move_to_workspace_modal_view(
         let k_sel = window_key.to_owned();
         let chosen = path.clone();
         ws_list = ws_list.child(
-            row()
-                .key(format!("move-ws-choice-{idx}"))
-                .role("button")
-                .label(name.clone())
-                .focusable(true)
+            button_base(format!("move-ws-choice-{idx}"), name.clone(), theme)
                 .w_full()
                 .min_w(0.0)
                 .px(10.0)
@@ -188,13 +172,11 @@ pub(super) fn move_to_workspace_modal_view(
                 .gap(8.0)
                 .items_center()
                 .radius(6.0)
-                .cursor(Cursor::Pointer)
                 .fill(if selected {
                     theme.accent.alpha(0.14)
                 } else {
                     theme.raised
                 })
-                .hover(theme.hover)
                 .on_press(move |s: &mut WorkbenchState| {
                     if let Some(w) = s.windows.get_mut(&k_sel)
                         && let Some(m) = w.sub.move_to_workspace_modal.as_mut()
@@ -216,7 +198,7 @@ pub(super) fn move_to_workspace_modal_view(
                         .child(text(name).font(theme.detail).color(theme.ink).truncate())
                         .child(
                             text(parent_str)
-                                .font(TextStyle::new(11.0, 400.0).lh(14.0))
+                                .font(theme.caption)
                                 .color(theme.muted)
                                 .truncate(),
                         ),
@@ -248,22 +230,13 @@ pub(super) fn move_to_workspace_modal_view(
         .key("move-ws-browse");
 
     let k_sub_edit = window_key.to_owned();
-    let subfolder_input = rune::text_input(&modal.subfolder, theme.ui)
-        .key("move-ws-subfolder")
-        .role("textbox")
-        .label(tr("shell.move_modal_subfolder"))
-        .placeholder(tr("shell.move_modal_subfolder_placeholder"), theme.muted)
-        .single_line()
-        .input_mode(rune::InputMode::Text)
-        .color(theme.ink)
-        .caret(theme.accent, theme.selection)
-        .w_full()
-        .px(10.0)
-        .py(6.0)
-        .radius(6.0)
-        .fill(theme.canvas)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_edit(move |s: &mut WorkbenchState| {
+    let subfolder_field = labeled_input::<WorkbenchState>(
+        "move-ws-subfolder",
+        tr("shell.move_modal_subfolder"),
+        &modal.subfolder,
+        tr("shell.move_modal_subfolder_placeholder"),
+        theme,
+        move |s| {
             &mut s
                 .windows
                 .get_mut(&k_sub_edit)
@@ -273,25 +246,20 @@ pub(super) fn move_to_workspace_modal_view(
                 .as_mut()
                 .unwrap_or_else(|| unreachable!("modal exists"))
                 .subfolder
-        });
+        },
+        |_, _| {},
+        |_, _| {},
+    );
 
     let k_name_edit = window_key.to_owned();
     let k_name_submit = window_key.to_owned();
-    let filename_input = rune::text_input(&modal.filename, theme.ui)
-        .key("move-ws-filename")
-        .role("textbox")
-        .label(tr("shell.move_modal_filename"))
-        .single_line()
-        .input_mode(rune::InputMode::Text)
-        .color(theme.ink)
-        .caret(theme.accent, theme.selection)
-        .w_full()
-        .px(10.0)
-        .py(6.0)
-        .radius(6.0)
-        .fill(theme.canvas)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_edit(move |s: &mut WorkbenchState| {
+    let filename_field = labeled_input::<WorkbenchState>(
+        "move-ws-filename",
+        tr("shell.move_modal_filename"),
+        &modal.filename,
+        "",
+        theme,
+        move |s| {
             &mut s
                 .windows
                 .get_mut(&k_name_edit)
@@ -301,10 +269,12 @@ pub(super) fn move_to_workspace_modal_view(
                 .as_mut()
                 .unwrap_or_else(|| unreachable!("modal exists"))
                 .filename
-        })
-        .on_submit(move |s: &mut WorkbenchState, tx| {
+        },
+        |_, _| {},
+        move |s, tx| {
             crate::workbench_host::confirm_move_to_workspace(s, &k_name_submit, tx);
-        });
+        },
+    );
 
     let k_open_toggle = window_key.to_owned();
     let open_target = modal.open_target;
@@ -355,7 +325,7 @@ pub(super) fn move_to_workspace_modal_view(
                 .gap(4.0)
                 .child(
                     text(tr("shell.move_modal_title"))
-                        .font(TextStyle::new(16.0, 620.0).lh(22.0))
+                        .font(theme.heading_md)
                         .color(theme.ink)
                         .wrap_anywhere(),
                 )
@@ -385,30 +355,8 @@ pub(super) fn move_to_workspace_modal_view(
                 )
                 .child(ws_list),
         )
-        .child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(
-                    text(tr("shell.move_modal_subfolder"))
-                        .font(theme.detail)
-                        .color(theme.ink),
-                )
-                .child(subfolder_input),
-        )
-        .child(
-            col()
-                .w_full()
-                .min_w(0.0)
-                .gap(4.0)
-                .child(
-                    text(tr("shell.move_modal_filename"))
-                        .font(theme.detail)
-                        .color(theme.ink),
-                )
-                .child(filename_input),
-        )
+        .child(subfolder_field)
+        .child(filename_field)
         .child(
             row()
                 .w_full()
@@ -516,35 +464,9 @@ pub(crate) fn scattered_media_banner_view(
             .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        crate::i18n::text(
-            "media_vault.scattered_banner_legacy_dirs",
-            &[
-                ("dirs".to_owned(), plan.legacy_asset_dirs.len().to_string()),
-                ("sample".to_owned(), sample.clone()),
-            ],
-            &format!(
-                "{} leftover media folders ({sample}) can be cleaned up now that media is consolidated.",
-                plan.legacy_asset_dirs.len(),
-            ),
-        )
+        crate::i18n::tr_fmt!("media_vault.scattered_banner_legacy_dirs", dirs => plan.legacy_asset_dirs.len(), sample => sample.clone())
     } else {
-        crate::i18n::text(
-            "media_vault.scattered_banner_text",
-            &[
-                ("files".to_owned(), plan.total_files.to_string()),
-                (
-                    "size".to_owned(),
-                    crate::usage_stats::format_bytes(plan.total_bytes),
-                ),
-                ("notes".to_owned(), plan.affected_notes.len().to_string()),
-            ],
-            &format!(
-                "{} scattered media files ({}) referenced in {} notes can be consolidated into .pica-assets/",
-                plan.total_files,
-                crate::usage_stats::format_bytes(plan.total_bytes),
-                plan.affected_notes.len(),
-            ),
-        )
+        crate::i18n::tr_fmt!("media_vault.scattered_banner_text", files => plan.total_files, size => crate::usage_stats::format_bytes(plan.total_bytes), notes => plan.affected_notes.len())
     };
     let collect_label = if running {
         tr("media_vault.collect_running")

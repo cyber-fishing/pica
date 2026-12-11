@@ -488,14 +488,7 @@ pub(crate) fn mount_overlays(
         let k_cancel = window_key.to_owned();
         let k_close = window_key.to_owned();
         let k_confirm = window_key.to_owned();
-        let body = crate::i18n::text(
-            "recovery.discard_confirm",
-            &[("path".to_owned(), draft.path.as_str().to_owned())],
-            &format!(
-                "Permanently delete the recovery draft for {}? This cannot be undone.",
-                draft.path.as_str()
-            ),
-        );
+        let body = crate::i18n::tr_fmt!("recovery.discard_confirm", path => draft.path.as_str());
         let footer = row()
             .w_full()
             .justify_end()
@@ -549,11 +542,7 @@ pub(crate) fn mount_overlays(
                 .document_path(prompt.documents[0])
                 .map_or("Untitled", |p| p.file_name());
             (
-                crate::i18n::text(
-                    "documents.save_changes",
-                    &[("name".to_owned(), name.to_owned())],
-                    &format!("Save changes to {name}?"),
-                ),
+                crate::i18n::tr_fmt!("documents.save_changes", name => name),
                 tr("documents.save"),
                 tr("documents.dont_save"),
             )
@@ -835,15 +824,10 @@ pub(super) fn mount_location_siblings_popover(
             .map_or_else(String::new, |(p, _)| p.to_owned());
         let k_up = window_key.to_owned();
         left_head = left_head.child(
-            row()
-                .key("location-siblings-up")
-                .role("button")
-                .label(tr("files.nav_up"))
-                .focusable(true)
+            button_base("location-siblings-up", tr("files.nav_up"), theme)
                 .px(6.0)
                 .py(2.0)
                 .radius(4.0)
-                .cursor(Cursor::Pointer)
                 .hover_fill(theme.hover)
                 .on_press(move |s: &mut WorkbenchState| {
                     crate::workbench_host::open_location_siblings_popover(
@@ -863,38 +847,38 @@ pub(super) fn mount_location_siblings_popover(
     }
     left_head = left_head.child(
         text(&popover.heading)
-            .font(TextStyle::new(12.5, 600.0).lh(16.0))
+            .font(theme.ui_strong)
             .color(theme.ink)
             .truncate()
             .grow(1.0)
             .min_w(0.0),
     );
 
+    let browse_label = tr("shell.location_browse_folder");
     header = header.child(left_head).child(
-        row()
-            .key("location-siblings-browse-gallery")
-            .role("button")
-            .label(tr("shell.location_browse_folder"))
-            .focusable(true)
-            .px(7.0)
-            .py(3.0)
-            .radius(5.0)
-            .shrink_by(0.0)
-            .cursor(Cursor::Pointer)
-            .fill(theme.hover)
-            .hover_fill(theme.active_tab)
-            .on_press(move |s: &mut WorkbenchState| {
-                if let Some(w) = s.windows.get_mut(&k_gallery) {
-                    w.sub.location_siblings = None;
-                }
-                crate::workbench_host::open_folder_browser(s, &k_gallery, Some(&dir_gallery));
-            })
-            .child(
-                text(tr("shell.location_browse_folder"))
-                    .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                    .color(theme.muted)
-                    .a11y_hidden(),
-            ),
+        button_base(
+            "location-siblings-browse-gallery",
+            browse_label.clone(),
+            theme,
+        )
+        .px(7.0)
+        .py(3.0)
+        .radius(5.0)
+        .shrink_by(0.0)
+        .fill(theme.hover)
+        .hover_fill(theme.active_tab)
+        .on_press(move |s: &mut WorkbenchState| {
+            if let Some(w) = s.windows.get_mut(&k_gallery) {
+                w.sub.location_siblings = None;
+            }
+            crate::workbench_host::open_folder_browser(s, &k_gallery, Some(&dir_gallery));
+        })
+        .child(
+            text(browse_label)
+                .font(theme.caption_strong)
+                .color(theme.muted)
+                .a11y_hidden(),
+        ),
     );
 
     let mut list = col()
@@ -947,7 +931,7 @@ pub(super) fn mount_location_siblings_popover(
                     .child(text(display).font(theme.detail).color(theme.ink).truncate())
                     .child(
                         text(&entry.name)
-                            .font(TextStyle::new(10.5, 400.0).lh(13.0))
+                            .font(theme.micro)
                             .color(theme.muted)
                             .truncate(),
                     )
@@ -1585,11 +1569,7 @@ fn save_glossary_term_to_vault(
         },
     ) {
         Ok(written) => {
-            let toast_msg = crate::i18n::text(
-                "definitions.saved_to_vault_toast",
-                &[("term".to_owned(), written.record.term.clone())],
-                &format!("Saved \"{}\" to .pica-glossary/", written.record.term),
-            );
+            let toast_msg = crate::i18n::tr_fmt!("definitions.saved_to_vault_toast", term => written.record.term.clone());
             for w in state.windows.values_mut() {
                 w.sub.reload_glossary_now(&root, global_dir.as_deref());
             }

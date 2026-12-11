@@ -38,20 +38,24 @@ use pica_workbench::actions::{
     FEISHU_UNLINK_ID,
 };
 use pica_workspace::{DocumentId, MediaFiles, WorkspacePath, WorkspaceSession};
-use rune::{El, InputMode, ScrollSpec, TextEdit, Tx, Waker, col, row, spacer, text, text_input};
-use rune_kit::diff::{DiffMode, DiffState, DiffView, FileDiff};
+use rune::{El, InputMode, ScrollSpec, TextEdit, Tx, Waker, col, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Checkbox, Dialog, Kit, Progress, SegmentedControl,
     Spinner,
 };
 
+use crate::diff_ui::{
+    DiffLayoutMode, VirtualDiffFile, VirtualDiffState, diff_mode_toggle, diff_stat_badges,
+    virtual_diff_view,
+};
 use crate::i18n;
-use crate::theme::{WorkbenchTheme, focus_color};
+use crate::theme::WorkbenchTheme;
+use crate::ui_kit::{card, mount_dialog, single_line_input, sunken_card};
 
 /// Stable element key of the active Feishu modal dialog.
 pub(crate) const MODAL_KEY: &str = "feishu-modal";
 
-const DIFF_CONTEXT_LINES: u32 = 2;
+const DIFF_CONTEXT_LINES: usize = 2;
 const CONFLICT_PREVIEW_LINES: usize = 8;
 const IMPORT_PREVIEW_LINES: usize = 10;
 
@@ -206,11 +210,16 @@ pub(crate) fn validate_cli_path(cli_path: &str) -> Result<(), SettingsError> {
     .validate()
 }
 
-/// Builds a read-only `rune_kit::diff::DiffState` comparing `local` vs `remote`.
+/// Builds a read-only [`VirtualDiffState`] comparing `local` vs `remote`.
 #[must_use]
-pub(crate) fn build_diff_state(path: &str, local: &str, remote: &str, mode: DiffMode) -> DiffState {
-    let file = FileDiff::from_texts_with_context(path, local, remote, DIFF_CONTEXT_LINES);
-    let mut state = DiffState::new(vec![file]);
+pub(crate) fn build_diff_state(
+    path: &str,
+    local: &str,
+    remote: &str,
+    mode: DiffLayoutMode,
+) -> VirtualDiffState {
+    let file = VirtualDiffFile::from_texts(path, local, remote, DIFF_CONTEXT_LINES);
+    let mut state = VirtualDiffState::new(vec![file]);
     state.set_mode(mode);
     state
 }
@@ -333,14 +342,7 @@ pub(crate) fn loss_text(loss: &RichLoss) -> String {
         RichKind::RemoteReference => "feishu_sync.loss_remote_reference",
         RichKind::Other => "feishu_sync.loss_other",
     };
-    i18n::text(
-        key,
-        &[
-            ("count".to_owned(), loss.count.to_string()),
-            ("names".to_owned(), loss.names.join(", ")),
-        ],
-        key,
-    )
+    i18n::tr_fmt!(key, count => loss.count, names => loss.names.join(", "))
 }
 
 /// Localized display label for a [`CreateParent`] destination.
@@ -356,11 +358,7 @@ pub(crate) fn target_name(parent: &CreateParent) -> String {
 }
 
 fn skipped_media_text(count: usize) -> String {
-    i18n::text(
-        "feishu_sync.imported_skipped",
-        &[("count".to_owned(), count.to_string())],
-        "Some media stayed online",
-    )
+    i18n::tr_fmt!("feishu_sync.imported_skipped", count => count)
 }
 
 fn now_timestamp() -> Timestamp {
@@ -729,7 +727,7 @@ pub(crate) struct FeishuHostState {
     modal: Option<FeishuModal>,
     url_edit: TextEdit,
     parent_edit: TextEdit,
-    diff_state: DiffState,
+    diff_state: VirtualDiffState,
     active_job: Option<ActiveJob>,
     next_job_id: u64,
     sender: Sender<WorkerMessage>,
@@ -767,7 +765,7 @@ impl FeishuHostState {
             modal: None,
             url_edit: TextEdit::default(),
             parent_edit: TextEdit::default(),
-            diff_state: DiffState::default(),
+            diff_state: VirtualDiffState::default(),
             active_job: None,
             next_job_id: 1,
             sender,
@@ -816,15 +814,10 @@ impl FeishuHostState {
         self.active_job.is_some()
     }
 
-    /// Read-only access to the active `DiffState` backing `DiffView`.
+    /// Read-only access to the active [`VirtualDiffState`].
     #[must_use]
-    pub(crate) fn diff_state(&self) -> &DiffState {
+    pub(crate) fn diff_state(&self) -> &VirtualDiffState {
         &self.diff_state
-    }
-
-    /// Mutable access to the active `DiffState` backing `DiffView`.
-    pub(crate) fn diff_state_mut(&mut self) -> &mut DiffState {
-        &mut self.diff_state
     }
 
     /// Short URL / token input state for [`FeishuModal::UrlInput`].
@@ -869,8 +862,8 @@ impl FeishuHostState {
         }
     }
 
-    /// Switches Unified vs Split layout on the active `DiffView`.
-    pub(crate) fn set_diff_mode(&mut self, mode: DiffMode) {
+    /// Switches Unified vs Split layout on the active diff view.
+    pub(crate) fn set_diff_mode(&mut self, mode: DiffLayoutMode) {
         self.diff_state.set_mode(mode);
     }
 
@@ -1453,11 +1446,7 @@ impl FeishuHostState {
                 "feishu_sync.err_link_not_saved",
             )));
         } else {
-            let done = i18n::text(
-                "feishu_sync.imported",
-                &[("name".to_owned(), path.file_name().to_owned())],
-                "Imported",
-            );
+            let done = i18n::tr_fmt!("feishu_sync.imported", name => path.file_name());
             actions.push(FeishuHostAction::Toast(done));
         }
         if !imported.report.skipped.is_empty() {
@@ -1903,7 +1892,7 @@ impl FeishuHostState {
                 local,
                 remote,
             } => {
-                let file = FileDiff::from_texts_with_context(
+                let file = VirtualDiffFile::from_texts(
                     path.to_string(),
                     &local,
                     &remote,
@@ -2185,56 +2174,36 @@ impl<S: 'static> ModalCx<S> {
         )
     }
 
-    fn diff_toolbar(&self, mode: DiffMode, counts: Option<(usize, usize)>) -> El {
-        let labels = if is_zh_locale() {
-            ["统一视图", "并排视图"]
-        } else {
-            ["Unified", "Split"]
-        };
-        let selected = usize::from(mode == DiffMode::Split);
-        let toggle = SegmentedControl::new(&labels, Some(selected))
-            .fit()
-            .on_pick({
-                let get_mut = Rc::clone(&self.get_mut);
-                move |s: &mut S, index: usize, _tx: &mut Tx| {
-                    get_mut(s).set_diff_mode(if index == 1 {
-                        DiffMode::Split
-                    } else {
-                        DiffMode::Unified
-                    });
-                }
-            })
-            .build(&self.kit)
-            .key("feishu-diff-mode");
+    fn diff_toolbar(&self, mode: DiffLayoutMode, counts: Option<(usize, usize)>) -> El {
+        let get_mut = Rc::clone(&self.get_mut);
+        let toggle = diff_mode_toggle(
+            "feishu-diff-mode",
+            mode,
+            &self.kit,
+            move |s: &mut S, m, _| {
+                get_mut(s).set_diff_mode(m);
+            },
+        );
         let mut bar = row().w_full().items_center().gap(8.0);
         if let Some((add, del)) = counts {
-            bar = bar
-                .child(
-                    Badge::new(format!("+{add}"))
-                        .variant(BadgeVariant::Success)
-                        .mono()
-                        .build(&self.kit),
-                )
-                .child(
-                    Badge::new(format!("-{del}"))
-                        .variant(BadgeVariant::Danger)
-                        .mono()
-                        .build(&self.kit),
-                );
+            for badge in diff_stat_badges(add, del, self.theme) {
+                bar = bar.child(badge);
+            }
         }
         bar.child(spacer()).child(toggle)
     }
 
-    fn diff_frame(&self, state: &S) -> El {
-        let (get, get_mut) = (Rc::clone(&self.get), Rc::clone(&self.get_mut));
-        let view = DiffView::new(
+    fn diff_frame(&self, feishu: &FeishuHostState) -> El {
+        let get = Rc::clone(&self.get);
+        let view = virtual_diff_view(
+            "feishu-diff-view",
+            "feishu-diff-rows",
+            feishu.diff_state(),
+            self.theme,
+            &self.kit,
             move |s: &S| get(s).diff_state(),
-            move |s: &mut S| get_mut(s).diff_state_mut(),
-        )
-        .key("feishu-diff-view")
-        .look(self.theme.diff_look())
-        .scroll_bar(true)
-        .build(state, &self.kit);
+            None,
+        );
         col()
             .key("feishu-diff-frame")
             .w_full()
@@ -2255,24 +2224,16 @@ impl<S: 'static> ModalCx<S> {
         action: PendingModalAction,
     ) -> El {
         let submit = self.action(action);
-        text_input(edit, self.theme.ui)
-            .key(key)
-            .role("textbox")
-            .single_line()
-            .input_mode(InputMode::Url)
-            .placeholder(placeholder, self.theme.muted)
-            .color(self.theme.ink)
-            .caret(self.theme.accent, self.theme.selection)
-            .autofocus()
-            .w_full()
-            .px(10.0)
-            .py(7.0)
-            .fill(self.theme.paper)
-            .outline(1.0, 0.0, self.theme.rule)
-            .radius(6.0)
-            .focus_ring(1.5, 1.0, focus_color(self.theme))
-            .on_edit(lens)
-            .on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx))
+        single_line_input(
+            key,
+            edit,
+            InputMode::Url,
+            placeholder,
+            true,
+            self.theme,
+            lens,
+        )
+        .on_submit(move |s: &mut S, tx: &mut Tx| submit(s, tx))
     }
 }
 
@@ -2313,7 +2274,7 @@ pub(crate) fn modal_view<S: 'static>(
         } => {
             build_import_preview_dialog(&mcx, imported, directory.as_ref(), suggested_name, layer);
         }
-        FeishuModal::FirstLink { .. } => build_first_link_dialog(&mcx, state, feishu, layer),
+        FeishuModal::FirstLink { .. } => build_first_link_dialog(&mcx, feishu, layer),
         FeishuModal::Create {
             request,
             destination,
@@ -2339,7 +2300,6 @@ pub(crate) fn modal_view<S: 'static>(
         } => {
             build_diff_dialog(
                 &mcx,
-                state,
                 feishu,
                 path,
                 remote_title,
@@ -2347,7 +2307,7 @@ pub(crate) fn modal_view<S: 'static>(
                 layer,
             );
         }
-        FeishuModal::Review(kind) => build_review_dialog(&mcx, state, feishu, kind, layer),
+        FeishuModal::Review(kind) => build_review_dialog(&mcx, feishu, kind, layer),
         FeishuModal::Conflict(resolver) => build_conflict_dialog(&mcx, resolver, layer),
     }
 }
@@ -2407,15 +2367,18 @@ fn build_url_dialog<S: 'static>(
             false,
             mcx.action(PendingModalAction::SubmitUrl),
         ));
-    Dialog::new(MODAL_KEY, i18n::tr(title_key))
-        .open(true)
-        .fit()
-        .width(520.0)
-        .body_padded(true)
-        .on_close(mcx.close())
-        .child(body)
-        .footer(footer)
-        .build(&mcx.kit, layer);
+    mount_dialog(
+        MODAL_KEY,
+        &i18n::tr(title_key),
+        None,
+        520.0,
+        None,
+        body,
+        footer,
+        mcx.close(),
+        &mcx.kit,
+        layer,
+    );
 }
 
 fn build_working_dialog<S: 'static>(
@@ -2427,14 +2390,7 @@ fn build_working_dialog<S: 'static>(
     let (fraction, detail) = match progress {
         Some(p) if p.total > 0 => (
             Some((p.done as f32 / p.total as f32).clamp(0.0, 1.0)),
-            i18n::text(
-                "feishu_sync.media_progress",
-                &[
-                    ("done".to_owned(), p.done.to_string()),
-                    ("total".to_owned(), p.total.to_string()),
-                ],
-                "Media",
-            ),
+            i18n::tr_fmt!("feishu_sync.media_progress", done => p.done, total => p.total),
         ),
         _ => (None, i18n::tr(title_key)),
     };
@@ -2535,14 +2491,8 @@ fn build_import_preview_dialog<S: 'static>(
         );
     }
     body = body.child(
-        col()
-            .w_full()
+        sunken_card(mcx.theme)
             .max_h(220.0)
-            .px(10.0)
-            .py(8.0)
-            .radius(6.0)
-            .fill(mcx.theme.sunken)
-            .border(1.0, mcx.theme.rule)
             .scroll(ScrollSpec::default())
             .child(
                 text(snippet)
@@ -2561,20 +2511,22 @@ fn build_import_preview_dialog<S: 'static>(
             false,
             mcx.action(PendingModalAction::ConfirmImport),
         ));
-    Dialog::new(MODAL_KEY, i18n::tr("feishu_sync.import_title"))
-        .open(true)
-        .fit()
-        .width(620.0)
-        .body_padded(true)
-        .on_close(mcx.close())
-        .child(body)
-        .footer(footer)
-        .build(&mcx.kit, layer);
+    mount_dialog(
+        MODAL_KEY,
+        &i18n::tr("feishu_sync.import_title"),
+        None,
+        620.0,
+        None,
+        body,
+        footer,
+        mcx.close(),
+        &mcx.kit,
+        layer,
+    );
 }
 
 fn build_first_link_dialog<S: 'static>(
     mcx: &ModalCx<S>,
-    state: &S,
     feishu: &FeishuHostState,
     layer: &mut Vec<El>,
 ) {
@@ -2590,7 +2542,7 @@ fn build_first_link_dialog<S: 'static>(
                 .wrap_anywhere(),
         )
         .child(mcx.diff_toolbar(feishu.diff_state().mode(), None))
-        .child(mcx.diff_frame(state));
+        .child(mcx.diff_frame(feishu));
     let footer = row()
         .gap(8.0)
         .flex_wrap()
@@ -2609,15 +2561,18 @@ fn build_first_link_dialog<S: 'static>(
             false,
             mcx.action(PendingModalAction::FirstLinkChoice { keep_remote: true }),
         ));
-    Dialog::new(MODAL_KEY, i18n::tr("feishu_sync.link_title"))
-        .open(true)
-        .width(820.0)
-        .height(540.0)
-        .body_padded(true)
-        .on_close(mcx.close())
-        .child(body)
-        .footer(footer)
-        .build(&mcx.kit, layer);
+    mount_dialog(
+        MODAL_KEY,
+        &i18n::tr("feishu_sync.link_title"),
+        None,
+        820.0,
+        Some(540.0),
+        body,
+        footer,
+        mcx.close(),
+        &mcx.kit,
+        layer,
+    );
 }
 
 fn build_create_dialog<S: 'static>(
@@ -2631,16 +2586,9 @@ fn build_create_dialog<S: 'static>(
 ) {
     let mut body = col().w_full().gap(10.0);
     let footer = if let Some(upload) = upload {
-        let title = i18n::text(
-            "feishu_sync.create_summary",
-            &[("title".to_owned(), upload.title.clone())],
-            "Create",
-        );
-        let target = i18n::text(
-            "feishu_sync.create_target",
-            &[("target".to_owned(), target_name(&request.parent))],
-            "Location",
-        );
+        let title = i18n::tr_fmt!("feishu_sync.create_summary", title => upload.title.clone());
+        let target =
+            i18n::tr_fmt!("feishu_sync.create_target", target => target_name(&request.parent));
         body = body
             .child(
                 text(title)
@@ -2748,7 +2696,6 @@ fn build_create_dialog<S: 'static>(
 
 fn build_diff_dialog<S: 'static>(
     mcx: &ModalCx<S>,
-    state: &S,
     feishu: &FeishuHostState,
     path: &WorkspacePath,
     remote_title: &str,
@@ -2772,28 +2719,29 @@ fn build_diff_dialog<S: 'static>(
                 .wrap_anywhere(),
         )
         .child(mcx.diff_toolbar(feishu.diff_state().mode(), Some(counts)))
-        .child(mcx.diff_frame(state));
-    Dialog::new(MODAL_KEY, i18n::tr("feishu_sync.diff_title"))
-        .description(crate::text_bounds::soft_break_unbreakable(&subtitle))
-        .open(true)
-        .width(860.0)
-        .height(580.0)
-        .body_padded(true)
-        .on_close(mcx.close())
-        .child(body)
-        .footer(mcx.btn(
+        .child(mcx.diff_frame(feishu));
+    mount_dialog(
+        MODAL_KEY,
+        &i18n::tr("feishu_sync.diff_title"),
+        Some(&subtitle),
+        860.0,
+        Some(580.0),
+        body,
+        mcx.btn(
             "feishu-diff-close",
             i18n::tr("feishu_sync.close"),
             ButtonVariant::Neutral,
             false,
             mcx.close(),
-        ))
-        .build(&mcx.kit, layer);
+        ),
+        mcx.close(),
+        &mcx.kit,
+        layer,
+    );
 }
 
 fn build_review_dialog<S: 'static>(
     mcx: &ModalCx<S>,
-    state: &S,
     feishu: &FeishuHostState,
     kind: &ReviewKind,
     layer: &mut Vec<El>,
@@ -2888,14 +2836,7 @@ fn build_review_dialog<S: 'static>(
         }
         ReviewKind::Unlink { record, path } => {
             body = body.child(
-                col()
-                    .w_full()
-                    .px(10.0)
-                    .py(8.0)
-                    .gap(4.0)
-                    .radius(6.0)
-                    .fill(mcx.theme.sunken)
-                    .border(1.0, mcx.theme.rule)
+                sunken_card(mcx.theme)
                     .child(
                         text(path.to_string())
                             .font(mcx.theme.detail)
@@ -2912,7 +2853,7 @@ fn build_review_dialog<S: 'static>(
     if has_diff {
         body = body
             .child(mcx.diff_toolbar(feishu.diff_state().mode(), None))
-            .child(mcx.diff_frame(state));
+            .child(mcx.diff_frame(feishu));
     }
     let footer = row()
         .gap(8.0)
@@ -2943,11 +2884,7 @@ fn build_conflict_dialog<S: 'static>(
     resolver: &ConflictResolver,
     layer: &mut Vec<El>,
 ) {
-    let summary = i18n::text(
-        "feishu_sync.conflict_summary",
-        &[("count".to_owned(), resolver.blocks().len().to_string())],
-        "Both sides changed the same lines.",
-    );
+    let summary = i18n::tr_fmt!("feishu_sync.conflict_summary", count => resolver.blocks().len());
     let (local_label, remote_label) = (
         i18n::tr("feishu_sync.block_local"),
         i18n::tr("feishu_sync.block_remote"),
@@ -2955,11 +2892,7 @@ fn build_conflict_dialog<S: 'static>(
     let mut blocks_col = col().w_full().gap(12.0);
     for (index, block) in resolver.blocks().iter().enumerate() {
         let choice = resolver.choice(index).unwrap_or(Keep::Local);
-        let title = i18n::text(
-            "feishu_sync.conflict_block",
-            &[("number".to_owned(), (index + 1).to_string())],
-            "Region",
-        );
+        let title = i18n::tr_fmt!("feishu_sync.conflict_block", number => (index + 1).to_string());
         let picker = SegmentedControl::new(
             &[&local_label, &remote_label],
             Some(usize::from(choice == Keep::Remote)),
@@ -2974,15 +2907,8 @@ fn build_conflict_dialog<S: 'static>(
         })
         .build(&mcx.kit)
         .key(format!("feishu-conflict-pick-{index}"));
-        let card = col()
+        let block_card = card(mcx.theme)
             .key(format!("feishu-conflict-block-{index}"))
-            .w_full()
-            .gap(6.0)
-            .px(10.0)
-            .py(8.0)
-            .radius(6.0)
-            .fill(mcx.theme.paper)
-            .border(1.0, mcx.theme.rule)
             .child(
                 row()
                     .w_full()
@@ -3003,7 +2929,7 @@ fn build_conflict_dialog<S: 'static>(
                 choice == Keep::Remote,
                 mcx.theme,
             ));
-        blocks_col = blocks_col.child(card);
+        blocks_col = blocks_col.child(block_card);
     }
     let body = col()
         .w_full()
@@ -3112,11 +3038,7 @@ fn loss_warnings_el(losses: &[RichLoss], theme: WorkbenchTheme) -> El {
 fn upload_summary_el(upload: &Upload, theme: WorkbenchTheme) -> El {
     let mut list = col().w_full().gap(4.0);
     if !upload.staged.is_empty() {
-        let heading = i18n::text(
-            "feishu_sync.uploads",
-            &[("count".to_owned(), upload.staged.len().to_string())],
-            "Uploads:",
-        );
+        let heading = i18n::tr_fmt!("feishu_sync.uploads", count => upload.staged.len());
         list = list.child(
             text(heading)
                 .font(theme.detail)
@@ -3132,11 +3054,7 @@ fn upload_summary_el(upload: &Upload, theme: WorkbenchTheme) -> El {
         }
     }
     if !upload.refused.is_empty() {
-        let heading = i18n::text(
-            "feishu_sync.refused",
-            &[("count".to_owned(), upload.refused.len().to_string())],
-            "Skipped:",
-        );
+        let heading = i18n::tr_fmt!("feishu_sync.refused", count => upload.refused.len());
         list = list.child(
             text(heading)
                 .font(theme.detail)

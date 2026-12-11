@@ -15,6 +15,7 @@ use rune::{
 
 use crate::i18n::{diagnostic_message, fix_title, tr};
 use crate::theme::{WorkbenchTheme, frosted_surface};
+use crate::ui_kit::{button_base, icon_button_tx};
 
 /// Duration an Agent edit stays highlighted in the editor without mutating text.
 pub(crate) const AGENT_DECORATION_TTL: Duration = Duration::from_secs(5);
@@ -272,16 +273,14 @@ pub(crate) fn quickfix_popover_view<S: 'static>(
                     .font(theme.detail)
                     .color(sev_color),
             )
-            .child(
-                el().key("quickfix-close")
-                    .role("button")
-                    .px(6.0)
-                    .py(2.0)
-                    .radius(4.0)
-                    .hover_fill(theme.hover)
-                    .on_press_tx(move |state: &mut S, tx| on_close(state, tx))
-                    .child(text("×").font(theme.detail).color(theme.muted)),
-            ),
+            .child(icon_button_tx(
+                "quickfix-close",
+                "×",
+                tr("components.close"),
+                20.0,
+                theme,
+                move |state: &mut S, tx| on_close(state, tx),
+            )),
     );
     card = card.child(
         text(message)
@@ -312,16 +311,18 @@ pub(crate) fn quickfix_popover_view<S: 'static>(
                 let apply = on_apply_fix.clone();
                 let title = fix_title(diagnostic, action);
                 card = card.child(
-                    row()
-                        .key(format!("quickfix-action-{action_idx}"))
-                        .role("button")
-                        .w_full()
-                        .px(8.0)
-                        .py(6.0)
-                        .radius(5.0)
-                        .hover_fill(theme.hover)
-                        .on_press_tx(move |state: &mut S, tx| apply(state, action_idx, tx))
-                        .child(text(title).font(theme.ui).color(theme.accent)),
+                    button_base(
+                        format!("quickfix-action-{action_idx}"),
+                        title.clone(),
+                        theme,
+                    )
+                    .w_full()
+                    .px(8.0)
+                    .py(6.0)
+                    .radius(5.0)
+                    .hover_fill(theme.hover)
+                    .on_press_tx(move |state: &mut S, tx| apply(state, action_idx, tx))
+                    .child(text(title).font(theme.ui).color(theme.accent).a11y_hidden()),
                 );
             }
         }

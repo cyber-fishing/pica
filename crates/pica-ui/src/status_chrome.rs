@@ -22,17 +22,18 @@ use pica_workbench::{
 };
 use pica_workspace::DocumentId;
 use rune::{
-    Align, Color, Edge, El, Icon, LiveRegion, ScrollSpec, Side, Spring, SpringPair, TextStyle,
-    Transition, Tx, col, el, icon, row, text,
+    Align, Color, Edge, El, Icon, LiveRegion, ScrollSpec, Side, Spring, SpringPair, Transition, Tx,
+    col, el, icon, row, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
     Spinner, Toast, ToastEffect, ToastEvent, ToastRegion, ToastStack, glyphs, scrim_tx,
 };
 
-use crate::i18n::{text as i18n_text, tr};
+use crate::i18n::{tr, tr_fmt};
 use crate::text_bounds::BoundedElExt;
 use crate::theme::{WorkbenchTheme, frosted_surface};
+use crate::ui_kit::{Tone, action_chip_tx, button_base, status_badge};
 
 /// Element key of the bottom status bar container.
 pub(crate) const STATUS_BAR_KEY: &str = "status-bar";
@@ -1074,7 +1075,7 @@ impl ToastHost {
             .child(
                 text(label)
                     .key("title")
-                    .font(TextStyle::new(12.0, 520.0).lh(16.0))
+                    .font(theme.label_sm)
                     .color(theme.ink)
                     .truncate()
                     .min_w(0.0)
@@ -1085,32 +1086,22 @@ impl ToastHost {
             let action_lens = lens;
             let cb = on_action;
             let action = payload.action.clone();
-            let btn_label = payload.display_label();
             pill_row = pill_row.child(
-                row()
-                    .key("toast-inline-action")
-                    .role("button")
-                    .label(btn_label.clone())
-                    .focusable(true)
-                    .shrink_by(0.0)
-                    .h(22.0)
-                    .px(8.0)
-                    .items_center()
-                    .radius(999.0)
-                    .cursor(rune::Cursor::Pointer)
-                    .fill(theme.accent.alpha(if theme.dark { 0.20 } else { 0.12 }))
-                    .hover(theme.accent.alpha(if theme.dark { 0.30 } else { 0.20 }))
-                    .on_press_tx(move |s: &mut S, tx| {
+                action_chip_tx(
+                    "toast-inline-action",
+                    payload.display_label(),
+                    Tone::Accent,
+                    false,
+                    false,
+                    theme,
+                    move |s: &mut S, tx| {
                         let clock = tx.clock();
                         action_lens(s).dismiss(id, clock, Some(tx));
                         cb(s, action.clone(), tx);
-                    })
-                    .child(
-                        text(btn_label)
-                            .font(TextStyle::new(11.0, 580.0).lh(14.0))
-                            .color(theme.accent)
-                            .shrink_by(0.0),
-                    ),
+                    },
+                )
+                .h(22.0)
+                .radius(999.0),
             );
         }
 
@@ -1188,7 +1179,7 @@ impl ToastHost {
                 .child(
                     text(item.title.clone())
                         .key("title")
-                        .font(TextStyle::new(12.5, 540.0).lh(17.0))
+                        .font(theme.ui_strong)
                         .color(kit.c.text_base)
                         .wrap_in_box(),
                 );
@@ -1196,7 +1187,7 @@ impl ToastHost {
                 content = content.child(
                     text(description.clone())
                         .key("description")
-                        .font(TextStyle::new(11.5, 400.0).lh(15.5))
+                        .font(theme.detail)
                         .color(kit.c.text_muted)
                         .wrap_in_box(),
                 );
@@ -1532,14 +1523,7 @@ impl PdfStatusInfo {
     /// Localized page label (e.g. `"Page 2 / 10"`).
     #[must_use]
     pub(crate) fn page_label(&self) -> String {
-        i18n_text(
-            "pdf.page_status",
-            &[
-                ("page".to_owned(), self.page.to_string()),
-                ("count".to_owned(), self.page_count.to_string()),
-            ],
-            &format!("Page {} / {}", self.page, self.page_count),
-        )
+        tr_fmt!("pdf.page_status", page => self.page, count => self.page_count)
     }
 
     /// Localized zoom label (e.g. `"Fit width"` or `"125%"`).
@@ -1548,11 +1532,7 @@ impl PdfStatusInfo {
         match self.zoom {
             PdfZoomDisplay::FitWidth => tr("pdf.zoom_fit_width"),
             PdfZoomDisplay::FitPage => tr("pdf.zoom_fit_page"),
-            PdfZoomDisplay::Percent(percent) => i18n_text(
-                "pdf.zoom_percent",
-                &[("percent".to_owned(), percent.to_string())],
-                &format!("{percent}%"),
-            ),
+            PdfZoomDisplay::Percent(percent) => tr_fmt!("pdf.zoom_percent", percent => percent),
         }
     }
 }
@@ -1942,18 +1922,12 @@ fn append_target_controls<S: 'static>(
                     move |s: &mut S, tx| on_action(s, StatusAction::OpenStatistics, tx),
                 ));
             }
-            let pos_label = i18n_text(
-                "status.position",
-                &[
-                    ("line".to_owned(), position.line.to_string()),
-                    ("column".to_owned(), position.column.to_string()),
-                ],
-                &format!("Ln {}, Col {}", position.line, position.column),
-            );
+            let pos_label =
+                tr_fmt!("status.position", line => position.line, column => position.column);
             bar = bar.child(
                 text(pos_label)
                     .key(STATUS_POSITION_KEY)
-                    .font(rune::TextStyle::new(11.5, 420.0).lh(15.0))
+                    .font(theme.caption)
                     .color(theme.muted.alpha(0.82))
                     .shrink_by(0.0),
             );
@@ -2003,11 +1977,7 @@ fn count_summary(title: &str, count: usize, count_key: &str) -> String {
     if count == 0 {
         return title.to_owned();
     }
-    let detail = i18n_text(
-        count_key,
-        &[("count".to_owned(), count.to_string())],
-        &count.to_string(),
-    );
+    let detail = tr_fmt!(count_key, count => count);
     format!("{title} · {detail}")
 }
 
@@ -2071,27 +2041,14 @@ fn task_center_trigger<S: 'static>(
     let tip = active.last().map_or_else(
         || {
             if unread > 0 {
-                i18n_text(
-                    "tasks.unread_label",
-                    &[("count".to_owned(), unread.to_string())],
-                    &format!("Task Center · {unread} completed"),
-                )
+                tr_fmt!("tasks.unread_label", count => unread)
             } else if tasks.attention() {
                 tr("tasks.new_results")
             } else {
                 tr("tasks.title")
             }
         },
-        |task| {
-            i18n_text(
-                "tasks.active_label",
-                &[
-                    ("count".to_owned(), count.to_string()),
-                    ("status".to_owned(), task_activity_summary(task)),
-                ],
-                "Active tasks",
-            )
-        },
+        |task| tr_fmt!("tasks.active_label", count => count, status => task_activity_summary(task)),
     );
 
     if count > 0 {
@@ -2201,32 +2158,18 @@ pub(crate) fn bottom_right_status_stack_view<S: 'static>(
         if active_long.len() > MAX_LIVE_CARDS {
             let extra = active_long.len() - MAX_LIVE_CARDS;
             let open_cb = on_status_action;
-            let more_label = i18n_text(
-                "tasks.running_background_more",
-                &[("count".to_owned(), extra.to_string())],
-                &format!("+{extra} more running"),
-            );
+            let more_label = tr_fmt!("tasks.running_background_more", count => extra);
             let chip = frosted_surface(
-                row()
-                    .key("live-task-more")
-                    .role("button")
-                    .label(more_label.clone())
-                    .focusable(true)
+                button_base("live-task-more", more_label.clone(), theme)
                     .px(10.0)
                     .py(5.0)
                     .gap(6.0)
                     .items_center()
-                    .cursor(rune::Cursor::Pointer)
-                    .hover(theme.hover)
                     .on_press_tx(move |s: &mut S, tx| {
                         open_cb(s, StatusAction::ToggleTaskCenter, tx);
                     })
                     .child(el().size(6.0, 6.0).radius(3.0).fill(theme.accent))
-                    .child(
-                        text(more_label)
-                            .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                            .color(theme.muted),
-                    ),
+                    .child(text(more_label).font(theme.caption).color(theme.muted)),
                 theme,
                 8.0,
             );
@@ -2269,7 +2212,7 @@ fn live_task_progress_card_view<S: 'static>(
                 .child(task_actor_badge(&task.actor, theme, None))
                 .child(
                     text(task.title.as_str())
-                        .font(TextStyle::new(12.0, 540.0).lh(15.5))
+                        .font(theme.label_sm)
                         .color(theme.ink)
                         .truncate()
                         .grow(1.0)
@@ -2280,24 +2223,17 @@ fn live_task_progress_card_view<S: 'static>(
     if task.cancellable {
         let cancel_cb = on_action;
         header = header.child(
-            row()
-                .key(format!("live-task-cancel-{}", id.0))
-                .role("button")
-                .label(tr("tasks.cancel"))
-                .focusable(true)
-                .shrink_by(0.0)
-                .px(6.0)
-                .py(2.0)
-                .radius(4.0)
-                .cursor(rune::Cursor::Pointer)
-                .hover(theme.hover)
-                .on_press_tx(move |s: &mut S, tx| cancel_cb(s, StatusAction::CancelTask(id), tx))
-                .child(
-                    text(tr("tasks.cancel"))
-                        .font(TextStyle::new(10.5, 500.0).lh(13.0))
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                ),
+            action_chip_tx(
+                format!("live-task-cancel-{}", id.0),
+                tr("tasks.cancel"),
+                Tone::Neutral,
+                false,
+                false,
+                theme,
+                move |s: &mut S, tx| cancel_cb(s, StatusAction::CancelTask(id), tx),
+            )
+            .h(20.0)
+            .px(6.0),
         );
     }
 
@@ -2325,7 +2261,7 @@ fn live_task_progress_card_view<S: 'static>(
         .gap(6.0)
         .child(
             text(summary)
-                .font(TextStyle::new(10.5, 450.0).lh(13.5))
+                .font(theme.micro)
                 .color(theme.muted)
                 .truncate()
                 .grow(1.0)
@@ -2334,7 +2270,7 @@ fn live_task_progress_card_view<S: 'static>(
     if let Some(pct) = pct_text {
         meta_row = meta_row.child(
             text(pct)
-                .font(TextStyle::new(10.5, 560.0).lh(13.5))
+                .font(theme.mono_xs)
                 .color(theme.muted)
                 .shrink_by(0.0),
         );
@@ -2401,28 +2337,15 @@ pub(crate) fn task_actor_label(actor: &TaskActor) -> String {
 }
 
 fn task_actor_badge(actor: &TaskActor, theme: WorkbenchTheme, key: Option<String>) -> El {
-    let label = task_actor_label(actor);
-    let is_agent = matches!(actor, TaskActor::Agent(_));
-    let (bg, fg) = if is_agent {
-        (
-            theme.accent.alpha(if theme.dark { 0.18 } else { 0.11 }),
-            theme.accent,
-        )
+    let tone = if matches!(actor, TaskActor::Agent(_)) {
+        Tone::Accent
     } else {
-        (theme.hover, theme.muted)
+        Tone::Subtle
     };
-    let mut badge = row()
-        .shrink_by(0.0)
+    let mut badge = status_badge(task_actor_label(actor), tone, theme)
         .px(5.0)
         .py(1.0)
-        .radius(4.0)
-        .items_center()
-        .fill(bg)
-        .child(
-            text(label)
-                .font(TextStyle::new(10.0, 580.0).lh(13.0))
-                .color(fg),
-        );
+        .radius(4.0);
     if let Some(k) = key {
         badge = badge.key(k);
     }
@@ -2446,25 +2369,17 @@ pub(crate) fn task_center_popover_view<S: 'static>(
     if !history.is_empty() {
         let clear_cb = on_action.clone();
         header_actions = header_actions.child(
-            row()
-                .key("task-center-clear-completed")
-                .role("button")
-                .label(tr("tasks.clear_completed"))
-                .focusable(true)
-                .px(6.0)
-                .py(2.0)
-                .radius(4.0)
-                .cursor(rune::Cursor::Pointer)
-                .hover(theme.hover)
-                .on_press_tx(move |s: &mut S, tx| {
-                    clear_cb(s, StatusAction::ClearCompletedTasks, tx)
-                })
-                .child(
-                    text(tr("tasks.clear_completed"))
-                        .font(TextStyle::new(11.0, 480.0).lh(14.0))
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                ),
+            action_chip_tx(
+                "task-center-clear-completed",
+                tr("tasks.clear_completed"),
+                Tone::Neutral,
+                false,
+                false,
+                theme,
+                move |s: &mut S, tx| clear_cb(s, StatusAction::ClearCompletedTasks, tx),
+            )
+            .h(20.0)
+            .px(6.0),
         );
     }
     header_actions = header_actions.child(
@@ -2483,7 +2398,7 @@ pub(crate) fn task_center_popover_view<S: 'static>(
         .gap(8.0)
         .child(
             text(tr("tasks.title"))
-                .font(TextStyle::new(12.5, 600.0).lh(16.0))
+                .font(theme.ui_strong)
                 .color(theme.ink)
                 .truncate()
                 .min_w(0.0)
@@ -2515,7 +2430,7 @@ pub(crate) fn task_center_popover_view<S: 'static>(
                 .child(icon(&ICON_INBOX, 13.5).color(theme.muted))
                 .child(
                     text(tr("tasks.empty"))
-                        .font(TextStyle::new(11.5, 450.0).lh(15.0))
+                        .font(theme.caption)
                         .color(theme.muted),
                 ),
         );
@@ -2559,7 +2474,7 @@ pub(crate) fn task_center_popover_view<S: 'static>(
             list = list.child(
                 text(tr("tasks.auto_clean_hint"))
                     .key("task-center-auto-clean-hint")
-                    .font(TextStyle::new(10.5, 400.0).lh(14.0))
+                    .font(theme.micro)
                     .color(theme.muted.alpha(0.7))
                     .px(2.0)
                     .wrap_in_box(),
@@ -2603,7 +2518,7 @@ fn task_section(
         .gap(3.0)
         .child(
             text(tr(title_key))
-                .font(TextStyle::new(10.5, 600.0).lh(14.0))
+                .font(theme.caption_strong)
                 .color(theme.muted)
                 .px(2.0),
         )
@@ -2618,32 +2533,23 @@ fn compact_task_chip_button<S: 'static>(
     tone: Color,
     bg: Color,
     hover: Color,
+    theme: WorkbenchTheme,
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    let mut btn = row()
-        .key(key)
-        .role("button")
-        .label(label.clone())
-        .focusable(true)
+    let mut btn = button_base(key, label.clone(), theme)
         .shrink_by(0.0)
         .h(20.0)
         .px(6.0)
         .gap(4.0)
         .items_center()
         .radius(4.0)
-        .cursor(rune::Cursor::Pointer)
         .fill(bg)
         .hover(hover)
         .on_press_tx(on_press);
     if let Some(g) = glyph {
         btn = btn.child(icon(g, 10.5).color(tone).shrink_by(0.0).a11y_hidden());
     }
-    btn.child(
-        text(label)
-            .font(TextStyle::new(10.5, 500.0).lh(13.0))
-            .color(tone)
-            .a11y_hidden(),
-    )
+    btn.child(text(label).font(theme.micro).color(tone).a11y_hidden())
 }
 
 fn task_row_view<S: 'static>(
@@ -2672,11 +2578,11 @@ fn task_row_view<S: 'static>(
     } else {
         right_meta = right_meta.child(el().size(5.0, 5.0).radius(2.5).fill(tone));
     }
-    right_meta = right_meta.child(
-        text(tr(phase_key))
-            .font(TextStyle::new(10.5, 480.0).lh(13.5))
-            .color(if failed { theme.error } else { theme.muted }),
-    );
+    right_meta = right_meta.child(text(tr(phase_key)).font(theme.micro).color(if failed {
+        theme.error
+    } else {
+        theme.muted
+    }));
     if task.cancellable {
         let cb = on_action.clone();
         right_meta = right_meta.child(compact_task_chip_button(
@@ -2686,22 +2592,17 @@ fn task_row_view<S: 'static>(
             theme.muted,
             theme.hover,
             theme.rule,
+            theme,
             move |s: &mut S, tx| cb(s, StatusAction::CancelTask(id), tx),
         ));
     }
     if is_finished {
         let dismiss_cb = on_action.clone();
         right_meta = right_meta.child(
-            row()
-                .key(format!("task-dismiss-{}", id.0))
-                .role("button")
-                .label(tr("tasks.dismiss"))
-                .focusable(true)
+            button_base(format!("task-dismiss-{}", id.0), tr("tasks.dismiss"), theme)
                 .size(18.0, 18.0)
                 .center()
                 .radius(4.0)
-                .cursor(rune::Cursor::Pointer)
-                .hover(theme.hover)
                 .on_press_tx(move |s: &mut S, tx| dismiss_cb(s, StatusAction::DismissTask(id), tx))
                 .child(icon(&glyphs::CLOSE, 10.0).color(theme.muted).a11y_hidden()),
         );
@@ -2727,7 +2628,7 @@ fn task_row_view<S: 'static>(
                 .child(
                     text(task.title.as_str())
                         .key(format!("task-title-{}", id.0))
-                        .font(TextStyle::new(12.0, 520.0).lh(15.5))
+                        .font(theme.label_sm)
                         .color(theme.ink)
                         .truncate()
                         .grow(1.0)
@@ -2758,6 +2659,7 @@ fn task_row_view<S: 'static>(
                 theme.ink,
                 theme.hover,
                 theme.rule,
+                theme,
                 move |s: &mut S, tx| {
                     if should_close {
                         cb(s, StatusAction::CloseTaskCenter, tx);
@@ -2783,6 +2685,7 @@ fn task_row_view<S: 'static>(
                 theme.muted,
                 Color::TRANSPARENT,
                 theme.hover,
+                theme,
                 move |s: &mut S, tx| cb(s, StatusAction::ToggleTaskDetails(id), tx),
             ));
         }
@@ -2795,6 +2698,7 @@ fn task_row_view<S: 'static>(
                 theme.muted,
                 Color::TRANSPARENT,
                 theme.hover,
+                theme,
                 move |_s: &mut S, tx| tx.copy(copied.clone()),
             ));
         }
@@ -2839,7 +2743,7 @@ fn compact_progress_row(
         .gap(6.0)
         .child(
             text(label)
-                .font(TextStyle::new(10.5, 450.0).lh(13.5))
+                .font(theme.micro)
                 .color(theme.muted)
                 .truncate()
                 .grow(1.0)
@@ -2848,7 +2752,7 @@ fn compact_progress_row(
     if let Some(p) = pct {
         meta = meta.child(
             text(p)
-                .font(TextStyle::new(10.5, 560.0).lh(13.5))
+                .font(theme.mono_xs)
                 .color(theme.muted)
                 .shrink_by(0.0),
         );
@@ -2879,13 +2783,13 @@ fn task_progress_view(task: &TaskEntry, theme: WorkbenchTheme) -> Option<El> {
     match &task.progress {
         CoreProgress::Label(key) if task.phase == Phase::Running => Some(
             text(tr(key))
-                .font(TextStyle::new(10.5, 450.0).lh(13.5))
+                .font(theme.micro)
                 .color(theme.muted)
                 .truncate(),
         ),
         CoreProgress::Operation(action) if task.phase == Phase::Running => Some(
             text(action.label())
-                .font(TextStyle::new(10.5, 450.0).lh(13.5))
+                .font(theme.micro)
                 .color(theme.muted)
                 .truncate(),
         ),
@@ -2918,7 +2822,7 @@ fn task_progress_view(task: &TaskEntry, theme: WorkbenchTheme) -> Option<El> {
             if task.phase != Phase::WaitingForConfirmation && !status.is_empty() {
                 block = block.child(
                     text(status.as_str())
-                        .font(TextStyle::new(10.5, 400.0).lh(13.5))
+                        .font(theme.micro)
                         .color(theme.muted)
                         .truncate(),
                 );
@@ -2975,7 +2879,7 @@ fn task_details_view(
     if show_message {
         let mut msg = text(trimmed_msg)
             .key(format!("task-message-{}", task.token.id.0))
-            .font(TextStyle::new(10.5, 420.0).lh(14.0))
+            .font(theme.micro)
             .color(if failed { theme.ink } else { theme.muted })
             .wrap_in_box();
         if !expanded {
@@ -2984,11 +2888,7 @@ fn task_details_view(
         box_el = box_el.child(msg);
     }
     if !task.warnings.is_empty() {
-        let count_label = i18n_text(
-            "tasks.warnings",
-            &[("count".to_owned(), task.warnings.len().to_string())],
-            "Warnings",
-        );
+        let count_label = tr_fmt!("tasks.warnings", count => task.warnings.len());
         box_el = box_el.child(
             row()
                 .w_full()
@@ -2998,7 +2898,7 @@ fn task_details_view(
                 .child(icon(&glyphs::WARNING, 11.5).color(theme.warning))
                 .child(
                     text(count_label)
-                        .font(TextStyle::new(10.5, 450.0).lh(13.5))
+                        .font(theme.micro)
                         .color(theme.muted)
                         .truncate()
                         .min_w(0.0)
@@ -3012,7 +2912,7 @@ fn task_details_view(
             warn_list = warn_list.child(
                 text(warning.as_str())
                     .key(format!("task-warning-{}-{idx}", task.token.id.0))
-                    .font(TextStyle::new(10.5, 400.0).lh(13.5))
+                    .font(theme.micro)
                     .color(theme.muted)
                     .wrap_in_box(),
             );
@@ -3031,11 +2931,7 @@ pub(crate) fn notification_center_popover_view<S: 'static>(
     on_action: impl Fn(&mut S, StatusAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let kit = theme.kit();
-    let title = i18n_text(
-        "status.notice_center",
-        &[("count".to_owned(), notices.len().to_string())],
-        &format!("Notifications ({})", notices.len()),
-    );
+    let title = tr_fmt!("status.notice_center", count => notices.len());
     let close_cb = on_action.clone();
     let esc_cb = on_action.clone();
 
@@ -3291,14 +3187,7 @@ fn task_activity_summary(task: &TaskEntry) -> String {
             import_percent(*bytes_done, *bytes_total).map_or_else(
                 || file_str.clone(),
                 |percent| {
-                    i18n_text(
-                        "tasks.status_progress",
-                        &[
-                            ("file".to_owned(), file_str.clone()),
-                            ("percent".to_owned(), percent.to_string()),
-                        ],
-                        &file_str,
-                    )
+                    tr_fmt!("tasks.status_progress", file => file_str.clone(), percent => percent)
                 },
             )
         }
@@ -3308,45 +3197,18 @@ fn task_activity_summary(task: &TaskEntry) -> String {
 
 fn format_count(label: &str, done: usize, total: usize) -> String {
     let translated = tr(label);
-    i18n_text(
-        "tasks.stage",
-        &[
-            ("name".to_owned(), translated.clone()),
-            ("step".to_owned(), done.to_string()),
-            ("total".to_owned(), total.to_string()),
-        ],
-        &format!("{translated} ({done}/{total})"),
-    )
+    tr_fmt!("tasks.stage", name => translated.clone(), step => done, total => total)
 }
 
 fn format_stage(label: &str, step: u8, total: u8) -> String {
-    i18n_text(
-        "tasks.stage",
-        &[
-            ("name".to_owned(), tr(label)),
-            ("step".to_owned(), step.to_string()),
-            ("total".to_owned(), total.to_string()),
-        ],
-        "Working",
-    )
+    tr_fmt!("tasks.stage", name => tr(label), step => step, total => total)
 }
 
 fn format_import_file(done: usize, total: usize, file: &str) -> String {
     if total == 0 {
         return file.to_owned();
     }
-    i18n_text(
-        "tasks.import_file",
-        &[
-            ("file".to_owned(), file.to_owned()),
-            (
-                "index".to_owned(),
-                done.saturating_add(1).min(total).to_string(),
-            ),
-            ("total".to_owned(), total.to_string()),
-        ],
-        "Importing media",
-    )
+    tr_fmt!("tasks.import_file", file => file, index => done.saturating_add(1).min(total), total => total)
 }
 
 fn import_percent(done: u64, total: u64) -> Option<u8> {

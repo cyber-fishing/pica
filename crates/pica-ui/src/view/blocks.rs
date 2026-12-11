@@ -147,11 +147,7 @@ pub(super) fn render_semantic_block(
     let all_blank_leaves = is_live && is_blank_block;
     if let Some(total_bytes) = block.oversized_bytes {
         let kb = total_bytes.div_ceil(1024);
-        let notice = crate::i18n::text(
-            "editor.oversized_block_notice",
-            &[("kb".to_owned(), kb.to_string())],
-            &format!("Fast raw mode for oversized single block ({kb} KiB) — lossless Rope intact"),
-        );
+        let notice = crate::i18n::tr_fmt!("editor.oversized_block_notice", kb => kb);
         block_element = block_element.child(
             row()
                 .key(format!(
@@ -172,7 +168,7 @@ pub(super) fn render_semantic_block(
                     text(notice)
                         .w_full()
                         .min_w(0.0)
-                        .font(TextStyle::new(11.5, 500.0).lh(16.0))
+                        .font(theme.caption)
                         .color(theme.warning)
                         .wrap_anywhere(),
                 ),
@@ -411,36 +407,34 @@ pub(super) fn render_semantic_block(
                 Some(ctx.avail_width),
             )
             .key(capture_key);
-            let export_btn = row()
-                .key(format!(
+            let export_btn = crate::ui_kit::button_base(
+                format!(
                     "{}math-export-png-b{}-{}",
                     ctx.key_prefix, block.index, leaf.index
-                ))
-                .role("button")
-                .label(crate::i18n::tr("editor.export_png"))
-                .help(crate::i18n::tr("editor.export_png"))
-                .focusable(true)
-                .h(20.0)
-                .px(6.0)
-                .shrink_by(0.0)
-                .items_center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .hover(theme.hover)
-                .on_press_tx(move |_s: &mut WorkbenchState, tx| {
-                    crate::native_export::export_subtree_as_png(
-                        export_cap_key.clone(),
-                        export_name.clone(),
-                        export_wkey.clone(),
-                        tx,
-                    );
-                })
-                .child(
-                    text("PNG")
-                        .font(TextStyle::new(10.0, 520.0).lh(13.0).mono())
-                        .color(theme.muted)
-                        .a11y_hidden(),
+                ),
+                crate::i18n::tr("editor.export_png"),
+                theme,
+            )
+            .help(crate::i18n::tr("editor.export_png"))
+            .h(20.0)
+            .px(6.0)
+            .shrink_by(0.0)
+            .items_center()
+            .radius(4.0)
+            .on_press_tx(move |_s: &mut WorkbenchState, tx| {
+                crate::native_export::export_subtree_as_png(
+                    export_cap_key.clone(),
+                    export_name.clone(),
+                    export_wkey.clone(),
+                    tx,
                 );
+            })
+            .child(
+                text("PNG")
+                    .font(theme.mono_xs)
+                    .color(theme.muted)
+                    .a11y_hidden(),
+            );
             let math_el = row()
                 .key(format!(
                     "{}{}",
@@ -1030,44 +1024,39 @@ pub(super) fn render_semantic_block(
                 .w_full()
                 .gap(8.0)
                 .items_center()
-                .child(
-                    text(badge)
-                        .font(TextStyle::new(14.0, 650.0).lh(20.0))
-                        .color(accent),
-                )
+                .child(text(badge).font(theme.heading_sm).color(accent))
                 .child(el().grow(1.0).min_w(0.0).child(title_content));
             if block_callout_fold.is_some() {
                 let doc_id_fold = ctx.id;
                 let blk_idx_fold = block.index;
                 let wkey_fold = ctx.window_key.to_owned();
                 let chevron = if callout_is_collapsed { "▸" } else { "▾" };
-                let toggle_btn = row()
-                    .key(format!("{}callout-fold-b{blk_idx_fold}", ctx.key_prefix))
-                    .role("button")
-                    .label(if callout_is_collapsed {
+                let toggle_btn = crate::ui_kit::button_base(
+                    format!("{}callout-fold-b{blk_idx_fold}", ctx.key_prefix),
+                    if callout_is_collapsed {
                         "Expand callout"
                     } else {
                         "Collapse callout"
-                    })
-                    .size(22.0, 22.0)
-                    .center()
-                    .radius(4.0)
-                    .cursor(Cursor::Pointer)
-                    .hover(theme.hover)
-                    .on_press_tx(move |s: &mut WorkbenchState, _| {
-                        if let Some(w) = s.windows.get_mut(&wkey_fold) {
-                            let pair = (doc_id_fold, blk_idx_fold);
-                            if !w.sub.toggled_callouts.remove(&pair) {
-                                w.sub.toggled_callouts.insert(pair);
-                            }
+                    },
+                    theme,
+                )
+                .size(22.0, 22.0)
+                .center()
+                .radius(4.0)
+                .on_press_tx(move |s: &mut WorkbenchState, _| {
+                    if let Some(w) = s.windows.get_mut(&wkey_fold) {
+                        let pair = (doc_id_fold, blk_idx_fold);
+                        if !w.sub.toggled_callouts.remove(&pair) {
+                            w.sub.toggled_callouts.insert(pair);
                         }
-                    })
-                    .child(
-                        text(chevron)
-                            .font(TextStyle::new(12.0, 600.0).lh(14.0))
-                            .color(accent)
-                            .a11y_hidden(),
-                    );
+                    }
+                })
+                .child(
+                    text(chevron)
+                        .font(theme.label_sm)
+                        .color(accent)
+                        .a11y_hidden(),
+                );
                 title_row = title_row.child(toggle_btn);
             }
             rendered_leaf = title_row;
@@ -1328,14 +1317,7 @@ pub(super) fn wrap_block_with_inline_review(
     let badge_text = if hunks.len() == 1 {
         hunks[0].client.clone()
     } else {
-        crate::i18n::text(
-            "review.inline_edits_badge",
-            &[
-                ("client".to_owned(), hunks[0].client.clone()),
-                ("count".to_owned(), hunks.len().to_string()),
-            ],
-            &format!("{} · {} edits", hunks[0].client, hunks.len()),
-        )
+        crate::i18n::tr_fmt!("review.inline_edits_badge", client => hunks[0].client.clone(), count => hunks.len())
     };
     let undo_label = crate::i18n::tr("review.inline_undo");
     let keep_label = crate::i18n::tr("review.inline_keep");
@@ -1354,62 +1336,40 @@ pub(super) fn wrap_block_with_inline_review(
                 } else {
                     theme.muted.alpha(0.45)
                 }))
-                .child(
-                    text(badge_text)
-                        .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                        .color(theme.muted),
-                ),
+                .child(text(badge_text).font(theme.caption).color(theme.muted)),
         )
         .child(
             row()
                 .items_center()
                 .gap(6.0)
                 .child(
-                    row()
-                        .key(format!("agent-hunk-revert-{first_id}"))
-                        .role("button")
-                        .label(undo_label.clone())
-                        .focusable(true)
-                        .h(20.0)
-                        .px(8.0)
-                        .center()
-                        .radius(4.0)
-                        .cursor(Cursor::Pointer)
-                        .fill(Color::TRANSPARENT)
-                        .hover(theme.error.alpha(if theme.dark { 0.16 } else { 0.10 }))
-                        .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                    crate::ui_kit::action_chip_tx(
+                        format!("agent-hunk-revert-{first_id}"),
+                        undo_label,
+                        crate::ui_kit::Tone::Danger,
+                        false,
+                        false,
+                        theme,
+                        move |s: &mut WorkbenchState, _tx| {
                             let _ =
                                 crate::workbench_host::inline_review_revert_hunks(s, &ids_revert);
-                        })
-                        .child(
-                            text(undo_label)
-                                .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        ),
+                        },
+                    )
+                    .h(20.0),
                 )
                 .child(
-                    row()
-                        .key(format!("agent-hunk-keep-{first_id}"))
-                        .role("button")
-                        .label(keep_label.clone())
-                        .focusable(true)
-                        .h(20.0)
-                        .px(8.0)
-                        .center()
-                        .radius(4.0)
-                        .cursor(Cursor::Pointer)
-                        .fill(theme.hover)
-                        .hover(theme.active_tab)
-                        .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                    crate::ui_kit::action_chip_tx(
+                        format!("agent-hunk-keep-{first_id}"),
+                        keep_label,
+                        crate::ui_kit::Tone::Subtle,
+                        true,
+                        false,
+                        theme,
+                        move |s: &mut WorkbenchState, _tx| {
                             crate::workbench_host::inline_review_keep_hunks(s, &ids_keep);
-                        })
-                        .child(
-                            text(keep_label)
-                                .font(TextStyle::new(11.0, 520.0).lh(14.0))
-                                .color(theme.ink)
-                                .a11y_hidden(),
-                        ),
+                        },
+                    )
+                    .h(20.0),
                 ),
         );
 
@@ -2109,11 +2069,10 @@ pub(super) fn mount_live_math_edit_previews(
         ) {
             row().items_center().child(img_el)
         } else {
-            row().gap(4.0).items_center().child(
-                text("LaTeX …")
-                    .font(TextStyle::new(11.0, 460.0).lh(14.0).mono())
-                    .color(theme.muted),
-            )
+            row()
+                .gap(4.0)
+                .items_center()
+                .child(text("LaTeX …").font(theme.mono_sm).color(theme.muted))
         };
         let key = format!(
             "{}math-live-preview-b{block_index}-l{}-s{span_idx}",
@@ -2236,7 +2195,7 @@ pub(super) fn wrap_containers(
                     })
                     .child(
                         text(if was_checked { "✓" } else { "" })
-                            .font(TextStyle::new(11.0, 700.0).lh(12.0))
+                            .font(theme.caption_strong)
                             .color(theme.paper),
                     );
                 let cb_top_pad = ((leaf_lh - 16.0) * 0.5).max(2.0);

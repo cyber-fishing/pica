@@ -19,7 +19,7 @@ use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, Checkbox, ControlSize
 
 use crate::i18n;
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::frosted_dialog_kit;
+use crate::ui_kit::{Tone, frosted_dialog_kit, notice_banner};
 
 /// Element key of the Site Visibility modal dialog.
 pub(crate) const SITE_VISIBILITY_DIALOG_KEY: &str = "site-visibility-dialog";
@@ -126,13 +126,8 @@ impl SiteVisibilityDialog {
     /// the workspace cannot be read or `.pica-site.toml` is invalid; the dialog
     /// stays closed so the caller can display a toast.
     pub(crate) fn open(&mut self, root: &Path, config: WorkspaceConfig) -> Result<(), String> {
-        let (session, snapshot, tree) = load_manage_tree(root, config).map_err(|error| {
-            i18n::text(
-                "site_visibility.manage_failed",
-                &[("message".to_owned(), error.to_string())],
-                "The website list could not be read.",
-            )
-        })?;
+        let (session, snapshot, tree) = load_manage_tree(root, config)
+            .map_err(|error| i18n::tr_fmt!("site_visibility.manage_failed", message => error))?;
         self.session = Some(session);
         self.snapshot = Some(snapshot);
         self.tree = Some(tree);
@@ -158,13 +153,8 @@ impl SiteVisibilityDialog {
         self.load_rx = Some(rx);
         let waker = self.waker.clone();
         let _ = rune::task::spawn("pica-site-visibility-load", move || {
-            let res = load_manage_tree(&root, config).map_err(|error| {
-                i18n::text(
-                    "site_visibility.manage_failed",
-                    &[("message".to_owned(), error.to_string())],
-                    "The website list could not be read.",
-                )
-            });
+            let res = load_manage_tree(&root, config)
+                .map_err(|error| i18n::tr_fmt!("site_visibility.manage_failed", message => error));
             let _ = tx.send(res);
             if let Some(w) = waker {
                 w();
@@ -281,11 +271,7 @@ impl SiteVisibilityDialog {
                 Ok(())
             }
             Err(error) => {
-                let message = i18n::text(
-                    "site_visibility.write_failed",
-                    &[("message".to_owned(), error.to_string())],
-                    "The website list could not be saved.",
-                );
+                let message = i18n::tr_fmt!("site_visibility.write_failed", message => error);
                 self.error = Some(message.clone());
                 Err(message)
             }
@@ -296,11 +282,7 @@ impl SiteVisibilityDialog {
 /// Localized summary showing how many documents are excluded from the website.
 #[must_use]
 pub(crate) fn summary_text(hidden_count: usize) -> String {
-    i18n::text(
-        "site_visibility.summary",
-        &[("count".to_owned(), hidden_count.to_string())],
-        "Some documents are not published.",
-    )
+    i18n::tr_fmt!("site_visibility.summary", count => hidden_count)
 }
 
 /// Localized tooltip explaining why a row's checkbox is locked.
@@ -308,11 +290,9 @@ pub(crate) fn summary_text(hidden_count: usize) -> String {
 pub(crate) fn lock_explanation(lock: &Lock) -> String {
     match lock {
         Lock::FrontMatter => i18n::tr("site_visibility.locked_front_matter"),
-        Lock::Folder(folder) => i18n::text(
-            "site_visibility.locked_folder",
-            &[("folder".to_owned(), folder.clone())],
-            "A folder above it is hidden.",
-        ),
+        Lock::Folder(folder) => {
+            i18n::tr_fmt!("site_visibility.locked_folder", folder => folder.clone())
+        }
     }
 }
 
@@ -475,23 +455,12 @@ pub(crate) fn view<S: 'static>(
         .child(virtual_list);
 
     if let Some(error) = dialog.error() {
-        body = body.child(
-            col()
-                .key("site-visibility-error")
-                .w_full()
-                .px(10.0)
-                .py(8.0)
-                .radius(6.0)
-                .fill(theme.error.alpha(if theme.dark { 0.16 } else { 0.09 }))
-                .border(1.0, theme.error.alpha(0.4))
-                .child(
-                    text(error)
-                        .font(theme.detail)
-                        .color(theme.error)
-                        .wrap_anywhere()
-                        .w_full(),
-                ),
-        );
+        body = body.child(notice_banner(
+            "site-visibility-error",
+            error,
+            Tone::Danger,
+            theme,
+        ));
     }
 
     let close_write = write.clone();

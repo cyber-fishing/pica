@@ -30,7 +30,7 @@ use rune::{
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, ScrollBar as _, Spinner};
 
-use crate::i18n::{text as i18n_text, tr};
+use crate::i18n::{tr, tr_fmt};
 use crate::rich_islands::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
 use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
 
@@ -189,11 +189,7 @@ impl PdfZoomMode {
     #[must_use]
     pub(crate) fn percent_label(self, resolved_scale: f32) -> String {
         let pct = self.percent(resolved_scale);
-        i18n_text(
-            "pdf.zoom_percent",
-            &[("percent".to_owned(), pct.to_string())],
-            &format!("{pct}%"),
-        )
+        tr_fmt!("pdf.zoom_percent", percent => pct)
     }
 }
 
@@ -705,14 +701,7 @@ impl PdfFindState {
     #[must_use]
     pub(crate) fn status_label(&self) -> String {
         if self.searching {
-            return i18n_text(
-                "pdf_find.searching",
-                &[
-                    ("done".to_owned(), self.searched_pages.to_string()),
-                    ("pages".to_owned(), self.total_pages.to_string()),
-                ],
-                &format!("Searching {} / {}", self.searched_pages, self.total_pages),
-            );
+            return tr_fmt!("pdf_find.searching", done => self.searched_pages, pages => self.total_pages);
         }
         if self.query.text.trim().is_empty() {
             return String::new();
@@ -722,19 +711,8 @@ impl PdfFindState {
             return tr("find.no_results");
         }
         match self.active_ordinal() {
-            Some(active) => i18n_text(
-                "find.of_total",
-                &[
-                    ("active".to_owned(), active.to_string()),
-                    ("total".to_owned(), total.to_string()),
-                ],
-                &format!("{active} of {total}"),
-            ),
-            None => i18n_text(
-                "find.found",
-                &[("total".to_owned(), total.to_string())],
-                &format!("{total} found"),
-            ),
+            Some(active) => tr_fmt!("find.of_total", active => active, total => total),
+            None => tr_fmt!("find.found", total => total),
         }
     }
 }
@@ -839,11 +817,7 @@ impl PdfGoToState {
             self.error = None;
             Some(page)
         } else {
-            self.error = Some(i18n_text(
-                "pdf.goto_invalid",
-                &[("count".to_owned(), page_count.to_string())],
-                &format!("Enter a page from 1 to {page_count}"),
-            ));
+            self.error = Some(tr_fmt!("pdf.goto_invalid", count => page_count));
             None
         }
     }
@@ -2371,14 +2345,9 @@ impl PdfTabState {
             PdfLinkRoute::External(url) => Some(PdfAction::OpenExternalUrl(url)),
             PdfLinkRoute::Refused { uri, reason_key } => {
                 let reason = tr(&reason_key);
-                self.notice = Some(i18n_text(
-                    "links.not_opened",
-                    &[
-                        ("destination".to_owned(), uri.clone()),
-                        ("reason".to_owned(), reason.clone()),
-                    ],
-                    &format!("Link not opened: {uri} ({reason})"),
-                ));
+                self.notice = Some(
+                    tr_fmt!("links.not_opened", destination => uri.clone(), reason => reason.clone()),
+                );
                 None
             }
         }
@@ -2714,14 +2683,7 @@ fn toolbar_view<S: 'static>(
     let count = tab.page_count();
     let current = tab.current_page();
     let page_label = if ready {
-        i18n_text(
-            "pdf.page_status",
-            &[
-                ("page".to_owned(), current.to_string()),
-                ("count".to_owned(), count.to_string()),
-            ],
-            &format!("Page {current} / {count}"),
-        )
+        tr_fmt!("pdf.page_status", page => current, count => count)
     } else {
         tab.path.file_name().to_owned()
     };
@@ -2740,13 +2702,7 @@ fn toolbar_view<S: 'static>(
     let link_mut = get_mut;
     let link_act = on_action;
 
-    let toggle_fit_tip = i18n_text(
-        "pdf.zoom_toggle_fit",
-        &[("modifier".to_owned(), PRIMARY_MODIFIER_LABEL.to_owned())],
-        &format!(
-            "Toggle Fit Width / Fit Page ({PRIMARY_MODIFIER_LABEL}+0 / {PRIMARY_MODIFIER_LABEL}+9)"
-        ),
-    );
+    let toggle_fit_tip = tr_fmt!("pdf.zoom_toggle_fit", modifier => PRIMARY_MODIFIER_LABEL);
     let zoom_pct = tab.zoom.percent_label(tab.resolved_scale());
 
     let left = row()
@@ -3375,11 +3331,7 @@ fn state_placeholder_view<S: 'static>(
                 );
         }
         PlaceholderKind::Failed(error) => {
-            let message = i18n_text(
-                "pdf.load_failed",
-                &[("error".to_owned(), error.clone())],
-                &format!("Cannot display PDF: {error}"),
-            );
+            let message = tr_fmt!("pdf.load_failed", error => error.clone());
             box_col = box_col
                 .child(
                     text(message)
@@ -3413,11 +3365,7 @@ fn goto_dialog_overlay<S: 'static>(
     on_action: impl Fn(&mut S, PdfAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let count = tab.page_count();
-    let label = i18n_text(
-        "pdf.goto_label",
-        &[("count".to_owned(), count.to_string())],
-        &format!("Page (1–{count})"),
-    );
+    let label = tr_fmt!("pdf.goto_label", count => count);
 
     let edit_mut = get_mut.clone();
     let change_mut = get_mut.clone();

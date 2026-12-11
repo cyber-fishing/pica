@@ -608,57 +608,24 @@ pub(super) fn build_inline_review_bar(
         format!("{} +{}", summary.clients[0], summary.clients.len() - 1)
     };
     let summary_text = if summary.total_files <= 1 {
-        crate::i18n::text(
-            "review.inline_summary_one_file",
-            &[
-                ("client".to_owned(), client_label),
-                ("count".to_owned(), summary.total_hunks.to_string()),
-            ],
-            &format!("{} changes", summary.total_hunks),
-        )
+        crate::i18n::tr_fmt!("review.inline_summary_one_file", client => client_label, count => summary.total_hunks)
     } else {
-        crate::i18n::text(
-            "review.inline_summary_multi_file",
-            &[
-                ("client".to_owned(), client_label),
-                ("files".to_owned(), summary.total_files.to_string()),
-                ("count".to_owned(), summary.total_hunks.to_string()),
-            ],
-            &format!(
-                "{} files · {} changes",
-                summary.total_files, summary.total_hunks
-            ),
-        )
+        crate::i18n::tr_fmt!("review.inline_summary_multi_file", client => client_label, files => summary.total_files, count => summary.total_hunks)
     };
 
     let mut left = row()
         .items_center()
         .gap(8.0)
         .child(el().size(6.0, 6.0).radius(3.0).fill(theme.accent))
-        .child(
-            text(summary_text)
-                .font(TextStyle::new(12.0, 540.0).lh(16.0))
-                .color(theme.ink),
-        );
+        .child(text(summary_text).font(theme.label_sm).color(theme.ink));
     if summary.total_files > 1 && summary.active_doc_hunks > 0 {
-        let this_file = crate::i18n::text(
-            "review.inline_this_file",
-            &[("count".to_owned(), summary.active_doc_hunks.to_string())],
-            &format!("This file: {}", summary.active_doc_hunks),
-        );
-        left = left.child(
-            row()
-                .h(20.0)
-                .px(7.0)
-                .center()
-                .radius(4.0)
-                .fill(theme.accent.alpha(if theme.dark { 0.16 } else { 0.12 }))
-                .child(
-                    text(this_file)
-                        .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                        .color(theme.accent),
-                ),
-        );
+        let this_file =
+            crate::i18n::tr_fmt!("review.inline_this_file", count => summary.active_doc_hunks);
+        left = left.child(crate::ui_kit::status_badge(
+            this_file,
+            crate::ui_kit::Tone::Accent,
+            theme,
+        ));
     }
 
     let prev_wkey = window_key.to_owned();
@@ -719,7 +686,11 @@ pub(super) fn build_inline_review_bar(
                 })
                 .child(
                     text(label)
-                        .font(TextStyle::new(11.0, if selected { 540.0 } else { 440.0 }).lh(14.0))
+                        .font(if selected {
+                            theme.caption_strong
+                        } else {
+                            theme.caption
+                        })
                         .color(if selected { theme.ink } else { theme.muted })
                         .a11y_hidden(),
                 ),
@@ -732,130 +703,80 @@ pub(super) fn build_inline_review_bar(
         .gap(6.0)
         .child(mode_switcher)
         .child(
-            row()
-                .key("agent-inline-prev")
-                .role("button")
-                .label(crate::i18n::tr("review.inline_prev"))
-                .focusable(true)
-                .preserve_focus_on_press(true)
-                .size(24.0, 22.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(theme.hover)
-                .hover(theme.active_tab)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+            crate::ui_kit::icon_button_tx(
+                "agent-inline-prev",
+                "↑",
+                crate::i18n::tr("review.inline_prev"),
+                22.0,
+                theme,
+                move |s: &mut WorkbenchState, tx| {
                     crate::workbench_host::inline_review_navigate(s, &prev_wkey, false, tx);
-                })
-                .child(
-                    text("↑")
-                        .font(TextStyle::new(12.0, 520.0).lh(14.0))
-                        .color(theme.ink)
-                        .a11y_hidden(),
-                ),
+                },
+            )
+            .preserve_focus_on_press(true)
+            .fill(theme.hover),
         )
         .child(
-            row()
-                .key("agent-inline-next")
-                .role("button")
-                .label(crate::i18n::tr("review.inline_next"))
-                .focusable(true)
-                .preserve_focus_on_press(true)
-                .size(24.0, 22.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(theme.hover)
-                .hover(theme.active_tab)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+            crate::ui_kit::icon_button_tx(
+                "agent-inline-next",
+                "↓",
+                crate::i18n::tr("review.inline_next"),
+                22.0,
+                theme,
+                move |s: &mut WorkbenchState, tx| {
                     crate::workbench_host::inline_review_navigate(s, &next_wkey, true, tx);
-                })
-                .child(
-                    text("↓")
-                        .font(TextStyle::new(12.0, 520.0).lh(14.0))
-                        .color(theme.ink)
-                        .a11y_hidden(),
-                ),
+                },
+            )
+            .preserve_focus_on_press(true)
+            .fill(theme.hover),
         );
 
     if summary.total_files > 1 && summary.active_doc_hunks > 0 {
-        let keep_file_label = crate::i18n::tr("review.inline_keep_file");
         actions = actions.child(
-            row()
-                .key("agent-inline-keep-file")
-                .role("button")
-                .label(keep_file_label.clone())
-                .focusable(true)
-                .preserve_focus_on_press(true)
-                .h(22.0)
-                .px(9.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(theme.hover)
-                .hover(theme.active_tab)
-                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+            crate::ui_kit::action_chip_tx(
+                "agent-inline-keep-file",
+                crate::i18n::tr("review.inline_keep_file"),
+                crate::ui_kit::Tone::Subtle,
+                true,
+                false,
+                theme,
+                move |s: &mut WorkbenchState, _tx| {
                     crate::workbench_host::inline_review_keep_file(s, active_doc);
-                })
-                .child(
-                    text(keep_file_label)
-                        .font(TextStyle::new(11.5, 500.0).lh(14.0))
-                        .color(theme.ink)
-                        .a11y_hidden(),
-                ),
+                },
+            )
+            .preserve_focus_on_press(true),
         );
     }
 
-    let revert_all_label = crate::i18n::tr("review.inline_revert_all");
-    let keep_all_label = crate::i18n::tr("review.inline_keep_all");
     actions = actions
         .child(
-            row()
-                .key("agent-inline-revert-all")
-                .role("button")
-                .label(revert_all_label.clone())
-                .focusable(true)
-                .preserve_focus_on_press(true)
-                .h(22.0)
-                .px(10.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(theme.error.alpha(if theme.dark { 0.16 } else { 0.10 }))
-                .hover(theme.error.alpha(if theme.dark { 0.24 } else { 0.16 }))
-                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+            crate::ui_kit::action_chip_tx(
+                "agent-inline-revert-all",
+                crate::i18n::tr("review.inline_revert_all"),
+                crate::ui_kit::Tone::Danger,
+                false,
+                false,
+                theme,
+                move |s: &mut WorkbenchState, _tx| {
                     let _ = crate::workbench_host::inline_review_revert_all(s);
-                })
-                .child(
-                    text(revert_all_label)
-                        .font(TextStyle::new(11.5, 520.0).lh(14.0))
-                        .color(theme.error)
-                        .a11y_hidden(),
-                ),
+                },
+            )
+            .preserve_focus_on_press(true),
         )
         .child(
-            row()
-                .key("agent-inline-keep-all")
-                .role("button")
-                .label(keep_all_label.clone())
-                .focusable(true)
-                .preserve_focus_on_press(true)
-                .h(22.0)
-                .px(10.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(theme.accent)
-                .hover(theme.accent.alpha(0.88))
-                .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+            crate::ui_kit::action_chip_tx(
+                "agent-inline-keep-all",
+                crate::i18n::tr("review.inline_keep_all"),
+                crate::ui_kit::Tone::Primary,
+                true,
+                false,
+                theme,
+                move |s: &mut WorkbenchState, _tx| {
                     crate::workbench_host::inline_review_keep_all(s);
-                })
-                .child(
-                    text(keep_all_label)
-                        .font(TextStyle::new(11.5, 560.0).lh(14.0))
-                        .color(theme.kit().c.text_contrast)
-                        .a11y_hidden(),
-                ),
+                },
+            )
+            .h(22.0)
+            .preserve_focus_on_press(true),
         );
 
     row()
@@ -935,56 +856,54 @@ pub(super) fn projection_button(
     let active = policy == current;
     let is_reading = policy.is_read_only();
     let wkey = window_key.to_owned();
-    let mut btn = row()
-        .key(key)
-        .role("button")
-        .label(if active {
+    let mut btn = crate::ui_kit::button_base(
+        key,
+        if active {
             format!("{label}, selected")
         } else {
             format!("Show {label}")
-        })
-        .checked(active)
-        .focusable(true)
-        .preserve_focus_on_press(true)
-        .h(22.0)
-        .px(if is_reading { 7.5 } else { 8.0 })
-        .gap(3.5)
-        .center()
-        .radius(5.0)
-        .cursor(Cursor::Pointer)
-        .fill(if active {
-            if is_reading {
-                theme.accent.alpha(if theme.dark { 0.18 } else { 0.12 })
-            } else {
-                theme.raised
-            }
+        },
+        theme,
+    )
+    .checked(active)
+    .preserve_focus_on_press(true)
+    .h(22.0)
+    .px(if is_reading { 7.5 } else { 8.0 })
+    .gap(3.5)
+    .center()
+    .radius(5.0)
+    .fill(if active {
+        if is_reading {
+            theme.accent.alpha(if theme.dark { 0.18 } else { 0.12 })
         } else {
-            Color::TRANSPARENT
-        })
-        .hover(if active {
-            if is_reading {
-                theme.accent.alpha(if theme.dark { 0.22 } else { 0.16 })
-            } else {
-                theme.raised
-            }
+            theme.raised
+        }
+    } else {
+        Color::TRANSPARENT
+    })
+    .hover(if active {
+        if is_reading {
+            theme.accent.alpha(if theme.dark { 0.22 } else { 0.16 })
         } else {
-            theme.hover
-        })
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |state: &mut WorkbenchState, tx| {
-            let key = WorkbenchState::event_key(tx).to_owned();
-            if let Some(slot) = pane_slot
-                && let Some(w) = state.windows.get_mut(&wkey)
-                && w.sub.dock.active_pane != slot
-            {
-                w.sub.dock.active_pane = slot;
-                crate::workbench_host::sync_active_surface_from_dock(w);
-            }
-            state.route(&key, |state| {
-                state.set_projection(policy);
-            });
-            crate::workbench_host::mark_session_dirty(state, &key);
+            theme.raised
+        }
+    } else {
+        theme.hover
+    })
+    .on_press_tx(move |state: &mut WorkbenchState, tx| {
+        let key = WorkbenchState::event_key(tx).to_owned();
+        if let Some(slot) = pane_slot
+            && let Some(w) = state.windows.get_mut(&wkey)
+            && w.sub.dock.active_pane != slot
+        {
+            w.sub.dock.active_pane = slot;
+            crate::workbench_host::sync_active_surface_from_dock(w);
+        }
+        state.route(&key, |state| {
+            state.set_projection(policy);
         });
+        crate::workbench_host::mark_session_dirty(state, &key);
+    });
     if is_reading {
         btn = btn.child(
             rune::icon(&rune_kit::glyphs::EYE, 11.5)
@@ -994,11 +913,7 @@ pub(super) fn projection_button(
     }
     btn = btn.child(
         text(label)
-            .font(if active {
-                TextStyle::new(12.0, 520.0).lh(16.0)
-            } else {
-                TextStyle::new(12.0, 420.0).lh(16.0)
-            })
+            .font(if active { theme.label_sm } else { theme.detail })
             .color(if active {
                 if is_reading { theme.accent } else { theme.ink }
             } else {

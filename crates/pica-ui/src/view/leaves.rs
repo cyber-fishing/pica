@@ -770,7 +770,7 @@ pub(super) fn leaf_element(
             .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.4))
             .child(
                 text(lang_label.to_owned())
-                    .font(TextStyle::new(11.0, 520.0).lh(14.0).mono())
+                    .font(theme.mono_sm)
                     .color(theme.muted),
             );
         if content_line_count >= 10 {
@@ -789,38 +789,40 @@ pub(super) fn leaf_element(
             } else {
                 crate::i18n::tr("editor.copy_code")
             };
-            let copy_btn = row()
-                .key(format!("{key_prefix}code-copy-btn-b{block_index}"))
-                .role("button")
-                .label(copy_label.clone())
-                .focusable(true)
-                .preserve_focus_on_press(true)
-                .h(20.0)
-                .px(7.0)
-                .items_center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(if is_copied {
-                    theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
-                } else {
-                    Color::TRANSPARENT
-                })
-                .hover(theme.hover)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                    tx.copy(copy_body.clone());
-                    let until = tx.clock() + 1.6;
-                    let wkey = WorkbenchState::event_key(tx).to_owned();
-                    if let Some(w) = s.windows.get_mut(&wkey) {
-                        w.copied_code_block = Some((doc_id, block_index, until));
-                    }
-                    tx.wake_at(until);
-                })
-                .child(
-                    text(copy_label)
-                        .font(TextStyle::new(10.5, if is_copied { 580.0 } else { 460.0 }).lh(14.0))
-                        .color(if is_copied { theme.accent } else { theme.muted })
-                        .a11y_hidden(),
-                );
+            let copy_btn = button_base(
+                format!("{key_prefix}code-copy-btn-b{block_index}"),
+                copy_label.clone(),
+                theme,
+            )
+            .preserve_focus_on_press(true)
+            .h(20.0)
+            .px(7.0)
+            .items_center()
+            .radius(4.0)
+            .fill(if is_copied {
+                theme.accent.alpha(if theme.dark { 0.22 } else { 0.14 })
+            } else {
+                Color::TRANSPARENT
+            })
+            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                tx.copy(copy_body.clone());
+                let until = tx.clock() + 1.6;
+                let wkey = WorkbenchState::event_key(tx).to_owned();
+                if let Some(w) = s.windows.get_mut(&wkey) {
+                    w.copied_code_block = Some((doc_id, block_index, until));
+                }
+                tx.wake_at(until);
+            })
+            .child(
+                text(copy_label)
+                    .font(if is_copied {
+                        theme.caption_strong
+                    } else {
+                        theme.micro
+                    })
+                    .color(if is_copied { theme.accent } else { theme.muted })
+                    .a11y_hidden(),
+            );
             header = header.child(copy_btn);
         }
         card = card.child(header);
@@ -869,7 +871,7 @@ pub(super) fn leaf_element(
             .border(1.0, badge_border)
             .child(
                 text(level_label)
-                    .font(TextStyle::new(9.5, 620.0).lh(12.0).mono())
+                    .font(theme.mono_xs)
                     .color(badge_ink)
                     .a11y_hidden(),
             );
@@ -1002,10 +1004,7 @@ pub(super) fn leaf_element(
             let wkey_cb = wkey.to_owned();
             let sev_color = severity_color(severity, theme);
             diag_row = diag_row.child(
-                row()
-                    .key(anchor)
-                    .role("button")
-                    .label(format!("{code}: {msg}"))
+                button_base(anchor, format!("{code}: {msg}"), theme)
                     .max_w(440.0)
                     .min_w(0.0)
                     .gap(6.0)
@@ -1014,7 +1013,6 @@ pub(super) fn leaf_element(
                     .radius(4.0)
                     .items_center()
                     .fill(sev_color.alpha(if theme.dark { 0.13 } else { 0.08 }))
-                    .cursor(Cursor::Pointer)
                     .hover_fill(sev_color.alpha(if theme.dark { 0.22 } else { 0.15 }))
                     .on_press_tx(move |s: &mut WorkbenchState, _| {
                         if let Some(w) = s.windows.get_mut(&wkey_cb) {
@@ -1029,7 +1027,7 @@ pub(super) fn leaf_element(
                     .child(diagnostic_squiggle(14.0, severity, theme).shrink_by(0.0))
                     .child(
                         text(msg.clone())
-                            .font(TextStyle::new(11.0, 480.0).lh(14.0))
+                            .font(theme.caption)
                             .color(sev_color)
                             .truncate()
                             .min_w(0.0)

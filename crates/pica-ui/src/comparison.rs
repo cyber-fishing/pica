@@ -1,21 +1,27 @@
 //! Read-only Disk Conflict & Crash Recovery comparison dialog powered by
-//! `rune_kit::diff::DiffView` (Myers word-level Unified / Split diff) with
-//! 3,500-character page chunking so giant single-line files never freeze the UI.
+//! [`crate::diff_ui::VirtualDiffState`] (`similar` + `El::virtual_rows`, 100% `Send`)
+//! with 3,500-character chunking for giant single-line files and off-thread
+//! [`crate::diff_ui::BackgroundDiffWorker`] dispatch for very large documents.
 //!
 //! Destructive resolutions (`KeepMine`, `ReloadDisk`, `SaveCopy`) are strictly
 //! pinned to the exact `(DocumentId, Revision)` captured when opened.
 
 use pica_buffer::Revision;
 use pica_workspace::DocumentId;
-use rune::{El, Tx, col, el, row, text};
-use rune_kit::diff::{DiffMode, DiffState, DiffView, FileDiff};
-use rune_kit::{Button, ButtonVariant, Dialog, SegmentedControl};
+use rune::{El, Tx, Waker, col, el, row, text};
+use rune_kit::{Button, ButtonVariant};
 
+use crate::diff_ui::{
+    DiffLayoutMode, VirtualDiffFile, VirtualDiffState, diff_mode_toggle, virtual_diff_view,
+};
 use crate::i18n::tr;
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::mount_dialog;
 
-/// Maximum UTF-8 characters per comparison page (matches GPUI).
+/// Maximum UTF-8 characters per comparison page for pathological single-line files.
 pub(crate) const PAGE_CHAR_LIMIT: usize = 3_500;
+/// Multi-line payloads above this byte threshold compute off-thread via `BackgroundDiffWorker`.
+const ASYNC_DIFF_THRESHOLD_BYTES: usize = 128 * 1024;
 
 /// Origin of a comparison dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,14 +55,14 @@ pub(crate) enum ComparisonResolution {
     Dismiss,
 }
 
-/// Stateful read-only comparison dialog hosting a paged `rune_kit::diff::DiffState`.
+/// Stateful read-only comparison dialog hosting a virtualized [`VirtualDiffState`].
 pub(crate) struct ComparisonDialog {
     open: bool,
     kind: Option<ComparisonKind>,
     path_label: String,
-    pages: Vec<FileDiff>,
+    pages: Vec<VirtualDiffFile>,
     page: usize,
-    diff_state: DiffState,
+    diff_state: VirtualDiffState,
 }
 
 impl Default for ComparisonDialog {
@@ -75,8 +81,18 @@ impl ComparisonDialog {
             path_label: String::new(),
             pages: Vec::new(),
             page: 0,
-            diff_state: DiffState::new(Vec::new()),
+            diff_state: VirtualDiffState::default(),
         }
+    }
+
+    /// Attaches the UI runtime waker for background diff jobs.
+    pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.diff_state.set_waker(waker);
+    }
+
+    /// Polls for any completed background diff update.
+    pub(crate) fn poll(&mut self) -> bool {
+        self.diff_state.poll_background()
     }
 
     /// Whether the dialog is open.
@@ -85,9 +101,7 @@ impl ComparisonDialog {
         self.open
     }
 
-    /// Opens the comparison dialog comparing `disk_text` (Old) vs `mine_text` (New),
-    /// computing an aligned full-document diff first and paginating aligned hunks/lines
-    /// so line insertions on Page 1 never desynchronize Page 2+.
+    /// Opens the comparison dialog comparing `disk_text` (Old) vs `mine_text` (New).
     pub(crate) fn open(
         &mut self,
         kind: ComparisonKind,
@@ -98,9 +112,38 @@ impl ComparisonDialog {
         self.open = true;
         self.kind = Some(kind);
         self.path_label = path_label;
-        self.pages = build_aligned_diff_pages(&self.path_label, disk_text, mine_text);
         self.page = 0;
-        self.rebuild_page_diff();
+
+        if has_pathological_single_line(disk_text) || has_pathological_single_line(mine_text) {
+            let disk_chunks = chunk_chars(disk_text, PAGE_CHAR_LIMIT);
+            let mine_chunks = chunk_chars(mine_text, PAGE_CHAR_LIMIT);
+            let count = disk_chunks.len().max(mine_chunks.len()).max(1);
+            self.pages = (0..count)
+                .map(|i| {
+                    let old = disk_chunks.get(i).map_or("", String::as_str);
+                    let new = mine_chunks.get(i).map_or("", String::as_str);
+                    VirtualDiffFile::from_texts(&self.path_label, old, new, 3)
+                })
+                .collect();
+            self.rebuild_page_diff();
+        } else if disk_text.len() + mine_text.len() >= ASYNC_DIFF_THRESHOLD_BYTES {
+            self.pages.clear();
+            self.diff_state.set_files(Vec::new());
+            self.diff_state.request_background(
+                self.path_label.clone(),
+                disk_text.to_owned(),
+                mine_text.to_owned(),
+                3,
+            );
+        } else {
+            self.pages = vec![VirtualDiffFile::from_texts(
+                &self.path_label,
+                disk_text,
+                mine_text,
+                3,
+            )];
+            self.rebuild_page_diff();
+        }
     }
 
     /// Closes the dialog.
@@ -108,6 +151,7 @@ impl ComparisonDialog {
         self.open = false;
         self.kind = None;
         self.pages.clear();
+        self.diff_state.set_files(Vec::new());
     }
 
     /// Number of comparison pages.
@@ -126,111 +170,18 @@ impl ComparisonDialog {
     }
 
     /// Switches Unified vs Split diff mode.
-    pub(crate) fn set_mode(&mut self, mode: DiffMode) {
+    pub(crate) fn set_mode(&mut self, mode: DiffLayoutMode) {
         self.diff_state.set_mode(mode);
     }
 
     fn rebuild_page_diff(&mut self) {
-        let mode = self.diff_state.mode();
-        let files = self
-            .pages
-            .get(self.page)
-            .cloned()
-            .into_iter()
-            .collect::<Vec<_>>();
-        self.diff_state = DiffState::new(files);
-        self.diff_state.set_mode(mode);
+        let files = self.pages.get(self.page).cloned().into_iter().collect();
+        self.diff_state.set_files(files);
     }
 }
 
 fn has_pathological_single_line(text: &str) -> bool {
     text.lines().any(|line| line.len() > 32_768)
-}
-
-fn build_aligned_diff_pages(path_label: &str, disk_text: &str, mine_text: &str) -> Vec<FileDiff> {
-    if has_pathological_single_line(disk_text) || has_pathological_single_line(mine_text) {
-        let disk_chunks = chunk_chars(disk_text, PAGE_CHAR_LIMIT);
-        let mine_chunks = chunk_chars(mine_text, PAGE_CHAR_LIMIT);
-        let count = disk_chunks.len().max(mine_chunks.len()).max(1);
-        return (0..count)
-            .map(|i| {
-                let old = disk_chunks.get(i).map_or("", String::as_str);
-                let new = mine_chunks.get(i).map_or("", String::as_str);
-                FileDiff::from_texts(path_label, old, new)
-            })
-            .collect();
-    }
-
-    let full = FileDiff::from_texts(path_label, disk_text, mine_text);
-    if full.hunks.is_empty() {
-        return vec![full];
-    }
-
-    let mut pages: Vec<FileDiff> = Vec::new();
-    let mut cur_hunks = Vec::new();
-    let mut cur_chars = 0usize;
-
-    for hunk in &full.hunks {
-        let hunk_chars: usize = hunk.lines.iter().map(|l| l.text.chars().count() + 1).sum();
-        if !cur_hunks.is_empty() && cur_chars + hunk_chars > PAGE_CHAR_LIMIT {
-            let mut page_diff = full.clone();
-            page_diff.hunks = std::mem::take(&mut cur_hunks);
-            pages.push(page_diff);
-            cur_chars = 0;
-        }
-        if hunk_chars <= PAGE_CHAR_LIMIT * 2 || hunk.lines.len() <= 24 {
-            cur_chars += hunk_chars;
-            cur_hunks.push(hunk.clone());
-        } else {
-            // Split oversized multi-line hunk into aligned sub-hunks preserving exact line numbers.
-            let mut slice_start = 0usize;
-            while slice_start < hunk.lines.len() {
-                let mut acc = 0usize;
-                let mut end = slice_start;
-                while end < hunk.lines.len() && (end == slice_start || acc < PAGE_CHAR_LIMIT) {
-                    acc += hunk.lines[end].text.chars().count() + 1;
-                    end += 1;
-                }
-                let sub_lines = hunk.lines[slice_start..end].to_vec();
-                let old_start = sub_lines
-                    .iter()
-                    .find_map(|l| l.old)
-                    .unwrap_or(hunk.old_start);
-                let new_start = sub_lines
-                    .iter()
-                    .find_map(|l| l.new)
-                    .unwrap_or(hunk.new_start);
-                let old_count = sub_lines.iter().filter(|l| l.old.is_some()).count() as u32;
-                let new_count = sub_lines.iter().filter(|l| l.new.is_some()).count() as u32;
-                let mut sub = hunk.clone();
-                sub.old_start = old_start;
-                sub.old_count = old_count;
-                sub.new_start = new_start;
-                sub.new_count = new_count;
-                sub.lines = sub_lines;
-
-                if !cur_hunks.is_empty() && cur_chars + acc > PAGE_CHAR_LIMIT {
-                    let mut page_diff = full.clone();
-                    page_diff.hunks = std::mem::take(&mut cur_hunks);
-                    pages.push(page_diff);
-                    cur_chars = 0;
-                }
-                cur_chars += acc;
-                cur_hunks.push(sub);
-                slice_start = end;
-            }
-        }
-    }
-    if !cur_hunks.is_empty() {
-        let mut page_diff = full;
-        page_diff.hunks = cur_hunks;
-        pages.push(page_diff);
-    }
-    if pages.is_empty() {
-        vec![FileDiff::from_texts(path_label, "", "")]
-    } else {
-        pages
-    }
 }
 
 /// Splits `text` into bounded character chunks on UTF-8 boundaries, preferring
@@ -266,9 +217,9 @@ pub(crate) fn chunk_chars(text: &str, limit: usize) -> Vec<String> {
     chunks
 }
 
-/// Mounts the comparison [`Dialog`] into `overlays` when open.
+/// Mounts the comparison dialog into `overlays` when open.
 pub(crate) fn view<S: 'static>(
-    state: &S,
+    _state: &S,
     dialog: &ComparisonDialog,
     theme: WorkbenchTheme,
     overlays: &mut Vec<El>,
@@ -288,10 +239,8 @@ pub(crate) fn view<S: 'static>(
         ComparisonKind::CrashRecovery { .. } => tr("status.notice_kind_recovery"),
     };
 
-    let mode_idx = usize::from(dialog.diff_state.mode() == DiffMode::Split);
-    let mode_mut = get_mut.clone();
-    let prev_mut = get_mut.clone();
-    let next_mut = get_mut.clone();
+    let (mode_mut, prev_mut, next_mut, close_mut) =
+        (get_mut.clone(), get_mut.clone(), get_mut.clone(), get_mut);
     let page = dialog.page;
     let total_pages = dialog.page_count();
 
@@ -306,21 +255,12 @@ pub(crate) fn view<S: 'static>(
                 .color(theme.ink)
                 .truncate(),
         )
-        .child(
-            SegmentedControl::new(
-                &[tr("comparison.mode_unified"), tr("comparison.mode_split")],
-                Some(mode_idx),
-            )
-            .fit()
-            .on_pick(move |s: &mut S, pick, _tx| {
-                mode_mut(s).set_mode(if pick == 1 {
-                    DiffMode::Split
-                } else {
-                    DiffMode::Unified
-                });
-            })
-            .build(&kit),
-        );
+        .child(diff_mode_toggle(
+            "comparison-diff-mode",
+            dialog.diff_state.mode(),
+            &kit,
+            move |s: &mut S, mode, _tx| mode_mut(s).set_mode(mode),
+        ));
 
     if total_pages > 1 {
         toolbar = toolbar.child(
@@ -353,32 +293,30 @@ pub(crate) fn view<S: 'static>(
         );
     }
 
-    let diff_get = get;
-    let diff_mut = get_mut.clone();
-    let close_mut = get_mut;
-    let diff_el = DiffView::new(
-        move |s: &S| &diff_get(s).diff_state,
-        move |s: &mut S| &mut diff_mut(s).diff_state,
-    )
-    .key("comparison-diff-view")
-    .header_height(0.0)
-    .look(theme.diff_look())
-    .code_font(theme.source)
-    .build(state, &kit)
-    .w_full()
-    .h(420.0);
+    let diff_el = col()
+        .key("comparison-diff-view")
+        .w_full()
+        .h(420.0)
+        .radius(6.0)
+        .border(1.0, theme.rule)
+        .clip_rounded(6.0)
+        .child(virtual_diff_view(
+            "comparison-diff-scroll",
+            "comparison-diff-rows",
+            &dialog.diff_state,
+            theme,
+            &kit,
+            move |s: &S| &get(s).diff_state,
+            None,
+        ));
 
     let (reload_label, mine_label) = match &kind {
         ComparisonKind::DiskConflict { .. } => (tr("shell.load_disk"), tr("git.keep_local")),
         ComparisonKind::CrashRecovery { .. } => (tr("shell.discard"), tr("shell.restore")),
     };
 
-    let k_reload = kind.clone();
-    let k_copy = kind.clone();
-    let k_mine = kind;
-    let r_reload = on_resolve.clone();
-    let r_copy = on_resolve.clone();
-    let r_mine = on_resolve;
+    let (k_reload, k_copy, k_mine) = (kind.clone(), kind.clone(), kind);
+    let (r_reload, r_copy, r_mine) = (on_resolve.clone(), on_resolve.clone(), on_resolve);
 
     let footer = row()
         .w_full()
@@ -418,33 +356,32 @@ pub(crate) fn view<S: 'static>(
                 ),
         );
 
-    Dialog::new(
+    mount_dialog(
         "comparison-dialog",
-        crate::text_bounds::soft_break_unbreakable(&title),
-    )
-    .open(true)
-    .width(820.0)
-    .child(
+        &title,
+        None,
+        820.0,
+        None,
         col()
             .w_full()
             .gap(10.0)
             .child(toolbar)
             .child(el().w_full().h(1.0).fill(theme.rule))
             .child(diff_el),
-    )
-    .footer(footer)
-    .on_close(move |s: &mut S| {
-        close_mut(s).close();
-    })
-    .build(&kit, overlays);
+        footer,
+        move |s: &mut S| close_mut(s).close(),
+        &kit,
+        overlays,
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diff_ui::{LineDiffKind, VirtualDiffRow};
 
     #[test]
-    fn chunks_giant_single_line_files_and_builds_myers_diff() {
+    fn chunks_giant_single_line_files_and_builds_virtual_diff() {
         let giant = "你".repeat(PAGE_CHAR_LIMIT * 2 + 123);
         let chunks = chunk_chars(&giant, PAGE_CHAR_LIMIT);
         assert_eq!(chunks.len(), 3);
@@ -461,11 +398,11 @@ mod tests {
         );
         assert!(dlg.is_open());
         assert_eq!(dlg.page_count(), 1);
-        dlg.set_mode(DiffMode::Split);
-        assert_eq!(dlg.diff_state.mode(), DiffMode::Split);
+        dlg.set_mode(DiffLayoutMode::Split);
+        assert_eq!(dlg.diff_state.mode(), DiffLayoutMode::Split);
 
-        // Multi-page aligned diff: inserting 40 lines at the top of a large file
-        // must keep tail edits aligned instead of fabricating bogus diffs on page 2.
+        // Large aligned diff: inserting 40 lines at the top of a file must keep
+        // tail edits aligned without fabricating bogus diffs in the shared middle.
         let shared_middle: String = (0..250)
             .map(|i| format!("unchanged shared paragraph line number {i:04}\n"))
             .collect();
@@ -482,17 +419,17 @@ mod tests {
             &disk_large,
             &mine_large,
         );
-        let last_hunk = dlg
-            .pages
-            .last()
-            .and_then(|p| p.hunks.last())
-            .expect("tail hunk");
+        let file = dlg.pages.last().expect("diff file");
         assert!(
-            last_hunk
-                .lines
-                .iter()
-                .any(|l| l.text.contains("tail: new value")),
-            "last aligned hunk must isolate the true tail edit"
+            file.rows().iter().any(|r| matches!(
+                r,
+                VirtualDiffRow::Line {
+                    kind: LineDiffKind::Insert,
+                    text,
+                    ..
+                } if text.contains("tail: new value")
+            )),
+            "aligned virtual diff must isolate the true tail edit"
         );
     }
 }

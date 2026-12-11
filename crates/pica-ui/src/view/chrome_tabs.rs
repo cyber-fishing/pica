@@ -443,6 +443,27 @@ pub(crate) fn outline_section(
 /// line up at the exact same horizontal coordinate for rapid consecutive closing.
 pub(super) const TAB_ITEM_WIDTH: f32 = 158.0;
 
+fn tab_close_button(
+    key: String,
+    label: String,
+    icon_color: Color,
+    theme: WorkbenchTheme,
+    on_press: impl Fn(&mut WorkbenchState, &mut rune::Tx) + 'static,
+) -> El {
+    button_base(key, label, theme)
+        .size(18.0, 18.0)
+        .shrink_by(0.0)
+        .center()
+        .radius(4.0)
+        .press(theme.hover)
+        .on_press_tx(on_press)
+        .child(
+            rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
+                .color(icon_color)
+                .a11y_hidden(),
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tab_view(
     state: &WindowView<'_>,
@@ -464,19 +485,12 @@ pub(super) fn tab_view(
     let tc = theme.tab_chrome(active);
     let title_font = theme.tab_label_font(active, is_preview);
     let k_ctx = window_key.to_owned();
-    let close_btn = row()
-        .key(close_key(id))
-        .role("button")
-        .label(format!("Close {path}"))
-        .focusable(true)
-        .size(18.0, 18.0)
-        .shrink_by(0.0)
-        .center()
-        .radius(4.0)
-        .hover(theme.hover)
-        .press(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
-        .on_press_tx(move |state: &mut WorkbenchState, tx| {
+    let close_btn = tab_close_button(
+        close_key(id),
+        format!("Close {path}"),
+        tc.close_icon,
+        theme,
+        move |state, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
             let _ = crate::workbench_host::request_dirty_guarded_action(
                 state,
@@ -484,12 +498,8 @@ pub(super) fn tab_view(
                 crate::workbench_host::PendingDirtyAction::CloseDocument(id),
                 tx,
             );
-        })
-        .child(
-            rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
-                .color(tc.close_icon)
-                .a11y_hidden(),
-        );
+        },
+    );
     let tab = row()
         .key(tab_key(id))
         .role("tab")
@@ -626,25 +636,15 @@ pub(super) fn surface_tab_view(
         .on_middle_press(move |s: &mut WorkbenchState, tx| {
             crate::workbench_host::close_pane_tab_guarded(s, &k_mid, slot, &tab_mid, tx);
         })
-        .child(
-            row()
-                .role("button")
-                .label("Close tab")
-                .focusable(true)
-                .size(18.0, 18.0)
-                .shrink_by(0.0)
-                .center()
-                .radius(4.0)
-                .hover(theme.hover)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                    crate::workbench_host::close_pane_tab_guarded(s, &k_cls, slot, &tab_cls, tx);
-                })
-                .child(
-                    rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
-                        .color(tc.close_icon)
-                        .a11y_hidden(),
-                ),
-        )
+        .child(tab_close_button(
+            format!("close-surface-tab-{}", tab.tab_key()),
+            "Close tab".to_owned(),
+            tc.close_icon,
+            theme,
+            move |s, tx| {
+                crate::workbench_host::close_pane_tab_guarded(s, &k_cls, slot, &tab_cls, tx);
+            },
+        ))
         .child(
             row()
                 .role("tab")

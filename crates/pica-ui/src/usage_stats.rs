@@ -27,12 +27,13 @@ use pica_workspace::{
     finalize_collected_originals_with_protected, gc_media_vault, plan_media_collection,
     prune_empty_dirs, scan_empty_dirs, scan_media_vault,
 };
-use rune::{Cursor, El, Icon, TextStyle, Waker, col, el, icon, row, text};
+use rune::{El, Icon, Waker, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Spinner};
 use serde::{Deserialize, Serialize};
 
-use crate::i18n::{text as i18n_text, tr};
+use crate::i18n::{tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::{button_base, card, section_header, stat_pill, sunken_card};
 
 /// Standard editorial reading speed in CJK/mixed words per minute.
 pub(crate) const WORDS_PER_MINUTE: u64 = 300;
@@ -1104,31 +1105,15 @@ pub(crate) fn format_word_volume(words: u64) -> String {
     if crate::i18n::current_locale() == crate::i18n::SIMPLIFIED_CHINESE {
         if words >= 10_000 {
             let wan = words as f64 / 10_000.0;
-            i18n_text(
-                "stats.words_wan",
-                &[("n".to_owned(), format!("{wan:.2}"))],
-                &format!("{wan:.2} 万字"),
-            )
+            tr_fmt!("stats.words_wan", n => format!("{wan:.2}"))
         } else {
-            i18n_text(
-                "stats.words_exact",
-                &[("n".to_owned(), format_grouped(words))],
-                &format!("{} 字", format_grouped(words)),
-            )
+            tr_fmt!("stats.words_exact", n => format_grouped(words))
         }
     } else if words >= 10_000 {
         let k = words as f64 / 1_000.0;
-        i18n_text(
-            "stats.words_wan",
-            &[("n".to_owned(), format!("{k:.1}"))],
-            &format!("{k:.1}k words"),
-        )
+        tr_fmt!("stats.words_wan", n => format!("{k:.1}"))
     } else {
-        i18n_text(
-            "stats.words_exact",
-            &[("n".to_owned(), format_grouped(words))],
-            &format!("{} words", format_grouped(words)),
-        )
+        tr_fmt!("stats.words_exact", n => format_grouped(words))
     }
 }
 
@@ -1147,26 +1132,11 @@ pub(crate) fn format_duration_human(seconds: u64) -> String {
     let hours = total_mins / 60;
     let mins = total_mins % 60;
     if hours == 0 {
-        i18n_text(
-            "stats.duration_mins",
-            &[("m".to_owned(), mins.to_string())],
-            &format!("{mins}m"),
-        )
+        tr_fmt!("stats.duration_mins", m => mins)
     } else if mins == 0 {
-        i18n_text(
-            "stats.duration_hours",
-            &[("h".to_owned(), hours.to_string())],
-            &format!("{hours}h"),
-        )
+        tr_fmt!("stats.duration_hours", h => hours)
     } else {
-        i18n_text(
-            "stats.duration_hours_mins",
-            &[
-                ("h".to_owned(), hours.to_string()),
-                ("m".to_owned(), mins.to_string()),
-            ],
-            &format!("{hours}h {mins}m"),
-        )
+        tr_fmt!("stats.duration_hours_mins", h => hours, m => mins)
     }
 }
 
@@ -1176,32 +1146,14 @@ pub(crate) fn format_status_word_count(wc: ActiveDocWordCount, compact: bool) ->
     if let Some(sel) = wc.selected_words
         && sel > 0
     {
-        return i18n_text(
-            "status.word_count_selected",
-            &[
-                ("selected".to_owned(), format_grouped(sel as u64)),
-                ("total".to_owned(), format_grouped(wc.total.words as u64)),
-            ],
-            &format!("{sel} / {} words", wc.total.words),
-        );
+        return tr_fmt!("status.word_count_selected", selected => format_grouped(sel as u64), total => format_grouped(wc.total.words as u64));
     }
     let words_str = format_grouped(wc.total.words as u64);
     if compact || wc.total.words == 0 {
-        return i18n_text(
-            "status.word_count_short",
-            &[("count".to_owned(), words_str)],
-            &format!("{} words", wc.total.words),
-        );
+        return tr_fmt!("status.word_count_short", count => words_str);
     }
     let read_str = format_duration_human(wc.total.reading_seconds);
-    i18n_text(
-        "status.word_count_with_read",
-        &[
-            ("count".to_owned(), words_str),
-            ("read".to_owned(), read_str),
-        ],
-        &format!("{} words", wc.total.words),
-    )
+    tr_fmt!("status.word_count_with_read", count => words_str, read => read_str)
 }
 
 // -----------------------------------------------------------------------------
@@ -1260,7 +1212,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
                         .child(icon(&ICON_STATS, 15.0).color(theme.accent))
                         .child(
                             text(tr("stats.section_title"))
-                                .font(TextStyle::new(15.0, 620.0).lh(20.0))
+                                .font(theme.heading_md)
                                 .color(theme.ink),
                         ),
                 )
@@ -1283,22 +1235,8 @@ pub(crate) fn statistics_section_view<S: 'static>(
     let kpi_lines = metric_card(
         "stats-kpi-lines",
         tr("stats.kpi_lines_title"),
-        i18n_text(
-            "stats.lines_value",
-            &[(
-                "n".to_owned(),
-                format_grouped(snap.lifetime_lines_processed),
-            )],
-            &format!("{} lines", format_grouped(snap.lifetime_lines_processed)),
-        ),
-        i18n_text(
-            "stats.kpi_lines_sub",
-            &[
-                ("ws_lines".to_owned(), format_grouped(ws_lines)),
-                ("files".to_owned(), format_grouped(ws_md_files as u64)),
-            ],
-            &format!("{ws_lines} workspace lines · {ws_md_files} notes"),
-        ),
+        tr_fmt!("stats.lines_value", n => format_grouped(snap.lifetime_lines_processed)),
+        tr_fmt!("stats.kpi_lines_sub", ws_lines => format_grouped(ws_lines), files => format_grouped(ws_md_files as u64)),
         theme,
     );
 
@@ -1306,17 +1244,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
         "stats-kpi-words",
         tr("stats.kpi_words_title"),
         format_word_volume(ws_words),
-        i18n_text(
-            "stats.kpi_words_sub",
-            &[
-                ("read".to_owned(), format_duration_human(ws_read)),
-                (
-                    "lifetime".to_owned(),
-                    format_word_volume(snap.lifetime_words_processed),
-                ),
-            ],
-            &format!("~{} read", format_duration_human(ws_read)),
-        ),
+        tr_fmt!("stats.kpi_words_sub", read => format_duration_human(ws_read), lifetime => format_word_volume(snap.lifetime_words_processed)),
         theme,
     );
 
@@ -1324,18 +1252,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
         "stats-kpi-usage",
         tr("stats.kpi_usage_title"),
         format_duration_human(snap.total_active_seconds),
-        i18n_text(
-            "stats.kpi_usage_sub",
-            &[
-                ("freq".to_owned(), format!("{:.1}", snap.avg_opens_per_day)),
-                ("opens".to_owned(), format_grouped(snap.total_opens)),
-                ("days".to_owned(), snap.active_days.to_string()),
-            ],
-            &format!(
-                "{:.1}/day · {} opens",
-                snap.avg_opens_per_day, snap.total_opens
-            ),
-        ),
+        tr_fmt!("stats.kpi_usage_sub", freq => format!("{:.1}", snap.avg_opens_per_day), opens => format_grouped(snap.total_opens), days => snap.active_days),
         theme,
     );
 
@@ -1346,20 +1263,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
         ws.map_or_else(
             || tr("stats.scanning"),
             |w| {
-                i18n_text(
-                    "stats.kpi_size_sub",
-                    &[
-                        ("md".to_owned(), format_bytes(w.markdown_bytes)),
-                        ("media".to_owned(), format_bytes(w.media_bytes())),
-                        ("git".to_owned(), format_bytes(w.git_bytes)),
-                    ],
-                    &format!(
-                        "MD {} · Media {} · .git {}",
-                        format_bytes(w.markdown_bytes),
-                        format_bytes(w.media_bytes()),
-                        format_bytes(w.git_bytes),
-                    ),
-                )
+                tr_fmt!("stats.kpi_size_sub", md => format_bytes(w.markdown_bytes), media => format_bytes(w.media_bytes()), git => format_bytes(w.git_bytes))
             },
         ),
         theme,
@@ -1432,61 +1336,60 @@ pub(crate) fn statistics_section_view<S: 'static>(
     // Current Active Document Breakdown (if open)
     if let (Some(doc_name), Some(doc_stats)) = (&snap.active_doc_name, snap.active_doc_stats) {
         content = content.child(
-            col()
+            sunken_card(theme)
                 .key("stats-active-doc-card")
-                .w_full()
-                .min_w(0.0)
                 .px(14.0)
                 .py(12.0)
                 .gap(8.0)
                 .radius(8.0)
-                .fill(theme.sunken)
-                .border(1.0, theme.rule.alpha(0.75))
-                .child(
-                    row()
-                        .w_full()
-                        .min_w(0.0)
-                        .items_center()
-                        .justify_between()
-                        .gap(8.0)
-                        .child(
-                            text(tr("stats.active_doc_title"))
-                                .font(TextStyle::new(12.0, 600.0).lh(16.0))
-                                .color(theme.ink),
-                        )
-                        .child(
-                            text(doc_name.clone())
-                                .min_w(0.0)
-                                .font(TextStyle::new(11.5, 420.0).lh(15.0).mono())
-                                .color(theme.muted)
-                                .truncate(),
-                        ),
-                )
+                .child(section_header(
+                    tr("stats.active_doc_title"),
+                    Some(
+                        text(doc_name.clone())
+                            .min_w(0.0)
+                            .font(theme.mono_sm)
+                            .color(theme.muted)
+                            .truncate(),
+                    ),
+                    theme,
+                ))
                 .child(
                     row()
                         .w_full()
                         .min_w(0.0)
                         .gap(10.0)
-                        .child(inline_stat_pill(
-                            tr("stats.doc_words"),
-                            format_grouped(doc_stats.words as u64),
-                            theme,
-                        ))
-                        .child(inline_stat_pill(
-                            tr("stats.doc_chars"),
-                            format_grouped(doc_stats.chars_no_ws as u64),
-                            theme,
-                        ))
-                        .child(inline_stat_pill(
-                            tr("stats.doc_lines"),
-                            format_grouped(doc_stats.lines as u64),
-                            theme,
-                        ))
-                        .child(inline_stat_pill(
-                            tr("stats.doc_reading"),
-                            format_duration_human(doc_stats.reading_seconds),
-                            theme,
-                        )),
+                        .child(
+                            stat_pill(
+                                tr("stats.doc_words"),
+                                format_grouped(doc_stats.words as u64),
+                                theme,
+                            )
+                            .grow(1.0),
+                        )
+                        .child(
+                            stat_pill(
+                                tr("stats.doc_chars"),
+                                format_grouped(doc_stats.chars_no_ws as u64),
+                                theme,
+                            )
+                            .grow(1.0),
+                        )
+                        .child(
+                            stat_pill(
+                                tr("stats.doc_lines"),
+                                format_grouped(doc_stats.lines as u64),
+                                theme,
+                            )
+                            .grow(1.0),
+                        )
+                        .child(
+                            stat_pill(
+                                tr("stats.doc_reading"),
+                                format_duration_human(doc_stats.reading_seconds),
+                                theme,
+                            )
+                            .grow(1.0),
+                        ),
                 ),
         );
     }
@@ -1511,16 +1414,12 @@ pub(crate) fn statistics_section_view<S: 'static>(
         }
     }
 
-    col()
+    card(theme)
         .key("settings-card-statistics")
-        .w_full()
-        .min_w(0.0)
         .max_w(720.0)
         .px(20.0)
         .py(16.0)
         .radius(10.0)
-        .fill(theme.paper)
-        .border(1.0, theme.rule)
         .child(content)
 }
 
@@ -1531,25 +1430,22 @@ fn metric_card(
     subtitle: String,
     theme: WorkbenchTheme,
 ) -> El {
-    col()
+    sunken_card(theme)
         .key(key)
         .grow(1.0)
-        .min_w(0.0)
         .px(14.0)
         .py(12.0)
         .gap(5.0)
         .radius(8.0)
-        .fill(theme.sunken)
-        .border(1.0, theme.rule.alpha(0.75))
         .child(
             text(title)
-                .font(TextStyle::new(11.5, 500.0).lh(15.0))
+                .font(theme.caption)
                 .color(theme.muted)
                 .truncate(),
         )
         .child(
             text(value)
-                .font(TextStyle::new(20.0, 640.0).lh(25.0).mono())
+                .font(theme.heading_md.mono())
                 .color(theme.ink)
                 .truncate(),
         )
@@ -1557,33 +1453,9 @@ fn metric_card(
             text(subtitle)
                 .w_full()
                 .min_w(0.0)
-                .font(TextStyle::new(11.0, 420.0).lh(15.0))
+                .font(theme.caption)
                 .color(theme.muted)
                 .wrap_anywhere(),
-        )
-}
-
-fn inline_stat_pill(label: String, value: String, theme: WorkbenchTheme) -> El {
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .px(10.0)
-        .py(7.0)
-        .gap(2.0)
-        .radius(6.0)
-        .fill(theme.paper)
-        .border(1.0, theme.rule.alpha(0.55))
-        .child(
-            text(label)
-                .font(TextStyle::new(10.5, 460.0).lh(14.0))
-                .color(theme.muted)
-                .truncate(),
-        )
-        .child(
-            text(value)
-                .font(TextStyle::new(13.5, 600.0).lh(18.0).mono())
-                .color(theme.ink)
-                .truncate(),
         )
 }
 
@@ -1620,7 +1492,7 @@ fn daily_frequency_card(snap: &UsageInsightsSnapshot, theme: WorkbenchTheme) -> 
                 .gap(4.0)
                 .child(
                     text(day.opens.to_string())
-                        .font(TextStyle::new(10.0, 500.0).lh(13.0).mono())
+                        .font(theme.mono_xs)
                         .color(if day.is_today {
                             theme.accent
                         } else {
@@ -1637,93 +1509,82 @@ fn daily_frequency_card(snap: &UsageInsightsSnapshot, theme: WorkbenchTheme) -> 
                 )
                 .child(
                     text(day.label.clone())
-                        .font(
-                            TextStyle::new(10.0, if day.is_today { 600.0 } else { 420.0 })
-                                .lh(13.0)
-                                .mono(),
-                        )
+                        .font(if day.is_today {
+                            theme.caption_strong.mono()
+                        } else {
+                            theme.mono_xs
+                        })
                         .color(if day.is_today { theme.ink } else { theme.muted }),
                 ),
         );
     }
 
-    let today_summary = i18n_text(
-        "stats.today_summary",
-        &[
-            ("opens".to_owned(), snap.today_opens.to_string()),
-            (
-                "duration".to_owned(),
-                format_duration_human(snap.today_active_seconds),
-            ),
-        ],
-        &format!(
-            "Today: {} opens · {}",
-            snap.today_opens,
-            format_duration_human(snap.today_active_seconds)
-        ),
-    );
+    let today_summary = tr_fmt!("stats.today_summary", opens => snap.today_opens, duration => format_duration_human(snap.today_active_seconds));
 
-    col()
+    sunken_card(theme)
         .key("stats-frequency-card")
-        .w_full()
-        .min_w(0.0)
         .px(14.0)
         .py(12.0)
         .gap(10.0)
         .radius(8.0)
-        .fill(theme.sunken)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(tr("stats.daily_frequency_title"))
-                        .font(TextStyle::new(12.0, 600.0).lh(16.0))
-                        .color(theme.ink),
-                )
-                .child(
-                    text(today_summary)
-                        .font(TextStyle::new(11.0, 440.0).lh(15.0))
-                        .color(theme.muted)
-                        .truncate(),
-                ),
-        )
+        .child(section_header(
+            tr("stats.daily_frequency_title"),
+            Some(
+                text(today_summary)
+                    .font(theme.caption)
+                    .color(theme.muted)
+                    .truncate(),
+            ),
+            theme,
+        ))
         .child(bars)
+}
+
+fn stat_tile(
+    key: &'static str,
+    title: String,
+    count: usize,
+    detail: String,
+    detail_color: rune::Color,
+    theme: WorkbenchTheme,
+) -> El {
+    card(theme)
+        .key(key)
+        .grow(1.0)
+        .px(10.0)
+        .py(8.0)
+        .gap(2.0)
+        .radius(6.0)
+        .child(
+            text(title)
+                .font(theme.caption)
+                .color(theme.muted)
+                .truncate(),
+        )
+        .child(
+            text(format_grouped(count as u64))
+                .font(theme.heading_md.mono())
+                .color(theme.ink)
+                .truncate(),
+        )
+        .child(
+            text(detail)
+                .font(theme.mono_xs)
+                .color(detail_color)
+                .wrap_anywhere(),
+        )
 }
 
 fn media_and_storage_card(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
     let media_tile = |key: &'static str, title: String, bucket: MediaBucket| -> El {
-        col()
-            .key(key)
-            .grow(1.0)
-            .min_w(0.0)
-            .px(10.0)
-            .py(8.0)
-            .gap(2.0)
-            .radius(6.0)
-            .fill(theme.paper)
-            .border(1.0, theme.rule.alpha(0.55))
-            .child(
-                text(title)
-                    .font(TextStyle::new(11.0, 480.0).lh(14.0))
-                    .color(theme.muted)
-                    .truncate(),
-            )
-            .child(
-                text(format_grouped(bucket.count as u64))
-                    .font(TextStyle::new(15.0, 620.0).lh(20.0).mono())
-                    .color(theme.ink)
-                    .truncate(),
-            )
-            .child(
-                text(format_bytes(bucket.bytes))
-                    .font(TextStyle::new(10.5, 420.0).lh(14.0).mono())
-                    .color(theme.muted)
-                    .truncate(),
-            )
+        stat_tile(
+            key,
+            title,
+            bucket.count,
+            format_bytes(bucket.bytes),
+            theme.muted,
+            theme,
+        )
     };
 
     // Proportional storage breakdown bar (Markdown / Media / Other / .git)
@@ -1770,52 +1631,25 @@ fn media_and_storage_card(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
                 .child(el().size(7.0, 7.0).radius(3.5).fill(color))
                 .child(
                     text(format!("{label} {}", format_bytes(bytes)))
-                        .font(TextStyle::new(10.5, 440.0).lh(14.0).mono())
+                        .font(theme.mono_xs)
                         .color(theme.muted),
                 ),
         );
     }
 
-    let summary_text = i18n_text(
-        "stats.media_summary",
-        &[
-            ("count".to_owned(), format_grouped(ws.media_count() as u64)),
-            ("size".to_owned(), format_bytes(ws.media_bytes())),
-        ],
-        &format!(
-            "{} files · {}",
-            ws.media_count(),
-            format_bytes(ws.media_bytes())
-        ),
-    );
+    let summary_text = tr_fmt!("stats.media_summary", count => format_grouped(ws.media_count() as u64), size => format_bytes(ws.media_bytes()));
 
-    col()
+    sunken_card(theme)
         .key("stats-media-storage-card")
-        .w_full()
-        .min_w(0.0)
         .px(14.0)
         .py(12.0)
         .gap(10.0)
         .radius(8.0)
-        .fill(theme.sunken)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(tr("stats.media_title"))
-                        .font(TextStyle::new(12.0, 600.0).lh(16.0))
-                        .color(theme.ink),
-                )
-                .child(
-                    text(summary_text)
-                        .font(TextStyle::new(11.0, 440.0).lh(15.0).mono())
-                        .color(theme.muted),
-                ),
-        )
+        .child(section_header(
+            tr("stats.media_title"),
+            Some(text(summary_text).font(theme.mono_sm).color(theme.muted)),
+            theme,
+        ))
         .child(
             row()
                 .w_full()
@@ -1848,33 +1682,15 @@ fn media_and_storage_card(ws: &WorkspaceStats, theme: WorkbenchTheme) -> El {
                 .min_w(0.0)
                 .pt(4.0)
                 .gap(6.0)
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            text(tr("stats.workspace_storage_title"))
-                                .font(TextStyle::new(11.5, 560.0).lh(15.0))
-                                .color(theme.ink),
-                        )
-                        .child(
-                            text(i18n_text(
-                                "stats.total_files_size",
-                                &[
-                                    ("files".to_owned(), format_grouped(ws.total_files as u64)),
-                                    ("size".to_owned(), format_bytes(ws.total_bytes)),
-                                ],
-                                &format!(
-                                    "{} files · {}",
-                                    ws.total_files,
-                                    format_bytes(ws.total_bytes)
-                                ),
-                            ))
-                            .font(TextStyle::new(11.0, 460.0).lh(15.0).mono())
+                .child(section_header(
+                    tr("stats.workspace_storage_title"),
+                    Some(
+                        text(tr_fmt!("stats.total_files_size", files => format_grouped(ws.total_files as u64), size => format_bytes(ws.total_bytes)))
+                            .font(theme.mono_sm)
                             .color(theme.muted),
-                        ),
-                )
+                    ),
+                    theme,
+                ))
                 .child(bar_row)
                 .child(legend),
         )
@@ -1895,66 +1711,22 @@ fn media_vault_card<S: 'static>(
     on_collect_media: impl Fn(&mut S) + 'static,
 ) -> El {
     let vault_tile = |key: &'static str, title: String, stats: VaultKindStats| -> El {
-        let detail = i18n_text(
-            "media_vault.kind_detail",
-            &[
-                ("linked".to_owned(), stats.referenced_count.to_string()),
-                ("orphans".to_owned(), stats.orphan_count.to_string()),
-                ("size".to_owned(), format_bytes(stats.total_bytes)),
-            ],
-            &format!(
-                "{} linked · {} orphan · {}",
-                stats.referenced_count,
-                stats.orphan_count,
-                format_bytes(stats.total_bytes)
-            ),
-        );
-        col()
-            .key(key)
-            .grow(1.0)
-            .min_w(0.0)
-            .px(10.0)
-            .py(8.0)
-            .gap(3.0)
-            .radius(6.0)
-            .fill(theme.paper)
-            .border(1.0, theme.rule.alpha(0.55))
-            .child(
-                text(title)
-                    .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                    .color(theme.muted)
-                    .truncate(),
-            )
-            .child(
-                text(format_grouped(stats.total_count as u64))
-                    .font(TextStyle::new(15.0, 620.0).lh(20.0).mono())
-                    .color(theme.ink)
-                    .truncate(),
-            )
-            .child(
-                text(detail)
-                    .font(TextStyle::new(10.5, 420.0).lh(14.0))
-                    .color(if stats.orphan_count > 0 {
-                        theme.warning
-                    } else {
-                        theme.muted
-                    })
-                    .wrap_anywhere(),
-            )
+        let detail = tr_fmt!("media_vault.kind_detail", linked => stats.referenced_count, orphans => stats.orphan_count, size => format_bytes(stats.total_bytes));
+        stat_tile(
+            key,
+            title,
+            stats.total_count,
+            detail,
+            if stats.orphan_count > 0 {
+                theme.warning
+            } else {
+                theme.muted
+            },
+            theme,
+        )
     };
 
-    let summary = i18n_text(
-        "media_vault.summary",
-        &[
-            ("total".to_owned(), vault.total_assets.to_string()),
-            ("referenced".to_owned(), vault.referenced_assets.to_string()),
-            ("orphans".to_owned(), vault.orphan_assets.to_string()),
-        ],
-        &format!(
-            "{} tracked · {} linked · {} orphan",
-            vault.total_assets, vault.referenced_assets, vault.orphan_assets
-        ),
-    );
+    let summary = tr_fmt!("media_vault.summary", total => vault.total_assets, referenced => vault.referenced_assets, orphans => vault.orphan_assets);
 
     let status_line = if vault.orphan_assets == 0 {
         text(tr("media_vault.all_clean"))
@@ -1962,18 +1734,7 @@ fn media_vault_card<S: 'static>(
             .color(theme.saved)
             .wrap_anywhere()
     } else {
-        text(i18n_text(
-            "media_vault.orphans_reclaimable",
-            &[
-                ("count".to_owned(), vault.orphan_assets.to_string()),
-                ("size".to_owned(), format_bytes(vault.orphan_bytes)),
-            ],
-            &format!(
-                "{} unreferenced ({})",
-                vault.orphan_assets,
-                format_bytes(vault.orphan_bytes)
-            ),
-        ))
+        text(tr_fmt!("media_vault.orphans_reclaimable", count => vault.orphan_assets, size => format_bytes(vault.orphan_bytes)))
         .font(theme.detail)
         .color(theme.warning)
         .wrap_anywhere()
@@ -1985,15 +1746,12 @@ fn media_vault_card<S: 'static>(
         tr("media_vault.gc_button")
     };
 
-    let mut card = col()
+    let mut vault_card = sunken_card(theme)
         .key("stats-media-vault-card")
-        .w_full()
-        .min_w(0.0)
         .px(14.0)
         .py(12.0)
         .gap(10.0)
         .radius(8.0)
-        .fill(theme.sunken)
         .child(
             row()
                 .w_full()
@@ -2007,26 +1765,22 @@ fn media_vault_card<S: 'static>(
                         .gap(6.0)
                         .child(
                             text(tr("media_vault.title"))
-                                .font(TextStyle::new(12.0, 600.0).lh(16.0))
+                                .font(theme.label_sm)
                                 .color(theme.ink),
                         )
                         .child(
                             text(vault.vault_dir.clone())
-                                .font(TextStyle::new(11.0, 440.0).lh(15.0).mono())
+                                .font(theme.mono_sm)
                                 .color(theme.muted),
                         ),
                 )
-                .child(
-                    text(summary)
-                        .font(TextStyle::new(11.0, 440.0).lh(15.0).mono())
-                        .color(theme.muted),
-                ),
+                .child(text(summary).font(theme.mono_sm).color(theme.muted)),
         )
         .child(
             text(tr("media_vault.subtitle"))
                 .w_full()
                 .min_w(0.0)
-                .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                .font(theme.caption)
                 .color(theme.muted)
                 .wrap_anywhere(),
         )
@@ -2086,64 +1840,13 @@ fn media_vault_card<S: 'static>(
                 .collect::<Vec<_>>()
                 .join(", ");
             (
-                i18n_text(
-                    "media_vault.collect_summary_legacy_dirs",
-                    &[
-                        ("dirs".to_owned(), plan.legacy_asset_dirs.len().to_string()),
-                        (
-                            "files".to_owned(),
-                            plan.unreferenced_asset_files.to_string(),
-                        ),
-                    ],
-                    &format!(
-                        "{} legacy folders · {} leftover files",
-                        plan.legacy_asset_dirs.len(),
-                        plan.unreferenced_asset_files,
-                    ),
-                ),
-                i18n_text(
-                    "media_vault.collect_breakdown_legacy_dirs",
-                    &[
-                        ("dirs".to_owned(), dirs_sample.clone()),
-                        (
-                            "files".to_owned(),
-                            plan.unreferenced_asset_files.to_string(),
-                        ),
-                    ],
-                    &format!(
-                        "Found leftover media folders ({dirs_sample}) with {} unreferenced files that can be safely moved to Trash and removed.",
-                        plan.unreferenced_asset_files,
-                    ),
-                ),
+                tr_fmt!("media_vault.collect_summary_legacy_dirs", dirs => plan.legacy_asset_dirs.len(), files => plan.unreferenced_asset_files),
+                tr_fmt!("media_vault.collect_breakdown_legacy_dirs", dirs => dirs_sample.clone(), files => plan.unreferenced_asset_files),
             )
         } else {
             (
-                i18n_text(
-                    "media_vault.collect_summary",
-                    &[
-                        ("files".to_owned(), plan.total_files.to_string()),
-                        ("notes".to_owned(), plan.affected_notes.len().to_string()),
-                        ("size".to_owned(), format_bytes(plan.total_bytes)),
-                    ],
-                    &format!(
-                        "{} files · {} notes · {}",
-                        plan.total_files,
-                        plan.affected_notes.len(),
-                        format_bytes(plan.total_bytes)
-                    ),
-                ),
-                i18n_text(
-                    "media_vault.collect_breakdown",
-                    &[
-                        ("images".to_owned(), plan.images.to_string()),
-                        ("audio".to_owned(), plan.audio.to_string()),
-                        ("video".to_owned(), plan.video.to_string()),
-                    ],
-                    &format!(
-                        "Found scattered media ({} images · {} audio · {} video).",
-                        plan.images, plan.audio, plan.video
-                    ),
-                ),
+                tr_fmt!("media_vault.collect_summary", files => plan.total_files, notes => plan.affected_notes.len(), size => format_bytes(plan.total_bytes)),
+                tr_fmt!("media_vault.collect_breakdown", images => plan.images, audio => plan.audio, video => plan.video),
             )
         };
         let mode_label = if keep_originals {
@@ -2156,42 +1859,27 @@ fn media_vault_card<S: 'static>(
         } else {
             tr("media_vault.collect_button")
         };
-        let mut collect_box = col()
+        let mut collect_box = card(theme)
             .key("stats-media-collect-card")
-            .w_full()
-            .min_w(0.0)
-            .px(12.0)
-            .py(10.0)
-            .gap(8.0)
             .radius(6.0)
-            .fill(theme.paper)
             .border(
                 1.0,
                 theme.accent.alpha(if theme.dark { 0.34 } else { 0.28 }),
             )
-            .child(
-                row()
-                    .w_full()
-                    .min_w(0.0)
-                    .items_center()
-                    .justify_between()
-                    .gap(8.0)
-                    .child(
-                        text(tr("media_vault.collect_title"))
-                            .font(TextStyle::new(11.5, 600.0).lh(15.0))
-                            .color(theme.ink),
-                    )
-                    .child(
-                        text(collect_summary)
-                            .font(TextStyle::new(10.5, 460.0).lh(14.0).mono())
-                            .color(theme.accent),
-                    ),
-            )
+            .child(section_header(
+                tr("media_vault.collect_title"),
+                Some(
+                    text(collect_summary)
+                        .font(theme.mono_xs)
+                        .color(theme.accent),
+                ),
+                theme,
+            ))
             .child(
                 text(breakdown)
                     .w_full()
                     .min_w(0.0)
-                    .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                    .font(theme.caption)
                     .color(theme.muted)
                     .wrap_anywhere(),
             );
@@ -2224,10 +1912,10 @@ fn media_vault_card<S: 'static>(
                         .key("stats-media-collect-btn"),
                 ),
         );
-        card = card.child(collect_box);
+        vault_card = vault_card.child(collect_box);
     }
 
-    card
+    vault_card
 }
 
 fn empty_dirs_card<S: 'static>(
@@ -2241,11 +1929,7 @@ fn empty_dirs_card<S: 'static>(
     let count_badge = if count == 0 {
         tr("workspace_clean.status_clean")
     } else {
-        i18n_text(
-            "workspace_clean.count_badge",
-            &[("count".to_owned(), count.to_string())],
-            &format!("{count} empty folders"),
-        )
+        tr_fmt!("workspace_clean.count_badge", count => count)
     };
     let description = if count == 0 {
         tr("workspace_clean.all_clean")
@@ -2257,16 +1941,7 @@ fn empty_dirs_card<S: 'static>(
             .cloned()
             .collect::<Vec<_>>()
             .join(", ");
-        i18n_text(
-            "workspace_clean.found_summary",
-            &[
-                ("count".to_owned(), count.to_string()),
-                ("sample".to_owned(), sample.clone()),
-            ],
-            &format!(
-                "Found {count} empty folders ({sample}), including folders containing only OS metadata (.DS_Store)."
-            ),
-        )
+        tr_fmt!("workspace_clean.found_summary", count => count, sample => sample.clone())
     };
     let btn_label = if running {
         tr("workspace_clean.cleaning")
@@ -2274,33 +1949,21 @@ fn empty_dirs_card<S: 'static>(
         tr("workspace_clean.button")
     };
 
-    col()
+    sunken_card(theme)
         .key("stats-empty-dirs-card")
-        .w_full()
-        .min_w(0.0)
         .px(14.0)
         .py(12.0)
         .gap(10.0)
         .radius(8.0)
-        .fill(theme.sunken)
-        .child(
-            row()
-                .w_full()
-                .min_w(0.0)
-                .items_center()
-                .justify_between()
-                .gap(8.0)
-                .child(
-                    text(tr("workspace_clean.title"))
-                        .font(TextStyle::new(12.0, 560.0).lh(16.0))
-                        .color(theme.ink),
-                )
-                .child(
-                    text(count_badge)
-                        .font(TextStyle::new(11.0, 460.0).lh(15.0).mono())
-                        .color(if count > 0 { theme.accent } else { theme.muted }),
-                ),
-        )
+        .child(section_header(
+            tr("workspace_clean.title"),
+            Some(text(count_badge).font(theme.mono_sm).color(if count > 0 {
+                theme.accent
+            } else {
+                theme.muted
+            })),
+            theme,
+        ))
         .child(
             row()
                 .w_full()
@@ -2312,7 +1975,7 @@ fn empty_dirs_card<S: 'static>(
                     text(description)
                         .grow(1.0)
                         .min_w(0.0)
-                        .font(TextStyle::new(11.0, 420.0).lh(15.5))
+                        .font(theme.caption)
                         .color(theme.muted)
                         .wrap_anywhere(),
                 )
@@ -2339,14 +2002,7 @@ pub(crate) fn format_collect_progress(progress: &CollectProgress) -> String {
         CollectProgress::Scanning {
             done_notes,
             total_notes,
-        } => i18n_text(
-            "media_vault.progress_scanning",
-            &[
-                ("done".to_owned(), done_notes.to_string()),
-                ("total".to_owned(), total_notes.to_string()),
-            ],
-            &format!("Scanning notes ({done_notes}/{total_notes})…"),
-        ),
+        } => tr_fmt!("media_vault.progress_scanning", done => done_notes, total => total_notes),
         CollectProgress::Importing {
             done_files,
             total_files,
@@ -2354,41 +2010,16 @@ pub(crate) fn format_collect_progress(progress: &CollectProgress) -> String {
             current_file,
         } => {
             let short_name = current_file.rsplit('/').next().unwrap_or(current_file);
-            i18n_text(
-                "media_vault.progress_importing",
-                &[
-                    ("done".to_owned(), done_files.to_string()),
-                    ("total".to_owned(), total_files.to_string()),
-                    ("dedup".to_owned(), deduplicated.to_string()),
-                    ("file".to_owned(), short_name.to_owned()),
-                ],
-                &format!(
-                    "Consolidating media ({done_files}/{total_files}, {deduplicated} dedup): {short_name}"
-                ),
-            )
+            tr_fmt!("media_vault.progress_importing", done => done_files, total => total_files, dedup => deduplicated, file => short_name)
         }
         CollectProgress::Rewriting {
             done_notes,
             total_notes,
-        } => i18n_text(
-            "media_vault.progress_rewriting",
-            &[
-                ("done".to_owned(), done_notes.to_string()),
-                ("total".to_owned(), total_notes.to_string()),
-            ],
-            &format!("Rewriting Markdown links ({done_notes}/{total_notes})…"),
-        ),
+        } => tr_fmt!("media_vault.progress_rewriting", done => done_notes, total => total_notes),
         CollectProgress::Cleaning {
             done_files,
             total_files,
-        } => i18n_text(
-            "media_vault.progress_cleaning",
-            &[
-                ("done".to_owned(), done_files.to_string()),
-                ("total".to_owned(), total_files.to_string()),
-            ],
-            &format!("Cleaning original files ({done_files}/{total_files})…"),
-        ),
+        } => tr_fmt!("media_vault.progress_cleaning", done => done_files, total => total_files),
     }
 }
 
@@ -2424,13 +2055,13 @@ pub(crate) fn collect_progress_bar(progress: &CollectProgress, theme: WorkbenchT
                     text(format_collect_progress(progress))
                         .grow(1.0)
                         .min_w(0.0)
-                        .font(TextStyle::new(11.0, 440.0).lh(15.0))
+                        .font(theme.caption)
                         .color(theme.ink)
                         .truncate(),
                 )
                 .child(
                     text(format!("{pct}%"))
-                        .font(TextStyle::new(10.5, 560.0).lh(14.0).mono())
+                        .font(theme.mono_xs)
                         .color(theme.accent),
                 ),
         )
@@ -2446,42 +2077,18 @@ pub(crate) fn status_word_count_chip<S: 'static>(
     on_press: impl Fn(&mut S, &mut rune::Tx) + 'static,
 ) -> El {
     let label = format_status_word_count(wc, compact);
-    let tip = i18n_text(
-        "status.word_count_tooltip",
-        &[
-            ("words".to_owned(), format_grouped(wc.total.words as u64)),
-            (
-                "chars".to_owned(),
-                format_grouped(wc.total.chars_no_ws as u64),
-            ),
-            ("lines".to_owned(), format_grouped(wc.total.lines as u64)),
-            (
-                "read".to_owned(),
-                format_duration_human(wc.total.reading_seconds),
-            ),
-        ],
-        &format!(
-            "{} words · {} chars · {} lines",
-            wc.total.words, wc.total.chars_no_ws, wc.total.lines
-        ),
-    );
-    row()
-        .key(key)
-        .role("button")
-        .label(tip.clone())
+    let tip = tr_fmt!("status.word_count_tooltip", words => format_grouped(wc.total.words as u64), chars => format_grouped(wc.total.chars_no_ws as u64), lines => format_grouped(wc.total.lines as u64), read => format_duration_human(wc.total.reading_seconds));
+    button_base(key, tip.clone(), theme)
         .help(tip)
-        .focusable(true)
         .h(20.0)
         .px(6.0)
         .gap(4.0)
         .items_center()
         .radius(4.0)
-        .cursor(Cursor::Pointer)
-        .hover(theme.hover)
         .on_press_tx(on_press)
         .child(
             text(label)
-                .font(TextStyle::new(11.5, 420.0).lh(15.0))
+                .font(theme.caption)
                 .color(theme.muted.alpha(0.86))
                 .a11y_hidden(),
         )

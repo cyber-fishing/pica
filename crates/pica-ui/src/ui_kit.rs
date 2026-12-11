@@ -6,7 +6,7 @@
 //! [`crate::theme::frosted_surface`] (`SystemMaterial::Popover`). Every interactive
 //! control preserves accessible roles, labels, keyboard focus rings, and stable keys.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pica_export::{SiteIssue, SiteIssueKind};
@@ -14,14 +14,14 @@ use rune::{
     Color, Cursor, El, InputMode, KeyEvent, Phase, Spring, SpringPair, TextEdit, Transition, Tx,
     col, el, row, spacer, text, text_input,
 };
-use rune_kit::Kit;
+use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
 use crate::i18n;
+use crate::status_chrome::ToastSeverity;
 use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
 
-/// Semantic tonal family shared across badges, chips, and status indicators.
+/// Semantic tonal family shared across badges, chips, banners, and status indicators.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum Tone {
     Neutral,
     Subtle,
@@ -30,6 +30,30 @@ pub(crate) enum Tone {
     Success,
     Warning,
     Danger,
+}
+
+/// Shared terminal toast specification (used by Document Export and Static Site Export).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RevealToast {
+    /// Toast severity.
+    pub kind: ToastSeverity,
+    /// Localized toast body text.
+    pub message: String,
+    /// Optional path to reveal in the OS file manager on action click.
+    pub reveal_path: Option<PathBuf>,
+    /// Localized label for the reveal action button, when present.
+    pub reveal_label: Option<String>,
+}
+
+/// Shared transient panel notice routed to workbench toasts (GitHub, Publish, etc.).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PanelNotice<A = ()> {
+    /// Notice severity.
+    pub kind: ToastSeverity,
+    /// Localized user-facing message.
+    pub message: String,
+    /// Optional follow-up action attached to the toast.
+    pub action: Option<A>,
 }
 
 fn tone_colors(tone: Tone, active: bool, theme: WorkbenchTheme) -> (Color, Color, Color) {
@@ -81,7 +105,6 @@ fn tone_colors(tone: Tone, active: bool, theme: WorkbenchTheme) -> (Color, Color
 
 /// Elevated paper card container (opaque tonal surface, zero `backdrop_blur`).
 #[must_use]
-#[allow(dead_code)]
 pub(crate) fn card(theme: WorkbenchTheme) -> El {
     col()
         .w_full()
@@ -108,8 +131,25 @@ pub(crate) fn sunken_card(theme: WorkbenchTheme) -> El {
         .border(1.0, theme.rule.alpha(0.6))
 }
 
+/// Accessible clickable row with standard button role, cursor, hover wash, and focus ring.
+#[must_use]
+pub(crate) fn button_base(
+    key: impl Into<String>,
+    label: impl Into<String>,
+    theme: WorkbenchTheme,
+) -> El {
+    row()
+        .key(key.into())
+        .role("button")
+        .label(label.into())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .hover(theme.hover)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+}
+
 /// Compact pill-style interactive button without `&mut Tx`.
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn action_chip<S: 'static>(
     key: impl Into<String>,
     label: impl Into<String>,
@@ -224,7 +264,6 @@ pub(crate) fn icon_button_tx<S: 'static>(
 
 /// Compact non-interactive tonal status pill.
 #[must_use]
-#[allow(dead_code)]
 pub(crate) fn status_badge(label: impl Into<String>, tone: Tone, theme: WorkbenchTheme) -> El {
     let (fill, _hover, ink) = tone_colors(tone, true, theme);
     row()
@@ -237,9 +276,52 @@ pub(crate) fn status_badge(label: impl Into<String>, tone: Tone, theme: Workbenc
         .child(text(label.into()).font(theme.micro).color(ink))
 }
 
+/// Compact `label + value` pill for stats and metadata summaries.
+#[must_use]
+pub(crate) fn stat_pill(label: String, value: String, theme: WorkbenchTheme) -> El {
+    row()
+        .shrink_by(0.0)
+        .px(8.0)
+        .py(4.0)
+        .gap(5.0)
+        .items_center()
+        .radius(6.0)
+        .fill(theme.sunken)
+        .border(1.0, theme.rule.alpha(0.7))
+        .child(text(label).font(theme.micro).color(theme.muted))
+        .child(text(value).font(theme.mono_xs).color(theme.ink))
+}
+
+/// Full-width opaque tonal alert/notice banner (zero `backdrop_blur`).
+#[must_use]
+pub(crate) fn notice_banner(
+    key: &'static str,
+    message: impl Into<String>,
+    tone: Tone,
+    theme: WorkbenchTheme,
+) -> El {
+    let (fill, _hover, ink) = tone_colors(tone, true, theme);
+    col()
+        .key(key)
+        .w_full()
+        .min_w(0.0)
+        .px(10.0)
+        .py(7.0)
+        .radius(6.0)
+        .fill(fill)
+        .border(1.0, ink.alpha(0.35))
+        .child(
+            text(message.into())
+                .font(theme.detail)
+                .color(ink)
+                .w_full()
+                .min_w(0.0)
+                .wrap_anywhere(),
+        )
+}
+
 /// Section header row with a compact label and optional right-aligned trailing element.
 #[must_use]
-#[allow(dead_code)]
 pub(crate) fn section_header(
     title: impl Into<String>,
     trailing: Option<El>,
@@ -304,8 +386,41 @@ pub(crate) fn empty_state(
     box_el
 }
 
+/// Styled single-line text input with consistent Pica focus ring and surface styling.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn single_line_input<S: 'static>(
+    key: &'static str,
+    value: &TextEdit,
+    mode: InputMode,
+    placeholder: impl Into<String>,
+    autofocus: bool,
+    theme: WorkbenchTheme,
+    on_edit: impl for<'a> Fn(&'a mut S) -> &'a mut TextEdit + 'static,
+) -> El {
+    let mut input = text_input(value, theme.ui)
+        .key(key)
+        .role("textbox")
+        .single_line()
+        .input_mode(mode)
+        .placeholder(placeholder.into(), theme.muted)
+        .color(theme.ink)
+        .caret(theme.accent, theme.selection)
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .radius(6.0)
+        .fill(theme.paper)
+        .outline(1.0, 0.0, theme.rule)
+        .focus_ring(1.5, 1.0, focus_color(theme))
+        .on_edit(on_edit);
+    if autofocus {
+        input = input.autofocus();
+    }
+    input
+}
+
 /// Labeled single-line text input with consistent Pica focus ring and surface styling.
-#[allow(dead_code, clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn labeled_input<S: 'static>(
     key: &'static str,
     label: impl Into<String>,
@@ -317,7 +432,6 @@ pub(crate) fn labeled_input<S: 'static>(
     on_submit: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let label_str = label.into();
-    let placeholder_str = placeholder.into();
     col()
         .w_full()
         .min_w(0.0)
@@ -328,26 +442,78 @@ pub(crate) fn labeled_input<S: 'static>(
                 .color(theme.muted),
         )
         .child(
-            text_input(value, theme.ui)
-                .key(key)
-                .role("textbox")
-                .label(label_str)
-                .placeholder(placeholder_str, theme.muted)
-                .single_line()
-                .input_mode(InputMode::Text)
-                .color(theme.ink)
-                .caret(theme.accent, theme.selection)
-                .w_full()
-                .px(10.0)
-                .py(7.0)
-                .radius(6.0)
-                .fill(theme.paper)
-                .outline(1.0, 0.0, theme.rule)
-                .focus_ring(1.5, 1.0, focus_color(theme))
-                .on_edit(on_edit)
-                .on_input_change(on_change)
-                .on_submit(on_submit),
+            single_line_input(
+                key,
+                value,
+                InputMode::Text,
+                placeholder,
+                false,
+                theme,
+                on_edit,
+            )
+            .label(label_str)
+            .on_input_change(on_change)
+            .on_submit(on_submit),
         )
+}
+
+/// Standard `Cancel` + `Confirm` dialog footer row.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dialog_footer<S: 'static>(
+    kit: &Kit,
+    cancel_label: String,
+    on_cancel: impl Fn(&mut S) + 'static,
+    confirm_label: String,
+    confirm_variant: ButtonVariant,
+    confirm_disabled: bool,
+    on_confirm: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    row()
+        .gap(8.0)
+        .child(
+            Button::new(cancel_label)
+                .variant(ButtonVariant::Neutral)
+                .on_press(on_cancel)
+                .build(kit),
+        )
+        .child(
+            Button::new(confirm_label)
+                .variant(confirm_variant)
+                .disabled(confirm_disabled)
+                .on_press_tx(on_confirm)
+                .build(kit),
+        )
+}
+
+/// Mounts a standard padded `rune_kit::Dialog` with soft-broken title into `overlays`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn mount_dialog<S: 'static>(
+    key: &'static str,
+    title: &str,
+    description: Option<&str>,
+    width: f32,
+    height: Option<f32>,
+    body: El,
+    footer: El,
+    on_close: impl Fn(&mut S) + Clone + 'static,
+    kit: &Kit,
+    overlays: &mut Vec<El>,
+) {
+    let mut dlg = Dialog::new(key, crate::text_bounds::soft_break_unbreakable(title))
+        .open(true)
+        .width(width)
+        .body_padded(true)
+        .child(body)
+        .footer(footer)
+        .on_close(on_close);
+    if let Some(desc) = description {
+        dlg = dlg.description(crate::text_bounds::soft_break_unbreakable(desc));
+    }
+    dlg = match height {
+        Some(h) => dlg.height(h),
+        None => dlg.fit(),
+    };
+    dlg.build(kit, overlays);
 }
 
 /// Derives a `rune-kit::Kit` whose primary dialog surface uses Pica's calm frosted tint.

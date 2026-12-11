@@ -14,14 +14,7 @@ pub(crate) fn open_recent_path(
     tx: &mut Tx,
 ) {
     if !target.exists() {
-        let msg = crate::i18n::text(
-            "documents.cannot_open",
-            &[
-                ("path".to_owned(), target.display().to_string()),
-                ("error".to_owned(), crate::i18n::tr("links.reason_missing")),
-            ],
-            &format!("Cannot open {}: no such file", target.display()),
-        );
+        let msg = crate::i18n::tr_fmt!("documents.cannot_open", path => target.display(), error => crate::i18n::tr("links.reason_missing"));
         if let Some(w) = state.windows.get_mut(window_key) {
             w.sub.toasts.push_warning(msg, tx.clock(), Some(tx));
         }
@@ -314,20 +307,9 @@ pub(crate) fn confirm_move_to_workspace(state: &mut WorkbenchState, window_key: 
                 .unwrap_or("Workspace")
                 .to_owned();
             let toast_msg = if report.migrated_media > 0 {
-                crate::i18n::text(
-                    "shell.moved_to_workspace_toast",
-                    &[
-                        ("workspace".to_owned(), ws_name),
-                        ("media".to_owned(), report.migrated_media.to_string()),
-                    ],
-                    &format!("Moved ({} media migrated)", report.migrated_media),
-                )
+                crate::i18n::tr_fmt!("shell.moved_to_workspace_toast", workspace => ws_name, media => report.migrated_media)
             } else {
-                crate::i18n::text(
-                    "shell.moved_to_workspace_no_media_toast",
-                    &[("workspace".to_owned(), ws_name)],
-                    "Moved to workspace",
-                )
+                crate::i18n::tr_fmt!("shell.moved_to_workspace_no_media_toast", workspace => ws_name)
             };
             if modal.open_target {
                 let target_rel = report.target_rel_path.as_str().to_owned();
@@ -613,11 +595,7 @@ pub(super) fn write_copy_file(
         }
         let _ = open_workspace_path(state, window_key, &normalized, false, tx);
     }
-    let msg = crate::i18n::text(
-        "disk.saved_as",
-        &[("target".to_owned(), dest.display().to_string())],
-        &format!("Saved as {}.", dest.display()),
-    );
+    let msg = crate::i18n::tr_fmt!("disk.saved_as", target => dest.display());
     if let Some(w) = state.windows.get_mut(window_key) {
         w.sub.toasts.push_success(msg, tx.clock(), Some(tx));
     }

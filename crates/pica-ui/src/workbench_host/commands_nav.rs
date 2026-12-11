@@ -278,11 +278,7 @@ pub(super) fn open_workspace_path_inner(
                             );
                         }
                         if large {
-                            let title = crate::i18n::text(
-                                "documents.opening_tab",
-                                &[("name".to_owned(), resolved.file_name().to_owned())],
-                                &format!("Opening {}…", resolved.file_name()),
-                            );
+                            let title = crate::i18n::tr_fmt!("documents.opening_tab", name => resolved.file_name());
                             let tok =
                                 window
                                     .sub
@@ -591,11 +587,8 @@ pub(crate) fn dispatch_command_effect(
                     }
                     Ok(None) => {}
                     Err(err) => {
-                        let msg = crate::i18n::text(
-                            "documents.cannot_open_folder",
-                            &[("error".to_owned(), err.to_string())],
-                            "Cannot open folder dialog.",
-                        );
+                        let msg =
+                            crate::i18n::tr_fmt!("documents.cannot_open_folder", error => err);
                         if let Some(w) = host.windows.get_mut(&key) {
                             w.sub.toasts.push_error(msg, tx.clock(), Some(tx));
                         }
@@ -1523,11 +1516,7 @@ pub(crate) fn dispatch_pdf_action(
             }
             if let Some(window) = state.windows.get_mut(window_key) {
                 if inserted {
-                    let msg = crate::i18n::text(
-                        "shell.pdf_link_inserted",
-                        &[("page".to_owned(), page.to_string())],
-                        &format!("Inserted link to PDF page {page}"),
-                    );
+                    let msg = crate::i18n::tr_fmt!("shell.pdf_link_inserted", page => page);
                     window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
                 } else {
                     window.sub.toasts.push_warning(

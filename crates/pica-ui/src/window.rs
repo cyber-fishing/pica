@@ -8,15 +8,16 @@ use std::time::Instant;
 
 use pica_workbench::quit::{QuitAttempt, QuitDecision, QuitInput};
 use rune::{
-    App, AppSpec, CloseResponse, Cursor, El, Key, KeyEvent, QuitReason, QuitResponse,
-    SharedWindowSpec, TextStyle, Tx, icon, row, text,
+    App, AppSpec, CloseResponse, El, Key, KeyEvent, QuitReason, QuitResponse, SharedWindowSpec, Tx,
+    icon, text,
 };
 use rune_kit::{ControlSize, IconButton, IconButtonVariant, glyphs};
 
 use crate::commands::CommandEffect;
 use crate::menus::MenuCommand;
 use crate::state::{MAIN_WINDOW_KEY, WindowHost, WorkbenchState};
-use crate::theme::{WorkbenchTheme, focus_color};
+use crate::theme::WorkbenchTheme;
+use crate::ui_kit::button_base;
 use crate::workbench_host::{dispatch_action_id, dispatch_command_effect, dispatch_menu_command};
 use crate::{input, view};
 
@@ -867,21 +868,42 @@ pub(crate) fn open_workspace_window_with_path(
     tx.open_shared_window(shared_window(key));
 }
 
-pub(crate) fn sidebar_toggle_button(open: bool, theme: WorkbenchTheme) -> El {
+fn titlebar_icon_btn(
+    key: &'static str,
+    glyph: &'static rune::Icon,
+    label: String,
+    help: String,
+    pressed: bool,
+    theme: WorkbenchTheme,
+    on_press: impl Fn(&mut WorkbenchState, &mut Tx) + 'static,
+) -> El {
     let kit = theme.kit();
+    IconButton::new(glyph)
+        .variant(IconButtonVariant::GhostMuted)
+        .control_size(ControlSize::Regular)
+        .pressed(pressed)
+        .label(label)
+        .help(help)
+        .on_press_tx(on_press)
+        .build(&kit)
+        .key(key)
+}
+
+pub(crate) fn sidebar_toggle_button(open: bool, theme: WorkbenchTheme) -> El {
     let label = crate::i18n::tr("status.toggle_sidebar");
     let shortcut = if cfg!(target_os = "macos") {
         "⌘⇧B"
     } else {
         "Ctrl+Shift+B"
     };
-    IconButton::new(&rune_kit::shell::SIDEBAR)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Regular)
-        .pressed(open)
-        .label(label.clone())
-        .help(format!("{label}  {shortcut}"))
-        .on_press_tx(|state: &mut WorkbenchState, tx| {
+    titlebar_icon_btn(
+        TITLEBAR_SIDEBAR_KEY,
+        &rune_kit::shell::SIDEBAR,
+        label.clone(),
+        format!("{label}  {shortcut}"),
+        open,
+        theme,
+        |state, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
             crate::workbench_host::dispatch_status_action(
                 state,
@@ -889,41 +911,38 @@ pub(crate) fn sidebar_toggle_button(open: bool, theme: WorkbenchTheme) -> El {
                 crate::status_chrome::StatusAction::ToggleSidebar,
                 tx,
             );
-        })
-        .build(&kit)
-        .key(TITLEBAR_SIDEBAR_KEY)
+        },
+    )
 }
 
 pub(crate) fn outline_inspector_button(open: bool, theme: WorkbenchTheme) -> El {
-    let kit = theme.kit();
     let label = crate::i18n::tr("panels.outline");
-    IconButton::new(&rune_kit::shell::INSPECTOR)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Regular)
-        .pressed(open)
-        .label(label.clone())
-        .help(label)
-        .on_press_tx(|state: &mut WorkbenchState, tx| {
+    titlebar_icon_btn(
+        INSPECTOR_TOGGLE_KEY,
+        &rune_kit::shell::INSPECTOR,
+        label.clone(),
+        label,
+        open,
+        theme,
+        |state, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
             if let Some(w) = state.windows.get_mut(&key) {
                 w.outline_inspector_open = !w.outline_inspector_open;
             }
-        })
-        .build(&kit)
-        .key(INSPECTOR_TOGGLE_KEY)
+        },
+    )
 }
 
 pub(crate) fn new_window_button(theme: WorkbenchTheme) -> El {
-    let kit = theme.kit();
-    let title = crate::i18n::tr("shell.new_window_btn");
-    IconButton::new(&glyphs::PLUS)
-        .variant(IconButtonVariant::GhostMuted)
-        .control_size(ControlSize::Regular)
-        .label(title)
-        .help(crate::i18n::tr("menu.new_window"))
-        .on_press_tx(open_workspace_window)
-        .build(&kit)
-        .key(NEW_WINDOW_KEY)
+    titlebar_icon_btn(
+        NEW_WINDOW_KEY,
+        &glyphs::PLUS,
+        crate::i18n::tr("shell.new_window_btn"),
+        crate::i18n::tr("menu.new_window"),
+        false,
+        theme,
+        open_workspace_window,
+    )
 }
 
 /// Opens the closed command registry in the originating native window.
@@ -934,25 +953,19 @@ pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
         "Ctrl+K"
     };
     let label = crate::i18n::tr("command_palette.title");
-    row()
-        .key(COMMANDS_KEY)
-        .role("button")
-        .label(label)
+    button_base(COMMANDS_KEY, label, theme)
         .help(format!(
             "{}  {shortcut}",
             crate::i18n::tr("menu.command_palette")
         ))
-        .focusable(true)
         .h(26.0)
         .px(8.0)
         .gap(5.0)
         .items_center()
         .radius(6.0)
-        .cursor(Cursor::Pointer)
         .fill(theme.hover)
         .hover(theme.active_tab)
         .press(theme.active_tab)
-        .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(|state: &mut WorkbenchState, tx| {
             let key = WorkbenchState::event_key(tx).to_owned();
             if state.palette_mut(&key).is_some_and(|palette| {
@@ -965,7 +978,7 @@ pub(crate) fn command_palette_button(theme: WorkbenchTheme) -> El {
         .child(icon(&glyphs::SEARCH, 12.0).color(theme.muted).a11y_hidden())
         .child(
             text(shortcut)
-                .font(TextStyle::new(11.0, 500.0).lh(14.0).mono())
+                .font(theme.mono_xs)
                 .color(theme.muted)
                 .a11y_hidden(),
         )

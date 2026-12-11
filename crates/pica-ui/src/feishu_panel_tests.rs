@@ -267,16 +267,16 @@ fn block_by_block_conflict_resolver_toggles_sides_and_preserves_non_conflicting_
 fn read_only_diff_state_supports_unified_and_split_modes() {
     let local = "# 标题\n本地行 🙂\n公共行\n";
     let remote = "# 标题\n远端行 🚀\n公共行\n新增行\n";
-    let mut diff = build_diff_state("笔记.md", local, remote, DiffMode::Unified);
-    assert_eq!(diff.mode(), DiffMode::Unified);
+    let mut diff = build_diff_state("笔记.md", local, remote, DiffLayoutMode::Unified);
+    assert_eq!(diff.mode(), DiffLayoutMode::Unified);
     assert_eq!(diff.files().len(), 1);
     assert_eq!(diff.files()[0].additions(), 2);
     assert_eq!(diff.files()[0].deletions(), 1);
 
-    diff.set_mode(DiffMode::Split);
-    assert_eq!(diff.mode(), DiffMode::Split);
+    diff.set_mode(DiffLayoutMode::Split);
+    assert_eq!(diff.mode(), DiffLayoutMode::Split);
 
-    let identical = build_diff_state("same.md", local, local, DiffMode::Unified);
+    let identical = build_diff_state("same.md", local, local, DiffLayoutMode::Unified);
     assert_eq!(identical.files()[0].additions(), 0);
     assert_eq!(identical.files()[0].deletions(), 0);
 }

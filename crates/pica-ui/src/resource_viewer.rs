@@ -40,7 +40,7 @@ use rune_kit::{
     ImageZoom, Kit, Slider, Spinner, Stage, StageZoom, glyphs,
 };
 
-use crate::i18n::{text as i18n_text, tr};
+use crate::i18n::{tr, tr_fmt};
 use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
 
 /// Root element key for the standalone resource viewer pane.
@@ -176,11 +176,7 @@ impl UnsupportedReason {
     #[must_use]
     pub(crate) fn message(&self, path: &WorkspacePath) -> String {
         match self {
-            Self::Changed => i18n_text(
-                self.locale_key(),
-                &[("path".to_owned(), path.as_str().to_owned())],
-                &format!("{} changed while it was opening", path.as_str()),
-            ),
+            Self::Changed => tr_fmt!(self.locale_key(), path => path.as_str()),
             _ => tr(self.locale_key()),
         }
     }
@@ -2294,11 +2290,7 @@ fn player_a11y_label(state: &ResourceTabState) -> String {
         ResourceKind::Video => "media.player_video",
         _ => "media.player_audio",
     };
-    i18n_text(
-        key,
-        &[("name".to_owned(), state.path.file_name().to_owned())],
-        &format!("Media player: {}", state.path.file_name()),
-    )
+    tr_fmt!(key, name => state.path.file_name())
 }
 
 fn audio_subtitle(state: &ResourceTabState) -> String {

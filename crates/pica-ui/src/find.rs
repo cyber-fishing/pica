@@ -74,7 +74,8 @@ use pica_editor::{FindOptions, FindState, PaneState};
 use rune::{Color, El, InputMode, TextEdit, col, el, icon, row, text, text_input};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, glyphs};
 
-use crate::theme::{WorkbenchTheme, focus_color};
+use crate::theme::WorkbenchTheme;
+use crate::ui_kit::button_base;
 
 /// Root key of the find panel.
 pub const FIND_PANEL_KEY: &str = "find";
@@ -237,19 +238,10 @@ impl FindPanel {
         }
         match (self.total, self.active) {
             (0, _) => crate::i18n::tr("find.no_results"),
-            (total, Some(active)) => crate::i18n::text(
-                "find.of_total",
-                &[
-                    ("active".to_owned(), active.to_string()),
-                    ("total".to_owned(), total.to_string()),
-                ],
-                &format!("{active} of {total}"),
-            ),
-            (total, None) => crate::i18n::text(
-                "find.found",
-                &[("total".to_owned(), total.to_string())],
-                &format!("{total} found"),
-            ),
+            (total, Some(active)) => {
+                crate::i18n::tr_fmt!("find.of_total", active => active, total => total)
+            }
+            (total, None) => crate::i18n::tr_fmt!("find.found", total => total),
         }
     }
 
@@ -723,12 +715,8 @@ fn toggle_button<S: 'static>(
     toggle: fn(&mut FindPanel) -> bool,
 ) -> El {
     let description = format!("{name}, {}", if checked { "on" } else { "off" });
-    row()
-        .key(key)
-        .role("button")
-        .label(description)
+    button_base(key, description, theme)
         .checked(checked)
-        .focusable(true)
         .size(26.0, 26.0)
         .center()
         .radius(5.0)
@@ -745,9 +733,7 @@ fn toggle_button<S: 'static>(
                 Color::TRANSPARENT
             },
         )
-        .hover(theme.hover)
         .press(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |host, tx| {
             toggle(lens(host));
             search(host, tx);

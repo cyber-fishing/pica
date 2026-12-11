@@ -115,17 +115,10 @@ pub(crate) fn drain_live_workspace_effects(
                     (!client.trim().is_empty()).then(|| client.trim().to_owned()),
                 );
                 let file_name = change.path.file_name().to_owned();
-                let title = crate::i18n::text(
-                    "tasks.agent_edit_title",
-                    &[("file".to_owned(), file_name.clone())],
-                    &format!("Edited {file_name}"),
-                );
+                let title =
+                    crate::i18n::tr_fmt!("tasks.agent_edit_title", file => file_name.clone());
                 let edit_count = change.edits.len().max(1);
-                let detail = crate::i18n::text(
-                    "tasks.agent_edit_detail",
-                    &[("count".to_owned(), edit_count.to_string())],
-                    &format!("{edit_count} change(s)"),
-                );
+                let detail = crate::i18n::tr_fmt!("tasks.agent_edit_detail", count => edit_count);
                 let actions = if change.in_memory_only {
                     vec![TaskActionPayload::open_review()]
                 } else {
@@ -1412,34 +1405,9 @@ pub(super) fn media_collect_completion_toast(
         };
     }
     let msg = if report.collected_files == 0 {
-        crate::i18n::text(
-            "media_vault.collect_toast_dirs_only",
-            &[
-                ("dirs".to_owned(), report.removed_empty_dirs.to_string()),
-                ("files".to_owned(), report.cleaned_originals.to_string()),
-            ],
-            &format!(
-                "Cleaned {} legacy media folders ({} leftover files moved to Trash).",
-                report.removed_empty_dirs, report.cleaned_originals,
-            ),
-        )
+        crate::i18n::tr_fmt!("media_vault.collect_toast_dirs_only", dirs => report.removed_empty_dirs, files => report.cleaned_originals)
     } else {
-        crate::i18n::text(
-            "media_vault.collect_toast_done",
-            &[
-                ("files".to_owned(), report.collected_files.to_string()),
-                ("dedup".to_owned(), report.deduplicated_files.to_string()),
-                ("notes".to_owned(), report.rewritten_notes.to_string()),
-                ("links".to_owned(), report.rewritten_links.to_string()),
-            ],
-            &format!(
-                "Consolidated {} media files ({} deduplicated) and rewrote {} links across {} notes.",
-                report.collected_files,
-                report.deduplicated_files,
-                report.rewritten_links,
-                report.rewritten_notes,
-            ),
-        )
+        crate::i18n::tr_fmt!("media_vault.collect_toast_done", files => report.collected_files, dedup => report.deduplicated_files, notes => report.rewritten_notes, links => report.rewritten_links)
     };
     let description = if report.warnings.is_empty() {
         None

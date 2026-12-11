@@ -94,27 +94,20 @@ impl<S: 'static, E: EditHook<S>, A: ActionHook<S>> PanelHooks<S, E, A> {
         placeholder: String,
         on_change: fn(&mut FilesPanel, &WorkspaceSession),
     ) -> El {
-        let ed_in = self.edit.clone();
-        let ed_chg = self.edit.clone();
-        text_input(&panel.dialog_input, theme.ui)
-            .key(key)
-            .single_line()
-            .input_mode(mode)
-            .placeholder(placeholder, theme.muted)
-            .color(theme.ink)
-            .caret(theme.accent, theme.selection)
-            .autofocus()
-            .w_full()
-            .px(10.0)
-            .py(8.0)
-            .radius(6.0)
-            .fill(theme.paper)
-            .border(1.0, focus_color(theme))
-            .on_edit(move |s: &mut S| &mut ed_in(s).0.dialog_input)
-            .on_input_change(move |s: &mut S, _tx| {
-                let (p, ws) = ed_chg(s);
-                on_change(p, ws);
-            })
+        let (ed_in, ed_chg) = (self.edit.clone(), self.edit.clone());
+        single_line_input(
+            key,
+            &panel.dialog_input,
+            mode,
+            placeholder,
+            true,
+            theme,
+            move |s: &mut S| &mut ed_in(s).0.dialog_input,
+        )
+        .on_input_change(move |s: &mut S, _tx| {
+            let (p, ws) = ed_chg(s);
+            on_change(p, ws);
+        })
     }
 
     fn dialog_footer(
@@ -126,21 +119,15 @@ impl<S: 'static, E: EditHook<S>, A: ActionHook<S>> PanelHooks<S, E, A> {
         on_confirm: fn(&mut FilesPanel, &mut WorkspaceSession) -> Vec<FilesAction>,
     ) -> El {
         let hooks = self.clone();
-        row()
-            .gap(8.0)
-            .child(
-                Button::new(tr("files.cancel"))
-                    .variant(ButtonVariant::Neutral)
-                    .on_press::<S>(self.close_dialog_cb())
-                    .build(kit),
-            )
-            .child(
-                Button::new(confirm_label)
-                    .variant(variant)
-                    .disabled(disabled)
-                    .on_press_tx(move |s: &mut S, tx| hooks.run_actions(s, tx, on_confirm))
-                    .build(kit),
-            )
+        kit_dialog_footer(
+            kit,
+            tr("files.cancel"),
+            self.close_dialog_cb(),
+            confirm_label,
+            variant,
+            disabled,
+            move |s: &mut S, tx| hooks.run_actions(s, tx, on_confirm),
+        )
     }
 }
 
@@ -149,22 +136,123 @@ pub(super) fn error_banner(
     message: impl Into<String>,
     theme: WorkbenchTheme,
 ) -> El {
-    col()
-        .key(key)
+    notice_banner(key, message, Tone::Danger, theme)
+}
+
+fn dialog_error_text(err: &str, theme: WorkbenchTheme) -> El {
+    text(err)
+        .font(theme.detail)
+        .color(theme.error)
         .w_full()
         .min_w(0.0)
-        .px(10.0)
-        .py(6.0)
-        .fill(theme.error.alpha(if theme.dark { 0.15 } else { 0.09 }))
-        .border_sides([0.0, 0.0, 1.0, 0.0], theme.error.alpha(0.32))
-        .child(
-            text(message)
-                .font(theme.detail)
-                .color(theme.error)
-                .w_full()
-                .min_w(0.0)
-                .wrap_anywhere(),
-        )
+        .wrap_anywhere()
+}
+
+fn dirty_dot(theme: WorkbenchTheme) -> El {
+    el().key("dirty-dot")
+        .size(6.0, 6.0)
+        .radius(3.0)
+        .fill(theme.accent)
+        .shrink_by(0.0)
+        .a11y_hidden()
+}
+
+fn star_toggle_btn<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
+    key: String,
+    rel: String,
+    is_starred: bool,
+    theme: WorkbenchTheme,
+    hooks: &PanelHooks<S, E, A>,
+) -> El {
+    let act_star = hooks.on_action.clone();
+    button_base(
+        key,
+        tr(if is_starred {
+            "files.unstar_note"
+        } else {
+            "files.star_note"
+        }),
+        theme,
+    )
+    .size(18.0, 18.0)
+    .center()
+    .radius(4.0)
+    .shrink_by(0.0)
+    .on_press_tx(move |s: &mut S, tx| {
+        act_star(s, FilesAction::ToggleStar(rel.clone()), tx);
+    })
+    .child(
+        text(if is_starred { "★" } else { "☆" })
+            .font(theme.caption)
+            .color(if is_starred {
+                theme.accent
+            } else {
+                theme.muted.alpha(0.55)
+            })
+            .a11y_hidden(),
+    )
+}
+
+struct RowVisual {
+    dirty: bool,
+    hidden: Option<SiteReason>,
+    is_selected: bool,
+    highlighted: bool,
+    bg: Color,
+    name_color: Color,
+    entry_icon: &'static Icon,
+    icon_color: Color,
+}
+
+fn entry_row_visual(
+    panel: &FilesPanel,
+    path: &WorkspacePath,
+    kind: EntryKind,
+    expanded: bool,
+    drop_state: Option<bool>,
+    inactive_alpha: f32,
+    theme: WorkbenchTheme,
+) -> RowVisual {
+    let dirty = panel.dirty_paths.contains(path);
+    let hidden = panel.site_reason(path);
+    let is_active = panel.active.as_ref() == Some(path);
+    let is_selected = panel.selected.as_ref() == Some(path);
+    let highlighted = is_active || (panel.active.is_none() && is_selected);
+    let bg = match drop_state {
+        Some(true) => theme.accent.alpha(0.16),
+        Some(false) => theme.error.alpha(0.14),
+        None if highlighted => theme.active_tab,
+        None if is_selected => theme.hover,
+        None => Color::TRANSPARENT,
+    };
+    let name_color = if kind == EntryKind::Other || hidden.is_some() {
+        theme.muted.alpha(0.85)
+    } else if highlighted {
+        theme.ink
+    } else {
+        theme.ink.alpha(inactive_alpha)
+    };
+    let entry_icon = match (kind, expanded) {
+        (EntryKind::Directory, true) => &glyphs::FOLDER_OPEN,
+        (EntryKind::Directory, false) => &glyphs::FOLDER,
+        (EntryKind::Markdown, _) => &glyphs::FILE_TEXT,
+        (EntryKind::Pdf | EntryKind::Other, _) => &glyphs::FILE,
+    };
+    let icon_color = if highlighted {
+        theme.accent
+    } else {
+        theme.muted
+    };
+    RowVisual {
+        dirty,
+        hidden: hidden.cloned(),
+        is_selected,
+        highlighted,
+        bg,
+        name_color,
+        entry_icon,
+        icon_color,
+    }
 }
 
 /// Renders the complete Rune-native Files sidebar panel: toolbar, error
@@ -224,15 +312,11 @@ pub(super) fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         let target_str = target
             .as_ref()
             .map_or_else(|| tr("files.workspace_root"), ToString::to_string);
-        let label = i18n_text(
-            if *valid {
+        let label = tr_fmt!(if *valid {
                 "workbench.drop_into"
             } else {
                 "workbench.invalid_drop"
-            },
-            &[("path".to_owned(), target_str.clone())],
-            &target_str,
-        );
+            }, path => target_str.clone());
         el().key("files-drop-label")
             .grow(1.0)
             .shrink()
@@ -245,36 +329,35 @@ pub(super) fn build_toolbar<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
             )
     } else {
         let act = hooks.on_action.clone();
-        row()
-            .key(FILES_WORKSPACE_ROOT_KEY)
-            .role("button")
-            .label(panel.workspace_label.clone())
-            .help(tr("folders.browse"))
-            .grow(1.0)
-            .shrink()
-            .min_w(0.0)
-            .h(24.0)
-            .px(6.0)
-            .gap(5.0)
-            .items_center()
-            .radius(5.0)
-            .cursor(Cursor::Pointer)
-            .hover_fill(theme.hover)
-            .on_press_tx(move |s: &mut S, tx| act(s, FilesAction::OpenFolderBrowser(None), tx))
-            .child(
-                icon(&glyphs::FOLDER_OPEN, 13.0)
-                    .color(theme.muted)
-                    .a11y_hidden(),
-            )
-            .child(
-                text(&panel.workspace_label)
-                    .font(theme.tree_header_font())
-                    .color(theme.ink)
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .truncate(),
-            )
+        button_base(
+            FILES_WORKSPACE_ROOT_KEY,
+            panel.workspace_label.clone(),
+            theme,
+        )
+        .help(tr("folders.browse"))
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .h(24.0)
+        .px(6.0)
+        .gap(5.0)
+        .items_center()
+        .radius(5.0)
+        .on_press_tx(move |s: &mut S, tx| act(s, FilesAction::OpenFolderBrowser(None), tx))
+        .child(
+            icon(&glyphs::FOLDER_OPEN, 13.0)
+                .color(theme.muted)
+                .a11y_hidden(),
+        )
+        .child(
+            text(&panel.workspace_label)
+                .font(theme.tree_header_font())
+                .color(theme.ink)
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .truncate(),
+        )
     };
 
     let ed_new = hooks.edit.clone();
@@ -647,19 +730,13 @@ pub(super) fn build_quick_access_section<S: 'static, E: EditHook<S>, A: ActionHo
         .gap(2.0)
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.45))
         .child(
-            row()
-                .key("files-quick-access-toggle")
-                .role("button")
-                .label(header_title.clone())
-                .focusable(true)
+            button_base("files-quick-access-toggle", header_title.clone(), theme)
                 .w_full()
                 .h(22.0)
                 .px(6.0)
                 .gap(5.0)
                 .items_center()
                 .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .hover_fill(theme.hover)
                 .on_press(move |s: &mut S| {
                     ed_toggle(s).0.toggle_quick_access();
                 })
@@ -669,13 +746,13 @@ pub(super) fn build_quick_access_section<S: 'static, E: EditHook<S>, A: ActionHo
                     } else {
                         "▾"
                     })
-                    .font(rune::TextStyle::new(10.0, 500.0).lh(12.0))
+                    .font(theme.micro)
                     .color(theme.muted)
                     .a11y_hidden(),
                 )
                 .child(
                     text(header_title)
-                        .font(rune::TextStyle::new(11.0, 600.0).lh(14.0))
+                        .font(theme.caption_strong)
                         .color(theme.muted)
                         .truncate()
                         .grow(1.0)
@@ -708,16 +785,10 @@ pub(super) fn build_quick_access_section<S: 'static, E: EditHook<S>, A: ActionHo
             });
         let is_active = panel.active.as_ref().is_some_and(|a| a.as_str() == rel);
         let open_rel = rel.clone();
-        let star_rel = rel.clone();
         let act_open = hooks.on_action.clone();
-        let act_star = hooks.on_action.clone();
         section = section.child(
-            row()
-                .key(format!("files-starred-{idx}"))
-                .role("button")
-                .label(title.clone())
+            button_base(format!("files-starred-{idx}"), title.clone(), theme)
                 .help(rel.clone())
-                .focusable(true)
                 .w_full()
                 .min_w(0.0)
                 .h(25.0)
@@ -725,35 +796,21 @@ pub(super) fn build_quick_access_section<S: 'static, E: EditHook<S>, A: ActionHo
                 .gap(5.0)
                 .items_center()
                 .radius(5.0)
-                .cursor(Cursor::Pointer)
                 .fill(if is_active {
                     theme.active_tab
                 } else {
                     Color::TRANSPARENT
                 })
-                .hover_fill(theme.hover)
                 .on_press_tx(move |s: &mut S, tx| {
                     act_open(s, FilesAction::OpenFile(open_rel.clone()), tx);
                 })
-                .child(
-                    row()
-                        .key(format!("files-starred-unpin-{idx}"))
-                        .role("button")
-                        .label(tr("files.unstar_note"))
-                        .size(16.0, 16.0)
-                        .center()
-                        .radius(3.0)
-                        .cursor(Cursor::Pointer)
-                        .on_press_tx(move |s: &mut S, tx| {
-                            act_star(s, FilesAction::ToggleStar(star_rel.clone()), tx);
-                        })
-                        .child(
-                            text("★")
-                                .font(rune::TextStyle::new(11.0, 500.0).lh(14.0))
-                                .color(theme.accent)
-                                .a11y_hidden(),
-                        ),
-                )
+                .child(star_toggle_btn(
+                    format!("files-starred-unpin-{idx}"),
+                    rel.clone(),
+                    true,
+                    theme,
+                    hooks,
+                ))
                 .child(
                     text(title)
                         .font(theme.tree_row_font(is_active))
@@ -806,16 +863,11 @@ pub(super) fn build_drill_down_list<S: 'static, E: EditHook<S>, A: ActionHook<S>
                 .radius(6.0)
                 .fill(theme.sunken)
                 .child(
-                    row()
-                        .key(FILES_DRILL_UP_KEY)
-                        .role("button")
-                        .label(tr("files.nav_up"))
-                        .focusable(true)
+                    button_base(FILES_DRILL_UP_KEY, tr("files.nav_up"), theme)
                         .px(6.0)
                         .h(22.0)
                         .items_center()
                         .radius(4.0)
-                        .cursor(Cursor::Pointer)
                         .hover_fill(theme.active_tab)
                         .on_press(move |s: &mut S| {
                             let (p, ws) = ed_up(s);
@@ -823,43 +875,38 @@ pub(super) fn build_drill_down_list<S: 'static, E: EditHook<S>, A: ActionHook<S>
                         })
                         .child(
                             text(format!("← {}", tr("files.nav_up")))
-                                .font(rune::TextStyle::new(11.5, 540.0).lh(14.0))
+                                .font(theme.caption_strong)
                                 .color(theme.ink)
                                 .a11y_hidden(),
                         ),
                 )
                 .child(
                     text(dir_label)
-                        .font(rune::TextStyle::new(12.0, 600.0).lh(16.0))
+                        .font(theme.label_sm)
                         .color(theme.ink)
                         .truncate()
                         .grow(1.0)
                         .min_w(0.0),
                 )
                 .child(
-                    row()
-                        .key("files-drill-gallery")
-                        .role("button")
-                        .label(tr("files.open_folder_gallery"))
-                        .help(tr("files.open_folder_gallery"))
-                        .focusable(true)
-                        .size(22.0, 22.0)
-                        .center()
-                        .radius(4.0)
-                        .cursor(Cursor::Pointer)
-                        .hover_fill(theme.active_tab)
-                        .on_press_tx(move |s: &mut S, tx| {
-                            act_gallery(
-                                s,
-                                FilesAction::OpenFolderBrowser(Some(dir_str.clone())),
-                                tx,
-                            );
-                        })
-                        .child(
-                            icon(&glyphs::FOLDER_OPEN, 12.0)
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        ),
+                    button_base(
+                        "files-drill-gallery",
+                        tr("files.open_folder_gallery"),
+                        theme,
+                    )
+                    .help(tr("files.open_folder_gallery"))
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(4.0)
+                    .hover_fill(theme.active_tab)
+                    .on_press_tx(move |s: &mut S, tx| {
+                        act_gallery(s, FilesAction::OpenFolderBrowser(Some(dir_str.clone())), tx);
+                    })
+                    .child(
+                        icon(&glyphs::FOLDER_OPEN, 12.0)
+                            .color(theme.muted)
+                            .a11y_hidden(),
+                    ),
                 ),
         );
     }
@@ -900,11 +947,7 @@ pub(super) fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>
     let kind = entry.kind;
     let is_dir = kind == EntryKind::Directory;
     let rkey = row_key(&path);
-    let dirty = panel.dirty_paths.contains(&path);
-    let hidden = panel.site_reason(&path);
-    let is_active = panel.active.as_ref() == Some(&path);
-    let is_selected = panel.selected.as_ref() == Some(&path);
-    let highlighted = is_active || (panel.active.is_none() && is_selected);
+    let vis = entry_row_visual(panel, &path, kind, false, None, 0.84, theme);
 
     let extracted_title = if kind == EntryKind::Markdown {
         panel
@@ -921,52 +964,20 @@ pub(super) fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>
         None
     };
 
-    let bg = if highlighted {
-        theme.active_tab
-    } else if is_selected {
-        theme.hover
-    } else {
-        Color::TRANSPARENT
-    };
-    let name_color = if kind == EntryKind::Other || hidden.is_some() {
-        theme.muted.alpha(0.85)
-    } else if highlighted {
-        theme.ink
-    } else {
-        theme.ink.alpha(0.84)
-    };
-
-    let entry_icon = match kind {
-        EntryKind::Directory => &glyphs::FOLDER,
-        EntryKind::Markdown => &glyphs::FILE_TEXT,
-        EntryKind::Pdf | EntryKind::Other => &glyphs::FILE,
-    };
-
-    let label_col = if let Some(title) = extracted_title {
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(1.0)
-            .child(
-                text(title)
-                    .font(theme.tree_row_font(highlighted))
-                    .color(name_color)
-                    .truncate(),
-            )
-            .child(
-                text(&entry.name)
-                    .font(rune::TextStyle::new(10.5, 400.0).lh(13.0))
-                    .color(theme.muted.alpha(0.82))
-                    .truncate(),
-            )
-    } else {
-        col().grow(1.0).min_w(0.0).child(
+    let mut label_col = col().grow(1.0).min_w(0.0).gap(1.0).child(
+        text(extracted_title.as_deref().unwrap_or(&entry.name))
+            .font(theme.tree_row_font(vis.highlighted))
+            .color(vis.name_color)
+            .truncate(),
+    );
+    if extracted_title.is_some() {
+        label_col = label_col.child(
             text(&entry.name)
-                .font(theme.tree_row_font(highlighted))
-                .color(name_color)
+                .font(theme.micro)
+                .color(theme.muted.alpha(0.82))
                 .truncate(),
-        )
-    };
+        );
+    }
 
     let mut row_el = row()
         .key(rkey.clone())
@@ -982,43 +993,27 @@ pub(super) fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>
         .items_center()
         .radius(6.0)
         .cursor(Cursor::Pointer)
-        .fill(bg);
-    if !highlighted && !is_selected {
+        .fill(vis.bg);
+    if !vis.highlighted && !vis.is_selected {
         row_el = row_el.hover_fill(theme.hover);
     }
 
     row_el = row_el
         .child(
-            icon(entry_icon, 13.5)
-                .color(if highlighted || is_dir {
-                    if highlighted {
-                        theme.accent
-                    } else {
-                        theme.muted
-                    }
-                } else {
-                    theme.muted.alpha(0.85)
-                })
+            icon(vis.entry_icon, 13.5)
+                .color(vis.icon_color)
                 .shrink_by(0.0)
                 .a11y_hidden(),
         )
         .child(label_col);
 
-    if dirty {
-        row_el = row_el.child(
-            el().key("dirty-dot")
-                .size(6.0, 6.0)
-                .radius(3.0)
-                .fill(theme.accent)
-                .shrink_by(0.0)
-                .a11y_hidden(),
-        );
+    if vis.dirty {
+        row_el = row_el.child(dirty_dot(theme));
     }
-
     if is_dir {
         row_el = row_el.child(
             text("›")
-                .font(rune::TextStyle::new(13.0, 500.0).lh(14.0))
+                .font(theme.ui)
                 .color(theme.muted.alpha(0.7))
                 .shrink_by(0.0)
                 .a11y_hidden(),
@@ -1026,47 +1021,19 @@ pub(super) fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>
     } else if kind == EntryKind::Markdown {
         let rel = path.as_str().to_owned();
         let is_starred = config.pinned_notes.iter().any(|p| p == &rel);
-        let act_star = hooks.on_action.clone();
-        row_el = row_el.child(
-            row()
-                .key(format!("files-star-{rkey}"))
-                .role("button")
-                .label(tr(if is_starred {
-                    "files.unstar_note"
-                } else {
-                    "files.star_note"
-                }))
-                .size(18.0, 18.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .shrink_by(0.0)
-                .hover_fill(theme.hover)
-                .on_press_tx(move |s: &mut S, tx| {
-                    act_star(s, FilesAction::ToggleStar(rel.clone()), tx);
-                })
-                .child(
-                    text(if is_starred { "★" } else { "☆" })
-                        .font(rune::TextStyle::new(11.0, 500.0).lh(14.0))
-                        .color(if is_starred {
-                            theme.accent
-                        } else {
-                            theme.muted.alpha(0.55)
-                        })
-                        .a11y_hidden(),
-                ),
-        );
+        row_el = row_el.child(star_toggle_btn(
+            format!("files-star-{rkey}"),
+            rel,
+            is_starred,
+            theme,
+            hooks,
+        ));
     }
 
-    let ed_click = hooks.edit.clone();
-    let act_click = hooks.on_action.clone();
-    let p_click = path.clone();
-    let gesture = config.open_gesture;
-    let ed_dbl = hooks.edit.clone();
-    let act_dbl = hooks.on_action.clone();
-    let p_dbl = path.clone();
-    let ed_sec = hooks.edit.clone();
-    let p_sec = path;
+    let (ed_click, act_click, p_click) =
+        (hooks.edit.clone(), hooks.on_action.clone(), path.clone());
+    let (ed_dbl, act_dbl, p_dbl) = (hooks.edit.clone(), hooks.on_action.clone(), path.clone());
+    let (ed_sec, p_sec, gesture) = (hooks.edit.clone(), path, config.open_gesture);
 
     row_el
         .on_press_tx(move |s: &mut S, tx| {
@@ -1082,12 +1049,8 @@ pub(super) fn build_drill_down_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>
                     p.close_menus();
                 }
                 match gesture {
-                    FileOpenGesture::Preview => {
-                        act_click(s, FilesAction::PreviewFile(rel), tx);
-                    }
-                    FileOpenGesture::SingleClick => {
-                        act_click(s, FilesAction::OpenFile(rel), tx);
-                    }
+                    FileOpenGesture::Preview => act_click(s, FilesAction::PreviewFile(rel), tx),
+                    FileOpenGesture::SingleClick => act_click(s, FilesAction::OpenFile(rel), tx),
                     FileOpenGesture::DoubleClick => {}
                 }
             }
@@ -1116,11 +1079,6 @@ pub(super) fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     let path = row_data.entry.path.clone();
     let kind = row_data.entry.kind;
     let is_dir = kind == EntryKind::Directory;
-    let dirty = panel.dirty_paths.contains(&path);
-    let hidden = panel.site_reason(&path);
-    let is_active = panel.active.as_ref() == Some(&path);
-    let is_selected = panel.selected.as_ref() == Some(&path);
-    let highlighted = is_active || (panel.active.is_none() && is_selected);
     let drop_target = if is_dir {
         Some(path.clone())
     } else {
@@ -1131,30 +1089,18 @@ pub(super) fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .as_ref()
         .filter(|(t, _)| *t == drop_target && is_dir)
         .map(|(_, valid)| *valid);
-
-    let bg = match drop_state {
-        Some(true) => theme.accent.alpha(0.16),
-        Some(false) => theme.error.alpha(0.14),
-        None if highlighted => theme.active_tab,
-        None if is_selected => theme.hover,
-        None => Color::TRANSPARENT,
-    };
-    let name_color = if kind == EntryKind::Other || hidden.is_some() {
-        theme.muted.alpha(0.85)
-    } else if highlighted {
-        theme.ink
-    } else {
-        theme.ink.alpha(0.76)
-    };
-    let tooltip = match hidden {
+    let vis = entry_row_visual(
+        panel,
+        &path,
+        kind,
+        row_data.expanded,
+        drop_state,
+        0.76,
+        theme,
+    );
+    let tooltip = match &vis.hidden {
         Some(reason) => format!("{path}\n{}", reason.tooltip()),
         None => path.to_string(),
-    };
-    let entry_icon = match (kind, row_data.expanded) {
-        (EntryKind::Directory, true) => &glyphs::FOLDER_OPEN,
-        (EntryKind::Directory, false) => &glyphs::FOLDER,
-        (EntryKind::Markdown, _) => &glyphs::FILE_TEXT,
-        (EntryKind::Pdf | EntryKind::Other, _) => &glyphs::FILE,
     };
 
     let mut row_el = row()
@@ -1169,11 +1115,11 @@ pub(super) fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
         .items_center()
         .radius(5.0)
         .cursor(Cursor::Pointer)
-        .fill(bg);
+        .fill(vis.bg);
 
     if let Some(valid) = drop_state {
         row_el = row_el.border(1.0, if valid { theme.accent } else { theme.error });
-    } else if !highlighted && !is_selected {
+    } else if !vis.highlighted && !vis.is_selected {
         row_el = row_el.hover_fill(theme.hover);
     }
 
@@ -1191,22 +1137,18 @@ pub(super) fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     let disclosure = if is_dir {
         let ed_disc = hooks.edit.clone();
         let disc_path = path.clone();
-        let disc_label = i18n_text(
+        let disc_label = tr_fmt!(
             if row_data.expanded {
                 "folders.collapse_tree"
             } else {
                 "folders.expand_tree"
             },
-            &[("name".to_owned(), row_data.entry.name.clone())],
-            &row_data.entry.name,
+            name => row_data.entry.name.clone()
         );
-        el().key("disclosure")
-            .role("button")
-            .label(disc_label)
+        button_base("disclosure", disc_label, theme)
             .size(16.0, 16.0)
             .center()
             .radius(4.0)
-            .hover_fill(theme.hover)
             .on_press_tx(move |s: &mut S, tx| {
                 let (p, ws) = ed_disc(s);
                 p.toggle_directory(&disc_path, ws);
@@ -1226,34 +1168,24 @@ pub(super) fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     row_el = row_el
         .child(disclosure)
         .child(
-            icon(entry_icon, 13.0)
-                .color(if highlighted {
-                    theme.accent
-                } else {
-                    theme.muted
-                })
+            icon(vis.entry_icon, 13.0)
+                .color(vis.icon_color)
                 .a11y_hidden(),
         )
         .child(
             text(&row_data.entry.name)
-                .font(theme.tree_row_font(highlighted))
-                .color(name_color)
+                .font(theme.tree_row_font(vis.highlighted))
+                .color(vis.name_color)
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
                 .truncate(),
         );
 
-    if dirty {
-        row_el = row_el.child(
-            el().key("dirty-dot")
-                .size(6.0, 6.0)
-                .radius(3.0)
-                .fill(theme.accent)
-                .a11y_hidden(),
-        );
+    if vis.dirty {
+        row_el = row_el.child(dirty_dot(theme));
     }
-    if hidden.is_some() {
+    if vis.hidden.is_some() {
         row_el = row_el.child(
             icon(&glyphs::EYE_OFF, 12.0)
                 .key("site-hidden")
@@ -1264,35 +1196,13 @@ pub(super) fn build_tree_row<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     if kind == EntryKind::Markdown {
         let rel = path.as_str().to_owned();
         let is_starred = config.pinned_notes.iter().any(|p| p == &rel);
-        let act_star = hooks.on_action.clone();
-        row_el = row_el.child(
-            row()
-                .key(format!("files-star-{}", row_data.row_key))
-                .role("button")
-                .label(tr(if is_starred {
-                    "files.unstar_note"
-                } else {
-                    "files.star_note"
-                }))
-                .size(18.0, 18.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .hover_fill(theme.hover)
-                .on_press_tx(move |s: &mut S, tx| {
-                    act_star(s, FilesAction::ToggleStar(rel.clone()), tx);
-                })
-                .child(
-                    text(if is_starred { "★" } else { "☆" })
-                        .font(rune::TextStyle::new(11.0, 500.0).lh(14.0))
-                        .color(if is_starred {
-                            theme.accent
-                        } else {
-                            theme.muted.alpha(0.55)
-                        })
-                        .a11y_hidden(),
-                ),
-        );
+        row_el = row_el.child(star_toggle_btn(
+            format!("files-star-{}", row_data.row_key),
+            rel,
+            is_starred,
+            theme,
+            hooks,
+        ));
     }
 
     let gesture = config.open_gesture;
@@ -1555,12 +1465,10 @@ pub(super) fn build_context_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                                 p.context_menu = None;
                                 match ws
                                     .sandboxed_real_path(&p_reveal)
-                                    .map_err(|e| {
-                                        path_error("files.reveal_failed", "show", &p_reveal, &e)
-                                    })
+                                    .map_err(|e| path_error("files.reveal_failed", &p_reveal, &e))
                                     .and_then(|real| {
                                         tx.reveal_path(&real).map_err(|e| {
-                                            path_error("files.reveal_failed", "show", &p_reveal, &e)
+                                            path_error("files.reveal_failed", &p_reveal, &e)
                                         })
                                     }) {
                                     Ok(()) => None,
@@ -1650,11 +1558,7 @@ pub(super) fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     match dialog {
         FilesDialog::Create(state) => {
             let noun = state.kind.noun();
-            let title = i18n_text(
-                "files.new_kind",
-                &[("kind".to_owned(), noun.clone())],
-                &format!("New {noun}"),
-            );
+            let title = tr_fmt!("files.new_kind", kind => noun.clone());
             let target = state.directory.as_ref().map_or_else(
                 || tr("files.workspace_root"),
                 |path| {
@@ -1694,45 +1598,31 @@ pub(super) fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                     FilesPanel::validate_active_dialog,
                 ));
             if let Some(err) = state.error.as_deref() {
-                body = body.child(
-                    text(err)
-                        .font(theme.detail)
-                        .color(theme.error)
-                        .w_full()
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                );
+                body = body.child(dialog_error_text(err, theme));
             }
-
-            Dialog::new(
+            mount_dialog(
                 "files-create-dialog",
-                crate::text_bounds::soft_break_unbreakable(&title),
-            )
-            .open(true)
-            .fit()
-            .width(440.0)
-            .description(crate::text_bounds::soft_break_unbreakable(&target))
-            .body_padded(true)
-            .close_label(tr("files.cancel"))
-            .child(body)
-            .footer(hooks.dialog_footer(
+                &title,
+                Some(&target),
+                440.0,
+                None,
+                body,
+                hooks.dialog_footer(
+                    kit,
+                    tr("files.create"),
+                    ButtonVariant::Submit,
+                    state.error.is_some(),
+                    FilesPanel::confirm_create,
+                ),
+                hooks.close_dialog_cb(),
                 kit,
-                tr("files.create"),
-                ButtonVariant::Submit,
-                state.error.is_some(),
-                FilesPanel::confirm_create,
-            ))
-            .on_close::<S>(hooks.close_dialog_cb())
-            .build(kit, overlays);
+                overlays,
+            );
         }
 
         FilesDialog::Rename(state) => {
             let name = state.from.file_name().to_owned();
-            let title = i18n_text(
-                "files.rename_named",
-                &[("name".to_owned(), name.clone())],
-                &format!("Rename {name}"),
-            );
+            let title = tr_fmt!("files.rename_named", name => name.clone());
             let key_hooks = hooks.clone();
             let mut body = col()
                 .w_full()
@@ -1762,105 +1652,65 @@ pub(super) fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                     FilesPanel::validate_active_dialog,
                 ));
             if let Some(warn) = panel.rename_warning() {
-                let approved = state.extension_approved.is_some();
-                body = body.child(
-                    row()
-                        .key("files-rename-warning")
-                        .w_full()
-                        .min_w(0.0)
-                        .px(8.0)
-                        .py(6.0)
-                        .gap(6.0)
-                        .radius(6.0)
-                        .fill(theme.warning.alpha(if approved { 0.22 } else { 0.12 }))
-                        .border(1.0, theme.warning.alpha(0.45))
-                        .clip_rounded(6.0)
-                        .child(
-                            icon(&glyphs::WARNING, 14.0)
-                                .color(theme.warning)
-                                .a11y_hidden(),
-                        )
-                        .child(
-                            text(warn)
-                                .font(theme.detail)
-                                .color(theme.warning)
-                                .grow(1.0)
-                                .shrink()
-                                .min_w(0.0)
-                                .wrap_anywhere(),
-                        ),
-                );
+                body = body.child(notice_banner(
+                    "files-rename-warning",
+                    warn,
+                    Tone::Warning,
+                    theme,
+                ));
             }
             if let Some(err) = state.error.as_deref() {
-                body = body.child(
-                    text(err)
-                        .font(theme.detail)
-                        .color(theme.error)
-                        .w_full()
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                );
+                body = body.child(dialog_error_text(err, theme));
             }
-
-            Dialog::new(
+            let desc = state.from.to_string();
+            mount_dialog(
                 "files-rename-dialog",
-                crate::text_bounds::soft_break_unbreakable(&title),
-            )
-            .open(true)
-            .fit()
-            .width(440.0)
-            .description(crate::text_bounds::soft_break_unbreakable(
-                &state.from.to_string(),
-            ))
-            .body_padded(true)
-            .close_label(tr("files.cancel"))
-            .child(body)
-            .footer(hooks.dialog_footer(
+                &title,
+                Some(&desc),
+                440.0,
+                None,
+                body,
+                hooks.dialog_footer(
+                    kit,
+                    tr("files.confirm"),
+                    if state.extension_approved.is_some() {
+                        ButtonVariant::Warning
+                    } else {
+                        ButtonVariant::Submit
+                    },
+                    state.error.is_some(),
+                    FilesPanel::confirm_rename,
+                ),
+                hooks.close_dialog_cb(),
                 kit,
-                tr("files.confirm"),
-                if state.extension_approved.is_some() {
-                    ButtonVariant::Warning
-                } else {
-                    ButtonVariant::Submit
-                },
-                state.error.is_some(),
-                FilesPanel::confirm_rename,
-            ))
-            .on_close::<S>(hooks.close_dialog_cb())
-            .build(kit, overlays);
+                overlays,
+            );
         }
 
         FilesDialog::IncompleteRename(state) => {
             let summary = skipped_summary(&state.skipped);
-            let message = i18n_text(
-                "files.rename_incomplete_message",
-                &[("files".to_owned(), summary.clone())],
-                &format!("Links in these files cannot be updated:\n{summary}"),
-            );
-            Dialog::new(
+            let message = tr_fmt!("files.rename_incomplete_message", files => summary.clone());
+            mount_dialog(
                 "files-incomplete-rename-dialog",
-                tr("files.rename_incomplete_title"),
-            )
-            .open(true)
-            .fit()
-            .width(460.0)
-            .body_padded(true)
-            .close_label(tr("files.cancel"))
-            .child(
+                &tr("files.rename_incomplete_title"),
+                None,
+                460.0,
+                None,
                 text(message)
                     .font(theme.detail)
                     .color(theme.ink)
                     .wrap_anywhere(),
-            )
-            .footer(hooks.dialog_footer(
+                hooks.dialog_footer(
+                    kit,
+                    tr("files.rename_incomplete_confirm"),
+                    ButtonVariant::Warning,
+                    false,
+                    FilesPanel::confirm_incomplete_rename,
+                ),
+                hooks.close_dialog_cb(),
                 kit,
-                tr("files.rename_incomplete_confirm"),
-                ButtonVariant::Warning,
-                false,
-                FilesPanel::confirm_incomplete_rename,
-            ))
-            .on_close::<S>(hooks.close_dialog_cb())
-            .build(kit, overlays);
+                overlays,
+            );
         }
 
         FilesDialog::MoveToFolder(state) => {
@@ -1975,81 +1825,61 @@ pub(super) fn build_active_dialog<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
                 .child(list);
 
             if let Some(err) = state.error.as_deref() {
-                body = body.child(
-                    text(err)
-                        .font(theme.detail)
-                        .color(theme.error)
-                        .w_full()
-                        .min_w(0.0)
-                        .wrap_anywhere(),
-                );
+                body = body.child(dialog_error_text(err, theme));
             }
-
             let can_confirm = state
                 .filtered
                 .get(state.selected)
                 .and_then(|&idx| state.options.get(idx))
                 .is_some_and(|opt| opt.refusal.is_none());
-
-            Dialog::new("files-move-dialog", tr("files.move_to_folder"))
-                .open(true)
-                .fit()
-                .width(460.0)
-                .description(crate::text_bounds::soft_break_unbreakable(
-                    &state.from.to_string(),
-                ))
-                .body_padded(true)
-                .close_label(tr("files.cancel"))
-                .child(body)
-                .footer(hooks.dialog_footer(
+            let desc = state.from.to_string();
+            mount_dialog(
+                "files-move-dialog",
+                &tr("files.move_to_folder"),
+                Some(&desc),
+                460.0,
+                None,
+                body,
+                hooks.dialog_footer(
                     kit,
                     tr("files.confirm"),
                     ButtonVariant::Submit,
                     !can_confirm,
                     FilesPanel::confirm_move_dialog,
-                ))
-                .on_close::<S>(hooks.close_dialog_cb())
-                .build(kit, overlays);
+                ),
+                hooks.close_dialog_cb(),
+                kit,
+                overlays,
+            );
         }
 
         FilesDialog::Delete(state) => {
             let name = state.path.file_name().to_owned();
-            let title = i18n_text(
-                "files.delete_named",
-                &[("name".to_owned(), name.clone())],
-                &format!("Move {name} to Trash?"),
-            );
-            let message = i18n_text(
-                "files.delete_confirm",
-                &[("path".to_owned(), state.path.to_string())],
-                &format!("Move {} to the system trash?", state.path),
-            );
-            Dialog::new(
+            let title = tr_fmt!("files.delete_named", name => name.clone());
+            let message = tr_fmt!("files.delete_confirm", path => state.path);
+            mount_dialog(
                 "files-delete-dialog",
-                crate::text_bounds::soft_break_unbreakable(&title),
-            )
-            .open(true)
-            .fit()
-            .width(440.0)
-            .body_padded(true)
-            .close_label(tr("files.cancel"))
-            .child(
+                &title,
+                None,
+                440.0,
+                None,
                 text(message)
                     .font(theme.detail)
                     .color(theme.ink)
                     .w_full()
                     .min_w(0.0)
                     .wrap_anywhere(),
-            )
-            .footer(hooks.dialog_footer(
+                hooks.dialog_footer(
+                    kit,
+                    tr("files.delete"),
+                    ButtonVariant::Danger,
+                    false,
+                    FilesPanel::confirm_delete,
+                ),
+                hooks.close_dialog_cb(),
                 kit,
-                tr("files.delete"),
-                ButtonVariant::Danger,
-                false,
-                FilesPanel::confirm_delete,
-            ))
-            .on_close::<S>(hooks.close_dialog_cb())
-            .build(kit, overlays);
+                overlays,
+            );
         }
     }
 }

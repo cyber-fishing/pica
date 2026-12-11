@@ -21,8 +21,7 @@ use pica_buffer::{
 };
 use pica_editor::DocumentSession;
 use rune::{
-    Color, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, icon, row, spacer,
-    text,
+    Color, Cursor, El, Icon, Key, KeyEvent, ScrollSpec, Tx, col, el, icon, row, spacer, text,
 };
 use rune_kit::ScrollBar as _;
 use serde::{Deserialize, Serialize};
@@ -1167,7 +1166,7 @@ pub(crate) fn local_history_overlay_view<S: 'static>(
                             text(snap.content.clone())
                                 .w_full()
                                 .min_w(0.0)
-                                .font(TextStyle::new(13.5, 400.0).lh(22.0))
+                                .font(theme.ui)
                                 .color(theme.ink)
                                 .wrap_anywhere(),
                         ),

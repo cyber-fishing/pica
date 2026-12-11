@@ -7,11 +7,12 @@
 //!   `Conflict` with Compare Versions)
 //! - Responsive compact mode when pane width `< 440px`
 
-use rune::{Cursor, El, TextStyle, Tx, el, row, text};
+use rune::{El, Tx, el, row, text};
 
 use crate::dock::ReturnOrigin;
 use crate::i18n::tr;
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::{Tone, action_chip_tx, button_base, status_badge};
 
 /// Width threshold below which the location bar switches to compact layout.
 pub(crate) const COMPACT_WIDTH: f32 = 440.0;
@@ -108,43 +109,37 @@ pub(crate) fn view_with_projection<S: 'static>(
 
     if let Some(label) = return_label(props) {
         let cb = on_action.clone();
-        left = left.child(
-            el().key(format!("{pfx}location-return"))
-                .role("button")
-                .px(8.0)
-                .py(3.0)
-                .radius(5.0)
-                .fill(theme.hover)
-                .hover_fill(theme.active_tab)
-                .on_press_tx(move |state: &mut S, tx| cb(state, LocationAction::ReturnBack, tx))
-                .child(
-                    text(if compact {
-                        "←".to_owned()
-                    } else {
-                        format!("← {label}")
-                    })
-                    .font(theme.detail)
-                    .color(theme.ink),
-                ),
-        );
+        let text_label = if compact {
+            "←".to_owned()
+        } else {
+            format!("← {label}")
+        };
+        left = left.child(action_chip_tx(
+            format!("{pfx}location-return"),
+            text_label,
+            Tone::Subtle,
+            true,
+            false,
+            theme,
+            move |s: &mut S, tx| cb(s, LocationAction::ReturnBack, tx),
+        ));
     }
     if props.can_go_forward {
         let cb = on_action.clone();
         left = left.child(
-            el().key(format!("{pfx}location-forward"))
-                .role("button")
-                .label(tr("menu.go_forward"))
-                .px(7.0)
-                .py(3.0)
-                .radius(5.0)
-                .fill(theme.hover)
-                .hover_fill(theme.active_tab)
-                .on_press_tx(move |state: &mut S, tx| cb(state, LocationAction::GoForward, tx))
-                .child(text("→").font(theme.detail).color(theme.ink)),
+            action_chip_tx(
+                format!("{pfx}location-forward"),
+                "→",
+                Tone::Subtle,
+                true,
+                false,
+                theme,
+                move |s: &mut S, tx| cb(s, LocationAction::GoForward, tx),
+            )
+            .label(tr("menu.go_forward")),
         );
     }
 
-    // Breadcrumb segments in Workspace mode, or subtle mode pill in Single-File / Quick Note mode.
     let parts: Vec<&str> = props.relative_path.split('/').collect();
     let (dirs, filename) = if parts.len() > 1 {
         (&parts[..parts.len() - 1], parts[parts.len() - 1])
@@ -158,21 +153,22 @@ pub(crate) fn view_with_projection<S: 'static>(
                 let cb = on_action.clone();
                 let slash_color = theme.muted.alpha(0.5);
                 left = left.child(
-                    el().key(format!("{pfx}location-crumb-root"))
-                        .role("button")
-                        .px(5.0)
-                        .py(2.0)
-                        .radius(4.0)
-                        .cursor(Cursor::Pointer)
-                        .hover_fill(theme.hover)
-                        .on_press_tx(move |state: &mut S, tx| {
-                            cb(state, LocationAction::OpenFolder(String::new()), tx);
-                        })
-                        .child(
-                            text(&props.workspace_name)
-                                .font(theme.detail)
-                                .color(theme.muted),
-                        ),
+                    button_base(
+                        format!("{pfx}location-crumb-root"),
+                        props.workspace_name.clone(),
+                        theme,
+                    )
+                    .px(5.0)
+                    .py(2.0)
+                    .radius(4.0)
+                    .on_press_tx(move |s: &mut S, tx| {
+                        cb(s, LocationAction::OpenFolder(String::new()), tx);
+                    })
+                    .child(
+                        text(&props.workspace_name)
+                            .font(theme.detail)
+                            .color(theme.muted),
+                    ),
                 );
                 let mut accum = String::new();
                 for (idx, segment) in dirs.iter().enumerate() {
@@ -187,16 +183,13 @@ pub(crate) fn view_with_projection<S: 'static>(
                     left = left
                         .child(text("/").font(theme.detail).color(slash_color))
                         .child(
-                            el().key(crumb_key)
-                                .role("button")
+                            button_base(crumb_key, *segment, theme)
                                 .px(5.0)
                                 .py(2.0)
                                 .radius(4.0)
-                                .cursor(Cursor::Pointer)
-                                .hover_fill(theme.hover)
-                                .on_press_tx(move |state: &mut S, tx| {
+                                .on_press_tx(move |s: &mut S, tx| {
                                     cb(
-                                        state,
+                                        s,
                                         LocationAction::ToggleSiblings {
                                             dir: folder_path.clone(),
                                             anchor_key: crumb_anchor.clone(),
@@ -212,37 +205,25 @@ pub(crate) fn view_with_projection<S: 'static>(
         }
         LocationBarMode::SingleFile => {
             left = left.child(
-                row()
-                    .key(format!("{pfx}location-mode-single-file"))
-                    .px(7.0)
-                    .py(2.0)
-                    .radius(4.0)
-                    .shrink_by(0.0)
-                    .fill(theme.hover)
-                    .child(
-                        text(tr("shell.single_file_badge"))
-                            .font(TextStyle::new(11.0, 520.0).lh(14.0))
-                            .color(theme.muted),
-                    ),
+                status_badge(tr("shell.single_file_badge"), Tone::Subtle, theme)
+                    .key(format!("{pfx}location-mode-single-file")),
             );
         }
         LocationBarMode::QuickNote => {
             left = left.child(
-                row()
-                    .key(format!("{pfx}location-mode-quick-note"))
-                    .px(7.0)
-                    .py(2.0)
-                    .radius(4.0)
-                    .shrink_by(0.0)
-                    .fill(theme.accent.alpha(0.14))
-                    .child(
-                        text(tr("shell.quick_note_badge"))
-                            .font(TextStyle::new(11.0, 560.0).lh(14.0))
-                            .color(theme.accent),
-                    ),
+                status_badge(tr("shell.quick_note_badge"), Tone::Accent, theme)
+                    .key(format!("{pfx}location-mode-quick-note")),
             );
         }
     }
+
+    let doc_title = text(filename)
+        .key(format!("{pfx}document-title"))
+        .font(theme.ui_strong)
+        .color(theme.ink)
+        .truncate()
+        .min_w(0.0)
+        .shrink();
 
     if props.mode == LocationBarMode::Workspace {
         let parent_dir = dirs.join("/");
@@ -250,10 +231,7 @@ pub(crate) fn view_with_projection<S: 'static>(
         let trig_anchor = trig_key.clone();
         let cb_sib = on_action.clone();
         left = left.child(
-            row()
-                .key(trig_key)
-                .role("button")
-                .label(filename.to_owned())
+            button_base(trig_key, filename, theme)
                 .items_center()
                 .gap(4.0)
                 .px(5.0)
@@ -261,11 +239,9 @@ pub(crate) fn view_with_projection<S: 'static>(
                 .radius(4.0)
                 .min_w(0.0)
                 .shrink()
-                .cursor(Cursor::Pointer)
-                .hover_fill(theme.hover)
-                .on_press_tx(move |state: &mut S, tx| {
+                .on_press_tx(move |s: &mut S, tx| {
                     cb_sib(
-                        state,
+                        s,
                         LocationAction::ToggleSiblings {
                             dir: parent_dir.clone(),
                             anchor_key: trig_anchor.clone(),
@@ -273,33 +249,17 @@ pub(crate) fn view_with_projection<S: 'static>(
                         tx,
                     );
                 })
-                .child(
-                    text(filename)
-                        .key(format!("{pfx}document-title"))
-                        .font(TextStyle::new(13.0, 540.0).lh(18.0))
-                        .color(theme.ink)
-                        .truncate()
-                        .min_w(0.0)
-                        .shrink(),
-                )
+                .child(doc_title)
                 .child(
                     text("▾")
-                        .font(TextStyle::new(10.0, 500.0).lh(12.0))
+                        .font(theme.micro)
                         .color(theme.muted.alpha(0.75))
                         .shrink_by(0.0)
                         .a11y_hidden(),
                 ),
         );
     } else {
-        left = left.child(
-            text(filename)
-                .key(format!("{pfx}document-title"))
-                .font(TextStyle::new(13.0, 540.0).lh(18.0))
-                .color(theme.ink)
-                .truncate()
-                .min_w(0.0)
-                .shrink(),
-        );
+        left = left.child(doc_title);
     }
 
     if props.is_preview {
@@ -320,77 +280,38 @@ pub(crate) fn view_with_projection<S: 'static>(
         LocationBarMode::SingleFile => {
             if !compact {
                 let cb_promote = on_action.clone();
-                right = right.child(
-                    row()
-                        .key(format!("{pfx}location-promote-workspace"))
-                        .role("button")
-                        .label(tr("shell.open_folder_as_workspace"))
-                        .focusable(true)
-                        .px(8.0)
-                        .py(3.0)
-                        .radius(5.0)
-                        .cursor(Cursor::Pointer)
-                        .fill(theme.hover)
-                        .hover_fill(theme.active_tab)
-                        .on_press_tx(move |s: &mut S, tx| {
-                            cb_promote(s, LocationAction::PromoteToWorkspace, tx);
-                        })
-                        .child(
-                            text(tr("shell.open_folder_as_workspace"))
-                                .font(theme.detail)
-                                .color(theme.ink)
-                                .a11y_hidden(),
-                        ),
-                );
+                right = right.child(action_chip_tx(
+                    format!("{pfx}location-promote-workspace"),
+                    tr("shell.open_folder_as_workspace"),
+                    Tone::Subtle,
+                    true,
+                    false,
+                    theme,
+                    move |s: &mut S, tx| cb_promote(s, LocationAction::PromoteToWorkspace, tx),
+                ));
             }
             let cb_move = on_action.clone();
-            right = right.child(
-                row()
-                    .key(format!("{pfx}location-move-workspace"))
-                    .role("button")
-                    .label(tr("shell.move_to_workspace"))
-                    .focusable(true)
-                    .px(8.0)
-                    .py(3.0)
-                    .radius(5.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(theme.accent.alpha(0.14))
-                    .hover_fill(theme.accent.alpha(0.22))
-                    .on_press_tx(move |s: &mut S, tx| {
-                        cb_move(s, LocationAction::MoveToWorkspace, tx);
-                    })
-                    .child(
-                        text(tr("shell.move_to_workspace"))
-                            .font(theme.detail)
-                            .color(theme.accent)
-                            .a11y_hidden(),
-                    ),
-            );
+            right = right.child(action_chip_tx(
+                format!("{pfx}location-move-workspace"),
+                tr("shell.move_to_workspace"),
+                Tone::Accent,
+                false,
+                false,
+                theme,
+                move |s: &mut S, tx| cb_move(s, LocationAction::MoveToWorkspace, tx),
+            ));
         }
         LocationBarMode::QuickNote => {
             let cb_move = on_action.clone();
-            right = right.child(
-                row()
-                    .key(format!("{pfx}location-move-workspace"))
-                    .role("button")
-                    .label(tr("shell.move_to_workspace"))
-                    .focusable(true)
-                    .px(9.0)
-                    .py(3.0)
-                    .radius(5.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(theme.accent.alpha(0.16))
-                    .hover_fill(theme.accent.alpha(0.24))
-                    .on_press_tx(move |s: &mut S, tx| {
-                        cb_move(s, LocationAction::MoveToWorkspace, tx);
-                    })
-                    .child(
-                        text(tr("shell.move_to_workspace"))
-                            .font(TextStyle::new(12.0, 560.0).lh(16.0))
-                            .color(theme.accent)
-                            .a11y_hidden(),
-                    ),
-            );
+            right = right.child(action_chip_tx(
+                format!("{pfx}location-move-workspace"),
+                tr("shell.move_to_workspace"),
+                Tone::Accent,
+                true,
+                false,
+                theme,
+                move |s: &mut S, tx| cb_move(s, LocationAction::MoveToWorkspace, tx),
+            ));
         }
         LocationBarMode::Workspace => {}
     }
@@ -434,9 +355,6 @@ fn save_indicator_view<S: 'static>(
     on_action: impl Fn(&mut S, LocationAction, &mut Tx) + Clone + 'static,
 ) -> El {
     match state {
-        // Quiet default: Saved is normal resting state (transient confirmation
-        // floats above the document canvas), and Unsaved is uniquely signaled
-        // by the active tab's dirty indicator.
         DocumentSaveState::Saved | DocumentSaveState::Unsaved => {
             el().key(format!("{pfx}location-save-idle"))
         }
@@ -454,41 +372,27 @@ fn save_indicator_view<S: 'static>(
                     .color(theme.error)
                     .truncate(),
             )
-            .child(
-                el().key(format!("{pfx}location-retry-save"))
-                    .role("button")
-                    .px(7.0)
-                    .py(2.0)
-                    .radius(4.0)
-                    .fill(theme.error.alpha(0.16))
-                    .on_press_tx(move |s: &mut S, tx| {
-                        on_action(s, LocationAction::RetrySave, tx);
-                    })
-                    .child(
-                        text(tr("save_state.retry_save"))
-                            .font(theme.detail)
-                            .color(theme.error),
-                    ),
-            ),
+            .child(action_chip_tx(
+                format!("{pfx}location-retry-save"),
+                tr("save_state.retry_save"),
+                Tone::Danger,
+                false,
+                false,
+                theme,
+                move |s: &mut S, tx| on_action(s, LocationAction::RetrySave, tx),
+            )),
         DocumentSaveState::Conflict => row()
             .key(format!("{pfx}location-save-conflict"))
             .items_center()
             .gap(6.0)
-            .child(
-                el().key(format!("{pfx}location-compare-conflict"))
-                    .role("button")
-                    .px(8.0)
-                    .py(2.0)
-                    .radius(4.0)
-                    .fill(theme.warning.alpha(0.18))
-                    .on_press_tx(move |s: &mut S, tx| {
-                        on_action(s, LocationAction::CompareConflict, tx);
-                    })
-                    .child(
-                        text(tr("save_state.compare_versions"))
-                            .font(theme.detail)
-                            .color(theme.warning),
-                    ),
-            ),
+            .child(action_chip_tx(
+                format!("{pfx}location-compare-conflict"),
+                tr("save_state.compare_versions"),
+                Tone::Warning,
+                false,
+                false,
+                theme,
+                move |s: &mut S, tx| on_action(s, LocationAction::CompareConflict, tx),
+            )),
     }
 }

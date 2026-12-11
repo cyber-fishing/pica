@@ -27,16 +27,15 @@ use pica_workspace::{
     WorkspaceFixError, WorkspaceFixOutcome, WorkspaceFixReport, WorkspacePath, WorkspaceSession,
     safe_workspace_fix_edits,
 };
-use rune::{
-    Cursor, El, GrowthSpec, Latest, ScrollSpec, TextStyle, Tx, Waker, col, el, row, spacer, text,
-};
+use rune::{El, GrowthSpec, Latest, ScrollSpec, Tx, Waker, col, el, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, Loader, ScrollBar as _,
     SegmentedControl,
 };
 
-use crate::i18n::{diagnostic_message, fix_title, text as i18n_text, tr};
+use crate::i18n::{diagnostic_message, fix_title, tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::button_base;
 
 /// Debounce window before starting a background workspace rescan after edits.
 pub(crate) const RESCAN_DEBOUNCE: Duration = Duration::from_millis(250);
@@ -198,17 +197,7 @@ impl WorkspaceFixNotice {
     /// Localized one-line summary for notices and banners.
     #[must_use]
     pub(crate) fn summary_text(&self) -> String {
-        i18n_text(
-            "problems.fix_summary",
-            &[
-                ("changed".to_owned(), self.changed.to_string()),
-                ("failed".to_owned(), self.failed.to_string()),
-            ],
-            &format!(
-                "Fix result: {} files changed, {} failed",
-                self.changed, self.failed
-            ),
-        )
+        tr_fmt!("problems.fix_summary", changed => self.changed, failed => self.failed)
     }
 }
 
@@ -1576,7 +1565,7 @@ pub(crate) fn view<S: 'static>(
                 .gap(8.0)
                 .child(
                     text(tr("problems.workspace_title"))
-                        .font(TextStyle::new(18.0, 600.0).lh(24.0))
+                        .font(theme.heading_md)
                         .color(theme.ink),
                 )
                 .child(
@@ -1607,20 +1596,7 @@ pub(crate) fn view<S: 'static>(
         .child(header);
 
     if let Some(report) = panel.workspace_report() {
-        let summary = i18n_text(
-            "problems.scan_summary",
-            &[
-                ("files".to_owned(), report.files.len().to_string()),
-                ("problems".to_owned(), report.problem_count().to_string()),
-                ("skipped".to_owned(), report.skipped.len().to_string()),
-            ],
-            &format!(
-                "{} files scanned · {} problems · {} skipped",
-                report.files.len(),
-                report.problem_count(),
-                report.skipped.len()
-            ),
-        );
+        let summary = tr_fmt!("problems.scan_summary", files => report.files.len(), problems => report.problem_count(), skipped => report.skipped.len());
         page = page.child(
             row()
                 .key("problems-scan-summary")
@@ -1790,11 +1766,7 @@ fn render_empty_state(
         box_el = box_el.child(Loader::new().size(20.0).color(theme.accent).build(kit));
     }
     box_el
-        .child(
-            text(title)
-                .font(TextStyle::new(15.0, 560.0).lh(22.0))
-                .color(theme.ink),
-        )
+        .child(text(title).font(theme.heading_md).color(theme.ink))
         .child(
             text(description)
                 .font(theme.detail)
@@ -1835,7 +1807,7 @@ fn render_display_row<S: 'static>(
                 .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
                 .child(
                     text(path.as_str().to_owned())
-                        .font(TextStyle::new(13.0, 600.0).lh(19.0))
+                        .font(theme.ui_strong)
                         .color(theme.ink)
                         .truncate()
                         .shrink(),
@@ -1933,75 +1905,76 @@ fn render_diagnostic_row<S: 'static>(
     let message = diagnostic_message(diagnostic);
     let (toggle_cmd, reveal_cmd) = (on_command.clone(), on_command.clone());
 
-    let disclosure = el()
-        .key(format!("problem-expand-{file_index}-{diagnostic_index}"))
-        .role("button")
-        .label(tr(if expanded {
+    let disclosure = button_base(
+        format!("problem-expand-{file_index}-{diagnostic_index}"),
+        tr(if expanded {
             "problems.collapse_details"
         } else {
             "problems.expand_details"
-        }))
-        .size(22.0, 22.0)
-        .center()
-        .radius(4.0)
-        .cursor(Cursor::Pointer)
-        .hover_fill(theme.hover)
-        .on_press_tx(move |s: &mut S, tx| {
-            toggle_cmd(
-                s,
-                ProblemsCommand::ToggleExpanded {
-                    file_index,
-                    diagnostic_index,
-                },
-                tx,
-            )
-        })
-        .child(
-            text(if expanded { "▾" } else { "▸" })
-                .font(theme.detail)
-                .color(theme.muted),
-        );
+        }),
+        theme,
+    )
+    .size(22.0, 22.0)
+    .center()
+    .radius(4.0)
+    .hover_fill(theme.hover)
+    .on_press_tx(move |s: &mut S, tx| {
+        toggle_cmd(
+            s,
+            ProblemsCommand::ToggleExpanded {
+                file_index,
+                diagnostic_index,
+            },
+            tx,
+        )
+    })
+    .child(
+        text(if expanded { "▾" } else { "▸" })
+            .font(theme.detail)
+            .color(theme.muted),
+    );
 
-    let jump_area = row()
-        .key(format!("problem-jump-{file_index}-{diagnostic_index}"))
-        .role("button")
-        .grow(1.0)
-        .min_w(0.0)
-        .items_center()
-        .gap(8.0)
-        .py(4.0)
-        .px(4.0)
-        .radius(4.0)
-        .cursor(Cursor::Pointer)
-        .hover_fill(theme.hover)
-        .on_press_tx(move |s: &mut S, tx| {
-            reveal_cmd(
-                s,
-                ProblemsCommand::Reveal {
-                    file_index,
-                    diagnostic_index,
-                },
-                tx,
-            )
-        })
-        .child(
-            Badge::new(sev_label.clone())
-                .variant(sev_variant)
-                .build(kit),
+    let jump_area = button_base(
+        format!("problem-jump-{file_index}-{diagnostic_index}"),
+        message.clone(),
+        theme,
+    )
+    .grow(1.0)
+    .min_w(0.0)
+    .items_center()
+    .gap(8.0)
+    .py(4.0)
+    .px(4.0)
+    .radius(4.0)
+    .hover_fill(theme.hover)
+    .on_press_tx(move |s: &mut S, tx| {
+        reveal_cmd(
+            s,
+            ProblemsCommand::Reveal {
+                file_index,
+                diagnostic_index,
+            },
+            tx,
         )
-        .child(
-            text(message.clone())
-                .font(theme.ui)
-                .color(theme.ink)
-                .truncate()
-                .shrink(),
-        )
-        .child(
-            Badge::new(diagnostic.code.as_str())
-                .variant(BadgeVariant::Subtle)
-                .mono()
-                .build(kit),
-        );
+    })
+    .child(
+        Badge::new(sev_label.clone())
+            .variant(sev_variant)
+            .build(kit),
+    )
+    .child(
+        text(message.clone())
+            .font(theme.ui)
+            .color(theme.ink)
+            .truncate()
+            .shrink(),
+    )
+    .child(
+        Badge::new(diagnostic.code.as_str())
+            .variant(BadgeVariant::Subtle)
+            .mono()
+            .build(kit),
+    );
 
     let mut summary_row = row()
         .w_full()
@@ -2042,21 +2015,7 @@ fn render_diagnostic_row<S: 'static>(
         .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule)
         .child(summary_row);
     if expanded {
-        let rule_line = i18n_text(
-            "problems.rule",
-            &[
-                ("code".to_owned(), diagnostic.code.as_str().to_owned()),
-                ("severity".to_owned(), sev_label),
-                ("start".to_owned(), diagnostic.span.start.get().to_string()),
-                ("end".to_owned(), diagnostic.span.end.get().to_string()),
-            ],
-            &format!(
-                "Rule: {} · bytes {}..{}",
-                diagnostic.code.as_str(),
-                diagnostic.span.start.get(),
-                diagnostic.span.end.get()
-            ),
-        );
+        let rule_line = tr_fmt!("problems.rule", code => diagnostic.code.as_str(), severity => sev_label, start => diagnostic.span.start.get(), end => diagnostic.span.end.get());
         let mut details = col()
             .key(format!("problem-details-{file_index}-{diagnostic_index}"))
             .w_full()

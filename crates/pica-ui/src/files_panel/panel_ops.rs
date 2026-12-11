@@ -264,11 +264,7 @@ impl FilesPanel {
             return None;
         }
         let message = self.site.error.clone()?;
-        Some(i18n_text(
-            "site_visibility.config_error",
-            &[("message".to_owned(), message)],
-            ".pica-site.toml cannot be read.",
-        ))
+        Some(tr_fmt!("site_visibility.config_error", message => message))
     }
 
     /// Website-hidden reason cached for `path`, if hidden.
@@ -920,7 +916,6 @@ impl FilesPanel {
             Err(error) => {
                 self.set_dialog_error(Some(path_error(
                     "files.rename_failed",
-                    "rename",
                     &rename.from,
                     &error,
                 )));
@@ -947,7 +942,7 @@ impl FilesPanel {
                     self.reload_scoped_entries(session);
                 }
                 self.rebuild_row_hidden(session);
-                let msg = path_error("files.move_failed", "move", &pending.from, &error);
+                let msg = path_error("files.move_failed", &pending.from, &error);
                 self.error = Some(msg.clone());
                 vec![FilesAction::ShowNotice(msg)]
             }
@@ -1060,7 +1055,7 @@ impl FilesPanel {
                     self.reload_scoped_entries(session);
                 }
                 self.rebuild_row_hidden(session);
-                let msg = path_error("files.move_failed", "move", from, &error);
+                let msg = path_error("files.move_failed", from, &error);
                 self.error = Some(msg.clone());
                 vec![FilesAction::ShowNotice(msg)]
             }
@@ -1151,7 +1146,7 @@ impl FilesPanel {
                 vec![FilesAction::FilesMutated]
             }
             Err(error) => {
-                let msg = path_error("files.delete_failed", "delete", &delete.path, &error);
+                let msg = path_error("files.delete_failed", &delete.path, &error);
                 self.close_dialog();
                 self.error = Some(msg.clone());
                 vec![FilesAction::ShowNotice(msg)]
@@ -1188,11 +1183,7 @@ impl FilesPanel {
                 ]
             }
             Err(error) => {
-                let message = i18n_text(
-                    "site_visibility.write_failed",
-                    &[("message".to_owned(), error.to_string())],
-                    "The website list could not be saved.",
-                );
+                let message = tr_fmt!("site_visibility.write_failed", message => error);
                 self.error = Some(message.clone());
                 vec![FilesAction::ShowNotice(message)]
             }
@@ -1234,9 +1225,7 @@ impl FilesPanel {
                             session
                                 .resolve(&rel)
                                 .and_then(|p| session.check_rename(&rename.from, &p))
-                                .map_err(|e| {
-                                    path_error("files.rename_failed", "rename", &rename.from, &e)
-                                })
+                                .map_err(|e| path_error("files.rename_failed", &rename.from, &e))
                         })
                         .err()
                 };

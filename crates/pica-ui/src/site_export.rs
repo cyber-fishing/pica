@@ -28,9 +28,10 @@ use rune::{El, FileDialogOptions, ScrollSpec, Tx, Waker, col, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Kit, Progress};
 
 use crate::i18n;
+use crate::status_chrome::ToastSeverity;
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::frosted_dialog_kit;
 pub(crate) use crate::ui_kit::issue_line;
+use crate::ui_kit::{RevealToast, Tone, frosted_dialog_kit, notice_banner, sunken_card};
 
 /// Number of broken links / skipped resources listed in the confirmation before
 /// "…and N more".
@@ -185,29 +186,11 @@ pub(crate) enum SiteExportTerminalEvent {
     Cancelled,
 }
 
-/// Visual severity for a terminal site-export toast.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SiteExportToastKind {
-    /// Site build succeeded.
-    Success,
-    /// Site export was cancelled.
-    Info,
-    /// Site export failed.
-    Error,
-}
+/// Visual severity for a terminal site-export toast (unified with [`ToastSeverity`]).
+pub(crate) type SiteExportToastKind = ToastSeverity;
 
 /// Ready-to-display toast specification for a completed static site export.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SiteExportToast {
-    /// Toast severity.
-    pub kind: SiteExportToastKind,
-    /// Localized toast body text.
-    pub message: String,
-    /// Output folder path for the "Reveal in file manager" action on success.
-    pub reveal_path: Option<PathBuf>,
-    /// Localized label for the reveal action button on success.
-    pub reveal_label: Option<String>,
-}
+pub(crate) type SiteExportToast = RevealToast;
 
 /// Result of polling [`SiteExportFlow`] on the UI thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -744,26 +727,11 @@ pub(crate) fn prompt_output_folder<S: 'static>(
     });
 }
 
-fn args(pairs: &[(&str, String)]) -> Vec<(String, String)> {
-    pairs
-        .iter()
-        .map(|(key, value)| ((*key).to_owned(), value.clone()))
-        .collect()
-}
-
 /// Localized confirmation summary matching desktop `site_export.preview`.
 #[cfg(test)]
 #[must_use]
 pub(crate) fn preview_message(output: &Path, preview: &SitePreview) -> String {
-    let mut message = i18n::text(
-        "site_export.preview",
-        &args(&[
-            ("path", output.display().to_string()),
-            ("pages", preview.pages.to_string()),
-            ("assets", preview.assets.to_string()),
-        ]),
-        "The website will be written.",
-    );
+    let mut message = i18n::tr_fmt!("site_export.preview", path => output.display(), pages => preview.pages, assets => preview.assets);
     message.push('\n');
     message.push_str(&hidden_line(preview.hidden.len()));
     message.push_str(&unmatched_lines(&preview.unmatched));
@@ -773,11 +741,9 @@ pub(crate) fn preview_message(output: &Path, preview: &SitePreview) -> String {
     }
     if !preview.issues.is_empty() {
         message.push_str("\n\n");
-        message.push_str(&i18n::text(
-            "site_export.preview_warnings",
-            &args(&[("warnings", preview.issues.len().to_string())]),
-            "Some links or resources are broken.",
-        ));
+        message.push_str(
+            &i18n::tr_fmt!("site_export.preview_warnings", warnings => preview.issues.len()),
+        );
         for issue in preview.issues.iter().take(LISTED_ISSUES) {
             message.push_str(&format!("\n• {}", issue_line(issue)));
         }
@@ -793,11 +759,7 @@ pub(crate) fn preview_message(output: &Path, preview: &SitePreview) -> String {
 /// Localized "N documents will not be published." line.
 #[must_use]
 pub(crate) fn hidden_line(count: usize) -> String {
-    i18n::text(
-        "site_visibility.not_published",
-        &args(&[("count", count.to_string())]),
-        "Some documents will not be published.",
-    )
+    i18n::tr_fmt!("site_visibility.not_published", count => count)
 }
 
 /// Localized warning for `.pica-site.toml` entries matching nothing.
@@ -806,25 +768,14 @@ pub(crate) fn unmatched_lines(unmatched: &[String]) -> String {
     if unmatched.is_empty() {
         return String::new();
     }
-    let text = i18n::text(
-        "site_visibility.unmatched",
-        &args(&[
-            ("count", unmatched.len().to_string()),
-            ("entries", unmatched.join(", ")),
-        ]),
-        "Some entries of .pica-site.toml match nothing.",
-    );
+    let text = i18n::tr_fmt!("site_visibility.unmatched", count => unmatched.len(), entries => unmatched.join(", "));
     format!("\n{text}")
 }
 
 /// Localized "…and N more" suffix for truncated issue lists.
 #[must_use]
 pub(crate) fn more_issues_line(count: usize) -> String {
-    i18n::text(
-        "site_export.preview_more",
-        &args(&[("count", count.to_string())]),
-        "and more",
-    )
+    i18n::tr_fmt!("site_export.preview_more", count => count)
 }
 
 /// Localized failure sentence for a site [`ExportError`].
@@ -833,11 +784,7 @@ pub(crate) fn failure_message(error: &ExportError) -> String {
     if matches!(error, ExportError::Cancelled) {
         return i18n::tr("site_export.cancelled");
     }
-    i18n::text(
-        "site_export.failed",
-        &args(&[("message", error.to_string())]),
-        "The website export failed.",
-    )
+    i18n::tr_fmt!("site_export.failed", message => error)
 }
 
 /// Converts a [`SiteExportTerminalEvent`] into a terminal toast with a Reveal action.
@@ -851,15 +798,7 @@ pub(crate) fn terminal_toast(event: &SiteExportTerminalEvent) -> SiteExportToast
             ..
         } => SiteExportToast {
             kind: SiteExportToastKind::Success,
-            message: i18n::text(
-                "site_export.preview",
-                &args(&[
-                    ("path", output.display().to_string()),
-                    ("pages", pages.to_string()),
-                    ("assets", assets.to_string()),
-                ]),
-                "The website was written.",
-            ),
+            message: i18n::tr_fmt!("site_export.preview", path => output.display(), pages => pages, assets => assets),
             reveal_path: Some(output.clone()),
             reveal_label: Some(i18n::tr("export.reveal")),
         },
@@ -961,15 +900,7 @@ pub(crate) fn view<S: 'static>(
         SiteExportPhase::Done(report) => {
             let close_lens = lens.clone();
             let output_path = report.output.clone();
-            let summary = i18n::text(
-                "site_export.preview",
-                &args(&[
-                    ("path", report.output.display().to_string()),
-                    ("pages", report.pages.to_string()),
-                    ("assets", report.assets.to_string()),
-                ]),
-                "The website was written.",
-            );
+            let summary = i18n::tr_fmt!("site_export.preview", path => report.output.display(), pages => report.pages, assets => report.assets);
             let mut body = col()
                 .w_full()
                 .gap(10.0)
@@ -1084,15 +1015,7 @@ fn render_confirm_dialog<S: 'static>(
         .request()
         .map(|req| req.output.as_path())
         .unwrap_or_else(|| Path::new(""));
-    let summary = i18n::text(
-        "site_export.preview",
-        &args(&[
-            ("path", output_path.display().to_string()),
-            ("pages", preview.pages.to_string()),
-            ("assets", preview.assets.to_string()),
-        ]),
-        "The website will be written.",
-    );
+    let summary = i18n::tr_fmt!("site_export.preview", path => output_path.display(), pages => preview.pages, assets => preview.assets);
 
     let counts = row()
         .key("site-export-counts")
@@ -1160,23 +1083,12 @@ fn render_confirm_dialog<S: 'static>(
         );
     }
     if preview.replaces_previous {
-        body = body.child(
-            col()
-                .key("site-export-replaces")
-                .w_full()
-                .px(10.0)
-                .py(6.0)
-                .radius(6.0)
-                .fill(theme.warning.alpha(if theme.dark { 0.14 } else { 0.09 }))
-                .border(1.0, theme.warning.alpha(0.4))
-                .child(
-                    text(i18n::tr("site_export.preview_replaces"))
-                        .font(theme.detail)
-                        .color(theme.warning)
-                        .wrap_anywhere()
-                        .w_full(),
-                ),
-        );
+        body = body.child(notice_banner(
+            "site-export-replaces",
+            i18n::tr("site_export.preview_replaces"),
+            Tone::Warning,
+            theme,
+        ));
     }
     if !preview.issues.is_empty() {
         body = body.child(issues_card(&preview.issues, theme));
@@ -1245,20 +1157,13 @@ fn render_confirm_dialog<S: 'static>(
 }
 
 fn issues_card(issues: &[SiteIssue], theme: WorkbenchTheme) -> El {
-    let header = i18n::text(
-        "site_export.preview_warnings",
-        &args(&[("warnings", issues.len().to_string())]),
-        "Some links or resources are broken.",
-    );
-    let mut list = col()
+    let header = i18n::tr_fmt!("site_export.preview_warnings", warnings => issues.len());
+    let mut list = sunken_card(theme)
         .key("site-export-issues")
-        .w_full()
         .px(10.0)
         .py(8.0)
         .gap(4.0)
         .radius(8.0)
-        .fill(theme.sunken)
-        .border(1.0, theme.rule)
         .child(
             text(header)
                 .font(theme.detail)

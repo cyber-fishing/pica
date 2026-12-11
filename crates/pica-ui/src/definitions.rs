@@ -15,13 +15,14 @@ use pica_markdown::{
 };
 use pica_workspace::{GlossaryRecord, GlossaryVault};
 use rune::{
-    Color, Cursor, El, InlineAlign, InlineBox, Span, Spring, SpringPair, TextStyle, Transition, Tx,
-    col, row, text,
+    Color, El, InlineAlign, InlineBox, Span, Spring, SpringPair, TextStyle, Transition, Tx, col,
+    row, text,
 };
 
-use crate::i18n::{text as i18n_text, tr};
+use crate::i18n::{tr, tr_fmt};
 use crate::rich_islands::math::{MathStore, inline_math_box_sized};
 use crate::theme::{WorkbenchTheme, frosted_surface};
+use crate::ui_kit::{Tone, action_chip_tx, button_base, icon_button_tx, status_badge, sunken_card};
 
 /// What kind of definition is shown inside the anchored popover.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,15 +155,11 @@ pub(crate) fn footnote_chip_widget<S: 'static>(
             def_offset,
         },
     };
-    let pill = row()
-        .key(anchor_key)
-        .role("button")
-        .label(format!("Footnote [^{id}]"))
+    let pill = button_base(anchor_key, format!("Footnote [^{id}]"), theme)
         .w(chip_w)
         .h(chip_h)
         .center()
         .radius(4.0)
-        .cursor(Cursor::Pointer)
         .fill(theme.accent.alpha(if theme.dark { 0.16 } else { 0.11 }))
         .hover(theme.accent.alpha(if theme.dark { 0.26 } else { 0.19 }))
         .border(
@@ -172,7 +169,7 @@ pub(crate) fn footnote_chip_widget<S: 'static>(
         .on_press_tx(move |state: &mut S, tx| on_open(state, payload.clone(), tx))
         .child(
             text(chip_text)
-                .font(TextStyle::new(10.0, 620.0).lh(12.0).mono())
+                .font(theme.mono_xs)
                 .color(theme.accent)
                 .a11y_hidden(),
         );
@@ -208,24 +205,24 @@ pub(crate) fn glossary_trigger_widget<S: 'static>(
     } else {
         theme.accent
     };
-    let trigger = row()
-        .key(anchor_key)
-        .role("button")
-        .label(format!("Term definition: {}", entry.term))
-        .w(size)
-        .h(size)
-        .center()
-        .radius(size * 0.5)
-        .cursor(Cursor::Pointer)
-        .fill(tint.alpha(if theme.dark { 0.14 } else { 0.10 }))
-        .hover(tint.alpha(if theme.dark { 0.26 } else { 0.18 }))
-        .on_press_tx(move |state: &mut S, tx| on_open(state, payload.clone(), tx))
-        .child(
-            text("i")
-                .font(TextStyle::new(9.0, 680.0).lh(10.0).mono())
-                .color(tint.alpha(0.90))
-                .a11y_hidden(),
-        );
+    let trigger = button_base(
+        anchor_key,
+        format!("Term definition: {}", entry.term),
+        theme,
+    )
+    .w(size)
+    .h(size)
+    .center()
+    .radius(size * 0.5)
+    .fill(tint.alpha(if theme.dark { 0.14 } else { 0.10 }))
+    .hover(tint.alpha(if theme.dark { 0.26 } else { 0.18 }))
+    .on_press_tx(move |state: &mut S, tx| on_open(state, payload.clone(), tx))
+    .child(
+        text("i")
+            .font(theme.mono_xs)
+            .color(tint.alpha(0.90))
+            .a11y_hidden(),
+    );
     (size + 3.0, size, row().px(1.5).child(trigger))
 }
 
@@ -243,88 +240,46 @@ pub(crate) fn glossary_block_card<S: 'static>(
 ) -> El {
     let idx = block.block_index;
     let count = block.entries.len();
-    let title = i18n_text(
-        "definitions.glossary_summary",
-        &[("count".to_owned(), count.to_string())],
-        &format!("Glossary · {count} terms"),
-    );
-    let toggle_label = if expanded {
-        tr("definitions.collapse")
+    let title = tr_fmt!("definitions.glossary_summary", count => count);
+    let toggle_label = tr(if expanded {
+        "definitions.collapse"
     } else {
-        tr("definitions.expand")
-    };
-    let vault_label = tr("definitions.open_vault_browser");
+        "definitions.expand"
+    });
 
     let mut header_actions = row()
         .items_center()
         .gap(6.0)
         .shrink_by(0.0)
-        .child(
-            row()
-                .key(format!("glossary-open-vault-{idx}"))
-                .role("button")
-                .label(vault_label.clone())
-                .focusable(true)
-                .h(22.0)
-                .px(8.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(Color::TRANSPARENT)
-                .hover(theme.hover)
-                .on_press_tx(move |s: &mut S, tx| on_open_vault(s, tx))
-                .child(
-                    text(vault_label)
-                        .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                        .color(theme.accent)
-                        .a11y_hidden(),
-                ),
-        )
-        .child(
-            row()
-                .key(format!("glossary-toggle-{idx}"))
-                .role("button")
-                .label(toggle_label.clone())
-                .focusable(true)
-                .h(22.0)
-                .px(8.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(theme.hover)
-                .hover(theme.active_tab)
-                .on_press_tx(move |s: &mut S, tx| on_toggle_expand(s, idx, tx))
-                .child(
-                    text(toggle_label)
-                        .font(TextStyle::new(11.0, 500.0).lh(14.0))
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                ),
-        );
+        .child(action_chip_tx(
+            format!("glossary-open-vault-{idx}"),
+            tr("definitions.open_vault_browser"),
+            Tone::Accent,
+            false,
+            false,
+            theme,
+            on_open_vault,
+        ))
+        .child(action_chip_tx(
+            format!("glossary-toggle-{idx}"),
+            toggle_label,
+            Tone::Subtle,
+            false,
+            false,
+            theme,
+            move |s: &mut S, tx| on_toggle_expand(s, idx, tx),
+        ));
     if !is_read_only {
         let edit_offset = block.range.start;
-        let edit_label = tr("definitions.edit_source");
-        header_actions = header_actions.child(
-            row()
-                .key(format!("glossary-edit-{idx}"))
-                .role("button")
-                .label(edit_label.clone())
-                .focusable(true)
-                .h(22.0)
-                .px(8.0)
-                .center()
-                .radius(4.0)
-                .cursor(Cursor::Pointer)
-                .fill(Color::TRANSPARENT)
-                .hover(theme.hover)
-                .on_press_tx(move |s: &mut S, tx| on_edit_source(s, edit_offset, tx))
-                .child(
-                    text(edit_label)
-                        .font(TextStyle::new(11.0, 480.0).lh(14.0))
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                ),
-        );
+        header_actions = header_actions.child(action_chip_tx(
+            format!("glossary-edit-{idx}"),
+            tr("definitions.edit_source"),
+            Tone::Neutral,
+            false,
+            false,
+            theme,
+            move |s: &mut S, tx| on_edit_source(s, edit_offset, tx),
+        ));
     }
 
     let header = row()
@@ -339,44 +294,26 @@ pub(crate) fn glossary_block_card<S: 'static>(
                 .min_w(0.0)
                 .items_center()
                 .gap(8.0)
-                .child(
-                    row()
-                        .h(18.0)
-                        .px(6.0)
-                        .shrink_by(0.0)
-                        .center()
-                        .radius(4.0)
-                        .fill(theme.accent.alpha(if theme.dark { 0.14 } else { 0.10 }))
-                        .child(
-                            text("GLOSSARY")
-                                .font(TextStyle::new(9.5, 620.0).lh(12.0).mono())
-                                .color(theme.accent)
-                                .a11y_hidden(),
-                        ),
-                )
+                .child(status_badge("GLOSSARY", Tone::Accent, theme))
                 .child(
                     text(title)
                         .grow(1.0)
                         .min_w(0.0)
-                        .font(TextStyle::new(12.0, 520.0).lh(16.0))
+                        .font(theme.label_sm)
                         .color(theme.ink)
                         .truncate(),
                 ),
         )
         .child(header_actions);
 
-    let mut card = col()
+    let mut card = sunken_card(theme)
         .key(format!("glossary-card-{idx}"))
         .role("region")
         .label("Document glossary")
-        .w_full()
-        .min_w(0.0)
         .px(14.0)
         .py(10.0)
         .gap(8.0)
         .radius(8.0)
-        .fill(theme.sunken.alpha(if theme.dark { 0.48 } else { 0.58 }))
-        .border(1.0, theme.rule.alpha(0.75))
         .child(header);
 
     if expanded {
@@ -398,7 +335,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
                         text(entry.term.clone())
                             .w(116.0)
                             .shrink_by(0.0)
-                            .font(TextStyle::new(12.0, 600.0).lh(17.0))
+                            .font(theme.label_sm)
                             .color(theme.accent)
                             .wrap_anywhere(),
                     )
@@ -407,7 +344,7 @@ pub(crate) fn glossary_block_card<S: 'static>(
                             text(entry.definition.clone())
                                 .w_full()
                                 .min_w(0.0)
-                                .font(TextStyle::new(12.0, 420.0).lh(17.0))
+                                .font(theme.detail)
                                 .color(theme.ink.alpha(0.90))
                                 .wrap_anywhere(),
                         ),
@@ -456,13 +393,7 @@ pub(crate) fn definition_popover_view<S: 'static>(
         } => {
             let label = number.map_or_else(
                 || format!("[^ {id} ]"),
-                |n| {
-                    i18n_text(
-                        "definitions.footnote_badge",
-                        &[("id".to_owned(), format!("#{n} [^{id}]"))],
-                        &format!("Footnote #{n} [^{id}]"),
-                    )
-                },
+                |n| tr_fmt!("definitions.footnote_badge", id => format!("#{n} [^{id}]")),
             );
             (
                 label,
@@ -511,28 +442,18 @@ pub(crate) fn definition_popover_view<S: 'static>(
 
     let mut header_left = row().items_center().gap(6.0).min_w(0.0).shrink().child(
         text(badge)
-            .font(TextStyle::new(10.5, 600.0).lh(14.0).mono())
+            .font(theme.mono_xs)
             .color(theme.accent)
             .truncate()
             .min_w(0.0)
             .shrink(),
     );
     if is_mastered {
-        header_left = header_left.child(
-            row()
-                .h(16.0)
-                .px(6.0)
-                .shrink_by(0.0)
-                .center()
-                .radius(4.0)
-                .fill(theme.accent.alpha(if theme.dark { 0.16 } else { 0.12 }))
-                .child(
-                    text(tr("definitions.mastered_badge"))
-                        .font(TextStyle::new(9.5, 600.0).lh(12.0))
-                        .color(theme.accent)
-                        .a11y_hidden(),
-                ),
-        );
+        header_left = header_left.child(status_badge(
+            tr("definitions.mastered_badge"),
+            Tone::Accent,
+            theme,
+        ));
     }
 
     let mut card = col()
@@ -552,26 +473,14 @@ pub(crate) fn definition_popover_view<S: 'static>(
                 .justify_between()
                 .gap(8.0)
                 .child(header_left)
-                .child(
-                    row()
-                        .key("definition-popover-close")
-                        .role("button")
-                        .label(tr("definitions.close"))
-                        .w(20.0)
-                        .h(20.0)
-                        .shrink_by(0.0)
-                        .center()
-                        .radius(4.0)
-                        .cursor(Cursor::Pointer)
-                        .hover(theme.hover)
-                        .on_press_tx(move |s: &mut S, tx| on_close(s, tx))
-                        .child(
-                            text("×")
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        ),
-                ),
+                .child(icon_button_tx(
+                    "definition-popover-close",
+                    "×",
+                    tr("definitions.close"),
+                    20.0,
+                    theme,
+                    on_close,
+                )),
         );
 
     if let Some(term_title) = heading_title {
@@ -580,20 +489,19 @@ pub(crate) fn definition_popover_view<S: 'static>(
                 .key("definition-popover-title")
                 .w_full()
                 .min_w(0.0)
-                .font(TextStyle::new(13.5, 620.0).lh(18.0))
+                .font(theme.heading_sm)
                 .color(theme.ink)
                 .wrap_anywhere(),
         );
     }
 
     if !aliases.is_empty() {
-        let alias_line = aliases.join(" · ");
         card = card.child(
-            text(alias_line)
+            text(aliases.join(" · "))
                 .key("definition-popover-aliases")
                 .w_full()
                 .min_w(0.0)
-                .font(TextStyle::new(11.0, 450.0).lh(15.0))
+                .font(theme.caption)
                 .color(theme.muted)
                 .wrap_anywhere(),
         );
@@ -609,25 +517,22 @@ pub(crate) fn definition_popover_view<S: 'static>(
 
     if let Some(preview) = notes_preview {
         card = card.child(
-            col()
+            sunken_card(theme)
                 .key("definition-popover-notes")
-                .w_full()
-                .min_w(0.0)
                 .px(9.0)
                 .py(7.0)
                 .gap(3.0)
                 .radius(6.0)
-                .fill(theme.sunken.alpha(if theme.dark { 0.55 } else { 0.65 }))
                 .child(
                     text(tr("definitions.notes_preview_label"))
-                        .font(TextStyle::new(10.0, 600.0).lh(13.0))
+                        .font(theme.micro)
                         .color(theme.muted),
                 )
                 .child(
                     text(preview)
                         .w_full()
                         .min_w(0.0)
-                        .font(TextStyle::new(11.5, 420.0).lh(16.5))
+                        .font(theme.detail)
                         .color(theme.ink.alpha(0.86))
                         .wrap_anywhere(),
                 ),
@@ -642,29 +547,13 @@ pub(crate) fn definition_popover_view<S: 'static>(
             .wrap()
             .gap(5.0);
         for tag in tags.iter().take(6) {
-            tag_row = tag_row.child(
-                row()
-                    .h(18.0)
-                    .px(6.0)
-                    .shrink_by(0.0)
-                    .center()
-                    .radius(4.0)
-                    .fill(theme.hover)
-                    .child(
-                        text(format!("#{tag}"))
-                            .font(TextStyle::new(10.0, 500.0).lh(13.0))
-                            .color(theme.muted)
-                            .a11y_hidden(),
-                    ),
-            );
+            tag_row = tag_row.child(status_badge(format!("#{tag}"), Tone::Subtle, theme));
         }
         card = card.child(tag_row);
     }
 
-    // Footer action bar
     let is_glossary_term = matches!(popover.kind, DefinitionPopoverKind::GlossaryTerm { .. });
-    let has_footer = def_offset.is_some() || is_glossary_term;
-    if has_footer {
+    if def_offset.is_some() || is_glossary_term {
         let mut footer = row()
             .key("definition-popover-footer")
             .w_full()
@@ -677,60 +566,34 @@ pub(crate) fn definition_popover_view<S: 'static>(
             .border_sides([1.0, 0.0, 0.0, 0.0], theme.rule.alpha(0.55));
 
         if let Some(vpath) = vault_path {
-            let vpath_open = vpath.to_owned();
-            let open_label = tr("definitions.open_term_note");
-            footer = footer.child(
-                row()
-                    .key("definition-popover-open-note")
-                    .role("button")
-                    .label(open_label.clone())
-                    .h(24.0)
-                    .px(9.0)
-                    .shrink_by(0.0)
-                    .center()
-                    .radius(5.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(theme.hover)
-                    .hover(theme.active_tab)
-                    .on_press_tx(move |s: &mut S, tx| on_open_note(s, vpath_open.clone(), tx))
-                    .child(
-                        text(open_label)
-                            .font(TextStyle::new(11.0, 520.0).lh(14.0))
-                            .color(theme.ink)
-                            .a11y_hidden(),
-                    ),
-            );
-
-            let vpath_toggle = vpath.to_owned();
+            let (vpath_open, vpath_toggle) = (vpath.to_owned(), vpath.to_owned());
             let next_mastered = !is_mastered;
-            let mastered_label = if is_mastered {
-                tr("definitions.unmark_mastered")
+            let mastered_label = tr(if is_mastered {
+                "definitions.unmark_mastered"
             } else {
-                tr("definitions.mark_mastered")
-            };
-            footer = footer.child(
-                row()
-                    .key("definition-popover-toggle-mastered")
-                    .role("button")
-                    .label(mastered_label.clone())
-                    .h(24.0)
-                    .px(9.0)
-                    .shrink_by(0.0)
-                    .center()
-                    .radius(5.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(theme.accent.alpha(if theme.dark { 0.16 } else { 0.11 }))
-                    .hover(theme.accent.alpha(if theme.dark { 0.26 } else { 0.18 }))
-                    .on_press_tx(move |s: &mut S, tx| {
+                "definitions.mark_mastered"
+            });
+            footer = footer
+                .child(action_chip_tx(
+                    "definition-popover-open-note",
+                    tr("definitions.open_term_note"),
+                    Tone::Subtle,
+                    true,
+                    false,
+                    theme,
+                    move |s: &mut S, tx| on_open_note(s, vpath_open.clone(), tx),
+                ))
+                .child(action_chip_tx(
+                    "definition-popover-toggle-mastered",
+                    mastered_label,
+                    Tone::Accent,
+                    false,
+                    false,
+                    theme,
+                    move |s: &mut S, tx| {
                         on_toggle_mastered(s, vpath_toggle.clone(), next_mastered, tx);
-                    })
-                    .child(
-                        text(mastered_label)
-                            .font(TextStyle::new(11.0, 560.0).lh(14.0))
-                            .color(theme.accent)
-                            .a11y_hidden(),
-                    ),
-            );
+                    },
+                ));
         } else if let Some(term_name) = heading_title {
             let term_for_save = term_name.to_owned();
             let def_for_save = if body_md.trim().is_empty() {
@@ -738,54 +601,29 @@ pub(crate) fn definition_popover_view<S: 'static>(
             } else {
                 body_md.trim().to_owned()
             };
-            let save_label = tr("definitions.save_to_vault");
-            footer = footer.child(
-                row()
-                    .key("definition-popover-save-vault")
-                    .role("button")
-                    .label(save_label.clone())
-                    .h(24.0)
-                    .px(10.0)
-                    .shrink_by(0.0)
-                    .center()
-                    .radius(5.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(theme.accent.alpha(if theme.dark { 0.18 } else { 0.12 }))
-                    .hover(theme.accent.alpha(if theme.dark { 0.28 } else { 0.20 }))
-                    .on_press_tx(move |s: &mut S, tx| {
-                        on_save_to_vault(s, term_for_save.clone(), def_for_save.clone(), tx);
-                    })
-                    .child(
-                        text(save_label)
-                            .font(TextStyle::new(11.0, 560.0).lh(14.0))
-                            .color(theme.accent)
-                            .a11y_hidden(),
-                    ),
-            );
+            footer = footer.child(action_chip_tx(
+                "definition-popover-save-vault",
+                tr("definitions.save_to_vault"),
+                Tone::Accent,
+                false,
+                false,
+                theme,
+                move |s: &mut S, tx| {
+                    on_save_to_vault(s, term_for_save.clone(), def_for_save.clone(), tx);
+                },
+            ));
         }
 
         if let Some(offset) = def_offset {
-            let jump_label = tr("definitions.jump_to_definition");
-            footer = footer.child(
-                row()
-                    .key("definition-popover-jump")
-                    .role("button")
-                    .label(jump_label.clone())
-                    .h(24.0)
-                    .px(8.0)
-                    .shrink_by(0.0)
-                    .center()
-                    .radius(5.0)
-                    .cursor(Cursor::Pointer)
-                    .hover(theme.hover)
-                    .on_press_tx(move |s: &mut S, tx| on_jump(s, offset, tx))
-                    .child(
-                        text(jump_label)
-                            .font(TextStyle::new(11.0, 520.0).lh(14.0))
-                            .color(theme.muted)
-                            .a11y_hidden(),
-                    ),
-            );
+            footer = footer.child(action_chip_tx(
+                "definition-popover-jump",
+                tr("definitions.jump_to_definition"),
+                Tone::Neutral,
+                false,
+                false,
+                theme,
+                move |s: &mut S, tx| on_jump(s, offset, tx),
+            ));
         }
 
         card = card.child(footer);
@@ -824,7 +662,7 @@ fn render_rich_definition_body(
     math: Option<(&MathStore, f32)>,
     theme: WorkbenchTheme,
 ) -> El {
-    let font = TextStyle::new(12.5, 420.0).lh(18.5);
+    let font = theme.detail;
     let trimmed = markdown.trim();
     if trimmed.is_empty() {
         return text(tr("definitions.missing_body"))

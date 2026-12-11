@@ -50,13 +50,14 @@ use pica_workspace::MediaFiles;
 use rune::{
     AudioClip, AudioClipError, AudioClipPlayer, AudioOutputSpec, AudioOutputState, AudioTrim,
     Color, El, Image, ImageCache, ImageLimits, Key, KeyEvent, MediaSource, Pixels, Player,
-    PlayerState, SampleFormat, SurfaceFit, TextStyle, Tx, Waker, col, el, row, spacer, task, text,
+    PlayerState, SampleFormat, SurfaceFit, Tx, Waker, col, el, row, spacer, task, text,
 };
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Slider};
 
 use super::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
-use crate::i18n::{text as i18n_text, tr};
+use crate::i18n::{tr, tr_fmt};
 use crate::theme::{WorkbenchTheme, focus_color};
+use crate::ui_kit::button_base;
 
 /// Largest encoded local image file read from disk (16 MiB).
 pub(crate) const MAX_ENCODED_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
@@ -2729,41 +2730,35 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                     let nr = embed.node_range.clone();
                     let label = format!("{pct}%");
                     bar = bar.child(
-                        row()
-                            .key(format!("{key}-preset-{pct}"))
-                            .role("button")
-                            .label(format!("Image width {label}"))
-                            .focusable(true)
-                            .h(19.0)
-                            .px(6.0)
-                            .center()
-                            .radius(4.0)
-                            .cursor(rune::Cursor::Pointer)
-                            .fill(if is_cur {
-                                theme.accent.alpha(if theme.dark { 0.28 } else { 0.16 })
-                            } else {
-                                Color::TRANSPARENT
-                            })
-                            .hover(theme.hover)
-                            .on_press_tx(move |s, tx| {
-                                cb(
-                                    s,
-                                    nr.clone(),
-                                    Some(ImageSizeSpec::Percent(pct as f32)),
-                                    None,
-                                    tx,
-                                );
-                            })
-                            .child(
-                                text(label)
-                                    .font(
-                                        TextStyle::new(10.0, if is_cur { 600.0 } else { 460.0 })
-                                            .lh(13.0)
-                                            .mono(),
-                                    )
-                                    .color(if is_cur { theme.ink } else { theme.muted })
-                                    .a11y_hidden(),
-                            ),
+                        button_base(
+                            format!("{key}-preset-{pct}"),
+                            format!("Image width {label}"),
+                            theme,
+                        )
+                        .h(19.0)
+                        .px(6.0)
+                        .center()
+                        .radius(4.0)
+                        .fill(if is_cur {
+                            theme.accent.alpha(if theme.dark { 0.28 } else { 0.16 })
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .on_press_tx(move |s, tx| {
+                            cb(
+                                s,
+                                nr.clone(),
+                                Some(ImageSizeSpec::Percent(pct as f32)),
+                                None,
+                                tx,
+                            );
+                        })
+                        .child(
+                            text(label)
+                                .font(theme.mono_xs)
+                                .color(if is_cur { theme.ink } else { theme.muted })
+                                .a11y_hidden(),
+                        ),
                     );
                 }
                 if live_drag_width.is_some() {
@@ -2771,7 +2766,7 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                     bar = bar.child(
                         row().px(5.0).items_center().child(
                             text(format!("{width:.0}px · {pct_est}%"))
-                                .font(TextStyle::new(10.0, 560.0).lh(13.0).mono())
+                                .font(theme.mono_xs)
                                 .color(theme.accent)
                                 .a11y_hidden(),
                         ),
@@ -2781,24 +2776,17 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                     let cb_src = Rc::clone(on_src);
                     let src_off = embed.node_range.start;
                     bar = bar.child(
-                        row()
-                            .key(format!("{key}-edit-src"))
-                            .role("button")
-                            .label("Edit image Markdown source")
-                            .focusable(true)
-                            .h(19.0)
-                            .px(5.0)
-                            .center()
-                            .radius(4.0)
-                            .cursor(rune::Cursor::Pointer)
-                            .hover(theme.hover)
-                            .on_press_tx(move |s, tx| cb_src(s, src_off, tx))
-                            .child(
-                                text("✎")
-                                    .font(TextStyle::new(10.5, 500.0).lh(13.0))
-                                    .color(theme.muted)
-                                    .a11y_hidden(),
-                            ),
+                        button_base(
+                            format!("{key}-edit-src"),
+                            "Edit image Markdown source",
+                            theme,
+                        )
+                        .h(19.0)
+                        .px(5.0)
+                        .center()
+                        .radius(4.0)
+                        .on_press_tx(move |s, tx| cb_src(s, src_off, tx))
+                        .child(text("✎").font(theme.micro).color(theme.muted).a11y_hidden()),
                     );
                 }
                 size_toolbar = Some(bar);
@@ -2874,7 +2862,7 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
                 figure = figure.child(
                     text(embed.alt.trim().to_owned())
                         .key(format!("{key}-caption"))
-                        .font(TextStyle::new(12.0, 420.0).lh(17.0))
+                        .font(theme.detail)
                         .color(theme.muted)
                         .wrap_anywhere()
                         .a11y_hidden(),
@@ -2950,15 +2938,11 @@ fn media_player_card<S: 'static>(
 ) -> El {
     let kit = theme.kit();
     let is_video = player.kind == MediaKind::Video;
-    let region_label = i18n_text(
-        if is_video {
+    let region_label = tr_fmt!(if is_video {
             "media.player_video"
         } else {
             "media.player_audio"
-        },
-        &[("name".to_owned(), name.to_owned())],
-        name,
-    );
+        }, name => name);
 
     let playing = player.is_playing();
     let muted = player.muted();
@@ -3078,7 +3062,7 @@ fn media_player_card<S: 'static>(
         .mono()
         .build(&kit);
 
-    let clock_font = TextStyle::new(12.0, 480.0).lh(16.0).mono();
+    let clock_font = theme.mono_sm;
     let controls = row()
         .key(format!("{key}-controls"))
         .w_full()

@@ -31,7 +31,7 @@ use pica_publish::{
 };
 use pica_workspace::{ScanCancel, WorkspaceConfig, uri::encode_path};
 use rune::task::spawn;
-use rune::{El, Icon, TextEdit, TextStyle, Tx, Waker, col, el, icon, row, spacer, text};
+use rune::{El, Icon, TextEdit, Tx, Waker, col, el, icon, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, Callout, ControlSize, CopyButton, CopyButtonState,
     Dialog, IconButton, IconButtonVariant, Menu, MenuItem, Placement, Progress, Spinner, TextInput,
@@ -405,11 +405,9 @@ fn map_github_error(error: GitHubError) -> AccountError {
         GitHubError::Timeout => AccountError::Timeout,
         GitHubError::Store { .. } => AccountError::Store,
         GitHubError::NeedsSignIn => AccountError::NeedsSignIn,
-        GitHubError::Forbidden { message } => AccountError::Other(i18n::text(
-            "github.error_forbidden",
-            &[arg("message", &message)],
-            &format!("GitHub refused the request: {message}"),
-        )),
+        GitHubError::Forbidden { message } => {
+            AccountError::Other(i18n::tr_fmt!("github.error_forbidden", message => &message))
+        }
         GitHubError::NotFound => AccountError::Other(i18n::tr("github.error_not_found")),
         GitHubError::NameTaken => AccountError::Other(i18n::tr("github.error_name_taken")),
         GitHubError::RateLimited { .. } => {
@@ -664,43 +662,27 @@ pub(crate) fn explain_account_error(error: &AccountError) -> String {
 
 fn describe_git_error(error: &GitError) -> String {
     match error {
-        GitError::Timeout(duration) => i18n::text(
-            "publish_progress.git_timeout",
-            &[arg("seconds", &duration.as_secs().max(1).to_string())],
-            "Git command timed out.",
-        ),
+        GitError::Timeout(duration) => {
+            i18n::tr_fmt!("publish_progress.git_timeout", seconds => duration.as_secs().max(1))
+        }
         GitError::Cancelled => i18n::tr("git.cancelled"),
         GitError::Busy => i18n::tr("git.err_busy"),
         GitError::AuthenticationNeeded { .. } => i18n::tr("git.err_auth"),
         GitError::IdentityMissing => i18n::tr("git.err_identity"),
         GitError::NoRemote => i18n::tr("git.err_no_remote"),
         GitError::PushRejected { .. } => i18n::tr("git.err_rejected"),
-        GitError::PushTransportUnsupported { scheme } => i18n::text(
-            "git.err_push_transport",
-            &[arg("scheme", scheme)],
-            "Push transport unsupported.",
-        ),
+        GitError::PushTransportUnsupported { scheme } => {
+            i18n::tr_fmt!("git.err_push_transport", scheme => scheme)
+        }
         GitError::StalePlan => i18n::tr("git.err_stale"),
         GitError::Failed {
             command, stderr, ..
-        } => i18n::text(
-            "git.err_failed",
-            &[arg("command", command), arg("detail", stderr)],
-            &error.to_string(),
-        ),
-        other => i18n::text(
-            "git.err_other",
-            &[arg("detail", &other.to_string())],
-            &other.to_string(),
-        ),
+        } => i18n::tr_fmt!("git.err_failed", command => command, detail => stderr),
+        other => i18n::tr_fmt!("git.err_other", detail => other),
     }
 }
 
 use crate::ui_kit::issue_line;
-
-fn arg(name: &str, value: &str) -> (String, String) {
-    (name.to_owned(), value.to_owned())
-}
 
 // ---------------------------------------------------------------------------
 // Create Repository local + GitHub flow (never auto-commits or pushes)
@@ -802,21 +784,10 @@ fn describe_create_error(error: &CreateRepoError) -> String {
         CreateRepoError::Account(err) => explain_account_error(err),
         CreateRepoError::Git(err) => describe_git_error(err),
         CreateRepoError::InsideRepository => i18n::tr("github.inside_repository"),
-        CreateRepoError::OriginExists { url } => i18n::text(
-            "github.origin_exists",
-            &[arg("url", url)],
-            &format!(
-                "This folder already has an origin, {url}. Replace it to link the new repository."
-            ),
-        ),
-        CreateRepoError::Linking(failure) => i18n::text(
-            "github.linking_failed",
-            &[
-                arg("url", &failure.created.html_url),
-                arg("message", &describe_git_error(&failure.error)),
-            ],
-            "The repository was created, but this folder could not be linked to it.",
-        ),
+        CreateRepoError::OriginExists { url } => i18n::tr_fmt!("github.origin_exists", url => url),
+        CreateRepoError::Linking(failure) => {
+            i18n::tr_fmt!("github.linking_failed", url => &failure.created.html_url, message => &describe_git_error(&failure.error))
+        }
     }
 }
 
@@ -1234,25 +1205,11 @@ fn prepare_docs_site(
         .build(&target.site, &address, &cancel.export, &mut |progress| {
             let (msg, frac) = match progress {
                 SiteBuildProgress::Preparing(p) => (
-                    i18n::text(
-                        "publish_progress.prepare",
-                        &[
-                            arg("done", &p.done.to_string()),
-                            arg("total", &p.total.to_string()),
-                        ],
-                        "Preparing pages…",
-                    ),
+                    i18n::tr_fmt!("publish_progress.prepare", done => p.done, total => p.total),
                     Some(0.25 + 0.2 * ratio(p.done, p.total)),
                 ),
                 SiteBuildProgress::Writing(p) => (
-                    i18n::text(
-                        "publish_progress.write",
-                        &[
-                            arg("done", &p.done.to_string()),
-                            arg("total", &p.total.to_string()),
-                        ],
-                        "Writing pages…",
-                    ),
+                    i18n::tr_fmt!("publish_progress.write", done => p.done, total => p.total),
                     Some(0.45 + 0.25 * ratio(p.done, p.total)),
                 ),
                 SiteBuildProgress::Finishing => (i18n::tr("publish_progress.finish"), Some(0.72)),
@@ -1265,11 +1222,7 @@ fn prepare_docs_site(
     }
 
     report(i18n::tr("github.docs_planning"), Some(0.8));
-    let index_title = i18n::text(
-        "github.docs_index_title",
-        &[arg("login", docs.owner())],
-        "docs",
-    );
+    let index_title = i18n::tr_fmt!("github.docs_index_title", login => docs.owner());
     let (plan, enables_pages, root_conflict, root_skipped) = match &docs {
         DocsRepository::Present(repo) => {
             report(i18n::tr("publish_progress.check_pages"), Some(0.82));
@@ -1431,11 +1384,7 @@ fn execute_docs_push_and_pages(
                 .publisher
                 .plan(&target, auth.as_ref(), &cancel.git)
                 .map_err(|e| DocsPushFailure::BeforePush(map_docs_git_err(e)))?;
-            let index_title = i18n::text(
-                "github.docs_index_title",
-                &[arg("login", &created.owner)],
-                "docs",
-            );
+            let index_title = i18n::tr_fmt!("github.docs_index_title", login => &created.owner);
             let _ = add_docs_root(
                 &DocsRootServices {
                     publisher: session.publisher.as_ref(),
@@ -1543,38 +1492,22 @@ fn map_docs_export_err(error: ExportError) -> DocsRunError {
 fn describe_docs_error(error: &DocsRunError) -> String {
     match error {
         DocsRunError::PushCancelled => i18n::tr("publish_progress.upload_cancelled"),
-        DocsRunError::PushTimeout(d) => i18n::text(
-            "publish_progress.upload_timeout",
-            &[arg("seconds", &d.as_secs().max(1).to_string())],
-            "The push timed out.",
-        ),
+        DocsRunError::PushTimeout(d) => {
+            i18n::tr_fmt!("publish_progress.upload_timeout", seconds => d.as_secs().max(1))
+        }
         DocsRunError::Cancelled => i18n::tr("github.docs_cancelled"),
         DocsRunError::VisibilityChanged => i18n::tr("site_visibility.changed_while_building"),
-        DocsRunError::Account(err) => i18n::text(
-            "github.docs_failed",
-            &[arg("message", &explain_account_error(err))],
-            "The docs site could not be published.",
-        ),
-        DocsRunError::Export(err) => i18n::text(
-            "github.docs_failed",
-            &[arg("message", &err.to_string())],
-            "The docs site could not be published.",
-        ),
-        DocsRunError::Git(err) => i18n::text(
-            "github.docs_failed",
-            &[arg("message", &describe_git_error(err))],
-            "The docs site could not be published.",
-        ),
-        DocsRunError::Io(err) => i18n::text(
-            "github.docs_failed",
-            &[arg("message", &err.to_string())],
-            "The docs site could not be published.",
-        ),
-        DocsRunError::NoPagesAddress => i18n::text(
-            "github.docs_failed",
-            &[arg("message", &i18n::tr("github.error_protocol"))],
-            "The docs site could not be published.",
-        ),
+        DocsRunError::Account(err) => {
+            i18n::tr_fmt!("github.docs_failed", message => &explain_account_error(err))
+        }
+        DocsRunError::Export(err) => i18n::tr_fmt!("github.docs_failed", message => err),
+        DocsRunError::Git(err) => {
+            i18n::tr_fmt!("github.docs_failed", message => &describe_git_error(err))
+        }
+        DocsRunError::Io(err) => i18n::tr_fmt!("github.docs_failed", message => err),
+        DocsRunError::NoPagesAddress => {
+            i18n::tr_fmt!("github.docs_failed", message => &i18n::tr("github.error_protocol"))
+        }
     }
 }
 
@@ -1634,13 +1567,7 @@ pub(crate) enum SignInContinuation {
 }
 
 /// Visual severity for toasts emitted by [`GitHubHostState`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GitHubNoticeKind {
-    Info,
-    Success,
-    Warning,
-    Error,
-}
+pub(crate) type GitHubNoticeKind = crate::status_chrome::ToastSeverity;
 
 /// Optional call-to-action attached to a [`GitHubNotice`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1650,12 +1577,7 @@ pub(crate) enum GitHubNoticeAction {
 }
 
 /// Toast notification queued for the host workbench.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GitHubNotice {
-    pub kind: GitHubNoticeKind,
-    pub message: String,
-    pub action: Option<GitHubNoticeAction>,
-}
+pub(crate) type GitHubNotice = crate::ui_kit::PanelNotice<GitHubNoticeAction>;
 
 /// Side-effect actions requested from the enclosing workbench.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1944,11 +1866,7 @@ impl GitHubHostState {
             } else {
                 self.notices.push(GitHubNotice {
                     kind: GitHubNoticeKind::Info,
-                    message: i18n::text(
-                        "github.already_signed_in",
-                        &[arg("login", &user.login)],
-                        &format!("Already signed in as {}.", user.login),
-                    ),
+                    message: i18n::tr_fmt!("github.already_signed_in", login => &user.login),
                     action: None,
                 });
             }
@@ -2370,11 +2288,7 @@ impl GitHubHostState {
                         self.account = Self::signed_in_variant(self.service.as_ref(), saved.user);
                         self.notices.push(GitHubNotice {
                             kind: GitHubNoticeKind::Success,
-                            message: i18n::text(
-                                "github.signed_in_toast",
-                                &[arg("login", &login)],
-                                &format!("Signed in as {login}"),
-                            ),
+                            message: i18n::tr_fmt!("github.signed_in_toast", login => &login),
                             action: None,
                         });
                         if let Some(next) = continuation {
@@ -2404,11 +2318,7 @@ impl GitHubHostState {
                     let reason = explain_account_error(&error);
                     self.notices.push(GitHubNotice {
                         kind: GitHubNoticeKind::Error,
-                        message: i18n::text(
-                            "github.sign_out_failed",
-                            &[arg("message", &reason)],
-                            &format!("Could not sign out of GitHub: {reason}"),
-                        ),
+                        message: i18n::tr_fmt!("github.sign_out_failed", message => &reason),
                         action: None,
                     });
                 }
@@ -2429,11 +2339,7 @@ impl GitHubHostState {
                         self.check_persist_warning();
                         self.notices.push(GitHubNotice {
                             kind: GitHubNoticeKind::Success,
-                            message: i18n::text(
-                                "github.repository_created",
-                                &[arg("repository", &repo_name)],
-                                "Created the repository. Commit and push from the Git panel.",
-                            ),
+                            message: i18n::tr_fmt!("github.repository_created", repository => &repo_name),
                             action: None,
                         });
                         self.actions
@@ -2586,11 +2492,7 @@ impl GitHubHostState {
                         let msg = if error == AccountError::Cancelled {
                             i18n::tr("github.docs_pages_paused")
                         } else {
-                            i18n::text(
-                                "github.docs_pages_failed",
-                                &[arg("message", &explain_account_error(&error))],
-                                "The site was pushed. GitHub Pages configuration failed.",
-                            )
+                            i18n::tr_fmt!("github.docs_pages_failed", message => &explain_account_error(&error))
                         };
                         if let Some(dialog) = self.docs_dialog.as_mut() {
                             dialog.stage = DocsSiteStage::PagesRecovery {
@@ -2630,11 +2532,7 @@ impl GitHubHostState {
                         if let Some(dialog) = self.docs_dialog.as_mut() {
                             dialog.stage = DocsSiteStage::PagesRecovery {
                                 checkpoint,
-                                error: i18n::text(
-                                    "github.docs_pages_failed",
-                                    &[arg("message", &explain_account_error(&error))],
-                                    "GitHub Pages configuration failed.",
-                                ),
+                                error: i18n::tr_fmt!("github.docs_pages_failed", message => &explain_account_error(&error)),
                                 busy: false,
                             };
                         }
@@ -2663,34 +2561,23 @@ impl GitHubHostState {
             AccountState::SignedIn(user) | AccountState::MemoryOnlyWarning(user) => {
                 let is_memory = matches!(self.account, AccountState::MemoryOnlyWarning(_));
                 let badge = initials(&user.login);
-                let tooltip = i18n::text(
-                    "github.signed_in_as",
-                    &[arg("login", &user.login)],
-                    &format!("GitHub: {}", user.login),
-                );
-                let trigger = el()
-                    .key(ACCOUNT_BUTTON_KEY)
-                    .role("button")
-                    .label(tooltip.clone())
-                    .help(tooltip)
-                    .focusable(true)
-                    .size(28.0, 28.0)
-                    .radius(14.0)
-                    .fill(if is_memory {
-                        theme.warning
-                    } else {
-                        theme.accent
-                    })
-                    .center()
-                    .child(
-                        text(badge)
-                            .font(TextStyle::new(11.0, 620.0).lh(14.0))
-                            .color(theme.paper),
-                    )
-                    .on_press(move |s: &mut S| {
-                        let gh = access(s);
-                        gh.menu_open = !gh.menu_open;
-                    });
+                let tooltip = i18n::tr_fmt!("github.signed_in_as", login => &user.login);
+                let trigger =
+                    crate::ui_kit::button_base(ACCOUNT_BUTTON_KEY, tooltip.clone(), theme)
+                        .help(tooltip)
+                        .size(28.0, 28.0)
+                        .radius(14.0)
+                        .fill(if is_memory {
+                            theme.warning
+                        } else {
+                            theme.accent
+                        })
+                        .center()
+                        .child(text(badge).font(theme.caption_strong).color(theme.paper))
+                        .on_press(move |s: &mut S| {
+                            let gh = access(s);
+                            gh.menu_open = !gh.menu_open;
+                        });
 
                 let mut menu = Menu::new(ACCOUNT_MENU_KEY)
                     .label(i18n::tr("settings.plugin_github"))
@@ -2752,21 +2639,20 @@ impl GitHubHostState {
                     .build(&kit, overlays)
             }
             AccountState::Unreadable => {
-                let trigger = row()
-                    .key(ACCOUNT_BUTTON_KEY)
-                    .role("button")
-                    .label(i18n::tr("github.unreadable"))
-                    .help(i18n::tr("github.unreadable"))
-                    .focusable(true)
-                    .size(34.0, 34.0)
-                    .center()
-                    .radius(6.0)
-                    .hover(theme.hover)
-                    .on_press(move |s: &mut S| {
-                        let gh = access(s);
-                        gh.menu_open = !gh.menu_open;
-                    })
-                    .child(icon(&ICON_GITHUB, 16.0).color(theme.warning));
+                let trigger = crate::ui_kit::button_base(
+                    ACCOUNT_BUTTON_KEY,
+                    i18n::tr("github.unreadable"),
+                    theme,
+                )
+                .help(i18n::tr("github.unreadable"))
+                .size(34.0, 34.0)
+                .center()
+                .radius(6.0)
+                .on_press(move |s: &mut S| {
+                    let gh = access(s);
+                    gh.menu_open = !gh.menu_open;
+                })
+                .child(icon(&ICON_GITHUB, 16.0).color(theme.warning));
                 Menu::new(ACCOUNT_MENU_KEY)
                     .label(i18n::tr("github.sign_in"))
                     .trigger(trigger)
@@ -2859,15 +2745,14 @@ impl GitHubHostState {
                             .color(theme.muted),
                     )
                     .child(
-                        el().key("github-user-code")
+                        crate::ui_kit::sunken_card(theme)
+                            .key("github-user-code")
                             .px(16.0)
                             .py(10.0)
                             .radius(8.0)
-                            .fill(theme.sunken)
-                            .border(1.0, theme.rule)
                             .child(
                                 text(code.user_code.clone())
-                                    .font(TextStyle::new(22.0, 620.0).lh(28.0).mono())
+                                    .font(theme.title.mono())
                                     .color(theme.ink),
                             ),
                     )
@@ -2906,13 +2791,9 @@ impl GitHubHostState {
                             ),
                     )
                     .child(
-                        text(i18n::text(
-                            "github.expires_in",
-                            &[arg("time", &countdown)],
-                            &format!("The code expires in {countdown}."),
-                        ))
-                        .font(theme.detail)
-                        .color(theme.muted),
+                        text(i18n::tr_fmt!("github.expires_in", time => &countdown))
+                            .font(theme.detail)
+                            .color(theme.muted),
                     );
                 if memory_only {
                     body = body.child(
@@ -2964,15 +2845,18 @@ impl GitHubHostState {
             }
         };
 
-        Dialog::new(SIGN_IN_DIALOG_KEY, i18n::tr("github.sign_in"))
-            .open(true)
-            .width(440.0)
-            .fit()
-            .body_padded(true)
-            .on_close(move |s: &mut S| access(s).cancel_sign_in())
-            .child(body)
-            .footer(footer)
-            .build(&kit, overlays);
+        crate::ui_kit::mount_dialog(
+            SIGN_IN_DIALOG_KEY,
+            &i18n::tr("github.sign_in"),
+            None,
+            440.0,
+            None,
+            body,
+            footer,
+            move |s: &mut S| access(s).cancel_sign_in(),
+            &kit,
+            overlays,
+        );
     }
 
     fn create_repo_dialog_view<S: 'static, F>(
@@ -3122,28 +3006,12 @@ impl GitHubHostState {
                 if preview.plan.removed > 0 {
                     body = body.child(
                         Callout::warning()
-                            .description(i18n::text(
-                                "site_visibility.removed_warning",
-                                &[arg("count", &preview.plan.removed.to_string())],
-                                "Published files will be removed.",
-                            ))
+                            .description(i18n::tr_fmt!("site_visibility.removed_warning", count => preview.plan.removed))
                             .build(&kit),
                     );
                 }
                 body = body.child(
-                    text(i18n::text(
-                        "github.docs_preview",
-                        &[
-                            arg("pages", &preview.built.pages.to_string()),
-                            arg("assets", &preview.built.assets.to_string()),
-                            arg("address", &preview.address),
-                            arg("repository", &preview.repository),
-                            arg("added", &preview.plan.added.to_string()),
-                            arg("modified", &preview.plan.modified.to_string()),
-                            arg("removed", &preview.plan.removed.to_string()),
-                        ],
-                        "Review the site before publishing.",
-                    ))
+                    text(i18n::tr_fmt!("github.docs_preview", pages => preview.built.pages, assets => preview.built.assets, address => &preview.address, repository => &preview.repository, added => preview.plan.added, modified => preview.plan.modified, removed => preview.plan.removed))
                     .font(theme.ui)
                     .color(theme.ink)
                     .wrap_anywhere(),
@@ -3153,11 +3021,7 @@ impl GitHubHostState {
                         .gap(8.0)
                         .center_y()
                         .child(
-                            text(i18n::text(
-                                "site_visibility.not_published",
-                                &[arg("count", &preview.built.hidden.to_string())],
-                                "Some documents will not be published.",
-                            ))
+                            text(i18n::tr_fmt!("site_visibility.not_published", count => preview.built.hidden))
                             .font(theme.detail)
                             .color(theme.muted),
                         )
@@ -3176,22 +3040,14 @@ impl GitHubHostState {
                 );
                 if preview.creates_repository {
                     body = body.child(
-                        Badge::new(i18n::text(
-                            "github.docs_create_repository",
-                            &[arg("repository", &preview.repository)],
-                            "Creates public repository",
-                        ))
+                        Badge::new(i18n::tr_fmt!("github.docs_create_repository", repository => &preview.repository))
                         .variant(BadgeVariant::Accent)
                         .build(&kit),
                     );
                 }
                 if preview.enables_pages {
                     body = body.child(
-                        Badge::new(i18n::text(
-                            "github.docs_enable_pages",
-                            &[arg("repository", &preview.repository)],
-                            "Enables GitHub Pages",
-                        ))
+                        Badge::new(i18n::tr_fmt!("github.docs_enable_pages", repository => &preview.repository))
                         .variant(BadgeVariant::Subtle)
                         .build(&kit),
                     );
@@ -3199,46 +3055,29 @@ impl GitHubHostState {
                 if let Some(path) = &preview.root_conflict {
                     body = body.child(
                         Callout::info()
-                            .description(i18n::text(
-                                "github.docs_root_foreign",
-                                &[arg("path", path)],
-                                "Existing root file left untouched.",
-                            ))
+                            .description(i18n::tr_fmt!("github.docs_root_foreign", path => path))
                             .build(&kit),
                     );
                 }
                 if let Some(reason) = &preview.root_skipped {
                     body = body.child(
                         Callout::warning()
-                            .description(i18n::text(
-                                "github.docs_root_skipped",
-                                &[arg("reason", reason)],
-                                "Overview page skipped.",
-                            ))
+                            .description(
+                                i18n::tr_fmt!("github.docs_root_skipped", reason => reason),
+                            )
                             .build(&kit),
                     );
                 }
                 if !preview.built.unmatched.is_empty() {
                     body = body.child(
                         Callout::warning()
-                            .description(i18n::text(
-                                "site_visibility.unmatched",
-                                &[
-                                    arg("count", &preview.built.unmatched.len().to_string()),
-                                    arg("entries", &preview.built.unmatched.join(", ")),
-                                ],
-                                "Unmatched entries in .pica-site.toml.",
-                            ))
+                            .description(i18n::tr_fmt!("site_visibility.unmatched", count => preview.built.unmatched.len(), entries => &preview.built.unmatched.join(", ")))
                             .build(&kit),
                     );
                 }
                 if !preview.built.issues.is_empty() {
                     let mut issue_col = col().gap(4.0).child(
-                        text(i18n::text(
-                            "github.docs_warnings",
-                            &[arg("count", &preview.built.issues.len().to_string())],
-                            "Some links or resources have issues.",
-                        ))
+                        text(i18n::tr_fmt!("github.docs_warnings", count => preview.built.issues.len()))
                         .font(theme.detail)
                         .color(theme.warning),
                     );

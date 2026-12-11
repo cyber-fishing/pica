@@ -11,7 +11,6 @@ use pica_settings::TypographySettings;
 use rune::{
     Color, Cursor, El, Key, KeyEvent, Shadow, Spring, TextStyle, Tx, el, oklch, oklcha, row, text,
 };
-use rune_kit::diff::DiffLook;
 use rune_kit::{Kit, Motion, PaletteFocus, PaletteSeed, Radius};
 use rune_mermaid::DiagramStyle;
 
@@ -233,14 +232,12 @@ pub(crate) struct WorkbenchTheme {
     /// Document title; sans, not a marketing headline.
     pub title: TextStyle,
     /// Panel / dialog heading typography (`15 / 620 / lh 20`).
-    #[allow(dead_code)]
     pub heading_md: TextStyle,
     /// Card / section heading typography (`13.5 / 620 / lh 18`).
     pub heading_sm: TextStyle,
     /// Compact tab and control typography (`13 / 460 / lh 19`).
     pub ui: TextStyle,
     /// Emphasized control / button typography (`12.5 / 580 / lh 17`).
-    #[allow(dead_code)]
     pub ui_strong: TextStyle,
     /// Compact subsection & selected row title typography (`12 / 560 / lh 16`).
     pub label_sm: TextStyle,
@@ -696,12 +693,6 @@ impl WorkbenchTheme {
         style.font = TextStyle::new(13.0, 420.0).lh(18.0);
         style.max_width = max_width.max(160.0);
         style
-    }
-
-    /// Derives a `rune-kit::diff::DiffLook` matched to this theme.
-    #[must_use]
-    pub(crate) fn diff_look(self) -> DiffLook {
-        DiffLook::from_kit(&self.kit())
     }
 
     /// Deterministic visual cache signature for `rune::region_with` chrome scoping.

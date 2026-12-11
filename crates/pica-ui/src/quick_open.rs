@@ -15,7 +15,7 @@ use rune::{
 
 use crate::i18n::tr;
 use crate::theme::{WorkbenchTheme, focus_color};
-use crate::ui_kit::{SpotlightConfig, SpotlightDismiss, spotlight_modal};
+use crate::ui_kit::{SpotlightConfig, SpotlightDismiss, button_base, spotlight_modal};
 
 /// Root key of the Quick Open overlay.
 pub(crate) const QUICK_OPEN_KEY: &str = "quick-open";
@@ -600,10 +600,9 @@ pub(crate) fn view_with_width<S: 'static>(
         if allow_workspace_search && !query.is_empty() {
             let fallback_action = on_action.clone();
             let fallback_query = query.clone();
+            let label = format!("{} “{query}”", tr("menu.search_workspace"));
             list = list.child(
-                row()
-                    .key("quick-open-search-fallback")
-                    .role("button")
+                button_base("quick-open-search-fallback", label.clone(), theme)
                     .w_full()
                     .px(12.0)
                     .py(10.0)
@@ -618,11 +617,7 @@ pub(crate) fn view_with_width<S: 'static>(
                             tx,
                         );
                     })
-                    .child(
-                        text(format!("{} “{query}”", tr("menu.search_workspace")))
-                            .font(theme.ui)
-                            .color(theme.ink),
-                    )
+                    .child(text(label).font(theme.ui).color(theme.ink))
                     .child(text("Enter").font(theme.detail).color(theme.muted)),
             );
         } else {

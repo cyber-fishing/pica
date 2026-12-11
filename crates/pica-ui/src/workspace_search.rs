@@ -1376,7 +1376,8 @@ where
     S: 'static,
     E: fmt::Display + 'static,
 {
-    let kit = crate::theme::WorkbenchTheme::new(palette.dark).kit();
+    let theme = crate::theme::WorkbenchTheme::new(palette.dark);
+    let kit = theme.kit();
     let refresh: ScheduleAny<S> = Rc::new(refresh);
     let open: OpenAny<S> = Rc::new(move |state, request, tx| {
         open(state, request, tx).map_err(|error| error.to_string())
@@ -1385,17 +1386,13 @@ where
 
     let is_failed = matches!(outline.phase(), OutlinePhase::Failed(_));
     let retry_button = is_failed.then(|| {
-        row()
-            .key(OUTLINE_REFRESH_KEY)
-            .role("button")
-            .label(crate::i18n::tr("outline.refresh"))
-            .help(crate::i18n::tr("outline.refresh"))
-            .focusable(true)
+        let label = crate::i18n::tr("outline.refresh");
+        crate::ui_kit::button_base(OUTLINE_REFRESH_KEY, label.clone(), theme)
+            .help(label.clone())
             .h(22.0)
             .px(6.0)
             .center()
             .radius(4.0)
-            .cursor(Cursor::Pointer)
             .hover(palette.hover)
             .press(palette.active)
             .focus_ring(1.5, 1.0, palette.accent)
@@ -1404,8 +1401,8 @@ where
                 move |host, tx| refresh(host, tx)
             })
             .child(
-                text(crate::i18n::tr("outline.refresh"))
-                    .font(TextStyle::new(11.0, 440.0).lh(14.0))
+                text(label)
+                    .font(theme.caption)
                     .color(palette.muted)
                     .a11y_hidden(),
             )
@@ -1495,13 +1492,13 @@ where
                 .gap(6.0)
                 .child(
                     text(crate::i18n::tr("panels.outline"))
-                        .font(TextStyle::new(11.5, 540.0).lh(15.0))
+                        .font(theme.caption_strong)
                         .color(palette.muted),
                 )
                 .child(
                     text(format!("{count}"))
                         .key(OUTLINE_COUNT_KEY)
-                        .font(TextStyle::new(11.0, 440.0).lh(14.0).mono())
+                        .font(theme.mono_xs)
                         .color(palette.muted.alpha(0.62)),
                 ),
         );
@@ -1624,14 +1621,7 @@ fn result_row<S: 'static>(
                         .bold(),
                 );
             }
-            let location = crate::i18n::text(
-                "search.line_location",
-                &[
-                    ("path".to_owned(), path.as_str().to_owned()),
-                    ("line".to_owned(), line.saturating_add(1).to_string()),
-                ],
-                &format!("{} · line {}", path.as_str(), line.saturating_add(1)),
-            );
+            let location = crate::i18n::tr_fmt!("search.line_location", path => path.as_str(), line => line.saturating_add(1));
             row()
                 .key(search_hit_key(path, range))
                 .role("option")
@@ -1689,43 +1679,51 @@ fn outline_row<S: 'static>(
 ) -> El {
     let fallback_request = OpenRequest::new(path.clone(), Some(entry.caret_range()));
     let indent = f32::from(entry.level.saturating_sub(1)) * 12.0;
-    let location = crate::i18n::text(
-        "outline.heading_level",
-        &[("level".to_owned(), entry.level.to_string())],
-        &format!("Heading level {}", entry.level),
-    );
+    let location = crate::i18n::tr_fmt!("outline.heading_level", level => entry.level);
+    let mut badge_theme = crate::theme::WorkbenchTheme::new(palette.dark);
+    badge_theme.accent = palette.accent;
+    let empty_title = entry.title.trim().is_empty();
     let (font, ink) = match entry.level {
         1 => (
-            TextStyle::new(12.5, 560.0).lh(17.0),
-            if entry.title.trim().is_empty() {
+            badge_theme.ui_strong,
+            if empty_title {
                 palette.muted
             } else {
                 palette.ink
             },
         ),
         2 => (
-            TextStyle::new(12.0, 480.0).lh(17.0),
-            if entry.title.trim().is_empty() {
+            badge_theme.detail,
+            if empty_title {
                 palette.muted
             } else {
                 palette.ink.alpha(0.86)
             },
         ),
         3 => (
-            TextStyle::new(11.5, 430.0).lh(16.0),
-            if entry.title.trim().is_empty() {
+            TextStyle {
+                size: 11.5,
+                weight: 430.0,
+                ..badge_theme.caption.lh(16.0)
+            },
+            if empty_title {
                 palette.muted
             } else {
                 palette.ink.alpha(0.76)
             },
         ),
-        _ => (TextStyle::new(11.5, 400.0).lh(16.0), palette.muted),
+        _ => (
+            TextStyle {
+                size: 11.5,
+                weight: 400.0,
+                ..badge_theme.caption.lh(16.0)
+            },
+            palette.muted,
+        ),
     };
 
     let title_el = build_outline_title(index, entry, font, ink, math_ctx);
     let clamped_level = entry.level.clamp(1, 6);
-    let mut badge_theme = crate::theme::WorkbenchTheme::new(palette.dark);
-    badge_theme.accent = palette.accent;
     let (badge_fill, badge_border, badge_ink) =
         badge_theme.heading_badge_colors(clamped_level, false);
     let level_tag = row()
@@ -1739,7 +1737,7 @@ fn outline_row<S: 'static>(
         .border(1.0, badge_border)
         .child(
             text(format!("H{clamped_level}"))
-                .font(TextStyle::new(9.5, 620.0).lh(11.0).mono())
+                .font(badge_theme.mono_xs)
                 .color(badge_ink)
                 .a11y_hidden(),
         );
@@ -1855,17 +1853,12 @@ fn build_outline_title(
 
 fn outline_status(outline: &Outline) -> Option<String> {
     match outline.phase() {
-        OutlinePhase::Loading if !outline.entries().is_empty() => Some(crate::i18n::text(
-            "outline.refreshing",
-            &[(
-                "path".to_owned(),
-                outline
+        OutlinePhase::Loading if !outline.entries().is_empty() => {
+            Some(crate::i18n::tr_fmt!("outline.refreshing", path => outline
                     .path()
                     .map_or("the document", WorkspacePath::as_str)
-                    .to_owned(),
-            )],
-            "Refreshing headings…",
-        )),
+                    .to_owned()))
+        }
         OutlinePhase::Loading => None,
         OutlinePhase::Cancelled => Some(crate::i18n::tr("outline.stopped")),
         OutlinePhase::Failed(error) => Some(error.clone()),
@@ -1893,140 +1886,113 @@ fn summary(search: &WorkspaceSearch) -> (String, bool) {
                 format!("{hits} {match_word} in {files} {file_word}")
             } else {
                 let more = if search.truncated() { "+" } else { "" };
-                crate::i18n::text(
-                    "search.summary",
-                    &[
-                        ("hits".to_owned(), hits.to_string()),
-                        ("more".to_owned(), more.to_owned()),
-                        ("files".to_owned(), files.to_string()),
-                    ],
-                    &format!("{hits}{more} results in {files} files"),
-                )
+                crate::i18n::tr_fmt!("search.summary", hits => hits, more => more, files => files)
             };
             if search.truncated() {
                 summary.push_str(&crate::i18n::tr("search.limited_suffix"));
             }
             if !search.skipped().is_empty() {
-                summary.push_str(&crate::i18n::text(
-                    "search.unreadable_suffix",
-                    &[("count".to_owned(), search.skipped().len().to_string())],
-                    &format!(" · {} unreadable", search.skipped().len()),
-                ));
+                summary.push_str(&crate::i18n::tr_fmt!("search.unreadable_suffix", count => search.skipped().len()));
             }
             (summary, false)
         }
     }
 }
 
-fn idle_guidance(palette: SearchPalette) -> El {
-    let title = crate::i18n::tr("search.empty_title");
-    let desc = crate::i18n::tr("search.empty_description");
-    col()
-        .key(SEARCH_IDLE_KEY)
+fn guidance_box(
+    key: &'static str,
+    title: String,
+    desc: Option<String>,
+    show_desc: bool,
+    palette: SearchPalette,
+) -> El {
+    let label = match &desc {
+        Some(d) => format!("{title}. {d}"),
+        None => title.clone(),
+    };
+    let mut box_el = col()
+        .key(key)
         .role("status")
-        .label(format!("{title}. {desc}"))
+        .label(label)
         .w_full()
         .px(12.0)
         .py(22.0)
         .gap(8.0)
         .child(
             text(title)
-                .font(palette.ui)
-                .color(palette.ink)
+                .font(if desc.is_some() {
+                    palette.ui
+                } else {
+                    palette.detail
+                })
+                .color(if desc.is_some() {
+                    palette.ink
+                } else {
+                    palette.muted
+                })
                 .wrap_anywhere()
                 .a11y_hidden(),
-        )
-        .child(
-            text(desc)
+        );
+    if show_desc && let Some(d) = desc {
+        box_el = box_el.child(
+            text(d)
                 .font(palette.detail)
                 .color(palette.muted)
                 .wrap_anywhere()
                 .a11y_hidden(),
-        )
+        );
+    }
+    box_el
+}
+
+fn idle_guidance(palette: SearchPalette) -> El {
+    guidance_box(
+        SEARCH_IDLE_KEY,
+        crate::i18n::tr("search.empty_title"),
+        Some(crate::i18n::tr("search.empty_description")),
+        true,
+        palette,
+    )
 }
 
 fn no_matches(_query: &str, palette: SearchPalette) -> El {
-    let title = crate::i18n::tr("search.no_results");
-    let desc = crate::i18n::tr("search.no_results_description");
-    col()
-        .key(SEARCH_EMPTY_KEY)
-        .role("status")
-        .label(format!("{title}. {desc}"))
-        .w_full()
-        .px(12.0)
-        .py(22.0)
-        .gap(8.0)
-        .child(
-            text(title)
-                .font(palette.ui)
-                .color(palette.ink)
-                .wrap_anywhere()
-                .a11y_hidden(),
-        )
-        .child(
-            text(desc)
-                .font(palette.detail)
-                .color(palette.muted)
-                .wrap_anywhere()
-                .a11y_hidden(),
-        )
+    guidance_box(
+        SEARCH_EMPTY_KEY,
+        crate::i18n::tr("search.no_results"),
+        Some(crate::i18n::tr("search.no_results_description")),
+        true,
+        palette,
+    )
 }
 
 fn no_document(palette: SearchPalette) -> El {
-    let title = crate::i18n::tr("outline.no_document");
-    let desc = crate::i18n::tr("outline.no_document_description");
-    col()
-        .key(OUTLINE_NO_DOCUMENT_KEY)
-        .role("status")
-        .label(format!("{title}. {desc}"))
-        .w_full()
-        .px(12.0)
-        .py(22.0)
-        .child(
-            text(title)
-                .font(palette.ui)
-                .color(palette.ink)
-                .a11y_hidden(),
-        )
+    guidance_box(
+        OUTLINE_NO_DOCUMENT_KEY,
+        crate::i18n::tr("outline.no_document"),
+        Some(crate::i18n::tr("outline.no_document_description")),
+        false,
+        palette,
+    )
 }
 
 fn no_headings(palette: SearchPalette) -> El {
-    let title = crate::i18n::tr("outline.empty");
-    let desc = crate::i18n::tr("outline.empty_description");
-    col()
-        .key(OUTLINE_EMPTY_KEY)
-        .role("status")
-        .label(format!("{title}. {desc}"))
-        .w_full()
-        .px(12.0)
-        .py(22.0)
-        .child(
-            text(title)
-                .font(palette.ui)
-                .color(palette.ink)
-                .a11y_hidden(),
-        )
+    guidance_box(
+        OUTLINE_EMPTY_KEY,
+        crate::i18n::tr("outline.empty"),
+        Some(crate::i18n::tr("outline.empty_description")),
+        false,
+        palette,
+    )
 }
 
 fn loading(path: &WorkspacePath, palette: SearchPalette) -> El {
-    let label = crate::i18n::text(
-        "outline.refreshing",
-        &[("path".to_owned(), path.as_str().to_owned())],
-        &format!("Refreshing headings of {}…", path.as_str()),
-    );
-    col()
-        .key(OUTLINE_LOADING_KEY)
-        .role("status")
-        .label(label.clone())
-        .w_full()
-        .px(12.0)
-        .py(22.0)
-        .child(
-            text(label)
-                .font(palette.detail)
-                .color(palette.muted)
-                .a11y_hidden(),
-        )
+    guidance_box(
+        OUTLINE_LOADING_KEY,
+        crate::i18n::tr_fmt!("outline.refreshing", path => path.as_str()),
+        None,
+        false,
+        palette,
+    )
 }
 
 #[cfg(test)]

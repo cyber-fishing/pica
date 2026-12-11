@@ -439,23 +439,14 @@ fn display_compact_path(path: &std::path::Path) -> String {
 }
 
 fn enter_pill(theme: WorkbenchTheme) -> El {
-    row()
-        .shrink_by(0.0)
+    crate::ui_kit::status_badge("↵", crate::ui_kit::Tone::Accent, theme)
         .px(6.0)
-        .py(2.0)
         .radius(4.0)
-        .fill(theme.accent.alpha(if theme.dark { 0.24 } else { 0.14 }))
-        .child(
-            text("↵")
-                .font(TextStyle::new(11.0, 620.0).lh(14.0))
-                .color(theme.accent)
-                .a11y_hidden(),
-        )
 }
 
 fn shortcut_hint(label: &str, selected: bool, theme: WorkbenchTheme) -> El {
     text(label)
-        .font(TextStyle::new(11.0, 500.0).lh(14.0))
+        .font(theme.caption)
         .color(if selected {
             theme.accent.alpha(0.85)
         } else {
@@ -599,61 +590,56 @@ pub(super) fn welcome_window_view(
                 .shrink_by(0.0),
         )
         .child(
-            rune::text_input(
-                &window_view.window.sub.launcher_filter,
-                TextStyle::new(14.0, 420.0).lh(20.0),
-            )
-            .key(LAUNCHER_FILTER_KEY)
-            .role("searchbox")
-            .label(crate::i18n::tr("welcome.launcher_search_placeholder"))
-            .placeholder(
-                crate::i18n::tr("welcome.launcher_search_placeholder"),
-                theme.muted.alpha(0.8),
-            )
-            .single_line()
-            .autofocus()
-            .input_mode(rune::InputMode::Search)
-            .color(theme.ink)
-            .caret(theme.accent, theme.selection)
-            .grow(1.0)
-            .min_w(0.0)
-            .px(2.0)
-            .py(2.0)
-            .fill(Color::TRANSPARENT)
-            .on_edit(move |s: &mut WorkbenchState| {
-                &mut s
-                    .windows
-                    .get_mut(&k_filter)
-                    .unwrap_or_else(|| unreachable!("window exists"))
-                    .sub
-                    .launcher_filter
-            }),
+            rune::text_input(&window_view.window.sub.launcher_filter, theme.ui)
+                .key(LAUNCHER_FILTER_KEY)
+                .role("searchbox")
+                .label(crate::i18n::tr("welcome.launcher_search_placeholder"))
+                .placeholder(
+                    crate::i18n::tr("welcome.launcher_search_placeholder"),
+                    theme.muted.alpha(0.8),
+                )
+                .single_line()
+                .autofocus()
+                .input_mode(rune::InputMode::Search)
+                .color(theme.ink)
+                .caret(theme.accent, theme.selection)
+                .grow(1.0)
+                .min_w(0.0)
+                .px(2.0)
+                .py(2.0)
+                .fill(Color::TRANSPARENT)
+                .on_edit(move |s: &mut WorkbenchState| {
+                    &mut s
+                        .windows
+                        .get_mut(&k_filter)
+                        .unwrap_or_else(|| unreachable!("window exists"))
+                        .sub
+                        .launcher_filter
+                }),
         );
 
     if filter_active {
         search_bar = search_bar.child(
-            row()
-                .key("welcome-filter-clear")
-                .role("button")
-                .label(crate::i18n::tr("welcome.launcher_footer_clear"))
-                .focusable(true)
-                .size(22.0, 22.0)
-                .center()
-                .radius(5.0)
-                .cursor(Cursor::Pointer)
-                .hover(theme.hover)
-                .on_press(move |s: &mut WorkbenchState| {
-                    if let Some(w) = s.windows.get_mut(&k_clear_filter) {
-                        w.sub.launcher_filter = rune::TextEdit::default();
-                        w.sub.launcher_last_filter.clear();
-                        w.sub.launcher_selected = 0;
-                    }
-                })
-                .child(
-                    rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                ),
+            crate::ui_kit::button_base(
+                "welcome-filter-clear",
+                crate::i18n::tr("welcome.launcher_footer_clear"),
+                theme,
+            )
+            .size(22.0, 22.0)
+            .center()
+            .radius(5.0)
+            .on_press(move |s: &mut WorkbenchState| {
+                if let Some(w) = s.windows.get_mut(&k_clear_filter) {
+                    w.sub.launcher_filter = rune::TextEdit::default();
+                    w.sub.launcher_last_filter.clear();
+                    w.sub.launcher_selected = 0;
+                }
+            })
+            .child(
+                rune::icon(&rune_kit::glyphs::CLOSE, 10.0)
+                    .color(theme.muted)
+                    .a11y_hidden(),
+            ),
         );
     }
 
@@ -751,13 +737,13 @@ pub(super) fn welcome_window_view(
                                     .gap(1.0)
                                     .child(
                                         text(crate::i18n::tr("welcome.quick_note"))
-                                            .font(TextStyle::new(13.5, 580.0).lh(18.0))
+                                            .font(theme.heading_sm)
                                             .color(theme.ink)
                                             .truncate(),
                                     )
                                     .child(
                                         text(crate::i18n::tr("welcome.quick_note_hint"))
-                                            .font(TextStyle::new(11.5, 400.0).lh(15.0))
+                                            .font(theme.caption)
                                             .color(theme.muted)
                                             .truncate(),
                                     ),
@@ -831,13 +817,13 @@ pub(super) fn welcome_window_view(
                                         .gap(1.0)
                                         .child(
                                             text(crate::i18n::tr("welcome.open_workspace_title"))
-                                                .font(TextStyle::new(13.5, 560.0).lh(18.0))
+                                                .font(theme.heading_sm)
                                                 .color(theme.ink)
                                                 .truncate(),
                                         )
                                         .child(
                                             text(crate::i18n::tr("welcome.open_workspace_hint"))
-                                                .font(TextStyle::new(11.5, 400.0).lh(15.0))
+                                                .font(theme.caption)
                                                 .color(theme.muted)
                                                 .truncate(),
                                         ),
@@ -903,33 +889,31 @@ pub(super) fn welcome_window_view(
                         trailing = trailing.child(enter_pill(theme));
                     }
                     trailing = trailing.child(
-                        row()
-                            .key(format!("welcome-pin-{ws_idx}"))
-                            .role("button")
-                            .label(crate::i18n::tr(if *pinned {
+                        crate::ui_kit::button_base(
+                            format!("welcome-pin-{ws_idx}"),
+                            crate::i18n::tr(if *pinned {
                                 "welcome.unpin_workspace"
                             } else {
                                 "welcome.pin_workspace"
-                            }))
-                            .focusable(true)
-                            .size(22.0, 22.0)
-                            .center()
-                            .radius(5.0)
-                            .cursor(Cursor::Pointer)
-                            .hover(theme.hover)
-                            .on_press(move |s: &mut WorkbenchState| {
-                                if let Some(w) = s.windows.get_mut(&k_pin) {
-                                    w.sub
-                                        .session_persistence
-                                        .toggle_pinned_workspace(entry_path_pin.clone());
-                                }
-                            })
-                            .child(
-                                text(if *pinned { "★" } else { "☆" })
-                                    .font(theme.detail)
-                                    .color(if *pinned { theme.accent } else { theme.muted })
-                                    .a11y_hidden(),
-                            ),
+                            }),
+                            theme,
+                        )
+                        .size(22.0, 22.0)
+                        .center()
+                        .radius(5.0)
+                        .on_press(move |s: &mut WorkbenchState| {
+                            if let Some(w) = s.windows.get_mut(&k_pin) {
+                                w.sub
+                                    .session_persistence
+                                    .toggle_pinned_workspace(entry_path_pin.clone());
+                            }
+                        })
+                        .child(
+                            text(if *pinned { "★" } else { "☆" })
+                                .font(theme.detail)
+                                .color(if *pinned { theme.accent } else { theme.muted })
+                                .a11y_hidden(),
+                        ),
                     );
                 } else {
                     trailing = trailing
@@ -954,37 +938,26 @@ pub(super) fn welcome_window_view(
                         );
                 }
 
-                trailing = trailing.child(
-                    row()
-                        .key(format!("welcome-forget-{ws_idx}"))
-                        .role("button")
-                        .label(crate::i18n::tr("welcome.forget"))
-                        .focusable(true)
-                        .size(22.0, 22.0)
-                        .center()
-                        .radius(5.0)
-                        .cursor(Cursor::Pointer)
-                        .hover(theme.hover)
-                        .on_press(move |s: &mut WorkbenchState| {
-                            if let Some(w) = s.windows.get_mut(&k_fgt) {
-                                w.sub.session_persistence.forget_recent(&entry_path_forget);
-                                if w.sub
+                trailing = trailing.child(crate::ui_kit::icon_button(
+                    format!("welcome-forget-{ws_idx}"),
+                    "×",
+                    crate::i18n::tr("welcome.forget"),
+                    22.0,
+                    theme,
+                    move |s: &mut WorkbenchState| {
+                        if let Some(w) = s.windows.get_mut(&k_fgt) {
+                            w.sub.session_persistence.forget_recent(&entry_path_forget);
+                            if w.sub
+                                .session_persistence
+                                .is_workspace_pinned(&entry_path_forget)
+                            {
+                                w.sub
                                     .session_persistence
-                                    .is_workspace_pinned(&entry_path_forget)
-                                {
-                                    w.sub
-                                        .session_persistence
-                                        .toggle_pinned_workspace(entry_path_forget.clone());
-                                }
+                                    .toggle_pinned_workspace(entry_path_forget.clone());
                             }
-                        })
-                        .child(
-                            text("×")
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        ),
-                );
+                        }
+                    },
+                ));
 
                 let label_block = row()
                     .grow(1.0)
@@ -1019,13 +992,13 @@ pub(super) fn welcome_window_view(
                             .gap(1.0)
                             .child(
                                 text(name)
-                                    .font(TextStyle::new(13.0, 560.0).lh(17.5))
+                                    .font(theme.ui_strong)
                                     .color(if *exists { theme.ink } else { theme.muted })
                                     .truncate(),
                             )
                             .child(
                                 text(parent_text)
-                                    .font(TextStyle::new(11.0, 400.0).lh(14.5))
+                                    .font(theme.caption)
                                     .color(theme.muted)
                                     .truncate(),
                             ),
@@ -1096,7 +1069,7 @@ pub(super) fn welcome_window_view(
                                 )
                                 .child(
                                     text(crate::i18n::tr("welcome.open_file_single"))
-                                        .font(TextStyle::new(13.0, 520.0).lh(17.5))
+                                        .font(theme.ui_strong)
                                         .color(theme.ink)
                                         .truncate()
                                         .grow(1.0)
@@ -1154,29 +1127,18 @@ pub(super) fn welcome_window_view(
                 if *exists && is_selected {
                     trailing = trailing.child(enter_pill(theme));
                 }
-                trailing = trailing.child(
-                    row()
-                        .key(format!("welcome-file-forget-{file_idx}"))
-                        .role("button")
-                        .label(crate::i18n::tr("welcome.forget"))
-                        .focusable(true)
-                        .size(22.0, 22.0)
-                        .center()
-                        .radius(5.0)
-                        .cursor(Cursor::Pointer)
-                        .hover(theme.hover)
-                        .on_press(move |s: &mut WorkbenchState| {
-                            if let Some(w) = s.windows.get_mut(&k_fgt) {
-                                w.sub.session_persistence.forget_recent(&fgt_p);
-                            }
-                        })
-                        .child(
-                            text("×")
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        ),
-                );
+                trailing = trailing.child(crate::ui_kit::icon_button(
+                    format!("welcome-file-forget-{file_idx}"),
+                    "×",
+                    crate::i18n::tr("welcome.forget"),
+                    22.0,
+                    theme,
+                    move |s: &mut WorkbenchState| {
+                        if let Some(w) = s.windows.get_mut(&k_fgt) {
+                            w.sub.session_persistence.forget_recent(&fgt_p);
+                        }
+                    },
+                ));
 
                 frow = frow
                     .child(
@@ -1211,13 +1173,13 @@ pub(super) fn welcome_window_view(
                                     .gap(1.0)
                                     .child(
                                         text(fname)
-                                            .font(TextStyle::new(12.5, 520.0).lh(16.5))
+                                            .font(theme.ui_strong)
                                             .color(if *exists { theme.ink } else { theme.muted })
                                             .truncate(),
                                     )
                                     .child(
                                         text(parent_text)
-                                            .font(TextStyle::new(11.0, 400.0).lh(14.0))
+                                            .font(theme.caption)
                                             .color(theme.muted)
                                             .truncate(),
                                     ),
@@ -1262,34 +1224,24 @@ pub(super) fn welcome_window_view(
                 .gap(8.0)
                 .child(
                     text(crate::i18n::tr("welcome.recent_workspaces_title"))
-                        .font(TextStyle::new(11.5, 600.0).lh(15.0))
+                        .font(theme.label_sm)
                         .color(theme.muted),
                 );
             if !recents.is_empty() {
-                ws_header = ws_header.child(
-                    row()
-                        .key("welcome-clear-recents")
-                        .role("button")
-                        .label(crate::i18n::tr("welcome.clear_recents"))
-                        .focusable(true)
-                        .px(6.0)
-                        .py(2.0)
-                        .radius(5.0)
-                        .cursor(Cursor::Pointer)
-                        .hover(theme.hover)
-                        .on_press(move |s: &mut WorkbenchState| {
-                            if let Some(w) = s.windows.get_mut(&k_clear) {
-                                w.sub.session_persistence.clear_recents();
-                                w.sub.launcher_selected = 0;
-                            }
-                        })
-                        .child(
-                            text(crate::i18n::tr("welcome.clear_recents"))
-                                .font(TextStyle::new(11.5, 450.0).lh(15.0))
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        ),
-                );
+                ws_header = ws_header.child(crate::ui_kit::action_chip(
+                    "welcome-clear-recents",
+                    crate::i18n::tr("welcome.clear_recents"),
+                    crate::ui_kit::Tone::Neutral,
+                    false,
+                    false,
+                    theme,
+                    move |s: &mut WorkbenchState| {
+                        if let Some(w) = s.windows.get_mut(&k_clear) {
+                            w.sub.session_persistence.clear_recents();
+                            w.sub.launcher_selected = 0;
+                        }
+                    },
+                ));
             }
             list_body = list_body.child(ws_header);
             if has_recent_ws {
@@ -1299,7 +1251,7 @@ pub(super) fn welcome_window_view(
                     row().w_full().pl(12.0).pr(8.0).py(4.0).child(
                         text(crate::i18n::tr("welcome.workspaces_empty"))
                             .key("welcome-recent-empty")
-                            .font(TextStyle::new(12.0, 400.0).lh(16.0))
+                            .font(theme.detail)
                             .color(theme.muted.alpha(0.85))
                             .wrap_anywhere(),
                     ),
@@ -1320,7 +1272,7 @@ pub(super) fn welcome_window_view(
                     .items_center()
                     .child(
                         text(crate::i18n::tr("welcome.single_files_title"))
-                            .font(TextStyle::new(11.5, 600.0).lh(15.0))
+                            .font(theme.label_sm)
                             .color(theme.muted),
                     ),
             );
@@ -1365,7 +1317,7 @@ pub(super) fn welcome_window_view(
         .fill(theme.titlebar_bg())
         .child(
             text(footer_hint_left)
-                .font(TextStyle::new(11.0, 450.0).lh(14.0))
+                .font(theme.caption)
                 .color(theme.muted)
                 .truncate()
                 .grow(1.0)
@@ -1373,7 +1325,7 @@ pub(super) fn welcome_window_view(
         )
         .child(
             text(footer_hint_right)
-                .font(TextStyle::new(11.0, 450.0).lh(14.0))
+                .font(theme.caption)
                 .color(theme.muted)
                 .shrink_by(0.0),
         );
@@ -1557,52 +1509,50 @@ pub(crate) fn workspace_empty_stage_view(
             .gap(4.0);
         list = list.child(
             text(crate::i18n::tr("welcome.recent_in_workspace"))
-                .font(TextStyle::new(12.0, 600.0).lh(16.0))
+                .font(theme.label_sm)
                 .color(theme.muted),
         );
         for (idx, note) in recent_notes.iter().enumerate() {
             let k_open = window_key.to_owned();
             let rel = note.rel_path.clone();
             list = list.child(
-                row()
-                    .key(format!("empty-stage-recent-{idx}"))
-                    .role("button")
-                    .label(note.title.clone())
-                    .focusable(true)
-                    .w_full()
-                    .min_w(0.0)
-                    .px(10.0)
-                    .py(7.0)
-                    .gap(8.0)
-                    .items_center()
-                    .radius(6.0)
-                    .cursor(Cursor::Pointer)
-                    .fill(theme.raised)
-                    .hover(theme.hover)
-                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                        let _ = crate::workbench_host::open_workspace_path_interactive(
-                            s, &k_open, &rel, false, tx,
-                        );
-                    })
-                    .child(rune::icon(&rune_kit::glyphs::FILE, 13.5).color(theme.muted))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .min_w(0.0)
-                            .gap(1.0)
-                            .child(
-                                text(&note.title)
-                                    .font(theme.detail)
-                                    .color(theme.ink)
-                                    .truncate(),
-                            )
-                            .child(
-                                text(&note.rel_path)
-                                    .font(TextStyle::new(11.0, 400.0).lh(14.0))
-                                    .color(theme.muted)
-                                    .truncate(),
-                            ),
-                    ),
+                crate::ui_kit::button_base(
+                    format!("empty-stage-recent-{idx}"),
+                    note.title.clone(),
+                    theme,
+                )
+                .w_full()
+                .min_w(0.0)
+                .px(10.0)
+                .py(7.0)
+                .gap(8.0)
+                .items_center()
+                .radius(6.0)
+                .fill(theme.raised)
+                .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    let _ = crate::workbench_host::open_workspace_path_interactive(
+                        s, &k_open, &rel, false, tx,
+                    );
+                })
+                .child(rune::icon(&rune_kit::glyphs::FILE, 13.5).color(theme.muted))
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(&note.title)
+                                .font(theme.detail)
+                                .color(theme.ink)
+                                .truncate(),
+                        )
+                        .child(
+                            text(&note.rel_path)
+                                .font(theme.caption)
+                                .color(theme.muted)
+                                .truncate(),
+                        ),
+                ),
             );
         }
         stage = stage

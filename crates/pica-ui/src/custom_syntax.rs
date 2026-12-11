@@ -10,10 +10,11 @@ use pica_markdown::{
     CompiledSyntaxRules, CustomBlockMatch, CustomSyntaxRuleSet, InlineRuleMatch,
     WORKSPACE_SYNTAX_FILE,
 };
-use rune::{Color, Cursor, El, Span, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, Span, TextStyle, Tx, col, el, row, text};
 
 use crate::layout_engine::{DocumentStyleSheet, ResolvedCustomBlockBox, ResolvedCustomInlineStyle};
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::button_base;
 
 /// Loads workspace-local custom syntax rules from `<root>/.pica-syntax.toml`.
 ///
@@ -460,7 +461,22 @@ pub(crate) fn render_custom_block_card<S: 'static>(
         let badge_text = matched.effective_rule.fence_type.to_ascii_uppercase();
         let accent = box_style.accent_bar_color.unwrap_or(theme.accent);
 
-        let mut header_left = row().grow(1.0).min_w(0.0).items_center().gap(8.0);
+        let mut header_left = if box_style.collapsible {
+            button_base(
+                format!("custom-syntax-card-toggle-{block_idx}"),
+                title_str.clone(),
+                theme,
+            )
+            .on_press_tx(move |s: &mut S, tx| {
+                on_toggle(s, block_idx, tx);
+            })
+        } else {
+            row()
+        }
+        .grow(1.0)
+        .min_w(0.0)
+        .items_center()
+        .gap(8.0);
         if box_style.collapsible {
             let chevron = if is_collapsed { "▸" } else { "▾" };
             header_left = header_left.child(
@@ -478,11 +494,7 @@ pub(crate) fn render_custom_block_card<S: 'static>(
                     .py(1.5)
                     .radius(4.0)
                     .fill(accent.alpha(if theme.dark { 0.22 } else { 0.14 }))
-                    .child(
-                        text(badge_text)
-                            .font(TextStyle::new(10.0, 620.0).lh(13.0).mono())
-                            .color(accent),
-                    ),
+                    .child(text(badge_text).font(theme.mono_xs).color(accent)),
             )
             .child(col().grow(1.0).min_w(0.0).child(render_custom_inline_text(
                 &title_str,
@@ -497,39 +509,25 @@ pub(crate) fn render_custom_block_card<S: 'static>(
             .w_full()
             .min_w(0.0)
             .items_center()
-            .gap(8.0);
-        if box_style.collapsible {
-            header_left = header_left
-                .role("button")
-                .label(title_str)
-                .cursor(Cursor::Pointer)
-                .on_press_tx(move |s: &mut S, tx| {
-                    on_toggle(s, block_idx, tx);
-                });
-        }
-        header_row = header_row.child(header_left);
+            .gap(8.0)
+            .child(header_left);
 
         if !is_read_only {
             let edit_label = crate::i18n::tr("custom_syntax.edit_block_source");
             header_row = header_row.child(
-                row()
-                    .key(format!("custom-syntax-card-edit-{block_idx}"))
-                    .role("button")
-                    .label(edit_label.clone())
-                    .shrink_by(0.0)
-                    .px(6.0)
-                    .py(2.0)
-                    .radius(4.0)
-                    .hover(theme.hover)
-                    .cursor(Cursor::Pointer)
-                    .on_press_tx(move |s: &mut S, tx| {
-                        on_edit(s, edit_offset, tx);
-                    })
-                    .child(
-                        text(edit_label)
-                            .font(TextStyle::new(10.5, 500.0).lh(14.0))
-                            .color(theme.muted),
-                    ),
+                button_base(
+                    format!("custom-syntax-card-edit-{block_idx}"),
+                    edit_label.clone(),
+                    theme,
+                )
+                .shrink_by(0.0)
+                .px(6.0)
+                .py(2.0)
+                .radius(4.0)
+                .on_press_tx(move |s: &mut S, tx| {
+                    on_edit(s, edit_offset, tx);
+                })
+                .child(text(edit_label).font(theme.micro).color(theme.muted)),
             );
         }
         inner = inner.child(header_row);

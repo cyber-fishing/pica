@@ -246,25 +246,25 @@ pub(super) fn render_dock_pane(
                 .fill(tc.fill)
                 .hover(tc.hover)
                 .child(
-                    row()
-                        .key(format!("{}-close-{}", slot.key(), tab.tab_key()))
-                        .role("button")
-                        .label(tr("tabs.close"))
-                        .size(18.0, 18.0)
-                        .shrink_by(0.0)
-                        .center()
-                        .radius(3.5)
-                        .hover(theme.hover)
-                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                            crate::workbench_host::close_pane_tab_guarded(
-                                s, &k_cls, slot, &tab_close, tx,
-                            );
-                        })
-                        .child(
-                            rune::icon(&glyphs::CLOSE, 10.5)
-                                .color(tc.close_icon)
-                                .a11y_hidden(),
-                        ),
+                    button_base(
+                        format!("{}-close-{}", slot.key(), tab.tab_key()),
+                        tr("tabs.close"),
+                        theme,
+                    )
+                    .size(18.0, 18.0)
+                    .shrink_by(0.0)
+                    .center()
+                    .radius(3.5)
+                    .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                        crate::workbench_host::close_pane_tab_guarded(
+                            s, &k_cls, slot, &tab_close, tx,
+                        );
+                    })
+                    .child(
+                        rune::icon(&glyphs::CLOSE, 10.5)
+                            .color(tc.close_icon)
+                            .a11y_hidden(),
+                    ),
                 )
                 .child(label_row);
             if let Some((oy, blur, color)) = tc.shadow {
@@ -290,53 +290,33 @@ pub(super) fn render_dock_pane(
             theme.rule.alpha(if is_focused { 0.55 } else { 0.30 }),
         )
         .child(header_tabs)
-        .child(
-            row()
-                .key(format!("{}-tab-overflow", slot.key()))
-                .role("button")
-                .label(tr("shell.tab_overflow"))
-                .size(22.0, 22.0)
-                .shrink_by(0.0)
-                .center()
-                .radius(4.0)
-                .hover(theme.hover)
-                .on_press(move |s: &mut WorkbenchState| {
-                    if let Some(w) = s.windows.get_mut(&k_ov) {
-                        w.sub.tab_context_menu = None;
-                        w.sub.tab_overflow_open = if w.sub.tab_overflow_open == Some(slot) {
-                            None
-                        } else {
-                            Some(slot)
-                        };
-                    }
-                })
-                .child(
-                    text("▾")
-                        .font(theme.detail)
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                ),
-        )
-        .child(
-            row()
-                .key(format!("{}-close-pane", slot.key()))
-                .role("button")
-                .label(tr("menu.close_pane"))
-                .size(22.0, 22.0)
-                .shrink_by(0.0)
-                .center()
-                .radius(4.0)
-                .hover(theme.hover)
-                .on_press_tx(move |s: &mut WorkbenchState, tx| {
-                    crate::workbench_host::close_split_pane_guarded(s, &k_close_pane, slot, tx);
-                })
-                .child(
-                    text("×")
-                        .font(theme.detail)
-                        .color(theme.muted)
-                        .a11y_hidden(),
-                ),
-        );
+        .child(icon_button(
+            format!("{}-tab-overflow", slot.key()),
+            "▾",
+            tr("shell.tab_overflow"),
+            22.0,
+            theme,
+            move |s: &mut WorkbenchState| {
+                if let Some(w) = s.windows.get_mut(&k_ov) {
+                    w.sub.tab_context_menu = None;
+                    w.sub.tab_overflow_open = if w.sub.tab_overflow_open == Some(slot) {
+                        None
+                    } else {
+                        Some(slot)
+                    };
+                }
+            },
+        ))
+        .child(icon_button_tx(
+            format!("{}-close-pane", slot.key()),
+            "×",
+            tr("menu.close_pane"),
+            22.0,
+            theme,
+            move |s: &mut WorkbenchState, tx| {
+                crate::workbench_host::close_split_pane_guarded(s, &k_close_pane, slot, tx);
+            },
+        ));
 
     let body = match active_tab {
         Some(crate::dock::PaneTab::Document(doc_id)) => render_surface(
@@ -692,60 +672,31 @@ pub(super) fn render_surface(
                             "Alt+Shift+F"
                         };
                         let fmt_tip = format!("{fmt_label} ({fmt_shortcut})");
-                        let mut fmt_btn = row()
-                            .key("format-doc-btn")
-                            .role("button")
-                            .label(fmt_label.clone())
-                            .help(fmt_tip)
-                            .focusable(true)
-                            .h(24.0)
-                            .px(if compact_actions { 5.5 } else { 7.0 })
-                            .gap(4.0)
-                            .items_center()
-                            .radius(5.0)
-                            .cursor(Cursor::Pointer)
-                            .hover(theme.hover)
-                            .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                        right_tools = right_tools.child(location_tool_btn(
+                            "format-doc-btn",
+                            &glyphs::SPARKLE,
+                            fmt_label,
+                            fmt_tip,
+                            compact_actions,
+                            theme,
+                            move |s, tx| {
                                 format_active_document_with_feedback(s, &k_fmt, tx);
-                            })
-                            .child(icon(&glyphs::SPARKLE, 13.0).color(theme.muted));
-                        if !compact_actions {
-                            fmt_btn = fmt_btn.child(
-                                text(fmt_label)
-                                    .font(TextStyle::new(11.5, 460.0).lh(14.0))
-                                    .color(theme.muted)
-                                    .a11y_hidden(),
-                            );
-                        }
-                        right_tools = right_tools.child(fmt_btn);
+                            },
+                        ));
                     }
                     let k_hist = window_key.to_owned();
                     let hist_label = tr("history.button");
-                    let mut hist_btn = row()
-                        .key("history-open-btn")
-                        .role("button")
-                        .label(hist_label.clone())
-                        .help(hist_label.clone())
-                        .focusable(true)
-                        .h(24.0)
-                        .px(if compact_actions { 5.5 } else { 7.0 })
-                        .gap(4.0)
-                        .items_center()
-                        .radius(5.0)
-                        .cursor(Cursor::Pointer)
-                        .hover(theme.hover)
-                        .on_press_tx(move |s: &mut WorkbenchState, tx| {
+                    let hist_btn = location_tool_btn(
+                        "history-open-btn",
+                        &crate::local_history::ICON_HISTORY,
+                        hist_label.clone(),
+                        hist_label,
+                        compact_actions,
+                        theme,
+                        move |s, tx| {
                             crate::workbench_host::open_local_history_dialog(s, &k_hist, tx);
-                        })
-                        .child(icon(&crate::local_history::ICON_HISTORY, 13.0).color(theme.muted));
-                    if !compact_actions {
-                        hist_btn = hist_btn.child(
-                            text(hist_label)
-                                .font(TextStyle::new(11.5, 460.0).lh(14.0))
-                                .color(theme.muted)
-                                .a11y_hidden(),
-                        );
-                    }
+                        },
+                    );
                     Some(right_tools.child(hist_btn).child(proj_ctrl))
                 } else {
                     Some(proj_ctrl)
@@ -786,6 +737,35 @@ pub(super) fn render_surface(
     }
 }
 
+fn location_tool_btn(
+    key: &'static str,
+    glyph: &'static Icon,
+    label: String,
+    tip: String,
+    compact: bool,
+    theme: WorkbenchTheme,
+    on_press: impl Fn(&mut WorkbenchState, &mut Tx) + 'static,
+) -> El {
+    let mut btn = button_base(key, label.clone(), theme)
+        .help(tip)
+        .h(24.0)
+        .px(if compact { 5.5 } else { 7.0 })
+        .gap(4.0)
+        .items_center()
+        .radius(5.0)
+        .on_press_tx(on_press)
+        .child(icon(glyph, 13.0).color(theme.muted));
+    if !compact {
+        btn = btn.child(
+            text(label)
+                .font(theme.caption)
+                .color(theme.muted)
+                .a11y_hidden(),
+        );
+    }
+    btn
+}
+
 pub(super) fn doc_action_toast_view(
     window_key: &str,
     kind: DocFlashKind,
@@ -821,7 +801,7 @@ pub(super) fn doc_action_toast_view(
             .child(icon(glyph, 13.0).color(tone).shrink_by(0.0))
             .child(
                 text(label)
-                    .font(TextStyle::new(12.0, 520.0).lh(16.0))
+                    .font(theme.label_sm)
                     .color(theme.ink)
                     .truncate()
                     .min_w(0.0)
@@ -939,11 +919,7 @@ pub(super) fn disk_conflict_banner_view(
     let name = window_view
         .document_path(doc_id)
         .map_or("Document", |p| p.file_name());
-    let msg = crate::i18n::text(
-        "shell.disk_conflict",
-        &[("name".to_owned(), name.to_owned())],
-        &format!("{name} changed on disk. Your unsaved edits were kept."),
-    );
+    let msg = crate::i18n::tr_fmt!("shell.disk_conflict", name => name);
     let kit = theme.kit();
     let k_cmp = window_key.to_owned();
     let k_load = window_key.to_owned();

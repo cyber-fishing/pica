@@ -1,9 +1,9 @@
 //! Agent Review Center (`agent_review` plugin) for `pica-ui`.
 //!
 //! Wraps [`pica_workbench::ReviewSession`], [`pica_workbench::PanelGate`], and
-//! [`rune_kit::diff::DiffState`] to present pending Live-Attached MCP proposals
-//! with a Unified/Split Myers diff view (word-level highlights and Markdown
-//! syntax coloring). Document text always remains in `pica-buffer::Rope` /
+//! [`crate::diff_ui::VirtualDiffState`] to present pending Live-Attached MCP proposals
+//! with a virtualized Unified/Split diff view (`similar` + `El::virtual_rows`, word/CJK-level
+//! highlights). Document text always remains in `pica-buffer::Rope` /
 //! `DocumentSession`; only the current bounded [`ProposalPreviewPage`] is held.
 
 use std::collections::{HashMap, HashSet};
@@ -19,17 +19,18 @@ use pica_mcp::{
     ProposalState, ReviewDecision,
 };
 use pica_workbench::{PanelGate, ReviewError, ReviewSession};
-use rune::{Cursor, El, ScrollSpec, TextStyle, Tx, Waker, col, row, spacer, text};
-use rune_kit::diff::{DiffMode, DiffState, DiffView, FileDiff};
+use rune::{El, ScrollSpec, Tx, Waker, col, row, spacer, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, Loader, ScrollBar as _,
-    SegmentedControl,
 };
 
-use crate::diff_ui::diff_stat_badges;
-use crate::i18n::{SIMPLIFIED_CHINESE, current_locale, text as i18n_text, tr, tr_fmt};
+use crate::diff_ui::{
+    DiffLayoutMode, VirtualDiffFile, VirtualDiffState, diff_mode_toggle, diff_stat_badges,
+    virtual_diff_view,
+};
+use crate::i18n::{SIMPLIFIED_CHINESE, current_locale, tr, tr_fmt};
 use crate::theme::WorkbenchTheme;
-use crate::ui_kit::{icon_button, sunken_card};
+use crate::ui_kit::{button_base, icon_button, sunken_card};
 
 /// Root element key for the Agent Review Center page.
 pub(crate) const REVIEW_PAGE_KEY: &str = "agent-review-page";
@@ -75,8 +76,8 @@ pub(crate) enum ReviewCommand {
     RejectAll,
     /// Jump to a Ready hunk by index within the current [`ProposalPreviewPage`].
     RevealHunk(usize),
-    /// Switch the Myers diff viewer between Unified and Split layouts.
-    SetDiffMode(DiffMode),
+    /// Switch the virtual diff viewer between Unified and Split layouts.
+    SetDiffMode(DiffLayoutMode),
     /// Toggle soft line wrapping in the Myers diff viewer.
     ToggleDiffWrap,
     /// Expand or collapse technical metadata (proposal ID, plan hash, revisions).
@@ -162,20 +163,11 @@ pub(crate) fn partial_rename_notice(outcome: &ProposalOutcome) -> Option<String>
         .filter(|u| u.apply_error.is_some())
         .map(|u| u.path.as_str())
         .collect();
-    let args = [
-        ("failed".to_owned(), failed.len().to_string()),
-        ("total".to_owned(), updates.len().to_string()),
-        ("paths".to_owned(), failed.join(", ")),
-    ];
-    Some(i18n_text(
+    Some(tr_fmt!(
         "review.rename_partial",
-        &args,
-        &format!(
-            "Moved, but {} of {} link updates failed: {}",
-            failed.len(),
-            updates.len(),
-            failed.join(", ")
-        ),
+        failed => failed.len(),
+        total => updates.len(),
+        paths => failed.join(", ")
     ))
 }
 
@@ -189,23 +181,13 @@ pub(crate) fn skipped_rename_notice(manifest: &ProposalManifest) -> Option<Strin
     Some(tr_fmt!("review.rename_skipped", paths => paths))
 }
 
-/// Converts each [`PreviewHunk`] in `page` into a Myers [`FileDiff`] with word-level
-/// change spans and path-driven Markdown syntax highlighting.
+/// Converts each [`PreviewHunk`] in `page` into a [`VirtualDiffFile`] with word/CJK-level
+/// change spans (pure `Send`, zero `rune_kit::diff::FileDiff::between`).
 #[must_use]
-pub(crate) fn file_diffs_for_page(page: &ProposalPreviewPage) -> Vec<FileDiff> {
+pub(crate) fn file_diffs_for_page(page: &ProposalPreviewPage) -> Vec<VirtualDiffFile> {
     page.hunks
         .iter()
-        .map(|hunk| {
-            let before_start = hunk.before_offset.get();
-            let after_start = hunk.after_offset.get();
-            if hunk.before_complete && before_start == 0 && hunk.before.is_empty() {
-                FileDiff::between(None, Some(hunk.path.clone()), "", &hunk.after)
-            } else if hunk.after_complete && after_start == 0 && hunk.after.is_empty() {
-                FileDiff::between(Some(hunk.path.clone()), None, &hunk.before, "")
-            } else {
-                FileDiff::from_texts(hunk.path.clone(), &hunk.before, &hunk.after)
-            }
-        })
+        .map(|hunk| VirtualDiffFile::from_texts(hunk.path.clone(), &hunk.before, &hunk.after, 3))
         .collect()
 }
 
@@ -216,12 +198,12 @@ struct CompletedExportApproval {
 }
 
 /// Main-pane Agent Review Center state wrapping [`ReviewSession`], [`PanelGate`],
-/// and [`DiffState`].
+/// and [`VirtualDiffState`].
 pub(crate) struct ReviewState {
     enabled: bool,
     gate: PanelGate,
     review: ReviewSession,
-    diff: DiffState,
+    diff: VirtualDiffState,
     manifests: Vec<ProposalManifest>,
     pending_badge: usize,
     recent_decisions: Vec<ReviewDecision>,
@@ -255,11 +237,13 @@ impl ReviewState {
     #[must_use]
     pub(crate) fn new() -> Self {
         let (export_tx, export_rx) = mpsc::channel();
+        let mut diff = VirtualDiffState::default();
+        diff.set_show_file_headers(true);
         Self {
             enabled: true,
             gate: PanelGate::with_visible(false),
             review: ReviewSession::default(),
-            diff: DiffState::default(),
+            diff,
             manifests: Vec::new(),
             pending_badge: 0,
             recent_decisions: Vec::new(),
@@ -363,10 +347,10 @@ impl ReviewState {
         &self.review
     }
 
-    /// Rune diff state backing the Unified/Split Myers diff view.
+    /// Virtual diff state backing the Unified/Split diff view.
     #[cfg(test)]
     #[must_use]
-    pub(crate) fn diff_state(&self) -> &DiffState {
+    pub(crate) fn diff_state(&self) -> &VirtualDiffState {
         &self.diff
     }
 
@@ -810,8 +794,7 @@ impl ReviewState {
                 Vec::new()
             }
             ReviewCommand::ToggleDiffWrap => {
-                let w = !self.diff.wrap();
-                self.diff.set_wrap(w);
+                self.diff.toggle_wrap();
                 Vec::new()
             }
             ReviewCommand::ToggleTechnicalDetails => {
@@ -899,14 +882,6 @@ fn status_badge(status: &PreviewStatus) -> (String, BadgeVariant) {
     }
 }
 
-fn diff_mode_labels() -> [String; 2] {
-    if current_locale() == SIMPLIFIED_CHINESE {
-        ["统一".to_owned(), "分栏".to_owned()]
-    } else {
-        ["Unified".to_owned(), "Split".to_owned()]
-    }
-}
-
 fn wrap_label() -> &'static str {
     if current_locale() == SIMPLIFIED_CHINESE {
         "自动换行"
@@ -926,21 +901,13 @@ pub(crate) fn view<S: 'static>(
     let kit = Rc::new(theme.kit());
     let panel = get(state);
     let pending = panel.pending_count();
-    let title = i18n_text(
-        "review.title",
-        &[("count".to_owned(), pending.to_string())],
-        &format!("Agent review · {pending} pending"),
-    );
+    let title = tr_fmt!("review.title", count => pending);
 
     let mut header_row = row()
         .w_full()
         .items_center()
         .gap(8.0)
-        .child(
-            text(title)
-                .font(TextStyle::new(18.0, 600.0).lh(24.0))
-                .color(theme.ink),
-        )
+        .child(text(title).font(theme.heading_md).color(theme.ink))
         .child(
             Badge::new(pending.to_string())
                 .variant(if pending > 0 {
@@ -1169,69 +1136,59 @@ fn render_proposal_list<S: 'static>(
         let active = panel.selected == Some(id);
         let (status_label, status_var) = status_badge(&manifest.status);
         let cmd = on_command.clone();
-        let client_kind = i18n_text(
-            "review.client_kind",
-            &[
-                ("client".to_owned(), manifest.client.clone()),
-                ("kind".to_owned(), manifest.kind.to_owned()),
-            ],
-            &format!("{} · {}", manifest.client, manifest.kind),
-        );
-        let counts = i18n_text(
-            "review.files_edits",
-            &[
-                ("files".to_owned(), manifest.file_count.to_string()),
-                ("edits".to_owned(), manifest.edit_count.to_string()),
-            ],
-            &format!(
-                "{} files · {} edits",
-                manifest.file_count, manifest.edit_count
-            ),
-        );
+        let client_kind =
+            tr_fmt!("review.client_kind", client => manifest.client.clone(), kind => manifest.kind);
+        let counts = tr_fmt!("review.files_edits", files => manifest.file_count, edits => manifest.edit_count);
         list = list.child(
-            col()
-                .key(format!("agent-proposal-{}", id.get()))
-                .role("button")
-                .w_full()
-                .px(12.0)
-                .py(10.0)
-                .gap(4.0)
-                .radius(8.0)
-                .fill(if active {
-                    theme.active_tab
-                } else {
-                    theme.paper
-                })
-                .hover_fill(if active {
-                    theme.active_tab
-                } else {
-                    theme.hover
-                })
-                .border(1.0, if active { theme.accent } else { theme.rule })
-                .cursor(Cursor::Pointer)
-                .on_press_tx(move |s: &mut S, tx| cmd(s, ReviewCommand::Select(id), tx))
-                .child(
-                    row()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap(6.0)
-                        .child(
-                            text(client_kind)
-                                .font(theme.detail)
-                                .color(theme.muted)
-                                .truncate()
-                                .shrink(),
-                        )
-                        .child(Badge::new(status_label).variant(status_var).build(kit)),
-                )
-                .child(
-                    text(manifest.paths.join(", "))
-                        .font(TextStyle::new(13.0, 600.0).lh(19.0))
-                        .color(theme.ink)
-                        .wrap_anywhere(),
-                )
-                .child(text(counts).font(theme.detail).color(theme.muted)),
+            button_base(
+                format!("agent-proposal-{}", id.get()),
+                manifest.paths.join(", "),
+                theme,
+            )
+            .w_full()
+            .px(12.0)
+            .py(10.0)
+            .radius(8.0)
+            .fill(if active {
+                theme.active_tab
+            } else {
+                theme.paper
+            })
+            .hover_fill(if active {
+                theme.active_tab
+            } else {
+                theme.hover
+            })
+            .border(1.0, if active { theme.accent } else { theme.rule })
+            .on_press_tx(move |s: &mut S, tx| cmd(s, ReviewCommand::Select(id), tx))
+            .child(
+                col()
+                    .w_full()
+                    .min_w(0.0)
+                    .gap(4.0)
+                    .child(
+                        row()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap(6.0)
+                            .child(
+                                text(client_kind)
+                                    .font(theme.detail)
+                                    .color(theme.muted)
+                                    .truncate()
+                                    .shrink(),
+                            )
+                            .child(Badge::new(status_label).variant(status_var).build(kit)),
+                    )
+                    .child(
+                        text(manifest.paths.join(", "))
+                            .font(theme.ui_strong)
+                            .color(theme.ink)
+                            .wrap_anywhere(),
+                    )
+                    .child(text(counts).font(theme.detail).color(theme.muted)),
+            ),
         );
     }
 
@@ -1243,7 +1200,7 @@ fn render_proposal_list<S: 'static>(
 
 #[allow(clippy::too_many_arguments)]
 fn render_detail_pane<S: 'static>(
-    state: &S,
+    _state: &S,
     panel: &ReviewState,
     theme: WorkbenchTheme,
     kit: &Rc<Kit>,
@@ -1261,8 +1218,6 @@ fn render_detail_pane<S: 'static>(
     let id = manifest.id;
     let navigable = matches!(manifest.status, PreviewStatus::Ready);
     let (status_label, status_var) = status_badge(&manifest.status);
-    let mode_labels = diff_mode_labels();
-    let mode_idx = usize::from(panel.diff.mode() == DiffMode::Split);
     let (mode_cmd, wrap_cmd, tech_cmd) =
         (on_command.clone(), on_command.clone(), on_command.clone());
 
@@ -1289,21 +1244,12 @@ fn render_detail_pane<S: 'static>(
                 )
                 .child(Badge::new(status_label).variant(status_var).build(kit))
                 .child(spacer())
-                .child(
-                    SegmentedControl::new(&mode_labels, Some(mode_idx))
-                        .label("Diff mode")
-                        .fit()
-                        .on_pick(move |s: &mut S, idx, tx| {
-                            let mode = if idx == 1 {
-                                DiffMode::Split
-                            } else {
-                                DiffMode::Unified
-                            };
-                            mode_cmd(s, ReviewCommand::SetDiffMode(mode), tx);
-                        })
-                        .build(kit)
-                        .key("agent-diff-mode"),
-                )
+                .child(diff_mode_toggle(
+                    "agent-diff-mode",
+                    panel.diff.mode(),
+                    kit,
+                    move |s: &mut S, mode, tx| mode_cmd(s, ReviewCommand::SetDiffMode(mode), tx),
+                ))
                 .child(
                     Button::new(wrap_label())
                         .variant(if panel.diff.wrap() {
@@ -1397,34 +1343,33 @@ fn render_detail_pane<S: 'static>(
                     .wrap_anywhere(),
             )
     } else {
-        let (diff_get, diff_mut, hdr_get, hdr_mut) = (get.clone(), get_mut.clone(), get, get_mut);
+        let (diff_get, hdr_get, hdr_mut) = (get.clone(), get, get_mut);
         let (hdr_cmd, hdr_kit) = (on_command.clone(), Rc::clone(kit));
-        DiffView::new(
+        virtual_diff_view(
+            REVIEW_DIFF_KEY,
+            "agent-diff-rows",
+            &panel.diff,
+            theme,
+            kit,
             move |s: &S| &diff_get(s).diff,
-            move |s: &mut S| &mut diff_mut(s).diff,
+            Some(Rc::new(move |s: &S, file_idx: usize, collapsed: bool| {
+                let st = hdr_get(s);
+                let hunk = st.review.page().and_then(|p| p.hunks.get(file_idx));
+                let file = st.diff.files().get(file_idx);
+                let (toggle_mut, reveal_cmd) = (hdr_mut.clone(), hdr_cmd.clone());
+                render_hunk_header(
+                    file_idx,
+                    collapsed,
+                    hunk,
+                    file,
+                    navigable,
+                    theme,
+                    &hdr_kit,
+                    move |s: &mut S| toggle_mut(s).diff.set_collapsed(file_idx, !collapsed),
+                    move |s: &mut S, tx| reveal_cmd(s, ReviewCommand::RevealHunk(file_idx), tx),
+                )
+            })),
         )
-        .key(REVIEW_DIFF_KEY)
-        .look(theme.diff_look())
-        .scroll_bar(true)
-        .header_height(58.0)
-        .file_header(move |s: &S, file_idx: usize, collapsed: bool| {
-            let st = hdr_get(s);
-            let hunk = st.review.page().and_then(|p| p.hunks.get(file_idx));
-            let file = st.diff.files().get(file_idx);
-            let (toggle_mut, reveal_cmd) = (hdr_mut.clone(), hdr_cmd.clone());
-            render_hunk_header(
-                file_idx,
-                collapsed,
-                hunk,
-                file,
-                navigable,
-                theme,
-                &hdr_kit,
-                move |s: &mut S| toggle_mut(s).diff.set_collapsed(file_idx, !collapsed),
-                move |s: &mut S, tx| reveal_cmd(s, ReviewCommand::RevealHunk(file_idx), tx),
-            )
-        })
-        .build(state, kit)
     };
 
     let (prev_cmd, next_cmd, reject_cmd, accept_cmd) = (
@@ -1510,7 +1455,7 @@ fn render_hunk_header<S: 'static>(
     file_idx: usize,
     collapsed: bool,
     hunk: Option<&PreviewHunk>,
-    file: Option<&FileDiff>,
+    file: Option<&VirtualDiffFile>,
     navigable: bool,
     theme: WorkbenchTheme,
     kit: &Kit,
@@ -1519,7 +1464,7 @@ fn render_hunk_header<S: 'static>(
 ) -> El {
     let path = hunk
         .map(|h| h.path.as_str())
-        .or_else(|| file.map(FileDiff::path))
+        .or_else(|| file.map(VirtualDiffFile::path))
         .unwrap_or("");
     let (op_label, op_variant, subtitle) = match hunk {
         Some(h) => {
@@ -1532,18 +1477,11 @@ fn render_hunk_header<S: 'static>(
             } else {
                 ("workbench.replace", BadgeVariant::Accent)
             };
-            let change_text = i18n_text(
-                if before_start > 0 || after_start > 0 {
+            let change_text = tr_fmt!(if before_start > 0 || after_start > 0 {
                     "review.continuation"
                 } else {
                     "review.change_offset"
-                },
-                &[
-                    ("edit".to_owned(), (h.edit_index + 1).to_string()),
-                    ("offset".to_owned(), h.start.get().to_string()),
-                ],
-                "Change",
-            );
+                }, edit => (h.edit_index + 1).to_string(), offset => h.start.get());
             let orig = chunk_label(
                 "review.original_chunk",
                 before_start,
@@ -1566,8 +1504,8 @@ fn render_hunk_header<S: 'static>(
     };
 
     let (adds, dels) = (
-        file.map_or(0, FileDiff::additions),
-        file.map_or(0, FileDiff::deletions),
+        file.map_or(0, VirtualDiffFile::additions),
+        file.map_or(0, VirtualDiffFile::deletions),
     );
     let mut top = row()
         .w_full()
@@ -1660,21 +1598,10 @@ fn render_decisions(decisions: &[ReviewDecision], theme: WorkbenchTheme, kit: &K
             DecisionActor::Human => tr("review.decision_human"),
             DecisionActor::Reviewer { client, principal } => {
                 let id_short: String = principal.chars().take(8).collect();
-                i18n_text(
-                    "review.decision_reviewer",
-                    &[
-                        ("client".to_owned(), client.clone()),
-                        ("id".to_owned(), id_short.clone()),
-                    ],
-                    &format!("Reviewer {client} · {id_short}"),
-                )
+                tr_fmt!("review.decision_reviewer", client => client.clone(), id => id_short.clone())
             }
         };
-        let author = i18n_text(
-            "review.decision_author",
-            &[("author".to_owned(), decision.author.clone())],
-            &format!("Author {}", decision.author),
-        );
+        let author = tr_fmt!("review.decision_author", author => decision.author.clone());
         let mut card = col()
             .key(format!("agent-review-decision-{}", decision.id.get()))
             .w_full()

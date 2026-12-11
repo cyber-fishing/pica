@@ -27,8 +27,8 @@ use pica_workbench::export_model::{
 };
 use pica_workspace::{DocumentId, WorkspaceSession};
 use rune::{
-    Color, El, FileDialogOptions, Key, KeyEvent, ScrollSpec, Spring, SpringPair, TextEdit,
-    TextStyle, Transition, Tx, Waker, col, el, row, text, text_input,
+    Color, El, FileDialogOptions, InputMode, Key, KeyEvent, ScrollSpec, Spring, SpringPair,
+    TextEdit, Transition, Tx, Waker, col, el, row, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit,
@@ -36,8 +36,10 @@ use rune_kit::{
 };
 
 use crate::i18n;
+use crate::status_chrome::ToastSeverity;
 use crate::text_bounds::BoundedElExt;
-use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
+use crate::theme::{WorkbenchTheme, frosted_surface};
+use crate::ui_kit::{RevealToast, single_line_input, sunken_card};
 
 /// Root element key for the Export panel overlay.
 pub(crate) const EXPORT_PANEL_KEY: &str = "export-panel";
@@ -126,29 +128,11 @@ pub(crate) enum ExportTerminalEvent {
     Cancelled,
 }
 
-/// Visual severity for a terminal export toast.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ExportToastKind {
-    /// Export completed successfully.
-    Success,
-    /// Export was cancelled by the user.
-    Info,
-    /// Export failed.
-    Error,
-}
+/// Visual severity for a terminal export toast (unified with [`ToastSeverity`]).
+pub(crate) type ExportToastKind = ToastSeverity;
 
 /// Ready-to-display terminal toast specification derived from an [`ExportTerminalEvent`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ExportToast {
-    /// Toast severity.
-    pub kind: ExportToastKind,
-    /// Localized toast body text.
-    pub message: String,
-    /// Optional path to reveal in the OS file manager on action click.
-    pub reveal_path: Option<PathBuf>,
-    /// Localized label for the reveal action button, when present.
-    pub reveal_label: Option<String>,
-}
+pub(crate) type ExportToast = RevealToast;
 
 /// Result of polling [`ExportPanel`] on the UI thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -724,10 +708,6 @@ fn default_output_for(target: &TargetState, options: &ExportOptions) -> PathBuf 
     }
 }
 
-fn arg(name: &str, value: impl ToString) -> (String, String) {
-    (name.to_owned(), value.to_string())
-}
-
 /// Localized one-line summary of the bundled runtime check.
 #[must_use]
 pub(crate) fn check_message(check: &RuntimeCheck) -> String {
@@ -740,33 +720,17 @@ pub(crate) fn check_message(check: &RuntimeCheck) -> String {
 /// Localized status text for a completed runtime check.
 #[must_use]
 pub(crate) fn status_message(status: &RuntimeStatus) -> String {
-    let with_detail = |key: &str, detail: &str, fallback: &str| {
-        i18n::text(key, &[arg("detail", detail)], fallback)
-    };
     match status {
-        RuntimeStatus::Ready(ready) => i18n::text(
+        RuntimeStatus::Ready(ready) => i18n::tr_fmt!(
             "export.runtime_ready",
-            &[
-                arg("pandoc", &ready.pandoc().version),
-                arg("typst", &ready.typst().version),
-            ],
-            "Bundled export runtime ready",
+            pandoc => &ready.pandoc().version,
+            typst => &ready.typst().version
         ),
-        RuntimeStatus::Missing { what } => with_detail(
-            "export.runtime_missing",
-            what,
-            "The bundled export runtime is missing",
-        ),
-        RuntimeStatus::Corrupt { what } => with_detail(
-            "export.runtime_corrupt",
-            what,
-            "The bundled export runtime is damaged",
-        ),
-        RuntimeStatus::Incompatible { what } => with_detail(
-            "export.runtime_incompatible",
-            what,
-            "The bundled export runtime does not match this version of Pica",
-        ),
+        RuntimeStatus::Missing { what } => i18n::tr_fmt!("export.runtime_missing", detail => what),
+        RuntimeStatus::Corrupt { what } => i18n::tr_fmt!("export.runtime_corrupt", detail => what),
+        RuntimeStatus::Incompatible { what } => {
+            i18n::tr_fmt!("export.runtime_incompatible", detail => what)
+        }
     }
 }
 
@@ -799,18 +763,18 @@ pub(crate) fn stage_message(stage: ExportStage) -> String {
 /// Localized success sentence for a completed [`ExportReport`].
 #[must_use]
 pub(crate) fn success_message(report: &ExportReport) -> String {
-    let args = [
-        arg("revision", report.revision.get()),
-        arg("path", report.output.display()),
-        arg("assets", report.assets),
-        arg("skipped", report.skipped.len()),
-    ];
     let key = match (report.portable, report.skipped.is_empty()) {
         (false, _) => "export.done",
         (true, true) => "export.done_portable",
         (true, false) => "export.done_portable_skipped",
     };
-    i18n::text(key, &args, "Exported")
+    i18n::tr_fmt!(
+        key,
+        revision => report.revision.get(),
+        path => report.output.display(),
+        assets => report.assets,
+        skipped => report.skipped.len()
+    )
 }
 
 /// Localized explanation for a structured export [`Failure`].
@@ -823,37 +787,18 @@ pub(crate) fn failure_message(failure: &Failure) -> String {
         Failure::OutputIsDirectory => i18n::tr("export.failed_output_is_directory"),
         Failure::OutputOccupied => i18n::tr("export.failed_output_occupied"),
         Failure::DocumentClosed => i18n::tr("export.failed_document_closed"),
-        Failure::Mermaid { index, message } => i18n::text(
-            "export.failed_mermaid",
-            &[arg("index", index + 1), arg("message", message)],
-            "A diagram could not be rendered",
-        ),
-        Failure::Runtime(detail) => i18n::text(
-            "export.failed_runtime",
-            &[arg("detail", detail)],
-            "The bundled export runtime cannot be used",
-        ),
+        Failure::Mermaid { index, message } => {
+            i18n::tr_fmt!("export.failed_mermaid", index => index + 1, message => message)
+        }
+        Failure::Runtime(detail) => i18n::tr_fmt!("export.failed_runtime", detail => detail),
         Failure::Converter {
             tool,
             status,
             stderr,
-        } => i18n::text(
-            "export.failed_converter",
-            &[
-                arg("tool", tool),
-                arg(
-                    "status",
-                    status.map_or_else(|| "signal".to_owned(), |c| c.to_string()),
-                ),
-                arg("stderr", stderr.trim()),
-            ],
-            "A converter failed",
-        ),
-        Failure::Other(message) => i18n::text(
-            "export.failed_other",
-            &[arg("message", message)],
-            "The export failed",
-        ),
+        } => {
+            i18n::tr_fmt!("export.failed_converter", tool => tool, status => status.map_or_else(|| "signal".to_owned(), |c| c.to_string()), stderr => stderr.trim())
+        }
+        Failure::Other(message) => i18n::tr_fmt!("export.failed_other", message => message),
     }
 }
 
@@ -872,18 +817,18 @@ pub(crate) fn terminal_toast(
             let message = match report {
                 Some(r) if r.output == *output && r.revision == *revision => success_message(r),
                 _ => {
-                    let args = [
-                        arg("revision", revision.get()),
-                        arg("path", output.display()),
-                        arg("assets", 0usize),
-                        arg("skipped", skipped.len()),
-                    ];
                     let key = if skipped.is_empty() {
                         "export.done"
                     } else {
                         "export.done_portable_skipped"
                     };
-                    i18n::text(key, &args, "Exported")
+                    i18n::tr_fmt!(
+                        key,
+                        revision => revision.get(),
+                        path => output.display(),
+                        assets => 0usize,
+                        skipped => skipped.len()
+                    )
                 }
             };
             ExportToast {
@@ -1029,7 +974,7 @@ pub(crate) fn view<S: 'static>(
                 .gap(2.0)
                 .child(
                     text(i18n::tr("export.title"))
-                        .font(TextStyle::new(16.0, 600.0).lh(22.0))
+                        .font(theme.heading_md)
                         .color(theme.ink),
                 )
                 .child(
@@ -1104,14 +1049,11 @@ fn detail_wrap(label: String, color: Color, theme: WorkbenchTheme) -> El {
     text(label).font(theme.detail).color(color).wrap_in_box()
 }
 
-fn card_box(key: &'static str, fill: Color, border: Color) -> El {
-    col()
+fn card_box(key: &'static str, fill: Color, border: Color, theme: WorkbenchTheme) -> El {
+    sunken_card(theme)
         .key(key)
-        .w_full()
-        .min_w(0.0)
         .px(10.0)
         .py(8.0)
-        .gap(6.0)
         .radius(8.0)
         .fill(fill)
         .border(1.0, border)
@@ -1158,6 +1100,7 @@ fn runtime_section<S: 'static>(
         } else {
             theme.rule
         },
+        theme,
     )
     .child(
         row()
@@ -1255,22 +1198,19 @@ fn output_section<S: 'static>(
         "export.output"
     };
 
-    let path_field = text_input(&panel.output_edit, theme.ui)
-        .key(EXPORT_OUTPUT_INPUT_KEY)
-        .single_line()
-        .placeholder(i18n::tr(label_key), theme.muted)
-        .color(theme.ink)
-        .caret(theme.accent, theme.selection)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .px(8.0)
-        .py(6.0)
-        .radius(6.0)
-        .fill(theme.paper)
-        .border(1.0, focus_color(theme).alpha(0.35))
-        .on_edit(move |state: &mut S| &mut edit_lens(state).output_edit)
-        .on_input_change(move |state: &mut S, _| change_lens(state).sync_output_from_edit());
+    let path_field = single_line_input(
+        EXPORT_OUTPUT_INPUT_KEY,
+        &panel.output_edit,
+        InputMode::Text,
+        i18n::tr(label_key),
+        false,
+        theme,
+        move |state: &mut S| &mut edit_lens(state).output_edit,
+    )
+    .grow(1.0)
+    .shrink()
+    .min_w(0.0)
+    .on_input_change(move |state: &mut S, _| change_lens(state).sync_output_from_edit());
 
     let choose_btn = Button::new(i18n::tr("export.choose"))
         .variant(ButtonVariant::Neutral)
@@ -1426,27 +1366,20 @@ fn option_sections<S: 'static>(
                             .pt(4.0)
                             .child(
                                 text(i18n::tr("media_vault.export_assets_dir"))
-                                    .font(TextStyle::new(11.5, 500.0).lh(15.0))
+                                    .font(theme.label_sm)
                                     .color(theme.ink),
                             )
                             .child(
-                                text_input(&panel.assets_dir_edit, theme.ui)
-                                    .key("export-assets-dir-input")
-                                    .role("textbox")
-                                    .label(i18n::tr("media_vault.export_assets_dir"))
-                                    .single_line()
-                                    .color(theme.ink)
-                                    .caret(theme.accent, theme.selection)
-                                    .w_full()
-                                    .px(9.0)
-                                    .py(5.0)
-                                    .fill(theme.paper)
-                                    .outline(1.0, 0.0, theme.rule)
-                                    .radius(6.0)
-                                    .focus_ring(1.5, 1.0, focus_color(theme))
-                                    .on_edit(move |state: &mut S| {
-                                        &mut assets_lens(state).assets_dir_edit
-                                    }),
+                                single_line_input(
+                                    "export-assets-dir-input",
+                                    &panel.assets_dir_edit,
+                                    InputMode::Text,
+                                    "",
+                                    false,
+                                    theme,
+                                    move |state: &mut S| &mut assets_lens(state).assets_dir_edit,
+                                )
+                                .label(i18n::tr("media_vault.export_assets_dir")),
                             )
                             .child(detail_wrap(
                                 i18n::tr("media_vault.export_assets_dir_hint"),
@@ -1505,16 +1438,13 @@ fn overwrite_banner<S: 'static>(
         .output
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let message = i18n::text(
-        "export.overwrite_message",
-        &[arg("name", name)],
-        "Replace the existing file?",
-    );
+    let message = i18n::tr_fmt!("export.overwrite_message", name => name);
     let confirm = Rc::clone(&actions.confirm_overwrite);
     card_box(
         "export-overwrite-banner",
         theme.warning.alpha(if theme.dark { 0.14 } else { 0.10 }),
         theme.warning.alpha(0.45),
+        theme,
     )
     .child(
         text(i18n::tr("export.overwrite_title"))
@@ -1559,7 +1489,7 @@ fn run_status_section<S: 'static>(
             revision,
             stage,
         } => Some(
-            card_box("export-progress", theme.sunken, theme.rule)
+            card_box("export-progress", theme.sunken, theme.rule, theme)
                 .child(Progress::new(None).label(stage_message(*stage)).build(kit))
                 .child(
                     row()
@@ -1592,6 +1522,7 @@ fn run_status_section<S: 'static>(
                     "export-succeeded",
                     theme.saved.alpha(if theme.dark { 0.14 } else { 0.09 }),
                     theme.saved.alpha(0.4),
+                    theme,
                 )
                 .child(detail_wrap(success_message(report), theme.ink, theme))
                 .child(
@@ -1619,6 +1550,7 @@ fn run_status_section<S: 'static>(
                     "export-failure",
                     tint.alpha(if theme.dark { 0.14 } else { 0.08 }),
                     tint.alpha(0.35),
+                    theme,
                 )
                 .child(detail_wrap(failure_message(failure), tint, theme)),
             )

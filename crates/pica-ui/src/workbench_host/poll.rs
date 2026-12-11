@@ -102,11 +102,7 @@ pub(crate) fn poll_all(
             .is_some_and(|w| w.sub.watch_degraded_reported.as_deref() != Some(reason.as_str()));
         if should_report {
             changed = true;
-            let msg = crate::i18n::text(
-                "disk.watch_degraded",
-                &[("reason".to_owned(), reason.clone())],
-                &format!("Live file watching stopped: {reason}"),
-            );
+            let msg = crate::i18n::tr_fmt!("disk.watch_degraded", reason => reason.clone());
             if let Some(window) = state.windows.get_mut(window_key) {
                 window.sub.watch_degraded_reported = Some(reason);
                 window.sub.notifications.show_global(
@@ -264,14 +260,8 @@ pub(crate) fn poll_all(
     let mut plugin_transition: Option<PluginTransition> = None;
 
     for notice in gh_notices {
-        let severity = match notice.kind {
-            GitHubNoticeKind::Info => ToastSeverity::Info,
-            GitHubNoticeKind::Success => ToastSeverity::Success,
-            GitHubNoticeKind::Warning => ToastSeverity::Warning,
-            GitHubNoticeKind::Error => ToastSeverity::Error,
-        };
         deferred_toasts.push(ToastItem {
-            severity,
+            severity: notice.kind,
             title: notice.message,
             description: None,
             action: None,
@@ -672,13 +662,7 @@ pub(crate) fn poll_all(
                         }
                     }
                     if conflicted_notes > 0 {
-                        let warn_msg = crate::i18n::text(
-                            "media_vault.collect_toast_conflict",
-                            &[("count".to_owned(), conflicted_notes.to_string())],
-                            &format!(
-                                "{conflicted_notes} open notes changed while consolidating; kept originals intact."
-                            ),
-                        );
+                        let warn_msg = crate::i18n::tr_fmt!("media_vault.collect_toast_conflict", count => conflicted_notes);
                         deferred_toasts.push(ToastItem {
                             severity: ToastSeverity::Warning,
                             title: warn_msg,
@@ -750,11 +734,7 @@ pub(crate) fn poll_all(
             window.sub.workspace_stats.refresh();
             match empty_outcome {
                 Ok(report) if !report.removed_dirs.is_empty() => {
-                    let msg = crate::i18n::text(
-                        "workspace_clean.toast_done",
-                        &[("count".to_owned(), report.removed_dirs.len().to_string())],
-                        &format!("Removed {} empty folders.", report.removed_dirs.len()),
-                    );
+                    let msg = crate::i18n::tr_fmt!("workspace_clean.toast_done", count => report.removed_dirs.len());
                     let description = if report.warnings.is_empty() {
                         None
                     } else {
@@ -798,17 +778,7 @@ pub(crate) fn poll_all(
             if gc_outcome.notify_user {
                 match gc_outcome.result {
                     Ok(report) if report.removed_files > 0 => {
-                        let msg = crate::i18n::text(
-                            "media_vault.gc_toast_cleaned",
-                            &[
-                                ("count".to_owned(), report.removed_files.to_string()),
-                                (
-                                    "size".to_owned(),
-                                    crate::usage_stats::format_bytes(report.reclaimed_bytes),
-                                ),
-                            ],
-                            &format!("Cleaned {} unreferenced media files.", report.removed_files),
-                        );
+                        let msg = crate::i18n::tr_fmt!("media_vault.gc_toast_cleaned", count => report.removed_files, size => crate::usage_stats::format_bytes(report.reclaimed_bytes));
                         deferred_toasts.push(ToastItem {
                             severity: ToastSeverity::Success,
                             title: msg,
@@ -1142,12 +1112,8 @@ pub(crate) fn poll_all(
         changed |= window.sub.publish_wizard.poll(now, Some(tx));
         deferred_publish_actions.extend(window.sub.publish_wizard.take_actions());
         for notice in window.sub.publish_wizard.take_notices() {
-            let severity = match notice.kind {
-                PublishNoticeKind::Success => ToastSeverity::Success,
-                PublishNoticeKind::Warning => ToastSeverity::Warning,
-            };
             deferred_toasts.push(ToastItem {
-                severity,
+                severity: notice.kind,
                 title: notice.message,
                 description: None,
                 action: None,
@@ -1155,100 +1121,75 @@ pub(crate) fn poll_all(
             });
         }
 
+        let mut emit_export_terminal =
+            |kind: TaskKind,
+             plugin: &'static str,
+             completion: Completion,
+             toast: crate::ui_kit::RevealToast| {
+                let action = toast.reveal_path.map(|path| {
+                    let mut payload = TaskActionPayload::reveal(path);
+                    if let Some(label) = toast.reveal_label {
+                        payload.label = Some(label);
+                    }
+                    payload
+                });
+                let tok =
+                    take_tracked_task(&mut window.sub.tracked_tasks, kind).unwrap_or_else(|| {
+                        window.sub.tasks.begin_with_actor(
+                            kind,
+                            TaskScope::Plugin(plugin),
+                            pica_workbench::tasks::TaskActor::Exporter,
+                            toast.message.clone(),
+                        )
+                    });
+                window.sub.tasks.finish(
+                    tok,
+                    completion,
+                    toast.message.clone(),
+                    Vec::new(),
+                    action.clone().into_iter().collect::<Vec<_>>(),
+                );
+                deferred_toasts.push(ToastItem {
+                    severity: toast.kind,
+                    title: toast.message,
+                    description: None,
+                    action,
+                    duration_secs: None,
+                });
+            };
+
         let export_poll = window.sub.export_panel.poll();
-        if export_poll.changed {
-            changed = true;
-        }
+        changed |= export_poll.changed;
         for event in export_poll.events {
             let toast = window.sub.export_panel.toast_for(&event);
-            let severity = match toast.kind {
-                ExportToastKind::Success => ToastSeverity::Success,
-                ExportToastKind::Info => ToastSeverity::Info,
-                ExportToastKind::Error => ToastSeverity::Error,
-            };
-            let action = toast.reveal_path.map(|path| {
-                let mut payload = TaskActionPayload::reveal(path);
-                if let Some(label) = toast.reveal_label {
-                    payload.label = Some(label);
-                }
-                payload
-            });
             let completion = match &event {
                 ExportTerminalEvent::Succeeded { .. } => Completion::Succeeded,
                 ExportTerminalEvent::Cancelled => Completion::Cancelled,
                 ExportTerminalEvent::Failed { .. } => Completion::Failed,
             };
-            let tok = take_tracked_task(&mut window.sub.tracked_tasks, TaskKind::Export)
-                .unwrap_or_else(|| {
-                    window.sub.tasks.begin_with_actor(
-                        TaskKind::Export,
-                        TaskScope::Plugin(plugin_ids::DOCUMENT_EXPORT),
-                        pica_workbench::tasks::TaskActor::Exporter,
-                        toast.message.clone(),
-                    )
-                });
-            window.sub.tasks.finish(
-                tok,
+            emit_export_terminal(
+                TaskKind::Export,
+                plugin_ids::DOCUMENT_EXPORT,
                 completion,
-                toast.message.clone(),
-                Vec::new(),
-                action.clone().into_iter().collect::<Vec<_>>(),
+                toast,
             );
-            deferred_toasts.push(ToastItem {
-                severity,
-                title: toast.message,
-                description: None,
-                action,
-                duration_secs: None,
-            });
         }
 
         let site_poll = window.sub.site_export.poll();
-        if site_poll.changed {
-            changed = true;
-        }
+        changed |= site_poll.changed;
         for event in site_poll.events {
             let toast = crate::site_export::terminal_toast(&event);
-            let severity = match toast.kind {
-                SiteExportToastKind::Success => ToastSeverity::Success,
-                SiteExportToastKind::Info => ToastSeverity::Info,
-                SiteExportToastKind::Error => ToastSeverity::Error,
-            };
-            let action = toast.reveal_path.map(|path| {
-                let mut payload = TaskActionPayload::reveal(path);
-                if let Some(label) = toast.reveal_label {
-                    payload.label = Some(label);
-                }
-                payload
-            });
             let completion = match &event {
                 SiteExportTerminalEvent::Succeeded { .. } => Completion::Succeeded,
                 SiteExportTerminalEvent::Cancelled => Completion::Cancelled,
                 SiteExportTerminalEvent::Failed { .. } => Completion::Failed,
             };
-            let tok = take_tracked_task(&mut window.sub.tracked_tasks, TaskKind::SiteExport)
-                .unwrap_or_else(|| {
-                    window.sub.tasks.begin_with_actor(
-                        TaskKind::SiteExport,
-                        TaskScope::Plugin(plugin_ids::SITE_PUBLISHING),
-                        pica_workbench::tasks::TaskActor::Exporter,
-                        toast.message.clone(),
-                    )
-                });
-            window.sub.tasks.finish(
-                tok,
+            emit_export_terminal(
+                TaskKind::SiteExport,
+                plugin_ids::SITE_PUBLISHING,
                 completion,
-                toast.message.clone(),
-                Vec::new(),
-                action.clone().into_iter().collect::<Vec<_>>(),
+                toast,
             );
-            deferred_toasts.push(ToastItem {
-                severity,
-                title: toast.message,
-                description: None,
-                action,
-                duration_secs: None,
-            });
         }
 
         // Keep live cancellable Task Center entries & bottom-right progress cards
@@ -1372,6 +1313,9 @@ pub(crate) fn poll_all(
             media_progress,
         );
 
+        if window.sub.comparison.poll() {
+            changed = true;
+        }
         if window.sub.feishu.poll_links(&state.workspace) {
             changed = true;
         }
@@ -1859,14 +1803,7 @@ pub(crate) fn poll_all(
                 }
             }
             Err(err) => {
-                let msg = crate::i18n::text(
-                    "documents.cannot_open",
-                    &[
-                        ("path".to_owned(), outcome.path.as_str().to_owned()),
-                        ("error".to_owned(), err.to_string()),
-                    ],
-                    &format!("Cannot open {}: {err}", outcome.path.as_str()),
-                );
+                let msg = crate::i18n::tr_fmt!("documents.cannot_open", path => outcome.path.as_str(), error => err);
                 if let Some(w) = state.windows.get_mut(window_key) {
                     if let Some(tok) = token {
                         w.sub.tasks.finish(

@@ -40,10 +40,6 @@ fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn arg(name: &str, value: &str) -> (String, String) {
-    (name.to_owned(), value.to_owned())
-}
-
 fn wake(waker: &Option<Waker>) {
     if let Some(waker) = waker {
         waker();
@@ -66,7 +62,7 @@ pub(crate) fn age_text_at(at: u64, now: u64) -> String {
     } else {
         return i18n::tr("site_publish.just_now");
     };
-    i18n::text(key, &[arg("count", &count.to_string())], "")
+    i18n::tr_fmt!(key, count => count)
 }
 
 /// Formats Unix seconds `at` relative to the current wall clock.
@@ -90,7 +86,7 @@ pub(crate) fn result_text(last: Option<&LastResult>) -> String {
     } else {
         "publish_center.failed_ago"
     };
-    i18n::text(key, &[arg("age", &age_text(last.at))], "")
+    i18n::tr_fmt!(key, age => &age_text(last.at))
 }
 
 use crate::ui_kit::issue_line;
@@ -111,25 +107,21 @@ fn format_line(line: &Line) -> String {
 fn format_notice(notice: &Notice) -> String {
     match notice {
         Notice::Issue(issue) => issue_line(issue),
-        Notice::Hidden(path) => i18n::text("site_publish.hidden_path", &[arg("path", path)], path),
+        Notice::Hidden(path) => i18n::tr_fmt!("site_publish.hidden_path", path => path),
         Notice::Unmatched(path) => {
-            i18n::text("site_publish.unmatched_path", &[arg("path", path)], path)
+            i18n::tr_fmt!("site_publish.unmatched_path", path => path)
         }
     }
 }
 
 fn format_publish_error(error: &PublishError) -> String {
     match (error.kind(), error) {
-        (FailureKind::UploadTimedOut(d), _) => i18n::text(
-            "publish_progress.upload_timeout",
-            &[arg("seconds", &d.as_secs().max(1).to_string())],
-            "The push timed out.",
-        ),
-        (FailureKind::TimedOut(d), _) => i18n::text(
-            "publish_progress.git_timeout",
-            &[arg("seconds", &d.as_secs().max(1).to_string())],
-            "The Git command timed out.",
-        ),
+        (FailureKind::UploadTimedOut(d), _) => {
+            i18n::tr_fmt!("publish_progress.upload_timeout", seconds => d.as_secs().max(1))
+        }
+        (FailureKind::TimedOut(d), _) => {
+            i18n::tr_fmt!("publish_progress.git_timeout", seconds => d.as_secs().max(1))
+        }
         (FailureKind::NeedsPreview, _) => i18n::tr("site_publish.stale"),
         (FailureKind::NeedsAuthentication, _) => i18n::tr("site_publish.auth"),
         (FailureKind::Rejected, _) => i18n::tr("site_publish.diverged"),
@@ -138,11 +130,7 @@ fn format_publish_error(error: &PublishError) -> String {
         (_, PublishError::Config(ConfigError::InvalidUrl { .. })) => {
             i18n::tr("site_publish.invalid_site_address")
         }
-        _ => i18n::text(
-            "site_publish.failed",
-            &[arg("error", &error.to_string())],
-            "Publishing failed.",
-        ),
+        _ => i18n::tr_fmt!("site_publish.failed", error => error),
     }
 }
 
@@ -151,25 +139,11 @@ fn format_step_progress(step: Step) -> (String, Option<f32>) {
         Step::CheckTarget => (i18n::tr("publish_progress.check_target"), Some(0.1)),
         Step::CollectPages => (i18n::tr("publish_progress.collect"), Some(0.2)),
         Step::Build(SiteBuildProgress::Preparing(p)) => (
-            i18n::text(
-                "publish_progress.prepare",
-                &[
-                    arg("done", &p.done.to_string()),
-                    arg("total", &p.total.to_string()),
-                ],
-                "Preparing pages…",
-            ),
+            i18n::tr_fmt!("publish_progress.prepare", done => p.done, total => p.total),
             Some(0.25 + 0.25 * frac(p.done, p.total)),
         ),
         Step::Build(SiteBuildProgress::Writing(p)) => (
-            i18n::text(
-                "publish_progress.write",
-                &[
-                    arg("done", &p.done.to_string()),
-                    arg("total", &p.total.to_string()),
-                ],
-                "Writing pages…",
-            ),
+            i18n::tr_fmt!("publish_progress.write", done => p.done, total => p.total),
             Some(0.5 + 0.3 * frac(p.done, p.total)),
         ),
         Step::Build(SiteBuildProgress::Finishing) => {
@@ -211,19 +185,10 @@ pub(crate) enum PublishHostAction {
 }
 
 /// Severity for user notifications emitted by the publish wizard.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PublishNoticeKind {
-    Success,
-    Warning,
-}
+pub(crate) type PublishNoticeKind = crate::status_chrome::ToastSeverity;
 
 /// Toast notification emitted after publish completion or errors.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PublishNotice {
-    pub kind: PublishNoticeKind,
-    pub message: String,
-    pub open_url: Option<String>,
-}
+pub(crate) type PublishNotice = crate::ui_kit::PanelNotice<String>;
 
 // ---------------------------------------------------------------------------
 // Publish Sidebar Panel (`PublishSidebarState`)
@@ -552,44 +517,30 @@ impl PublishSidebarState {
             let name = target
                 .title()
                 .map_or_else(|| target.kind.clone(), str::to_owned);
-            let a_close = access.clone();
-            let a_cancel = access.clone();
-            let a_confirm = access;
-            Dialog::new(
+            let (a_close, a_cancel, a_confirm) = (access.clone(), access.clone(), access);
+            crate::ui_kit::mount_dialog(
                 PUBLISH_REMOVE_DIALOG_KEY,
-                i18n::tr("publish_center.remove_title"),
-            )
-            .open(true)
-            .width(420.0)
-            .fit()
-            .body_padded(true)
-            .on_close(move |s: &mut S| a_close(s).cancel_remove())
-            .child(
-                text(i18n::text(
-                    "publish_center.remove_message",
-                    &[arg("name", &name)],
-                    "Pica forgets this target's settings and results.",
-                ))
-                .font(theme.ui)
-                .color(theme.ink)
-                .wrap_anywhere(),
-            )
-            .footer(
-                row()
-                    .gap(8.0)
-                    .child(
-                        Button::new(i18n::tr("components.cancel"))
-                            .on_press(move |s: &mut S| a_cancel(s).cancel_remove())
-                            .build(&kit),
-                    )
-                    .child(
-                        Button::new(i18n::tr("publish_center.remove"))
-                            .variant(ButtonVariant::Danger)
-                            .on_press(move |s: &mut S| a_confirm(s).confirm_remove())
-                            .build(&kit),
-                    ),
-            )
-            .build(&kit, overlays);
+                &i18n::tr("publish_center.remove_title"),
+                None,
+                420.0,
+                None,
+                text(i18n::tr_fmt!("publish_center.remove_message", name => &name))
+                    .font(theme.ui)
+                    .color(theme.ink)
+                    .wrap_anywhere(),
+                crate::ui_kit::dialog_footer(
+                    &kit,
+                    i18n::tr("components.cancel"),
+                    move |s: &mut S| a_cancel(s).cancel_remove(),
+                    i18n::tr("publish_center.remove"),
+                    ButtonVariant::Danger,
+                    false,
+                    move |s: &mut S, _| a_confirm(s).confirm_remove(),
+                ),
+                move |s: &mut S| a_close(s).cancel_remove(),
+                &kit,
+                overlays,
+            );
         }
 
         col()
@@ -916,11 +867,7 @@ impl SharedProgress {
             .map(format_step_progress)
             .unwrap_or_else(|| (String::new(), None));
         if elapsed >= 2 {
-            let elapsed_str = i18n::text(
-                "publish_progress.elapsed",
-                &[arg("seconds", &elapsed.to_string())],
-                &format!("{elapsed}s elapsed"),
-            );
+            let elapsed_str = i18n::tr_fmt!("publish_progress.elapsed", seconds => elapsed);
             let detail = if base.is_empty() {
                 elapsed_str
             } else {
@@ -1393,7 +1340,7 @@ impl PublishWizardState {
                             PublishNoticeKind::Success
                         },
                         message: msg,
-                        open_url: valid_url.clone(),
+                        action: valid_url.clone(),
                     });
                     self.actions.push(PublishHostAction::TargetPublished {
                         kind,
@@ -1572,45 +1519,39 @@ impl PublishWizardState {
                         };
                         let a_choice = access.clone();
                         list = list.child(
-                            row()
-                                .key(format!("publish-target-choice-{idx}"))
-                                .role("button")
-                                .label(title.clone())
-                                .focusable(true)
-                                .w_full()
-                                .px(14.0)
-                                .py(12.0)
-                                .gap(12.0)
-                                .items_center()
-                                .justify_between()
-                                .radius(8.0)
-                                .fill(theme.paper)
-                                .border(1.0, theme.rule)
-                                .hover(theme.hover)
-                                .cursor(rune::Cursor::Pointer)
-                                .on_press(move |s: &mut S| a_choice(s).choose_target(kind, None))
-                                .child(
-                                    col()
-                                        .grow(1.0)
-                                        .min_w(0.0)
-                                        .gap(2.0)
-                                        .child(
-                                            text(title)
-                                                .font(rune::TextStyle::new(13.5, 560.0).lh(19.0))
-                                                .color(theme.ink),
-                                        )
-                                        .child(
-                                            text(subtitle)
-                                                .font(theme.detail)
-                                                .color(theme.muted)
-                                                .wrap_anywhere(),
-                                        ),
-                                )
-                                .child(
-                                    rune::icon(&rune_kit::glyphs::CHEVRON_RIGHT, 14.0)
-                                        .color(theme.muted)
-                                        .a11y_hidden(),
-                                ),
+                            crate::ui_kit::button_base(
+                                format!("publish-target-choice-{idx}"),
+                                title.clone(),
+                                theme,
+                            )
+                            .w_full()
+                            .px(14.0)
+                            .py(12.0)
+                            .gap(12.0)
+                            .items_center()
+                            .justify_between()
+                            .radius(8.0)
+                            .fill(theme.paper)
+                            .border(1.0, theme.rule)
+                            .on_press(move |s: &mut S| a_choice(s).choose_target(kind, None))
+                            .child(
+                                col()
+                                    .grow(1.0)
+                                    .min_w(0.0)
+                                    .gap(2.0)
+                                    .child(text(title).font(theme.heading_sm).color(theme.ink))
+                                    .child(
+                                        text(subtitle)
+                                            .font(theme.detail)
+                                            .color(theme.muted)
+                                            .wrap_anywhere(),
+                                    ),
+                            )
+                            .child(
+                                rune::icon(&rune_kit::glyphs::CHEVRON_RIGHT, 14.0)
+                                    .color(theme.muted)
+                                    .a11y_hidden(),
+                            ),
                         );
                     }
                 }
@@ -1645,14 +1586,7 @@ impl PublishWizardState {
                 let mut body = col()
                     .gap(10.0)
                     .child(
-                        text(i18n::text(
-                            "site_publish.local_counts",
-                            &[
-                                arg("pages", &preview.pages.to_string()),
-                                arg("assets", &preview.assets.to_string()),
-                            ],
-                            "Local website preview",
-                        ))
+                        text(i18n::tr_fmt!("site_publish.local_counts", pages => preview.pages, assets => preview.assets))
                         .font(theme.ui)
                         .color(theme.ink),
                     )
@@ -1661,11 +1595,7 @@ impl PublishWizardState {
                             .gap(8.0)
                             .center_y()
                             .child(
-                                text(i18n::text(
-                                    "site_visibility.not_published",
-                                    &[arg("count", &hidden_count.to_string())],
-                                    "Hidden pages",
-                                ))
+                                text(i18n::tr_fmt!("site_visibility.not_published", count => hidden_count))
                                 .font(theme.detail)
                                 .color(theme.muted),
                             )
@@ -1690,11 +1620,8 @@ impl PublishWizardState {
                             .wrap_anywhere(),
                     );
                 if !preview.notices.is_empty() {
-                    let label = i18n::text(
-                        "site_publish.warnings",
-                        &[arg("count", &preview.notices.len().to_string())],
-                        "Preview notices",
-                    );
+                    let label =
+                        i18n::tr_fmt!("site_publish.warnings", count => preview.notices.len());
                     let items: Vec<String> = preview.notices.iter().map(format_notice).collect();
                     body = body.child(self.disclosure_view(
                         0,
@@ -1739,7 +1666,7 @@ impl PublishWizardState {
                     ("site_publish.removed", &plan.changes.removed, true),
                 ];
                 for (idx, (key, paths, warn)) in groups.into_iter().enumerate() {
-                    let label = i18n::text(key, &[arg("count", &paths.len().to_string())], "");
+                    let label = i18n::tr_fmt!(key, count => paths.len());
                     body = body.child(self.disclosure_view(
                         idx + 1,
                         label,
@@ -1927,7 +1854,7 @@ impl PublishWizardState {
         }
         let a_toggle = access.clone();
         group = group.child(
-            Button::new(i18n::text(toggle_key, &[arg("group", &label)], &label))
+            Button::new(i18n::tr_fmt!(toggle_key, group => &label))
                 .variant(ButtonVariant::Ghost)
                 .control_size(ControlSize::Small)
                 .on_press(move |s: &mut S| {

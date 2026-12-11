@@ -2459,11 +2459,7 @@ impl WindowViewMut<'_> {
                 .workspace
                 .document_path(doc_id)
                 .map_or_else(|| "Markdown".to_owned(), |p| p.file_name().to_owned());
-            let title = crate::i18n::text(
-                "tasks.format_task_title",
-                &[("file".to_owned(), file_name.clone())],
-                &format!("Format {file_name}"),
-            );
+            let title = crate::i18n::tr_fmt!("tasks.format_task_title", file => file_name.clone());
             self.window.sub.tasks.record_completed_with_actor(
                 pica_workbench::tasks::TaskKind::Format,
                 pica_workbench::tasks::Scope::Document(doc_id),

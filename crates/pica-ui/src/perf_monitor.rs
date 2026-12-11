@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rune::{
     El, FrameEncoded, FrameGate, FrameObservation, FrameOutcome, FrameStage, FrameStageEvent,
-    StageBoundary, TextStyle, row, text,
+    StageBoundary, row, text,
 };
 
 use crate::theme::WorkbenchTheme;
@@ -417,7 +417,7 @@ pub(crate) fn perf_hud_pill(monitor: &PerfMonitorHandle, theme: WorkbenchTheme) 
             .border(1.0, theme.accent.alpha(0.32))
             .child(
                 text(summary)
-                    .font(TextStyle::new(10.0, 520.0).lh(13.0).mono())
+                    .font(theme.mono_xs)
                     .color(theme.accent)
                     .a11y_hidden(),
             ),

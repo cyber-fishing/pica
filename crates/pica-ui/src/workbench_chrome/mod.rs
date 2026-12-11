@@ -11,8 +11,8 @@ use pica_workbench::actions::ActionTarget;
 use pica_workbench::plugins::ids as plugin_ids;
 use pica_workspace::DocumentId;
 use rune::{
-    Color, Cursor, Cx, Edge, El, Icon, Spring, SpringPair, TextStyle, Transition, Tx, col, el,
-    icon, row, spacer, text,
+    Color, Cursor, Cx, Edge, El, Icon, Spring, SpringPair, Transition, Tx, col, el, icon, row,
+    spacer, text,
 };
 use rune_kit::{Button, ButtonVariant, Dialog, glyphs};
 
@@ -28,7 +28,8 @@ use crate::state::{WindowView, WorkbenchRead, WorkbenchState};
 use crate::status_chrome::{
     ActiveTargetStatus, PdfStatusInfo, PdfZoomDisplay, StatusBarProps, status_bar_view,
 };
-use crate::theme::{WorkbenchTheme, focus_color};
+use crate::theme::WorkbenchTheme;
+use crate::ui_kit::{button_base, icon_button, icon_button_tx, labeled_input};
 #[cfg(not(target_os = "macos"))]
 use crate::workbench_host::dispatch_menu_command;
 use crate::workbench_host::{
@@ -345,24 +346,17 @@ fn activity_btn(
     on_press: impl Fn(&mut WorkbenchState, String, &mut Tx) + 'static,
 ) -> El {
     let wkey = window_key.to_owned();
-    let btn = row()
-        .key(key)
-        .role("button")
-        .label(label.clone())
+    let btn = button_base(key, label.clone(), theme)
         .help(label)
         .checked(active)
-        .focusable(true)
         .size(32.0, 32.0)
         .center()
         .radius(6.0)
-        .cursor(rune::Cursor::Pointer)
         .fill(if active {
             theme.active_tab
         } else {
             Color::TRANSPARENT
         })
-        .hover(theme.hover)
-        .focus_ring(1.5, 1.0, focus_color(theme))
         .on_press_tx(move |s: &mut WorkbenchState, tx| on_press(s, wkey.clone(), tx))
         .child(icon(glyph, 16.0).color(if active {
             theme.ink
@@ -631,7 +625,7 @@ pub(crate) fn outline_inspector_view(
                     })
                     .child(
                         text(tr("settings.preview"))
-                            .font(TextStyle::new(11.0, 520.0).lh(14.0))
+                            .font(theme.caption_strong)
                             .color(if show_sample || !has_open_note {
                                 theme.ink
                             } else {
@@ -675,7 +669,7 @@ pub(crate) fn outline_inspector_view(
                         } else {
                             "Current Note".to_owned()
                         })
-                        .font(TextStyle::new(11.0, 520.0).lh(14.0))
+                        .font(theme.caption_strong)
                         .color(if !show_sample && has_open_note {
                             theme.ink
                         } else {
@@ -704,29 +698,27 @@ pub(crate) fn outline_inspector_view(
                     .gap(8.0)
                     .child(
                         text(tr("settings.syntax_styles_title"))
-                            .font(TextStyle::new(12.5, 600.0).lh(17.0))
+                            .font(theme.ui_strong)
                             .color(theme.ink)
                             .truncate()
                             .min_w(0.0),
                     )
                     .child(
-                        row()
-                            .key("style-studio-sidebar-close")
-                            .role("button")
-                            .label(tr("settings.style_studio_close_sidebar"))
-                            .focusable(true)
-                            .size(22.0, 22.0)
-                            .shrink_by(0.0)
-                            .center()
-                            .radius(4.0)
-                            .cursor(Cursor::Pointer)
-                            .hover(theme.hover)
-                            .on_press_tx(move |s: &mut WorkbenchState, _tx| {
-                                if let Some(w) = s.windows.get_mut(&k_close) {
-                                    w.style_studio_sidebar_open = false;
-                                }
-                            })
-                            .child(icon(&glyphs::CLOSE, 11.0).color(theme.muted).a11y_hidden()),
+                        button_base(
+                            "style-studio-sidebar-close",
+                            tr("settings.style_studio_close_sidebar"),
+                            theme,
+                        )
+                        .size(22.0, 22.0)
+                        .shrink_by(0.0)
+                        .center()
+                        .radius(4.0)
+                        .on_press_tx(move |s: &mut WorkbenchState, _tx| {
+                            if let Some(w) = s.windows.get_mut(&k_close) {
+                                w.style_studio_sidebar_open = false;
+                            }
+                        })
+                        .child(icon(&glyphs::CLOSE, 11.0).color(theme.muted).a11y_hidden()),
                     ),
             )
             .child(mode_switch);

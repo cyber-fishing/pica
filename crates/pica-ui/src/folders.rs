@@ -31,13 +31,14 @@ use pica_workspace::{
     WorkspaceSession, is_importable_media_path,
 };
 use rune::{
-    Color, Cursor, El, GrowthSpec, Key, KeyEvent, Live, ScrollSpec, Shadow, Spring, TextStyle, Tx,
-    Waker, col, el, icon, oklch, row, text,
+    Color, Cursor, El, GrowthSpec, Key, KeyEvent, Live, ScrollSpec, Shadow, Spring, Tx, Waker, col,
+    el, icon, oklch, row, text,
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit, glyphs};
 
 use crate::i18n::{self, tr};
 use crate::theme::WorkbenchTheme;
+use crate::ui_kit::{Tone, button_base, notice_banner};
 
 /// Root element key of the Folder Browser surface.
 pub(crate) const FOLDER_BROWSER_KEY: &str = "folder-browser";
@@ -1252,11 +1253,7 @@ pub(crate) fn view<S: 'static>(
 }
 
 fn count_label(count: usize) -> String {
-    i18n::text(
-        "folders.count",
-        &[("count".into(), count.to_string())],
-        "%{count} items",
-    )
+    i18n::tr_fmt!("folders.count", count => count)
 }
 
 fn entry_icon_el(kind: FolderEntryKind, size: f32, theme: WorkbenchTheme) -> El {
@@ -1338,7 +1335,7 @@ fn header_view<S: 'static>(
             crumbs = crumbs.child(
                 text(label)
                     .key(format!("folder-crumb-{idx}"))
-                    .font(TextStyle::new(15.0, 620.0).lh(20.0))
+                    .font(theme.heading_md)
                     .color(theme.ink)
                     .truncate(),
             );
@@ -1369,7 +1366,7 @@ fn header_view<S: 'static>(
 
     let count_text = text(count_label(browser.entries.len()))
         .key("folder-item-count")
-        .font(TextStyle::new(11.5, 440.0).lh(15.0))
+        .font(theme.caption)
         .color(theme.muted);
 
     let gitignore_label = tr(if browser.show_gitignored {
@@ -1377,18 +1374,18 @@ fn header_view<S: 'static>(
     } else {
         "media_vault.folder_show_ignored"
     });
-    let gitignore_btn = row()
-        .key(FOLDER_GITIGNORED_KEY)
-        .role("button")
-        .label(gitignore_label.clone())
+    let gitignore_ink = if browser.show_gitignored {
+        theme.ink
+    } else {
+        theme.muted
+    };
+    let gitignore_btn = button_base(FOLDER_GITIGNORED_KEY, gitignore_label.clone(), theme)
         .checked(browser.show_gitignored)
-        .focusable(true)
         .h(24.0)
         .px(8.0)
         .gap(5.0)
         .items_center()
         .radius(6.0)
-        .cursor(Cursor::Pointer)
         .fill(if browser.show_gitignored {
             theme.active_tab
         } else {
@@ -1410,21 +1407,13 @@ fn header_view<S: 'static>(
                 },
                 12.0,
             )
-            .color(if browser.show_gitignored {
-                theme.ink
-            } else {
-                theme.muted
-            })
+            .color(gitignore_ink)
             .a11y_hidden(),
         )
         .child(
             text(gitignore_label)
-                .font(TextStyle::new(11.5, 440.0).lh(15.0))
-                .color(if browser.show_gitignored {
-                    theme.ink
-                } else {
-                    theme.muted
-                })
+                .font(theme.caption)
+                .color(gitignore_ink)
                 .a11y_hidden(),
         );
 
@@ -1479,7 +1468,11 @@ fn header_view<S: 'static>(
                 })
                 .child(
                     text(label)
-                        .font(TextStyle::new(11.5, if active { 540.0 } else { 420.0 }).lh(15.0))
+                        .font(if active {
+                            theme.caption_strong
+                        } else {
+                            theme.caption
+                        })
                         .color(if active { theme.ink } else { theme.muted })
                         .a11y_hidden(),
                 ),
@@ -1487,16 +1480,11 @@ fn header_view<S: 'static>(
     }
 
     let sort_label = tr(browser.sort.i18n_key());
-    let sort_btn = row()
-        .key(FOLDER_SORT_KEY)
-        .role("button")
-        .label(sort_label.clone())
-        .focusable(true)
+    let sort_btn = button_base(FOLDER_SORT_KEY, sort_label.clone(), theme)
         .h(26.0)
         .px(10.0)
         .center()
         .radius(6.0)
-        .cursor(Cursor::Pointer)
         .fill(theme.sunken)
         .hover_fill(theme.hover)
         .on_press(move |s: &mut S| {
@@ -1505,7 +1493,7 @@ fn header_view<S: 'static>(
         })
         .child(
             text(sort_label)
-                .font(TextStyle::new(11.5, 440.0).lh(15.0))
+                .font(theme.caption)
                 .color(theme.muted)
                 .a11y_hidden(),
         );
@@ -1549,27 +1537,13 @@ fn header_view<S: 'static>(
         );
 
     if let Some(diag) = &browser.rule_diagnostics {
-        let warning = i18n::text(
-            "folders.rules_warning",
-            &[("error".into(), diag.clone())],
-            "Check .picaignore",
-        );
-        header = header.child(
-            row()
-                .key("folder-rules-warning")
-                .w_full()
-                .px(10.0)
-                .py(6.0)
-                .radius(6.0)
-                .fill(theme.warning.alpha(if theme.dark { 0.14 } else { 0.10 }))
-                .border(1.0, theme.warning.alpha(0.35))
-                .child(
-                    text(warning)
-                        .font(theme.detail)
-                        .color(theme.warning)
-                        .wrap_anywhere(),
-                ),
-        );
+        let warning = i18n::tr_fmt!("folders.rules_warning", error => diag.clone());
+        header = header.child(notice_banner(
+            "folder-rules-warning",
+            warning,
+            Tone::Warning,
+            theme,
+        ));
     }
     header
 }
@@ -1669,7 +1643,7 @@ fn gallery_card<S: 'static>(
             text(&entry.name)
                 .grow(1.0)
                 .min_w(0.0)
-                .font(TextStyle::new(13.0, 580.0).lh(18.0))
+                .font(theme.ui_strong)
                 .color(theme.ink)
                 .truncate(),
         );
@@ -1677,7 +1651,7 @@ fn gallery_card<S: 'static>(
         card_header = card_header.child(
             text(meta)
                 .shrink_by(0.0)
-                .font(TextStyle::new(11.0, 420.0).lh(15.0))
+                .font(theme.caption)
                 .color(theme.muted.alpha(0.82)),
         );
     }
@@ -1738,7 +1712,7 @@ fn gallery_card<S: 'static>(
         body = body.child(
             col().grow(1.0).justify_end().child(
                 text(&entry.modified_label)
-                    .font(TextStyle::new(11.0, 420.0).lh(15.0))
+                    .font(theme.caption)
                     .color(theme.muted.alpha(0.78)),
             ),
         );
@@ -1852,7 +1826,7 @@ fn list_view<S: 'static>(
                 .color(theme.muted),
         );
 
-    let mono_detail = TextStyle::new(12.0, 400.0).lh(18.0).mono();
+    let mono_detail = theme.mono_sm;
     let rows = virtual_entry_list(
         browser,
         FOLDER_LIST_SCROLL_KEY,
@@ -1975,11 +1949,11 @@ fn excerpt_block_view(block: &ExcerptBlock, wrap_prose: bool, theme: WorkbenchTh
     let is_heading = matches!(block.kind, ExcerptBlockKind::Heading { .. });
     let is_code = matches!(block.kind, ExcerptBlockKind::Code);
     let base_font = if is_code {
-        TextStyle::new(11.0, 400.0).lh(16.0).mono()
+        theme.mono_sm
     } else if is_heading {
-        TextStyle::new(11.5, 520.0).lh(17.0)
+        theme.caption_strong
     } else {
-        TextStyle::new(11.5, 400.0).lh(17.5)
+        theme.caption
     };
 
     // Keep Gallery card thumbnails serene and uniform — avoid loud link splashes.

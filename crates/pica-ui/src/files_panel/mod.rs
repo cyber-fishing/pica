@@ -22,16 +22,20 @@ use pica_workspace::{
 };
 use rune::{
     Color, Cursor, DragPayload, El, GrowthSpec, Icon, InputMode, Key, KeyEvent, Mods, PayloadHover,
-    PointerPress, ScrollSpec, Spring, TextEdit, Tx, WakeKey, col, el, icon, row, text, text_input,
+    PointerPress, ScrollSpec, Spring, TextEdit, Tx, WakeKey, col, el, icon, row, text,
 };
 use rune_kit::ScrollBar as _;
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, Dialog, IconButton, IconButtonVariant, Kit, Menu, MenuItem,
-    Placement, context_menu, glyphs,
+    ButtonVariant, ControlSize, IconButton, IconButtonVariant, Kit, Menu, MenuItem, Placement,
+    context_menu, glyphs,
 };
 
-use crate::i18n::{text as i18n_text, tr};
-use crate::theme::{WorkbenchTheme, focus_color};
+use crate::i18n::{tr, tr_fmt};
+use crate::theme::WorkbenchTheme;
+use crate::ui_kit::{
+    Tone, button_base, dialog_footer as kit_dialog_footer, mount_dialog, notice_banner,
+    single_line_input,
+};
 
 mod panel_ops;
 #[cfg(test)]
@@ -338,11 +342,7 @@ pub(crate) fn skipped_summary(skipped: &[PathBuf]) -> String {
         .collect();
     let more = skipped.len().saturating_sub(MAX_SKIPPED_LISTED);
     if more > 0 {
-        lines.push(i18n_text(
-            "files.rename_incomplete_more",
-            &[("count".to_owned(), more.to_string())],
-            &format!("and {more} more"),
-        ));
+        lines.push(tr_fmt!("files.rename_incomplete_more", count => more));
     }
     lines.join("\n")
 }
@@ -386,32 +386,13 @@ pub(crate) fn workspace_name(root: &Path) -> String {
         .into_owned()
 }
 
-fn path_error(
-    key: &str,
-    verb: &str,
-    path: &WorkspacePath,
-    error: &dyn std::fmt::Display,
-) -> String {
-    i18n_text(
-        key,
-        &[
-            ("path".to_owned(), path.to_string()),
-            ("error".to_owned(), error.to_string()),
-        ],
-        &format!("Cannot {verb} {path}: {error}"),
-    )
+fn path_error(key: &str, path: &WorkspacePath, error: &dyn std::fmt::Display) -> String {
+    tr_fmt!(key, path => path, error => error)
 }
 
 fn create_error(kind: CreateKind, error: &WorkspaceError) -> String {
     let noun = kind.noun();
-    i18n_text(
-        "files.create_failed",
-        &[
-            ("kind".to_owned(), noun.clone()),
-            ("error".to_owned(), error.to_string()),
-        ],
-        &format!("Cannot create {noun}: {error}"),
-    )
+    tr_fmt!("files.create_failed", kind => noun.clone(), error => error)
 }
 
 fn move_refusal_message(refusal: MoveRefusal) -> String {
@@ -423,22 +404,11 @@ fn move_refusal_message(refusal: MoveRefusal) -> String {
 
 fn import_error(target: Option<&WorkspacePath>, error: &WorkspaceError) -> String {
     let label = target.map_or_else(|| tr("files.workspace_root"), ToString::to_string);
-    i18n_text(
-        "files.import_failed",
-        &[
-            ("target".to_owned(), label.clone()),
-            ("error".to_owned(), error.to_string()),
-        ],
-        &format!("Cannot copy into {label}: {error}"),
-    )
+    tr_fmt!("files.import_failed", target => label.clone(), error => error)
 }
 
 fn skipped_import_notice(count: usize) -> String {
-    i18n_text(
-        "files.import_skipped",
-        &[("count".to_owned(), count.to_string())],
-        &format!("Skipped {count} items that are not regular files or folders."),
-    )
+    tr_fmt!("files.import_skipped", count => count)
 }
 
 // ── Site visibility state ────────────────────────────────────────────────────
@@ -472,11 +442,9 @@ impl SiteReason {
     pub(crate) fn tooltip(&self) -> String {
         match self {
             Self::FrontMatter => tr("site_visibility.hidden_front_matter"),
-            Self::Folder(folder) => i18n_text(
-                "site_visibility.hidden_folder",
-                &[("folder".to_owned(), folder.clone())],
-                &format!("Not published: the folder {folder} is hidden"),
-            ),
+            Self::Folder(folder) => {
+                tr_fmt!("site_visibility.hidden_folder", folder => folder.clone())
+            }
             Self::Listed => tr("site_visibility.hidden_listed"),
         }
     }
@@ -486,11 +454,9 @@ impl SiteReason {
     pub(crate) fn blocker(&self) -> Option<String> {
         match self {
             Self::FrontMatter => Some(tr("site_visibility.blocked_front_matter")),
-            Self::Folder(folder) => Some(i18n_text(
-                "site_visibility.blocked_folder",
-                &[("folder".to_owned(), folder.clone())],
-                &format!("The folder {folder} is hidden."),
-            )),
+            Self::Folder(folder) => {
+                Some(tr_fmt!("site_visibility.blocked_folder", folder => folder.clone()))
+            }
             Self::Listed => None,
         }
     }

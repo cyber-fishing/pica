@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use crate::diff_ui::{DiffLayoutMode, LineDiffKind, VirtualDiffRow};
 use pica_buffer::{TextEdit as BufferEdit, Timestamp, Transaction};
 use pica_export::{
     BundledEnvironment, ExportEnvironment, ExportError, ExportRequest, ReadyRuntime, RuntimeStatus,
@@ -12,7 +13,6 @@ use pica_export::{
 use pica_mcp::{McpServer, ServerConfig, WriteMode};
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use rune::{Cx, Env, Runtime};
-use rune_kit::diff::LineKind;
 use serde_json::json;
 
 use super::*;
@@ -189,17 +189,26 @@ fn diff_state_hunk_construction_builds_myers_word_highlights_and_supports_mode_s
     assert_eq!(files[0].additions(), 1);
     assert_eq!(files[0].deletions(), 1);
     let changed: Vec<_> = files[0]
-        .hunks
+        .rows()
         .iter()
-        .flat_map(|h| &h.lines)
-        .filter(|l| matches!(l.kind, LineKind::Added | LineKind::Removed))
+        .filter_map(|row| match row {
+            VirtualDiffRow::Line {
+                kind: LineDiffKind::Delete | LineDiffKind::Insert,
+                changes,
+                ..
+            } => Some(changes),
+            _ => None,
+        })
         .collect();
     assert_eq!(changed.len(), 2);
-    assert!(changed.iter().all(|l| !l.changes.is_empty()));
+    assert!(changed.iter().all(|c| !c.is_empty()));
 
-    assert_eq!(state.diff_state().mode(), DiffMode::Unified);
-    state.handle_command(ReviewCommand::SetDiffMode(DiffMode::Split), &mut server);
-    assert_eq!(state.diff_state().mode(), DiffMode::Split);
+    assert_eq!(state.diff_state().mode(), DiffLayoutMode::Unified);
+    state.handle_command(
+        ReviewCommand::SetDiffMode(DiffLayoutMode::Split),
+        &mut server,
+    );
+    assert_eq!(state.diff_state().mode(), DiffLayoutMode::Split);
     state.handle_command(ReviewCommand::ToggleDiffWrap, &mut server);
     assert!(state.diff_state().wrap());
 }

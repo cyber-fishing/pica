@@ -10,7 +10,7 @@ use pica_editor::LeafKind;
 use rune::{FileDialogOptions, Pixels, PrintJob, PrintOutcome, Tx};
 
 use crate::document::DocumentSnapshot;
-use crate::i18n::{text as i18n_text, tr};
+use crate::i18n::{tr, tr_fmt};
 use crate::state::WorkbenchState;
 use crate::workbench_host::ActiveSurface;
 
@@ -93,11 +93,7 @@ pub(crate) fn export_subtree_as_png(
                 return;
             }
             let display = path.display().to_string();
-            let msg = i18n_text(
-                "editor.export_png_saved",
-                &[("path".to_owned(), display.clone())],
-                &format!("Exported PNG: {display}"),
-            );
+            let msg = tr_fmt!("editor.export_png_saved", path => display.clone());
             if let Some(w) = host.windows.get_mut(&wkey) {
                 w.status = Some(msg.clone());
                 w.status_is_error = false;
@@ -108,11 +104,7 @@ pub(crate) fn export_subtree_as_png(
 }
 
 fn report_png_error(host: &mut WorkbenchState, window_key: &str, reason: &str, tx: &mut Tx) {
-    let msg = i18n_text(
-        "editor.export_png_failed",
-        &[("reason".to_owned(), reason.to_owned())],
-        &format!("PNG export failed: {reason}"),
-    );
+    let msg = tr_fmt!("editor.export_png_failed", reason => reason);
     if let Some(w) = host.windows.get_mut(window_key) {
         w.status = Some(msg.clone());
         w.status_is_error = true;
@@ -265,11 +257,7 @@ pub(crate) fn print_active_surface(state: &mut WorkbenchState, window_key: &str,
 }
 
 fn report_print_error(state: &mut WorkbenchState, window_key: &str, reason: &str, tx: &mut Tx) {
-    let msg = i18n_text(
-        "editor.print_failed",
-        &[("reason".to_owned(), reason.to_owned())],
-        &format!("Print failed: {reason}"),
-    );
+    let msg = tr_fmt!("editor.print_failed", reason => reason);
     if let Some(w) = state.windows.get_mut(window_key) {
         w.status = Some(msg.clone());
         w.status_is_error = true;

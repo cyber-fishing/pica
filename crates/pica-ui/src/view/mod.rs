@@ -51,6 +51,7 @@ use crate::state::{
     CachedSnapshot, WindowHost, WindowView, WorkbenchError, WorkbenchRead, WorkbenchState,
 };
 use crate::theme::{CalloutFamily, WorkbenchTheme, focus_color};
+use crate::ui_kit::{button_base, icon_button};
 use crate::workbench_chrome::{
     activity_bar_view, effective_surface, main_surface_view, menubar_section, mount_overlays,
     outline_inspector_view, outline_inspector_visible, pane_tab_title, right_inspector_width,
@@ -310,35 +311,24 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                         .items_center()
                         .gap(4.0)
                         .child(strip)
-                        .child(
-                            row()
-                                .key("tab-overflow-btn")
-                                .role("button")
-                                .label(crate::i18n::tr("shell.tab_overflow"))
-                                .focusable(true)
-                                .size(24.0, 24.0)
-                                .shrink_by(0.0)
-                                .center()
-                                .radius(4.0)
-                                .hover(theme.hover)
-                                .on_press(move |s: &mut WorkbenchState| {
-                                    if let Some(w) = s.windows.get_mut(&k_ov) {
-                                        w.sub.tab_context_menu = None;
-                                        w.sub.tab_overflow_open =
-                                            if w.sub.tab_overflow_open == Some(active_slot) {
-                                                None
-                                            } else {
-                                                Some(active_slot)
-                                            };
-                                    }
-                                })
-                                .child(
-                                    text("▾")
-                                        .font(theme.detail)
-                                        .color(theme.muted)
-                                        .a11y_hidden(),
-                                ),
-                        )
+                        .child(icon_button(
+                            "tab-overflow-btn",
+                            "▾",
+                            crate::i18n::tr("shell.tab_overflow"),
+                            24.0,
+                            theme,
+                            move |s: &mut WorkbenchState| {
+                                if let Some(w) = s.windows.get_mut(&k_ov) {
+                                    w.sub.tab_context_menu = None;
+                                    w.sub.tab_overflow_open =
+                                        if w.sub.tab_overflow_open == Some(active_slot) {
+                                            None
+                                        } else {
+                                            Some(active_slot)
+                                        };
+                                }
+                            },
+                        ))
                 } else {
                     strip
                 }
@@ -408,27 +398,22 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
         .fill(theme.titlebar_bg())
         .leading({
             let k_launcher = window_key.clone();
+            let launcher_label = crate::i18n::tr("shell.open_launcher");
             if hide_ws_chrome {
                 row()
                     .shrink_by(0.0)
                     .items_center()
                     .gap(8.0)
                     .child(
-                        row()
-                            .key("titlebar-open-launcher")
-                            .role("button")
-                            .label(crate::i18n::tr("shell.open_launcher"))
-                            .focusable(true)
+                        button_base("titlebar-open-launcher", launcher_label.clone(), theme)
                             .px(8.0)
                             .py(4.0)
                             .radius(5.0)
-                            .cursor(Cursor::Pointer)
-                            .hover(theme.hover)
                             .on_press_tx(move |s: &mut WorkbenchState, tx| {
                                 crate::workbench_host::show_workspace_launcher(s, &k_launcher, tx);
                             })
                             .child(
-                                text(format!("← {}", crate::i18n::tr("shell.open_launcher")))
+                                text(format!("← {launcher_label}"))
                                     .font(theme.detail)
                                     .color(theme.muted)
                                     .a11y_hidden(),
@@ -442,17 +427,11 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     .gap(6.0)
                     .child(crate::window::sidebar_toggle_button(sidebar_open, theme))
                     .child(
-                        row()
-                            .key("titlebar-open-launcher")
-                            .role("button")
-                            .label(crate::i18n::tr("shell.open_launcher"))
-                            .help(crate::i18n::tr("shell.open_launcher"))
-                            .focusable(true)
+                        button_base("titlebar-open-launcher", launcher_label.clone(), theme)
+                            .help(launcher_label)
                             .size(26.0, 26.0)
                             .center()
                             .radius(5.0)
-                            .cursor(Cursor::Pointer)
-                            .hover(theme.hover)
                             .on_press_tx(move |s: &mut WorkbenchState, tx| {
                                 crate::workbench_host::show_workspace_launcher(s, &k_launcher, tx);
                             })
