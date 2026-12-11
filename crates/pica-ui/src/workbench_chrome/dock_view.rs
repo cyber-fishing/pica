@@ -789,6 +789,7 @@ pub(super) fn render_surface(
 pub(super) fn doc_action_toast_view(
     window_key: &str,
     kind: DocFlashKind,
+    top_offset: f32,
     theme: WorkbenchTheme,
 ) -> El {
     let (glyph, tone, label) = match kind {
@@ -837,12 +838,7 @@ pub(super) fn doc_action_toast_view(
 
     row()
         .key("doc-action-toast-anchor")
-        .pin(
-            Some(0.0),
-            Some(crate::window::TITLEBAR_HEIGHT + 10.0),
-            Some(0.0),
-            None,
-        )
+        .pin(Some(0.0), Some(top_offset), Some(0.0), None)
         .justify_center()
         .wheel_passes_below()
         .child(pill)

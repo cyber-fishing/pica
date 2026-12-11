@@ -31,6 +31,27 @@ pub(crate) const LAUNCHER_MIN_SIZE: (f32, f32) = (460.0, 360.0);
 /// Unified titlebar band height in points (centres macOS traffic lights and
 /// matches Windows/Wayland caption buttons via `App::titlebar` + `WindowTitlebar`).
 pub(crate) const TITLEBAR_HEIGHT: f32 = 40.0;
+
+/// Total height of the titlebar band in view points, including any revealed
+/// macOS native full-screen top inset (`chrome_insets.top`).
+///
+/// `rune_kit::WindowTitlebar` uses border-box sizing (`.h(height).pt(top_pad)`),
+/// so `chrome_insets.top` must be added to the base band height rather than
+/// taken out of it; otherwise revealing the macOS full-screen menu bar and
+/// detached titlebar crushes the tab strip to `40 - 28 = 12 pt`.
+pub(crate) fn titlebar_band_height(chrome_insets: rune::ChromeInsets) -> f32 {
+    let base = if chrome_insets.height > 0.0 {
+        chrome_insets.height
+    } else {
+        TITLEBAR_HEIGHT
+    };
+    let top = if chrome_insets.top.is_finite() {
+        chrome_insets.top.max(0.0)
+    } else {
+        0.0
+    };
+    base + top
+}
 pub(crate) const NEW_WINDOW_KEY: &str = "new-workspace-window";
 pub(crate) const COMMANDS_KEY: &str = "open-command-palette";
 pub(crate) const TITLEBAR_SIDEBAR_KEY: &str = "titlebar-toggle-sidebar";

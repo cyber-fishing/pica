@@ -483,11 +483,7 @@ pub(super) fn welcome_window_view(
     let settings_open_on_welcome = window_view.window.settings_panel.is_open();
     let titlebar = rune_kit::WindowTitlebar::from_insets(chrome_insets)
         .key("workspace-titlebar")
-        .height(if chrome_insets.height > 0.0 {
-            chrome_insets.height
-        } else {
-            crate::window::TITLEBAR_HEIGHT
-        })
+        .height(crate::window::titlebar_band_height(chrome_insets))
         .top_padding(chrome_insets.top)
         .leading_padding(if chrome_insets.leading > 0.0 {
             10.0

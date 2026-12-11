@@ -757,10 +757,12 @@ pub(crate) fn mount_overlays(
     }
 
     // 11. Unified Top-Center Micro-Toast (instant confirmations: Save, Format, Export done, Copy...)
+    let toast_top_offset = crate::window::titlebar_band_height(cx.chrome_insets()) + 10.0;
     let k_top_toast = window_key.to_owned();
     let k_top_res_act = window_key.to_owned();
     if let Some(top_pill) = window.sub.toasts.top_center_view::<WorkbenchState>(
         theme,
+        toast_top_offset,
         move |s| {
             &mut s
                 .windows
@@ -773,7 +775,12 @@ pub(crate) fn mount_overlays(
     ) {
         overlays.push(top_pill);
     } else if let Some(flash) = window.sub.doc_flash {
-        overlays.push(doc_action_toast_view(window_key, flash.kind, theme));
+        overlays.push(doc_action_toast_view(
+            window_key,
+            flash.kind,
+            toast_top_offset,
+            theme,
+        ));
     }
 
     // 12. Bottom-Right Live Progress Cards (long-running active tasks) + Actionable Warnings/Errors

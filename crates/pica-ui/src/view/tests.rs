@@ -710,6 +710,52 @@ fn titlebar_clears_macos_traffic_lights_and_collapses_in_fullscreen() {
 }
 
 #[test]
+fn titlebar_keeps_full_height_when_macos_fullscreen_top_inset_reveals() {
+    let (temp, mut state) = workspace();
+    write(&temp, "note.md", "# Note\n");
+    state.open_markdown("note.md").unwrap();
+    let mut runtime = runtime(state);
+
+    let mut fs_revealed = rune::ChromeInsets::default();
+    fs_revealed.height = crate::window::TITLEBAR_HEIGHT;
+    fs_revealed.top = 28.0;
+    runtime.set_chrome_insets(fs_revealed);
+    runtime.frame(1.0 / 60.0);
+    runtime.settle_all();
+    runtime.frame(1.0 / 60.0);
+
+    let bar = element(&runtime, "workspace-titlebar").rect;
+    let expected_h = crate::window::TITLEBAR_HEIGHT + 28.0;
+    assert!(
+        (bar[3] - expected_h).abs() <= 0.5,
+        "fullscreen titlebar band must expand to base + top inset ({expected_h}), got {bar:?}"
+    );
+    for key in [
+        crate::window::TITLEBAR_SIDEBAR_KEY,
+        crate::window::COMMANDS_KEY,
+    ] {
+        let r = element(&runtime, key).rect;
+        assert!(
+            r[1] >= 28.0 && r[3] >= 24.0 && r[1] + r[3] <= bar[1] + bar[3] + 0.5,
+            "titlebar control {key} must stay unclipped below 28pt detached fullscreen bar, got {r:?} inside {bar:?}"
+        );
+    }
+
+    // Collapsing the detached macOS fullscreen bar restores the 40pt height cleanly.
+    let mut fs_hidden = rune::ChromeInsets::default();
+    fs_hidden.height = crate::window::TITLEBAR_HEIGHT;
+    runtime.set_chrome_insets(fs_hidden);
+    runtime.frame(1.0 / 60.0);
+    runtime.settle_all();
+    runtime.frame(1.0 / 60.0);
+    let collapsed = element(&runtime, "workspace-titlebar").rect;
+    assert!(
+        (collapsed[3] - crate::window::TITLEBAR_HEIGHT).abs() <= 0.5,
+        "titlebar returns to 40pt once fullscreen top inset hides, got {collapsed:?}"
+    );
+}
+
+#[test]
 fn caret_blink_and_movement_never_jitter_text_layout() {
     let (temp, mut state) = workspace();
     write(

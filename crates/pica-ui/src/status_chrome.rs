@@ -1052,7 +1052,12 @@ impl ToastHost {
         on_action: impl Fn(&mut S, ResultAction, &mut Tx) + Clone + 'static,
     ) -> El {
         let mut container = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-        if let Some(top) = self.top_center_view(theme, lens.clone(), on_action.clone()) {
+        if let Some(top) = self.top_center_view(
+            theme,
+            crate::window::TITLEBAR_HEIGHT + 10.0,
+            lens.clone(),
+            on_action.clone(),
+        ) {
             container = container.child(top);
         }
         container.child(self.bottom_right_view(theme, now, lens, on_action))
@@ -1064,6 +1069,7 @@ impl ToastHost {
     pub(crate) fn top_center_view<S: 'static>(
         &self,
         theme: WorkbenchTheme,
+        top_offset: f32,
         lens: impl Fn(&mut S) -> &mut ToastHost + Clone + 'static,
         on_action: impl Fn(&mut S, ResultAction, &mut Tx) + Clone + 'static,
     ) -> Option<El> {
@@ -1170,12 +1176,7 @@ impl ToastHost {
         Some(
             row()
                 .key("top-center-toast-anchor")
-                .pin(
-                    Some(0.0),
-                    Some(crate::window::TITLEBAR_HEIGHT + 10.0),
-                    Some(0.0),
-                    None,
-                )
+                .pin(Some(0.0), Some(top_offset), Some(0.0), None)
                 .justify_center()
                 .wheel_passes_below()
                 .child(pill),

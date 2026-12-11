@@ -397,11 +397,7 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     chrome_insets.leading = chrome_insets.leading.max(cx.titlebar_inset());
     let titlebar = rune_kit::WindowTitlebar::from_insets(chrome_insets)
         .key("workspace-titlebar")
-        .height(if chrome_insets.height > 0.0 {
-            chrome_insets.height
-        } else {
-            crate::window::TITLEBAR_HEIGHT
-        })
+        .height(crate::window::titlebar_band_height(chrome_insets))
         .top_padding(chrome_insets.top)
         .leading_padding(if chrome_insets.leading > 0.0 {
             10.0
