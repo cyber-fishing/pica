@@ -77,6 +77,15 @@ pub const OVERSIZED_BLOCK_BYTES: usize = 64 * 1024;
 /// Bounded UTF-8 preview window rendered inside an oversized single block.
 const OVERSIZED_WINDOW_BYTES: usize = 8 * 1024;
 
+/// Maximum bytes an oversized preview window edge may shift to avoid splitting
+/// an ordinary extended grapheme cluster (CJK, ZWJ emoji, regional indicators,
+/// combining marks, or `\r\n`). Clusters larger than this trigger bounded
+/// UTF-8 degradation while pointer resolution still snaps to whole graphemes.
+const OVERSIZED_GRAPHEME_SLACK: usize = 1024;
+
+/// Hard upper bound on the byte length of one oversized preview slice.
+const MAX_OVERSIZED_WINDOW_BYTES: usize = OVERSIZED_WINDOW_BYTES + 2 * OVERSIZED_GRAPHEME_SLACK;
+
 /// One top-level CST block, keyed by its index at the snapshot's revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockSnapshot {
@@ -139,6 +148,13 @@ pub struct TextRun {
 /// Builds a bounded, O(window) raw snapshot for an oversized single top-level
 /// block (> `OVERSIZED_BLOCK_BYTES`) without invoking whole-block inline
 /// projection or fold caching.
+///
+/// Window start and end offsets align to UAX #29 extended grapheme cluster and
+/// CRLF (`\r\n`) boundaries whenever the boundary cluster fits within
+/// [`OVERSIZED_GRAPHEME_SLACK`]. For pathological single clusters exceeding the
+/// window (for example tens of thousands of combining marks), the slice falls
+/// back to a strictly bounded UTF-8 window (never splitting `\r\n`) while
+/// pointer resolution snaps hits back to legal document grapheme boundaries.
 fn oversized_block_snapshot(
     document: &DocumentSession,
     index: usize,
@@ -147,25 +163,59 @@ fn oversized_block_snapshot(
 ) -> BlockSnapshot {
     let text = document.text();
     let total_bytes = range.end.get().saturating_sub(range.start.get());
-    let win_start_raw = caret
-        .filter(|&c| c >= range.start && c <= range.end)
-        .map_or(range.start.get(), |c| {
-            c.get()
-                .saturating_sub(OVERSIZED_WINDOW_BYTES / 2)
-                .max(range.start.get())
-        });
+    let active_caret = caret.filter(|&c| c >= range.start && c <= range.end);
+    let win_start_raw = active_caret.map_or(range.start.get(), |c| {
+        c.get()
+            .saturating_sub(OVERSIZED_WINDOW_BYTES / 2)
+            .max(range.start.get())
+    });
     let max_start = range.end.get().saturating_sub(OVERSIZED_WINDOW_BYTES);
     let clamped_start = win_start_raw.min(max_start).max(range.start.get());
-    let win_end_raw = (clamped_start + OVERSIZED_WINDOW_BYTES).min(range.end.get());
-    let snap_floor = |raw: usize| -> BufferOffset {
+    let snap_char_floor_no_crlf = |raw: usize| -> BufferOffset {
         let mut pos = raw.min(text.len());
         while pos > 0 && !text.is_char_boundary(BufferOffset::new(pos)) {
             pos -= 1;
         }
+        if pos > range.start.get()
+            && pos < text.len()
+            && text.slice(BufferOffset::new(pos - 1)..BufferOffset::new(pos)) == "\r"
+            && text.slice(BufferOffset::new(pos)..BufferOffset::new(pos + 1)) == "\n"
+        {
+            pos -= 1;
+        }
         BufferOffset::new(pos)
     };
-    let win_start = snap_floor(clamped_start);
-    let win_end = snap_floor(win_end_raw).max(win_start);
+    let raw_start_off = BufferOffset::new(clamped_start);
+    let floor_start = crate::editor_motion::snap_to_grapheme(text, raw_start_off).max(range.start);
+    let win_start = if clamped_start.saturating_sub(floor_start.get()) <= OVERSIZED_GRAPHEME_SLACK {
+        floor_start
+    } else {
+        let ceil_start =
+            crate::editor_motion::snap_to_grapheme_ceil(text, raw_start_off).min(range.end);
+        let nominal_end = (clamped_start + OVERSIZED_WINDOW_BYTES).min(range.end.get());
+        let caret_ok = active_caret.is_none_or(|c| ceil_start <= c);
+        if ceil_start.get() < nominal_end && caret_ok {
+            ceil_start
+        } else {
+            snap_char_floor_no_crlf(clamped_start).max(range.start)
+        }
+    };
+    let win_end_raw = (clamped_start + OVERSIZED_WINDOW_BYTES)
+        .max(active_caret.map_or(0, BufferOffset::get))
+        .min(range.end.get());
+    let raw_end_off = BufferOffset::new(win_end_raw);
+    let ceil_end = crate::editor_motion::snap_to_grapheme_ceil(text, raw_end_off).min(range.end);
+    let floor_end = crate::editor_motion::snap_to_grapheme(text, raw_end_off).max(win_start);
+    let caret_inside_floor = active_caret.is_none_or(|c| floor_end >= c);
+    let win_end = if ceil_end > win_start
+        && ceil_end.get().saturating_sub(win_start.get()) <= MAX_OVERSIZED_WINDOW_BYTES
+    {
+        ceil_end
+    } else if floor_end > win_start && caret_inside_floor {
+        floor_end
+    } else {
+        snap_char_floor_no_crlf(win_end_raw).max(win_start)
+    };
     let win_range = win_start..win_end;
     let slice = source_text(text, &win_range);
     BlockSnapshot {
@@ -337,10 +387,8 @@ pub(crate) fn update_snapshot_for_reveal(
     let mut blocks = prev.blocks.clone();
     for (index, slot) in blocks.iter_mut().enumerate() {
         let range = &slot.range;
-        let is_oversized_caret = slot.oversized_bytes.is_some()
-            && primary_caret >= range.start
-            && primary_caret <= range.end;
-        if (is_oversized_caret || touches(range, prev_reveal) || touches(range, new_reveal))
+        let is_oversized = slot.oversized_bytes.is_some();
+        if (is_oversized || touches(range, prev_reveal) || touches(range, new_reveal))
             && let Some(fresh) =
                 block_snapshot_projected_for_caret(document, projection, index, Some(primary_caret))
         {
@@ -394,6 +442,29 @@ pub(crate) fn range_ends_with_line_ending(text: &Rope, range: &Range<BufferOffse
     }
     let prev = BufferOffset::new(range.end.get() - 1);
     text.is_char_boundary(prev) && matches!(text.slice(prev..range.end).as_ref(), "\n" | "\r")
+}
+
+/// Returns `true` when any active reveal range touches `leaf_range`, respecting
+/// trailing line-ending boundaries so a caret at column 0 of the following line
+/// does not reveal the previous leaf.
+#[must_use]
+pub(crate) fn leaf_touches_reveal(
+    leaf_range: &Range<BufferOffset>,
+    text: &Rope,
+    reveal: &[Range<BufferOffset>],
+) -> bool {
+    let ends_with_eol = range_ends_with_line_ending(text, leaf_range);
+    reveal.iter().any(|sel| {
+        if sel.is_empty() {
+            if ends_with_eol {
+                sel.start >= leaf_range.start && sel.start < leaf_range.end
+            } else {
+                sel.start >= leaf_range.start && sel.start <= leaf_range.end
+            }
+        } else {
+            sel.start < leaf_range.end && sel.end > leaf_range.start
+        }
+    })
 }
 
 /// Returns `true` when `text` is non-empty and ends with a line ending
@@ -691,5 +762,131 @@ mod tests {
                 )))
         );
         assert_run_sources(&document, &snapshot);
+    }
+
+    #[test]
+    fn oversized_window_aligns_start_and_end_to_grapheme_zwj_flag_cjk_and_crlf_boundaries() {
+        // Construct a >64 KiB single paragraph packed with combining marks, ZWJ family
+        // emoji, regional-indicator flags, CJK characters, and CRLF line breaks.
+        let unit = "中文e\u{0301}👨‍👩‍👧‍👦🇨🇳🇺🇸\r\n";
+        let repeat = (OVERSIZED_BLOCK_BYTES / unit.len()) + 200;
+        let source = unit.repeat(repeat);
+        assert!(source.len() > OVERSIZED_BLOCK_BYTES);
+
+        let (document, _pane) = session(&source);
+        let vp = ViewportProjection::new(
+            document.text(),
+            document.syntax(),
+            ProjectionPolicy::LiveWysiwyg,
+            &[],
+            None,
+        );
+        let total_len = document.text().len();
+        for caret_raw in [
+            0,
+            unit.len() * 3,
+            total_len / 2,
+            total_len.saturating_sub(unit.len() * 2),
+            total_len,
+        ] {
+            let caret = crate::editor_motion::snap_to_grapheme(
+                document.text(),
+                BufferOffset::new(caret_raw),
+            );
+            let block = block_snapshot_projected_for_caret(&document, &vp, 0, Some(caret))
+                .expect("oversized block snapshot");
+            assert!(block.oversized_bytes.is_some());
+            let leaf = &block.leaves[0];
+            let win_start = leaf.range.start;
+            let win_end = leaf.range.end;
+            assert!(
+                document.text().is_grapheme_boundary(win_start),
+                "window start {win_start:?} must align to grapheme/CRLF boundary (caret={caret:?})"
+            );
+            assert!(
+                document.text().is_grapheme_boundary(win_end),
+                "window end {win_end:?} must align to grapheme/CRLF boundary (caret={caret:?})"
+            );
+            assert!(
+                win_end.get() - win_start.get() <= MAX_OVERSIZED_WINDOW_BYTES,
+                "window length {} exceeded hard cap {}",
+                win_end.get() - win_start.get(),
+                MAX_OVERSIZED_WINDOW_BYTES
+            );
+            assert!(
+                caret >= win_start && caret <= win_end,
+                "caret {caret:?} must sit inside rendered window {win_start:?}..{win_end:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn oversized_giant_combining_cluster_degrades_with_strict_byte_cap_at_start_and_end() {
+        // Exact Issue #474 pathological input: "a" + 40,000 U+0301 COMBINING ACUTE (>64 KiB,
+        // one single extended grapheme cluster).
+        let mut giant = String::with_capacity(80_010);
+        giant.push('a');
+        for _ in 0..40_000 {
+            giant.push('\u{0301}');
+        }
+        assert!(giant.len() > OVERSIZED_BLOCK_BYTES);
+
+        // 1. Pure giant grapheme: caret at start and caret at end must remain bounded.
+        let (doc_pure, _) = session(&giant);
+        let vp_pure = ViewportProjection::new(
+            doc_pure.text(),
+            doc_pure.syntax(),
+            ProjectionPolicy::LiveWysiwyg,
+            &[],
+            None,
+        );
+        for caret in [BufferOffset::ZERO, doc_pure.text().end()] {
+            let blk = block_snapshot_projected_for_caret(&doc_pure, &vp_pure, 0, Some(caret))
+                .expect("oversized snapshot");
+            let leaf = &blk.leaves[0];
+            let win_len = leaf.range.end.get() - leaf.range.start.get();
+            assert!(win_len > 0 && win_len <= MAX_OVERSIZED_WINDOW_BYTES);
+            assert!(doc_pure.text().is_char_boundary(leaf.range.start));
+            assert!(doc_pure.text().is_char_boundary(leaf.range.end));
+            assert!(caret >= leaf.range.start && caret <= leaf.range.end);
+        }
+
+        // 2. Giant grapheme followed by normal text: caret at tail snaps window start cleanly
+        //    to the grapheme boundary right before "tail_words".
+        let with_tail = format!("{giant}tail_words");
+        let (doc_tail, _) = session(&with_tail);
+        let vp_tail = ViewportProjection::new(
+            doc_tail.text(),
+            doc_tail.syntax(),
+            ProjectionPolicy::LiveWysiwyg,
+            &[],
+            None,
+        );
+        let tail_blk =
+            block_snapshot_projected_for_caret(&doc_tail, &vp_tail, 0, Some(doc_tail.text().end()))
+                .expect("tail snapshot");
+        let tail_leaf = &tail_blk.leaves[0];
+        assert!(doc_tail.text().is_grapheme_boundary(tail_leaf.range.start));
+        assert!(doc_tail.text().is_grapheme_boundary(tail_leaf.range.end));
+        assert_eq!(tail_leaf.visible_text(), "tail_words");
+
+        // 3. Normal text followed by giant grapheme: caret at start snaps window end cleanly
+        //    to the grapheme boundary right after "head_words".
+        let with_head = format!("head_words{giant}");
+        let (doc_head, _) = session(&with_head);
+        let vp_head = ViewportProjection::new(
+            doc_head.text(),
+            doc_head.syntax(),
+            ProjectionPolicy::LiveWysiwyg,
+            &[],
+            None,
+        );
+        let head_blk =
+            block_snapshot_projected_for_caret(&doc_head, &vp_head, 0, Some(BufferOffset::ZERO))
+                .expect("head snapshot");
+        let head_leaf = &head_blk.leaves[0];
+        assert!(doc_head.text().is_grapheme_boundary(head_leaf.range.start));
+        assert!(doc_head.text().is_grapheme_boundary(head_leaf.range.end));
+        assert_eq!(head_leaf.visible_text(), "head_words");
     }
 }

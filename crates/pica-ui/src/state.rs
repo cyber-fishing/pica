@@ -131,9 +131,20 @@ pub(crate) struct CachedSnapshot {
     pub(crate) syntax: pica_markdown::SyntaxTree,
     pub(crate) policy: ProjectionPolicy,
     pub(crate) reveal: Vec<Range<BufferOffset>>,
+    /// Whether this document revision contains any oversized (> 64 KiB) block
+    /// whose rendered preview window depends on the active caret position.
+    pub(crate) has_oversized: bool,
+    /// Caret offset used to center oversized block preview windows in `snapshot`.
+    pub(crate) oversized_caret: Option<BufferOffset>,
     pub(crate) snapshot: Option<crate::document::DocumentSnapshot>,
     pub(crate) viewport: pica_editor::ViewportProjection,
     pub(crate) block_cache: std::cell::RefCell<
+        std::collections::HashMap<usize, std::sync::Arc<crate::document::BlockSnapshot>>,
+    >,
+    /// Exact [`crate::document::BlockSnapshot`] rendered on the last presented
+    /// frame for each oversized top-level block (shared across virtualized and
+    /// non-virtualized views so pointer hit-testing decodes the exact window).
+    pub(crate) rendered_oversized: std::cell::RefCell<
         std::collections::HashMap<usize, std::sync::Arc<crate::document::BlockSnapshot>>,
     >,
     pub(crate) doc_meta: std::cell::RefCell<Option<CachedDocMetadata>>,
@@ -3466,9 +3477,12 @@ mod tests {
             syntax: doc.syntax().clone(),
             policy: ProjectionPolicy::LiveWysiwyg,
             reveal: Vec::new(),
+            has_oversized: false,
+            oversized_caret: None,
             snapshot: None,
             viewport,
             block_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            rendered_oversized: std::cell::RefCell::new(std::collections::HashMap::new()),
             doc_meta: std::cell::RefCell::new(None),
         };
 

@@ -298,6 +298,35 @@ impl DockPane {
         evicted_preview
     }
 
+    /// Inserts a restored permanent `tab` right before `before_tab` (or at the
+    /// end when `before_tab` is `None` or not present), preserving the current
+    /// active tab unless `make_active` is `true` or this pane had no active tab.
+    pub(crate) fn insert_restored_tab(
+        &mut self,
+        tab: PaneTab,
+        before_tab: Option<&PaneTab>,
+        make_active: bool,
+    ) {
+        if let Some(existing) = self.handle_of(&tab) {
+            if make_active {
+                self.strip.activate(existing);
+            }
+            if self.preview_tab == Some(existing) {
+                self.preview_tab = None;
+            }
+            return;
+        }
+        let prev_active = self.strip.active();
+        let before_handle = before_tab.and_then(|target| self.handle_of(target));
+        let handle = self.alloc_handle();
+        self.entries.insert(handle, tab);
+        self.strip.open(handle);
+        let _ = self.strip.move_before(handle, before_handle);
+        if !make_active && let Some(prev) = prev_active {
+            self.strip.activate(prev);
+        }
+    }
+
     /// Promotes the current preview tab to a permanent tab.
     pub(crate) fn keep_preview(&mut self, tab: &PaneTab) -> bool {
         let Some(handle) = self.handle_of(tab) else {

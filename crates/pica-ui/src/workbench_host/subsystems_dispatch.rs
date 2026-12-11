@@ -507,7 +507,10 @@ pub(crate) fn dispatch_status_action(
         StatusAction::CancelTask(task_id) => {
             if let Some(window) = state.windows.get_mut(window_key) {
                 let kind = window.sub.tasks.active_kind(task_id);
-                let _ = window.sub.staged_open.cancel_task(task_id);
+                if let Some(gen_id) = window.sub.staged_open.cancel_task(task_id) {
+                    window.sub.pending_tab_restores.remove(&gen_id);
+                    window.sub.staged_open_tokens.remove(&gen_id);
+                }
                 match kind {
                     Some(TaskKind::Export) => window.sub.export_panel.cancel_export(),
                     Some(TaskKind::SiteExport) => window.sub.site_export.cancel_and_queue(),
@@ -1374,13 +1377,19 @@ pub(super) fn start_async_session_restore(
         window.sub.pending_session_restore_rx = Some(done_rx);
     }
     let _ = rune::task::spawn("pica-session-restore", move || {
-        let loaded_markdown = staged
-            .into_iter()
-            .filter_map(|item| item.load().ok())
-            .collect();
+        let mut loaded_markdown = Vec::new();
+        let mut failed_markdown = Vec::new();
+        for item in staged {
+            let path = item.path().clone();
+            match item.load() {
+                Ok(loaded) => loaded_markdown.push(loaded),
+                Err(err) => failed_markdown.push((path, err.to_string())),
+            }
+        }
         let _ = done_tx.send(PreparedSessionRestore {
             session,
             loaded_markdown,
+            failed_markdown,
         });
         if let Some(waker) = waker {
             waker();

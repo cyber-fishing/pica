@@ -2047,3 +2047,409 @@ fn issue_469_quoted_and_listed_fenced_code_production_extraction_strips_prefixes
         "oversized quoted code line must be rejected cleanly"
     );
 }
+
+#[test]
+fn custom_inline_leaf_display_maps_find_selection_agent_and_diagnostics_accurately() {
+    use pica_buffer::{BufferMetadata, BufferOffset, Rope};
+    use pica_editor::{DocumentSession, ProjectionPolicy};
+    use pica_markdown::{
+        CompiledSyntaxRules, CustomInlineRule, CustomSyntaxRuleSet, DiagnosticSeverity,
+    };
+    use pica_workspace::WorkspaceConfig;
+
+    let make_rules = |icon: Option<&str>| -> CompiledSyntaxRules {
+        let rule = CustomInlineRule {
+            id: "at_tag".to_owned(),
+            name: "At Tag".to_owned(),
+            enabled: true,
+            start: Some("@@".to_owned()),
+            end: Some("@@".to_owned()),
+            icon_prefix: icon.map(str::to_owned),
+            ..CustomInlineRule::default()
+        };
+        CompiledSyntaxRules::compile(&CustomSyntaxRuleSet {
+            inline: vec![rule],
+            block: Vec::new(),
+        })
+    };
+
+    let theme = WorkbenchTheme::new(false);
+    let sheet = crate::layout_engine::DocumentStyleSheet::resolve(
+        theme,
+        &pica_settings::TypographySettings::default(),
+        &pica_settings::SyntaxStylesSettings::default(),
+    );
+
+    // 1. Minimal repro from #462: `@@x@@ tail` without and with icon_prefix.
+    for (icon, expected_text) in [(None, "x tail"), (Some("★ "), "★ x tail")] {
+        let source = "@@x@@ tail";
+        let mut doc = DocumentSession::new(
+            Rope::from(source),
+            BufferMetadata::default(),
+            WorkspaceConfig::default().dialect,
+        );
+        let pane = doc.attach_pane();
+        let snap =
+            crate::document::snapshot(&doc, doc.pane(pane).unwrap(), ProjectionPolicy::LiveWysiwyg);
+        let leaf = &snap.blocks[0].leaves[0];
+        let compiled = make_rules(icon);
+        let protected = pica_markdown::collect_protected_ranges(doc.syntax(), doc.text());
+
+        let tail_start = source.find("tail").unwrap();
+        let tail_range =
+            BufferOffset::new(tail_start)..BufferOffset::new(tail_start + "tail".len());
+        let x_start = source.find('x').unwrap();
+        let x_range = BufferOffset::new(x_start)..BufferOffset::new(x_start + 1);
+        let full_hit_range = BufferOffset::new(0)..BufferOffset::new("@@x@@".len());
+
+        let display = leaf_display(
+            leaf,
+            Some(BufferOffset::new(tail_start)),
+            ProjectionPolicy::LiveWysiwyg,
+            &tail_range,
+            &[(tail_range.clone(), true), (x_range.clone(), false)],
+            std::slice::from_ref(&tail_range),
+            &[(
+                0,
+                full_hit_range,
+                DiagnosticSeverity::Warning,
+                "W1",
+                "warn".to_owned(),
+            )],
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some((&compiled, &protected)),
+            None,
+            theme,
+            &sheet,
+        );
+        assert_eq!(display.text, expected_text);
+        let expected_tail_ren = expected_text.find("tail").unwrap();
+        let expected_tail_range = expected_tail_ren..(expected_tail_ren + "tail".len());
+        let expected_x_ren = expected_text.find('x').unwrap();
+        let expected_x_range = expected_x_ren..(expected_x_ren + 1);
+
+        assert_eq!(display.caret_at, Some(expected_tail_ren));
+        assert!(
+            display
+                .highlights
+                .iter()
+                .any(|(r, c)| *r == expected_tail_range && *c == theme.selection),
+            "selection highlight must align to 'tail': {:?}",
+            display.highlights
+        );
+        assert!(
+            display
+                .highlights
+                .iter()
+                .any(|(r, c)| *r == expected_tail_range && *c == theme.find_active),
+            "active Find highlight must align to 'tail': {:?}",
+            display.highlights
+        );
+        assert!(
+            display
+                .highlights
+                .iter()
+                .any(|(r, c)| *r == expected_x_range && *c == theme.find_match),
+            "inactive Find highlight for 'x' must align strictly to 'x': {:?}",
+            display.highlights
+        );
+        assert!(
+            display
+                .highlights
+                .iter()
+                .any(|(r, c)| *r == expected_tail_range && *c == theme.agent_highlight),
+            "Agent highlight must align to 'tail': {:?}",
+            display.highlights
+        );
+        let expected_diag_range = 0..(expected_x_ren + 1);
+        assert!(
+            display
+                .highlights
+                .iter()
+                .any(|(r, _)| *r == expected_diag_range),
+            "diagnostic covering full @@x@@ must cover rendered custom hit {expected_diag_range:?}: {:?}",
+            display.highlights
+        );
+
+        // Reading mode must not install a caret while preserving exact highlight mapping.
+        let reading_display = leaf_display(
+            leaf,
+            Some(BufferOffset::new(tail_start)),
+            ProjectionPolicy::Reading,
+            &tail_range,
+            &[(tail_range.clone(), true)],
+            &[],
+            &[],
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+            Some((&compiled, &protected)),
+            None,
+            theme,
+            &sheet,
+        );
+        assert_eq!(reading_display.caret_at, None);
+        assert!(
+            reading_display
+                .highlights
+                .iter()
+                .any(|(r, c)| *r == expected_tail_range && *c == theme.find_active)
+        );
+    }
+
+    // 2. Multiple hits + CJK/emoji + CRLF in the same run.
+    let multi = "@@中文🙂@@ @@tag2@@\r\n尾部tail";
+    let mut doc = DocumentSession::new(
+        Rope::from(multi),
+        BufferMetadata::default(),
+        WorkspaceConfig::default().dialect,
+    );
+    let pane = doc.attach_pane();
+    let snap =
+        crate::document::snapshot(&doc, doc.pane(pane).unwrap(), ProjectionPolicy::LiveWysiwyg);
+    let leaf = &snap.blocks[0].leaves[0];
+    let compiled = make_rules(Some("★ "));
+    let protected = pica_markdown::collect_protected_ranges(doc.syntax(), doc.text());
+    let tail_src_start = multi.find("尾部tail").unwrap();
+    let tail_src =
+        BufferOffset::new(tail_src_start)..BufferOffset::new(tail_src_start + "尾部tail".len());
+    let display = leaf_display(
+        leaf,
+        Some(tail_src.start),
+        ProjectionPolicy::LiveWysiwyg,
+        &tail_src,
+        &[(tail_src.clone(), true)],
+        &[],
+        &[],
+        None,
+        Vec::new(),
+        Vec::new(),
+        None,
+        Some((&compiled, &protected)),
+        None,
+        theme,
+        &sheet,
+    );
+    assert_eq!(display.text, "★ 中文🙂 ★ tag2\r\n尾部tail");
+    let ren_tail_start = display.text.find("尾部tail").unwrap();
+    let ren_tail = ren_tail_start..(ren_tail_start + "尾部tail".len());
+    assert_eq!(display.caret_at, Some(ren_tail_start));
+    assert!(
+        display
+            .highlights
+            .iter()
+            .any(|(r, c)| *r == ren_tail && *c == theme.find_active)
+    );
+}
+
+#[test]
+fn ime_preedit_shifts_find_agent_and_diagnostic_highlights_preserving_selection_suppression() {
+    use pica_buffer::{BufferMetadata, BufferOffset, Rope};
+    use pica_editor::{DocumentSession, ProjectionPolicy};
+    use pica_markdown::DiagnosticSeverity;
+    use pica_workspace::WorkspaceConfig;
+
+    let theme = WorkbenchTheme::new(false);
+    let sheet = crate::layout_engine::DocumentStyleSheet::resolve(
+        theme,
+        &pica_settings::TypographySettings::default(),
+        &pica_settings::SyntaxStylesSettings::default(),
+    );
+
+    // 1. Minimal repro from #475: "abcd", Find "cd" (2..4), caret at 0, preedit "x" -> 3..5.
+    let mut doc = DocumentSession::new(
+        Rope::from("abcd"),
+        BufferMetadata::default(),
+        WorkspaceConfig::default().dialect,
+    );
+    let pane = doc.attach_pane();
+    let snap =
+        crate::document::snapshot(&doc, doc.pane(pane).unwrap(), ProjectionPolicy::LiveWysiwyg);
+    let leaf = &snap.blocks[0].leaves[0];
+    let cd_range = BufferOffset::new(2)..BufferOffset::new(4);
+    let ab_range = BufferOffset::new(0)..BufferOffset::new(2);
+    let diag_range = BufferOffset::new(1)..BufferOffset::new(4);
+
+    let with_preedit = leaf_display(
+        leaf,
+        Some(BufferOffset::ZERO),
+        ProjectionPolicy::LiveWysiwyg,
+        &(BufferOffset::new(0)..BufferOffset::new(4)),
+        &[(cd_range.clone(), true), (ab_range.clone(), false)],
+        std::slice::from_ref(&cd_range),
+        &[(
+            0,
+            diag_range.clone(),
+            DiagnosticSeverity::Error,
+            "E1",
+            "err".to_owned(),
+        )],
+        None,
+        Vec::new(),
+        Vec::new(),
+        None,
+        None,
+        Some("x"),
+        theme,
+        &sheet,
+    );
+    assert_eq!(with_preedit.text, "xabcd");
+    // Selection remains suppressed while preedit is active.
+    assert!(
+        !with_preedit
+            .highlights
+            .iter()
+            .any(|(_, c)| *c == theme.selection),
+        "selection highlight must remain suppressed during IME preedit"
+    );
+    // Find active (`cd`: 2..4 -> 3..5), Find inactive (`ab`: 0..2 -> 1..3), Agent (`cd`: 3..5), Diagnostic (`bcd`: 2..5).
+    assert!(
+        with_preedit
+            .highlights
+            .iter()
+            .any(|(r, c)| *r == (3..5) && *c == theme.find_active),
+        "active Find highlight must shift to 3..5: {:?}",
+        with_preedit.highlights
+    );
+    assert!(
+        with_preedit
+            .highlights
+            .iter()
+            .any(|(r, c)| *r == (1..3) && *c == theme.find_match),
+        "inactive Find highlight must shift to 1..3: {:?}",
+        with_preedit.highlights
+    );
+    assert!(
+        with_preedit
+            .highlights
+            .iter()
+            .any(|(r, c)| *r == (3..5) && *c == theme.agent_highlight),
+        "Agent highlight must shift to 3..5: {:?}",
+        with_preedit.highlights
+    );
+    let sev_bg = severity_color(DiagnosticSeverity::Error, theme).alpha(0.10);
+    let sev_ul = severity_color(DiagnosticSeverity::Error, theme);
+    assert!(
+        with_preedit
+            .highlights
+            .iter()
+            .any(|(r, c)| *r == (2..5) && *c == sev_bg),
+        "diagnostic background must shift to 2..5: {:?}",
+        with_preedit.highlights
+    );
+    assert!(
+        with_preedit
+            .spans
+            .iter()
+            .any(|sp| sp.start == 2 && sp.end == 5 && sp.underline == Some(sev_ul)),
+        "diagnostic underline span must stay aligned at 2..5"
+    );
+
+    // 2. Mid-highlight CJK/emoji preedit + CRLF: preedit inserted inside a range splits it cleanly
+    //    around the preedit while ranges before stay fixed and ranges after shift by UTF-8 len.
+    let crlf_src = "ab\r\ncd ef";
+    let mut doc2 = DocumentSession::new(
+        Rope::from(crlf_src),
+        BufferMetadata::default(),
+        WorkspaceConfig::default().dialect,
+    );
+    let pane2 = doc2.attach_pane();
+    let snap2 = crate::document::snapshot(
+        &doc2,
+        doc2.pane(pane2).unwrap(),
+        ProjectionPolicy::LiveWysiwyg,
+    );
+    let leaf2 = &snap2.blocks[0].leaves[0];
+    let preedit_str = "中文🙂";
+    let pre_len = preedit_str.len();
+    let before_r = BufferOffset::new(0)..BufferOffset::new(2); // "ab"
+    let straddle_r = BufferOffset::new(4)..BufferOffset::new(6); // "cd" (caret at 5 splits 'c' and 'd')
+    let after_r = BufferOffset::new(7)..BufferOffset::new(9); // "ef"
+
+    let mid = leaf_display(
+        leaf2,
+        Some(BufferOffset::new(5)),
+        ProjectionPolicy::LiveWysiwyg,
+        &(BufferOffset::ZERO..BufferOffset::ZERO),
+        &[
+            (before_r, false),
+            (straddle_r.clone(), true),
+            (after_r, false),
+        ],
+        &[],
+        &[(
+            0,
+            straddle_r,
+            DiagnosticSeverity::Warning,
+            "W2",
+            "w".to_owned(),
+        )],
+        None,
+        Vec::new(),
+        Vec::new(),
+        None,
+        None,
+        Some(preedit_str),
+        theme,
+        &sheet,
+    );
+    assert_eq!(mid.text, format!("ab\r\nc{preedit_str}d ef"));
+    // Range before preedit (`ab`: 0..2) is unchanged.
+    assert!(
+        mid.highlights
+            .iter()
+            .any(|(r, c)| *r == (0..2) && *c == theme.find_match)
+    );
+    // Straddling range (`cd`: 4..6 split at 5) becomes 4..5 and (5 + pre_len)..(6 + pre_len).
+    assert!(
+        mid.highlights
+            .iter()
+            .any(|(r, c)| *r == (4..5) && *c == theme.find_active)
+    );
+    assert!(
+        mid.highlights
+            .iter()
+            .any(|(r, c)| *r == ((5 + pre_len)..(6 + pre_len)) && *c == theme.find_active)
+    );
+    // Range after preedit (`ef`: 7..9) shifts by `pre_len`.
+    assert!(
+        mid.highlights
+            .iter()
+            .any(|(r, c)| *r == ((7 + pre_len)..(9 + pre_len)) && *c == theme.find_match)
+    );
+    // Cancelling preedit (`None`) restores original source mapping (`cd` at 4..6, `ef` at 7..9).
+    let cancelled = leaf_display(
+        leaf2,
+        Some(BufferOffset::new(5)),
+        ProjectionPolicy::LiveWysiwyg,
+        &(BufferOffset::new(4)..BufferOffset::new(6)),
+        &[(BufferOffset::new(7)..BufferOffset::new(9), true)],
+        &[],
+        &[],
+        None,
+        Vec::new(),
+        Vec::new(),
+        None,
+        None,
+        None,
+        theme,
+        &sheet,
+    );
+    assert_eq!(cancelled.text, crlf_src);
+    assert!(
+        cancelled
+            .highlights
+            .iter()
+            .any(|(r, c)| *r == (4..6) && *c == theme.selection)
+    );
+    assert!(
+        cancelled
+            .highlights
+            .iter()
+            .any(|(r, c)| *r == (7..9) && *c == theme.find_active)
+    );
+}

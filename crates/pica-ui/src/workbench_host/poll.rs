@@ -1754,33 +1754,83 @@ pub(crate) fn poll_all(
         .unwrap_or_default();
     for outcome in staged_outcomes {
         changed = true;
-        let token = state
+        let pending_restore = state
             .windows
             .get_mut(window_key)
-            .and_then(|w| w.sub.staged_open_token.take());
+            .and_then(|w| w.sub.pending_tab_restores.remove(&outcome.generation));
+        let token = state.windows.get_mut(window_key).and_then(|w| {
+            w.sub
+                .staged_open_tokens
+                .remove(&outcome.generation)
+                .or_else(|| {
+                    pending_restore
+                        .is_none()
+                        .then(|| w.sub.staged_open_token.take())
+                        .flatten()
+                })
+        });
         match outcome.result {
             Ok(Some(loaded)) => match state.workspace.finish_open(loaded) {
                 Ok(id) => {
-                    if finish_attaching_markdown_doc(
-                        state,
-                        window_key,
-                        id,
-                        &outcome.path,
-                        outcome.preview,
-                        false,
-                        true,
-                        tx,
-                    )
-                    .is_ok()
-                        && let (Some(tok), Some(w)) = (token, state.windows.get_mut(window_key))
-                    {
-                        w.sub.tasks.finish(
-                            tok,
-                            Completion::Succeeded,
-                            outcome.path.file_name(),
-                            Vec::new(),
-                            Vec::new(),
-                        );
+                    let attach_res = if let Some(pending) = pending_restore {
+                        let user_switched = state
+                            .windows
+                            .get(window_key)
+                            .is_some_and(|w| w.sub.restore_nav_gen != pending.user_nav_gen);
+                        let make_active = !user_switched && pending.make_active;
+                        let focus_slot = !user_switched && pending.is_active_pane && make_active;
+                        finish_attaching_restored_markdown_doc(
+                            state,
+                            window_key,
+                            id,
+                            &pending.path,
+                            pending.target_slot,
+                            pending.position,
+                            &pending.pane_tab_order,
+                            make_active,
+                            focus_slot,
+                            tx,
+                        )
+                    } else {
+                        finish_attaching_markdown_doc(
+                            state,
+                            window_key,
+                            id,
+                            &outcome.path,
+                            outcome.preview,
+                            false,
+                            true,
+                            tx,
+                        )
+                    };
+                    match attach_res {
+                        Ok(()) => {
+                            if let (Some(tok), Some(w)) = (token, state.windows.get_mut(window_key))
+                            {
+                                w.sub.tasks.finish(
+                                    tok,
+                                    Completion::Succeeded,
+                                    outcome.path.file_name(),
+                                    Vec::new(),
+                                    Vec::new(),
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            if let Some(w) = state.windows.get_mut(window_key) {
+                                if let Some(tok) = token {
+                                    w.sub.tasks.finish(
+                                        tok,
+                                        Completion::Failed,
+                                        msg.clone(),
+                                        Vec::new(),
+                                        Vec::new(),
+                                    );
+                                }
+                                w.sub.toasts.push_error(msg, now, Some(tx));
+                            }
+                        }
                     }
                 }
                 Err(err) => {
@@ -1856,7 +1906,12 @@ pub(crate) fn poll_all(
             for loaded in prepared.loaded_markdown {
                 let _ = state.workspace.finish_open(loaded);
             }
-            restore_session_state(state, window_key, &prepared.session, tx);
+            let mut skip_paths = BTreeSet::new();
+            for (failed_path, err) in prepared.failed_markdown {
+                report_restore_open_error(state, window_key, &failed_path, &err, now, tx);
+                skip_paths.insert(failed_path);
+            }
+            restore_session_state_skipping(state, window_key, &prepared.session, &skip_paths, tx);
             sync_window_title(state, window_key, tx);
             tx.instant();
         }

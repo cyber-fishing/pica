@@ -439,6 +439,29 @@ type SiblingTitlesPayload = (String, Vec<(String, Option<String>)>);
 pub(crate) struct PreparedSessionRestore {
     session: SessionState,
     loaded_markdown: Vec<pica_workspace::LoadedDocument>,
+    failed_markdown: Vec<(WorkspacePath, String)>,
+}
+
+/// Restored session view state waiting for an asynchronous staged Markdown open
+/// to attach into its target split pane before applying projection/caret/scroll.
+#[derive(Clone, Debug)]
+pub(crate) struct PendingTabRestore {
+    /// Target split pane slot where this tab belongs.
+    pub(crate) target_slot: crate::dock::PaneSlotId,
+    /// Workspace-relative path of the Markdown tab being restored.
+    pub(crate) path: WorkspacePath,
+    /// Restored view position (projection, anchor/head, scroll).
+    pub(crate) position: pica_settings::TextPosition,
+    /// Whether this tab was the active tab in `target_slot`.
+    pub(crate) make_active: bool,
+    /// Whether `target_slot` was the active pane in the window.
+    pub(crate) is_active_pane: bool,
+    /// Full saved workspace-relative tab order for `target_slot` so out-of-order
+    /// async completions still land in their saved tab strip positions.
+    pub(crate) pane_tab_order: Vec<WorkspacePath>,
+    /// User navigation generation captured when this restore was queued; if the
+    /// user switches tabs/panes before completion, we attach without stealing focus.
+    pub(crate) user_nav_gen: u64,
 }
 
 /// Per-window full-parity workbench subsystems owned inside [`crate::state::WindowState`].
@@ -582,8 +605,16 @@ pub(crate) struct WindowSubsystems {
     pub(crate) startup_ready_done: bool,
     /// Background staged-open runner for large Markdown files (≥ 128 KiB).
     pub(crate) staged_open: StagedOpenHost,
-    /// Active Task Center token for an in-flight staged open, if any.
+    /// Active Task Center token for an in-flight interactive staged open, if any.
     pub(crate) staged_open_token: Option<TaskToken>,
+    /// Per-generation Task Center tokens for queued staged opens (e.g. session restore).
+    pub(crate) staged_open_tokens: BTreeMap<u64, TaskToken>,
+    /// Pending session-restore view states keyed by [`StagedOpenHost`] generation;
+    /// applied strictly after the matching document finishes attaching.
+    pub(crate) pending_tab_restores: BTreeMap<u64, PendingTabRestore>,
+    /// Monotonic counter bumped on explicit user tab/pane switches so late-finishing
+    /// async session restores never hijack focus after user navigation.
+    pub(crate) restore_nav_gen: u64,
     /// Live cancellable Task Center tokens keyed by subsystem [`TaskKind`].
     pub(crate) tracked_tasks: Vec<(TaskKind, TaskToken)>,
     /// Last per-document save failure message shown in Document Location bar with Retry.
@@ -825,6 +856,9 @@ impl WindowSubsystems {
             startup_ready_done: isolated,
             staged_open: StagedOpenHost::new(),
             staged_open_token: None,
+            staged_open_tokens: BTreeMap::new(),
+            pending_tab_restores: BTreeMap::new(),
+            restore_nav_gen: 0,
             tracked_tasks: Vec::new(),
             save_errors: BTreeMap::new(),
             doc_flash: None,

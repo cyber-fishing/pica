@@ -96,23 +96,23 @@ pub(super) fn leaf_display(
             continue;
         }
         let start = content.len();
-        let skip_custom_style = RunStyle::CODE
-            | RunStyle::MATH
-            | RunStyle::LINK
-            | RunStyle::IMAGE
-            | RunStyle::HTML
-            | RunStyle::SYNTAX
-            | RunStyle::FOOTNOTE_REF;
-        let custom_hits = if !run.style.intersects(skip_custom_style)
+        let custom_hits = if crate::custom_syntax::run_supports_custom_inline(run.style)
             && let Some((compiled, protected)) = custom_inline_ctx
         {
             compiled.scan_inline(&run.text, run.range.start.get(), protected)
         } else {
             Vec::new()
         };
-        if !custom_hits.is_empty()
+        let custom_run_map = if !custom_hits.is_empty()
             && let Some((compiled, _)) = custom_inline_ctx
         {
+            let map = crate::custom_syntax::build_custom_inline_run_map(
+                run.range.start,
+                &run.text,
+                start,
+                compiled,
+                &custom_hits,
+            );
             let mut cursor = 0_usize;
             for hit in &custom_hits {
                 if hit.full_range.start > cursor {
@@ -175,20 +175,54 @@ pub(super) fn leaf_display(
                     ));
                 }
             }
+            Some(map)
         } else {
             content.push_str(&run.text);
-        }
+            None
+        };
         let end = content.len();
+        let map_buf_offset = |off: BufferOffset, buf: &str| -> usize {
+            if let Some(map) = &custom_run_map
+                && let Some(at) = map.map_source_offset(off, buf)
+            {
+                return at;
+            }
+            let delta = (off.get() - run.range.start.get()).min(end - start);
+            let mut at = start + delta;
+            while at > start && !buf.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
+        let map_buf_range = |range: &Range<BufferOffset>, buf: &str| -> Option<Range<usize>> {
+            if let Some(map) = &custom_run_map {
+                return map.map_source_range(range, buf);
+            }
+            if range.start >= range.end {
+                return None;
+            }
+            let ov_start = range.start.max(run.range.start);
+            let ov_end = range.end.min(run.range.end);
+            if ov_start < ov_end {
+                let mut s = start + (ov_start.get() - run.range.start.get()).min(end - start);
+                let mut e = start + (ov_end.get() - run.range.start.get()).min(end - start);
+                while s > start && !buf.is_char_boundary(s) {
+                    s -= 1;
+                }
+                while e > s && !buf.is_char_boundary(e) {
+                    e -= 1;
+                }
+                if s < e && e <= end { Some(s..e) } else { None }
+            } else {
+                None
+            }
+        };
         for (anchor_off, slot) in &mut pending_anchors {
             if *anchor_off >= run.range.start
                 && *anchor_off <= run.range.end
                 && let Some((ah, ael)) = slot.take()
             {
-                let delta = (anchor_off.get() - run.range.start.get()).min(end - start);
-                let mut at = start + delta;
-                while at > start && !content.is_char_boundary(at) {
-                    at -= 1;
-                }
+                let at = map_buf_offset(*anchor_off, &content);
                 inline_widgets.push((at, 0.0, ah, ah * 0.82, ael));
             }
         }
@@ -252,8 +286,13 @@ pub(super) fn leaf_display(
                     inline_widgets.push((end, tw, th, th * 0.85, trigger));
                 } else if !run.style.intersects(skip_style) {
                     for m in gl.find_term_matches(&run.text) {
-                        let s_off = start + m.start;
-                        let e_off = start + m.end;
+                        let term_src = BufferOffset::new(run.range.start.get() + m.start)
+                            ..BufferOffset::new(run.range.start.get() + m.end);
+                        let Some(mapped) = map_buf_range(&term_src, &content) else {
+                            continue;
+                        };
+                        let s_off = mapped.start;
+                        let e_off = mapped.end;
                         let entry = &gl.entries[m.entry_index];
                         let underline_color = if entry.mastered {
                             theme.muted.alpha(0.42)
@@ -299,45 +338,20 @@ pub(super) fn leaf_display(
             && let Some(cb) = caret_buffer
         {
             if cb >= run.range.start && cb <= run.range.end {
-                let delta = (cb.get() - run.range.start.get()).min(end - start);
-                let mut at = start + delta;
-                while at > start && !content.is_char_boundary(at) {
-                    at -= 1;
-                }
-                caret_at = Some(at);
+                caret_at = Some(map_buf_offset(cb, &content));
             } else if cb > run.range.end {
                 fallback_caret_after = Some(end);
             } else if fallback_caret_before.is_none() {
                 fallback_caret_before = Some(start);
             }
         }
-        let map_buf_range = |range: &Range<BufferOffset>| -> Option<Range<usize>> {
-            if range.start >= range.end {
-                return None;
-            }
-            let ov_start = range.start.max(run.range.start);
-            let ov_end = range.end.min(run.range.end);
-            if ov_start < ov_end {
-                let mut s = start + (ov_start.get() - run.range.start.get()).min(end - start);
-                let mut e = start + (ov_end.get() - run.range.start.get()).min(end - start);
-                while s > start && !content.is_char_boundary(s) {
-                    s -= 1;
-                }
-                while e > s && !content.is_char_boundary(e) {
-                    e -= 1;
-                }
-                if s < e && e <= end { Some(s..e) } else { None }
-            } else {
-                None
-            }
-        };
         if preedit.is_none()
-            && let Some(sel) = map_buf_range(selection)
+            && let Some(sel) = map_buf_range(selection, &content)
         {
             highlights.push((sel, theme.selection));
         }
         for (match_range, is_active) in find_matches {
-            if let Some(m) = map_buf_range(match_range) {
+            if let Some(m) = map_buf_range(match_range, &content) {
                 highlights.push((
                     m,
                     if *is_active {
@@ -349,12 +363,12 @@ pub(super) fn leaf_display(
             }
         }
         for agent_range in agent_ranges {
-            if let Some(a) = map_buf_range(agent_range) {
+            if let Some(a) = map_buf_range(agent_range, &content) {
                 highlights.push((a, theme.agent_highlight));
             }
         }
         for (_, diag_range, severity, _, _) in leaf_diags {
-            if let Some(d) = map_buf_range(diag_range) {
+            if let Some(d) = map_buf_range(diag_range, &content) {
                 let sev_color = severity_color(*severity, theme);
                 spans.push(Span::new(d.start, d.end).underline(sev_color));
                 highlights.push((d, sev_color.alpha(0.10)));
@@ -377,6 +391,7 @@ pub(super) fn leaf_display(
     if let Some(start) = preedit_start {
         let len = preedit.map_or(0, str::len);
         shift_spans_and_strikes(&mut spans, &mut strikes, start, len);
+        shift_highlights(&mut highlights, start, len);
         for (w_at, ..) in &mut inline_widgets {
             if *w_at > start {
                 *w_at += len;

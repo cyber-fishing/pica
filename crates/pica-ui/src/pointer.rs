@@ -460,8 +460,9 @@ fn resolve_ready_inline_math<S: WindowHost>(
     {
         return Vec::new();
     }
-    let vp = ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
-    let Some(block) = crate::document::block_snapshot_projected(document, &vp, block_idx) else {
+    let Some(block) =
+        resolve_rendered_block(view.window, id, document, pane, policy, block_idx, &reveal)
+    else {
         return Vec::new();
     };
     let Some(leaf) = find_matching_leaf(&block, leaf_hit) else {
@@ -594,9 +595,123 @@ fn find_matching_leaf<'a>(
     }
 }
 
+/// Returns the exact [`crate::document::BlockSnapshot`] that was rendered on
+/// the current frame for `block_idx`, preferring cached rendered snapshots
+/// (including `rendered_oversized` and non-virtualized `snapshot.blocks`) and
+/// falling back to caret-aware projection when the cache misses.
+fn resolve_rendered_block(
+    window_state: &crate::state::WindowState,
+    id: pica_workspace::DocumentId,
+    document: &pica_editor::DocumentSession,
+    pane: &pica_editor::PaneState,
+    policy: ProjectionPolicy,
+    block_idx: usize,
+    reveal: &[Range<BufferOffset>],
+) -> Option<std::sync::Arc<crate::document::BlockSnapshot>> {
+    let caret_buffer = pane
+        .marked_range()
+        .as_ref()
+        .map_or(pane.selections().primary().head, |range| range.start);
+    let pane_id = window_state.active_pane_id(id);
+    let cached_block = {
+        let cache = window_state.snapshot_cache.borrow();
+        pane_id
+            .and_then(|pid| cache.get(&pid))
+            .filter(|c| c.id == id && c.revision == document.revision().get() && c.policy == policy)
+            .and_then(|c| {
+                c.rendered_oversized
+                    .borrow()
+                    .get(&block_idx)
+                    .cloned()
+                    .or_else(|| {
+                        c.snapshot
+                            .as_ref()
+                            .and_then(|s| s.blocks.get(block_idx))
+                            .map(|b| std::sync::Arc::new(b.clone()))
+                    })
+                    .or_else(|| c.block_cache.borrow().get(&block_idx).cloned())
+                    .or_else(|| {
+                        crate::document::block_snapshot_projected_for_caret(
+                            document,
+                            &c.viewport,
+                            block_idx,
+                            Some(caret_buffer),
+                        )
+                        .map(std::sync::Arc::new)
+                    })
+            })
+    };
+    if let Some(hit) = cached_block {
+        return Some(hit);
+    }
+    let vp = ViewportProjection::new(document.text(), document.syntax(), policy, reveal, None);
+    crate::document::block_snapshot_projected_for_caret(
+        document,
+        &vp,
+        block_idx,
+        Some(caret_buffer),
+    )
+    .map(std::sync::Arc::new)
+}
+
+type CustomInlineContext = (
+    std::rc::Rc<pica_markdown::CompiledSyntaxRules>,
+    std::rc::Rc<Vec<Range<usize>>>,
+);
+
+/// Resolves the active compiled custom inline syntax rules and protected ranges
+/// for `document`, reusing [`crate::state::CachedDocMetadata`] when warm.
+fn resolve_custom_inline_context(
+    window_state: &crate::state::WindowState,
+    id: pica_workspace::DocumentId,
+    document: &pica_editor::DocumentSession,
+    policy: ProjectionPolicy,
+) -> Option<CustomInlineContext> {
+    if !policy.is_rendered() {
+        return None;
+    }
+    let applied = window_state.settings_panel.applied_settings();
+    let effective = crate::custom_syntax::effective_custom_syntax(
+        &applied.custom_syntax,
+        &window_state.sub.workspace_custom_syntax,
+    );
+    if effective.inline.is_empty() {
+        return None;
+    }
+    let sig = effective.signature();
+    let rev = document.revision().get();
+    if let Some(pane_id) = window_state.active_pane_id(id) {
+        let cache = window_state.snapshot_cache.borrow();
+        if let Some(entry) = cache
+            .get(&pane_id)
+            .filter(|c| c.id == id && c.revision == rev)
+            && let Some(meta) = entry
+                .doc_meta
+                .borrow()
+                .as_ref()
+                .filter(|m| m.custom_syntax_sig == sig)
+        {
+            if meta.compiled_custom_syntax.inline_rules().is_empty() {
+                return None;
+            }
+            return Some((
+                std::rc::Rc::clone(&meta.compiled_custom_syntax),
+                std::rc::Rc::clone(&meta.protected_ranges),
+            ));
+        }
+    }
+    let compiled = pica_markdown::CompiledSyntaxRules::compile(&effective);
+    if compiled.inline_rules().is_empty() {
+        return None;
+    }
+    let protected = pica_markdown::collect_protected_ranges(document.syntax(), document.text());
+    Some((std::rc::Rc::new(compiled), std::rc::Rc::new(protected)))
+}
+
 /// Maps a leaf hit to an exact [`BufferOffset`] directly through the single
 /// block's projected runs (O(1) — never rebuilds a full-document `DisplayMap`),
-/// skipping the exact same ready inline-math spans that `leaf_display` omitted.
+/// mirroring `leaf_display`'s inline math, footnote, and custom inline syntax
+/// projection and snapping to legal document grapheme cluster boundaries.
 fn resolve(
     window: &WindowViewMut<'_>,
     leaf_hit: &LeafHit,
@@ -617,40 +732,48 @@ fn resolve(
         LeafHit::Range { range, .. } => document.syntax().top_level_index_at(range.start)?,
         LeafHit::Trailing => unreachable!("handled above"),
     };
-    let block = {
+    let reveal = {
         let pane_id = window.window.active_pane_id(id);
         let cache = window.window.snapshot_cache.borrow();
-        let cached_block = pane_id
+        pane_id
             .and_then(|pid| cache.get(&pid))
             .filter(|c| c.id == id && c.revision == document.revision().get() && c.policy == policy)
-            .and_then(|c| {
-                c.block_cache.borrow().get(&block_idx).cloned().or_else(|| {
-                    crate::document::block_snapshot_projected(document, &c.viewport, block_idx)
-                        .map(std::sync::Arc::new)
-                })
-            });
-        drop(cache);
-        if let Some(hit) = cached_block {
-            hit
-        } else {
-            let reveal = crate::document::effective_reveal_ranges(
-                pane,
-                policy,
-                window.window.pointer_reveal_frozen.as_deref(),
-            );
-            let vp =
-                ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
-            std::sync::Arc::new(crate::document::block_snapshot_projected(
-                document, &vp, block_idx,
-            )?)
-        }
-    };
+            .map(|c| c.reveal.clone())
+    }
+    .unwrap_or_else(|| {
+        crate::document::effective_reveal_ranges(
+            pane,
+            policy,
+            window.window.pointer_reveal_frozen.as_deref(),
+        )
+    });
+    let block = resolve_rendered_block(
+        window.window,
+        id,
+        document,
+        pane,
+        policy,
+        block_idx,
+        &reveal,
+    )?;
     let leaf = find_matching_leaf(&block, leaf_hit)?;
     let clip = match leaf_hit {
         LeafHit::Indexed { .. } => &leaf.range,
         LeafHit::Range { range, .. } => range,
         LeafHit::Trailing => unreachable!("handled above"),
     };
+    let leaf_revealed = !policy.is_read_only()
+        && crate::document::leaf_touches_reveal(&leaf.range, document.text(), &reveal);
+    let custom_inline_ctx = if matches!(leaf_hit, LeafHit::Indexed { .. })
+        && policy.is_rendered()
+        && !leaf_revealed
+        && crate::custom_syntax::leaf_supports_custom_inline(&leaf.kind)
+    {
+        resolve_custom_inline_context(window.window, id, document, policy)
+    } else {
+        None
+    };
+
     let mut emitted = 0usize;
     let mut last_end: Option<BufferOffset> = None;
     for run in &leaf.runs {
@@ -665,31 +788,54 @@ fn resolve(
         if ov_start >= ov_end {
             continue;
         }
+        if ov_start == run.range.start
+            && ov_end == run.range.end
+            && crate::custom_syntax::run_supports_custom_inline(run.style)
+            && let Some((compiled, protected)) = custom_inline_ctx.as_ref()
+        {
+            let hits = compiled.scan_inline(&run.text, run.range.start.get(), protected);
+            if !hits.is_empty() {
+                let map = crate::custom_syntax::build_custom_inline_run_map(
+                    run.range.start,
+                    &run.text,
+                    emitted,
+                    compiled,
+                    &hits,
+                );
+                if let Some(raw_buf) = map.map_rendered_offset(local) {
+                    return Some(crate::editor_motion::snap_to_nearest_grapheme(
+                        document.text(),
+                        raw_buf,
+                    ));
+                }
+                emitted = map.rendered_range.end;
+                last_end = Some(ov_end);
+                continue;
+            }
+        }
         let len = ov_end.get() - ov_start.get();
         let next = emitted + len;
         if local <= next {
             let delta = (local - emitted).min(len);
-            let mut buf = ov_start.get() + delta;
-            let text_end = document.text().end().get();
-            buf = buf.min(text_end);
-            // Snap defensively to a UTF-8 char boundary inside this run.
-            let slice_off = buf
-                .saturating_sub(run.range.start.get())
-                .min(run.text.len());
-            let mut safe = slice_off;
-            while safe > 0 && !run.text.is_char_boundary(safe) {
-                safe -= 1;
-            }
-            return Some(BufferOffset::new(run.range.start.get() + safe));
+            let buf = (ov_start.get() + delta).min(document.text().end().get());
+            return Some(crate::editor_motion::snap_to_nearest_grapheme(
+                document.text(),
+                BufferOffset::new(buf),
+            ));
         }
         emitted = next;
         last_end = Some(ov_end);
     }
-    Some(last_end.unwrap_or_else(|| leaf.content_range.start.max(clip.start)))
+    let fallback = last_end.unwrap_or_else(|| leaf.content_range.start.max(clip.start));
+    Some(crate::editor_motion::snap_to_nearest_grapheme(
+        document.text(),
+        fallback,
+    ))
 }
 
 /// Finds the link destination covering `hit` in the active document, if any
-/// (projects only the single block containing `hit`).
+/// (projects only the single block containing `hit` using the exact rendered
+/// window identity).
 fn link_target_at(window: &WindowViewMut<'_>, hit: BufferOffset) -> Option<String> {
     let id = window.active_document()?;
     let (document, pane) = window.document_and_pane(id)?;
@@ -700,8 +846,15 @@ fn link_target_at(window: &WindowViewMut<'_>, hit: BufferOffset) -> Option<Strin
         policy,
         window.window.pointer_reveal_frozen.as_deref(),
     );
-    let vp = ViewportProjection::new(document.text(), document.syntax(), policy, &reveal, None);
-    let block = crate::document::block_snapshot_projected(document, &vp, block_idx)?;
+    let block = resolve_rendered_block(
+        window.window,
+        id,
+        document,
+        pane,
+        policy,
+        block_idx,
+        &reveal,
+    )?;
     for leaf in &block.leaves {
         for run in &leaf.runs {
             if hit >= run.range.start
@@ -1436,5 +1589,351 @@ mod tests {
             blocks_rebuilt_on_click <= 2,
             "reveal change must only re-project affected block(s), rebuilt {blocks_rebuilt_on_click}"
         );
+    }
+
+    #[test]
+    fn custom_inline_pointer_click_drag_and_reading_link_map_accurately() {
+        let (temp, mut state) = workspace();
+        let source = concat!(
+            "intro\n\n",
+            "@@x@@ tail\n\n",
+            "@@中文🙂@@ @@tag2@@\r\n尾部\n\n",
+            "@@badge@@ [link](https://example.com/custom)\n"
+        );
+        write(&temp, "custom.md", source);
+        let id = state.open_markdown("custom.md").unwrap();
+
+        for icon in [None, Some("★ ")] {
+            let rule = pica_markdown::CustomInlineRule {
+                id: "at".to_owned(),
+                name: "At".to_owned(),
+                enabled: true,
+                start: Some("@@".to_owned()),
+                end: Some("@@".to_owned()),
+                icon_prefix: icon.map(str::to_owned),
+                ..pica_markdown::CustomInlineRule::default()
+            };
+            state
+                .windows
+                .get_mut(MAIN_WINDOW_KEY)
+                .unwrap()
+                .sub
+                .workspace_custom_syntax = pica_markdown::CustomSyntaxRuleSet {
+                inline: vec![rule],
+                block: Vec::new(),
+            };
+            state
+                .windows
+                .get_mut(MAIN_WINDOW_KEY)
+                .unwrap()
+                .snapshot_cache
+                .borrow_mut()
+                .clear();
+
+            // Place caret in block 0 ("intro") so blocks 2, 4, 6 stay folded in Live mode.
+            state.set_projection(ProjectionPolicy::LiveWysiwyg);
+            state.route(MAIN_WINDOW_KEY, |w| {
+                w.select_buffer_range(BufferOffset::ZERO..BufferOffset::ZERO, false);
+            });
+
+            let icon_len = icon.map_or(0, str::len);
+            // Block containing `@@x@@ tail`: rendered is `"[icon]x tail"`.
+            let line1_src = source.find("@@x@@ tail").unwrap();
+            let tail_src = source.find("tail").unwrap();
+            let x_src = line1_src + "@@".len();
+            let blk1 = state
+                .workspace
+                .document(id)
+                .unwrap()
+                .syntax()
+                .top_level_index_at(BufferOffset::new(line1_src))
+                .unwrap();
+            let hit1 = LeafHit::Indexed {
+                block: blk1,
+                leaf: 0,
+            };
+
+            // Clicking 't' of `tail`: rendered offset = icon_len + "x ".len().
+            let local_t = icon_len + "x ".len();
+            let resolved_t = state
+                .route(MAIN_WINDOW_KEY, |w| resolve(w, &hit1, local_t, &[]))
+                .flatten()
+                .expect("resolve 't' in tail");
+            assert_eq!(
+                resolved_t.get(),
+                tail_src,
+                "clicking 't' in `@@x@@ tail` (icon={icon:?}) must map to {tail_src}, not inside @@x@@"
+            );
+
+            // Clicking 'x': rendered offset = icon_len.
+            let resolved_x = state
+                .route(MAIN_WINDOW_KEY, |w| resolve(w, &hit1, icon_len, &[]))
+                .flatten()
+                .expect("resolve 'x'");
+            assert_eq!(resolved_x.get(), x_src);
+
+            // Clicking inside icon_prefix consumes zero source bytes and maps to `@@` start.
+            if icon_len > 0 {
+                let resolved_icon = state
+                    .route(MAIN_WINDOW_KEY, |w| resolve(w, &hit1, 0, &[]))
+                    .flatten()
+                    .expect("resolve icon");
+                assert_eq!(resolved_icon.get(), line1_src);
+            }
+
+            // Multi-hit + CJK/emoji + CRLF paragraph: `@@中文🙂@@ @@tag2@@\r\n尾部`
+            let multi_src = source.find("@@中文🙂@@").unwrap();
+            let cjk_tail_src = source.find("尾部").unwrap();
+            let blk2 = state
+                .workspace
+                .document(id)
+                .unwrap()
+                .syntax()
+                .top_level_index_at(BufferOffset::new(multi_src))
+                .unwrap();
+            let hit2 = LeafHit::Indexed {
+                block: blk2,
+                leaf: 0,
+            };
+            let rendered_before_tail =
+                icon_len + "中文🙂".len() + 1 + icon_len + "tag2".len() + "\r\n".len();
+            let resolved_cjk = state
+                .route(MAIN_WINDOW_KEY, |w| {
+                    resolve(w, &hit2, rendered_before_tail, &[])
+                })
+                .flatten()
+                .expect("resolve CJK tail after multi-hit CRLF");
+            assert_eq!(resolved_cjk.get(), cjk_tail_src);
+
+            // Reading mode: no caret installed, link target after custom inline still resolves!
+            state.set_projection(ProjectionPolicy::Reading);
+            let link_line_src = source.find("@@badge@@").unwrap();
+            let blk3 = state
+                .workspace
+                .document(id)
+                .unwrap()
+                .syntax()
+                .top_level_index_at(BufferOffset::new(link_line_src))
+                .unwrap();
+            let hit3 = LeafHit::Indexed {
+                block: blk3,
+                leaf: 0,
+            };
+            let local_link = icon_len + "badge ".len() + 1;
+            let resolved_link = state
+                .route(MAIN_WINDOW_KEY, |w| resolve(w, &hit3, local_link, &[]))
+                .flatten()
+                .expect("resolve link in Reading mode");
+            let target = state
+                .route(MAIN_WINDOW_KEY, |w| link_target_at(w, resolved_link))
+                .flatten();
+            assert_eq!(
+                target.as_deref(),
+                Some("https://example.com/custom"),
+                "Reading mode link hit after custom inline must resolve exact URL (icon={icon:?})"
+            );
+
+            // RawSource mode preserves raw 1:1 source bytes (delimiters remain visible).
+            state.set_projection(ProjectionPolicy::RawSource);
+            let raw_t = state
+                .route(MAIN_WINDOW_KEY, |w| resolve(w, &hit1, "@@x@@ ".len(), &[]))
+                .flatten()
+                .expect("resolve RawSource 't'");
+            assert_eq!(raw_t.get(), tail_src);
+        }
+    }
+
+    #[test]
+    fn oversized_block_pointer_resolves_active_tail_and_middle_windows_across_modes() {
+        // 1. Non-virtualized single oversized paragraph (>64 KiB) with CJK & emoji markers.
+        let mut body = String::from("HEAD_START_中文🙂 ");
+        while body.len() < 36 * 1024 {
+            body.push_str("alpha beta gamma delta ");
+        }
+        let mid_marker_pos = body.len();
+        body.push_str("MID_MARKER_中间🙂 ");
+        while body.len() < 74 * 1024 {
+            body.push_str("epsilon zeta eta theta ");
+        }
+        let tail_marker_pos = body.len();
+        body.push_str("TAIL_MARKER_末尾🙂");
+        assert!(body.len() > crate::document::OVERSIZED_BLOCK_BYTES);
+
+        for policy in [
+            ProjectionPolicy::LiveWysiwyg,
+            ProjectionPolicy::RawSource,
+            ProjectionPolicy::Reading,
+        ] {
+            let (temp, mut state) = workspace();
+            write(&temp, "huge.md", &body);
+            let _id = state.open_markdown("huge.md").unwrap();
+            state.set_projection(policy);
+            let mut rt = runtime(state);
+
+            for (label, target_caret, expected_marker, expected_src_pos) in [
+                ("start", 0_usize, "HEAD_START_中文🙂", 0_usize),
+                (
+                    "middle",
+                    mid_marker_pos,
+                    "MID_MARKER_中间🙂",
+                    mid_marker_pos,
+                ),
+                ("tail", body.len(), "TAIL_MARKER_末尾🙂", tail_marker_pos),
+            ] {
+                rt.update(|s, _| {
+                    s.route(MAIN_WINDOW_KEY, |w| {
+                        let off = BufferOffset::new(target_caret);
+                        w.select_buffer_range(off..off, false);
+                    });
+                });
+                rt.frame(1.0 / 60.0);
+
+                // The rendered leaf must display the active window around `target_caret`.
+                let rendered_leaf = leaf(&rt, expected_marker);
+                let rendered_text = rendered_leaf.text.as_deref().unwrap();
+                let local_marker = rendered_text.find(expected_marker).unwrap();
+                let hit = LeafHit::Indexed { block: 0, leaf: 0 };
+
+                let resolved = rt
+                    .state
+                    .route(MAIN_WINDOW_KEY, |w| resolve(w, &hit, local_marker, &[]))
+                    .flatten()
+                    .expect("resolve inside oversized window");
+                assert_eq!(
+                    resolved.get(),
+                    expected_src_pos,
+                    "oversized {label} window in {policy:?} must resolve {expected_marker} to {expected_src_pos}, got {}",
+                    resolved.get()
+                );
+            }
+        }
+
+        // 2. Virtualized document (>64 top-level blocks) whose final block is >64 KiB.
+        let mut virt_doc = String::new();
+        for i in 0..70 {
+            virt_doc.push_str(&format!("short paragraph {i}\n\n"));
+        }
+        let oversized_start = virt_doc.len();
+        virt_doc.push_str(&body);
+        let virt_tail_marker = oversized_start + tail_marker_pos;
+
+        let (temp, mut state) = workspace();
+        write(&temp, "virt_huge.md", &virt_doc);
+        let id = state.open_markdown("virt_huge.md").unwrap();
+        state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        let block_count = state
+            .workspace
+            .document(id)
+            .unwrap()
+            .syntax()
+            .top_level_count();
+        assert!(block_count > 64);
+        let oversized_block_idx = state
+            .workspace
+            .document(id)
+            .unwrap()
+            .syntax()
+            .top_level_index_at(BufferOffset::new(virt_tail_marker))
+            .unwrap();
+
+        let mut rt = runtime(state);
+        rt.update(|s, _| {
+            s.route(MAIN_WINDOW_KEY, |w| {
+                let end = BufferOffset::new(virt_doc.len());
+                w.select_buffer_range(end..end, false);
+            });
+        });
+        rt.frame(1.0 / 60.0);
+
+        // Even when the virtualized oversized block is not in `block_cache` (or rendered
+        // via `rendered_oversized`), pointer resolution must use the tail window!
+        let tail_snap = {
+            let doc = rt.state.workspace.document(id).unwrap();
+            let vp = ViewportProjection::new(
+                doc.text(),
+                doc.syntax(),
+                ProjectionPolicy::LiveWysiwyg,
+                &[],
+                None,
+            );
+            crate::document::block_snapshot_projected_for_caret(
+                doc,
+                &vp,
+                oversized_block_idx,
+                Some(doc.text().end()),
+            )
+            .unwrap()
+        };
+        let local_tail = tail_snap.leaves[0]
+            .visible_text()
+            .find("TAIL_MARKER_末尾🙂")
+            .unwrap();
+        let hit = LeafHit::Indexed {
+            block: oversized_block_idx,
+            leaf: 0,
+        };
+        let resolved_virt = rt
+            .state
+            .route(MAIN_WINDOW_KEY, |w| resolve(w, &hit, local_tail, &[]))
+            .flatten()
+            .expect("resolve virtualized oversized tail");
+        assert_eq!(
+            resolved_virt.get(),
+            virt_tail_marker,
+            "virtualized oversized block tail click must resolve to {virt_tail_marker}, not block start"
+        );
+    }
+
+    #[test]
+    fn oversized_giant_combining_grapheme_pointer_never_installs_mid_grapheme_caret() {
+        let mut giant = String::with_capacity(80_010);
+        giant.push('a');
+        for _ in 0..40_000 {
+            giant.push('\u{0301}');
+        }
+        let (temp, mut state) = workspace();
+        write(&temp, "combining.md", &giant);
+        let id = state.open_markdown("combining.md").unwrap();
+        state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        let mut rt = runtime(state);
+
+        // Move caret to end of the giant combining cluster and render frame.
+        rt.update(|s, _| {
+            s.route(MAIN_WINDOW_KEY, |w| {
+                let end = BufferOffset::new(giant.len());
+                w.select_buffer_range(end..end, false);
+            });
+        });
+        rt.frame(1.0 / 60.0);
+
+        let hit = LeafHit::Indexed { block: 0, leaf: 0 };
+        for local in [0_usize, 1, 2, 100, 4096, 8192] {
+            let resolved = rt
+                .state
+                .route(MAIN_WINDOW_KEY, |w| resolve(w, &hit, local, &[]))
+                .flatten()
+                .expect("resolve inside giant combining preview");
+            let doc = rt.state.workspace.document(id).unwrap();
+            assert!(
+                doc.text().is_grapheme_boundary(resolved),
+                "pointer hit at local={local} must snap to a legal grapheme boundary, got {resolved:?}"
+            );
+            assert!(
+                resolved == BufferOffset::ZERO || resolved == doc.text().end(),
+                "single-grapheme document only has boundaries 0 and end, got {resolved:?}"
+            );
+        }
+
+        // Subsequent insert at resolved tail offset must succeed without rejecting or splitting.
+        let resolved_end = rt
+            .state
+            .route(MAIN_WINDOW_KEY, |w| resolve(w, &hit, 8192, &[]))
+            .flatten()
+            .unwrap();
+        rt.state.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(resolved_end..resolved_end, false);
+            w.insert_text("Z");
+        });
+        assert!(rt.state.document_text(id).unwrap().ends_with('Z'));
     }
 }
