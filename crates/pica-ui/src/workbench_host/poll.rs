@@ -1404,6 +1404,31 @@ pub(crate) fn poll_all(
             changed = true;
         }
 
+        // Drain off-thread Local History worker updates (never blocks or calls waker).
+        let history_updates = window.sub.local_history.drain_updates();
+        if !history_updates.is_empty()
+            && window.sub.history_ui.open
+            && let Some(active_id) = window.active_document_id()
+            && let Some(active_rel) = state.workspace.document_path(active_id)
+        {
+            let active_rel_str = active_rel.as_str();
+            for (rel_path, select_id) in &history_updates {
+                if rel_path == active_rel_str {
+                    if let Some(id) = select_id {
+                        window.sub.history_ui.selected_id = Some(*id);
+                    } else if window.sub.history_ui.selected_id.is_none() {
+                        window.sub.history_ui.selected_id = window
+                            .sub
+                            .local_history
+                            .snapshots(active_rel_str)
+                            .first()
+                            .map(|s| s.id);
+                    }
+                }
+            }
+            changed = true;
+        }
+
         // Non-blocking saves, autosave, recovery snapshots.
         let completed_saves = window.sub.save_flow.drain(&mut state.workspace);
         for (doc_id, outcome) in completed_saves {
@@ -1414,6 +1439,38 @@ pub(crate) fn poll_all(
                     window.sub.autosave.clear_failure(doc_id);
                     window.sub.save_errors.remove(&doc_id);
                     window.sub.hidden_conflict_docs.remove(&doc_id);
+                    let path_label = state
+                        .workspace
+                        .document_path(doc_id)
+                        .map_or_else(|| format!("document {doc_id:?}"), |p| p.as_str().to_owned());
+                    window.status = Some(format!("Saved {path_label}"));
+                    if window.notice.is_some() {
+                        let dirty_paths: Vec<String> = window
+                            .pane
+                            .tabs()
+                            .tabs()
+                            .iter()
+                            .copied()
+                            .filter(|&id| {
+                                state
+                                    .workspace
+                                    .document(id)
+                                    .is_some_and(pica_editor::DocumentSession::is_dirty)
+                            })
+                            .map(|id| {
+                                state
+                                    .workspace
+                                    .document_path(id)
+                                    .map_or_else(|| format!("{id:?}"), |p| p.as_str().to_owned())
+                            })
+                            .collect();
+                        window.notice = (!dirty_paths.is_empty()).then(|| {
+                            format!(
+                                "Save unsaved changes in {} before closing this window.",
+                                dirty_paths.join(", ")
+                            )
+                        });
+                    }
                     let flash_until = now + DOC_FLASH_SECS;
                     window.sub.toasts.dismiss_top_center(now, Some(tx));
                     window.sub.doc_flash = Some(DocActionFlash {
@@ -1435,11 +1492,13 @@ pub(crate) fn poll_all(
                     if let Some(rel) = state.workspace.document_path(doc_id).cloned() {
                         window.sub.recovery.discard(state.workspace.root(), &rel);
                         if let Some(doc) = state.workspace.document(doc_id) {
-                            let content = doc.text().to_string();
-                            window.sub.local_history.record(
+                            // O(1) CoW Rope clone handed to the off-thread FIFO history worker:
+                            // zero `to_string()`, zero `chars().count()`, zero JSON on UI thread!
+                            window.sub.local_history.record_rope_async(
                                 rel.as_str(),
-                                &content,
+                                doc.text().clone(),
                                 crate::local_history::HistoryReason::Saved,
+                                false,
                             );
                         }
                     }

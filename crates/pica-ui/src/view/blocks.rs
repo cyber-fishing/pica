@@ -192,18 +192,20 @@ pub(super) fn render_semantic_block(
         }
     }
 
+    let trailing_empty_line =
+        crate::document::has_trailing_empty_line(ctx.document.text(), ctx.policy);
     for (leaf_idx, leaf) in block.leaves.iter().enumerate() {
         let leaf_upper = if leaf_idx + 1 == leaf_count {
             leaf.range.end.max(block.range.end)
         } else {
             leaf.range.end
         };
-        let is_final_leaf = leaf_upper == ctx.document.text().end();
+        let is_final_leaf = leaf_upper == ctx.document.text().end() && !trailing_empty_line;
         let caret_here = !*caret_rendered
             && ctx.caret_buffer >= prev_buf_end
             && (ctx.caret_buffer < leaf_upper || (is_final_leaf && ctx.caret_buffer == leaf_upper));
         let leaf_revealed = !ctx.policy.is_read_only()
-            && (caret_here || range_touches_reveal(&leaf.range, ctx.reveal));
+            && leaf_touches_reveal(&leaf.range, ctx.document.text(), ctx.reveal);
 
         // Collapsible document-bottom Glossary Card for pure `*[Term]: Definition` blocks.
         if is_live
@@ -1832,6 +1834,28 @@ pub(super) fn range_touches_reveal(
             sel.start >= range.start && sel.start <= range.end
         } else {
             sel.start < range.end && sel.end > range.start
+        }
+    })
+}
+
+/// Like [`range_touches_reveal`], but excludes a collapsed caret sitting
+/// strictly at `leaf_range.end` when the leaf terminates with a line ending
+/// (because that offset is on the next line or trailing empty line).
+pub(super) fn leaf_touches_reveal(
+    leaf_range: &Range<BufferOffset>,
+    text: &pica_buffer::Rope,
+    reveal: &[Range<BufferOffset>],
+) -> bool {
+    let ends_with_eol = crate::document::range_ends_with_line_ending(text, leaf_range);
+    reveal.iter().any(|sel| {
+        if sel.is_empty() {
+            if ends_with_eol {
+                sel.start >= leaf_range.start && sel.start < leaf_range.end
+            } else {
+                sel.start >= leaf_range.start && sel.start <= leaf_range.end
+            }
+        } else {
+            sel.start < leaf_range.end && sel.end > leaf_range.start
         }
     })
 }

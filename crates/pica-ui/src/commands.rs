@@ -672,7 +672,7 @@ pub fn execute<S: WindowHost>(
                 return None;
             }
             match command {
-                CommandId::Save => ignore(window.save_active()),
+                CommandId::Save => ignore(window.start_save_active(tx)),
                 CommandId::SourceProjection => {
                     ignore(window.set_projection(ProjectionPolicy::RawSource));
                 }
@@ -1266,6 +1266,24 @@ mod tests {
         );
 
         assert_eq!(execute(&mut state, &mut tx, CommandId::Save), None);
+        // CommandId::Save runs through non-blocking SaveFlow; drain its worker
+        // completion via the real poll path before verifying status and close.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state.windows[crate::state::MAIN_WINDOW_KEY]
+            .sub
+            .save_flow
+            .has_in_flight()
+            && std::time::Instant::now() < deadline
+        {
+            crate::workbench_host::poll_all(
+                &mut state,
+                crate::state::MAIN_WINDOW_KEY,
+                0.0,
+                &mut tx,
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        crate::workbench_host::poll_all(&mut state, crate::state::MAIN_WINDOW_KEY, 0.0, &mut tx);
         assert_eq!(state.status(), Some("Saved note.md"));
         assert_eq!(execute(&mut state, &mut tx, CommandId::CloseTab), None);
         assert!(state.tabs().is_empty());

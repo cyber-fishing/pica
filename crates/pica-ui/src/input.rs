@@ -65,12 +65,16 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
             }
         }
         let clock = tx.clock();
-        state.route(&key, |window| window.touch_caret(clock));
+        state.route(&key, |window| {
+            window.window.clear_pointer_gesture();
+            window.touch_caret(clock);
+        });
         return crate::editor_motion::visual_key_motion(state, up, event.mods.shift, tx);
     }
     let clock = tx.clock();
     state
         .route(&key, |state| {
+            state.window.clear_pointer_gesture();
             let handled = key_window(state, event, tx);
             if handled {
                 state.touch_caret(clock);
@@ -162,7 +166,7 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             'a' => state.select_all(),
             'c' => state.copy_clipboard(tx),
             'x' => state.cut_clipboard(tx),
-            's' => state.save_active().is_ok(),
+            's' => state.start_save_active(tx),
             'z' if event.mods.shift => state.redo(),
             'z' => state.undo(),
             'y' => state.redo(),
@@ -517,6 +521,23 @@ mod tests {
         assert!(runtime.state.is_dirty());
 
         press(&mut runtime, command('s'));
+        // Primary Cmd/Ctrl+S now saves asynchronously via SaveFlow; drain its
+        // worker completion through poll_all.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while runtime.state.windows[crate::state::MAIN_WINDOW_KEY]
+            .sub
+            .save_flow
+            .has_in_flight()
+            && std::time::Instant::now() < deadline
+        {
+            runtime.update(|s, tx| {
+                crate::workbench_host::poll_all(s, crate::state::MAIN_WINDOW_KEY, tx.clock(), tx);
+            });
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        runtime.update(|s, tx| {
+            crate::workbench_host::poll_all(s, crate::state::MAIN_WINDOW_KEY, tx.clock(), tx);
+        });
         assert!(!runtime.state.is_dirty());
         assert_eq!(
             fs::read_to_string(temp.path().join("workspace/note.md")).unwrap(),

@@ -98,12 +98,10 @@ pub(crate) fn document_view(
 
     let body = if let Some((document, pane, pane_id)) = doc_pane {
         let rev = document.revision().get();
-        let reveal: Vec<Range<BufferOffset>> = pane
-            .selections()
-            .iter()
-            .map(|selection| selection.range())
-            .chain(pane.marked_range())
-            .collect();
+        let frozen_reveal = is_focused_pane
+            .then_some(state.window.pointer_reveal_frozen.as_deref())
+            .flatten();
+        let reveal = crate::document::effective_reveal_ranges(pane, projection, frozen_reveal);
         {
             let mut cache_map = state.window.snapshot_cache.borrow_mut();
             let cache_hit = cache_map.get(&pane_id).is_some_and(|c| {
@@ -135,7 +133,48 @@ pub(crate) fn document_view(
                     &reveal,
                     prev_viewport.as_ref(),
                 );
-                let snap = (!is_virtualized).then(|| snapshot(document, pane, projection));
+                let primary_caret = pane.selections().primary().head;
+                let (snap, blocks_rebuilt) = if is_virtualized {
+                    (None, 0)
+                } else if let Some(prev) = prev_entry
+                    && prev.id == id
+                    && prev.revision == rev
+                    && prev.policy == projection
+                    && let Some(prev_snap) = prev.snapshot.as_ref()
+                    && prev_snap.block_count == block_count
+                {
+                    let (updated, count) = crate::document::update_snapshot_for_reveal(
+                        document,
+                        &viewport,
+                        prev_snap,
+                        &prev.reveal,
+                        &reveal,
+                        primary_caret,
+                    );
+                    (Some(updated), count)
+                } else {
+                    let full = crate::document::snapshot_with_viewport(
+                        document,
+                        &viewport,
+                        projection,
+                        primary_caret,
+                    );
+                    let count = full.blocks.len();
+                    (Some(full), count)
+                };
+                if !is_virtualized {
+                    state
+                        .window
+                        .snapshot_rebuild_count
+                        .set(state.window.snapshot_rebuild_count.get().saturating_add(1));
+                    state.window.snapshot_blocks_rebuilt.set(
+                        state
+                            .window
+                            .snapshot_blocks_rebuilt
+                            .get()
+                            .saturating_add(blocks_rebuilt as u64),
+                    );
+                }
                 cache_map.insert(
                     pane_id,
                     CachedSnapshot {
@@ -263,6 +302,7 @@ pub(crate) fn document_view(
                         w.window.media_player_focus_index = None;
                         w.touch_caret(clock);
                     } else {
+                        w.window.clear_pointer_gesture();
                         w.ime_cancel();
                         let files = w.window.settings_panel.applied_settings().files;
                         let dirty_docs: Vec<DocumentId> = w
@@ -287,6 +327,7 @@ pub(crate) fn document_view(
                     }
                 });
             })
+            .on_drag(crate::pointer::drag_lifecycle::<WorkbenchState>)
             .on_key(input::key::<WorkbenchState>);
     }
     let editor = if main_w >= 580.0 {
@@ -1067,8 +1108,21 @@ pub(super) fn trailing_caret_element(
     key_prefix: &str,
     preedit: Option<&str>,
     caret: CaretDisplay,
+    policy: ProjectionPolicy,
     theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
+    source_line_number: Option<usize>,
 ) -> El {
+    let font = if policy.is_rendered() {
+        sheet.paragraph.font
+    } else {
+        theme.source
+    };
+    let text_color = if policy.is_rendered() {
+        sheet.paragraph.color
+    } else {
+        theme.ink
+    };
     let spans = preedit
         .filter(|text| !text.is_empty())
         .map(|text| {
@@ -1079,11 +1133,13 @@ pub(super) fn trailing_caret_element(
             ]
         })
         .unwrap_or_default();
+    let has_caret = matches!(caret, CaretDisplay::Visible { .. });
     let mut el = text(preedit.unwrap_or(""))
-        .key(format!("{key_prefix}document-trailing-caret"))
-        .font(theme.source)
-        .color(theme.ink)
+        .key(format!("{key_prefix}{TRAILING_CARET_KEY}"))
+        .font(font)
+        .color(text_color)
         .w_full()
+        .min_h(font.line_px())
         .wrap_anywhere()
         .spans(spans);
     if let CaretDisplay::Visible {
@@ -1092,8 +1148,31 @@ pub(super) fn trailing_caret_element(
         onscreen,
     } = caret
     {
-        let (slot, bar) = caret_slot(theme, theme.source, blink_on, &live_fill, onscreen);
+        let (slot, bar) = caret_slot(theme, font, blink_on, &live_fill, onscreen);
         el = el.inline(0, slot, bar);
+    }
+    if let Some(line_num) = source_line_number {
+        let gutter_color = if has_caret {
+            theme.ink.alpha(0.82)
+        } else {
+            theme.muted.alpha(0.62)
+        };
+        let gutter = build_line_numbers_column(
+            format!("{key_prefix}source-line-gutter-trailing"),
+            &[line_num.to_string()],
+            font,
+            gutter_color,
+            theme.rule.alpha(0.42),
+            Color::TRANSPARENT,
+            40.0,
+            0.0,
+        );
+        return row()
+            .w_full()
+            .min_w(0.0)
+            .gap(12.0)
+            .child(gutter)
+            .child(col().grow(1.0).min_w(0.0).child(el));
     }
     el
 }
@@ -1126,7 +1205,8 @@ pub(super) fn virtualized_document(
     let is_live = policy.is_rendered();
 
     // Build shared document-level metadata ONCE per frame instead of once per virtual row.
-    let (shared_meta, needs_trailing_caret) = {
+    let trailing_empty_line = crate::document::has_trailing_empty_line(document.text(), policy);
+    let (shared_meta, needs_trailing_caret, caret_on_trailing) = {
         let cache = state.window.snapshot_cache.borrow();
         let cached = cache
             .get(&pane_id)
@@ -1141,19 +1221,25 @@ pub(super) fn virtualized_document(
             policy,
             &cached.reveal,
         ));
-        let trailing = if block_count == 0 {
+        let caret_past_blocks = if policy.is_read_only() {
+            false
+        } else if block_count == 0 {
             true
         } else {
             let last_range = document.syntax().top_level_range(block_count - 1);
             match last_range {
                 Some(r) => {
                     shared.caret_buffer > r.end
-                        || (shared.caret_buffer == r.end && r.end < document.text().end())
+                        || (shared.caret_buffer == r.end
+                            && (r.end < document.text().end() || trailing_empty_line))
                 }
                 None => true,
             }
         };
-        (shared, trailing)
+        let trailing = (!policy.is_read_only() && block_count == 0)
+            || trailing_empty_line
+            || caret_past_blocks;
+        (shared, trailing, caret_past_blocks)
     };
 
     let est_h = shared_meta.sheet.virtual_row_height_estimate();
@@ -1226,7 +1312,7 @@ pub(super) fn virtualized_document(
         .marked_range()
         .as_ref()
         .map_or(pane.selections().primary().head, |range| range.start);
-    let caret_block_idx = if needs_trailing_caret {
+    let caret_block_idx = if caret_on_trailing {
         Some(block_count)
     } else {
         document.syntax().top_level_index_at(caret_buffer)
@@ -1363,16 +1449,29 @@ pub(super) fn virtualized_document(
                         return col().w_full();
                     };
                     if index == block_count {
-                        let caret = CaretDisplay::from_window(is_focused_pane, wv.window, theme);
+                        let caret = if caret_on_trailing {
+                            CaretDisplay::from_window(is_focused_pane, wv.window, theme)
+                        } else {
+                            CaretDisplay::Hidden
+                        };
+                        let source_line_number = (!is_live).then(|| {
+                            wv.document_and_pane_in_slot(pane_slot, id)
+                                .map_or(1, |(doc, _, _)| {
+                                    doc.text().offset_to_point(doc.text().end()).row as usize + 1
+                                })
+                        });
                         return trailing_caret_element(
                             &pfx_build,
-                            if is_focused_pane {
+                            if is_focused_pane && caret_on_trailing {
                                 wv.composition_text()
                             } else {
                                 None
                             },
                             caret,
+                            policy,
                             theme,
+                            &shared_for_build.sheet,
+                            source_line_number,
                         );
                     }
                     let Some((doc, pane, pid)) = wv.document_and_pane_in_slot(pane_slot, id) else {
@@ -1395,10 +1494,17 @@ pub(super) fn virtualized_document(
                             .top_level_range(index - 1)
                             .map_or(BufferOffset::ZERO, |r| r.end)
                     };
+                    let is_final_block = index + 1 == block_count && !trailing_empty_line;
                     let caret_in_block = caret_block_idx == Some(index)
-                        || (shared_for_build.caret_buffer >= prev_buf_end
-                            && shared_for_build.caret_buffer <= top_range.end);
+                        || (!caret_on_trailing
+                            && shared_for_build.caret_buffer >= prev_buf_end
+                            && (shared_for_build.caret_buffer < top_range.end
+                                || (is_final_block
+                                    && shared_for_build.caret_buffer == top_range.end)));
                     let revealed_in_block = range_touches_reveal(&top_range, &cached.reveal);
+                    let selected_in_block = !shared_for_build.selection_buffer.is_empty()
+                        && shared_for_build.selection_buffer.start < top_range.end
+                        && shared_for_build.selection_buffer.end > top_range.start;
                     let table_menu_in_block = wv
                         .window
                         .sub
@@ -1473,6 +1579,7 @@ pub(super) fn virtualized_document(
                         shared_for_build.glossary.glossary_block_at(index).is_some();
                     if caret_in_block
                         || revealed_in_block
+                        || selected_in_block
                         || table_menu_in_block
                         || may_have_media
                         || is_glossary_block
@@ -1625,17 +1732,22 @@ pub(super) fn semantic_document(
 
     let doc_end = document.text().end();
     let is_live = snapshot.policy.is_rendered();
+    let trailing_empty_line =
+        crate::document::has_trailing_empty_line(document.text(), snapshot.policy);
     for block in &snapshot.blocks {
         let block_upper = block
             .leaves
             .last()
             .map_or(block.range.end, |l| l.range.end.max(block.range.end));
-        let is_final_block = block_upper == doc_end;
+        let is_final_block = block_upper == doc_end && !trailing_empty_line;
         let caret_in_block = !caret_rendered
             && shared.caret_buffer >= prev_buf_end
             && (shared.caret_buffer < block_upper
                 || (is_final_block && shared.caret_buffer == block_upper));
         let revealed_in_block = range_touches_reveal(&block.range, reveal);
+        let selected_in_block = !shared.selection_buffer.is_empty()
+            && shared.selection_buffer.start < block.range.end
+            && shared.selection_buffer.end > block.range.start;
         let table_menu_in_block = state
             .window
             .sub
@@ -1653,6 +1765,7 @@ pub(super) fn semantic_document(
 
         let block_el = if caret_in_block
             || revealed_in_block
+            || selected_in_block
             || table_menu_in_block
             || may_have_media
             || is_glossary_block
@@ -1746,12 +1859,23 @@ pub(super) fn semantic_document(
         blocks = blocks.child(block_el);
     }
 
-    if !caret_rendered {
+    if (!snapshot.policy.is_read_only() && !caret_rendered) || trailing_empty_line {
+        let trailing_caret = if !caret_rendered {
+            ctx.caret.clone()
+        } else {
+            CaretDisplay::Hidden
+        };
+        let trailing_preedit = (!caret_rendered).then_some(ctx.preedit).flatten();
+        let source_line_number =
+            (!is_live).then(|| document.text().offset_to_point(doc_end).row as usize + 1);
         blocks = blocks.child(trailing_caret_element(
             key_prefix,
-            ctx.preedit,
-            ctx.caret.clone(),
+            trailing_preedit,
+            trailing_caret,
+            snapshot.policy,
             theme,
+            &ctx.sheet,
+            source_line_number,
         ));
     }
     blocks

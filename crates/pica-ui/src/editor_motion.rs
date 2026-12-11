@@ -167,12 +167,7 @@ pub fn graphemes_from(text: &Rope, from: BufferOffset, to: BufferOffset) -> usiz
 /// `RawSource` this is the identity map.
 #[must_use]
 pub fn projection(document: &DocumentSession, pane: &PaneState) -> DisplayMap {
-    let reveal: Vec<_> = pane
-        .selections()
-        .iter()
-        .map(Selection::range)
-        .chain(pane.marked_range())
-        .collect();
+    let reveal = crate::document::effective_reveal_ranges(pane, pane.projection(), None);
     DisplayMap::build(
         document.text(),
         document.syntax(),
@@ -533,6 +528,8 @@ fn prepare_visual(window: &mut WindowViewMut<'_>, up: bool, extend: bool) -> Vis
         .visual_goal
         .filter(|(_, head)| *head == primary.head)
         .map(|(x, _)| x);
+    let trailing_empty_line =
+        crate::document::has_trailing_empty_line(document.text(), pane.projection());
     let snapshot = crate::document::snapshot(document, pane, pane.projection());
     let mut leaves: Vec<VisualLeaf> = Vec::new();
     for block in &snapshot.blocks {
@@ -542,9 +539,19 @@ fn prepare_visual(window: &mut WindowViewMut<'_>, up: bool, extend: bool) -> Vis
                 display_start: map.to_display(leaf.range.start, Bias::Right).get(),
                 display_end: map.to_display(leaf.range.end, Bias::Right).get(),
                 len: leaf.runs.iter().map(|run| run.text.len()).sum(),
-                last: leaf.range.end == text_end,
+                last: leaf.range.end == text_end && !trailing_empty_line,
             });
         }
+    }
+    if trailing_empty_line || leaves.is_empty() {
+        let end_display = map.to_display(text_end, Bias::Right).get();
+        leaves.push(VisualLeaf {
+            key: crate::view::TRAILING_CARET_KEY.to_owned(),
+            display_start: end_display,
+            display_end: end_display,
+            len: 0,
+            last: true,
+        });
     }
     // Resolve the caret's leaf with the renderer's own rule (`semantic_document`
     // in view.rs): a boundary goes to the following leaf; only the final
@@ -1700,5 +1707,204 @@ mod tests {
             "{head:?} splits a grapheme cluster"
         );
         assert!(text.is_char_boundary(head.get()), "{head:?} is not UTF-8");
+    }
+
+    fn element_rect(runtime: &rune::Runtime<WorkbenchState>, key: &str) -> [f32; 4] {
+        runtime
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("expected presented element {key:?}"))
+            .rect
+    }
+
+    #[test]
+    fn trailing_enter_at_eof_renders_navigable_empty_line_in_live_and_raw_source() {
+        for policy in [
+            pica_editor::ProjectionPolicy::LiveWysiwyg,
+            pica_editor::ProjectionPolicy::RawSource,
+        ] {
+            let (_temp, mut state, id) = workspace("alpha");
+            state.set_projection(policy);
+            let mut runtime = runtime(state);
+            place(&mut runtime, id, "alpha".len());
+
+            let before_leaf = element_rect(&runtime, "leaf-b0-0");
+            assert!(
+                runtime
+                    .elements()
+                    .iter()
+                    .all(|e| e.key.as_deref() != Some(crate::view::TRAILING_CARET_KEY)),
+                "{policy:?}: without a trailing newline there is no trailing empty line"
+            );
+
+            // Press Enter once at the end of `alpha`.
+            press(&mut runtime, plain(rune::Key::Enter));
+            runtime.frame(1.0 / 60.0);
+            runtime.frame(1.0 / 60.0);
+
+            assert_eq!(
+                runtime.state.document_text(id).as_deref(),
+                Some("alpha\n"),
+                "{policy:?}: Rope bytes must remain exact `alpha\\n`"
+            );
+            assert_eq!(primary(&runtime, id).head, offset(6));
+
+            let after_leaf = element_rect(&runtime, "leaf-b0-0");
+            let trailing_rect = element_rect(&runtime, crate::view::TRAILING_CARET_KEY);
+            let caret_rect = element_rect(&runtime, crate::view::EDITOR_CARET);
+            assert!(
+                trailing_rect[3] >= 16.0,
+                "{policy:?}: trailing empty visual line must have non-zero line height: {trailing_rect:?}"
+            );
+            assert!(
+                trailing_rect[1] >= after_leaf[1] + after_leaf[3] - 1.0,
+                "{policy:?}: trailing empty line must sit below `alpha`: leaf={after_leaf:?} trailing={trailing_rect:?}"
+            );
+            assert!(
+                caret_rect[1] >= trailing_rect[1] - 4.0
+                    && caret_rect[1] + caret_rect[3] <= trailing_rect[1] + trailing_rect[3] + 4.0,
+                "{policy:?}: EDITOR_CARET must sit on the new empty line, not on `alpha`: caret={caret_rect:?} trailing={trailing_rect:?} leaf={before_leaf:?}"
+            );
+
+            // Up navigates from the trailing empty line up into `alpha`.
+            press(&mut runtime, plain(rune::Key::Up));
+            assert!(
+                settle(&mut runtime, |rt| primary(rt, id).head.get() < 6),
+                "{policy:?}: Up from trailing empty line must land on `alpha`"
+            );
+            let up_head = primary(&runtime, id).head.get();
+            assert!(up_head <= 5);
+
+            // Down navigates back onto the visible trailing empty line (offset 6).
+            press(&mut runtime, plain(rune::Key::Down));
+            assert!(
+                settle(&mut runtime, |rt| primary(rt, id).head.get() == 6),
+                "{policy:?}: Down from `alpha` must reach the trailing empty line at offset 6"
+            );
+
+            // Left steps to end of `alpha` (5); Right steps back to the empty line (6).
+            press(&mut runtime, plain(rune::Key::Left));
+            runtime.frame(1.0 / 60.0);
+            assert_eq!(primary(&runtime, id).head, offset(5));
+            let caret_on_alpha = element_rect(&runtime, crate::view::EDITOR_CARET);
+            assert!(
+                caret_on_alpha[1] < trailing_rect[1],
+                "{policy:?}: Left must move caret visually back onto `alpha`"
+            );
+
+            press(&mut runtime, plain(rune::Key::Right));
+            runtime.frame(1.0 / 60.0);
+            assert_eq!(primary(&runtime, id).head, offset(6));
+
+            // Clicking the trailing empty line from `alpha` places caret at offset 6.
+            place(&mut runtime, id, 0);
+            let trailing_now = element_rect(&runtime, crate::view::TRAILING_CARET_KEY);
+            let cx = trailing_now[0] + 6.0;
+            let cy = trailing_now[1] + trailing_now[3] * 0.5;
+            runtime.pointer_down(cx, cy);
+            runtime.pointer_up(cx, cy);
+            assert!(
+                settle(&mut runtime, |rt| primary(rt, id).head.get() == 6),
+                "{policy:?}: clicking trailing empty line must land at offset 6, got {:?}",
+                primary(&runtime, id).head
+            );
+        }
+
+        // Read-Only mode stays compact and omits the editable trailing empty line.
+        let (_temp, mut state, _id) = workspace("alpha\n");
+        state.set_projection(pica_editor::ProjectionPolicy::Reading);
+        let runtime = runtime(state);
+        assert!(
+            runtime
+                .elements()
+                .iter()
+                .all(|e| e.key.as_deref() != Some(crate::view::TRAILING_CARET_KEY)),
+            "Read-Only mode must remain compact without an editable trailing line"
+        );
+    }
+
+    #[test]
+    fn trailing_enter_preserves_crlf_cjk_emoji_and_mid_doc_navigation() {
+        // 1. CRLF + CJK + emoji at end-of-document in Live mode.
+        let (_temp, mut state, id) = workspace("第一行\r\n中文🙂");
+        state.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+        let mut rt1 = runtime(state);
+        let before_len = "第一行\r\n中文🙂".len();
+        place(&mut rt1, id, before_len);
+
+        press(&mut rt1, plain(rune::Key::Enter));
+        rt1.frame(1.0 / 60.0);
+        rt1.frame(1.0 / 60.0);
+
+        let expected = "第一行\r\n中文🙂\r\n";
+        assert_eq!(rt1.state.document_text(id).as_deref(), Some(expected));
+        assert_eq!(primary(&rt1, id).head, offset(expected.len()));
+        let trailing_rect = element_rect(&rt1, crate::view::TRAILING_CARET_KEY);
+        let caret_rect = element_rect(&rt1, crate::view::EDITOR_CARET);
+        assert!(
+            caret_rect[1] >= trailing_rect[1] - 4.0,
+            "CRLF CJK/emoji trailing caret must sit on the new empty visual line"
+        );
+
+        // Left hops across CRLF in one step back to after `🙂`, Right returns to EOF.
+        press(&mut rt1, plain(rune::Key::Left));
+        rt1.frame(1.0 / 60.0);
+        assert_eq!(primary(&rt1, id).head, offset(before_len));
+        press(&mut rt1, plain(rune::Key::Right));
+        rt1.frame(1.0 / 60.0);
+        assert_eq!(primary(&rt1, id).head, offset(expected.len()));
+
+        // Up lands on the `中文🙂` line (valid UTF-8 boundary), Down returns to EOF.
+        press(&mut rt1, plain(rune::Key::Up));
+        assert!(settle(&mut rt1, |rt| {
+            primary(rt, id).head.get() < expected.len()
+        }));
+        let text = rt1.state.document_text(id).unwrap();
+        assert!(text.is_char_boundary(primary(&rt1, id).head.get()));
+        press(&mut rt1, plain(rune::Key::Down));
+        assert!(settle(&mut rt1, |rt| {
+            primary(rt, id).head.get() == expected.len()
+        }));
+
+        // 2. Mid-document Enter on `前🙂\r\n后` -> `前🙂\r\n\r\n后` (CRLF + CJK/emoji).
+        let (_temp2, mut state2, id2) = workspace("前🙂\r\n后");
+        state2.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+        let mut rt2 = runtime(state2);
+        let end_first = "前🙂".len();
+        place(&mut rt2, id2, end_first);
+        press(&mut rt2, plain(rune::Key::Enter));
+        rt2.frame(1.0 / 60.0);
+        rt2.frame(1.0 / 60.0);
+
+        let mid_expected = "前🙂\r\n\r\n后";
+        assert_eq!(rt2.state.document_text(id2).as_deref(), Some(mid_expected));
+        let blank_off = "前🙂\r\n".len();
+        assert_eq!(primary(&rt2, id2).head, offset(blank_off));
+        let top_rect = element_rect(&rt2, "leaf-b0-0");
+        let blank_rect = element_rect(&rt2, "leaf-b1-0");
+        let bot_rect = element_rect(&rt2, "leaf-b2-0");
+        let mid_caret = element_rect(&rt2, crate::view::EDITOR_CARET);
+        assert!(
+            blank_rect[3] >= 16.0
+                && blank_rect[1] >= top_rect[1] + top_rect[3] - 1.0
+                && bot_rect[1] >= blank_rect[1] + blank_rect[3] - 1.0,
+            "mid-doc blank line must lie strictly between top and bottom paragraphs: top={top_rect:?} blank={blank_rect:?} bot={bot_rect:?}"
+        );
+        assert!(
+            mid_caret[1] >= blank_rect[1] - 4.0
+                && mid_caret[1] + mid_caret[3] <= blank_rect[1] + blank_rect[3] + 4.0,
+            "mid-doc caret must sit inside the visible blank line: caret={mid_caret:?} blank={blank_rect:?}"
+        );
+
+        // Up from blank line lands on `前🙂`, Down returns to blank line, Down again lands on `后`.
+        press(&mut rt2, plain(rune::Key::Up));
+        assert!(settle(&mut rt2, |rt| primary(rt, id2).head.get() < blank_off));
+        press(&mut rt2, plain(rune::Key::Down));
+        assert!(settle(&mut rt2, |rt| primary(rt, id2).head.get() == blank_off));
+        press(&mut rt2, plain(rune::Key::Down));
+        assert!(settle(&mut rt2, |rt| primary(rt, id2).head.get() > blank_off));
+        press(&mut rt2, plain(rune::Key::Up));
+        assert!(settle(&mut rt2, |rt| primary(rt, id2).head.get() == blank_off));
     }
 }
