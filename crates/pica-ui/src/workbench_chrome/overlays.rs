@@ -285,6 +285,7 @@ pub(crate) fn mount_overlays(
     // 10. Diagnostic QuickFix Popover (`markdown_checks` plugin)
     if plugins.enabled(plugin_ids::MARKDOWN_CHECKS)
         && let Some(popover) = &window.sub.quickfix_popover
+        && window.sub.problems.active_doc_id() == Some(popover.doc_id)
         && let Some(row) = window
             .sub
             .problems
@@ -292,6 +293,13 @@ pub(crate) fn mount_overlays(
             .get(popover.diagnostic_index)
     {
         let diag_idx = popover.diagnostic_index;
+        let target_doc_id = popover.doc_id;
+        let target_pane_id = popover.pane_id;
+        let target_read_only = state
+            .workspace
+            .document(target_doc_id)
+            .and_then(|doc| doc.pane(target_pane_id))
+            .is_none_or(|pane| pane.projection().is_read_only());
         let anchor_key = popover.anchor_key.clone();
         let k_apply = window_key.to_owned();
         let k_close = window_key.to_owned();
@@ -300,13 +308,17 @@ pub(crate) fn mount_overlays(
         >(
             &anchor_key,
             &row.diagnostic,
+            target_read_only,
             theme,
             move |s, fix_index, tx| {
-                let res = s.windows.get_mut(&k_apply).map(|w| {
-                    w.sub
-                        .problems
-                        .apply_active_quickfix_in(&mut s.workspace, diag_idx, fix_index)
-                });
+                let res = apply_editor_quickfix_popover(
+                    s,
+                    &k_apply,
+                    target_doc_id,
+                    target_pane_id,
+                    diag_idx,
+                    fix_index,
+                );
                 if let Some(Err(err)) = res
                     && let Some(w) = s.windows.get_mut(&k_apply)
                 {
@@ -1601,4 +1613,31 @@ fn save_glossary_term_to_vault(
             }
         }
     }
+}
+
+/// Applies one editor QuickFix popover action against its recorded `(doc_id, pane_id)`,
+/// enforcing read-only validation and routing unified post-commit mutation notification.
+pub(crate) fn apply_editor_quickfix_popover(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: pica_workspace::DocumentId,
+    pane_id: pica_editor::PaneId,
+    diag_idx: usize,
+    fix_index: usize,
+) -> Option<
+    Result<(pica_buffer::Revision, pica_buffer::BufferOffset), crate::problems::QuickFixError>,
+> {
+    let res = state.windows.get_mut(window_key).map(|w| {
+        w.sub.problems.apply_active_quickfix_in_pane(
+            &mut state.workspace,
+            doc_id,
+            pane_id,
+            diag_idx,
+            fix_index,
+        )
+    });
+    if matches!(res, Some(Ok(_))) {
+        state.notify_document_mutated(window_key, doc_id);
+    }
+    res
 }

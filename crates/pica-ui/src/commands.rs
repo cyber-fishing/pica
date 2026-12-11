@@ -42,6 +42,8 @@ pub const NO_WORKSPACE_REASON: &str = "Open a workspace folder first.";
 pub const WORKSPACE_ONLY_REASON: &str = "Available only in Workspace mode.";
 /// Why Markdown-specific commands are unavailable on plain-text/code tabs.
 pub const MARKDOWN_ONLY_REASON: &str = "Available only on Markdown documents.";
+/// Why mutating commands are unavailable while the active pane is read-only.
+pub const READ_ONLY_REASON: &str = "Not available in read-only mode.";
 
 /// A stable command identity; IDs never change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -581,9 +583,9 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
     let is_markdown = active_id
         .and_then(|id| state.document_path(id))
         .is_none_or(pica_workspace::WorkspacePath::is_markdown);
-    let document = active_id
-        .and_then(|id| state.document_and_pane(id))
-        .map(|(document, _)| document);
+    let doc_and_pane = active_id.and_then(|id| state.document_and_pane(id));
+    let is_read_only = doc_and_pane.is_some_and(|(_, pane)| pane.projection().is_read_only());
+    let document = doc_and_pane.map(|(document, _)| document);
     let Some(document) = document else {
         return match command {
             CommandId::NewWindow
@@ -642,6 +644,9 @@ pub fn availability(state: &impl WorkbenchRead, command: CommandId) -> Result<()
         )
     {
         return Err(MARKDOWN_ONLY_REASON);
+    }
+    if is_read_only && matches!(command, CommandId::InsertMedia) {
+        return Err(READ_ONLY_REASON);
     }
     match command {
         CommandId::Undo if !document.can_undo() => Err(NOTHING_TO_UNDO_REASON),
@@ -1038,6 +1043,7 @@ fn localized_reason(reason: &'static str) -> String {
         NO_WORKSPACE_REASON => crate::i18n::tr("command_palette.reason_no_workspace"),
         WORKSPACE_ONLY_REASON => crate::i18n::tr("command_palette.reason_workspace_only"),
         MARKDOWN_ONLY_REASON => crate::i18n::tr("command_palette.reason_markdown_only"),
+        READ_ONLY_REASON => crate::i18n::tr("command_palette.reason_read_only"),
         other => other.to_owned(),
     }
 }

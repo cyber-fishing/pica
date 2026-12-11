@@ -8,7 +8,7 @@
 //! `pica-buffer::Rope` / `DocumentSession`.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 use std::time::Duration;
@@ -133,6 +133,9 @@ pub(crate) enum QuickFixError {
     /// The current CST no longer has this diagnostic or action.
     #[error("the diagnostic or QuickFix is no longer available")]
     ActionUnavailable,
+    /// The initiating pane is in read-only mode.
+    #[error("cannot apply QuickFix while in read-only mode")]
+    ReadOnly,
     /// The lint fixes overlap and cannot form one atomic transaction.
     #[error(transparent)]
     Lint(#[from] LintFixError),
@@ -219,7 +222,11 @@ pub(crate) enum ProblemsAction {
         range: Range<BufferOffset>,
     },
     /// A QuickFix or safe batch fix mutated `path`; refresh open views/tabs.
-    AppliedFix { path: String },
+    AppliedFix {
+        path: String,
+        /// Open document identity mutated in memory, or `None` for disk-only files.
+        document: Option<DocumentId>,
+    },
     /// Informational or error notice for the workbench status/toast host.
     Notice(String),
 }
@@ -312,6 +319,9 @@ fn prepare_quickfix(
         .iter()
         .find(|a| a.kind == requested.kind)
         .ok_or(QuickFixError::ActionUnavailable)?;
+    if action.edits.is_empty() {
+        return Err(QuickFixError::ActionUnavailable);
+    }
     Ok(PreparedFix {
         transaction: Transaction::new(action.edits.clone()),
         revision: current,
@@ -680,6 +690,12 @@ impl ProblemsState {
         &self.active_rows
     }
 
+    /// Document identity that owns [`Self::active_rows`].
+    #[must_use]
+    pub(crate) fn active_doc_id(&self) -> Option<DocumentId> {
+        self.active_doc
+    }
+
     /// Cached latest workspace diagnostic report.
     #[must_use]
     pub(crate) fn workspace_report(&self) -> Option<&WorkspaceDiagnosticReport> {
@@ -943,7 +959,44 @@ impl ProblemsState {
         })
     }
 
+    /// Applies one revision-guarded QuickFix to the focused document in `workspace`,
+    /// verifying that the originating `(doc_id, pane_id)` is still open and editable.
+    pub(crate) fn apply_active_quickfix_in_pane(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        doc_id: DocumentId,
+        pane_id: pica_editor::PaneId,
+        row_index: usize,
+        action_index: usize,
+    ) -> Result<(Revision, BufferOffset), QuickFixError> {
+        if self.active_doc != Some(doc_id) {
+            return Err(QuickFixError::NoDocument);
+        }
+        let lint = workspace.lint_config().clone();
+        let document = workspace
+            .document_mut(doc_id)
+            .ok_or(QuickFixError::NoDocument)?;
+        let pane = document
+            .pane(pane_id)
+            .ok_or(QuickFixError::ActionUnavailable)?;
+        if pane.projection().is_read_only() {
+            let err = QuickFixError::ReadOnly;
+            self.error = Some(err.to_string());
+            return Err(err);
+        }
+        let result = self.apply_active_quickfix_with_pane(
+            document,
+            Some(pane_id),
+            &lint,
+            row_index,
+            action_index,
+        );
+        self.recompute_active(workspace);
+        result
+    }
+
     /// Applies one revision-guarded QuickFix to the focused document in `workspace`.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn apply_active_quickfix_in(
         &mut self,
         workspace: &mut WorkspaceSession,
@@ -955,13 +1008,15 @@ impl ProblemsState {
         let document = workspace
             .document_mut(doc_id)
             .ok_or(QuickFixError::NoDocument)?;
-        let result = self.apply_active_quickfix(document, &lint, row_index, action_index);
+        let result =
+            self.apply_active_quickfix_with_pane(document, None, &lint, row_index, action_index);
         self.recompute_active(workspace);
         result
     }
 
     /// Applies one revision-guarded QuickFix directly to `document`.
     /// Rejects with [`QuickFixError::Stale`] if `document.revision()` moved.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn apply_active_quickfix(
         &mut self,
         document: &mut DocumentSession,
@@ -969,8 +1024,27 @@ impl ProblemsState {
         row_index: usize,
         action_index: usize,
     ) -> Result<(Revision, BufferOffset), QuickFixError> {
+        self.apply_active_quickfix_with_pane(document, None, lint_config, row_index, action_index)
+    }
+
+    fn apply_active_quickfix_with_pane(
+        &mut self,
+        document: &mut DocumentSession,
+        pane_id: Option<pica_editor::PaneId>,
+        lint_config: &LintConfig,
+        row_index: usize,
+        action_index: usize,
+    ) -> Result<(Revision, BufferOffset), QuickFixError> {
         if !self.enabled {
             return Err(QuickFixError::ActionUnavailable);
+        }
+        if let Some(pid) = pane_id {
+            let pane = document.pane(pid).ok_or(QuickFixError::ActionUnavailable)?;
+            if pane.projection().is_read_only() {
+                let err = QuickFixError::ReadOnly;
+                self.error = Some(err.to_string());
+                return Err(err);
+            }
         }
         let row = self
             .active_rows
@@ -989,7 +1063,7 @@ impl ProblemsState {
             .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
         let committed = document
             .commit(
-                None,
+                pane_id,
                 &tx,
                 Some(prepared.revision),
                 crate::state::monotonic_now_timestamp(),
@@ -1047,6 +1121,26 @@ impl ProblemsState {
         Option<Result<WorkspaceFixOutcome, WorkspaceFixError>>,
         Vec<ProblemsAction>,
     ) {
+        self.apply_workspace_quickfix_with_read_only(
+            file_index,
+            diagnostic_index,
+            action_index,
+            workspace,
+            &BTreeSet::new(),
+        )
+    }
+
+    fn apply_workspace_quickfix_with_read_only(
+        &mut self,
+        file_index: usize,
+        diagnostic_index: usize,
+        action_index: usize,
+        workspace: &mut WorkspaceSession,
+        read_only_docs: &BTreeSet<DocumentId>,
+    ) -> (
+        Option<Result<WorkspaceFixOutcome, WorkspaceFixError>>,
+        Vec<ProblemsAction>,
+    ) {
         if !self.enabled {
             return (None, Vec::new());
         }
@@ -1065,6 +1159,18 @@ impl ProblemsState {
             return (None, Vec::new());
         };
         let path = file.path.clone();
+        let open_id = file.document.or_else(|| workspace.find_open(&path));
+        if open_id.is_some_and(|id| read_only_docs.contains(&id)) {
+            let reason = tr("problems.quickfix_read_only");
+            let msg = format!("{}: {reason}", path.as_str());
+            self.error = Some(msg.clone());
+            self.last_fix = Some(WorkspaceFixNotice {
+                changed: 0,
+                failed: 1,
+                failures: vec![(path, reason)],
+            });
+            return (None, vec![ProblemsAction::Notice(msg)]);
+        }
         let result = workspace.apply_workspace_quickfix(&file, &diagnostic, action_kind);
         self.last_fix = Some(WorkspaceFixNotice::one(&path, &result));
         let mut actions = Vec::new();
@@ -1073,6 +1179,7 @@ impl ProblemsState {
                 self.error = None;
                 actions.push(ProblemsAction::AppliedFix {
                     path: path.as_str().to_owned(),
+                    document: outcome.document,
                 });
                 actions.push(ProblemsAction::RevealRange {
                     path: path.as_str().to_owned(),
@@ -1099,6 +1206,18 @@ impl ProblemsState {
         Option<Result<WorkspaceFixOutcome, WorkspaceFixError>>,
         Vec<ProblemsAction>,
     ) {
+        self.apply_workspace_file_fixes_with_read_only(file_index, workspace, &BTreeSet::new())
+    }
+
+    fn apply_workspace_file_fixes_with_read_only(
+        &mut self,
+        file_index: usize,
+        workspace: &mut WorkspaceSession,
+        read_only_docs: &BTreeSet<DocumentId>,
+    ) -> (
+        Option<Result<WorkspaceFixOutcome, WorkspaceFixError>>,
+        Vec<ProblemsAction>,
+    ) {
         if !self.enabled {
             return (None, Vec::new());
         }
@@ -1111,14 +1230,27 @@ impl ProblemsState {
             return (None, Vec::new());
         };
         let path = file.path.clone();
+        let open_id = file.document.or_else(|| workspace.find_open(&path));
+        if open_id.is_some_and(|id| read_only_docs.contains(&id)) {
+            let reason = tr("problems.quickfix_read_only");
+            let msg = format!("{}: {reason}", path.as_str());
+            self.error = Some(msg.clone());
+            self.last_fix = Some(WorkspaceFixNotice {
+                changed: 0,
+                failed: 1,
+                failures: vec![(path, reason)],
+            });
+            return (None, vec![ProblemsAction::Notice(msg)]);
+        }
         let result = workspace.apply_safe_workspace_fixes(&file);
         self.last_fix = Some(WorkspaceFixNotice::one(&path, &result));
         let mut actions = Vec::new();
         match &result {
-            Ok(_) => {
+            Ok(outcome) => {
                 self.error = None;
                 actions.push(ProblemsAction::AppliedFix {
                     path: path.as_str().to_owned(),
+                    document: outcome.document,
                 });
             }
             Err(error) => {
@@ -1137,6 +1269,14 @@ impl ProblemsState {
         &mut self,
         workspace: &mut WorkspaceSession,
     ) -> (WorkspaceFixReport, Vec<ProblemsAction>) {
+        self.apply_all_safe_fixes_with_read_only(workspace, &BTreeSet::new())
+    }
+
+    fn apply_all_safe_fixes_with_read_only(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        read_only_docs: &BTreeSet<DocumentId>,
+    ) -> (WorkspaceFixReport, Vec<ProblemsAction>) {
         if !self.enabled {
             return (WorkspaceFixReport::default(), Vec::new());
         }
@@ -1145,17 +1285,39 @@ impl ProblemsState {
             .as_ref()
             .map(|r| r.files.clone())
             .unwrap_or_default();
-        let report = workspace.apply_safe_workspace_fixes_report(&files);
-        let notice = WorkspaceFixNotice::from_report(&report);
+        let mut editable_files = Vec::with_capacity(files.len());
+        let mut skipped_read_only = Vec::new();
+        for file in files {
+            let open_id = file.document.or_else(|| workspace.find_open(&file.path));
+            if open_id.is_some_and(|id| read_only_docs.contains(&id)) {
+                if safe_workspace_fix_edits(&file.diagnostics).is_ok() {
+                    skipped_read_only.push(file.path);
+                }
+            } else {
+                editable_files.push(file);
+            }
+        }
+        let report = workspace.apply_safe_workspace_fixes_report(&editable_files);
+        let mut notice = WorkspaceFixNotice::from_report(&report);
+        let ro_reason = tr("problems.quickfix_read_only");
+        for path in skipped_read_only {
+            notice.failed += 1;
+            notice.failures.push((path, ro_reason.clone()));
+        }
         let mut actions: Vec<ProblemsAction> = report
             .files
             .iter()
-            .filter(|f| f.result.is_ok())
-            .map(|f| ProblemsAction::AppliedFix {
-                path: f.path.as_str().to_owned(),
+            .filter_map(|f| {
+                f.result
+                    .as_ref()
+                    .ok()
+                    .map(|outcome| ProblemsAction::AppliedFix {
+                        path: f.path.as_str().to_owned(),
+                        document: outcome.document,
+                    })
             })
             .collect();
-        if !report.files.is_empty() {
+        if !report.files.is_empty() || notice.failed > 0 {
             actions.push(ProblemsAction::Notice(notice.summary_text()));
             self.error = notice
                 .failures
@@ -1169,10 +1331,22 @@ impl ProblemsState {
     }
 
     /// Executes a UI [`ProblemsCommand`] and returns any resulting host [`ProblemsAction`]s.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn handle_command(
         &mut self,
         command: ProblemsCommand,
         workspace: &mut WorkspaceSession,
+    ) -> Vec<ProblemsAction> {
+        self.handle_command_with_read_only(command, workspace, &BTreeSet::new())
+    }
+
+    /// Executes a UI [`ProblemsCommand`] while refusing QuickFix mutations on any open
+    /// document currently locked in read-only mode (`read_only_docs`).
+    pub(crate) fn handle_command_with_read_only(
+        &mut self,
+        command: ProblemsCommand,
+        workspace: &mut WorkspaceSession,
+        read_only_docs: &BTreeSet<DocumentId>,
     ) -> Vec<ProblemsAction> {
         match command {
             ProblemsCommand::SetFilter(filter) => {
@@ -1206,13 +1380,27 @@ impl ProblemsState {
                 diagnostic_index,
                 action_index,
             } => {
-                self.apply_workspace_quickfix(file_index, diagnostic_index, action_index, workspace)
-                    .1
+                self.apply_workspace_quickfix_with_read_only(
+                    file_index,
+                    diagnostic_index,
+                    action_index,
+                    workspace,
+                    read_only_docs,
+                )
+                .1
             }
             ProblemsCommand::ApplyFileSafeFixes { file_index } => {
-                self.apply_workspace_file_fixes(file_index, workspace).1
+                self.apply_workspace_file_fixes_with_read_only(
+                    file_index,
+                    workspace,
+                    read_only_docs,
+                )
+                .1
             }
-            ProblemsCommand::ApplyAllSafeFixes => self.apply_all_safe_fixes(workspace).1,
+            ProblemsCommand::ApplyAllSafeFixes => {
+                self.apply_all_safe_fixes_with_read_only(workspace, read_only_docs)
+                    .1
+            }
             ProblemsCommand::DismissFixNotice => {
                 self.dismiss_fix_notice();
                 Vec::new()
@@ -2182,16 +2370,16 @@ mod tests {
         assert_eq!(notice.failed, 1);
         assert_eq!(notice.failures.len(), 1);
         assert_eq!(notice.failures[0].0.as_str(), "stale.md");
-        assert!(
-            actions
-                .iter()
-                .any(|a| matches!(a, ProblemsAction::AppliedFix { path } if path == "open.md"))
-        );
-        assert!(
-            actions
-                .iter()
-                .any(|a| matches!(a, ProblemsAction::AppliedFix { path } if path == "disk.md"))
-        );
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            ProblemsAction::AppliedFix { path, document }
+                if path == "open.md" && *document == Some(open_id)
+        )));
+        assert!(actions.iter().any(|a| matches!(
+            a,
+            ProblemsAction::AppliedFix { path, document }
+                if path == "disk.md" && document.is_none()
+        )));
         assert!(
             actions
                 .iter()
@@ -2328,6 +2516,140 @@ mod tests {
         rt.frame(0.016);
         assert!(
             matches!(rt.state.actions.first(), Some(ProblemsAction::RevealRange { path, .. }) if path == "a.md")
+        );
+    }
+
+    #[test]
+    fn issue_443_pane_scoped_quickfix_blocks_reading_pane_even_with_live_sibling() {
+        let dir = tempfile::tempdir().expect("dir");
+        let source = "# 标题 🙂\r\n\r\n```rust\r\nfn main() {}\r\n";
+        fs::write(dir.path().join("fence.md"), source).expect("write");
+        let mut ws = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("open");
+        let path = ws.resolve("fence.md").expect("resolve");
+        let doc_id = ws.open_document(&path).expect("open doc");
+
+        let (live_pane, reading_pane) = {
+            let doc = ws.document_mut(doc_id).expect("doc");
+            let p_live = doc.attach_pane();
+            doc.pane_mut(p_live)
+                .expect("live pane")
+                .set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+            let p_read = doc.attach_pane();
+            doc.pane_mut(p_read)
+                .expect("reading pane")
+                .set_projection(pica_editor::ProjectionPolicy::Reading);
+            (p_live, p_read)
+        };
+
+        let mut problems = ProblemsState::new();
+        problems.set_active_document(Some(doc_id), &ws);
+        assert!(
+            !problems.active_rows().is_empty(),
+            "unclosed fence must produce a fixable diagnostic"
+        );
+
+        let before_rev = ws.document(doc_id).expect("doc").revision();
+        let err = problems.apply_active_quickfix_in_pane(&mut ws, doc_id, reading_pane, 0, 0);
+        assert_eq!(err, Err(QuickFixError::ReadOnly));
+        let doc = ws.document(doc_id).expect("doc");
+        assert_eq!(doc.text().to_string(), source);
+        assert_eq!(doc.revision(), before_rev);
+        assert!(!doc.can_undo());
+
+        // Same QuickFix succeeds from the editable Live sibling pane.
+        let (after_rev, _) = problems
+            .apply_active_quickfix_in_pane(&mut ws, doc_id, live_pane, 0, 0)
+            .expect("live pane quickfix");
+        assert_ne!(after_rev, before_rev);
+        assert!(
+            ws.document(doc_id)
+                .expect("doc")
+                .text()
+                .to_string()
+                .contains("```\r\n")
+        );
+        assert!(ws.document(doc_id).expect("doc").can_undo());
+    }
+
+    #[test]
+    fn issue_443_workspace_problems_command_skips_read_only_open_doc() {
+        let dir = tempfile::tempdir().expect("dir");
+        let open_src = "| 名 🙂 | B |\n| --- | --- |\n| 值 |\n";
+        let disk_src = "| 甲 | 乙 |\n| --- | --- |\n| 1 |\n";
+        fs::write(dir.path().join("open.md"), open_src).expect("write open");
+        fs::write(dir.path().join("disk.md"), disk_src).expect("write disk");
+
+        let mut ws = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("open");
+        let open_path = ws.resolve("open.md").expect("resolve");
+        let open_id = ws.open_document(&open_path).expect("open doc");
+        let open_rev = ws.document(open_id).expect("doc").revision();
+
+        let mut problems = ProblemsState::new();
+        problems.scan_workspace(&ws);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while problems.workspace_report().is_none() && std::time::Instant::now() < deadline {
+            problems.poll(&ws);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let open_file_idx = problems
+            .workspace_report()
+            .expect("report")
+            .files
+            .iter()
+            .position(|f| f.path.as_str() == "open.md")
+            .expect("open.md index");
+        let locked: BTreeSet<DocumentId> = [open_id].into_iter().collect();
+
+        // Single QuickFix against read-only open doc is refused.
+        let actions = problems.handle_command_with_read_only(
+            ProblemsCommand::ApplyQuickFix {
+                file_index: open_file_idx,
+                diagnostic_index: 0,
+                action_index: 0,
+            },
+            &mut ws,
+            &locked,
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|a| matches!(a, ProblemsAction::AppliedFix { .. }))
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, ProblemsAction::Notice(_)))
+        );
+        assert_eq!(
+            ws.document(open_id).expect("doc").text().to_string(),
+            open_src
+        );
+        assert_eq!(ws.document(open_id).expect("doc").revision(), open_rev);
+        assert!(!ws.document(open_id).expect("doc").can_undo());
+
+        // ApplyAllSafeFixes skips read-only open.md while still fixing closed disk.md.
+        let batch_actions = problems.handle_command_with_read_only(
+            ProblemsCommand::ApplyAllSafeFixes,
+            &mut ws,
+            &locked,
+        );
+        assert!(batch_actions.iter().any(|a| matches!(
+            a,
+            ProblemsAction::AppliedFix { path, document } if path == "disk.md" && document.is_none()
+        )));
+        assert!(!batch_actions.iter().any(|a| matches!(
+            a,
+            ProblemsAction::AppliedFix { path, .. } if path == "open.md"
+        )));
+        assert_eq!(
+            ws.document(open_id).expect("doc").text().to_string(),
+            open_src
+        );
+        assert_eq!(ws.document(open_id).expect("doc").revision(), open_rev);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("disk.md")).expect("disk"),
+            "| 甲 | 乙 |\n| --- | --- |\n| 1 | |\n"
         );
     }
 }

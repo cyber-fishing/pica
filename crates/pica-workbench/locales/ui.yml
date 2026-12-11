@@ -824,6 +824,9 @@ problems:
   fix_summary:
     en: "Fix result: %{changed} files changed, %{failed} failed"
     zh-CN: "修复结果：%{changed} 个文件已更改，%{failed} 个失败"
+  quickfix_read_only:
+    en: "Read-only mode: switch to Live or Source to apply QuickFix."
+    zh-CN: "只读模式：切换到实时预览或源码模式以应用快速修复。"
 
 review:
   recent_decisions:
@@ -3175,6 +3178,9 @@ command_palette:
   reason_markdown_only:
     en: "Available only on Markdown documents."
     zh-CN: "此操作仅适用于 Markdown 文档。"
+  reason_read_only:
+    en: "Not available in read-only mode."
+    zh-CN: "只读模式下不可用。"
 
 pdf_find:
   searching:

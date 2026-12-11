@@ -67,6 +67,8 @@ mod leaves;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use self::blocks::commit_image_width_resize;
 use self::blocks::range_touches_reveal;
 use self::chrome_tabs::{fast_hash_bytes, surface_tab_view, tab_view};
 use self::launcher::welcome_window_view;
@@ -592,6 +594,7 @@ struct BlockRenderCtx<'a> {
     state: &'a WindowView<'a>,
     window_key: &'a str,
     id: DocumentId,
+    pane_id: pica_editor::PaneId,
     document: &'a pica_editor::DocumentSession,
     pane: &'a pica_editor::PaneState,
     policy: ProjectionPolicy,
@@ -993,6 +996,7 @@ impl<'a> BlockRenderCtx<'a> {
         state: &'a WindowView<'a>,
         window_key: &'a str,
         id: DocumentId,
+        pane_id: pica_editor::PaneId,
         document: &'a pica_editor::DocumentSession,
         pane: &'a pica_editor::PaneState,
         is_focused_pane: bool,
@@ -1029,6 +1033,7 @@ impl<'a> BlockRenderCtx<'a> {
             state,
             window_key,
             id,
+            pane_id,
             document,
             pane,
             policy,

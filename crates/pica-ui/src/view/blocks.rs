@@ -876,6 +876,7 @@ pub(super) fn render_semantic_block(
                 ctx.caret.clone(),
                 &leaf_diags,
                 Some(ctx.window_key),
+                (ctx.id, ctx.pane_id),
                 code_copy_info,
                 source_start_line,
                 ctx.typography.font_family.as_deref(),
@@ -1497,6 +1498,7 @@ pub(super) fn wrap_block_with_inline_review(
 
 pub(super) fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<WorkbenchState> {
     let doc_id = ctx.id;
+    let pane_id = ctx.pane_id;
     let doc_rev = ctx.document.revision();
     let retry_path = ctx.doc_path.cloned();
     let editable = !ctx.policy.is_read_only();
@@ -1583,28 +1585,14 @@ pub(super) fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<W
                     if let Some(w) = s.windows.get_mut(&wkey_resize) {
                         w.image_resize_preview = None;
                     }
-                    if let Some(doc) = s.workspace.document_mut(doc_id) {
-                        let end_bound = doc.text().end();
-                        if node_range.start <= node_range.end && node_range.end <= end_bound {
-                            let raw = doc.text().slice(node_range.clone()).to_string();
-                            if let Some(rewritten) = rewrite_image_source_width(&raw, spec)
-                                && rewritten != raw
-                            {
-                                let rev = doc.revision();
-                                let edit_tx = pica_buffer::Transaction::new(vec![
-                                    pica_buffer::TextEdit::replace(node_range, rewritten),
-                                ])
-                                .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
-                                let _ = doc.commit(
-                                    None,
-                                    &edit_tx,
-                                    Some(rev),
-                                    crate::state::monotonic_now_timestamp(),
-                                );
-                                doc.break_undo_step();
-                            }
-                        }
-                    }
+                    let _ = commit_image_width_resize(
+                        s,
+                        &wkey_resize,
+                        doc_id,
+                        pane_id,
+                        node_range,
+                        spec,
+                    );
                 },
             );
             cb
@@ -1619,6 +1607,66 @@ pub(super) fn make_media_callbacks(ctx: &BlockRenderCtx<'_>) -> MediaCallbacks<W
             cb
         }),
     }
+}
+
+/// Commits a Live image width resize or preset rewrite for `node_range` on `doc_id`
+/// (verifying that `pane_id` is still editable) and routes unified post-commit
+/// mutation notifications when the buffer actually changed.
+pub(crate) fn commit_image_width_resize(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    pane_id: pica_editor::PaneId,
+    node_range: Range<BufferOffset>,
+    spec: Option<crate::rich_islands::ImageSizeSpec>,
+) -> bool {
+    let committed = if let Some(doc) = state.workspace.document_mut(doc_id) {
+        let pane_editable = doc
+            .pane(pane_id)
+            .is_some_and(|pane| !pane.projection().is_read_only());
+        if !pane_editable {
+            false
+        } else {
+            let end_bound = doc.text().end();
+            if node_range.start <= node_range.end && node_range.end <= end_bound {
+                let raw = doc.text().slice(node_range.clone()).to_string();
+                if let Some(rewritten) = rewrite_image_source_width(&raw, spec)
+                    && rewritten != raw
+                {
+                    let rev = doc.revision();
+                    let edit_tx =
+                        pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
+                            node_range, rewritten,
+                        )])
+                        .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
+                    if doc
+                        .commit(
+                            Some(pane_id),
+                            &edit_tx,
+                            Some(rev),
+                            crate::state::monotonic_now_timestamp(),
+                        )
+                        .is_ok()
+                    {
+                        doc.break_undo_step();
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if committed {
+        state.notify_document_mutated(window_key, doc_id);
+    }
+    committed
 }
 
 /// Builds an [`ActiveCellDisplay`] when the pane's sole selection/caret resides
