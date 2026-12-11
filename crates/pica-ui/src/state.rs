@@ -2736,6 +2736,7 @@ impl WindowViewMut<'_> {
     /// becomes the new head. Otherwise `range` is selected from start to end.
     /// Invalid UTF-8 boundaries or offsets are rejected without mutation.
     pub fn select_buffer_range(&mut self, range: Range<BufferOffset>, extend: bool) -> bool {
+        self.window.pointer_press_gen = self.window.pointer_press_gen.wrapping_add(1);
         let Some(id) = self.active_document() else {
             return false;
         };

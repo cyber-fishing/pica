@@ -74,6 +74,12 @@ use crate::state::{WindowHost, WindowView, WindowViewMut, WorkbenchRead};
 /// The farthest bytes copied while probing for word characters.
 const WORD_PROBE_LIMIT: usize = 4 * 1024;
 
+/// Maximum consecutive virtual scroll/skip hops per visual Up/Down move
+/// (mirrors Rune's `caret_browse::pending::MAX_SEEK_HOPS = 8`), handling
+/// estimated-vs-measured height adjustments and consecutive non-text blocks
+/// without risking infinite loops.
+const MAX_SEEK_HOPS: u8 = 8;
+
 /// Motion keys this module implements, matching the GPUI editor's `Motion`
 /// minus paging, which is repeated Up/Down supplied by the host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -614,6 +620,8 @@ struct RenderedSegment {
 /// virtualized row key, rendered-to-source segment table, and line height.
 #[derive(Clone)]
 struct VisualLeaf {
+    /// Top-level block index for document blocks, or `None` for the synthetic trailing line.
+    block_index: Option<usize>,
     /// The `leaf-b{block}-{leaf}` (or trailing caret) key the view painted it with.
     key: String,
     /// The focused-pane `El::virtual_rows` row key when the document is virtualized.
@@ -630,6 +638,9 @@ struct VisualLeaf {
     line_px: f32,
     /// Minimum number of visual rows from explicit hard newlines inside this leaf (`>= 1`).
     hard_lines: usize,
+    /// `true` for decorative non-text blocks in rendered modes (e.g. Live `ThematicBreak`
+    /// hairline) that multi-hop vertical seeking should skip across while keeping `goal_x`.
+    non_text_island: bool,
 }
 
 impl VisualLeaf {
@@ -693,8 +704,11 @@ struct VisualPrep {
     previous: Option<VisualLeaf>,
     /// The leaf visually below, when any.
     next: Option<VisualLeaf>,
-    /// Whether an overscan reveal + re-measure retry has already been attempted.
-    retried_mount: bool,
+    /// Number of multi-hop virtual scroll / non-text skip rounds attempted so far (`<= MAX_SEEK_HOPS`).
+    seek_hops: u8,
+    /// Virtual row key already scrolled into view for the current seek candidate so
+    /// an unmounted leaf inside a mounted non-text row advances to the next block.
+    seek_scrolled_vrow: Option<String>,
     /// Generation token linking this flight back to [`VisualMotionQueue`].
     flight_gen: u64,
 }
@@ -734,6 +748,9 @@ enum Probe {
 enum VisualTarget {
     /// Land at this rendered UTF-8 byte inside this leaf.
     Byte(VisualLeaf, usize),
+    /// Land directly at a resolved buffer offset (e.g. a 2D table cell matched by `goal_x`),
+    /// along with its optional virtual row key for scroll-reveal.
+    Buffer(BufferOffset, Option<String>),
     /// No visual row lies in this direction: the move goes to the document
     /// start (Up) or end (Down), like the logical fallback and platform
     /// text fields.
@@ -866,7 +883,11 @@ fn build_visual_leaf<S: WindowHost>(
         });
         rendered_len += len;
     }
+    let non_text_island = is_live
+        && matches!(leaf.kind, pica_editor::LeafKind::ThematicBreak)
+        && !crate::document::leaf_touches_reveal(&leaf.range, document.text(), reveal);
     VisualLeaf {
+        block_index: Some(block_index),
         key: crate::document::indexed_leaf_key(block_index, leaf.index),
         vrow_key: crate::view::virtual_row_key(id, block_index, block_count),
         segments,
@@ -874,6 +895,7 @@ fn build_visual_leaf<S: WindowHost>(
         fallback_buffer: leaf.content_range.start,
         line_px,
         hard_lines: hard_newlines + 1,
+        non_text_island,
     }
 }
 
@@ -893,6 +915,7 @@ fn build_trailing_visual_leaf(
         sheet.paragraph.font.line_px()
     };
     VisualLeaf {
+        block_index: None,
         key: crate::view::TRAILING_CARET_KEY.to_owned(),
         vrow_key: crate::view::virtual_row_key(id, block_count, block_count),
         segments: Vec::new(),
@@ -900,6 +923,7 @@ fn build_trailing_visual_leaf(
         fallback_buffer: text_end,
         line_px: trailing_line_px,
         hard_lines: 1,
+        non_text_island: false,
     }
 }
 
@@ -1200,7 +1224,8 @@ fn prepare_visual<S: WindowHost>(
         leaf,
         previous,
         next,
-        retried_mount: false,
+        seek_hops: 0,
+        seek_scrolled_vrow: None,
         flight_gen: 0,
     }))
 }
@@ -1334,8 +1359,298 @@ fn resolve_geometry<S: WindowHost>(
     dispatch_probe(state, prep, probe, goal_x, tx);
 }
 
-/// Dispatches a resolved [`Probe`]: queues `text_offset_at`, reveals and retries
-/// an unmounted virtualized neighbour once before falling back, or lands directly.
+fn horizontal_dist(x: f32, start: f32, width: f32) -> f32 {
+    if x < start {
+        start - x
+    } else if x > start + width {
+        x - (start + width)
+    } else {
+        0.0
+    }
+}
+
+/// Projects the next candidate [`VisualLeaf`] beyond `after_block` along `prep.up`
+/// when multi-hop seeking skips a non-text/media-only block in Live Preview.
+fn next_seek_neighbour<S: WindowHost>(
+    state: &S,
+    prep: &VisualPrep,
+    after_block: usize,
+) -> Option<VisualLeaf> {
+    let view = state.view(Some(&prep.fence.window_key))?;
+    let (document, pane) = view.document_and_pane(prep.fence.document)?;
+    let policy = prep.fence.projection;
+    let text = document.text();
+    let text_end = text.end();
+    let trailing_empty_line = text_end.get() == 0
+        || text
+            .slice(BufferOffset::new(text_end.get() - 1)..text_end)
+            .as_ref()
+            == "\n";
+    let reveal = crate::document::effective_reveal_ranges(pane, policy, None);
+    let vp = ViewportProjection::new(text, document.syntax(), policy, &reveal, None);
+    let block_count = document.syntax().top_level_count();
+    let applied = view.window.settings_panel.applied_settings();
+    let math_enabled = applied
+        .plugins
+        .enabled(pica_workbench::plugins::ids::MATH_PREVIEW);
+    let theme = crate::settings_host::applied_theme(&view, view.window.last_system_dark.get());
+    let sheet = crate::settings_host::applied_stylesheet(&view, view.window.last_system_dark.get());
+    let scale = view.window.display_scale.max(1.0);
+
+    if prep.up {
+        let mut idx = after_block;
+        while idx > 0 {
+            idx -= 1;
+            if let Some(block) = crate::document::block_snapshot_projected(document, &vp, idx)
+                && let Some(last_leaf) = block.leaves.last()
+            {
+                return Some(build_visual_leaf(
+                    state,
+                    document,
+                    prep.fence.document,
+                    block.index,
+                    block_count,
+                    last_leaf,
+                    policy,
+                    &reveal,
+                    math_enabled,
+                    theme,
+                    &sheet,
+                    scale,
+                ));
+            }
+        }
+        None
+    } else {
+        let mut idx = after_block + 1;
+        while idx < block_count {
+            if let Some(block) = crate::document::block_snapshot_projected(document, &vp, idx)
+                && let Some(first_leaf) = block.leaves.first()
+            {
+                return Some(build_visual_leaf(
+                    state,
+                    document,
+                    prep.fence.document,
+                    block.index,
+                    block_count,
+                    first_leaf,
+                    policy,
+                    &reveal,
+                    math_enabled,
+                    theme,
+                    &sheet,
+                    scale,
+                ));
+            }
+            idx += 1;
+        }
+        trailing_empty_line.then(|| {
+            build_trailing_visual_leaf(
+                prep.fence.document,
+                block_count,
+                text_end,
+                policy,
+                theme,
+                &sheet,
+            )
+        })
+    }
+}
+
+/// When `neighbour` is a rendered 2D GFM table in `LiveWysiwyg`, measures the
+/// target row's horizontal cell band (`rich-table-r{rev}-{start}-r{row}-c{col}`)
+/// and lands directly in the column closest to `goal_x` (scrolling the table
+/// row into view first if virtualized and off-screen).
+fn try_probe_live_table_band<S: WindowHost>(
+    state: &S,
+    prep: &VisualPrep,
+    neighbour: &VisualLeaf,
+    goal_x: f32,
+    tx: &mut Tx,
+) -> bool {
+    if prep.fence.projection != ProjectionPolicy::LiveWysiwyg {
+        return false;
+    }
+    let Some(block_idx) = neighbour.block_index else {
+        return false;
+    };
+    let Some(view) = state.view(Some(&prep.fence.window_key)) else {
+        return false;
+    };
+    let Some((document, _)) = view.document_and_pane(prep.fence.document) else {
+        return false;
+    };
+    if document.syntax().top_level_kind(block_idx) != Some(pica_markdown::SyntaxKind::Table) {
+        return false;
+    }
+    let Some(block_range) = document.syntax().top_level_range(block_idx) else {
+        return false;
+    };
+    let Some(table) = pica_editor::TableView::at(document.syntax(), block_range.start) else {
+        return false;
+    };
+    let target_row = if prep.up { table.body_row_count() } else { 0 };
+    let cols = table.display_column_count();
+    if cols == 0 {
+        return false;
+    }
+    let table_key = format!(
+        "rich-table-r{}-{}",
+        document.revision().get(),
+        table.range().start.get()
+    );
+    let cell_keys: Vec<(usize, String)> = (0..cols)
+        .map(|col| (col, format!("{table_key}-r{target_row}-c{col}")))
+        .collect();
+
+    struct TableBandBatch {
+        pending: usize,
+        best: Option<(f32, usize)>,
+    }
+    let batch = Rc::new(RefCell::new(TableBandBatch {
+        pending: cell_keys.len(),
+        best: None,
+    }));
+    let prep_outer = prep.clone();
+    let neighbour_outer = neighbour.clone();
+    for (col_idx, cell_key) in cell_keys {
+        let batch_ref = Rc::clone(&batch);
+        let prep_cb = prep_outer.clone();
+        let neighbour_cb = neighbour_outer.clone();
+        tx.read_layout(cell_key, move |state: &mut S, rect, tx| {
+            let done = {
+                let mut b = batch_ref.borrow_mut();
+                if let Some(r) = rect
+                    && r[2] > 0.0
+                    && r[3] > 0.0
+                {
+                    let dx = horizontal_dist(goal_x, r[0], r[2]);
+                    if b.best.is_none_or(|(best_dx, _)| dx < best_dx) {
+                        b.best = Some((dx, col_idx));
+                    }
+                }
+                b.pending -= 1;
+                b.pending == 0
+            };
+            if !done {
+                return;
+            }
+            let best_col = batch_ref.borrow_mut().best.take().map(|(_, c)| c);
+            let Some(best_col) = best_col else {
+                // Table is off-screen in a virtual row: scroll it into view and retry within hop budget.
+                if prep_cb.seek_hops < MAX_SEEK_HOPS
+                    && let Some(vrow_key) = neighbour_cb.vrow_key.clone()
+                    && prep_cb.seek_scrolled_vrow.as_deref() != Some(vrow_key.as_str())
+                {
+                    let mut next_prep = prep_cb.clone();
+                    next_prep.seek_hops += 1;
+                    next_prep.seek_scrolled_vrow = Some(vrow_key.clone());
+                    next_prep.goal = Some(goal_x);
+                    tx.scroll_into_view_in("document-scroll", vrow_key.clone());
+                    tx.read_layout(vrow_key, move |state: &mut S, _, tx| {
+                        let key = S::event_key(tx).to_owned();
+                        let still_valid = state
+                            .route(&key, |window| {
+                                let ok = fence_matches(window, &key, &next_prep);
+                                if !ok {
+                                    window
+                                        .window
+                                        .visual_motion_queue
+                                        .abort_if_matching(next_prep.flight_gen);
+                                }
+                                ok
+                            })
+                            .unwrap_or(false);
+                        if !still_valid {
+                            return;
+                        }
+                        if !try_probe_live_table_band(state, &next_prep, &neighbour_cb, goal_x, tx)
+                        {
+                            fenced_legacy_visual(
+                                state,
+                                &next_prep,
+                                neighbour_cb.vrow_key.as_deref(),
+                                tx,
+                            );
+                        }
+                    });
+                } else {
+                    fenced_legacy_visual(state, &prep_cb, neighbour_cb.vrow_key.as_deref(), tx);
+                }
+                return;
+            };
+            let cell_offset = state.view(Some(&prep_cb.fence.window_key)).and_then(|v| {
+                let (doc, _) = v.document_and_pane(prep_cb.fence.document)?;
+                let range = doc.syntax().top_level_range(block_idx)?;
+                let tbl = pica_editor::TableView::at(doc.syntax(), range.start)?;
+                tbl.cell_range(target_row, best_col)
+                    .or_else(|| {
+                        (0..=best_col)
+                            .rev()
+                            .find_map(|c| tbl.cell_range(target_row, c))
+                    })
+                    .map(|r| r.start)
+            });
+            if let Some(off) = cell_offset {
+                land(
+                    state,
+                    &prep_cb,
+                    VisualTarget::Buffer(off, neighbour_cb.vrow_key.clone()),
+                    goal_x,
+                    tx,
+                );
+            } else {
+                fenced_legacy_visual(state, &prep_cb, neighbour_cb.vrow_key.as_deref(), tx);
+            }
+        });
+    }
+    true
+}
+
+/// Advances the bounded multi-hop seek state machine past a non-text or
+/// uneditable block `block_idx` along `prep.up` while preserving `goal_x`.
+fn advance_seek_past_block<S: WindowHost>(
+    state: &mut S,
+    prep: &VisualPrep,
+    block_idx: usize,
+    goal_x: f32,
+    tx: &mut Tx,
+) {
+    if let Some(next_candidate) = next_seek_neighbour(state, prep, block_idx) {
+        let mut next_prep = prep.clone();
+        next_prep.seek_hops += 1;
+        next_prep.seek_scrolled_vrow = None;
+        next_prep.goal = Some(goal_x);
+        let leaf_key = next_candidate.key.clone();
+        tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
+            let key = S::event_key(tx).to_owned();
+            let still_valid = state
+                .route(&key, |window| {
+                    let ok = fence_matches(window, &key, &next_prep);
+                    if !ok {
+                        window
+                            .window
+                            .visual_motion_queue
+                            .abort_if_matching(next_prep.flight_gen);
+                    }
+                    ok
+                })
+                .unwrap_or(false);
+            if !still_valid {
+                return;
+            }
+            let next_probe = cross_probe(Some(next_candidate), rect, goal_x, next_prep.up);
+            dispatch_probe(state, &next_prep, next_probe, goal_x, tx);
+        });
+    } else {
+        land(state, prep, VisualTarget::Edge, goal_x, tx);
+    }
+}
+
+/// Dispatches a resolved [`Probe`]: queues `text_offset_at`, measures 2D table
+/// horizontal bands, runs the bounded multi-hop virtual seek state machine
+/// (`MAX_SEEK_HOPS = 8`, skipping uneditable media/rule blocks while preserving
+/// `goal_x`), or lands directly.
 fn dispatch_probe<S: WindowHost>(
     state: &mut S,
     prep: &VisualPrep,
@@ -1347,45 +1662,86 @@ fn dispatch_probe<S: WindowHost>(
         Probe::At { leaf: target, x, y } => {
             let prep = prep.clone();
             tx.text_offset_at(target.key.clone(), x, y, move |state: &mut S, byte, tx| {
-                let Some(byte) = byte else {
-                    fenced_legacy_visual(state, &prep, target.vrow_key.as_deref(), tx);
+                if let Some(byte) = byte {
+                    land(state, &prep, VisualTarget::Byte(target, byte), goal_x, tx);
                     return;
-                };
-                land(state, &prep, VisualTarget::Byte(target, byte), goal_x, tx);
+                }
+                // `text_offset_at` returns `None` when a mounted leaf key belongs to
+                // a non-text decorative/rich element (e.g. Live `ThematicBreak` hairline,
+                // standalone media/diagram/math card): skip past it within `MAX_SEEK_HOPS`.
+                let key = S::event_key(tx).to_owned();
+                let still_valid = state
+                    .route(&key, |window| {
+                        let ok = fence_matches(window, &key, &prep);
+                        if !ok {
+                            window
+                                .window
+                                .visual_motion_queue
+                                .abort_if_matching(prep.flight_gen);
+                        }
+                        ok
+                    })
+                    .unwrap_or(false);
+                if !still_valid {
+                    return;
+                }
+                if prep.seek_hops < MAX_SEEK_HOPS
+                    && let Some(block_idx) = target.block_index
+                    && target.block_index != prep.leaf.block_index
+                {
+                    advance_seek_past_block(state, &prep, block_idx, goal_x, tx);
+                    return;
+                }
+                fenced_legacy_visual(state, &prep, target.vrow_key.as_deref(), tx);
             });
         }
         Probe::UnmountedNeighbour(neighbour) => {
-            if !prep.retried_mount
-                && let Some(vrow_key) = neighbour.vrow_key.clone()
-            {
-                let mut retried = prep.clone();
-                retried.retried_mount = true;
-                retried.goal = Some(goal_x);
-                tx.scroll_into_view_in("document-scroll", vrow_key);
-                let leaf_key = neighbour.key.clone();
-                tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
-                    let key = S::event_key(tx).to_owned();
-                    let still_valid = state
-                        .route(&key, |window| {
-                            let ok = fence_matches(window, &key, &retried);
-                            if !ok {
-                                window
-                                    .window
-                                    .visual_motion_queue
-                                    .abort_if_matching(retried.flight_gen);
-                            }
-                            ok
-                        })
-                        .unwrap_or(false);
-                    if !still_valid {
-                        return;
-                    }
-                    let next_probe = cross_probe(Some(neighbour), rect, goal_x, retried.up);
-                    dispatch_probe(state, &retried, next_probe, goal_x, tx);
-                });
-            } else {
-                fenced_legacy_visual(state, prep, neighbour.vrow_key.as_deref(), tx);
+            if try_probe_live_table_band(state, prep, &neighbour, goal_x, tx) {
+                return;
             }
+            if prep.seek_hops < MAX_SEEK_HOPS {
+                // 1. If this candidate sits in a virtual row we haven't scrolled into view yet,
+                //    scroll the row into view first and re-measure its leaf on the next hop.
+                if let Some(vrow_key) = neighbour.vrow_key.clone()
+                    && prep.seek_scrolled_vrow.as_deref() != Some(vrow_key.as_str())
+                {
+                    let mut next_prep = prep.clone();
+                    next_prep.seek_hops += 1;
+                    next_prep.seek_scrolled_vrow = Some(vrow_key.clone());
+                    next_prep.goal = Some(goal_x);
+                    tx.scroll_into_view_in("document-scroll", vrow_key);
+                    let leaf_key = neighbour.key.clone();
+                    tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
+                        let key = S::event_key(tx).to_owned();
+                        let still_valid = state
+                            .route(&key, |window| {
+                                let ok = fence_matches(window, &key, &next_prep);
+                                if !ok {
+                                    window
+                                        .window
+                                        .visual_motion_queue
+                                        .abort_if_matching(next_prep.flight_gen);
+                                }
+                                ok
+                            })
+                            .unwrap_or(false);
+                        if !still_valid {
+                            return;
+                        }
+                        let next_probe = cross_probe(Some(neighbour), rect, goal_x, next_prep.up);
+                        dispatch_probe(state, &next_prep, next_probe, goal_x, tx);
+                    });
+                    return;
+                }
+                // 2. Otherwise the candidate block is a mounted non-text island (e.g. thematic
+                //    break, standalone image card, diagram/math card): skip cleanly past it along
+                //    the travel direction while preserving `goal_x` within `MAX_SEEK_HOPS`.
+                if let Some(block_idx) = neighbour.block_index {
+                    advance_seek_past_block(state, prep, block_idx, goal_x, tx);
+                    return;
+                }
+            }
+            fenced_legacy_visual(state, prep, neighbour.vrow_key.as_deref(), tx);
         }
         Probe::Resolved(target) => land(state, prep, target, goal_x, tx),
     }
@@ -1413,12 +1769,15 @@ fn cross_probe(
     let Some(neighbour) = neighbour else {
         return Probe::Resolved(VisualTarget::Edge);
     };
-    if neighbour.rendered_len == 0 {
-        return Probe::Resolved(VisualTarget::Byte(neighbour, 0));
+    if neighbour.non_text_island {
+        return Probe::UnmountedNeighbour(neighbour);
     }
     let Some(rect) = rect else {
         return Probe::UnmountedNeighbour(neighbour);
     };
+    if neighbour.rendered_len == 0 {
+        return Probe::Resolved(VisualTarget::Byte(neighbour, 0));
+    }
     Probe::At {
         leaf: neighbour,
         x: goal_x,
@@ -1478,6 +1837,10 @@ fn land<S: WindowHost>(
                 VisualTarget::Byte(leaf, byte) => {
                     reveal_vrow.clone_from(&leaf.vrow_key);
                     leaf.rendered_to_buffer(text, *byte)
+                }
+                VisualTarget::Buffer(off, vrow) => {
+                    reveal_vrow.clone_from(vrow);
+                    snap_to_grapheme(text, *off)
                 }
                 VisualTarget::Edge => {
                     let block_count = document.syntax().top_level_count();
@@ -4015,5 +4378,86 @@ mod tests {
                 "Reading mode must keep compact collapsed BlankLines separator"
             );
         }
+    }
+
+    #[test]
+    fn issue_498_multi_hop_seek_skips_non_text_blocks_and_aligns_2d_table_columns() {
+        // 1. Entering a 3-column Live 2D table from above (Down) and below (Up)
+        //    preserves `goal_x` and lands directly in the horizontally matching column.
+        let tbl_src = "\
+0123456789 0123456789 0123456789 col2
+
+| Col0 | Col1 | Col2 |
+| --- | --- | --- |
+| val0 | val1 | val2 |
+
+0123456789 0123456789 0123456789 col2";
+        let (_tmp, mut state, id) = workspace(tbl_src);
+        state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        let mut rt = runtime(state);
+
+        let col2_hdr_start = tbl_src.find("Col2").unwrap();
+        let col2_hdr_end = col2_hdr_start + "Col2".len();
+        let col2_val_start = tbl_src.find("val2").unwrap();
+        let col2_val_end = col2_val_start + "val2".len();
+
+        // Start near the right end of paragraph 0 (aligned above Column 2).
+        let top_right = tbl_src.find("col2").unwrap() + 3;
+        place(&mut rt, id, top_right);
+        // Step Down across blank line (block 1) and into table header row (block 2).
+        press(&mut rt, plain(rune::Key::Down));
+        assert!(
+            settle(&mut rt, |r| primary(r, id).head > offset(top_right)),
+            "first Down should move to blank separator"
+        );
+        press(&mut rt, plain(rune::Key::Down));
+        assert!(
+            settle(&mut rt, |r| {
+                let h = primary(r, id).head.get();
+                h >= col2_hdr_start && h <= col2_hdr_end
+            }),
+            "Down into Live 2D table at right goal_x must land in column 2 header ({col2_hdr_start}..={col2_hdr_end}), got {:?}",
+            primary(&rt, id).head
+        );
+
+        // Now start near the right end of the concluding paragraph and step Up into column 2 body cell.
+        let bot_right = tbl_src.rfind("col2").unwrap() + 3;
+        place(&mut rt, id, bot_right);
+        press(&mut rt, plain(rune::Key::Up));
+        assert!(
+            settle(&mut rt, |r| primary(r, id).head < offset(bot_right)),
+            "first Up should move to blank separator"
+        );
+        press(&mut rt, plain(rune::Key::Up));
+        assert!(
+            settle(&mut rt, |r| {
+                let h = primary(r, id).head.get();
+                h >= col2_val_start && h <= col2_val_end
+            }),
+            "Up into Live 2D table at right goal_x must land in column 2 body ({col2_val_start}..={col2_val_end}), got {:?}",
+            primary(&rt, id).head
+        );
+
+        // 2. Multi-hop seek cleanly skips consecutive non-text thematic breaks while
+        //    preserving horizontal `goal_x` (never stalling or collapsing to col 0).
+        let hr_src = "top line keeps column\n***\n___\n---\nbottom line keeps column";
+        let (_tmp2, mut state2, id2) = workspace(hr_src);
+        state2.set_projection(ProjectionPolicy::LiveWysiwyg);
+        let mut rt2 = runtime(state2);
+        let start_col = hr_src.find("keeps").unwrap();
+        let bottom_start = hr_src.find("bottom line").unwrap();
+        let bottom_keeps = hr_src.rfind("keeps").unwrap();
+        place(&mut rt2, id2, start_col);
+        press(&mut rt2, plain(rune::Key::Down));
+        assert!(
+            settle(&mut rt2, |r| primary(r, id2).head.get() >= bottom_start),
+            "Down across 3 consecutive non-text thematic breaks must skip to bottom paragraph (>= {bottom_start}), got {:?}",
+            primary(&rt2, id2).head
+        );
+        let landed = primary(&rt2, id2).head.get();
+        assert!(
+            landed.abs_diff(bottom_keeps) <= 6,
+            "multi-hop skip over thematic breaks must preserve horizontal goal_x near {bottom_keeps}, got {landed}"
+        );
     }
 }
