@@ -602,6 +602,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) last_math_prefetch: Option<(pica_workspace::DocumentId, u64, usize)>,
     /// Last observed first visible virtual row index (used to bias prefetch in scroll direction).
     pub(crate) last_visible_row_start: usize,
+    /// Last observed mounted visible virtual row range (used by pointer gap-snapping).
+    pub(crate) last_visible_row_range: Option<std::ops::Range<usize>>,
     /// Last Rune clock timestamp when a periodic mid-scroll math batch committed.
     pub(crate) last_scroll_commit_at: f64,
     /// Whether deferred post-first-frame startup (`on_app_ready`) has already run.
@@ -856,6 +858,7 @@ impl WindowSubsystems {
             last_math_warmup: None,
             last_math_prefetch: None,
             last_visible_row_start: 0,
+            last_visible_row_range: None,
             last_scroll_commit_at: 0.0,
             startup_ready_done: isolated,
             staged_open: StagedOpenHost::new(),

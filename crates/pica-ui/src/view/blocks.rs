@@ -2334,6 +2334,7 @@ pub(super) fn wrap_containers(
                     .key(format!("task-checkbox-b{block_index}-{rel_off}"))
                     .role("checkbox")
                     .checked(was_checked)
+                    .preserve_focus_on_press(true)
                     .label(if was_checked {
                         "Completed task"
                     } else {

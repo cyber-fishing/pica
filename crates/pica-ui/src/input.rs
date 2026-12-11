@@ -69,7 +69,7 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
         }
         let clock = tx.clock();
         state.route(&key, |window| {
-            window.window.clear_pointer_gesture();
+            window.window.cancel_pending_pointer_hits();
             window.touch_caret(clock);
         });
         return crate::editor_motion::visual_key_motion(state, up, event.mods.shift, tx);
@@ -77,7 +77,7 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
     let clock = tx.clock();
     state
         .route(&key, |state| {
-            state.window.clear_pointer_gesture();
+            state.window.cancel_pending_pointer_hits();
             let handled = key_window(state, event, tx);
             if handled {
                 state.touch_caret(clock);

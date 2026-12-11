@@ -371,7 +371,7 @@ pub(crate) fn document_view(
                         w.window.media_player_focus_index = None;
                         w.touch_caret(clock);
                     } else {
-                        w.window.clear_pointer_gesture();
+                        w.window.cancel_pending_pointer_hits();
                         w.ime_cancel();
                         let files = w.window.settings_panel.applied_settings().files;
                         let dirty_docs: Vec<DocumentId> = w
@@ -415,6 +415,7 @@ pub(crate) fn document_view(
             el().key(key)
                 .role("separator")
                 .label(crate::i18n::tr("settings.page_margin"))
+                .preserve_focus_on_press(true)
                 .w(6.0)
                 .shrink_by(0.0)
                 .cursor(Cursor::ResizeEw)
@@ -699,6 +700,7 @@ pub(super) fn build_inline_review_bar(
                 .label(label.clone())
                 .checked(selected)
                 .focusable(true)
+                .preserve_focus_on_press(true)
                 .h(20.0)
                 .px(7.0)
                 .center()
@@ -735,6 +737,7 @@ pub(super) fn build_inline_review_bar(
                 .role("button")
                 .label(crate::i18n::tr("review.inline_prev"))
                 .focusable(true)
+                .preserve_focus_on_press(true)
                 .size(24.0, 22.0)
                 .center()
                 .radius(4.0)
@@ -757,6 +760,7 @@ pub(super) fn build_inline_review_bar(
                 .role("button")
                 .label(crate::i18n::tr("review.inline_next"))
                 .focusable(true)
+                .preserve_focus_on_press(true)
                 .size(24.0, 22.0)
                 .center()
                 .radius(4.0)
@@ -782,6 +786,7 @@ pub(super) fn build_inline_review_bar(
                 .role("button")
                 .label(keep_file_label.clone())
                 .focusable(true)
+                .preserve_focus_on_press(true)
                 .h(22.0)
                 .px(9.0)
                 .center()
@@ -810,6 +815,7 @@ pub(super) fn build_inline_review_bar(
                 .role("button")
                 .label(revert_all_label.clone())
                 .focusable(true)
+                .preserve_focus_on_press(true)
                 .h(22.0)
                 .px(10.0)
                 .center()
@@ -833,6 +839,7 @@ pub(super) fn build_inline_review_bar(
                 .role("button")
                 .label(keep_all_label.clone())
                 .focusable(true)
+                .preserve_focus_on_press(true)
                 .h(22.0)
                 .px(10.0)
                 .center()
@@ -855,6 +862,7 @@ pub(super) fn build_inline_review_bar(
         .key("agent-inline-review-bar")
         .role("region")
         .label("Agent changes review")
+        .preserve_focus_on_press(true)
         .w_full()
         .min_h(36.0)
         .px(16.0)
@@ -878,6 +886,7 @@ pub(crate) fn projection_control(
 ) -> El {
     row()
         .key(format!("{key_prefix}projection-control"))
+        .preserve_focus_on_press(true)
         .role("group")
         .label("Document projection")
         .padding(2.0)
@@ -936,6 +945,7 @@ pub(super) fn projection_button(
         })
         .checked(active)
         .focusable(true)
+        .preserve_focus_on_press(true)
         .h(22.0)
         .px(if is_reading { 7.5 } else { 8.0 })
         .gap(3.5)
@@ -1552,12 +1562,13 @@ pub(super) fn virtualized_document(
                 ))
             })
             .on_visible_rows(move |s: &mut WorkbenchState, range| {
-                if is_focused_pane
-                    && let Some(w) = s.windows.get(&wkey_vis)
-                    && let Some(cb) = caret_block_idx
-                    && !range.contains(&cb)
-                {
-                    w.caret_onscreen.set(false);
+                if is_focused_pane && let Some(w) = s.windows.get_mut(&wkey_vis) {
+                    w.sub.last_visible_row_range = Some(range.clone());
+                    if let Some(cb) = caret_block_idx
+                        && !range.contains(&cb)
+                    {
+                        w.caret_onscreen.set(false);
+                    }
                 }
                 if math_prefetch_enabled && let Some(w) = s.windows.get_mut(&wkey_vis) {
                     let prev_start = w.sub.last_visible_row_start;

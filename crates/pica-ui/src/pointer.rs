@@ -16,9 +16,13 @@
 //! - While the press is held ([`PointerEvent::pressing`]), every move over
 //!   the editor extends the selection from the press anchor to the hit,
 //!   backward drags included (`Selection` keeps anchor/head orientation).
-//! - A press or move that hits no leaf (empty paper, the gaps between
-//!   blocks) is a no-op. Moves outside the editor column stop tracking; the
-//!   selection keeps the last in-bounds point.
+//! - A press or drag that lands in a vertical gap between blocks, in the
+//!   left/right page margin, or on empty paper below the last block snaps to
+//!   the nearest mounted editable leaf (matching Rune's `TextFlow::piece_at_y`
+//!   and `adjacent_band_text`), clamping to its closest edge or line so clicks
+//!   on paper margins never feel dead. Presses on interactive widgets or
+//!   floating overlays remain opaque. Moves outside the editor column stop
+//!   tracking; the selection keeps the last in-bounds point.
 //! - During IME composition the presented text contains the preedit string,
 //!   so byte offsets no longer match the display map; hits are ignored until
 //!   the composition commits.
@@ -29,7 +33,9 @@
 //! The double-click word and triple-click paragraph expansions, link clicks
 //! and task-checkbox toggles are intentionally not here yet.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use pica_buffer::{BufferOffset, TextSource as _};
 use pica_editor::{ProjectionPolicy, ViewportProjection};
@@ -45,6 +51,12 @@ use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
 enum Hit {
     Press {
         press_gen: u64,
+        doc_rev: Option<(
+            pica_workspace::DocumentId,
+            u64,
+            ProjectionPolicy,
+            pica_buffer::Selection,
+        )>,
         clicks: u8,
         shift: bool,
         follow_link: bool,
@@ -73,7 +85,7 @@ pub(crate) fn press<S: WindowHost>(
     let inside = (0.0..=event.w).contains(&event.x) && (0.0..=event.h).contains(&event.y);
     if !inside {
         state.route(&key, |window| {
-            window.window.clear_pointer_gesture();
+            window.window.cancel_pending_pointer_hits();
         });
         tx.live_only();
         return;
@@ -81,9 +93,20 @@ pub(crate) fn press<S: WindowHost>(
     let now = std::time::Instant::now();
     let pos = [event.window_x, event.window_y];
     let clock = tx.clock();
-    let (clicks, press_gen) = state
+    let (clicks, press_gen, doc_rev) = state
         .route(&key, |window| {
             window.touch_caret(clock);
+            let doc_rev = window.active_document().and_then(|id| {
+                let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
+                window.document_and_pane(id).map(|(doc, pane)| {
+                    (
+                        id,
+                        doc.revision().get(),
+                        policy,
+                        pane.selections().primary(),
+                    )
+                })
+            });
             let cur_reveal = window
                 .active_document()
                 .and_then(|id| window.document_and_pane(id))
@@ -107,9 +130,9 @@ pub(crate) fn press<S: WindowHost>(
                 _ => 1,
             };
             window.window.last_pointer_press = Some((now, pos, next_clicks));
-            (next_clicks, window.window.pointer_press_gen)
+            (next_clicks, window.window.pointer_press_gen, doc_rev)
         })
-        .unwrap_or((1, 0));
+        .unwrap_or((1, 0, None));
     let mods = tx.mods();
     let follow_link = if cfg!(any(target_os = "macos", target_os = "ios")) {
         mods.cmd && !mods.ctrl
@@ -122,6 +145,7 @@ pub(crate) fn press<S: WindowHost>(
         event.window_y,
         Hit::Press {
             press_gen,
+            doc_rev,
             clicks,
             shift: mods.shift,
             follow_link,
@@ -258,29 +282,254 @@ pub(crate) fn drag<S: WindowHost>(state: &mut S, event: PointerEvent, tx: &mut T
     }
 }
 
-/// Queues the two pick reads that resolve a window point to a leaf hit.
+/// Queues the pick reads that resolve a window point to a leaf hit.
 ///
 /// `elements_at` finds the topmost leaf under the point (bailing out if an
 /// interactive island, button, or floating overlay sits above the leaf);
-/// `text_offset_at` then maps the point to a UTF-8 byte offset in that leaf's
-/// presented text, and [`resolve`] maps that byte offset directly through the
-/// leaf's exact source runs in O(1).
+/// when the point lands in a vertical gap, page margin, or empty paper inside
+/// the editor viewport, [`snap_gap_hit`] measures the mounted visible leaves
+/// and snaps to the nearest one by `(vertical_distance, horizontal_distance)`.
+/// `text_offset_at` then maps the (clamped) point to a UTF-8 byte offset in
+/// that leaf's presented text, and [`resolve`] maps that byte offset directly
+/// through the leaf's exact source runs in O(1).
 fn hit<S: WindowHost>(tx: &mut Tx, x: f32, y: f32, mode: Hit) {
     tx.elements_at(x, y, move |state: &mut S, picks, tx| {
-        let Some((key, leaf_hit)) = pick_target_leaf(&picks) else {
-            return;
-        };
-        if matches!(leaf_hit, LeafHit::Trailing) {
-            apply_resolved_hit(state, &leaf_hit, 0, mode, tx);
-            return;
+        match classify_pick(&picks) {
+            PickOutcome::Leaf(key, leaf_hit) => {
+                if matches!(leaf_hit, LeafHit::Trailing) {
+                    apply_resolved_hit(state, &leaf_hit, 0, mode, tx);
+                    return;
+                }
+                tx.text_offset_at(key, x, y, move |state: &mut S, at, tx| {
+                    let Some(at) = at else {
+                        return;
+                    };
+                    apply_resolved_hit(state, &leaf_hit, at, mode, tx);
+                });
+            }
+            PickOutcome::Gap {
+                pane_prefix,
+                hinted_block,
+            } => {
+                snap_gap_hit(state, x, y, mode, &pane_prefix, hinted_block, tx);
+            }
+            PickOutcome::Opaque => {}
         }
-        tx.text_offset_at(key, x, y, move |state: &mut S, at, tx| {
-            let Some(at) = at else {
+    });
+}
+
+enum PickOutcome {
+    Leaf(String, LeafHit),
+    Gap {
+        pane_prefix: String,
+        hinted_block: Option<usize>,
+    },
+    Opaque,
+}
+
+fn split_pane_prefix(key: &str) -> (&str, &str) {
+    if let Some(rest) = key.strip_prefix("pane-")
+        && let Some((digits, tail)) = rest.split_once('-')
+        && !digits.is_empty()
+        && digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        let prefix_len = key.len() - tail.len();
+        return (&key[..prefix_len], tail);
+    }
+    ("", key)
+}
+
+fn parse_block_hint(base_key: &str) -> Option<usize> {
+    if base_key.starts_with("vrow-") || base_key.starts_with("block-") {
+        let (_, tail) = base_key.rsplit_once('-')?;
+        return tail.parse().ok();
+    }
+    None
+}
+
+fn classify_pick(picks: &[Picked]) -> PickOutcome {
+    let mut pane_prefix = String::new();
+    let mut hinted_block = None;
+    for pick in picks {
+        let Some(key) = pick.key() else {
+            continue;
+        };
+        if let Some(leaf_hit) = parse_leaf_key(key) {
+            return PickOutcome::Leaf(key.to_owned(), leaf_hit);
+        }
+        let (prefix, base) = split_pane_prefix(key);
+        if pane_prefix.is_empty() && !prefix.is_empty() {
+            pane_prefix.push_str(prefix);
+        }
+        if hinted_block.is_none() {
+            hinted_block = parse_block_hint(base);
+        }
+        if base == crate::view::EDITOR_KEY || base == "document-scroll" {
+            return PickOutcome::Gap {
+                pane_prefix,
+                hinted_block,
+            };
+        }
+        if is_opaque_above_leaf(key) {
+            return PickOutcome::Opaque;
+        }
+    }
+    PickOutcome::Opaque
+}
+
+fn axis_dist(p: f32, start: f32, len: f32) -> f32 {
+    if p < start {
+        start - p
+    } else if p > start + len {
+        p - (start + len)
+    } else {
+        0.0
+    }
+}
+
+struct GapSnapBatch {
+    pending: usize,
+    best: Option<(f32, f32, String, LeafHit, [f32; 4])>,
+}
+
+fn gap_snap_candidates<S: WindowHost>(
+    state: &S,
+    window_key: &str,
+    pane_prefix: &str,
+    hinted_block: Option<usize>,
+) -> Vec<(String, LeafHit)> {
+    let Some(view) = state.view(Some(window_key)) else {
+        return Vec::new();
+    };
+    let Some(id) = view.active_document() else {
+        return Vec::new();
+    };
+    let Some((document, pane)) = view.document_and_pane(id) else {
+        return Vec::new();
+    };
+    if pane.marked_range().is_some() {
+        return Vec::new();
+    }
+    let policy = view.projection().unwrap_or(ProjectionPolicy::RawSource);
+    let total_blocks = document.syntax().top_level_count();
+    let block_range = if total_blocks <= crate::view::VIRTUALIZE_BLOCK_THRESHOLD {
+        0..total_blocks
+    } else if let Some(b) = hinted_block {
+        b.saturating_sub(6)..b.saturating_add(7).min(total_blocks)
+    } else if let Some(ref vis) = view.window.sub.last_visible_row_range {
+        vis.start.saturating_sub(4)..vis.end.saturating_add(4).min(total_blocks)
+    } else {
+        let head = pane.selections().primary().head;
+        let cb = document
+            .syntax()
+            .top_level_index_at(head)
+            .unwrap_or(0)
+            .min(total_blocks.saturating_sub(1));
+        cb.saturating_sub(12)..cb.saturating_add(13).min(total_blocks)
+    };
+    let reveal = crate::document::effective_reveal_ranges(
+        pane,
+        policy,
+        view.window.pointer_reveal_frozen.as_deref(),
+    );
+    let mut out = Vec::new();
+    for block_idx in block_range {
+        let Some(block) =
+            resolve_rendered_block(view.window, id, document, pane, policy, block_idx, &reveal)
+        else {
+            continue;
+        };
+        for leaf in &block.leaves {
+            let elem_key = format!(
+                "{pane_prefix}{}",
+                crate::document::indexed_leaf_key(block_idx, leaf.index)
+            );
+            out.push((
+                elem_key,
+                LeafHit::Indexed {
+                    block: block_idx,
+                    leaf: leaf.index,
+                },
+            ));
+        }
+    }
+    out.push((
+        format!("{pane_prefix}{}", crate::view::TRAILING_CARET_KEY),
+        LeafHit::Trailing,
+    ));
+    out
+}
+
+fn snap_gap_hit<S: WindowHost>(
+    state: &mut S,
+    x: f32,
+    y: f32,
+    mode: Hit,
+    pane_prefix: &str,
+    hinted_block: Option<usize>,
+    tx: &mut Tx,
+) {
+    let wkey = S::event_key(tx).to_owned();
+    let candidates = gap_snap_candidates(state, &wkey, pane_prefix, hinted_block);
+    if candidates.is_empty() {
+        return;
+    }
+    let batch = Rc::new(RefCell::new(GapSnapBatch {
+        pending: candidates.len(),
+        best: None,
+    }));
+    for (cand_key, leaf_hit) in candidates {
+        let batch_ref = Rc::clone(&batch);
+        let key_copy = cand_key.clone();
+        tx.read_layout(cand_key, move |state: &mut S, rect, tx| {
+            let finished = {
+                let mut b = batch_ref.borrow_mut();
+                if let Some(r) = rect
+                    && r[3] > 0.0
+                    && (r[2] > 0.0 || matches!(leaf_hit, LeafHit::Trailing))
+                {
+                    let dy = axis_dist(y, r[1], r[3]);
+                    let dx = axis_dist(x, r[0], r[2]);
+                    let better = match &b.best {
+                        None => true,
+                        Some((best_dy, best_dx, _, _, _)) => {
+                            dy < *best_dy - 0.5 || ((dy - *best_dy).abs() <= 0.5 && dx < *best_dx)
+                        }
+                    };
+                    if better {
+                        b.best = Some((dy, dx, key_copy, leaf_hit, r));
+                    }
+                }
+                b.pending -= 1;
+                b.pending == 0
+            };
+            if !finished {
+                return;
+            }
+            let winner = batch_ref.borrow_mut().best.take();
+            let Some((_, _, best_key, best_hit, rect)) = winner else {
                 return;
             };
-            apply_resolved_hit(state, &leaf_hit, at, mode, tx);
+            if matches!(best_hit, LeafHit::Trailing) {
+                apply_resolved_hit(state, &best_hit, 0, mode, tx);
+                return;
+            }
+            let probe_x = x.clamp(rect[0], rect[0] + rect[2]);
+            let probe_y = if y < rect[1] {
+                (rect[1] + 2.0).min(rect[1] + rect[3] * 0.5)
+            } else if y > rect[1] + rect[3] {
+                (rect[1] + rect[3] - 2.0).max(rect[1] + rect[3] * 0.5)
+            } else {
+                y.clamp(rect[1] + 0.5, (rect[1] + rect[3] - 0.5).max(rect[1]))
+            };
+            tx.text_offset_at(best_key, probe_x, probe_y, move |state: &mut S, at, tx| {
+                let Some(at) = at else {
+                    return;
+                };
+                apply_resolved_hit(state, &best_hit, at, mode, tx);
+            });
         });
-    });
+    }
 }
 
 fn apply_resolved_hit<S: WindowHost>(
@@ -296,10 +545,28 @@ fn apply_resolved_hit<S: WindowHost>(
     state.route(&wkey, |window| match mode {
         Hit::Press {
             press_gen,
+            doc_rev,
             clicks,
             shift,
             follow_link,
         } => {
+            if window.window.pointer_press_gen != press_gen {
+                return;
+            }
+            let current_doc_rev = window.active_document().and_then(|id| {
+                let policy = window.projection().unwrap_or(ProjectionPolicy::RawSource);
+                window.document_and_pane(id).map(|(doc, pane)| {
+                    (
+                        id,
+                        doc.revision().get(),
+                        policy,
+                        pane.selections().primary(),
+                    )
+                })
+            });
+            if current_doc_rev != doc_rev {
+                return;
+            }
             let Some(hit) = resolve(window, leaf_hit, at, &math_ready) else {
                 return;
             };
@@ -387,6 +654,11 @@ fn is_opaque_above_leaf(key: &str) -> bool {
         || base.starts_with("media-")
         || base.starts_with("rich-media-")
         || base.starts_with("document-margin-drag")
+        || base.starts_with("frontmatter-")
+        || base.starts_with("find-")
+        || base.starts_with("toast-")
+        || base.starts_with("image-resize-")
+        || base.starts_with("callout-")
         || base.starts_with("style-studio-")
         || base.starts_with("command-palette")
         || base.starts_with("quick-open")
@@ -1121,43 +1393,129 @@ mod tests {
     }
 
     #[test]
-    fn empty_paper_and_gap_presses_keep_the_caret_and_never_start_a_drag() {
+    fn empty_paper_and_gap_presses_snap_to_nearest_line_and_preserve_focus() {
         let (temp, mut state) = workspace();
-        write(&temp, "note.md", "some text\n");
+        write(
+            &temp,
+            "note.md",
+            "# Heading\n\nfirst paragraph\n\nsecond paragraph\n",
+        );
         let id = state.open_markdown("note.md").unwrap();
         let mut runtime = runtime(state);
-        let before = primary(&runtime, id).head;
+        runtime.state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        runtime.invalidate();
+        runtime.frame(1.0 / 60.0);
 
-        // Press far below the last block: inside the editor column, but no
-        // leaf element is under the point.
+        let heading = leaf(&runtime, "Heading");
+        let first = leaf(&runtime, "first paragraph");
+        let second = leaf(&runtime, "second paragraph");
+        assert!(first.rect[1] > heading.rect[1] + heading.rect[3]);
+
+        // 1. Clicking in the left paper margin beside `first paragraph` snaps to its line start.
+        let left_x = (first.rect[0] - 24.0).max(8.0);
+        let first_mid_y = first.rect[1] + first.rect[3] * 0.5;
+        runtime.pointer_down(left_x, first_mid_y);
+        runtime.pointer_up(left_x, first_mid_y);
+        let first_start = runtime
+            .state
+            .document_text(id)
+            .unwrap()
+            .find("first paragraph")
+            .unwrap();
+        assert!(
+            settle(&mut runtime, |rt| {
+                primary(rt, id).head.get() == first_start
+            }),
+            "left-margin click beside paragraph should snap to start of that line, got {}",
+            primary(&runtime, id).head.get()
+        );
+        assert!(
+            element_focused(&runtime),
+            "gap-snapped press must keep editor focused"
+        );
+
+        // 2. Clicking in the right paper margin beside `first paragraph` snaps to its line end.
+        let right_x = first.rect[0] + first.rect[2] + 24.0;
+        let first_end = first_start + "first paragraph".len();
+        runtime.pointer_down(right_x, first_mid_y);
+        runtime.pointer_up(right_x, first_mid_y);
+        assert!(
+            settle(&mut runtime, |rt| {
+                primary(rt, id).head.get() == first_end
+            }),
+            "right-margin click beside paragraph should snap to end of that line, got {}",
+            primary(&runtime, id).head.get()
+        );
+
+        // 3. Clicking in the vertical gap between `Heading` and `first paragraph` closer to
+        //    `Heading` snaps into `Heading` rather than being a dead click.
+        let gap_top = heading.rect[1] + heading.rect[3];
+        let gap_y = gap_top + 1.5;
+        let gap_x = heading.rect[0] + 20.0;
+        runtime.pointer_down(gap_x, gap_y);
+        runtime.pointer_up(gap_x, gap_y);
+        assert!(
+            settle(&mut runtime, |rt| {
+                primary(rt, id).head.get() < first_start
+            }),
+            "vertical gap click closer to heading must snap into heading, got {}",
+            primary(&runtime, id).head.get()
+        );
+
+        // 4. Clicking far below the last block on empty paper snaps to the document end.
         let editor = runtime
             .elements()
             .into_iter()
             .find(|element| element.key.as_deref() == Some(crate::view::EDITOR_KEY))
             .unwrap();
-        let (x, y) = point(editor.rect, editor.rect[2] - 8.0, editor.rect[3] - 8.0);
-        runtime.pointer_down(x, y);
-        runtime.pointer_up(x, y);
-        runtime.frame(1.0 / 60.0);
-        runtime.frame(1.0 / 60.0);
-        let after = primary(&runtime, id).head;
-        assert_eq!(after, before, "an empty-paper press moved the caret");
+        let bottom_x = second.rect[0] + 20.0;
+        let bottom_y =
+            (editor.rect[1] + editor.rect[3] - 12.0).max(second.rect[1] + second.rect[3] + 40.0);
+        let doc_end = runtime.state.document_text(id).unwrap().len();
+        runtime.pointer_down(bottom_x, bottom_y);
+        runtime.pointer_up(bottom_x, bottom_y);
         assert!(
-            runtime.state.windows[MAIN_WINDOW_KEY]
-                .pointer_anchor
-                .is_none(),
-            "an empty-paper press must not arm a drag"
+            settle(&mut runtime, |rt| { primary(rt, id).head.get() == doc_end }),
+            "empty paper click below document must snap to document end ({doc_end}), got {}",
+            primary(&runtime, id).head.get()
+        );
+        assert!(
+            element_focused(&runtime),
+            "empty paper click must keep editor focused"
+        );
+    }
+
+    #[test]
+    fn clicking_editor_chrome_controls_preserves_editor_focus() {
+        let (temp, mut state) = workspace();
+        write(&temp, "code.md", "```rust\nlet x = 1;\n```\n");
+        let _id = state.open_markdown("code.md").unwrap();
+        let mut runtime = runtime(state);
+        runtime.state.set_projection(ProjectionPolicy::LiveWysiwyg);
+        runtime.invalidate();
+        runtime.frame(1.0 / 60.0);
+
+        // Focus the editor explicitly by clicking inside the code leaf.
+        let code_leaf = leaf(&runtime, "let x = 1;");
+        let (lx, ly) = point(code_leaf.rect, 10.0, code_leaf.rect[3] * 0.5);
+        runtime.pointer_down(lx, ly);
+        runtime.pointer_up(lx, ly);
+        assert!(
+            settle(&mut runtime, element_focused),
+            "editor should be focused after clicking code leaf"
         );
 
-        // A drag that starts on empty paper never extends the selection.
-        let target = leaf(&runtime, "some text");
-        let (tx_, ty_) = point(target.rect, target.rect[2] / 2.0, target.rect[3] / 2.0);
-        runtime.pointer_down(x, y);
-        runtime.pointer_move(tx_, ty_);
-        runtime.pointer_up(tx_, ty_);
+        // Clicking the code-block copy button must preserve focus on EDITOR_KEY.
+        assert!(
+            runtime.find("code-copy-btn-b0").is_some(),
+            "code-copy-btn-b0 should mount"
+        );
+        runtime.click("code-copy-btn-b0");
         runtime.frame(1.0 / 60.0);
-        runtime.frame(1.0 / 60.0);
-        assert_eq!(primary(&runtime, id).head, before);
+        assert!(
+            element_focused(&runtime),
+            "clicking code copy button must preserve editor focus"
+        );
     }
 
     fn element_focused(runtime: &Runtime<WorkbenchState>) -> bool {

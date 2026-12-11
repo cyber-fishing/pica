@@ -727,6 +727,7 @@ pub(super) fn leaf_element(
                 .role("button")
                 .label(copy_label.clone())
                 .focusable(true)
+                .preserve_focus_on_press(true)
                 .h(20.0)
                 .px(7.0)
                 .items_center()

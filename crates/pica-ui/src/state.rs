@@ -388,6 +388,15 @@ impl WindowState {
         self.pointer_reveal_frozen = None;
     }
 
+    /// Cancels any active drag gesture AND invalidates any in-flight async
+    /// pointer pick-read (`elements_at` / gap-snap / `text_offset_at`) so
+    /// subsequent keyboard input, blur, or outside presses can never be
+    /// overwritten by a stale click callback.
+    pub(crate) fn cancel_pending_pointer_hits(&mut self) {
+        self.clear_pointer_gesture();
+        self.pointer_press_gen = self.pointer_press_gen.wrapping_add(1);
+    }
+
     /// Document currently holding an active IME preedit, if any.
     pub(crate) fn composition_doc(&self) -> Option<DocumentId> {
         self.composition.as_ref().map(|c| c.document)

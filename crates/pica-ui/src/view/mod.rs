@@ -79,7 +79,7 @@ pub(crate) use self::{chrome_tabs::*, document::*, launcher::*, leaves::*};
 pub(crate) const EDITOR_KEY: &str = "editor";
 pub(crate) const EDITOR_CARET: &str = "editor-caret";
 pub(crate) const TRAILING_CARET_KEY: &str = "document-trailing-caret";
-const VIRTUALIZE_BLOCK_THRESHOLD: usize = 64;
+pub(crate) const VIRTUALIZE_BLOCK_THRESHOLD: usize = 64;
 
 /// Caret mount and blink state for the active editor pane.
 ///
