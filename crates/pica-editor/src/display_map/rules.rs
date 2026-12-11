@@ -53,6 +53,10 @@ pub(super) fn block_candidates(
                 collector.push(node.range(), FoldKind::BlockMarker, None);
                 Descend::None
             }
+            SyntaxKind::BlockQuote | SyntaxKind::Callout => {
+                collector.leading_before(&children, SyntaxKind::QuoteMarker, None);
+                Descend::All
+            }
             SyntaxKind::CalloutHeader => {
                 collector.callout_header(&node, &children);
                 Descend::All
@@ -190,16 +194,56 @@ impl Collector<'_> {
         );
     }
 
-    /// The list marker and the task checkbox with the space after each.
+    /// Folds direct leading `Whitespace` tokens before the first child node of
+    /// `target_kind` (e.g. 1–3 leading spaces before `>` in `  > quote`).
+    fn leading_before(
+        &mut self,
+        children: &[RedElement],
+        target_kind: SyntaxKind,
+        owner: Option<Range<BufferOffset>>,
+    ) {
+        let mut ws_start: Option<BufferOffset> = None;
+        for child in children {
+            match child {
+                RedElement::Token(tok) if tok.kind() == TokenKind::Whitespace => {
+                    ws_start.get_or_insert(tok.range().start);
+                }
+                RedElement::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => {
+                    ws_start = None;
+                }
+                RedElement::Node(node) if node.kind() == target_kind => {
+                    if let Some(start) = ws_start {
+                        self.push(start..node.range().start, FoldKind::BlockMarker, owner);
+                    }
+                    break;
+                }
+                _ => break,
+            }
+        }
+    }
+
+    /// The list marker (with any leading spaces after `ContainerPrefix`) and
+    /// the task checkbox with the space after each.
     fn list_item(&mut self, item: &RedNode) {
         let Some(parts) = ItemParts::of(item) else {
             return;
         };
-        self.push(
-            parts.marker.start..parts.gap_end,
-            FoldKind::BlockMarker,
-            None,
-        );
+        let mut start = parts.marker.start;
+        for child in item.children() {
+            match child {
+                RedElement::Token(tok) if tok.kind() == TokenKind::Whitespace => {
+                    if tok.range().end <= parts.marker.start && start == parts.marker.start {
+                        start = tok.range().start;
+                    }
+                }
+                RedElement::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => {
+                    start = parts.marker.start;
+                }
+                RedElement::Node(node) if node.kind() == SyntaxKind::ListMarker => break,
+                _ => break,
+            }
+        }
+        self.push(start..parts.gap_end, FoldKind::BlockMarker, None);
         if let Some(checkbox) = parts.checkbox {
             self.push(
                 checkbox.start..parts.content_start,
@@ -209,16 +253,31 @@ impl Collector<'_> {
         }
     }
 
-    /// The opening `#` run with its space and a closing `#` run with the
-    /// space before it. Setext underlines stay visible.
+    /// The opening `#` run with its leading spaces and trailing space, plus a
+    /// closing `#` run with the space before it. Setext underlines stay visible.
     fn heading(&mut self, heading: &RedNode) {
         let parts = HeadingParts::of(heading);
         let Some(open) = parts.open else {
             return;
         };
         let owner = trimmed_range(heading);
+        let mut start = open.start;
+        for child in heading.children() {
+            match child {
+                RedElement::Token(tok) if tok.kind() == TokenKind::Whitespace => {
+                    if tok.range().end <= open.start && start == open.start {
+                        start = tok.range().start;
+                    }
+                }
+                RedElement::Node(node) if node.kind() == SyntaxKind::ContainerPrefix => {
+                    start = open.start;
+                }
+                RedElement::Node(node) if node.kind() == SyntaxKind::HeadingMarker => break,
+                _ => break,
+            }
+        }
         self.push(
-            open.start..parts.content_start,
+            start..parts.content_start,
             FoldKind::BlockMarker,
             Some(owner.clone()),
         );

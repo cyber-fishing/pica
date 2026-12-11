@@ -127,17 +127,61 @@ impl<S: TextSource + ?Sized> Parser<'_, S> {
             return Step::No;
         }
         let rest = cur.rest_from(cur.next_nonspace);
-        if run_len(rest, b'$') != MATH_FENCE || !is_blank(sub(rest, MATH_FENCE, rest.len())) {
-            return Step::No;
+        if run_len(rest, b'$') == MATH_FENCE && is_blank(sub(rest, MATH_FENCE, rest.len())) {
+            let fence = Fence {
+                kind: FenceKind::Math,
+                ch: b'$',
+                len: MATH_FENCE,
+                indent: cur.indent,
+                body: Vec::new(),
+            };
+            return self.open_fence(cur, fence, false);
         }
-        let fence = Fence {
-            kind: FenceKind::Math,
-            ch: b'$',
-            len: MATH_FENCE,
-            indent: cur.indent,
-            body: Vec::new(),
-        };
-        self.open_fence(cur, fence, false)
+        if rest.starts_with("\\[") {
+            if is_blank(sub(rest, MATH_FENCE, rest.len())) {
+                let fence = Fence {
+                    kind: FenceKind::Math,
+                    ch: b'[',
+                    len: MATH_FENCE,
+                    indent: cur.indent,
+                    body: Vec::new(),
+                };
+                return self.open_fence(cur, fence, false);
+            }
+            // Single-line display math block `\[ E = mc^2 \]` on its own line.
+            let trimmed_end = trim_end_spaces(rest, MATH_FENCE, rest.len());
+            if trimmed_end >= MATH_FENCE + 2
+                && rest.as_bytes().get(trimmed_end - 2..trimmed_end) == Some(b"\\]")
+            {
+                let body_str = sub(rest, MATH_FENCE, trimmed_end - 2);
+                if !is_blank(body_str) && !body_str.contains("\\]") {
+                    self.close_unmatched();
+                    let clean = self.line_clean;
+                    let mut children = self.take_lead();
+                    push_tokens(&mut children, sub(cur.text, self.mark, cur.next_nonspace));
+                    push_role(
+                        &mut children,
+                        SyntaxKind::OpenMathFence,
+                        sub(rest, 0, MATH_FENCE),
+                    );
+                    let mut body = Vec::new();
+                    push_tokens(&mut body, body_str);
+                    push_body(&mut children, FenceKind::Math, body);
+                    push_role(
+                        &mut children,
+                        SyntaxKind::CloseMathFence,
+                        sub(rest, trimmed_end - 2, trimmed_end),
+                    );
+                    push_tokens(&mut children, sub(rest, trimmed_end, rest.len()));
+                    push_tokens(&mut children, cur.eol);
+                    cur.advance_to_end();
+                    let green = GreenNode::new(SyntaxKind::MathBlock, NodeFlags::empty(), children);
+                    self.append(green, BlockReferences::default(), clean);
+                    return Step::LineDone;
+                }
+            }
+        }
+        Step::No
     }
 
     /// Opens a frontmatter block on the first line of the document.
@@ -171,13 +215,21 @@ impl<S: TextSource + ?Sized> Parser<'_, S> {
         };
         let (kind, ch, len, indent) = (fence.kind, fence.ch, fence.len, fence.indent);
         let rest = cur.rest_from(cur.next_nonspace);
-        let run = run_len(rest, ch);
-        let closes = is_blank(sub(rest, run, rest.len()))
-            && match kind {
-                FenceKind::Code => cur.indent <= 3 && run >= len,
-                FenceKind::Math => cur.indent <= 3 && run == len,
-                FenceKind::Frontmatter => cur.indent == 0 && run == len,
-            };
+        let (run, closes) = if kind == FenceKind::Math && ch == b'[' {
+            let matched = cur.indent <= 3
+                && rest.starts_with("\\]")
+                && is_blank(sub(rest, MATH_FENCE, rest.len()));
+            (MATH_FENCE, matched)
+        } else {
+            let run = run_len(rest, ch);
+            let closes = is_blank(sub(rest, run, rest.len()))
+                && match kind {
+                    FenceKind::Code => cur.indent <= 3 && run >= len,
+                    FenceKind::Math => cur.indent <= 3 && run == len,
+                    FenceKind::Frontmatter => cur.indent == 0 && run == len,
+                };
+            (run, closes)
+        };
         if closes {
             // A fenced block is a leaf, so it is the tip of the stack.
             debug_assert_eq!(index + 1, self.stack.len());

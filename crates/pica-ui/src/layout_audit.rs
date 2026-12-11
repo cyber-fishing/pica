@@ -5254,3 +5254,81 @@ fn audit_settings_custom_syntax_panel_and_conflict_blocking() {
         "conflict diagnostic must be highlighted in Settings UI"
     );
 }
+
+#[test]
+fn audit_full_markdown_syntax_kitchen_sink_light_dark_narrow_and_three_projections() {
+    let kitchen_sink = concat!(
+        "# Markdown 全语法渲染与排版检测\n\n",
+        "## 二级标题与混排正文\n\n",
+        "正文包含 **中文粗体**、*斜体*、~~删除线~~、==高亮重点==、`inline_code()`、",
+        "[链接](https://example.com)、行内公式 $\\alpha + \\beta$ 与 \\(\\gamma^2\\)、",
+        "以及单行公式 $$ E = mc^2 $$ 与脚注[^1]。\n\n",
+        "- 一级无序列表\n",
+        "  - 二级嵌套无序列表\n",
+        "    - 三级嵌套无序列表\n",
+        "    - \n",
+        "  1) 嵌套右括号有序一\n",
+        "  2) 嵌套右括号有序二\n",
+        "- [x] 已完成任务条目\n",
+        "- [ ] 未完成任务条目\n\n",
+        "> 外层引用块\n",
+        "> > 二层嵌套引用块\n",
+        "> > > 三层嵌套引用块\n\n",
+        "> [!NOTE]- 默认折叠的 Callout\n",
+        "> 折叠正文与嵌套引用\n",
+        "> > 内部嵌套引用\n\n",
+        "> [!TIP]+ 默认展开的 Callout\n",
+        "> $$\n",
+        "> \\sum_{k=1}^{n} k = \\frac{n(n+1)}{2} \\tag{1}\n",
+        "> $$\n\n",
+        "> ---\n\n",
+        "\\[\n",
+        "\\int_0^\\infty e^{-x^2}\\,dx = \\frac{\\sqrt{\\pi}}{2}\n",
+        "\\]\n\n",
+        "| 功能模块 | 状态 | 数学测试 |\n",
+        "| :--- | :---: | ---: |\n",
+        "| 无序嵌套列表 | 正常 | $O(n)$ |\n",
+        "| 嵌套引用块 | 正常 | \\(a^2+b^2\\) |\n\n",
+        "```rust\n",
+        "fn greet() {\n",
+        "    println!(\"你好 Pica 🦀\");\n",
+        "}\n",
+        "```\n\n",
+        "[^1]: 脚注定义正文，含中文与 Emoji 🙂。\n",
+    );
+
+    for (label, dark, viewport) in [
+        ("md-kitchen-sink-light-wide", false, (1280.0, 860.0)),
+        ("md-kitchen-sink-dark-wide", true, (1280.0, 860.0)),
+        ("md-kitchen-sink-light-narrow", false, (680.0, 820.0)),
+    ] {
+        let (_tmp, state) =
+            make_audit_workspace(&[("kitchen.md", kitchen_sink)], "kitchen.md", |s| {
+                s.appearance.theme = if dark {
+                    pica_settings::ThemeSetting::Dark
+                } else {
+                    pica_settings::ThemeSetting::Light
+                };
+            });
+        let mut rt = boot_strict(state, viewport, dark);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        audit_runtime(&rt).assert_clean(&format!("{label}-live"));
+
+        // Switch to Reading mode and verify clean geometry.
+        rt.update(|s, _| {
+            let _ = s.set_projection(pica_editor::ProjectionPolicy::Reading);
+        });
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        audit_runtime(&rt).assert_clean(&format!("{label}-reading"));
+
+        // Switch to Raw Source mode and verify clean geometry.
+        rt.update(|s, _| {
+            let _ = s.set_projection(pica_editor::ProjectionPolicy::RawSource);
+        });
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        audit_runtime(&rt).assert_clean(&format!("{label}-raw"));
+    }
+}

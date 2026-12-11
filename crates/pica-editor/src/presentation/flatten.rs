@@ -136,10 +136,11 @@ impl<F: FoldSource> Flattener<'_, F> {
         match node.kind() {
             SyntaxKind::BlockQuote => self.open(node, Container::Quote, stack),
             SyntaxKind::Callout => {
-                let kind = self.callout_kind(&node);
+                let (kind, fold) = self.callout_kind_and_fold(&node);
                 let range = node.range();
                 let elements: Vec<RedElement> = node.children().collect();
-                self.containers.push(Container::Callout { kind, range });
+                self.containers
+                    .push(Container::Callout { kind, range, fold });
                 self.opened.push(self.pending.len());
                 stack.push(Work::Exit(node));
                 for (index, element) in elements.iter().enumerate().rev() {
@@ -292,30 +293,61 @@ impl<F: FoldSource> Flattener<'_, F> {
                 ),
                 at: checkbox.range().start,
             },
-            (None, Some(number)) => ListMarker::Ordered { number },
+            (None, Some(number)) => ListMarker::Ordered {
+                number,
+                delimiter: self.item_delimiter(item),
+            },
             (None, None) => ListMarker::Bullet,
         }
     }
 
-    /// The lowercased type of a callout, from the text between `[!` and `]`.
-    fn callout_kind(&self, callout: &RedNode) -> String {
+    /// The delimiter character of an ordered list item (`.` or `)`).
+    fn item_delimiter(&self, item: &RedNode) -> char {
+        let Some(marker) = item
+            .child_nodes()
+            .find(|child| child.kind() == SyntaxKind::ListMarker)
+        else {
+            return '.';
+        };
+        let slice = self.text.slice(marker.range());
+        if slice.ends_with(')') { ')' } else { '.' }
+    }
+
+    /// The lowercased type of a callout from `[!TYPE]` plus its optional fold
+    /// modifier (`-` -> `Some(true)` collapsed by default, `+` -> `Some(false)`
+    /// expanded by default).
+    fn callout_kind_and_fold(&self, callout: &RedNode) -> (String, Option<bool>) {
         let Some(header) = callout
             .child_nodes()
             .find(|child| child.kind() == SyntaxKind::CalloutHeader)
         else {
-            return String::new();
+            return (String::new(), None);
         };
-        let tokens: Vec<RedToken> = header
+        let raw_tokens: Vec<RedToken> = header
             .children()
             .filter_map(|element| match element {
                 RedElement::Token(token) => Some(token),
                 RedElement::Node(_) => None,
             })
+            .collect();
+        let tokens: Vec<RedToken> = raw_tokens
+            .iter()
             .skip_while(|token| token.kind() != TokenKind::Bang)
             .skip(1)
             .take_while(|token| token.kind() != TokenKind::CloseBracket)
+            .cloned()
             .collect();
-        tokens_text(self.text, &tokens).to_lowercase()
+        let kind = tokens_text(self.text, &tokens).to_lowercase();
+        let fold = raw_tokens
+            .iter()
+            .position(|token| token.kind() == TokenKind::CloseBracket)
+            .and_then(|idx| raw_tokens.get(idx + 1))
+            .and_then(|after| match self.text.slice(after.range()).as_ref() {
+                "-" => Some(true),
+                "+" => Some(false),
+                _ => None,
+            });
+        (kind, fold)
     }
 
     /// The first word of a fenced block's info string.

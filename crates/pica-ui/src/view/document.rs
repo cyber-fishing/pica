@@ -1797,7 +1797,16 @@ pub(super) fn virtualized_document(
                     let kind = doc.syntax().top_level_kind(index);
                     let has_math = shared_for_build.math_enabled
                         && (matches!(kind, Some(pica_markdown::SyntaxKind::MathBlock))
-                            || block_bytes.contains(&b'$'));
+                            || block_bytes.contains(&b'$')
+                            || block_bytes.windows(2).any(|w| w == b"\\(" || w == b"\\["));
+                    let is_callout_toggled =
+                        matches!(
+                            kind,
+                            Some(
+                                pica_markdown::SyntaxKind::Callout
+                                    | pica_markdown::SyntaxKind::BlockQuote
+                            )
+                        ) && wv.window.sub.toggled_callouts.contains(&(id, index));
                     let is_code_block = matches!(
                         kind,
                         Some(
@@ -1874,6 +1883,7 @@ pub(super) fn virtualized_document(
                             is_read_only,
                             shared_for_build.table_ops_enabled,
                             is_copied_code,
+                            is_callout_toggled,
                         ),
                         shared_for_build.theme_epoch,
                         has_math.then_some((
@@ -2017,7 +2027,16 @@ pub(super) fn semantic_document(
             let kind = document.syntax().top_level_kind(block.index);
             let has_math = shared.math_enabled
                 && (matches!(kind, Some(pica_markdown::SyntaxKind::MathBlock))
-                    || block_bytes.contains(&b'$'));
+                    || block_bytes.contains(&b'$')
+                    || block_bytes.windows(2).any(|w| w == b"\\(" || w == b"\\["));
+            let is_callout_toggled = matches!(
+                kind,
+                Some(pica_markdown::SyntaxKind::Callout | pica_markdown::SyntaxKind::BlockQuote)
+            ) && state
+                .window
+                .sub
+                .toggled_callouts
+                .contains(&(id, block.index));
             let is_code_block = matches!(
                 kind,
                 Some(
@@ -2086,6 +2105,7 @@ pub(super) fn semantic_document(
                     is_read_only,
                     shared.table_ops_enabled,
                     is_copied_code,
+                    is_callout_toggled,
                 ),
                 shared.theme_epoch,
                 has_math.then_some((shared.math_epoch, shared.math_num_sig)),

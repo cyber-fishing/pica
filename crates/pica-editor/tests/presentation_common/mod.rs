@@ -124,7 +124,7 @@ fn container_name(container: &Container) -> String {
         Container::ListItem { marker, first } => {
             let marker = match marker {
                 ListMarker::Bullet => "b".to_owned(),
-                ListMarker::Ordered { number } => format!("o{number}"),
+                ListMarker::Ordered { number, .. } => format!("o{number}"),
                 ListMarker::Task { checked, at } => {
                     format!("t{}@{}", if *checked { '+' } else { '-' }, at.get())
                 }

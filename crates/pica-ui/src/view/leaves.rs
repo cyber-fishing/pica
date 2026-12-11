@@ -45,6 +45,14 @@ pub(super) fn leaf_display(
         .map(|(off, h, el)| (off, Some((h, el))))
         .collect();
     let mut glossary_hit_counter = 0_usize;
+    let is_completed_task = is_live
+        && matches!(
+            leaf.containers.iter().rev().find_map(|c| match c {
+                Container::ListItem { marker, .. } => Some(*marker),
+                _ => None,
+            }),
+            Some(ListMarker::Task { checked: true, .. })
+        );
     let host_box = sheet.block_for_leaf(&leaf.kind);
     let host_font_sz = host_box.font.size;
     let host_line_px = host_box.font.line_px();
@@ -228,9 +236,14 @@ pub(super) fn leaf_display(
         }
         if end > start {
             if custom_hits.is_empty() {
-                spans.push(run_span(run, start..end, &leaf.kind, theme, sheet, is_live));
+                let mut sp = run_span(run, start..end, &leaf.kind, theme, sheet, is_live);
+                if is_completed_task && !run.style.contains(RunStyle::SYNTAX) {
+                    sp = sp.color(theme.muted);
+                }
+                spans.push(sp);
             }
-            if run.style.contains(RunStyle::STRIKETHROUGH) && !run.style.contains(RunStyle::SYNTAX)
+            if (run.style.contains(RunStyle::STRIKETHROUGH) || is_completed_task)
+                && !run.style.contains(RunStyle::SYNTAX)
             {
                 let sk_color = sheet.strikethrough.color.unwrap_or(theme.muted);
                 strikes.push((start, end, Some(sk_color)));
@@ -460,22 +473,37 @@ pub(super) fn collect_math_block_numbers(
 }
 
 pub(super) fn extract_latex_tag(raw: &str) -> Option<String> {
-    let (starred, idx) = if let Some(i) = raw.find("\\tag*{") {
-        (true, i + "\\tag*{".len())
-    } else {
-        (false, raw.find("\\tag{")? + "\\tag{".len())
-    };
-    let rest = raw.get(idx..)?;
-    let close = rest.find('}')?;
-    let inner = rest[..close].trim();
-    if inner.is_empty() {
-        return None;
+    let mut tags = Vec::new();
+    let mut cursor = 0_usize;
+    while cursor < raw.len() {
+        let slice = &raw[cursor..];
+        let next_tag = match (slice.find("\\tag*{"), slice.find("\\tag{")) {
+            (Some(a), Some(b)) if a < b => Some((true, a, "\\tag*{".len())),
+            (Some(a), None) => Some((true, a, "\\tag*{".len())),
+            (_, Some(b)) => Some((false, b, "\\tag{".len())),
+            (None, None) => None,
+        };
+        let Some((starred, rel, prefix_len)) = next_tag else {
+            break;
+        };
+        let inner_start = cursor + rel + prefix_len;
+        let Some(rest) = raw.get(inner_start..) else {
+            break;
+        };
+        let Some(close) = rest.find('}') else {
+            break;
+        };
+        let inner = rest[..close].trim();
+        if !inner.is_empty() {
+            if starred {
+                tags.push(inner.to_owned());
+            } else {
+                tags.push(format!("({inner})"));
+            }
+        }
+        cursor = inner_start + close + 1;
     }
-    if starred {
-        Some(inner.to_owned())
-    } else {
-        Some(format!("({inner})"))
-    }
+    (!tags.is_empty()).then(|| tags.join(", "))
 }
 
 /// Formats right-aligned tabular line numbers for a code block or Source leaf.

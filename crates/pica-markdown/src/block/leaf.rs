@@ -113,9 +113,22 @@ impl<S: TextSource + ?Sized> Parser<'_, S> {
     }
 
     pub(super) fn start_setext_heading(&mut self, container: usize, cur: &mut Cursor<'_>) -> Step {
+        let rest = cur.rest_from(cur.next_nonspace);
+        if self.dialect.empty_nested_list_items
+            && self.stack[..container]
+                .iter()
+                .any(|block| matches!(block.kind, OpenKind::Item(_)))
+            && rest.starts_with('-')
+            && matches!(rest.as_bytes().get(1), Some(b' ' | b'\t'))
+            && rest.as_bytes()[1..]
+                .iter()
+                .all(|&b| b == b' ' || b == b'\t')
+        {
+            return Step::No;
+        }
         if cur.indented
             || !matches!(self.kind_at(container), Some(OpenKind::Paragraph(_)))
-            || setext_underline(cur.rest_from(cur.next_nonspace)).is_none()
+            || setext_underline(rest).is_none()
         {
             return Step::No;
         }

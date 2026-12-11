@@ -320,6 +320,25 @@ pub(crate) fn block_math_body(runs: &[Run]) -> Option<Range<BufferOffset>> {
     body
 }
 
+/// Returns the concatenated LaTeX body text of a math block leaf from its CST
+/// runs, excluding fence delimiters (`$$`, `\[`, `\]`) and container prefixes
+/// (`> `, list indentation) on every line.
+#[must_use]
+pub(crate) fn block_math_body_text(
+    source: &(impl TextSource + ?Sized),
+    runs: &[Run],
+) -> Option<String> {
+    let mut out = String::new();
+    for run in runs
+        .iter()
+        .filter(|run| run.style.contains(RunStyle::MATH) && !run.style.contains(RunStyle::SYNTAX))
+    {
+        out.push_str(source.slice(run.range.clone()).as_ref());
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 /// Extracts single-line inline math spans directly from `pica-editor` runs.
 #[must_use]
 pub(crate) fn inline_math_spans(
@@ -336,9 +355,9 @@ pub(crate) fn inline_math_spans(
         .map(|offset| at + offset)
     {
         at = open + 1;
-        let is_display = runs
-            .get(open)
-            .is_some_and(|first| BufferOffset::range_len(&first.range) >= 2);
+        let is_display = runs.get(open).is_some_and(|first| {
+            matches!(source.slice(first.range.clone()).as_ref(), "$$" | "\\[")
+        });
         let mut body: Option<Range<BufferOffset>> = None;
         let mut close = None;
         for (index, run) in runs.iter().enumerate().skip(open + 1) {
@@ -368,7 +387,7 @@ pub(crate) fn inline_math_spans(
             range: first.range.start..last.range.end,
             body,
             runs: open..close_idx + 1,
-            display: BufferOffset::range_len(&first.range) >= 2,
+            display: is_display,
         });
         at = close_idx + 1;
     }
@@ -1154,7 +1173,11 @@ pub(crate) fn extract_math_keys_with_sheet(
         let Some(range) = tree.top_level_range(idx) else {
             continue;
         };
-        if !rope.slice(range).contains('$') {
+        let block_slice = rope.slice(range);
+        if !block_slice.contains('$')
+            && !block_slice.contains("\\(")
+            && !block_slice.contains("\\[")
+        {
             continue;
         }
         let Some(block) = present_block(rope, tree, &projection, idx) else {
@@ -1165,9 +1188,8 @@ pub(crate) fn extract_math_keys_with_sheet(
                 break;
             }
             if matches!(leaf.kind, LeafKind::MathBlock) {
-                if let Some(body) = block_math_body(&leaf.runs) {
-                    let raw_src = rope.slice(body);
-                    let src = strip_latex_tag(raw_src.as_ref());
+                if let Some(raw_src) = block_math_body_text(rope, &leaf.runs) {
+                    let src = strip_latex_tag(&raw_src);
                     if !src.trim().is_empty() {
                         let key = MathKey::new(
                             src.as_ref(),
@@ -1201,7 +1223,8 @@ pub(crate) fn extract_math_keys_with_sheet(
                         } else {
                             sheet.table_body_font.size
                         };
-                        let key = MathKey::new(&src, false, font_size, sheet.table.color, scale);
+                        let key =
+                            MathKey::new(&src, span.display, font_size, sheet.table.color, scale);
                         if seen.insert(key.clone()) {
                             keys.push(key);
                         }
@@ -1220,7 +1243,7 @@ pub(crate) fn extract_math_keys_with_sheet(
                     }
                     let src = rope.slice(span.body);
                     if !src.trim().is_empty() {
-                        let key = MathKey::new(&src, false, inline_size, leaf_color, scale);
+                        let key = MathKey::new(&src, span.display, inline_size, leaf_color, scale);
                         if seen.insert(key.clone()) {
                             keys.push(key);
                         }
@@ -1972,33 +1995,42 @@ pub(crate) fn block_math_element_styled(
     block_math_element_styled_numbered(store, source, theme, sheet, scale, None, None, None)
 }
 
-/// Strips an explicit `\tag{...}` or `\tag*{...}` directive from display-math
+/// Strips all explicit `\tag{...}` and `\tag*{...}` directives from display-math
 /// TeX before sending it to RaTeX when Pica renders the right-aligned equation
-/// tag slot itself (prevents RaTeX from printing a duplicate inline tag).
+/// tag slot itself (prevents RaTeX from printing duplicate or unparsed tags).
 #[must_use]
 pub(crate) fn strip_latex_tag(source: &str) -> std::borrow::Cow<'_, str> {
-    let (prefix_len, start) = if let Some(i) = source.find("\\tag*{") {
-        ("\\tag*{".len(), i)
-    } else if let Some(i) = source.find("\\tag{") {
-        ("\\tag{".len(), i)
-    } else {
+    if !source.contains("\\tag{") && !source.contains("\\tag*{") {
         return std::borrow::Cow::Borrowed(source);
-    };
-    let rest = &source[start + prefix_len..];
-    let Some(close) = rest.find('}') else {
-        return std::borrow::Cow::Borrowed(source);
-    };
-    let end = start + prefix_len + close + 1;
-    let mut out = String::with_capacity(source.len());
-    out.push_str(source[..start].trim_end());
-    let tail = source[end..].trim_start();
-    if !tail.is_empty() {
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(tail);
     }
-    std::borrow::Cow::Owned(out)
+    let mut current = source.to_owned();
+    loop {
+        let next_tag = match (current.find("\\tag*{"), current.find("\\tag{")) {
+            (Some(a), Some(b)) if a < b => Some((a, "\\tag*{".len())),
+            (Some(a), None) => Some((a, "\\tag*{".len())),
+            (_, Some(b)) => Some((b, "\\tag{".len())),
+            (None, None) => None,
+        };
+        let Some((start, prefix_len)) = next_tag else {
+            break;
+        };
+        let rest = &current[start + prefix_len..];
+        let Some(close) = rest.find('}') else {
+            break;
+        };
+        let end = start + prefix_len + close + 1;
+        let mut out = String::with_capacity(current.len());
+        out.push_str(current[..start].trim_end_matches([' ', '\t']));
+        let tail = current[end..].trim_start_matches([' ', '\t']);
+        if !tail.is_empty() {
+            if !out.is_empty() && !out.ends_with('\n') && !tail.starts_with('\n') {
+                out.push(' ');
+            }
+            out.push_str(tail);
+        }
+        current = out;
+    }
+    std::borrow::Cow::Owned(current)
 }
 
 /// Renders a display (`$$ ... $$`) math block with an optional right-aligned

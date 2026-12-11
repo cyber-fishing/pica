@@ -8,3 +8,4 @@ cc ae6d6d1c56443426af7bb29a2f9b320fdf9eb91edd53d3a04c39dd6d94afa686 # shrinks to
 cc e5078c611ef116d9a40fa71e1c6a0a95137ba01a9afa557531a4b2a5d7b4cbb1 # shrinks to text = "- [a]: /u \"t\"\n> [!NOTE] ", fractions = [], raw = false
 cc 2a15bb298560761486737b8dc4518975fbb0224089f856b7776c2b76705a744f # shrinks to text = "> [!NOTE] \n_", fractions = [], raw = false
 cc 3ef3652bb704dbbbdfa7f1c8ef419c033f02f4a959783481e8dc6ad6bc413886 # shrinks to text = "# \n- \n  - ", fractions = [], raw = false
+cc d22b88cfc3bda281a9fbbfce95a87713684b3ffc96169ec4fa9c311d757ef92f # shrinks to text = "\\[^1]中文> ", fractions = [], raw = false

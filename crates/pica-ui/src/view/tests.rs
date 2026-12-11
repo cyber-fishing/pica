@@ -2453,3 +2453,406 @@ fn ime_preedit_shifts_find_agent_and_diagnostic_highlights_preserving_selection_
             .any(|(r, c)| *r == (7..9) && *c == theme.find_active)
     );
 }
+
+#[test]
+fn issue_487_nested_list_keyboard_flow_tab_focus_retention_and_left_right_motion() {
+    let (temp, mut state) = workspace();
+    write(&temp, "list.md", "- item 1");
+    let doc_id = state.open_markdown("list.md").unwrap();
+    assert!(state.set_projection(ProjectionPolicy::LiveWysiwyg));
+    let mut rt = runtime(state);
+    // Focus the editor and move caret to end of `- item 1`.
+    rt.update(|s, tx| {
+        s.select_buffer_range(BufferOffset::new(8)..BufferOffset::new(8), false);
+        tx.focus(EDITOR_KEY, false);
+    });
+    rt.frame(0.0);
+
+    let press = |rt: &mut Runtime<WorkbenchState>, key: Key, shift: bool| {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods {
+                shift,
+                ..Mods::default()
+            },
+        });
+        rt.frame(1.0 / 60.0);
+    };
+
+    // 1. Enter -> Tab nests the empty sibling immediately without losing editor focus!
+    press(&mut rt, Key::Enter, false);
+    assert_eq!(
+        rt.state.document_text(doc_id).as_deref(),
+        Some("- item 1\n- ")
+    );
+    assert!(rt.state.window().editor_focused);
+
+    press(&mut rt, Key::Tab, false);
+    assert_eq!(
+        rt.state.document_text(doc_id).as_deref(),
+        Some("- item 1\n  - ")
+    );
+    assert!(
+        rt.state.window().editor_focused,
+        "Tab on empty list item must keep EDITOR_KEY focused"
+    );
+    // Both level-1 `•` and level-2 `◦` bullets must render in Live Preview!
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|t| t == "•"),
+        "missing level-1 bullet: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "◦"),
+        "missing level-2 bullet: {texts:?}"
+    );
+
+    // 2. Type `sub 1`, Enter, Tab -> level 3 (`    - `) with `▪` bullet!
+    press(&mut rt, Key::Text("sub 1".to_owned()), false);
+    press(&mut rt, Key::Enter, false);
+    press(&mut rt, Key::Tab, false);
+    assert_eq!(
+        rt.state.document_text(doc_id).as_deref(),
+        Some("- item 1\n  - sub 1\n    - ")
+    );
+    assert!(rt.state.window().editor_focused);
+    let texts_l3: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts_l3.iter().any(|t| t == "▪"),
+        "missing level-3 bullet: {texts_l3:?}"
+    );
+
+    // 3. Type `x` then Backspace -> stays level-3 empty item, never collapses into `sub 1`.
+    press(&mut rt, Key::Text("x".to_owned()), false);
+    press(&mut rt, Key::Backspace, false);
+    assert_eq!(
+        rt.state.document_text(doc_id).as_deref(),
+        Some("- item 1\n  - sub 1\n    - ")
+    );
+
+    // 4. Shift+Enter inserts a soft continuation line inside `sub 1` (no new bullet).
+    press(&mut rt, Key::Backspace, false);
+    // Outdent / remove empty item back to end of `sub 1` and test soft_enter cleanly.
+    rt.update(|s, _| {
+        s.select_buffer_range(BufferOffset::new(18)..BufferOffset::new(18), false);
+    });
+    rt.frame(0.0);
+    press(&mut rt, Key::Enter, true);
+    assert!(
+        rt.state
+            .document_text(doc_id)
+            .as_deref()
+            .is_some_and(|t| t.starts_with("- item 1\n  - sub 1\n    ")),
+        "Shift+Enter inside level-2 item must insert continuation indent, got {:?}",
+        rt.state.document_text(doc_id)
+    );
+
+    // 5. Pressing Tab on first item or Shift+Tab on top-level item must NOT blur EDITOR_KEY.
+    rt.update(|s, tx| {
+        s.select_buffer_range(BufferOffset::new(2)..BufferOffset::new(2), false);
+        tx.focus(EDITOR_KEY, false);
+    });
+    rt.frame(0.0);
+    press(&mut rt, Key::Tab, false);
+    assert!(
+        rt.state.window().editor_focused,
+        "Tab on first list item must not steal focus from EDITOR_KEY"
+    );
+    press(&mut rt, Key::Tab, true);
+    assert!(
+        rt.state.window().editor_focused,
+        "Shift+Tab on top-level list item must not steal focus from EDITOR_KEY"
+    );
+
+    // 6. Left arrow at start of first list item (`- |item 1`, offset 2) must NOT trap at invisible offset 0!
+    press(&mut rt, Key::Left, false);
+    let caret_after_left = rt
+        .state
+        .workspace
+        .document(doc_id)
+        .and_then(|d| d.pane(rt.state.window().active_pane_id(doc_id)?))
+        .map(|p| p.selections().primary().head.get());
+    assert_eq!(
+        caret_after_left,
+        Some(2),
+        "Left at `- |item 1` must not drop onto invisible offset 0"
+    );
+
+    // 7. Right from end of `- item 1|` (offset 8) lands directly at `  - |sub 1` (offset 13),
+    //    and Left from `  - |sub 1` (offset 13) returns directly to `- item 1|` (offset 8).
+    rt.update(|s, _| {
+        s.select_buffer_range(BufferOffset::new(8)..BufferOffset::new(8), false);
+    });
+    rt.frame(0.0);
+    press(&mut rt, Key::Right, false);
+    let after_right = rt
+        .state
+        .workspace
+        .document(doc_id)
+        .and_then(|d| d.pane(rt.state.window().active_pane_id(doc_id)?))
+        .map(|p| p.selections().primary().head.get());
+    assert_eq!(after_right, Some(13));
+
+    press(&mut rt, Key::Left, false);
+    let back_left = rt
+        .state
+        .workspace
+        .document(doc_id)
+        .and_then(|d| d.pane(rt.state.window().active_pane_id(doc_id)?))
+        .map(|p| p.selections().primary().head.get());
+    assert_eq!(back_left, Some(8));
+}
+
+#[test]
+fn issue_487_code_block_tab_and_ime_tab_preserve_editor_focus() {
+    let (temp, mut state) = workspace();
+    write(&temp, "code.md", "```rust\nlet x = 1;\n```\n");
+    let doc_id = state.open_markdown("code.md").unwrap();
+    assert!(state.set_projection(ProjectionPolicy::LiveWysiwyg));
+    let mut rt = rune::App::new(rune::AppSpec::new(
+        "Pica issue 487 IME & Tab test",
+        (900.0, 650.0),
+        || unreachable!("init provides workbench fixture"),
+        view,
+    ))
+    .init(move || state)
+    .on_ime(crate::input::ime)
+    .args(Vec::<String>::new())
+    .headless_runtime((900.0, 650.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|s, tx| {
+        s.select_buffer_range(BufferOffset::new(8)..BufferOffset::new(8), false);
+        tx.focus(EDITOR_KEY, false);
+    });
+    rt.frame(0.0);
+
+    // Tab inside fenced code block indents by 2 spaces and keeps focus.
+    rt.key(KeyEvent::from(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.document_text(doc_id).as_deref(),
+        Some("```rust\n  let x = 1;\n```\n")
+    );
+    assert!(rt.state.window().editor_focused);
+
+    // Shift+Tab outdents back to column 0 and keeps focus even on second clamped Shift+Tab.
+    for _ in 0..2 {
+        rt.key(KeyEvent {
+            key: Key::Tab,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(rt.state.window().editor_focused);
+    }
+    assert_eq!(
+        rt.state.document_text(doc_id).as_deref(),
+        Some("```rust\nlet x = 1;\n```\n")
+    );
+
+    // Active IME composition + Tab must neither cancel composition nor blur editor.
+    rt.ime(rune::Ime::Enabled);
+    rt.ime(rune::Ime::Preedit(
+        "中文".to_owned(),
+        Some((6, 6)),
+        Vec::new(),
+    ));
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent::from(Key::Tab));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.composition_text(), Some("中文"));
+    assert!(rt.state.window().editor_focused);
+}
+
+#[test]
+fn issue_488_nested_quotes_callouts_collapsible_toggle_and_container_hr() {
+    let (temp, mut state) = workspace();
+    write(
+        &temp,
+        "quotes.md",
+        concat!(
+            "> [!NOTE]- 折叠标题\n",
+            "> 隐藏正文内容\n\n",
+            "> 外层引用\n",
+            "> > 内层嵌套引用\n\n",
+            "> [!TIP]\n",
+            "> > 卡片内引用\n\n",
+            "> ---\n",
+        ),
+    );
+    let doc_id = state.open_markdown("quotes.md").unwrap();
+    assert!(state.set_projection(ProjectionPolicy::LiveWysiwyg));
+    let mut rt = runtime(state);
+    // Move caret out of the collapsible callout onto the last block so it stays collapsed by default.
+    let end_off = rt.state.document_text(doc_id).unwrap().len();
+    rt.update(|s, _| {
+        s.select_buffer_range(
+            BufferOffset::new(end_off)..BufferOffset::new(end_off),
+            false,
+        );
+    });
+    rt.frame(0.0);
+
+    // Collapsible callout (`[!NOTE]-`) hides body by default and shows fold button.
+    assert!(has_key(&rt, "callout-fold-b0"));
+    assert!(
+        !rt.elements().iter().any(|e| e
+            .text
+            .as_deref()
+            .is_some_and(|t| t.contains("隐藏正文内容"))),
+        "default-collapsed `[!NOTE]-` callout must hide body until expanded"
+    );
+
+    // Click fold chevron -> body expands cleanly!
+    rt.click("callout-fold-b0");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements().iter().any(|e| e
+            .text
+            .as_deref()
+            .is_some_and(|t| t.contains("隐藏正文内容"))),
+        "clicking callout fold button must reveal body"
+    );
+
+    // Nested quote leaf (`> > 内层嵌套引用`) must be indented strictly deeper than outer quote (`> 外层引用`)!
+    let outer_q = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.text.as_deref().is_some_and(|t| t.contains("外层引用")))
+        .expect("outer quote leaf");
+    let inner_q = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("内层嵌套引用"))
+        })
+        .expect("inner quote leaf");
+    assert!(
+        inner_q.rect[0] > outer_q.rect[0] + 10.0,
+        "nested quote x={} must be strictly indented past outer quote x={}",
+        inner_q.rect[0],
+        outer_q.rect[0]
+    );
+}
+
+#[test]
+fn issue_489_math_nested_prefix_stripping_paren_inline_bracket_block_and_multi_tag() {
+    use crate::rich_islands::{block_math_body_text, inline_math_spans, strip_latex_tag};
+
+    // 1. `\(...\)` must be inline (`display == false`), while `$$ ... $$` is display (`display == true`).
+    let src = "行内 \\(a + b\\) 与单行 $$ E = mc^2 $$\n";
+    let rope = pica_buffer::Rope::from(src);
+    let tree = pica_markdown::SyntaxTree::parse(&rope, pica_markdown::DialectFlags::pica());
+    let map =
+        pica_editor::DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+    let block = pica_editor::present_block(&rope, &tree, &map, 0).unwrap();
+    let spans = inline_math_spans(&rope, &block.leaves[0].runs);
+    assert_eq!(
+        spans.len(),
+        2,
+        "expected both \\(...\\) and $$ ... $$ spans"
+    );
+    assert!(
+        !spans[0].display,
+        "\\(a + b\\) must be classified as inline (display == false)"
+    );
+    assert!(
+        spans[1].display,
+        "$$ E = mc^2 $$ must be classified as display (display == true)"
+    );
+
+    // 2. Blockquote-nested `$$...$$` and `\[...\]` strip all `> ` container prefixes cleanly.
+    for nested_math in [
+        "> $$\n> x^2 + y^2\n> = z^2\n> $$\n",
+        "> \\[\n> x^2 + y^2\n> = z^2\n> \\]\n",
+    ] {
+        let r = pica_buffer::Rope::from(nested_math);
+        let t = pica_markdown::SyntaxTree::parse(&r, pica_markdown::DialectFlags::pica());
+        let m = pica_editor::DisplayMap::build(&r, &t, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let b = pica_editor::present_block(&r, &t, &m, 0).unwrap();
+        let body = block_math_body_text(&r, &b.leaves[0].runs).expect("math body");
+        assert!(
+            !body.contains('>'),
+            "nested math body must not contain quote prefix `>`: {body:?}"
+        );
+        assert!(body.contains("x^2 + y^2") && body.contains("= z^2"));
+    }
+
+    // 3. Multi-`\tag{}` extraction & stripping handles every tag in multi-line align.
+    let aligned = "a = b \\tag{1} \\\\\nc = d \\tag*{2a}";
+    assert_eq!(extract_latex_tag(aligned).as_deref(), Some("(1), 2a"));
+    let stripped = strip_latex_tag(aligned);
+    assert!(
+        !stripped.contains("\\tag"),
+        "leftover \\tag in {stripped:?}"
+    );
+    assert!(stripped.contains("a = b") && stripped.contains("c = d"));
+
+    // 4. Prefetch picks up `\(...\)` and `\[...\]` blocks that contain zero `$` characters.
+    let no_dollar = "段落含 \\(\\alpha + \\beta\\)\n\n\\[\nE = mc^2\n\\]\n";
+    let r = pica_buffer::Rope::from(no_dollar);
+    let t = pica_markdown::SyntaxTree::parse(&r, pica_markdown::DialectFlags::pica());
+    let theme = WorkbenchTheme::new(false);
+    let sheet = DocumentStyleSheet::resolve(
+        theme,
+        &pica_settings::TypographySettings::default(),
+        &pica_settings::SyntaxStylesSettings::default(),
+    );
+    let keys =
+        crate::rich_islands::extract_math_keys_with_sheet(&r, &t, 0..10, theme, &sheet, 1.0, 16);
+    assert_eq!(
+        keys.len(),
+        2,
+        "prefetch must discover both \\(...\\) and \\[...\\] without `$`: {keys:?}"
+    );
+}
+
+#[test]
+fn issue_487_ordered_paren_delimiter_and_completed_task_rendering() {
+    let (temp, mut state) = workspace();
+    write(
+        &temp,
+        "tasks.md",
+        "1) 第一条\n2) 第二条\n\n- [x] 已完成事项\n- [ ] 待办事项\n",
+    );
+    let doc_id = state.open_markdown("tasks.md").unwrap();
+    assert!(state.set_projection(ProjectionPolicy::LiveWysiwyg));
+    let mut rt = runtime(state);
+    rt.frame(0.0);
+
+    // Ordered `)` delimiter renders as `1)` / `2)`, not `1.` / `2.`.
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|t| t == "1)"),
+        "expected `1)` marker: {texts:?}"
+    );
+    assert!(
+        texts.iter().any(|t| t == "2)"),
+        "expected `2)` marker: {texts:?}"
+    );
+
+    // Clicking the completed task checkbox toggles `[x]` -> `[ ]` and keeps focus on EDITOR_KEY.
+    let cb_key = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.role == "checkbox" && e.label.as_deref() == Some("Completed task"))
+        .and_then(|e| e.key)
+        .expect("checked task checkbox");
+    rt.click(&cb_key);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state
+            .document_text(doc_id)
+            .as_deref()
+            .is_some_and(|t| t.contains("- [ ] 已完成事项")),
+        "clicking checkbox must toggle task"
+    );
+    assert!(
+        rt.state.window().editor_focused,
+        "clicking task checkbox must refocus EDITOR_KEY"
+    );
+}

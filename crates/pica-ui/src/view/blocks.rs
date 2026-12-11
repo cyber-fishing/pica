@@ -79,34 +79,56 @@ pub(super) fn render_semantic_block(
         }
     }
 
-    // Detect block-level Callout or Quote container so multi-leaf callouts and
-    // blockquotes render as ONE cohesive card/rail rather than split per-leaf boxes.
-    let block_callout: Option<(String, Range<BufferOffset>)> = if is_live
-        && !block.leaves.is_empty()
-    {
-        let first = block.leaves[0].containers.iter().find_map(|c| match c {
-            Container::Callout { kind, range } => Some((kind.clone(), range.clone())),
-            _ => None,
-        });
-        first.filter(|(kind, range)| {
+    // Detect outermost block-level Callout or Quote container (`containers[0]`)
+    // so multi-leaf callouts and blockquotes render as ONE cohesive outer card/rail
+    // while keeping ALL inner nested quotes (`> > >`) and quote/callout nesting
+    // (`> [!NOTE]\n> > inner`, `> > [!NOTE]`) intact in `wrap_containers`.
+    let block_callout: Option<(String, Range<BufferOffset>, Option<bool>)> =
+        if is_live && !block.leaves.is_empty() {
+            let first = match block.leaves[0].containers.first() {
+                Some(Container::Callout { kind, range, fold }) => {
+                    Some((kind.clone(), range.clone(), *fold))
+                }
+                _ => None,
+            };
+            first.filter(|(kind, range, _)| {
                 block.leaves.iter().all(|l| {
-                    l.containers.iter().any(|c| {
-                        matches!(c, Container::Callout { kind: k, range: r } if k == kind && r == range)
-                    })
-                })
+                matches!(
+                    l.containers.first(),
+                    Some(Container::Callout { kind: k, range: r, .. }) if k == kind && r == range
+                )
             })
-    } else {
-        None
-    };
-    let block_callout_kind = block_callout.as_ref().map(|(kind, _)| kind.clone());
+            })
+        } else {
+            None
+        };
+    let block_callout_kind = block_callout.as_ref().map(|(kind, _, _)| kind.clone());
+    let block_callout_fold = block_callout.as_ref().and_then(|(_, _, fold)| *fold);
     let block_is_quote = is_live
         && block_callout_kind.is_none()
         && !block.leaves.is_empty()
         && block
             .leaves
             .iter()
-            .all(|l| l.containers.iter().any(|c| matches!(c, Container::Quote)));
-    let skip_block_container = block_callout_kind.is_some() || block_is_quote;
+            .all(|l| matches!(l.containers.first(), Some(Container::Quote)));
+    let skip_outermost_container = block_callout_kind.is_some() || block_is_quote;
+    let callout_body_touched = block_callout_fold.is_some()
+        && !ctx.policy.is_read_only()
+        && block.leaves.iter().skip(1).any(|l| {
+            leaf_touches_reveal(&l.range, ctx.document.text(), ctx.reveal)
+                || (ctx.caret_buffer >= l.range.start && ctx.caret_buffer < l.range.end)
+        });
+    let callout_is_collapsed = if let Some(default_collapsed) = block_callout_fold {
+        let toggled = ctx
+            .state
+            .window
+            .sub
+            .toggled_callouts
+            .contains(&(ctx.id, block.index));
+        (default_collapsed ^ toggled) && !callout_body_touched
+    } else {
+        false
+    };
 
     let root_block_key = format!("{}{}", ctx.key_prefix, block_key(ctx.id, block.index));
     let mut block_element = col().w_full().gap(if is_live {
@@ -202,6 +224,10 @@ pub(super) fn render_semantic_block(
         } else {
             leaf.range.end
         };
+        if callout_is_collapsed && leaf_idx > 0 {
+            prev_buf_end = leaf_upper;
+            continue;
+        }
         let is_final_leaf = leaf_upper == ctx.document.text().end() && !trailing_empty_line;
         let caret_here = !*caret_rendered
             && ctx.caret_buffer >= prev_buf_end
@@ -301,11 +327,11 @@ pub(super) fn render_semantic_block(
         }
         collapsed_blank_only = false;
 
-        // Live Thematic Break hairline.
+        // Live Thematic Break hairline (wrapped in enclosing containers such as `> ---` or `- ---`).
         if is_live && matches!(leaf.kind, LeafKind::ThematicBreak) && !leaf_revealed {
             let hr = ctx.sheet.thematic_break;
-            block_element = block_element.child(
-                el().key(format!(
+            let hr_el = el()
+                .key(format!(
                     "{}{}",
                     ctx.key_prefix,
                     crate::document::indexed_leaf_key(block.index, leaf.index)
@@ -316,25 +342,42 @@ pub(super) fn render_semantic_block(
                     el().w_full()
                         .h(hr.border_bottom.max(1.0))
                         .fill(hr.accent_color),
-                ),
-            );
+                );
+            block_element = block_element.child(wrap_containers(
+                block.index,
+                block.range.start,
+                leaf,
+                hr_el,
+                theme,
+                &ctx.sheet,
+                is_live,
+                skip_outermost_container,
+            ));
             prev_buf_end = leaf_upper;
             continue;
         }
 
-        // Live Block Math (`$$ ... $$`) via RaTeX direct rasterizer + stylesheet box metrics.
+        // Live Block Math (`$$ ... $$` and `\[ ... \]`) via RaTeX direct rasterizer + stylesheet box metrics.
         if ctx.math_enabled && matches!(leaf.kind, LeafKind::MathBlock) && !leaf_revealed {
-            let raw = ctx
-                .document
-                .text()
-                .slice(leaf.content_range.clone())
-                .to_string();
-            let body = raw
-                .trim()
-                .strip_prefix("$$")
-                .and_then(|s| s.strip_suffix("$$"))
-                .unwrap_or(raw.as_str())
-                .trim();
+            let body_owned = block_math_body_from_text_runs(&leaf.runs).unwrap_or_else(|| {
+                let raw = ctx
+                    .document
+                    .text()
+                    .slice(leaf.content_range.clone())
+                    .to_string();
+                raw.trim()
+                    .strip_prefix("$$")
+                    .and_then(|s| s.strip_suffix("$$"))
+                    .or_else(|| {
+                        raw.trim()
+                            .strip_prefix("\\[")
+                            .and_then(|s| s.strip_suffix("\\]"))
+                    })
+                    .unwrap_or(raw.as_str())
+                    .trim()
+                    .to_owned()
+            });
+            let body = body_owned.as_str();
             let blk_idx = block.index;
             let rel_off = leaf
                 .content_range
@@ -433,8 +476,9 @@ pub(super) fn render_semantic_block(
                 leaf,
                 math_el,
                 theme,
+                &ctx.sheet,
                 is_live,
-                skip_block_container,
+                skip_outermost_container,
             ));
             prev_buf_end = leaf_upper;
             continue;
@@ -508,8 +552,9 @@ pub(super) fn render_semantic_block(
                 leaf,
                 diagram,
                 theme,
+                &ctx.sheet,
                 is_live,
-                skip_block_container,
+                skip_outermost_container,
             ));
             prev_buf_end = leaf_upper;
             continue;
@@ -571,8 +616,9 @@ pub(super) fn render_semantic_block(
                     leaf,
                     table_el,
                     theme,
+                    &ctx.sheet,
                     is_live,
-                    skip_block_container,
+                    skip_outermost_container,
                 ));
                 prev_buf_end = leaf_upper;
                 continue;
@@ -979,7 +1025,7 @@ pub(super) fn render_semantic_block(
             } else {
                 rendered_leaf
             };
-            rendered_leaf = row()
+            let mut title_row = row()
                 .w_full()
                 .gap(8.0)
                 .items_center()
@@ -989,6 +1035,41 @@ pub(super) fn render_semantic_block(
                         .color(accent),
                 )
                 .child(el().grow(1.0).min_w(0.0).child(title_content));
+            if block_callout_fold.is_some() {
+                let doc_id_fold = ctx.id;
+                let blk_idx_fold = block.index;
+                let wkey_fold = ctx.window_key.to_owned();
+                let chevron = if callout_is_collapsed { "▸" } else { "▾" };
+                let toggle_btn = row()
+                    .key(format!("{}callout-fold-b{blk_idx_fold}", ctx.key_prefix))
+                    .role("button")
+                    .label(if callout_is_collapsed {
+                        "Expand callout"
+                    } else {
+                        "Collapse callout"
+                    })
+                    .size(22.0, 22.0)
+                    .center()
+                    .radius(4.0)
+                    .cursor(Cursor::Pointer)
+                    .hover(theme.hover)
+                    .on_press_tx(move |s: &mut WorkbenchState, _| {
+                        if let Some(w) = s.windows.get_mut(&wkey_fold) {
+                            let pair = (doc_id_fold, blk_idx_fold);
+                            if !w.sub.toggled_callouts.remove(&pair) {
+                                w.sub.toggled_callouts.insert(pair);
+                            }
+                        }
+                    })
+                    .child(
+                        text(chevron)
+                            .font(TextStyle::new(12.0, 600.0).lh(14.0))
+                            .color(accent)
+                            .a11y_hidden(),
+                    );
+                title_row = title_row.child(toggle_btn);
+            }
+            rendered_leaf = title_row;
         }
 
         let mut leaf_node = wrap_containers(
@@ -997,8 +1078,9 @@ pub(super) fn render_semantic_block(
             leaf,
             rendered_leaf,
             theme,
+            &ctx.sheet,
             is_live,
-            skip_block_container,
+            skip_outermost_container,
         );
         if !leaf_hunks_map[leaf_idx].is_empty() {
             let lh = &leaf_hunks_map[leaf_idx];
@@ -2059,17 +2141,25 @@ pub(super) fn mount_live_math_edit_previews(
         if !range_touches_reveal(&leaf.range, ctx.reveal) {
             return;
         }
-        let raw = ctx
-            .document
-            .text()
-            .slice(leaf.content_range.clone())
-            .to_string();
-        let body = raw
-            .trim()
-            .strip_prefix("$$")
-            .and_then(|s| s.strip_suffix("$$"))
-            .unwrap_or(raw.as_str())
-            .trim();
+        let body_owned = block_math_body_from_text_runs(&leaf.runs).unwrap_or_else(|| {
+            let raw = ctx
+                .document
+                .text()
+                .slice(leaf.content_range.clone())
+                .to_string();
+            raw.trim()
+                .strip_prefix("$$")
+                .and_then(|s| s.strip_suffix("$$"))
+                .or_else(|| {
+                    raw.trim()
+                        .strip_prefix("\\[")
+                        .and_then(|s| s.strip_suffix("\\]"))
+                })
+                .unwrap_or(raw.as_str())
+                .trim()
+                .to_owned()
+        });
+        let body = body_owned.as_str();
         if body.is_empty() {
             return;
         }
@@ -2187,23 +2277,45 @@ pub(super) fn resolve_block_offset(
     Some(BufferOffset::new(start.saturating_add(rel_offset).min(end)))
 }
 
+/// Extracts the clean LaTeX body of a `MathBlock` leaf directly from its
+/// projected [`TextRun`]s, stripping fence delimiters (`$$`, `\[`, `\]`) and
+/// enclosing container prefixes (`> `, list indentation) on every line.
+pub(super) fn block_math_body_from_text_runs(runs: &[TextRun]) -> Option<String> {
+    let mut out = String::new();
+    for run in runs
+        .iter()
+        .filter(|r| r.style.contains(RunStyle::MATH) && !r.style.contains(RunStyle::SYNTAX))
+    {
+        out.push_str(&run.text);
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
 /// Wraps a rendered leaf in Live-mode Callout cards, Blockquote left rails,
 /// Bullet/Ordered/Task list gutters, nested list continuation indents, and
 /// Footnote definition labels derived strictly from `pica-editor::Container`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn wrap_containers(
     block_index: usize,
     block_start: BufferOffset,
     leaf: &LeafSnapshot,
     inner: El,
     theme: WorkbenchTheme,
+    sheet: &DocumentStyleSheet,
     is_live: bool,
-    skip_block_container: bool,
+    skip_outermost_container: bool,
 ) -> El {
     if !is_live || leaf.containers.is_empty() {
         return inner;
     }
+    let leaf_lh = sheet.block_for_leaf(&leaf.kind).font.line_px();
+    let bullet_top_pad = ((leaf_lh - theme.body.line_px()) * 0.5).max(1.0);
     let mut out = inner;
     for (idx, container) in leaf.containers.iter().enumerate().rev() {
+        if skip_outermost_container && idx == 0 {
+            continue;
+        }
         match container {
             Container::ListItem {
                 marker: ListMarker::Task { checked, at },
@@ -2223,6 +2335,7 @@ pub(super) fn wrap_containers(
                     .size(16.0, 16.0)
                     .center()
                     .radius(4.0)
+                    .cursor(Cursor::Pointer)
                     .fill(if was_checked {
                         theme.accent
                     } else {
@@ -2243,17 +2356,19 @@ pub(super) fn wrap_containers(
                                 w.toggle_task_at(box_at);
                             }
                         });
+                        tx.focus(EDITOR_KEY, false);
                     })
                     .child(
                         text(if was_checked { "✓" } else { "" })
                             .font(TextStyle::new(11.0, 700.0).lh(12.0))
                             .color(theme.paper),
                     );
+                let cb_top_pad = ((leaf_lh - 16.0) * 0.5).max(2.0);
                 out = row()
                     .w_full()
                     .gap(8.0)
                     .items_start()
-                    .child(el().pt(3.0).child(checkbox))
+                    .child(el().pt(cb_top_pad).child(checkbox))
                     .child(el().grow(1.0).min_w(0.0).child(out));
             }
             Container::ListItem {
@@ -2274,7 +2389,7 @@ pub(super) fn wrap_containers(
                     .gap(4.0)
                     .items_start()
                     .child(
-                        row().w(20.0).justify_center().pt(1.0).child(
+                        row().w(20.0).justify_center().pt(bullet_top_pad).child(
                             text(glyph)
                                 .font(theme.body)
                                 .color(theme.muted)
@@ -2284,7 +2399,7 @@ pub(super) fn wrap_containers(
                     .child(el().grow(1.0).min_w(0.0).child(out));
             }
             Container::ListItem {
-                marker: ListMarker::Ordered { number },
+                marker: ListMarker::Ordered { number, delimiter },
                 first: true,
             } => {
                 out = row()
@@ -2292,8 +2407,8 @@ pub(super) fn wrap_containers(
                     .gap(6.0)
                     .items_start()
                     .child(
-                        row().min_w(22.0).justify_end().child(
-                            text(format!("{number}."))
+                        row().min_w(22.0).justify_end().pt(bullet_top_pad).child(
+                            text(format!("{number}{delimiter}"))
                                 .font(theme.body)
                                 .color(theme.muted)
                                 .a11y_hidden(),
@@ -2301,8 +2416,16 @@ pub(super) fn wrap_containers(
                     )
                     .child(el().grow(1.0).min_w(0.0).child(out));
             }
-            Container::ListItem { first: false, .. } => {
-                out = col().w_full().min_w(0.0).pl(24.0).child(out);
+            Container::ListItem {
+                marker,
+                first: false,
+            } => {
+                let indent_px = if matches!(marker, ListMarker::Ordered { .. }) {
+                    28.0
+                } else {
+                    24.0
+                };
+                out = col().w_full().min_w(0.0).pl(indent_px).child(out);
             }
             Container::Footnote { first: true, .. } => {
                 // `pica-editor` keeps `[^id]:` editable inside the leaf text;
@@ -2324,7 +2447,7 @@ pub(super) fn wrap_containers(
                     .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.45))
                     .child(out);
             }
-            Container::Quote if !skip_block_container => {
+            Container::Quote => {
                 out = col()
                     .w_full()
                     .min_w(0.0)
@@ -2332,7 +2455,7 @@ pub(super) fn wrap_containers(
                     .border_sides([0.0, 0.0, 0.0, 3.0], theme.rule)
                     .child(out);
             }
-            Container::Callout { kind, .. } if !skip_block_container => {
+            Container::Callout { kind, .. } => {
                 let family = CalloutFamily::from_kind(kind);
                 let (accent, fill) = theme.callout_colors(family);
                 out = col()
@@ -2345,7 +2468,6 @@ pub(super) fn wrap_containers(
                     .border_sides([0.0, 0.0, 0.0, 3.0], accent)
                     .child(out);
             }
-            _ => {}
         }
     }
     out

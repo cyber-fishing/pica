@@ -80,7 +80,8 @@ impl Parser<'_> {
         let len = open_end - start;
         self.pos = open_end;
         let opens = len <= MAX_MATH_DELIMITER
-            && char_at(self.text, open_end).is_some_and(|c| !is_unicode_whitespace(c));
+            && (len == 2
+                || char_at(self.text, open_end).is_some_and(|c| !is_unicode_whitespace(c)));
         let failed = self.math_failed_from.get(len).copied().flatten();
         if !opens || failed.is_some_and(|from| open_end >= from) {
             return;
@@ -94,10 +95,16 @@ impl Parser<'_> {
                     while self.bytes.get(at) == Some(&b'$') {
                         at += 1;
                     }
+                    let body_ok = if len == 2 {
+                        self.text[open_end..run_start]
+                            .chars()
+                            .any(|c| !is_unicode_whitespace(c))
+                    } else {
+                        char_before(self.text, run_start).is_some_and(|c| !is_unicode_whitespace(c))
+                    };
                     let closes = at - run_start == len
                         && run_start > open_end
-                        && char_before(self.text, run_start)
-                            .is_some_and(|c| !is_unicode_whitespace(c))
+                        && body_ok
                         && !self.bytes.get(at).is_some_and(u8::is_ascii_digit);
                     if closes {
                         self.spans.push(Span::math(start, open_end, run_start, at));

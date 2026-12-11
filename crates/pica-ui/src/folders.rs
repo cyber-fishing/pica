@@ -2015,7 +2015,7 @@ fn excerpt_block_view(block: &ExcerptBlock, wrap_prose: bool, theme: WorkbenchTh
 
     let marker_label = block.marker.map(|m| match m {
         ListMarker::Bullet => "•".to_owned(),
-        ListMarker::Ordered { number } => format!("{number}."),
+        ListMarker::Ordered { number, delimiter } => format!("{number}{delimiter}"),
         ListMarker::Task { checked, .. } => if checked { "☑" } else { "☐" }.to_owned(),
     });
     let mut line = row().w_full().min_w(0.0).gap(5.0).items_start();
@@ -2307,7 +2307,10 @@ mod tests {
         assert_eq!(
             excerpt.blocks[2].kind,
             ExcerptBlockKind::ListItem {
-                marker: ListMarker::Ordered { number: 1 }
+                marker: ListMarker::Ordered {
+                    number: 1,
+                    delimiter: '.',
+                }
             }
         );
         assert_eq!(excerpt.blocks[3].kind, ExcerptBlockKind::Quote);

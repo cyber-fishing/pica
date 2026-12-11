@@ -94,6 +94,9 @@ pub enum Container {
         /// The callout node's source range, distinguishing adjacent callouts
         /// of the same type when the canvas paints one continuous card.
         range: Range<BufferOffset>,
+        /// Optional fold modifier from `[!TYPE]-` (`Some(true)` = collapsed by
+        /// default) or `[!TYPE]+` (`Some(false)` = expanded by default).
+        fold: Option<bool>,
     },
     /// A list item.
     ListItem {
@@ -121,6 +124,8 @@ pub enum ListMarker {
     Ordered {
         /// The item number: the list's start number plus the item's index.
         number: u64,
+        /// The delimiter written in the source (`.` or `)`).
+        delimiter: char,
     },
     /// A task item.
     Task {

@@ -553,6 +553,8 @@ pub(crate) struct WindowSubsystems {
     pub(crate) workspace_custom_syntax: pica_markdown::CustomSyntaxRuleSet,
     /// Custom collapsible blocks (`(DocumentId, start_block_index)`) whose fold state was toggled by the user.
     pub(crate) toggled_custom_blocks: BTreeSet<(DocumentId, usize)>,
+    /// Collapsible callout blocks (`(DocumentId, block_index)`) whose fold state (`[!TYPE]-`/`+`) was toggled by the user.
+    pub(crate) toggled_callouts: BTreeSet<(DocumentId, usize)>,
     /// Full vault records powering the Glossary Vault browser & quick actions.
     pub(crate) workspace_glossary_records: Vec<pica_workspace::GlossaryRecord>,
     /// Monotonic epoch bumped whenever `workspace_glossary` reloads or mutates.
@@ -838,6 +840,7 @@ impl WindowSubsystems {
                 pica_markdown::CustomSyntaxRuleSet::default()
             },
             toggled_custom_blocks: BTreeSet::new(),
+            toggled_callouts: BTreeSet::new(),
             table_menu: TableMenuState::new(),
             mermaid_zoom: MermaidZoomMap::new(),
             open_menu: None,

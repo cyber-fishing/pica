@@ -39,6 +39,11 @@ pub struct DialectFlags {
     /// #650). CommonMark and GFM keep strict flanking; Pica enables the
     /// amendments by default, and a workspace can override the flag.
     pub cjk_friendly_emphasis: bool,
+    /// Allow an indented empty list marker with trailing space (`  - `,
+    /// `   1. `) inside an open list item to interrupt the item's paragraph
+    /// and open a nested list item while typing (e.g. `Enter` then `Tab`).
+    /// Strict CommonMark and GFM keep this disabled (`652/652` untouched).
+    pub empty_nested_list_items: bool,
 }
 
 impl DialectFlags {
@@ -60,6 +65,7 @@ impl DialectFlags {
             glossary: false,
             safe_inline_html: false,
             cjk_friendly_emphasis: false,
+            empty_nested_list_items: false,
         }
     }
 
@@ -89,6 +95,7 @@ impl DialectFlags {
             glossary: true,
             safe_inline_html: true,
             cjk_friendly_emphasis: true,
+            empty_nested_list_items: true,
             ..Self::gfm()
         }
     }

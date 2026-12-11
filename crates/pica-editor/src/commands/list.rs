@@ -12,8 +12,14 @@ use super::edit::finish;
 use super::typing::insert_text;
 use super::verify::Preview;
 use crate::sync::changed_blocks;
-use crate::syntax_query::ItemParts;
+use crate::syntax_query::{ItemParts, node_chain_at};
 use crate::{DocumentSession, PaneState};
+
+/// Width of a tab stop in columns (CommonMark §2.2).
+const TAB_STOP: usize = 4;
+
+/// Spaces inserted/removed per Tab/Shift-Tab step inside code blocks.
+const CODE_TAB_WIDTH: usize = 2;
 
 /// Which way an item moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -59,6 +65,114 @@ pub fn outdent(session: &DocumentSession, pane: &PaneState) -> Option<Transactio
     shift(session, pane, Direction::Out, false)
 }
 
+/// Indents (`shift = false`) or outdents (`shift = true`) lines inside a
+/// fenced or indented code block by two spaces without disturbing surrounding
+/// container prefixes or fence lines. Returns `None` outside code blocks or
+/// while an IME composition is active.
+#[must_use]
+pub fn indent_code_block(
+    session: &DocumentSession,
+    pane: &PaneState,
+    shift: bool,
+) -> Option<Transaction> {
+    if pane.marked_range().is_some() {
+        return None;
+    }
+    let selections = snapped_selections(session, pane);
+    let text = session.text();
+    let tree = session.syntax();
+
+    let in_code_block = |offset: BufferOffset| -> Option<RedNode> {
+        let chain = node_chain_at(tree, offset);
+        let code_block = chain.into_iter().rev().find(|n| {
+            matches!(
+                n.kind(),
+                SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock
+            )
+        })?;
+        if code_block.kind() == SyntaxKind::FencedCodeBlock {
+            let caret_row = row_of(text, offset);
+            let on_fence_row = code_block.child_nodes().any(|child| {
+                matches!(child.kind(), SyntaxKind::OpenFence | SyntaxKind::CloseFence)
+                    && row_of(text, child.range().start) == caret_row
+            });
+            if on_fence_row {
+                return None;
+            }
+        }
+        Some(code_block)
+    };
+
+    for selection in selections.iter() {
+        let range = selection.range();
+        in_code_block(range.start)?;
+        if !range.is_empty() {
+            let last = text.prev_grapheme_boundary(range.end).max(range.start);
+            in_code_block(last)?;
+        }
+    }
+
+    if !shift && selections.iter().all(pica_buffer::Selection::is_empty) {
+        return insert_text(session, pane, "  ");
+    }
+
+    let mut rows: Vec<u32> = Vec::new();
+    for selection in selections.iter() {
+        let range = selection.range();
+        let first = row_of(text, range.start);
+        let mut last = row_of(text, range.end);
+        let ends_at_row_start = text
+            .line_range(last)
+            .is_some_and(|line| line.start == range.end);
+        if !selection.is_empty() && last > first && ends_at_row_start {
+            last -= 1;
+        }
+        for row in first..=last {
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
+    }
+    rows.sort_unstable();
+
+    let mut edits = Vec::new();
+    for row in rows {
+        let Some(line) = text.line_range(row) else {
+            continue;
+        };
+        let segments = line_segments(session, &line);
+        let content_start = prefix_end(&segments, line.start).min(line.end);
+        if !shift {
+            edits.push(TextEdit::insert(content_start, "  "));
+        } else {
+            let rest = text.slice(content_start..line.end);
+            let mut remove_bytes = 0_usize;
+            let mut removed_cols = 0_usize;
+            for ch in rest.chars() {
+                if ch == ' ' && removed_cols < CODE_TAB_WIDTH {
+                    remove_bytes += 1;
+                    removed_cols += 1;
+                } else if ch == '\t' && removed_cols == 0 {
+                    remove_bytes += 1;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            if remove_bytes > 0 {
+                edits.push(TextEdit::delete(
+                    content_start..(content_start + remove_bytes),
+                ));
+            }
+        }
+    }
+    if edits.is_empty() {
+        return None;
+    }
+    let after = selections.transform(&edits);
+    finish(edits, after, UndoPolicy::Boundary)
+}
+
 fn shift(
     session: &DocumentSession,
     pane: &PaneState,
@@ -96,20 +210,40 @@ fn shift(
     finish(edits, after, UndoPolicy::Boundary)
 }
 
-/// Returns the item's previous sibling.
+/// Returns the item's previous sibling item, including across adjacent lists
+/// with different markers at the same nesting level (e.g. `- a\n1. b` or
+/// `- a\n* b`).
 fn previous_sibling(item: &RedNode) -> Option<RedNode> {
+    let list = item.parent()?;
     let mut previous = None;
-    for sibling in item
-        .parent()?
+    for sibling in list
         .child_nodes()
         .filter(|node| node.kind() == SyntaxKind::ListItem)
     {
         if &sibling == item {
-            return previous;
+            if previous.is_some() {
+                return previous;
+            }
+            break;
         }
         previous = Some(sibling);
     }
-    None
+    let list_parent = list.parent()?;
+    let mut prev_list = None;
+    for child in list_parent.child_nodes() {
+        if child == *list {
+            break;
+        }
+        match child.kind() {
+            SyntaxKind::List => prev_list = Some(child),
+            SyntaxKind::BlankLines => {}
+            _ => prev_list = None,
+        }
+    }
+    prev_list?
+        .child_nodes()
+        .filter(|node| node.kind() == SyntaxKind::ListItem)
+        .last()
 }
 
 /// Returns the range of the digits of an ordered item's marker.
@@ -257,13 +391,24 @@ fn touched_items(
     found
 }
 
-/// Returns the number of characters between the start of the row holding
-/// `offset` and `offset`.
+/// Returns the CommonMark virtual column (4-column tab stops) of `offset` on
+/// its line.
 fn column_of(text: &Rope, offset: BufferOffset) -> usize {
     let start = text
         .line_range(row_of(text, offset))
         .map_or(offset, |line| line.start);
-    text.slice(start..offset).chars().count()
+    advance_columns(0, text.slice(start..offset).as_ref())
+}
+
+fn advance_columns(mut col: usize, s: &str) -> usize {
+    for ch in s.chars() {
+        if ch == '\t' {
+            col += TAB_STOP - (col % TAB_STOP);
+        } else {
+            col += 1;
+        }
+    }
+    col
 }
 
 /// Returns the edits that move `item` one level in or out, or `None` when it
@@ -277,9 +422,17 @@ pub(crate) fn item_shift_edits(
     let parts = ItemParts::of(item)?;
     let width = match direction {
         Direction::In => {
-            // Up to the content column of the previous sibling.
+            // Up to the CommonMark §5.2 content column of the previous sibling.
             let previous = ItemParts::of(&previous_sibling(item)?)?;
-            column_of(text, previous.gap_end).checked_sub(column_of(text, parts.marker.start))?
+            let prev_marker_end_col = column_of(text, previous.marker.end);
+            let prev_gap_end_col = column_of(text, previous.gap_end);
+            let gap_cols = prev_gap_end_col.saturating_sub(prev_marker_end_col);
+            let prev_content_col = if (1..5).contains(&gap_cols) {
+                prev_gap_end_col
+            } else {
+                prev_marker_end_col + 1
+            };
+            prev_content_col.checked_sub(column_of(text, parts.marker.start))?
         }
         Direction::Out => {
             let parent = item.parent()?.parent()?;
@@ -325,15 +478,41 @@ pub(crate) fn item_shift_edits(
         match direction {
             Direction::In => edits.push(TextEdit::insert(run.start, " ".repeat(width))),
             Direction::Out => {
-                let bytes: usize = text
-                    .slice(run.clone())
-                    .chars()
-                    .rev()
-                    .take(width)
-                    .map(char::len_utf8)
-                    .sum();
-                if bytes > 0 {
-                    edits.push(TextEdit::delete(run.end.saturating_sub(bytes)..run.end));
+                let col_before_run = column_of(text, run.start);
+                let run_text = text.slice(run.clone());
+                let col_after_run = advance_columns(col_before_run, run_text.as_ref());
+                let total_cols = col_after_run.saturating_sub(col_before_run);
+                let remove_cols = total_cols.min(width);
+                if remove_cols > 0 {
+                    let target_col = col_after_run - remove_cols;
+                    let mut col = col_before_run;
+                    let mut keep_bytes = 0_usize;
+                    let mut pad_spaces = 0_usize;
+                    for ch in run_text.chars() {
+                        let next_col = if ch == '\t' {
+                            col + (TAB_STOP - (col % TAB_STOP))
+                        } else {
+                            col + 1
+                        };
+                        if next_col <= target_col {
+                            col = next_col;
+                            keep_bytes += ch.len_utf8();
+                        } else {
+                            pad_spaces = target_col.saturating_sub(col);
+                            break;
+                        }
+                    }
+                    let replace_start = run.start + keep_bytes;
+                    if replace_start < run.end {
+                        if pad_spaces == 0 {
+                            edits.push(TextEdit::delete(replace_start..run.end));
+                        } else {
+                            edits.push(TextEdit::replace(
+                                replace_start..run.end,
+                                " ".repeat(pad_spaces),
+                            ));
+                        }
+                    }
                 }
             }
         }

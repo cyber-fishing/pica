@@ -180,6 +180,65 @@ pub fn projection(document: &DocumentSession, pane: &PaneState) -> DisplayMap {
     )
 }
 
+/// Returns `(line_start, marker_end)` when `off`'s line starts with one or more
+/// consecutive permanently folded `BlockMarker` ranges (e.g. `- `, `  - `, `> `).
+fn leading_block_marker_bounds(
+    text: &Rope,
+    map: &impl FoldSource,
+    off: BufferOffset,
+) -> Option<(BufferOffset, BufferOffset)> {
+    let line = text.line_range(text.offset_to_point(off).row)?;
+    let mut cur = line.start;
+    let mut end = None;
+    while let Some(fold) = map.fold_at(cur) {
+        if fold.kind == pica_editor::FoldKind::BlockMarker && fold.range.start == cur {
+            cur = fold.range.end;
+            end = Some(cur);
+        } else {
+            break;
+        }
+    }
+    end.map(|e| (line.start, e))
+}
+
+/// Steps one visible grapheme horizontally, avoiding invisible caret traps at
+/// the start of permanently folded container markers (`- `, `  - `, `> `).
+#[must_use]
+pub(crate) fn caret_step_visible(
+    text: &Rope,
+    map: &impl FoldSource,
+    head: BufferOffset,
+    direction: Direction,
+) -> BufferOffset {
+    match direction {
+        Direction::Left => {
+            let next = caret_step(text, map, head, Direction::Left);
+            if let Some((line_start, marker_end)) = leading_block_marker_bounds(text, map, next)
+                && next >= line_start
+                && next < marker_end
+                && head <= marker_end
+            {
+                if line_start == BufferOffset::ZERO {
+                    return head;
+                }
+                return caret_step(text, map, line_start, Direction::Left);
+            }
+            next
+        }
+        Direction::Right => {
+            let next = caret_step(text, map, head, Direction::Right);
+            if next > head
+                && let Some((line_start, marker_end)) = leading_block_marker_bounds(text, map, next)
+                && next >= line_start
+                && next < marker_end
+            {
+                return marker_end;
+            }
+            next
+        }
+    }
+}
+
 /// The position one horizontal motion from `head` reaches, or `None` for a
 /// vertical motion.
 ///
@@ -195,8 +254,8 @@ pub fn horizontal_target(
     motion: Motion,
 ) -> Option<BufferOffset> {
     Some(match motion {
-        Motion::Left => caret_step(text, map, head, Direction::Left),
-        Motion::Right => caret_step(text, map, head, Direction::Right),
+        Motion::Left => caret_step_visible(text, map, head, Direction::Left),
+        Motion::Right => caret_step_visible(text, map, head, Direction::Right),
         Motion::WordRight => {
             let mut at = head;
             loop {
@@ -220,7 +279,11 @@ pub fn horizontal_target(
         Motion::LineStart | Motion::LineEnd => {
             let row = text.line_range(text.offset_to_point(head).row)?;
             if motion == Motion::LineStart {
-                out_of_fold(map, row.start, Direction::Right)
+                if let Some((_, marker_end)) = leading_block_marker_bounds(text, map, row.start) {
+                    marker_end
+                } else {
+                    out_of_fold(map, row.start, Direction::Right)
+                }
             } else {
                 out_of_fold(map, row.end, Direction::Left)
             }

@@ -137,11 +137,15 @@ impl<'s, S: TextSource + ?Sized> Parser<'s, S> {
     fn start_list_item(&mut self, container: usize, cur: &mut Cursor<'_>) -> Step {
         let in_list = matches!(self.kind_at(container), Some(OpenKind::List(_)));
         let in_paragraph = matches!(self.kind_at(container), Some(OpenKind::Paragraph(_)));
+        let inside_list_item = self.stack[..container]
+            .iter()
+            .any(|block| matches!(block.kind, OpenKind::Item(_)));
+        let allow_empty_nested = self.dialect.empty_nested_list_items && inside_list_item;
         if !self.can_nest() || (cur.indented && !in_list) || cur.indent >= 4 {
             return Step::No;
         }
         let rest = cur.rest_from(cur.next_nonspace);
-        let Some(marker) = list::parse_marker(rest, in_paragraph) else {
+        let Some(marker) = list::parse_marker(rest, in_paragraph, allow_empty_nested) else {
             return Step::No;
         };
         let marker_offset = cur.indent;

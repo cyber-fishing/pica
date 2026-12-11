@@ -20,8 +20,14 @@ pub(super) struct Marker {
 /// Parses a list marker at the start of `rest`.
 ///
 /// When the marker would interrupt a paragraph, an ordered list must start
-/// at 1 and the item must not be empty.
-pub(super) fn parse_marker(rest: &str, interrupts_paragraph: bool) -> Option<Marker> {
+/// at 1 and the item must not be empty — unless `allow_empty_with_space` is
+/// set (used under Pica's editor dialect for an explicitly indented marker
+/// followed by whitespace inside an open list item, e.g. `  - ` or `   1. `).
+pub(super) fn parse_marker(
+    rest: &str,
+    interrupts_paragraph: bool,
+    allow_empty_with_space: bool,
+) -> Option<Marker> {
     let bytes = rest.as_bytes();
     let marker = match bytes.first() {
         Some(&bullet @ (b'*' | b'+' | b'-')) => Marker {
@@ -53,7 +59,10 @@ pub(super) fn parse_marker(rest: &str, interrupts_paragraph: bool) -> Option<Mar
     if !matches!(after.as_bytes().first(), None | Some(b' ' | b'\t')) {
         return None;
     }
-    if interrupts_paragraph && after.bytes().all(|b| b == b' ' || b == b'\t') {
+    if interrupts_paragraph
+        && after.bytes().all(|b| b == b' ' || b == b'\t')
+        && !(allow_empty_with_space && !after.is_empty())
+    {
         return None;
     }
     Some(marker)
@@ -142,14 +151,21 @@ mod tests {
 
     #[test]
     fn markers_follow_the_spec() {
-        let bullet = parse_marker("- a", false);
+        let bullet = parse_marker("- a", false, false);
         assert_eq!(bullet.map(|m| (m.len, m.ordered)), Some((1, false)));
-        assert_eq!(parse_marker("12) a", false).map(|m| m.len), Some(3));
-        assert_eq!(parse_marker("-a", false), None);
-        assert_eq!(parse_marker("1234567890. a", false), None);
-        assert_eq!(parse_marker("2. a", true), None);
-        assert_eq!(parse_marker("1. a", true).map(|m| m.marker), Some(b'.'));
-        assert_eq!(parse_marker("-   ", true), None);
-        assert!(parse_marker("-", false).is_some());
+        assert_eq!(parse_marker("12) a", false, false).map(|m| m.len), Some(3));
+        assert_eq!(parse_marker("-a", false, false), None);
+        assert_eq!(parse_marker("1234567890. a", false, false), None);
+        assert_eq!(parse_marker("2. a", true, false), None);
+        assert_eq!(
+            parse_marker("1. a", true, false).map(|m| m.marker),
+            Some(b'.')
+        );
+        assert_eq!(parse_marker("-   ", true, false), None);
+        assert!(parse_marker("- ", true, true).is_some());
+        assert!(parse_marker("1. ", true, true).is_some());
+        assert_eq!(parse_marker("-", true, true), None);
+        assert_eq!(parse_marker("2. ", true, true), None);
+        assert!(parse_marker("-", false, false).is_some());
     }
 }

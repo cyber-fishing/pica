@@ -74,6 +74,38 @@ pub fn enter(session: &DocumentSession, pane: &PaneState) -> Option<Transaction>
     finish(edits, after, UndoPolicy::Boundary)
 }
 
+/// Inserts a soft continuation line break (`Shift+Enter`): stays inside the
+/// current list item or quote (repeating indentation/quote prefix) without
+/// starting a new list marker or exiting the container. Inside a table cell,
+/// delegates to [`super::typing::insert_text`] (`<br>`).
+#[must_use]
+pub fn soft_enter(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
+    if pane.marked_range().is_some() {
+        return None;
+    }
+    let selections = snapped_selections(session, pane);
+    if selections
+        .iter()
+        .all(|selection| super::typing::cell_containing(session, selection).is_some())
+    {
+        return super::typing::insert_text(session, pane, "\n");
+    }
+    if let Some(caret) = single_caret(&selections) {
+        let ctx = Context::new(session, caret);
+        if let Some(transaction) = bare_break(&ctx).or_else(|| break_line(&ctx)) {
+            return Some(transaction);
+        }
+    }
+    let (edits, after) = replace_each(&selections, |selection| {
+        let line = session
+            .text()
+            .line_range(row_of(session.text(), selection.start()))
+            .unwrap_or(selection.start()..selection.start());
+        line_ending_of(session, &line).as_str().to_owned()
+    });
+    finish(edits, after, UndoPolicy::Boundary)
+}
+
 /// Inserts `text` at the caret and leaves the caret after it.
 fn insert_at_caret(ctx: &Context<'_>, text: String) -> Option<Transaction> {
     let caret = ctx.caret() + text.len();
@@ -85,10 +117,24 @@ fn insert_at_caret(ctx: &Context<'_>, text: String) -> Option<Transaction> {
 }
 
 /// Inserts a plain line ending when the caret is left of the content start
-/// of its line: inside the line's container prefix.
+/// of its line: inside the line's container prefix (except inside trailing
+/// spaces of an empty list item, which `continue_list` exits cleanly).
 fn bare_break(ctx: &Context<'_>) -> Option<Transaction> {
     let content_start = prefix_end(&ctx.segments(), ctx.line().start);
     if ctx.caret() < content_start {
+        if let Some(item) = ctx
+            .containers()
+            .last()
+            .copied()
+            .filter(|c| c.kind() == SyntaxKind::ListItem)
+            && let Some(parts) = ItemParts::of(item)
+            && parts.is_empty(item, ctx.text())
+            && row_of(ctx.text(), parts.marker.start) == ctx.row()
+            && ctx.caret() > parts.marker.end
+            && ctx.is_blank_after(ctx.caret())
+        {
+            return None;
+        }
         insert_at_caret(ctx, ctx.eol().to_owned())
     } else {
         None
@@ -109,9 +155,32 @@ fn continue_list(ctx: &Context<'_>) -> Option<Transaction> {
     let text = ctx.text();
     let on_marker_line = row_of(text, parts.marker.start) == ctx.row();
     if parts.is_empty(item, text) {
-        return (on_marker_line && ctx.caret() == ctx.line().end)
+        let trailing_only = ctx.caret() > parts.marker.end && ctx.is_blank_after(ctx.caret());
+        return (on_marker_line && trailing_only)
             .then(|| exit_empty_item(ctx, item, &parts))
             .flatten();
+    }
+    if !on_marker_line {
+        let segments = ctx.segments();
+        let after_prefix = prefix_end(&segments, ctx.line().start);
+        let blank_continuation = ctx.caret() >= after_prefix
+            && ctx.is_blank_after(after_prefix)
+            && ctx
+                .leaf()
+                .is_some_and(|l| l.kind() == SyntaxKind::BlankLines);
+        if blank_continuation {
+            let keep_end = segments
+                .iter()
+                .rfind(|segment| segment.kind == SegmentKind::Quote)
+                .map_or(ctx.line().start, |segment| segment.range.end);
+            if keep_end < ctx.line().end {
+                return finish(
+                    vec![TextEdit::delete(keep_end..ctx.line().end)],
+                    SelectionSet::caret(keep_end),
+                    UndoPolicy::Boundary,
+                );
+            }
+        }
     }
     let leaf = ctx.leaf()?;
     let first = ItemParts::first_block(item)?;

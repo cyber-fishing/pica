@@ -16,7 +16,7 @@ use pica_buffer::Revision;
 use pica_buffer::{BufferOffset, Selection, SelectionSet, TextSource, Timestamp, Transaction};
 use pica_editor::{
     Direction, DocumentSession, PaneId, PaneState, ProjectionPolicy, SessionError,
-    ViewportProjection, caret_step, commands,
+    ViewportProjection, commands,
 };
 use pica_workbench::{TabStrip, WorkspacePane, WorkspacePaneError};
 
@@ -1771,6 +1771,11 @@ impl WindowViewMut<'_> {
             }
         }
         self.window.sub.mermaid_zoom.remove_document(id);
+        self.window.sub.toggled_callouts.retain(|(d, _)| *d != id);
+        self.window
+            .sub
+            .toggled_custom_blocks
+            .retain(|(d, _)| *d != id);
         let last = WorkspacePane::is_last_pane(self.workspace, id);
         self.window.pane.detach_pane(self.workspace, id);
         if last {
@@ -1895,6 +1900,11 @@ impl WindowViewMut<'_> {
             }
         }
         self.window.sub.mermaid_zoom.remove_document(id);
+        self.window.sub.toggled_callouts.retain(|(d, _)| *d != id);
+        self.window
+            .sub
+            .toggled_custom_blocks
+            .retain(|(d, _)| *d != id);
         let last = WorkspacePane::is_last_pane(self.workspace, id);
         self.window.pane.detach_pane(self.workspace, id);
         if last {
@@ -2107,14 +2117,17 @@ impl WindowViewMut<'_> {
         }
     }
 
-    /// Applies Pica's Enter command (with tactile 2D table row advance / append
-    /// when pressing plain Enter inside a rendered table cell).
+    /// Applies Pica's Enter command (`Shift+Enter` inserts a soft continuation
+    /// line break inside lists/quotes or `<br>` in tables; plain `Enter`
+    /// advances/appends rows inside rendered 2D tables or continues Markdown structure).
     pub fn enter_interactive(&mut self, shift: bool) -> bool {
         if self.is_read_only() {
             return false;
         }
-        if !shift
-            && self.projection().is_some_and(ProjectionPolicy::is_rendered)
+        if shift {
+            return self.edit(commands::soft_enter);
+        }
+        if self.projection().is_some_and(ProjectionPolicy::is_rendered)
             && let Some(id) = self.active_document()
             && let Some(pane_id) = self.window.active_pane_id(id)
             && let Some(doc) = self.workspace.document_mut(id)
@@ -2210,8 +2223,15 @@ impl WindowViewMut<'_> {
             .is_some_and(ProjectionPolicy::is_read_only)
     }
 
-    /// Handles `Tab` / `Shift+Tab` structurally (table cell navigation, then list indent/outdent).
-    /// Returns `false` outside tables and lists so keyboard focus traversal still works.
+    /// Handles `Tab` / `Shift+Tab` structurally (table cell navigation, list
+    /// indent/outdent, and code-block line indent/outdent).
+    ///
+    /// Preserves active IME composition without cancelling it, and consumes
+    /// `Tab`/`Shift+Tab` whenever the caret is inside a list, table, or code
+    /// block (even on clamped no-ops such as the first item of a list or a
+    /// top-level outdent) so Rune focus traversal never steals focus from the
+    /// editor while editing structured blocks. Returns `false` outside tables,
+    /// lists, and code blocks so keyboard focus traversal still works.
     pub fn structural_tab(&mut self, shift: bool) -> bool {
         if self.is_read_only() {
             return false;
@@ -2219,10 +2239,50 @@ impl WindowViewMut<'_> {
         let Some(id) = self.active_document() else {
             return false;
         };
-        self.ime_cancel();
         let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
+        let (is_composing, in_list, in_code) = self
+            .workspace
+            .document(id)
+            .and_then(|doc| {
+                let pane = doc.pane(pane_id)?;
+                let composing = pane.marked_range().is_some();
+                let head = pane.selections().primary().range().start;
+                let mut list = false;
+                let mut code = false;
+                if let Some(top) = doc.syntax().top_level_block_at(head) {
+                    let mut cur = top;
+                    loop {
+                        match cur.kind() {
+                            pica_markdown::SyntaxKind::List
+                            | pica_markdown::SyntaxKind::ListItem => list = true,
+                            pica_markdown::SyntaxKind::FencedCodeBlock
+                            | pica_markdown::SyntaxKind::IndentedCodeBlock => code = true,
+                            _ => {}
+                        }
+                        let end = cur.range().end;
+                        let next = cur
+                            .child_nodes()
+                            .find(|c| c.range().start <= head && head < c.range().end)
+                            .or_else(|| {
+                                (head == end)
+                                    .then(|| cur.child_nodes().last())
+                                    .flatten()
+                                    .filter(|c| c.range().end == head)
+                            });
+                        match next {
+                            Some(n) => cur = n,
+                            None => break,
+                        }
+                    }
+                }
+                Some((composing, list, code))
+            })
+            .unwrap_or((false, false, false));
+        if is_composing {
+            return true;
+        }
         let is_live_table = self.projection().is_some_and(ProjectionPolicy::is_rendered);
         if let Some(document) = self.workspace.document_mut(id) {
             let nav_result = if is_live_table {
@@ -2240,11 +2300,16 @@ impl WindowViewMut<'_> {
                 return true;
             }
         }
-        if shift {
+        if in_code {
+            let _ = self.edit(|doc, pane| commands::indent_code_block(doc, pane, shift));
+            return true;
+        }
+        let edited = if shift {
             self.edit(commands::outdent)
         } else {
             self.edit(commands::indent)
-        }
+        };
+        edited || in_list
     }
 
     /// Formats the active Markdown document as one atomic undo step when the
@@ -2528,7 +2593,12 @@ impl WindowViewMut<'_> {
                     Direction::Right => selection.end(),
                 }
             } else {
-                caret_step(document.text(), &projection, selection.head, direction)
+                crate::editor_motion::caret_step_visible(
+                    document.text(),
+                    &projection,
+                    selection.head,
+                    direction,
+                )
             };
             moved.push(if extend {
                 Selection::new(selection.anchor, head)

@@ -240,12 +240,11 @@ fn indent_aligns_with_the_content_column_of_an_offset_sibling() {
 }
 
 #[test]
-fn indent_is_refused_when_the_item_would_not_nest() {
-    // A tab after the marker counts as one column here but four in the
-    // parser: two spaces would not reach the content column of `a`, the line
-    // would be a lazy continuation, so the command declines.
-    check_none("-\ta\n- b|", indent);
-    check_none("1.\ta\n2. b|", indent);
+fn indent_respects_tab_stop_columns_after_marker() {
+    // A tab after `-` or `1.` advances to column 4 (CommonMark §2.2), so the
+    // nested item indents by 4 spaces to reach the previous item's content column.
+    check("-\ta\n- b|", "-\ta\n    - b|", indent);
+    check("1.\ta\n2. b|", "1.\ta\n    1. b|", indent);
 }
 
 #[test]

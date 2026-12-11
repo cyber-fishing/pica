@@ -72,7 +72,29 @@ fn indent_needs_a_previous_sibling_in_a_list() {
     check_none("para|", indent);
     check_none("# H|", indent);
     check_none("> q|", indent);
-    check_none("- a\n+ b|", indent);
+    check_none("- a\n\npara\n\n+ b|", indent);
+}
+
+#[test]
+fn indent_supports_empty_items_cross_markers_tabs_and_bare_markers() {
+    ind(&[
+        // Empty items created by Enter -> Tab nest cleanly (#487).
+        ("- a\n- |", "- a\n  - |"),
+        ("- a\n  - b\n  - |", "- a\n  - b\n    - |"),
+        ("* a\n* |", "* a\n  * |"),
+        ("+ a\n+ |", "+ a\n  + |"),
+        ("1. a\n2. |", "1. a\n   1. |"),
+        ("1) a\n2) |", "1) a\n   1) |"),
+        // Cross-marker nesting under adjacent preceding list.
+        ("- a\n+ b|", "- a\n  + b|"),
+        ("- a\n* b|", "- a\n  * b|"),
+        ("- a\n1. b|", "- a\n  1. b|"),
+        ("1. a\n- b|", "1. a\n   - b|"),
+        // Bare empty previous marker (`-` without space) still uses CommonMark padding 2.
+        ("-\n- b|", "-\n  - b|"),
+    ]);
+    // Tab-indented nested item outdents cleanly by virtual tab-stop columns.
+    outd(&[("- a\n\t- b|", "- a\n- b|"), ("- a\n  - |", "- a\n- |")]);
 }
 
 #[test]

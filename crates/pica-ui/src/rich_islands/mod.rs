@@ -38,9 +38,9 @@ pub(crate) use math::{
     HeadingPiece, InlineMathSpan, MAX_SOURCE_BYTES as MAX_MATH_SOURCE_BYTES,
     MAX_VIEWPORT_PREFETCH_KEYS, MAX_WARMUP_SCAN_KEYS, MathError, MathKey, MathPriority, MathRaster,
     MathStore, RenderedMathSvg, TABLE_BODY_FONT_SIZE, TABLE_HEADER_FONT_SIZE, block_math_body,
-    block_math_element_styled, extract_math_keys_with_sheet, heading_inline_pieces,
-    inline_math_box_sized, inline_math_element, inline_math_spans, outline_heading_style,
-    rasterize_math_direct, render_math_svg,
+    block_math_body_text, block_math_element_styled, extract_math_keys_with_sheet,
+    heading_inline_pieces, inline_math_box_sized, inline_math_element, inline_math_spans,
+    outline_heading_style, rasterize_math_direct, render_math_svg, strip_latex_tag,
 };
 #[allow(unused_imports)]
 pub(crate) use media::{
