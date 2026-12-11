@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
@@ -894,11 +894,12 @@ struct RasterEntry {
 
 struct RasterMessage {
     key: RasterKey,
+    evict_generation: u64,
     outcome: Result<(Image, usize), String>,
 }
 
 /// Bounded byte-budget LRU raster cache uploading `pica_pdf::RasterPage` RGBA buffers into
-/// `rune::ImageCache::rgba` on background workers, with document and zoom generation fencing.
+/// `rune::ImageCache::rgba` on background workers, with document, zoom, and eviction generation fencing.
 pub(crate) struct PdfPageCache {
     image_cache: Arc<ImageCache>,
     entries: HashMap<RasterKey, RasterEntry>,
@@ -906,6 +907,8 @@ pub(crate) struct PdfPageCache {
     pinned: HashSet<RasterKey>,
     doc_generation: u64,
     zoom_generation: u64,
+    evict_generation: u64,
+    evict_fence: Arc<AtomicU64>,
     clock: u64,
     total_bytes: usize,
     max_bytes: usize,
@@ -940,6 +943,8 @@ impl PdfPageCache {
             pinned: HashSet::new(),
             doc_generation: 0,
             zoom_generation: 0,
+            evict_generation: 0,
+            evict_fence: Arc::new(AtomicU64::new(0)),
             clock: 0,
             total_bytes: 0,
             max_bytes: max_bytes.max(1),
@@ -976,6 +981,12 @@ impl PdfPageCache {
         self.zoom_generation
     }
 
+    /// Current hide/eviction lifecycle fence.
+    #[must_use]
+    pub(crate) fn evict_generation(&self) -> u64 {
+        self.evict_generation
+    }
+
     /// Total cached RGBA bytes currently retained.
     #[must_use]
     pub(crate) fn total_bytes(&self) -> usize {
@@ -999,6 +1010,9 @@ impl PdfPageCache {
     pub(crate) fn reset_document(&mut self, doc_generation: u64) {
         self.doc_generation = doc_generation;
         self.zoom_generation = 0;
+        self.evict_generation = self.evict_generation.wrapping_add(1);
+        self.evict_fence
+            .store(self.evict_generation, Ordering::Release);
         self.entries.clear();
         self.in_flight.clear();
         self.pinned.clear();
@@ -1016,8 +1030,12 @@ impl PdfPageCache {
         self.pinned.clear();
     }
 
-    /// Evicts all cached rasters (for example when the PDF tab becomes hidden).
+    /// Evicts all cached rasters and advances the lifecycle fence (for example when the PDF
+    /// tab becomes hidden) so stale in-flight worker completions cannot refill the cache.
     pub(crate) fn evict_all(&mut self) {
+        self.evict_generation = self.evict_generation.wrapping_add(1);
+        self.evict_fence
+            .store(self.evict_generation, Ordering::Release);
         self.entries.clear();
         self.in_flight.clear();
         self.pinned.clear();
@@ -1086,11 +1104,19 @@ impl PdfPageCache {
             return false;
         }
         let image_cache = Arc::clone(&self.image_cache);
+        let evict_generation = self.evict_generation;
+        let evict_fence = Arc::clone(&self.evict_fence);
         let tx = self.tx.clone();
         let waker = self.waker.clone();
         let spawned = rune::task::spawn("pica-pdf-raster", move || {
+            if evict_fence.load(Ordering::Acquire) != evict_generation {
+                return;
+            }
             let outcome = match document.render_page(page, scale) {
                 Ok(raster) => {
+                    if evict_fence.load(Ordering::Acquire) != evict_generation {
+                        return;
+                    }
                     let cost = raster.cost();
                     let rgba: Arc<[u8]> = match Arc::try_unwrap(raster.pixels) {
                         Ok(vec) => Arc::from(vec),
@@ -1101,7 +1127,14 @@ impl PdfPageCache {
                 }
                 Err(err) => Err(err.to_string()),
             };
-            let _ = tx.send(RasterMessage { key, outcome });
+            if evict_fence.load(Ordering::Acquire) != evict_generation {
+                return;
+            }
+            let _ = tx.send(RasterMessage {
+                key,
+                evict_generation,
+                outcome,
+            });
             if let Some(waker) = waker {
                 waker();
             }
@@ -1129,11 +1162,24 @@ impl PdfPageCache {
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
         while let Ok(msg) = self.rx.try_recv() {
-            if self.finish(msg.key, msg.outcome) {
+            if self.finish_for_generation(msg.key, msg.evict_generation, msg.outcome) {
                 changed = true;
             }
         }
         changed
+    }
+
+    /// Records a raster completion subject to eviction, document, and zoom generation fencing.
+    pub(crate) fn finish_for_generation(
+        &mut self,
+        key: RasterKey,
+        evict_generation: u64,
+        outcome: Result<(Image, usize), String>,
+    ) -> bool {
+        if evict_generation != self.evict_generation {
+            return false;
+        }
+        self.finish(key, outcome)
     }
 
     /// Records a raster completion subject to document/zoom generation fencing and LRU eviction.
@@ -1302,6 +1348,7 @@ struct ExtractMessage {
 pub(crate) struct PdfTabState {
     root: PathBuf,
     path: WorkspacePath,
+    pane_key: Option<String>,
     load_state: PdfLoadState,
     load_generation: u64,
     load_cancel: Option<Arc<AtomicBool>>,
@@ -1389,6 +1436,7 @@ impl PdfTabState {
         Self {
             root,
             path,
+            pane_key: None,
             load_state,
             load_generation: 0,
             load_cancel: None,
@@ -1423,6 +1471,90 @@ impl PdfTabState {
             visible: true,
             notice: None,
         }
+    }
+
+    /// Assigns a stable split-pane prefix (for example `"pane-1"`) so every Rune element
+    /// key and scroll/focus command routes uniquely to this pane.
+    pub(crate) fn set_pane_key(&mut self, pane_key: Option<String>) {
+        self.pane_key = pane_key;
+    }
+
+    /// Creates a new independent split-pane viewer sharing the immutable parsed
+    /// [`PdfDocument`] (and already-extracted page text/links) from `source`, while
+    /// owning its own viewport, page, scroll, zoom, Find, GoTo, selection, and raster cache.
+    #[must_use]
+    pub(crate) fn fork_for_pane(
+        source: &Self,
+        pane_key: Option<String>,
+        waker: Option<Waker>,
+        budget: Option<&RichIslandMemoryBudget>,
+    ) -> Self {
+        if let PdfLoadState::Ready(doc) = &source.load_state {
+            let mut tab =
+                Self::from_document(source.root.clone(), source.path.clone(), Arc::clone(doc));
+            tab.pane_key = pane_key;
+            tab.device_scale = source.device_scale;
+            tab.viewport = source.viewport;
+            tab.zoom = source.zoom;
+            tab.current_page = source.current_page.clamp(1, doc.page_count().max(1));
+            tab.page_texts = source.page_texts.clone();
+            tab.positioned_texts = source.positioned_texts.clone();
+            tab.page_links = source.page_links.clone();
+            tab.relayout();
+            let idx = tab.current_page.saturating_sub(1);
+            let y = tab.layout.page_top(idx).unwrap_or(0.0);
+            tab.scroll_y = tab.clamp_scroll_y(y);
+            tab.pending_scroll = Some((Some(0.0), tab.scroll_y));
+            let count = doc.page_count();
+            tab.visible_pages = idx.min(count)..(idx + 1).min(count);
+            if let Some(waker) = waker {
+                tab.install_waker(waker);
+            }
+            if let Some(budget) = budget {
+                tab.attach_memory_budget(budget);
+            }
+            if tab.visible {
+                tab.schedule_visible_work();
+            }
+            tab
+        } else {
+            let mut tab = Self::open(source.root.clone(), source.path.clone(), waker);
+            tab.pane_key = pane_key;
+            if let Some(budget) = budget {
+                tab.attach_memory_budget(budget);
+            }
+            tab
+        }
+    }
+
+    /// Scopes a base PDF element key (`"pdf-..."`) with this pane's identity when set.
+    #[must_use]
+    pub(crate) fn el_key(&self, suffix: &str) -> String {
+        scoped_pdf_key(self.pane_key.as_deref(), suffix)
+    }
+
+    /// Pane-scoped root element key for focus routing.
+    #[must_use]
+    pub(crate) fn root_key(&self) -> String {
+        self.el_key(PDF_ROOT_KEY)
+    }
+
+    /// Pane-scoped scroll viewport key.
+    #[must_use]
+    pub(crate) fn viewport_key(&self) -> String {
+        self.el_key(PDF_VIEWPORT_KEY)
+    }
+
+    /// Pane-scoped Find input key.
+    #[must_use]
+    pub(crate) fn find_input_key(&self) -> String {
+        self.el_key(PDF_FIND_INPUT_KEY)
+    }
+
+    /// Pane-scoped Go-to-Page input key.
+    #[must_use]
+    pub(crate) fn goto_input_key(&self) -> String {
+        self.el_key(PDF_GOTO_INPUT_KEY)
     }
 
     /// Installs the Rune runtime waker for loading, rasterization, extraction, and Find workers.
@@ -1638,6 +1770,7 @@ impl PdfTabState {
         let generation = self.load_generation;
         self.load_state = PdfLoadState::Loading;
         self.notice = None;
+        self.cache.reset_document(generation);
         let cancel = Arc::new(AtomicBool::new(false));
         self.load_cancel = Some(Arc::clone(&cancel));
         let root = self.root.clone();
@@ -1767,9 +1900,10 @@ impl PdfTabState {
 
     fn flush_pending_scroll(&mut self, tx: &mut Tx) {
         if let Some((scroll_x, scroll_y)) = self.pending_scroll.take() {
-            tx.scroll_to_y(PDF_VIEWPORT_KEY, scroll_y);
+            let viewport_key = self.viewport_key();
+            tx.scroll_to_y(viewport_key.clone(), scroll_y);
             if let Some(x) = scroll_x {
-                tx.scroll_to_x(PDF_VIEWPORT_KEY, x);
+                tx.scroll_to_x(viewport_key, x);
             }
         }
     }
@@ -1928,7 +2062,7 @@ impl PdfTabState {
         self.scroll_y = self.clamp_scroll_y(top + extra);
         if let Some(tx) = tx {
             self.pending_scroll = None;
-            tx.scroll_to_y(PDF_VIEWPORT_KEY, self.scroll_y);
+            tx.scroll_to_y(self.viewport_key(), self.scroll_y);
         } else {
             self.pending_scroll = Some((None, self.scroll_y));
         }
@@ -1955,8 +2089,9 @@ impl PdfTabState {
             self.scroll_x = self.clamp_scroll_x(self.scroll_x);
             if let Some(tx) = tx {
                 self.pending_scroll = None;
-                tx.scroll_to_y(PDF_VIEWPORT_KEY, self.scroll_y);
-                tx.scroll_to_x(PDF_VIEWPORT_KEY, self.scroll_x);
+                let viewport_key = self.viewport_key();
+                tx.scroll_to_y(viewport_key.clone(), self.scroll_y);
+                tx.scroll_to_x(viewport_key, self.scroll_x);
             } else {
                 self.pending_scroll = Some((Some(self.scroll_x), self.scroll_y));
             }
@@ -2328,7 +2463,7 @@ impl PdfTabState {
         self.goto.close();
         self.find.open();
         if let Some(tx) = tx {
-            tx.focus(PDF_FIND_INPUT_KEY, false);
+            tx.focus(self.find_input_key(), false);
         }
     }
 
@@ -2336,7 +2471,7 @@ impl PdfTabState {
     pub(crate) fn close_find(&mut self, tx: Option<&mut Tx>) {
         self.find.close();
         if let Some(tx) = tx {
-            tx.focus(PDF_ROOT_KEY, false);
+            tx.focus(self.root_key(), false);
         }
     }
 
@@ -2375,7 +2510,7 @@ impl PdfTabState {
         }
         self.goto.open(self.current_page);
         if let Some(tx) = tx {
-            tx.focus(PDF_GOTO_INPUT_KEY, false);
+            tx.focus(self.goto_input_key(), false);
         }
     }
 
@@ -2383,7 +2518,7 @@ impl PdfTabState {
     pub(crate) fn close_goto(&mut self, tx: Option<&mut Tx>) {
         self.goto.close();
         if let Some(tx) = tx {
-            tx.focus(PDF_ROOT_KEY, false);
+            tx.focus(self.root_key(), false);
         }
     }
 
@@ -2490,13 +2625,13 @@ impl PdfTabState {
             if matches!(event.key, Key::Up | Key::Home) {
                 self.scroll_y = 0.0;
                 self.current_page = 1;
-                tx.scroll_to_y(PDF_VIEWPORT_KEY, 0.0);
+                tx.scroll_to_y(self.viewport_key(), 0.0);
                 return PdfKeyResult::Handled;
             }
             if matches!(event.key, Key::Down | Key::End) {
                 self.scroll_y = self.clamp_scroll_y(self.layout.content_height);
                 self.current_page = self.page_count().max(1);
-                tx.scroll_to_bottom_instant(PDF_VIEWPORT_KEY);
+                tx.scroll_to_bottom_instant(self.viewport_key());
                 return PdfKeyResult::Handled;
             }
         }
@@ -2519,7 +2654,7 @@ impl PdfTabState {
                 if let Some(page) = self.layout.page_at_center(self.scroll_y, self.viewport.1) {
                     self.current_page = page + 1;
                 }
-                tx.scroll_page(PDF_VIEWPORT_KEY, -1);
+                tx.scroll_page(self.viewport_key(), -1);
                 PdfKeyResult::Handled
             }
             Key::PageDown => {
@@ -2529,19 +2664,19 @@ impl PdfTabState {
                 if let Some(page) = self.layout.page_at_center(self.scroll_y, self.viewport.1) {
                     self.current_page = page + 1;
                 }
-                tx.scroll_page(PDF_VIEWPORT_KEY, 1);
+                tx.scroll_page(self.viewport_key(), 1);
                 PdfKeyResult::Handled
             }
             Key::Home => {
                 self.scroll_y = 0.0;
                 self.current_page = 1;
-                tx.scroll_to_y(PDF_VIEWPORT_KEY, 0.0);
+                tx.scroll_to_y(self.viewport_key(), 0.0);
                 PdfKeyResult::Handled
             }
             Key::End => {
                 self.scroll_y = self.clamp_scroll_y(self.layout.content_height);
                 self.current_page = self.page_count().max(1);
-                tx.scroll_to_bottom_instant(PDF_VIEWPORT_KEY);
+                tx.scroll_to_bottom_instant(self.viewport_key());
                 PdfKeyResult::Handled
             }
             Key::Enter if self.find.is_open() => {
@@ -2631,8 +2766,15 @@ fn key_ascii_char(key: &Key) -> Option<char> {
     }
 }
 
-fn page_row_key(index: usize) -> String {
-    format!("pdf-page-{index}")
+fn scoped_pdf_key(pane_key: Option<&str>, suffix: &str) -> String {
+    match pane_key {
+        Some(prefix) if !prefix.is_empty() => format!("{prefix}-{suffix}"),
+        _ => suffix.to_owned(),
+    }
+}
+
+fn page_row_key(pane_key: Option<&str>, index: usize) -> String {
+    scoped_pdf_key(pane_key, &format!("pdf-page-{index}"))
 }
 
 /// Builds the complete Rune-native read-only PDF viewer surface.
@@ -2653,7 +2795,7 @@ pub(crate) fn view<S: 'static>(
     let key_action = on_action.clone();
 
     let mut column = col()
-        .key("pdf-column")
+        .key(tab.el_key("pdf-column"))
         .w_full()
         .h_full()
         .fill(theme.sunken)
@@ -2676,7 +2818,7 @@ pub(crate) fn view<S: 'static>(
     }
 
     if let Some(message) = tab.notice() {
-        column = column.child(notice_bar_view(message, theme, &kit, get_mut.clone()));
+        column = column.child(notice_bar_view(tab, message, theme, &kit, get_mut.clone()));
     }
 
     let body = match &tab.load_state {
@@ -2684,6 +2826,7 @@ pub(crate) fn view<S: 'static>(
             pages_viewport_view(tab, theme, &kit, get, get_mut.clone(), on_action.clone())
         }
         PdfLoadState::Loading => state_placeholder_view(
+            tab,
             theme,
             &kit,
             PlaceholderKind::Loading,
@@ -2691,6 +2834,7 @@ pub(crate) fn view<S: 'static>(
             on_action.clone(),
         ),
         PdfLoadState::Cancelled => state_placeholder_view(
+            tab,
             theme,
             &kit,
             PlaceholderKind::Cancelled,
@@ -2698,6 +2842,7 @@ pub(crate) fn view<S: 'static>(
             on_action.clone(),
         ),
         PdfLoadState::Failed(err) => state_placeholder_view(
+            tab,
             theme,
             &kit,
             PlaceholderKind::Failed(err.clone()),
@@ -2708,7 +2853,7 @@ pub(crate) fn view<S: 'static>(
     column = column.child(body);
 
     let mut root = el()
-        .key(PDF_ROOT_KEY)
+        .key(tab.root_key())
         .w_full()
         .h_full()
         .focusable(true)
@@ -2793,7 +2938,7 @@ fn toolbar_view<S: 'static>(
                     }
                 })
                 .build(kit)
-                .key("pdf-prev-page"),
+                .key(tab.el_key("pdf-prev-page")),
         )
         .child(
             Button::new(page_label)
@@ -2805,7 +2950,7 @@ fn toolbar_view<S: 'static>(
                     goto_mut(state).open_goto(Some(tx));
                 })
                 .build(kit)
-                .key("pdf-page-indicator"),
+                .key(tab.el_key("pdf-page-indicator")),
         )
         .child(
             Button::new("›")
@@ -2820,7 +2965,7 @@ fn toolbar_view<S: 'static>(
                     }
                 })
                 .build(kit)
-                .key("pdf-next-page"),
+                .key(tab.el_key("pdf-next-page")),
         );
 
     let center = row()
@@ -2836,7 +2981,7 @@ fn toolbar_view<S: 'static>(
                     zoom_out_mut(state).zoom_out(Some(tx));
                 })
                 .build(kit)
-                .key("pdf-zoom-out"),
+                .key(tab.el_key("pdf-zoom-out")),
         )
         .child(
             Button::new(zoom_pct)
@@ -2848,7 +2993,7 @@ fn toolbar_view<S: 'static>(
                     zoom_pct_mut(state).toggle_fit(Some(tx));
                 })
                 .build(kit)
-                .key("pdf-zoom-percent"),
+                .key(tab.el_key("pdf-zoom-percent")),
         )
         .child(
             Button::new("+")
@@ -2860,7 +3005,7 @@ fn toolbar_view<S: 'static>(
                     zoom_in_mut(state).zoom_in(Some(tx));
                 })
                 .build(kit)
-                .key("pdf-zoom-in"),
+                .key(tab.el_key("pdf-zoom-in")),
         )
         .child(
             Button::new(tr("pdf.zoom_fit_width"))
@@ -2872,7 +3017,7 @@ fn toolbar_view<S: 'static>(
                     fit_w_mut(state).reset_zoom(Some(tx));
                 })
                 .build(kit)
-                .key("pdf-fit-width"),
+                .key(tab.el_key("pdf-fit-width")),
         )
         .child(
             Button::new(tr("pdf.zoom_fit_page"))
@@ -2884,7 +3029,7 @@ fn toolbar_view<S: 'static>(
                     fit_p_mut(state).fit_page(Some(tx));
                 })
                 .build(kit)
-                .key("pdf-fit-page"),
+                .key(tab.el_key("pdf-fit-page")),
         );
 
     let right = row()
@@ -2905,7 +3050,7 @@ fn toolbar_view<S: 'static>(
                     }
                 })
                 .build(kit)
-                .key("pdf-find-toggle"),
+                .key(tab.el_key("pdf-find-toggle")),
         )
         .child(
             Button::new(tr("menu.insert_pdf_page_link"))
@@ -2921,11 +3066,11 @@ fn toolbar_view<S: 'static>(
                     link_act(state, action, tx);
                 })
                 .build(kit)
-                .key("pdf-insert-page-link"),
+                .key(tab.el_key("pdf-insert-page-link")),
         );
 
     row()
-        .key("pdf-toolbar")
+        .key(tab.el_key("pdf-toolbar"))
         .w_full()
         .px(10.0)
         .py(6.0)
@@ -2958,7 +3103,7 @@ fn find_bar_view<S: 'static>(
     let close_mut = get_mut;
 
     let field = text_input(&tab.find.query, theme.ui)
-        .key(PDF_FIND_INPUT_KEY)
+        .key(tab.find_input_key())
         .single_line()
         .input_mode(InputMode::Search)
         .placeholder(tr("find.placeholder_find"), theme.muted)
@@ -2993,7 +3138,7 @@ fn find_bar_view<S: 'static>(
     let status = tab.find.status_label();
 
     row()
-        .key("pdf-find-bar")
+        .key(tab.el_key("pdf-find-bar"))
         .w_full()
         .px(10.0)
         .py(6.0)
@@ -3014,11 +3159,11 @@ fn find_bar_view<S: 'static>(
                     pdf.trigger_find_search();
                 })
                 .build(kit)
-                .key("pdf-find-case"),
+                .key(tab.el_key("pdf-find-case")),
         )
         .child(
             text(status)
-                .key("pdf-find-status")
+                .key(tab.el_key("pdf-find-status"))
                 .font(theme.detail)
                 .color(theme.muted)
                 .px(4.0),
@@ -3035,7 +3180,7 @@ fn find_bar_view<S: 'static>(
                     }
                 })
                 .build(kit)
-                .key("pdf-find-prev"),
+                .key(tab.el_key("pdf-find-prev")),
         )
         .child(
             Button::new("↓")
@@ -3049,7 +3194,7 @@ fn find_bar_view<S: 'static>(
                     }
                 })
                 .build(kit)
-                .key("pdf-find-next"),
+                .key(tab.el_key("pdf-find-next")),
         )
         .child(
             Button::new("×")
@@ -3060,18 +3205,19 @@ fn find_bar_view<S: 'static>(
                     close_mut(state).close_find(Some(tx));
                 })
                 .build(kit)
-                .key("pdf-find-close"),
+                .key(tab.el_key("pdf-find-close")),
         )
 }
 
 fn notice_bar_view<S: 'static>(
+    tab: &PdfTabState,
     message: &str,
     theme: WorkbenchTheme,
     kit: &rune_kit::Kit,
     get_mut: impl for<'a> Fn(&'a mut S) -> &'a mut PdfTabState + Clone + 'static,
 ) -> El {
     row()
-        .key("pdf-notice")
+        .key(tab.el_key("pdf-notice"))
         .w_full()
         .px(12.0)
         .py(6.0)
@@ -3095,7 +3241,7 @@ fn notice_bar_view<S: 'static>(
                     get_mut(state).clear_notice();
                 })
                 .build(kit)
-                .key("pdf-notice-close"),
+                .key(tab.el_key("pdf-notice-close")),
         )
 }
 
@@ -3126,9 +3272,10 @@ fn pages_viewport_view<S: 'static>(
     let magnify_mut = get_mut.clone();
     let wheel_mut = get_mut;
     let scroll_live = tab.scroll_pos.clone();
+    let row_pane_key = tab.pane_key.clone();
 
     let list = col()
-        .key(PDF_PAGES_KEY)
+        .key(tab.el_key(PDF_PAGES_KEY))
         .selection_group(true)
         .w(list_width)
         .pt(PAGE_GAP)
@@ -3136,7 +3283,9 @@ fn pages_viewport_view<S: 'static>(
         .virtual_rows(
             page_count,
             est_h,
-            move |_state: &S, index: usize| Cow::Owned(page_row_key(index)),
+            move |_state: &S, index: usize| {
+                Cow::Owned(page_row_key(row_pane_key.as_deref(), index))
+            },
             move |state: &S, index: usize| {
                 build_page_row(
                     get_build(state),
@@ -3156,7 +3305,7 @@ fn pages_viewport_view<S: 'static>(
         });
 
     col()
-        .key(PDF_VIEWPORT_KEY)
+        .key(tab.viewport_key())
         .w_full()
         .grow(1.0)
         .shrink()
@@ -3262,7 +3411,7 @@ fn build_page_row<S: 'static>(
         });
 
     let mut page_surface = el()
-        .key(format!("pdf-page-surface-{page}"))
+        .key(tab.el_key(&format!("pdf-page-surface-{page}")))
         .size(slot.width, slot.height)
         .fill(Color::WHITE)
         .shadow(
@@ -3273,7 +3422,7 @@ fn build_page_row<S: 'static>(
 
     if let Some(pixels) = tab.cache.pixels_for(page, target_raster_scale) {
         page_surface = page_surface.child(
-            el().key(format!("pdf-page-raster-{page}"))
+            el().key(tab.el_key(&format!("pdf-page-raster-{page}")))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .pixels_fit(pixels, SurfaceFit::Fit),
         );
@@ -3283,26 +3432,27 @@ fn build_page_row<S: 'static>(
     if !highlights.is_empty() {
         page_surface = page_surface.child(
             canvas(highlights)
-                .key(format!("pdf-page-highlights-{page}"))
+                .key(tab.el_key(&format!("pdf-page-highlights-{page}")))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)),
         );
     }
 
+    let root_key = tab.root_key();
     if let Some(positioned) = tab.positioned_text_for(page) {
         let sel_mut = get_mut.clone();
         page_surface = page_surface.child(
             rune::positioned_text(&positioned)
-                .key(format!("pdf-page-text-{page}"))
+                .key(tab.el_key(&format!("pdf-page-text-{page}")))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .selection_color(theme.selection)
                 .on_selection_change(move |state: &mut S, _change, tx: &mut Tx| {
                     let _ = sel_mut(state).clear_selection();
-                    tx.focus(PDF_ROOT_KEY, false);
+                    tx.focus(root_key.clone(), false);
                 }),
         );
     } else {
-        page_surface = page_surface.on_background_press_tx(|_state: &mut S, tx: &mut Tx| {
-            tx.focus(PDF_ROOT_KEY, false);
+        page_surface = page_surface.on_background_press_tx(move |_state: &mut S, tx: &mut Tx| {
+            tx.focus(root_key.clone(), false);
         });
     }
 
@@ -3324,7 +3474,7 @@ fn build_page_row<S: 'static>(
                 LinkTarget::Page { page: dest, .. } => format!("Page {}", dest + 1),
             };
             page_surface = page_surface.child(
-                el().key(format!("pdf-link-{page}-{link_idx}"))
+                el().key(tab.el_key(&format!("pdf-link-{page}-{link_idx}")))
                     .absolute(x, y)
                     .size(w.max(1.0), h.max(1.0))
                     .radius(2.0)
@@ -3355,6 +3505,7 @@ enum PlaceholderKind {
 }
 
 fn state_placeholder_view<S: 'static>(
+    tab: &PdfTabState,
     theme: WorkbenchTheme,
     kit: &rune_kit::Kit,
     kind: PlaceholderKind,
@@ -3362,7 +3513,7 @@ fn state_placeholder_view<S: 'static>(
     on_action: impl Fn(&mut S, PdfAction, &mut Tx) + Clone + 'static,
 ) -> El {
     let mut box_col = col()
-        .key("pdf-placeholder")
+        .key(tab.el_key("pdf-placeholder"))
         .w_full()
         .grow(1.0)
         .shrink()
@@ -3393,7 +3544,7 @@ fn state_placeholder_view<S: 'static>(
                             on_action(state, PdfAction::RetryLoad, tx);
                         })
                         .build(kit)
-                        .key("pdf-retry-load"),
+                        .key(tab.el_key("pdf-retry-load")),
                 );
         }
         PlaceholderKind::Failed(error) => {
@@ -3419,7 +3570,7 @@ fn state_placeholder_view<S: 'static>(
                             on_action(state, PdfAction::RetryLoad, tx);
                         })
                         .build(kit)
-                        .key("pdf-retry-load"),
+                        .key(tab.el_key("pdf-retry-load")),
                 );
         }
     }
@@ -3452,7 +3603,7 @@ fn goto_dialog_overlay<S: 'static>(
     let scrim_mut = get_mut;
 
     let input = text_input(&tab.goto.input, theme.ui)
-        .key(PDF_GOTO_INPUT_KEY)
+        .key(tab.goto_input_key())
         .single_line()
         .input_mode(InputMode::Numeric)
         .autofocus()
@@ -3483,7 +3634,7 @@ fn goto_dialog_overlay<S: 'static>(
         });
 
     let mut card_content = col()
-        .key("pdf-goto-card")
+        .key(tab.el_key("pdf-goto-card"))
         .w(320.0)
         .px(16.0)
         .py(14.0)
@@ -3500,7 +3651,7 @@ fn goto_dialog_overlay<S: 'static>(
     if let Some(err) = tab.goto.error() {
         card_content = card_content.child(
             text(err.to_owned())
-                .key("pdf-goto-error")
+                .key(tab.el_key("pdf-goto-error"))
                 .font(theme.detail)
                 .color(theme.error),
         );
@@ -3519,7 +3670,7 @@ fn goto_dialog_overlay<S: 'static>(
                         cancel_mut(state).close_goto(Some(tx));
                     })
                     .build(kit)
-                    .key("pdf-goto-cancel"),
+                    .key(tab.el_key("pdf-goto-cancel")),
             )
             .child(
                 Button::new(tr("pdf.goto_confirm"))
@@ -3531,19 +3682,19 @@ fn goto_dialog_overlay<S: 'static>(
                         }
                     })
                     .build(kit)
-                    .key("pdf-goto-confirm"),
+                    .key(tab.el_key("pdf-goto-confirm")),
             ),
     );
 
     let card = frosted_surface(card_content, theme, 10.0).hit();
 
     col()
-        .key("pdf-goto-overlay")
+        .key(tab.el_key("pdf-goto-overlay"))
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
         .items_center()
         .pt(84.0)
         .child(
-            el().key("pdf-goto-scrim")
+            el().key(tab.el_key("pdf-goto-scrim"))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .fill(Color::BLACK.alpha(if theme.dark { 0.36 } else { 0.16 }))
                 .on_background_press_tx(move |state: &mut S, tx| {
@@ -3555,7 +3706,7 @@ fn goto_dialog_overlay<S: 'static>(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pica_workspace::WorkspaceSession;
     use rune::{Cx, Env, Mods, Runtime};
@@ -3572,7 +3723,7 @@ mod tests {
 
     /// Minimal valid multi-page PDF fixture with Helvetica text, CJK ToUnicode font,
     /// internal GoTo link, and external URI links (no external files required).
-    fn build_fixture_pdf(pages: &[(&str, &str)]) -> Vec<u8> {
+    pub(crate) fn build_fixture_pdf(pages: &[(&str, &str)]) -> Vec<u8> {
         let kids = (0..pages.len())
             .map(|i| format!("{} 0 R", 7 + i * 2))
             .collect::<Vec<_>>()
@@ -4142,5 +4293,98 @@ mod tests {
             keys.iter().any(|k| k == "pdf-page-text-0"),
             "PDF page 0 must mount rune::positioned_text layer: {keys:?}"
         );
+    }
+
+    #[test]
+    fn hidden_pdf_in_flight_raster_completions_never_refill_cache_or_budget() {
+        let (_dir, root, ws_path, bytes) = workspace_pdf_fixture(&[
+            ("BT /F1 12 Tf 20 170 Td (Page One Content) Tj ET", ""),
+            ("BT /F1 12 Tf 20 170 Td (Page Two Content) Tj ET", ""),
+            ("BT /F1 12 Tf 20 170 Td (Page Three Content) Tj ET", ""),
+            ("BT /F1 12 Tf 20 170 Td (Page Four Content) Tj ET", ""),
+        ]);
+        let doc = Arc::new(pica_pdf::parse(Arc::new(bytes)).expect("parse pdf"));
+        let budget = RichIslandMemoryBudget::new(64 * 1024 * 1024);
+        let mut tab = PdfTabState::from_document(root, ws_path, Arc::clone(&doc));
+        tab.attach_memory_budget(&budget);
+        tab.set_viewport(800.0, 2000.0);
+
+        // 1. Trigger concurrent in-flight page rasters, then hide BEFORE workers finish.
+        tab.on_visible_pages(0..4);
+        let stale_evict_gen = tab.cache.evict_generation();
+        let stale_doc_gen = tab.cache.doc_generation();
+        let stale_zoom_gen = tab.cache.zoom_generation();
+        assert!(tab.cache.in_flight_count() > 0);
+
+        tab.set_visible(false);
+        assert_eq!(tab.cache.entry_count(), 0);
+        assert_eq!(tab.cache.total_bytes(), 0);
+        assert_eq!(budget.snapshot().pdf_bytes, 0);
+
+        // Directly deliver both stale Ok and stale Err completions matching doc/zoom generation
+        // but carrying the pre-hide eviction fence: neither may enter the cache.
+        let image_cache = ImageCache::new(Arc::new(|| {}));
+        let rgba: Arc<[u8]> = Arc::from([255_u8, 255, 255, 255]);
+        let tiny = image_cache.rgba(1, 1, rgba);
+        let stale_ok = RasterKey::new(stale_doc_gen, stale_zoom_gen, 0, 1.0);
+        let stale_err = RasterKey::new(stale_doc_gen, stale_zoom_gen, 1, 1.0);
+        assert!(
+            !tab.cache
+                .finish_for_generation(stale_ok, stale_evict_gen, Ok((tiny, 4096)))
+        );
+        assert!(!tab.cache.finish_for_generation(
+            stale_err,
+            stale_evict_gen,
+            Err("worker failed".to_owned())
+        ));
+
+        // Drain real background workers while hidden and verify raster cache + budget stay strictly zero.
+        let drain_until = std::time::Instant::now() + Duration::from_millis(250);
+        while std::time::Instant::now() < drain_until {
+            assert!(
+                !tab.cache.poll(),
+                "hidden PDF raster cache must not accept stale in-flight completions"
+            );
+            let _ = tab.poll();
+            assert_eq!(tab.cache.entry_count(), 0);
+            assert_eq!(tab.cache.total_bytes(), 0);
+            assert_eq!(budget.snapshot().pdf_bytes, 0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // 2. Zoom change + hide: workers from new zoom batch must also never refill cache.
+        tab.set_visible(true);
+        tab.zoom_in(None);
+        tab.set_visible(false);
+        let drain_zoom = std::time::Instant::now() + Duration::from_millis(150);
+        while std::time::Instant::now() < drain_zoom {
+            let _ = tab.poll();
+            assert_eq!(tab.cache.entry_count(), 0);
+            assert_eq!(tab.cache.total_bytes(), 0);
+            assert_eq!(budget.snapshot().pdf_bytes, 0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // 3. Reload + hide: old generation and reload while hidden must not refill raster cache.
+        tab.set_visible(true);
+        tab.reload();
+        tab.set_visible(false);
+        wait_until(|| {
+            let _ = tab.poll();
+            matches!(tab.load_state(), PdfLoadState::Ready(_))
+        });
+        assert_eq!(tab.cache.entry_count(), 0);
+        assert_eq!(tab.cache.total_bytes(), 0);
+        assert_eq!(budget.snapshot().pdf_bytes, 0);
+
+        // 4. Making visible again reschedules cleanly at the new generation and populates cache.
+        tab.set_visible(true);
+        tab.on_visible_pages(0..2);
+        wait_until(|| {
+            tab.poll();
+            tab.cache.entry_count() > 0
+        });
+        assert!(tab.cache.total_bytes() > 0);
+        assert_eq!(budget.snapshot().pdf_bytes, tab.cache.total_bytes());
     }
 }

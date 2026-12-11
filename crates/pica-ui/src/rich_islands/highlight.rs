@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_editor::{Run, RunStyle};
 use pica_markdown::{RedNode, SyntaxKind};
+use pica_workspace::DocumentId;
 use rune::{Waker, task};
 
 use crate::theme::CodeScope;
@@ -318,7 +319,7 @@ struct HighlightRequest {
 enum Entry {
     Pending {
         id: u64,
-        revision: Revision,
+        waiters: Vec<(Option<DocumentId>, Revision)>,
         cancel: Arc<AtomicUsize>,
         used: u64,
     },
@@ -357,6 +358,7 @@ impl Entry {
 #[derive(Default)]
 struct Inner {
     entries: HashMap<CodeKey, Entry>,
+    owner_revisions: HashMap<DocumentId, Revision>,
     landed: Vec<(HighlightRequest, Result<Vec<ScopeSpan>, HighlightError>)>,
     waker: Option<Waker>,
     clock: u64,
@@ -368,6 +370,42 @@ impl Inner {
     fn tick(&mut self) -> u64 {
         self.clock = self.clock.saturating_add(1);
         self.clock
+    }
+
+    fn cancel_matching_waiters(
+        &mut self,
+        mut remove_waiter: impl FnMut(Option<DocumentId>, Revision) -> bool,
+    ) {
+        let mut stale = Vec::new();
+        for (key, entry) in &mut self.entries {
+            if let Entry::Pending {
+                waiters, cancel, ..
+            } = entry
+            {
+                let before = waiters.len();
+                waiters.retain(|&(owner, at)| !remove_waiter(owner, at));
+                if before > 0 && waiters.is_empty() {
+                    cancel.store(CANCELLED, Ordering::SeqCst);
+                    stale.push(key.clone());
+                }
+            }
+        }
+        self.cancelled = self.cancelled.saturating_add(stale.len());
+        for key in &stale {
+            self.entries.remove(key);
+        }
+        if !stale.is_empty() {
+            self.landed
+                .retain(|(req, _)| req.cancel.load(Ordering::Acquire) != CANCELLED);
+        }
+    }
+
+    fn advance_owner_revision(&mut self, owner: DocumentId, revision: Revision) {
+        if self.owner_revisions.get(&owner) == Some(&revision) {
+            return;
+        }
+        self.owner_revisions.insert(owner, revision);
+        self.cancel_matching_waiters(|o, at| o == Some(owner) && at != revision);
     }
 
     fn evict(&mut self) {
@@ -433,15 +471,54 @@ impl HighlightStore {
         language: &str,
         revision: Revision,
     ) -> Option<(CodeKey, HighlightSlot)> {
+        self.lookup_inner(None, source, language, revision)
+    }
+
+    /// Document-scoped variant of [`Self::lookup`] used by production editor views.
+    ///
+    /// Tracks `owner` alongside `revision` on pending jobs so editing or closing
+    /// one document cancels only obsolete pending parses for that document without
+    /// cancelling sibling open documents, while content-addressed `Ready` entries
+    /// remain reusable across documents and revisions.
+    #[must_use]
+    pub(crate) fn lookup_for_owner(
+        &self,
+        owner: DocumentId,
+        source: &CodeSource,
+        language: &str,
+        revision: Revision,
+    ) -> Option<(CodeKey, HighlightSlot)> {
+        self.lookup_inner(Some(owner), source, language, revision)
+    }
+
+    fn lookup_inner(
+        &self,
+        owner: Option<DocumentId>,
+        source: &CodeSource,
+        language: &str,
+        revision: Revision,
+    ) -> Option<(CodeKey, HighlightSlot)> {
         let canonical = canonical_language(language)?;
         let key = CodeKey::new(source, Arc::from(canonical));
         let request = {
             let mut inner = lock(&self.inner);
+            if let Some(doc_id) = owner {
+                inner.advance_owner_revision(doc_id, revision);
+            }
             let used = inner.tick();
             if let Some(entry) = inner.entries.get_mut(&key) {
                 entry.touch(used);
                 let slot = match entry {
-                    Entry::Pending { .. } => HighlightSlot::Pending,
+                    Entry::Pending { waiters, .. } => {
+                        if let Some((_, existing_rev)) =
+                            waiters.iter_mut().find(|(o, _)| *o == owner)
+                        {
+                            *existing_rev = revision;
+                        } else {
+                            waiters.push((owner, revision));
+                        }
+                        HighlightSlot::Pending
+                    }
                     Entry::Ready { spans, .. } => HighlightSlot::Ready(Arc::clone(spans)),
                     Entry::Failed { .. } => HighlightSlot::Failed,
                 };
@@ -454,7 +531,7 @@ impl HighlightStore {
                 key.clone(),
                 Entry::Pending {
                     id,
-                    revision,
+                    waiters: vec![(owner, revision)],
                     cancel: Arc::clone(&cancel),
                     used,
                 },
@@ -489,29 +566,26 @@ impl HighlightStore {
         out
     }
 
-    /// Cancels pending jobs started for older document revisions while preserving
-    /// content-addressed ready entries.
+    /// Cancels unowned pending jobs started for older revisions while preserving
+    /// content-addressed ready entries and jobs owned by open documents.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn advance_revision(&self, revision: Revision) {
         let mut inner = lock(&self.inner);
-        let stale: Vec<CodeKey> = inner
-            .entries
-            .iter()
-            .filter_map(|(key, entry)| match entry {
-                Entry::Pending {
-                    revision: at,
-                    cancel,
-                    ..
-                } if *at != revision => {
-                    cancel.store(CANCELLED, Ordering::SeqCst);
-                    Some(key.clone())
-                }
-                _ => None,
-            })
-            .collect();
-        inner.cancelled = inner.cancelled.saturating_add(stale.len());
-        for key in stale {
-            inner.entries.remove(&key);
-        }
+        inner.cancel_matching_waiters(|owner, at| owner.is_none() && at != revision);
+    }
+
+    /// Cancels obsolete pending jobs for `owner` whose revision differs from `revision`,
+    /// preserving content-addressed `Ready` entries and leaving sibling documents untouched.
+    pub(crate) fn advance_owner_revision(&self, owner: DocumentId, revision: Revision) {
+        lock(&self.inner).advance_owner_revision(owner, revision);
+    }
+
+    /// Releases revision tracking and cancels pending jobs waited on exclusively by `owner`
+    /// when a document closes, preserving reusable content-addressed `Ready` entries.
+    pub(crate) fn cancel_owner(&self, owner: DocumentId) {
+        let mut inner = lock(&self.inner);
+        inner.owner_revisions.remove(&owner);
+        inner.cancel_matching_waiters(|o, _| o == Some(owner));
     }
 
     /// Commits landed background results into the cache. Returns `true` when any slot changed.
@@ -578,6 +652,7 @@ impl HighlightStore {
         }
         inner.cancelled = inner.cancelled.saturating_add(cancelled);
         inner.entries.clear();
+        inner.owner_revisions.clear();
         inner.landed.clear();
         self.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
@@ -654,8 +729,21 @@ impl HighlightStore {
     }
 
     fn land(&self, request: HighlightRequest, outcome: Result<Vec<ScopeSpan>, HighlightError>) {
+        if request.cancel.load(Ordering::Acquire) == CANCELLED {
+            return;
+        }
         let waker = {
             let mut inner = lock(&self.inner);
+            let still_current = inner.entries.get(&request.key).is_some_and(|entry| {
+                matches!(
+                    entry,
+                    Entry::Pending { id, cancel, .. }
+                        if *id == request.id && Arc::ptr_eq(cancel, &request.cancel)
+                )
+            });
+            if !still_current {
+                return;
+            }
             inner.landed.push((request, outcome));
             inner.waker.clone()
         };
@@ -1348,6 +1436,123 @@ mod tests {
                 0,
                 "cancelled job must not populate cache when it lands"
             );
+        }
+
+        #[test]
+        fn owner_scoped_revision_cancellation_preserves_siblings_reuses_ready_and_limits_wakes() {
+            let store = HighlightStore::new();
+            let wakes = Arc::new(AtomicUsize::new(0));
+            store.install_waker({
+                let wakes = Arc::clone(&wakes);
+                Arc::new(move || {
+                    wakes.fetch_add(1, Ordering::SeqCst);
+                })
+            });
+
+            let dir = tempfile::TempDir::new().unwrap();
+            std::fs::write(dir.path().join("a.md"), "# A\n").unwrap();
+            std::fs::write(dir.path().join("b.md"), "# B\n").unwrap();
+            let mut ws = pica_workspace::WorkspaceSession::open(
+                dir.path(),
+                pica_workspace::WorkspaceConfig::default(),
+            )
+            .unwrap();
+            let doc_a = ws.open_document(&ws.resolve("a.md").unwrap()).unwrap();
+            let doc_b = ws.open_document(&ws.resolve("b.md").unwrap()).unwrap();
+
+            // Pre-populate a content-addressed Ready entry that must survive revision advances.
+            let reusable =
+                CodeSource::from_plain("fn shared_ready() -> usize { 42 }", BufferOffset::ZERO)
+                    .unwrap();
+            let _ = store.lookup_for_owner(doc_a, &reusable, "rust", Revision::new(1));
+            settle(&store);
+            assert_eq!(store.stats().ready, 1);
+            wakes.store(0, Ordering::SeqCst);
+
+            // Simulate a slow in-flight pending job for doc_a (exclusive), doc_b (exclusive),
+            // and a shared pending job waited on by BOTH doc_a and doc_b.
+            let large_body = format!(
+                "// 中文注释 😀\r\n{}",
+                "fn compute(x: usize) -> usize { x + 1 }\r\n".repeat(400)
+            );
+            let src_a = CodeSource::from_plain(&large_body, BufferOffset::ZERO).unwrap();
+            let src_b = CodeSource::from_plain(
+                "fn sibling_doc() -> &'static str { \"你好😀\" }\r\n",
+                BufferOffset::ZERO,
+            )
+            .unwrap();
+            let src_shared =
+                CodeSource::from_plain("fn shared_pending() { let x = 9; }", BufferOffset::ZERO)
+                    .unwrap();
+
+            let _ = store.lookup_for_owner(doc_a, &src_a, "rust", Revision::new(2));
+            let _ = store.lookup_for_owner(doc_b, &src_b, "rust", Revision::new(1));
+            let _ = store.lookup_for_owner(doc_a, &src_shared, "rust", Revision::new(2));
+            let _ = store.lookup_for_owner(doc_b, &src_shared, "rust", Revision::new(1));
+
+            // Advance ONLY doc_a to revision 3: doc_a's exclusive pending job cancels,
+            // while doc_b's job and the shared pending job stay alive, and Ready cache stays intact.
+            store.advance_owner_revision(doc_a, Revision::new(3));
+            assert_eq!(store.stats().cancelled, 1);
+            assert_eq!(store.stats().ready, 1);
+
+            settle(&store);
+            // doc_b's exclusive job + shared job landed; cancelled src_a must NOT be cached.
+            let (_, slot_b) = store
+                .lookup_for_owner(doc_b, &src_b, "rust", Revision::new(1))
+                .expect("rust supported");
+            assert!(matches!(slot_b, HighlightSlot::Ready(_)));
+            let (_, slot_shared) = store
+                .lookup_for_owner(doc_b, &src_shared, "rust", Revision::new(1))
+                .expect("rust supported");
+            assert!(matches!(slot_shared, HighlightSlot::Ready(_)));
+            let (_, slot_reusable) = store
+                .lookup_for_owner(doc_a, &reusable, "rust", Revision::new(99))
+                .expect("rust supported");
+            assert!(matches!(slot_reusable, HighlightSlot::Ready(_)));
+
+            // Rapid typing in doc_a: each new revision cancels the previous revision's pending job.
+            let wakes_before_typing = wakes.load(Ordering::SeqCst);
+            let mut last_src = None;
+            for step in 4_u64..18 {
+                let code = format!(
+                    "// 键入 {step} 😀\r\nfn step_{step}(v: u64) -> u64 {{ v + {step} }}\r\n"
+                );
+                let src = CodeSource::from_plain(&code, BufferOffset::new(12)).unwrap();
+                store.advance_owner_revision(doc_a, Revision::new(step));
+                let _ = store.lookup_for_owner(doc_a, &src, "rust", Revision::new(step));
+                assert!(
+                    store.stats().pending <= 1,
+                    "rapid typing must never accumulate unbounded pending jobs"
+                );
+                last_src = Some(src);
+            }
+            let cancelled_after_typing = store.stats().cancelled;
+            assert!(cancelled_after_typing >= 2);
+            settle(&store);
+            let final_src = last_src.expect("final source");
+            let (_, final_slot) = store
+                .lookup_for_owner(doc_a, &final_src, "rust", Revision::new(17))
+                .expect("rust supported");
+            assert!(matches!(final_slot, HighlightSlot::Ready(_)));
+
+            // Verify poll_deferred never synchronously calls waker.
+            let wakes_before_poll = wakes.load(Ordering::SeqCst);
+            assert!(!store.poll_deferred(true));
+            assert_eq!(wakes.load(Ordering::SeqCst), wakes_before_poll);
+            assert!(wakes_before_poll >= wakes_before_typing);
+
+            // Closing doc_a cancels any exclusive pending job for doc_a while keeping Ready entries.
+            let closing_src =
+                CodeSource::from_plain("fn closing_only() -> i32 { 12345 }", BufferOffset::ZERO)
+                    .unwrap();
+            let _ = store.lookup_for_owner(doc_a, &closing_src, "rust", Revision::new(18));
+            let ready_before_close = store.stats().ready;
+            store.cancel_owner(doc_a);
+            assert_eq!(store.stats().pending, 0);
+            assert_eq!(store.stats().ready, ready_before_close);
+            settle(&store);
+            assert_eq!(store.stats().ready, ready_before_close);
         }
     }
 

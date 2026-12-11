@@ -534,6 +534,7 @@ pub(crate) struct WindowViewMut<'a> {
     pub(crate) has_workspace: bool,
     next_timestamp: &'a mut u64,
     inline_review: Option<&'a mut crate::agent_inline_review::InlineReviewStore>,
+    highlight: Option<&'a crate::rich_islands::HighlightStore>,
 }
 
 /// Routes declarative Rune handlers to the window that emitted the event.
@@ -641,6 +642,7 @@ impl WindowHost for WorkbenchState {
             has_workspace: self.has_workspace,
             next_timestamp: &mut self.next_timestamp,
             inline_review: Some(&mut self.app.inline_review),
+            highlight: Some(&self.app.islands.highlight),
         }))
     }
 }
@@ -653,6 +655,19 @@ impl WorkbenchState {
         self.route(window_key, |w| {
             w.note_document_mutated(id);
         });
+        let live_mermaid_offsets = self
+            .windows
+            .iter()
+            .any(|(key, w)| key != window_key && w.sub.mermaid_zoom.has_document(id))
+            .then(|| {
+                self.workspace.document(id).map(|doc| {
+                    crate::rich_islands::mermaid::collect_mermaid_block_offsets(
+                        doc.syntax(),
+                        doc.text(),
+                    )
+                })
+            })
+            .flatten();
         for (key, window) in &mut self.windows {
             if key == window_key {
                 continue;
@@ -662,6 +677,9 @@ impl WorkbenchState {
                 .problems
                 .notify_document_changed(Some(id), &self.workspace);
             window.sub.files_panel.sync_open_documents(&self.workspace);
+            if let Some(live) = live_mermaid_offsets.as_ref() {
+                window.sub.mermaid_zoom.prune_document_offsets(id, live);
+            }
             let doc_tab = crate::dock::PaneTab::Document(id);
             for dock_pane in window.sub.dock.panes.values_mut() {
                 dock_pane.keep_preview(&doc_tab);
@@ -1463,6 +1481,7 @@ impl WorkbenchState {
             has_workspace: *has_workspace,
             next_timestamp,
             inline_review: Some(&mut app.inline_review),
+            highlight: Some(&app.islands.highlight),
         }
     }
 
@@ -1751,9 +1770,13 @@ impl WindowViewMut<'_> {
                 doc.detach_pane(pid);
             }
         }
+        self.window.sub.mermaid_zoom.remove_document(id);
         let last = WorkspacePane::is_last_pane(self.workspace, id);
         self.window.pane.detach_pane(self.workspace, id);
         if last {
+            if let Some(highlight) = self.highlight {
+                highlight.cancel_owner(id);
+            }
             drop(self.workspace.close_document(id));
         }
         let active = self.window.pane.tabs().active();
@@ -1871,9 +1894,13 @@ impl WindowViewMut<'_> {
                 doc.detach_pane(pid);
             }
         }
+        self.window.sub.mermaid_zoom.remove_document(id);
         let last = WorkspacePane::is_last_pane(self.workspace, id);
         self.window.pane.detach_pane(self.workspace, id);
         if last {
+            if let Some(highlight) = self.highlight {
+                highlight.cancel_owner(id);
+            }
             drop(self.workspace.close_document(id));
         }
         let active = self.window.pane.tabs().active();
@@ -2859,6 +2886,21 @@ impl WindowViewMut<'_> {
         }
         if let Some(ref mut review) = self.inline_review {
             review.note_user_edit(id);
+        }
+        if let Some(doc) = self.workspace.document(id) {
+            if let Some(highlight) = self.highlight {
+                highlight.advance_owner_revision(id, doc.revision());
+            }
+            if self.window.sub.mermaid_zoom.has_document(id) {
+                let live = crate::rich_islands::mermaid::collect_mermaid_block_offsets(
+                    doc.syntax(),
+                    doc.text(),
+                );
+                self.window
+                    .sub
+                    .mermaid_zoom
+                    .prune_document_offsets(id, &live);
+            }
         }
         self.window.caret_blink_visible = true;
         self.window.caret_onscreen.set(true);
