@@ -54,6 +54,9 @@ pub enum ErrorCode {
     InvalidEdit,
     /// An argument is semantically invalid.
     InvalidArgument,
+    /// A block fingerprint reference no longer matches the block's current
+    /// content, was deleted, or moved ambiguously.
+    StaleRef,
     /// No section of the document has the requested slug.
     SectionNotFound,
     /// No diagnostic with the requested code, span and fix exists.
@@ -97,6 +100,7 @@ impl ErrorCode {
             Self::ReviewIncomplete => "REVIEW_INCOMPLETE",
             Self::InvalidEdit => "INVALID_EDIT",
             Self::InvalidArgument => "INVALID_ARGUMENT",
+            Self::StaleRef => "STALE_REF",
             Self::SectionNotFound => "SECTION_NOT_FOUND",
             Self::QuickfixNotFound => "QUICKFIX_NOT_FOUND",
             Self::TableNotFound => "TABLE_NOT_FOUND",
@@ -164,6 +168,30 @@ impl ToolFailure {
             object.insert(key.clone(), value.clone());
         }
         Value::Object(object)
+    }
+
+    /// Builds a structured `STALE_REF` tool failure from a CST block-ref mismatch.
+    #[must_use]
+    pub(crate) fn stale_ref(stale: pica_markdown::StaleBlockRef) -> Self {
+        let summary = if stale.current_excerpt.is_empty() {
+            format!(
+                "stale block_ref {}: {}",
+                stale.requested_ref, stale.suggested_action
+            )
+        } else {
+            format!(
+                "stale block_ref {}: current block is {:?}; {}",
+                stale.requested_ref, stale.current_excerpt, stale.suggested_action
+            )
+        };
+        Self::new(ErrorCode::StaleRef, summary)
+            .with("stale_ref", true)
+            .with("requested_ref", stale.requested_ref)
+            .with("reason", stale.reason.as_str())
+            .with("current_ref", json!(stale.current_ref))
+            .with("current_excerpt", stale.current_excerpt)
+            .with("candidate_refs", json!(stale.candidate_refs))
+            .with("suggested_action", stale.suggested_action)
     }
 }
 

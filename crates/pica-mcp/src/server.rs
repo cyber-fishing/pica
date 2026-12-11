@@ -50,6 +50,9 @@ impl WriteMode {
     }
 }
 
+/// Default response size budget for MCP `tools/call` outputs (40,000 chars).
+pub const DEFAULT_MAX_RESPONSE_CHARS: usize = 40_000;
+
 /// Server configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ServerConfig {
@@ -68,6 +71,12 @@ pub struct ServerConfig {
     /// How many documents opened by the server may stay open (default 64);
     /// beyond that the least recently used clean ones are closed.
     pub max_cached_documents: usize,
+    /// Maximum characters in one MCP `tools/call` response before truncation
+    /// with a pagination/section guidance notice (default 40,000).
+    pub max_response_chars: usize,
+    /// Recency window in milliseconds for multi-agent collision detection
+    /// (default 5 minutes).
+    pub collision_window_ms: u64,
 }
 
 impl Default for ServerConfig {
@@ -78,6 +87,8 @@ impl Default for ServerConfig {
             max_payload_bytes: 8 << 20,
             max_line_bytes: stdio::DEFAULT_MAX_LINE_BYTES,
             max_cached_documents: 64,
+            max_response_chars: DEFAULT_MAX_RESPONSE_CHARS,
+            collision_window_ms: crate::activity::DEFAULT_COLLISION_WINDOW_MS,
         }
     }
 }
@@ -175,6 +186,13 @@ impl McpServer {
     /// Headless servers do not retain these UI-only records.
     pub fn take_agent_changes(&mut self) -> Vec<crate::AgentChange> {
         std::mem::take(&mut self.agent_changes)
+    }
+
+    /// Returns recently tracked agent touches for this workspace across active
+    /// sessions (used for multi-agent collision inspection and diagnostics).
+    #[must_use]
+    pub fn recent_agent_touches(&self) -> Vec<crate::AgentTouch> {
+        crate::activity::workspace_recent_touches(self.workspace.root())
     }
 
     /// Retains only real, non-noop Agent transactions for a Live desktop.
@@ -376,6 +394,8 @@ impl McpServer {
         match method {
             "initialize" => self.initialize(params),
             "ping" => Ok(json!({})),
+            "tools/list" => Ok(self.tools_list()),
+            "tools/call" => self.tools_call(params),
             _ => Err(RpcError::new(
                 METHOD_NOT_FOUND,
                 format!("method not found: {method}"),

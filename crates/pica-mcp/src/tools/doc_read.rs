@@ -4,12 +4,13 @@
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, TextSource};
+use pica_markdown::{BlockIndex, BlockRefResolution, format_path};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{MAX_READ_BYTES, Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
-use crate::sections::locate;
+use crate::sections::{blocks_json, locate};
 
 pub(super) struct DocRead;
 
@@ -19,6 +20,7 @@ struct Args {
     path: String,
     line_range: Option<LineRange>,
     section_slug: Option<String>,
+    block_ref: Option<String>,
     byte_offset: Option<usize>,
 }
 
@@ -40,9 +42,12 @@ impl Tool for DocRead {
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
         let args: Args = parse_args(args)?;
-        if args.line_range.is_some() && args.section_slug.is_some() {
+        let selector_count = usize::from(args.line_range.is_some())
+            + usize::from(args.section_slug.is_some())
+            + usize::from(args.block_ref.is_some());
+        if selector_count > 1 {
             return Err(ToolError::InvalidParams(
-                "section_slug and line_range are mutually exclusive".to_owned(),
+                "section_slug, line_range, and block_ref are mutually exclusive".to_owned(),
             ));
         }
         if let Some(range) = &args.line_range {
@@ -60,13 +65,42 @@ impl Tool for DocRead {
         let opened = ctx.gate.open(&args.path)?;
         let document = ctx.gate.session(opened.id)?;
         let text = document.text();
-        let range = match (&args.section_slug, &args.line_range) {
-            (Some(slug), _) => locate(document, slug)?.range,
-            (None, None) => BufferOffset::ZERO..text.end(),
-            (None, Some(lines)) => line_bytes(text, lines),
+        let block_index = BlockIndex::build(document.syntax(), text);
+        let mut resolved_ref: Option<String> = None;
+        let mut tracked_from: Option<String> = None;
+        let range = if let Some(raw_ref) = &args.block_ref {
+            let resolution = block_index
+                .resolve_str(raw_ref)
+                .map_err(|err| ToolFailure::new(ErrorCode::InvalidArgument, err.message))?;
+            match resolution {
+                BlockRefResolution::Exact(block) => {
+                    resolved_ref = Some(block.block_ref.clone());
+                    block.range.clone()
+                }
+                BlockRefResolution::Moved { block, from_path } => {
+                    resolved_ref = Some(block.block_ref.clone());
+                    tracked_from = Some(format!(
+                        "#{}~{}",
+                        format_path(&from_path),
+                        block.fingerprint
+                    ));
+                    block.range.clone()
+                }
+                BlockRefResolution::Stale(stale) => {
+                    return Err(ToolFailure::stale_ref(stale).into());
+                }
+            }
+        } else {
+            match (&args.section_slug, &args.line_range) {
+                (Some(slug), _) => locate(document, slug)?.range,
+                (None, None) => BufferOffset::ZERO..text.end(),
+                (None, Some(lines)) => line_bytes(text, lines),
+            }
         };
         let (range, truncated) = page(text, range, args.byte_offset)?;
-        Ok(json!({
+        let in_page = block_index.in_range(&range);
+        let (blocks, blocks_truncated) = blocks_json(document, &in_page);
+        let mut response = json!({
             "path": opened.path.as_str(),
             "revision": opened.revision.get(),
             "text": text.slice(range.clone()),
@@ -74,7 +108,20 @@ impl Tool for DocRead {
             "total_lines": text.line_count(),
             "truncated": truncated,
             "next_offset": truncated.then(|| range.end.get()),
-        }))
+            "blocks": blocks,
+        });
+        if let Some(obj) = response.as_object_mut() {
+            if let Some(block_ref) = resolved_ref {
+                obj.insert("block_ref".to_owned(), Value::String(block_ref));
+            }
+            if let Some(from) = tracked_from {
+                obj.insert("tracked_from".to_owned(), Value::String(from));
+            }
+            if blocks_truncated {
+                obj.insert("blocks_truncated".to_owned(), Value::Bool(true));
+            }
+        }
+        Ok(response)
     }
 }
 

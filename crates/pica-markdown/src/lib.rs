@@ -8,6 +8,7 @@
 //! This crate performs no file or network I/O and must never depend on `gpui`.
 
 mod block;
+mod block_ref;
 pub mod cst;
 pub mod custom_syntax;
 mod debug;
@@ -29,6 +30,11 @@ mod text;
 mod tree;
 mod uri;
 
+pub use block_ref::{
+    BlockIndex, BlockRef, BlockRefParseError, BlockRefResolution, FINGERPRINT_ALPHABET,
+    FINGERPRINT_LEN, IndexedBlock, MAX_EXCERPT_CHARS, StaleBlockRef, StaleRefReason,
+    block_kind_name, compute_block_fingerprint, format_path, summarize_excerpt,
+};
 pub use cst::TermRefParts;
 pub use custom_syntax::{
     BlockAttributeOverrides, BlockExportStrategy, CompiledSyntaxRules, ConflictKind,

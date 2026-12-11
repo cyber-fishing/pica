@@ -62,6 +62,24 @@ impl Tool for DocExport {
     }
 
     fn call(&self, ctx: &mut ToolContext<'_>, args: Value) -> Result<Value, ToolError> {
+        if ctx.dry_run {
+            let args: Args = parse_args(args)?;
+            let action = validate_call(&mut ctx.gate, &args)?;
+            return Ok(json!({
+                "dry_run": true,
+                "applied": false,
+                "saved": false,
+                "path": action.path.as_str(),
+                "revision": action.base_revision.get(),
+                "output_path": action.output_path.as_str(),
+                "format": action.format.as_pandoc_writer(),
+                "theme": match action.theme {
+                    ExportTheme::Light => "light",
+                    ExportTheme::Dark => "dark",
+                },
+                "overwrite": action.expected_output_fingerprint.is_some(),
+            }));
+        }
         match export_intent(&mut ctx.gate, ctx.mode, args)? {
             ExportIntent::Run(action) => apply_export(&mut ctx.gate, &action)
                 .map(|outcome| outcome.to_value())

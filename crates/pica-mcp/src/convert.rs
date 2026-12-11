@@ -3,10 +3,14 @@
 
 use std::ops::Range;
 
-use pica_buffer::{BufferOffset, Rope, TextEdit, TextSource};
+use pica_buffer::{BufferOffset, LineEnding, Rope, TextEdit, TextSource};
+use pica_editor::DocumentSession;
+use pica_markdown::{BlockIndex, BlockRef, BlockRefResolution, format_path};
 use serde::Deserialize;
 
-use crate::error::{ErrorCode, ToolFailure};
+use crate::error::{ErrorCode, ToolError, ToolFailure};
+use crate::sections::TrackedBlockRef;
+use crate::splice::splice;
 
 /// A byte range as sent by the client.
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -58,12 +62,114 @@ pub(crate) struct PointArg {
     column: u64,
 }
 
-/// One edit as sent by the client.
+/// Where a `block_ref`-addressed edit applies relative to its target block.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum BlockEditPosition {
+    /// Replace the target block's entire byte range (or delete when replacement is empty).
+    #[default]
+    Replace,
+    /// Insert normalized Markdown immediately before the target block.
+    Before,
+    /// Insert normalized Markdown immediately after the target block.
+    After,
+    /// Delete the target block's byte range.
+    Delete,
+}
+
+/// One edit as sent by the client: either a byte/line `range` or a
+/// self-verifying CST `block_ref`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EditArg {
-    range: RangeArg,
-    replacement: String,
+    #[serde(default)]
+    range: Option<RangeArg>,
+    #[serde(default)]
+    block_ref: Option<String>,
+    #[serde(default)]
+    position: Option<BlockEditPosition>,
+    #[serde(default)]
+    replacement: Option<String>,
+}
+
+/// Validated, sorted buffer edits plus any `block_ref`s auto-tracked after a move.
+pub(crate) struct ResolvedEdits {
+    pub(crate) edits: Vec<TextEdit>,
+    pub(crate) tracked_refs: Vec<TrackedBlockRef>,
+}
+
+/// Returns `true` when `edits` is non-empty and every edit uses `block_ref`.
+pub(crate) fn all_block_ref_addressed(edits: &[EditArg]) -> bool {
+    !edits.is_empty() && edits.iter().all(|edit| edit.block_ref.is_some())
+}
+
+/// Validates structural edit arguments before opening any document.
+pub(crate) fn validate_edit_args(edits: &[EditArg]) -> Result<(), ToolError> {
+    for edit in edits {
+        match (&edit.range, &edit.block_ref) {
+            (Some(_), Some(_)) => {
+                return Err(ToolError::InvalidParams(
+                    "an edit cannot specify both range and block_ref".to_owned(),
+                ));
+            }
+            (None, None) => {
+                return Err(ToolError::InvalidParams(
+                    "an edit must specify either range or block_ref".to_owned(),
+                ));
+            }
+            (Some(_), None) => {
+                if edit.position.is_some() {
+                    return Err(ToolError::InvalidParams(
+                        "position is only valid with block_ref edits".to_owned(),
+                    ));
+                }
+                if edit.replacement.is_none() {
+                    return Err(ToolError::InvalidParams(
+                        "range edits require a replacement string".to_owned(),
+                    ));
+                }
+            }
+            (None, Some(raw_ref)) => {
+                BlockRef::parse(raw_ref).map_err(|err| ToolError::InvalidParams(err.message))?;
+                let pos = edit.position.unwrap_or_default();
+                match pos {
+                    BlockEditPosition::Delete => {
+                        if let Some(rep) = &edit.replacement
+                            && !rep.is_empty()
+                        {
+                            return Err(ToolError::InvalidParams(
+                                "position delete requires an empty or omitted replacement"
+                                    .to_owned(),
+                            ));
+                        }
+                    }
+                    BlockEditPosition::Replace => {
+                        if edit.replacement.is_none() {
+                            return Err(ToolError::InvalidParams(
+                                "block_ref replace edits require a replacement string".to_owned(),
+                            ));
+                        }
+                    }
+                    BlockEditPosition::Before | BlockEditPosition::After => {
+                        let Some(rep) = &edit.replacement else {
+                            return Err(ToolError::InvalidParams(
+                                "block_ref before/after edits require a replacement string"
+                                    .to_owned(),
+                            ));
+                        };
+                        if rep.trim().is_empty() {
+                            return Err(ToolFailure::new(
+                                ErrorCode::InvalidArgument,
+                                "replacement is blank; before/after insertion requires non-blank text",
+                            )
+                            .into());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn invalid_edit(message: impl Into<String>) -> ToolFailure {
@@ -97,27 +203,90 @@ fn point_offset(text: &Rope, point: PointArg) -> Result<BufferOffset, ToolFailur
     Ok(line.start + column)
 }
 
-/// Converts client edits, expressed against `text`, into a sorted batch that
-/// the rope has validated: in bounds, on character boundaries, not
-/// overlapping, and never starting or ending between the `\r` and the `\n`
-/// of a CRLF line ending.
+/// Converts client edits (byte/line ranges and/or self-verifying `block_ref`s)
+/// expressed against `document` into a validated, sorted transaction batch.
 ///
 /// # Errors
 ///
-/// Returns [`ErrorCode::InvalidEdit`] for any invalid edit.
-pub(crate) fn to_text_edits(text: &Rope, edits: &[EditArg]) -> Result<Vec<TextEdit>, ToolFailure> {
-    let mut converted = edits
-        .iter()
-        .map(|edit| {
-            let range = match edit.range {
+/// Returns [`ErrorCode::InvalidEdit`] for invalid ranges, [`ErrorCode::StaleRef`]
+/// when a `block_ref` no longer matches its target block, or
+/// [`ErrorCode::InvalidArgument`] for malformed `block_ref` strings.
+pub(crate) fn resolve_edits(
+    document: &DocumentSession,
+    edits: &[EditArg],
+) -> Result<ResolvedEdits, ToolFailure> {
+    let text = document.text();
+    let needs_blocks = edits.iter().any(|edit| edit.block_ref.is_some());
+    let block_index = needs_blocks.then(|| BlockIndex::build(document.syntax(), text));
+    let mut tracked_refs = Vec::new();
+    let mut converted = Vec::with_capacity(edits.len());
+
+    for edit in edits {
+        if let Some(range_arg) = edit.range {
+            let range = match range_arg {
                 RangeArg::Bytes { start, end } => offset(start)?..offset(end)?,
                 RangeArg::Points { start, end } => {
                     point_offset(text, start)?..point_offset(text, end)?
                 }
             };
-            Ok(TextEdit::replace(range, edit.replacement.clone()))
-        })
-        .collect::<Result<Vec<_>, ToolFailure>>()?;
+            let replacement = edit.replacement.clone().unwrap_or_default();
+            converted.push(TextEdit::replace(range, replacement));
+        } else if let Some(raw_ref) = &edit.block_ref {
+            let Some(index) = block_index.as_ref() else {
+                return Err(ToolFailure::new(
+                    ErrorCode::Internal,
+                    "missing block index for block_ref edit",
+                ));
+            };
+            let resolution = index
+                .resolve_str(raw_ref)
+                .map_err(|err| ToolFailure::new(ErrorCode::InvalidArgument, err.message))?;
+            let block = match resolution {
+                BlockRefResolution::Exact(block) => block,
+                BlockRefResolution::Moved { block, from_path } => {
+                    tracked_refs.push(TrackedBlockRef {
+                        requested: format!("#{}~{}", format_path(&from_path), block.fingerprint),
+                        resolved: block.block_ref.clone(),
+                    });
+                    block
+                }
+                BlockRefResolution::Stale(stale) => return Err(ToolFailure::stale_ref(stale)),
+            };
+            let pos = edit.position.unwrap_or_default();
+            let text_edit = match pos {
+                BlockEditPosition::Delete => TextEdit::replace(block.range.clone(), String::new()),
+                BlockEditPosition::Replace => {
+                    let mut replacement = edit.replacement.clone().unwrap_or_default();
+                    if !replacement.is_empty()
+                        && !replacement.ends_with('\n')
+                        && !replacement.ends_with('\r')
+                    {
+                        let orig = text.slice(block.range.clone());
+                        if orig.ends_with("\r\n") {
+                            replacement.push_str("\r\n");
+                        } else if orig.ends_with('\n') {
+                            replacement.push('\n');
+                        }
+                    }
+                    TextEdit::replace(block.range.clone(), replacement)
+                }
+                BlockEditPosition::Before => {
+                    let replacement = edit.replacement.as_deref().unwrap_or_default();
+                    let eol = block_line_ending(text, block.range.end)
+                        .unwrap_or(document.metadata().line_ending);
+                    splice(text, block.range.start..block.range.start, replacement, eol)
+                }
+                BlockEditPosition::After => {
+                    let replacement = edit.replacement.as_deref().unwrap_or_default();
+                    let eol = block_line_ending(text, block.range.end)
+                        .unwrap_or(document.metadata().line_ending);
+                    splice(text, block.range.end..block.range.end, replacement, eol)
+                }
+            };
+            converted.push(text_edit);
+        }
+    }
+
     // Stable, so several insertions at one offset keep the client's order.
     converted.sort_by_key(|edit| (edit.range.start, edit.range.end));
     text.validate_edits(&converted)?;
@@ -131,7 +300,21 @@ pub(crate) fn to_text_edits(text: &Rope, edits: &[EditArg]) -> Result<Vec<TextEd
             }
         }
     }
-    Ok(converted)
+    Ok(ResolvedEdits {
+        edits: converted,
+        tracked_refs,
+    })
+}
+
+fn block_line_ending(text: &Rope, end: BufferOffset) -> Option<LineEnding> {
+    let tail = text.slice(end.saturating_sub(2)..end);
+    if tail.ends_with("\r\n") {
+        Some(LineEnding::Crlf)
+    } else if tail.ends_with('\n') {
+        Some(LineEnding::Lf)
+    } else {
+        None
+    }
 }
 
 /// Whether `at`, a valid offset of `text`, lies between a `\r` and a `\n`.

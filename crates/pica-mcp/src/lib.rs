@@ -33,15 +33,22 @@ pub mod stdio;
 mod tools;
 mod views;
 
-pub use activity::{AgentChange, AgentEditRange};
+pub use activity::{
+    AgentActivityTracker, AgentChange, AgentEditRange, AgentTouch, ConcurrentAgentWarning,
+    DEFAULT_COLLISION_WINDOW_MS,
+};
 pub use error::{ErrorCode, McpError, ToolFailure};
 pub use history::{DecisionActor, ProposalState, ReviewDecision};
-pub use identity::LiveAgent;
+pub use identity::{
+    AGENT_ENV_FINGERPRINTS, LiveAgent, agent_from_env, agent_from_env_lookup,
+    resolve_client_identity, resolve_client_identity_with,
+};
 pub use live::{ExportApprovalJob, ExportApprovalResult, RevealRequest};
+pub use methods::BatchOperation;
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};
 pub use proposal::{
     ExportAction, PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome,
     RenameUpdateOutcome,
 };
 pub use revision::RevisionToken;
-pub use server::{McpServer, ServerConfig, WriteMode};
+pub use server::{DEFAULT_MAX_RESPONSE_CHARS, McpServer, ServerConfig, WriteMode};

@@ -32,21 +32,25 @@ impl SectionOpArg {
     }
 }
 
-/// Shared UTF-8 byte range or 1-based line range flags (`doc replace`, `doc delete`).
+/// Shared UTF-8 byte range, 1-based line range, or self-verifying `block_ref`
+/// flags (`doc replace`, `doc delete`).
 #[derive(Clone, Debug, Args)]
 pub struct RangeArgs {
     /// Half-open UTF-8 start byte offset (requires `--end`).
-    #[arg(long, requires = "end", conflicts_with_all = ["start_line", "end_line"])]
+    #[arg(long, requires = "end", conflicts_with_all = ["start_line", "end_line", "block_ref"])]
     pub start: Option<usize>,
     /// Half-open UTF-8 end byte offset (requires `--start`).
-    #[arg(long, requires = "start", conflicts_with_all = ["start_line", "end_line"])]
+    #[arg(long, requires = "start", conflicts_with_all = ["start_line", "end_line", "block_ref"])]
     pub end: Option<usize>,
     /// 1-based start line (requires `--end-line`).
-    #[arg(long, requires = "end_line")]
+    #[arg(long, requires = "end_line", conflicts_with = "block_ref")]
     pub start_line: Option<u64>,
     /// 1-based end line (exclusive end line or inclusive line start; requires `--start-line`).
-    #[arg(long, requires = "start_line")]
+    #[arg(long, requires = "start_line", conflicts_with = "block_ref")]
     pub end_line: Option<u64>,
+    /// Self-verifying CST block reference (`#<path>~<4char>`, e.g. `#3~k7f2`).
+    #[arg(long, value_name = "REF")]
+    pub block_ref: Option<String>,
 }
 
 /// Shared inline / file / stdin text payload flags (`doc insert`, `doc replace`).
@@ -146,8 +150,15 @@ pub enum DocAction {
         #[arg(value_name = "PATH")]
         path: String,
         /// Read only one heading section by slug.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "block_ref")]
         section: Option<String>,
+        /// Read only one CST block by self-verifying reference (`#<path>~<4char>`).
+        #[arg(
+            long,
+            value_name = "REF",
+            conflicts_with_all = ["start_line", "end_line", "multimodal", "embed_images"]
+        )]
+        block_ref: Option<String>,
         /// 1-based inclusive start line (requires `--end-line`).
         #[arg(long, requires = "end_line")]
         start_line: Option<u64>,
@@ -257,11 +268,17 @@ pub enum DocAction {
         #[arg(long)]
         revision: Option<u64>,
         /// UTF-8 byte offset at which to insert.
-        #[arg(long, conflicts_with = "line")]
+        #[arg(long, conflicts_with_all = ["line", "block_ref"])]
         offset: Option<usize>,
         /// 1-based line number (column 0) at which to insert.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "block_ref")]
         line: Option<u64>,
+        /// Self-verifying CST block reference (`#<path>~<4char>`) to insert after (or before with `--before`).
+        #[arg(long, value_name = "REF")]
+        block_ref: Option<String>,
+        /// Insert immediately before `--block-ref` instead of after it.
+        #[arg(long, requires = "block_ref")]
+        before: bool,
         /// Inline, file, or stdin payload.
         #[command(flatten)]
         payload: TextPayloadArgs,
@@ -311,8 +328,11 @@ pub enum DocAction {
         #[arg(long)]
         revision: Option<u64>,
         /// Heading slug returned by `pica doc outline`.
-        #[arg(long)]
-        section: String,
+        #[arg(long, conflicts_with = "block_ref")]
+        section: Option<String>,
+        /// Heading `block_ref` returned by `pica doc outline` (`#<path>~<4char>`).
+        #[arg(long, value_name = "REF")]
+        block_ref: Option<String>,
         /// Section edit operation.
         #[arg(long, value_enum, default_value = "replace")]
         op: SectionOpArg,

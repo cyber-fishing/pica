@@ -261,6 +261,9 @@ pub struct CallArgs {
     /// Preview write operations without mutating disk or live buffers.
     #[arg(long)]
     pub dry_run: bool,
+    /// Enforce atomic all-or-nothing execution (for `pica_batch` and write commands).
+    #[arg(long)]
+    pub atomic: bool,
     /// Shared connection and output flags.
     #[command(flatten)]
     pub conn: ControlConnArgs,

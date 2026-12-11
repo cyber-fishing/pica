@@ -160,15 +160,26 @@ pub struct ControlConnArgs {
     /// Write policy (`read-only`, `review-required`, `auto-apply`).
     #[arg(long, global = true, value_enum)]
     pub mode: Option<ModeArg>,
-    /// Caller identity recorded in edit attribution and Agent Review history.
-    #[arg(long, global = true, value_name = "NAME", default_value = "pica-cli")]
-    pub client: String,
+    /// Caller identity recorded in edit attribution and Agent Review history
+    /// (auto-detected from environment fingerprints when omitted).
+    #[arg(long, global = true, value_name = "NAME")]
+    pub client: Option<String>,
     /// Emit machine-readable JSON output.
     #[arg(long, global = true)]
     pub json: bool,
     /// Override the Unix IPC socket directory (defaults to the current user's desktop socket).
     #[arg(long, global = true, value_name = "DIR", hide = true)]
     pub ipc_dir: Option<PathBuf>,
+}
+
+impl ControlConnArgs {
+    /// Resolves the caller display name: explicit `--client` wins, then
+    /// environment fingerprints (`CLAUDECODE`, `CODEX_SANDBOX`, `CURSOR_TRACE_ID`,
+    /// `GEMINI_CLI`, `OPENCODE`, `AIDER_MODEL`), falling back to `"pica-cli"`.
+    #[must_use]
+    pub fn effective_client(&self) -> String {
+        pica_mcp::resolve_client_identity(self.client.as_deref(), "pica-cli")
+    }
 }
 
 /// Parses a whole number of at least 1.

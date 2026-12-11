@@ -250,6 +250,17 @@ impl ProposalHistory {
             .find(|record| record.id == id && record.state == ProposalState::Pending)
     }
 
+    /// Drops a pending record when an atomic batch rolls back before committing.
+    pub(crate) fn discard_pending(&mut self, id: ProposalId) {
+        if let Some(index) = self
+            .records
+            .iter()
+            .position(|record| record.id == id && record.state == ProposalState::Pending)
+        {
+            self.records.remove(index);
+        }
+    }
+
     /// The record of `id`, if it is still kept.
     pub(crate) fn get(&self, id: ProposalId) -> Option<&ProposalRecord> {
         self.records.iter().find(|record| record.id == id)

@@ -132,7 +132,7 @@ pub(crate) fn run(
     mut args: Value,
 ) -> Result<Value, ToolError> {
     let mut dry_run = ctx.dry_run;
-    if tool.kind() == ToolKind::Write
+    if tool.kind() != ToolKind::Read
         && let Some(obj) = args.as_object_mut()
         && let Some(flag) = obj.remove("dry_run")
     {

@@ -5,7 +5,9 @@ use std::ops::Range;
 
 use pica_buffer::BufferOffset;
 use pica_editor::DocumentSession;
-use pica_markdown::{OutlineItem, outline};
+use pica_markdown::{
+    BlockIndex, BlockRefResolution, IndexedBlock, OutlineItem, SyntaxKind, format_path, outline,
+};
 use serde_json::{Value, json};
 
 use crate::error::{ErrorCode, ToolFailure};
@@ -13,6 +15,27 @@ use crate::revision::RevisionToken;
 
 /// The most slugs listed in a `SECTION_NOT_FOUND` failure.
 const MAX_LISTED_SLUGS: usize = 50;
+
+/// Maximum number of block entries serialized in one `doc_read` or `doc_outline` payload.
+pub(crate) const MAX_LISTED_BLOCKS: usize = 512;
+
+/// One `block_ref` that was auto-tracked to a new structural path after a move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrackedBlockRef {
+    /// Original reference supplied by the caller.
+    pub(crate) requested: String,
+    /// Updated reference at the block's current structural path.
+    pub(crate) resolved: String,
+}
+
+impl TrackedBlockRef {
+    pub(crate) fn to_value(&self) -> Value {
+        json!({
+            "requested": self.requested,
+            "resolved": self.resolved,
+        })
+    }
+}
 
 /// The extent of one heading's section.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +116,85 @@ pub(crate) fn line_of(document: &DocumentSession, offset: BufferOffset) -> u64 {
     u64::from(document.text().offset_to_point(offset).row).saturating_add(1)
 }
 
+/// Locates a heading section by self-verifying `block_ref`.
+///
+/// # Errors
+///
+/// Returns [`ErrorCode::InvalidArgument`] for malformed references or non-heading
+/// targets, or [`ErrorCode::StaleRef`] when the block changed or moved ambiguously.
+pub(crate) fn locate_by_block_ref(
+    document: &DocumentSession,
+    raw_ref: &str,
+) -> Result<(Section, Option<TrackedBlockRef>), ToolFailure> {
+    let index = BlockIndex::build(document.syntax(), document.text());
+    let resolution = index
+        .resolve_str(raw_ref)
+        .map_err(|err| ToolFailure::new(ErrorCode::InvalidArgument, err.message))?;
+    let (block, tracked) = match resolution {
+        BlockRefResolution::Exact(block) => (block, None),
+        BlockRefResolution::Moved { block, from_path } => (
+            block,
+            Some(TrackedBlockRef {
+                requested: format!("#{}~{}", format_path(&from_path), block.fingerprint),
+                resolved: block.block_ref.clone(),
+            }),
+        ),
+        BlockRefResolution::Stale(stale) => return Err(ToolFailure::stale_ref(stale)),
+    };
+    if block.kind != SyntaxKind::Heading {
+        return Err(ToolFailure::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "block_ref {} targets a {}, not a heading; use doc_apply_edits for non-heading blocks",
+                block.block_ref, block.kind_name
+            ),
+        ));
+    }
+    let items = outline(document.syntax(), document.text());
+    let all = sections(&items, document.text().end());
+    let section = items
+        .iter()
+        .zip(all)
+        .find(|(item, _)| item.range == block.range)
+        .map(|(_, section)| section)
+        .ok_or_else(|| {
+            ToolFailure::new(
+                ErrorCode::SectionNotFound,
+                format!(
+                    "heading {} is nested inside a container and is not a top-level section",
+                    block.block_ref
+                ),
+            )
+        })?;
+    Ok((section, tracked))
+}
+
+/// Serializes indexed CST blocks as compact JSON objects with `block_ref`, kind,
+/// byte range, 1-based line, and excerpt.
+pub(crate) fn blocks_json(
+    document: &DocumentSession,
+    blocks: &[&IndexedBlock],
+) -> (Vec<Value>, bool) {
+    let truncated = blocks.len() > MAX_LISTED_BLOCKS;
+    let items = blocks
+        .iter()
+        .take(MAX_LISTED_BLOCKS)
+        .map(|block| {
+            json!({
+                "block_ref": block.block_ref,
+                "path": format_path(&block.path),
+                "fingerprint": block.fingerprint,
+                "kind": block.kind_name,
+                "depth": block.depth,
+                "range": range_json(&block.range),
+                "line": line_of(document, block.range.start),
+                "excerpt": block.excerpt,
+            })
+        })
+        .collect();
+    (items, truncated)
+}
+
 /// The payload of `doc_outline`.
 pub(crate) fn outline_value(
     path: &str,
@@ -101,14 +203,19 @@ pub(crate) fn outline_value(
 ) -> Value {
     let items = outline(document.syntax(), document.text());
     let all = sections(&items, document.text().end());
+    let block_index = BlockIndex::build(document.syntax(), document.text());
     let headings: Vec<Value> = items
         .iter()
         .zip(&all)
         .map(|(item, section)| {
+            let block_ref = block_index
+                .by_range(&item.range)
+                .map(|block| block.block_ref.as_str());
             json!({
                 "level": item.level,
                 "title": item.title,
                 "slug": item.slug,
+                "block_ref": block_ref,
                 "range": range_json(&item.range),
                 "title_range": range_json(&item.title_range),
                 "line": line_of(document, item.range.start),
@@ -116,11 +223,18 @@ pub(crate) fn outline_value(
             })
         })
         .collect();
-    json!({
+    let all_refs: Vec<&IndexedBlock> = block_index.blocks().iter().collect();
+    let (blocks, blocks_truncated) = blocks_json(document, &all_refs);
+    let mut payload = json!({
         "path": path,
         "revision": revision.get(),
         "headings": headings,
-    })
+        "blocks": blocks,
+    });
+    if blocks_truncated && let Some(obj) = payload.as_object_mut() {
+        obj.insert("blocks_truncated".to_owned(), Value::Bool(true));
+    }
+    payload
 }
 
 #[cfg(test)]

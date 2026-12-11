@@ -8,6 +8,7 @@ use crate::convert::{self, EditArg};
 use crate::error::ToolError;
 use crate::policy;
 use crate::revision::RevisionToken;
+use crate::sections::TrackedBlockRef;
 
 pub(super) struct DocApplyEdits;
 
@@ -15,7 +16,8 @@ pub(super) struct DocApplyEdits;
 #[serde(deny_unknown_fields)]
 struct Args {
     path: String,
-    expected_revision: u64,
+    #[serde(default)]
+    expected_revision: Option<u64>,
     edits: Vec<EditArg>,
 }
 
@@ -35,11 +37,30 @@ impl Tool for DocApplyEdits {
                 "edits must contain at least one edit".to_owned(),
             ));
         }
-        policy::submit(ctx, |gate| {
-            let opened =
-                gate.open_expecting(&args.path, RevisionToken::new(args.expected_revision))?;
-            let edits = convert::to_text_edits(gate.session(opened.id)?.text(), &args.edits)?;
-            gate.edits_action(&opened, edits)
-        })
+        convert::validate_edit_args(&args.edits)?;
+        if args.expected_revision.is_none() && !convert::all_block_ref_addressed(&args.edits) {
+            return Err(ToolError::InvalidParams(
+                "expected_revision is required unless all edits use block_ref".to_owned(),
+            ));
+        }
+        let mut tracked_refs: Vec<TrackedBlockRef> = Vec::new();
+        let mut result = policy::submit(ctx, |gate| {
+            let opened = match args.expected_revision {
+                Some(rev) => gate.open_expecting(&args.path, RevisionToken::new(rev))?,
+                None => gate.open(&args.path)?,
+            };
+            let resolved = convert::resolve_edits(gate.session(opened.id)?, &args.edits)?;
+            tracked_refs = resolved.tracked_refs;
+            gate.edits_action(&opened, resolved.edits)
+        })?;
+        if !tracked_refs.is_empty()
+            && let Some(obj) = result.as_object_mut()
+        {
+            obj.insert(
+                "tracked_refs".to_owned(),
+                Value::Array(tracked_refs.iter().map(TrackedBlockRef::to_value).collect()),
+            );
+        }
+        Ok(result)
     }
 }

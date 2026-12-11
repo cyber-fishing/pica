@@ -11,7 +11,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use pica_ipc::{Endpoint, IpcClient, IpcError};
-use pica_mcp::{McpServer, ServerConfig, WriteMode};
+use pica_mcp::{BatchOperation, ErrorCode, McpServer, ServerConfig, WriteMode};
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use serde_json::{Map, Value, json};
 
@@ -66,6 +66,91 @@ fn doc_edits_payload(path: &str, revision: Option<u64>, edits: Value, dry_run: b
         .set("edits", edits)
         .flag("dry_run", dry_run)
         .build()
+}
+
+fn doc_block_ref_edits_payload(
+    path: &str,
+    revision: Option<u64>,
+    edits: Value,
+    dry_run: bool,
+) -> Value {
+    let mut builder = JsonArgs::default()
+        .set("path", path)
+        .set("edits", edits)
+        .flag("dry_run", dry_run);
+    if let Some(rev) = revision {
+        builder = builder.set("expected_revision", rev);
+    }
+    builder.build()
+}
+
+fn edits_all_use_block_ref(edits: &Value) -> bool {
+    edits.as_array().is_some_and(|items| {
+        !items.is_empty()
+            && items
+                .iter()
+                .all(|item| item.get("block_ref").and_then(Value::as_str).is_some())
+    })
+}
+
+enum ControlDispatchError {
+    StaleRef(Value),
+    Cli(CliError),
+}
+
+impl From<CliError> for ControlDispatchError {
+    fn from(error: CliError) -> Self {
+        Self::Cli(error)
+    }
+}
+
+impl ControlDispatchError {
+    fn into_cli(self) -> CliError {
+        match self {
+            Self::Cli(err) => err,
+            Self::StaleRef(val) => CliError::CommandFailed {
+                code: "STALE_REF".to_owned(),
+                message: val
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("stale block_ref")
+                    .to_owned(),
+            },
+        }
+    }
+}
+
+fn emit_stale_ref(
+    stale: &Value,
+    json_mode: bool,
+    output: &mut dyn Write,
+) -> Result<Outcome, CliError> {
+    if json_mode {
+        write_json_pretty(output, stale)?;
+    } else {
+        let requested = stale
+            .get("requested_ref")
+            .and_then(Value::as_str)
+            .unwrap_or("<block_ref>");
+        let message = stale
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("target block fingerprint is stale");
+        writeln!(output, "STALE_REF ({requested}): {message}")
+            .map_err(|e| CliError::io("writing output", e))?;
+        if let Some(current_ref) = stale.get("current_ref").and_then(Value::as_str) {
+            let excerpt = stale
+                .get("current_excerpt")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            writeln!(output, "  current: {current_ref}  {excerpt:?}")
+                .map_err(|e| CliError::io("writing output", e))?;
+        }
+        if let Some(hint) = stale.get("suggested_action").and_then(Value::as_str) {
+            writeln!(output, "  hint: {hint}").map_err(|e| CliError::io("writing output", e))?;
+        }
+    }
+    Ok(Outcome::Incomplete)
 }
 
 enum LiveDispatchError {
@@ -143,18 +228,58 @@ fn send_live_command(
     }
 }
 
+fn map_tool_failure(failure: pica_mcp::ToolFailure) -> ControlDispatchError {
+    if failure.code == ErrorCode::StaleRef {
+        ControlDispatchError::StaleRef(failure.to_value())
+    } else {
+        ControlDispatchError::Cli(CliError::CommandFailed {
+            code: failure.code.as_str().to_owned(),
+            message: failure.message,
+        })
+    }
+}
+
 fn run_headless_command(
     conn: &ControlConnArgs,
     command: &str,
     mut args: Value,
-) -> Result<Value, CliError> {
-    let session = WorkspaceSession::open(&conn.workspace, WorkspaceConfig::default())?;
+) -> Result<Value, ControlDispatchError> {
+    let session = WorkspaceSession::open(&conn.workspace, WorkspaceConfig::default())
+        .map_err(CliError::from)?;
     let mode = conn.mode.map_or(WriteMode::AutoApply, map_mode);
     let config = ServerConfig {
         mode,
         ..ServerConfig::default()
     };
+    let client = conn.effective_client();
     let mut server = McpServer::new(session, config);
+
+    if command == "pica_guide" {
+        let target = args
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        return server
+            .command_guide(target.as_deref())
+            .map_err(map_tool_failure);
+    }
+    if command == "pica_batch" {
+        let dry_run = args
+            .get("dry_run")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let atomic = args.get("atomic").and_then(Value::as_bool).unwrap_or(true);
+        let ops_val = args.get("operations").cloned().unwrap_or(Value::Null);
+        let operations: Vec<BatchOperation> = serde_json::from_value(ops_val).map_err(|err| {
+            ControlDispatchError::Cli(CliError::Usage(format!(
+                "invalid pica_batch operations: {err}"
+            )))
+        })?;
+        return server
+            .execute_batch(&client, operations, dry_run, atomic, Some(mode))
+            .map_err(map_tool_failure);
+    }
+
     // In one-shot headless mode, when a write command omitted `--revision`,
     // resolve the document's freshly opened revision inside this session.
     if let Some(obj) = args.as_object_mut()
@@ -162,26 +287,15 @@ fn run_headless_command(
         && let Some(path) = obj.get("path").and_then(Value::as_str).map(str::to_owned)
     {
         let read = server
-            .execute_command(
-                &conn.client,
-                "doc_read",
-                json!({ "path": path }),
-                Some(mode),
-            )
-            .map_err(|failure| CliError::CommandFailed {
-                code: failure.code.as_str().to_owned(),
-                message: failure.message,
-            })?;
+            .execute_command(&client, "doc_read", json!({ "path": path }), Some(mode))
+            .map_err(map_tool_failure)?;
         if let Some(rev) = read.get("revision").and_then(Value::as_u64) {
             obj.insert("expected_revision".to_owned(), json!(rev));
         }
     }
     server
-        .execute_command(&conn.client, command, args, Some(mode))
-        .map_err(|failure| CliError::CommandFailed {
-            code: failure.code.as_str().to_owned(),
-            message: failure.message,
-        })
+        .execute_command(&client, command, args, Some(mode))
+        .map_err(map_tool_failure)
 }
 
 pub(crate) fn dispatch_live_only(
@@ -195,12 +309,13 @@ pub(crate) fn dispatch_live_only(
             "`{command}` requires a running Pica desktop and cannot run with --headless"
         )));
     }
+    let client = conn.effective_client();
     match send_live_command(
         conn.ipc_dir.as_deref(),
         workspace_hint,
         command,
         args,
-        Some(&conn.client),
+        Some(&client),
         conn.mode,
     ) {
         Ok(data) => Ok(data),
@@ -224,17 +339,31 @@ fn dispatch_daemon_or_headless(
     ws: &Path,
     command: &str,
     args: Value,
-) -> Result<(Value, bool), CliError> {
+) -> Result<(Value, bool), ControlDispatchError> {
+    let client = conn.effective_client();
     match send_daemon_command(
         conn.ipc_dir.as_deref(),
         Some(ws.to_path_buf()),
         command,
         args.clone(),
-        Some(&conn.client),
+        Some(&client),
         conn.mode,
     ) {
         Ok(data) => Ok((data, false)),
-        Err(IpcError::Remote { code, message }) => Err(CliError::CommandFailed { code, message }),
+        Err(IpcError::Remote { code, message }) => {
+            if code == "STALE_REF" {
+                Err(ControlDispatchError::StaleRef(json!({
+                    "code": "STALE_REF",
+                    "stale_ref": true,
+                    "message": message,
+                })))
+            } else {
+                Err(ControlDispatchError::Cli(CliError::CommandFailed {
+                    code,
+                    message,
+                }))
+            }
+        }
         Err(_) => {
             let data = run_headless_command(conn, command, args)?;
             Ok((data, false))
@@ -242,15 +371,16 @@ fn dispatch_daemon_or_headless(
     }
 }
 
-pub(crate) fn dispatch_live_or_headless(
+fn dispatch_live_or_headless_detailed(
     conn: &ControlConnArgs,
     command: &str,
     args: Value,
-) -> Result<(Value, bool), CliError> {
+) -> Result<(Value, bool), ControlDispatchError> {
     if conn.headless {
         let data = run_headless_command(conn, command, args)?;
         return Ok((data, false));
     }
+    let client = conn.effective_client();
     let missing_live_revision = args
         .as_object()
         .is_some_and(|obj| obj.get("expected_revision").is_some_and(Value::is_null));
@@ -263,7 +393,7 @@ pub(crate) fn dispatch_live_or_headless(
             None,
             "ui_status",
             json!({}),
-            Some(&conn.client),
+            Some(&client),
             None,
         ) {
             Ok(status)
@@ -272,18 +402,18 @@ pub(crate) fn dispatch_live_or_headless(
                     .and_then(Value::as_str)
                     .is_some_and(|live_ws| canonical_dir(Path::new(live_ws)) == ws) =>
             {
-                return Err(CliError::Usage(format!(
+                return Err(ControlDispatchError::Cli(CliError::Usage(format!(
                     "`{command}` against a live desktop requires --revision <REV> from `pica doc read --json`"
-                )));
+                ))));
             }
             Ok(_) if conn.live => {
-                return Err(CliError::Usage(format!(
+                return Err(ControlDispatchError::Cli(CliError::Usage(format!(
                     "`{command}` with --live requires --revision <REV> from `pica doc read --json`"
-                )));
+                ))));
             }
             Err(LiveDispatchError::Offline(err)) => {
                 if conn.live || !is_desktop_genuinely_absent(conn.ipc_dir.as_deref(), &err) {
-                    return Err(CliError::Ipc(err));
+                    return Err(ControlDispatchError::Cli(CliError::Ipc(err)));
                 }
                 return dispatch_daemon_or_headless(conn, &ws, command, args);
             }
@@ -297,13 +427,13 @@ pub(crate) fn dispatch_live_or_headless(
         Some(ws.clone()),
         command,
         args.clone(),
-        Some(&conn.client),
+        Some(&client),
         conn.mode,
     ) {
         Ok(data) => Ok((data, true)),
         Err(LiveDispatchError::Offline(err)) => {
             if conn.live || !is_desktop_genuinely_absent(conn.ipc_dir.as_deref(), &err) {
-                Err(CliError::Ipc(err))
+                Err(ControlDispatchError::Cli(CliError::Ipc(err)))
             } else {
                 dispatch_daemon_or_headless(conn, &ws, command, args)
             }
@@ -311,11 +441,28 @@ pub(crate) fn dispatch_live_or_headless(
         Err(LiveDispatchError::Remote { code, message }) => {
             if !conn.live && matches!(code.as_str(), "workspace_mismatch" | "no_workspace") {
                 dispatch_daemon_or_headless(conn, &ws, command, args)
+            } else if code == "STALE_REF" {
+                Err(ControlDispatchError::StaleRef(json!({
+                    "code": "STALE_REF",
+                    "stale_ref": true,
+                    "message": message,
+                })))
             } else {
-                Err(CliError::CommandFailed { code, message })
+                Err(ControlDispatchError::Cli(CliError::CommandFailed {
+                    code,
+                    message,
+                }))
             }
         }
     }
+}
+
+pub(crate) fn dispatch_live_or_headless(
+    conn: &ControlConnArgs,
+    command: &str,
+    args: Value,
+) -> Result<(Value, bool), CliError> {
+    dispatch_live_or_headless_detailed(conn, command, args).map_err(ControlDispatchError::into_cli)
 }
 
 fn read_text_payload(
@@ -413,12 +560,13 @@ pub(crate) fn try_open_with_toast(
                 .as_ref(),
         )
         .build();
+    let client = conn.effective_client();
     send_live_command(
         conn.ipc_dir.as_deref(),
         Some(workspace.to_path_buf()),
         "ui_open",
         payload,
-        Some(&conn.client),
+        Some(&client),
         None,
     )
     .is_ok()
@@ -670,6 +818,7 @@ pub fn run_doc(
         DocAction::Read {
             path,
             section,
+            block_ref,
             start_line,
             end_line,
             multimodal,
@@ -677,7 +826,8 @@ pub fn run_doc(
         } => {
             let mut builder = JsonArgs::default()
                 .set("path", path.as_str())
-                .opt_str("section_slug", section.as_ref());
+                .opt_str("section_slug", section.as_ref())
+                .opt_str("block_ref", block_ref.as_ref());
             if let (Some(start), Some(end)) = (start_line, end_line) {
                 builder = builder.set("line_range", json!({ "start": start, "end": end }));
             }
@@ -747,34 +897,23 @@ pub fn run_doc(
             let edits: Value = serde_json::from_str(edits_json).map_err(|err| {
                 CliError::Usage(format!("--edits-json must be a JSON array: {err}"))
             })?;
-            (
-                "doc_apply_edits",
-                doc_edits_payload(path, *revision, edits, *dry_run),
-            )
+            let payload = if revision.is_none() && edits_all_use_block_ref(&edits) {
+                doc_block_ref_edits_payload(path, None, edits, *dry_run)
+            } else {
+                doc_edits_payload(path, *revision, edits, *dry_run)
+            };
+            ("doc_apply_edits", payload)
         }
         DocAction::Insert {
             path,
             revision,
             offset,
             line,
+            block_ref,
+            before,
             payload,
             dry_run,
         } => {
-            let range = if let Some(off) = offset {
-                json!({ "start": off, "end": off })
-            } else if let Some(l) = line {
-                if *l == 0 {
-                    return Err(CliError::Usage("--line is 1-based".to_owned()));
-                }
-                json!({
-                    "start": { "line": l, "column": 0 },
-                    "end": { "line": l, "column": 0 },
-                })
-            } else {
-                return Err(CliError::Usage(
-                    "provide --offset <BYTE> or --line <N> for `pica doc insert`".to_owned(),
-                ));
-            };
             let body = read_text_payload(
                 payload.text.as_deref(),
                 payload.text_file.as_deref(),
@@ -782,15 +921,44 @@ pub fn run_doc(
                 input,
                 "--text",
             )?;
-            (
-                "doc_apply_edits",
-                doc_edits_payload(
-                    path,
-                    *revision,
-                    json!([{ "range": range, "replacement": body }]),
-                    *dry_run,
-                ),
-            )
+            if let Some(br) = block_ref {
+                let pos = if *before { "before" } else { "after" };
+                (
+                    "doc_apply_edits",
+                    doc_block_ref_edits_payload(
+                        path,
+                        *revision,
+                        json!([{ "block_ref": br, "position": pos, "replacement": body }]),
+                        *dry_run,
+                    ),
+                )
+            } else {
+                let range = if let Some(off) = offset {
+                    json!({ "start": off, "end": off })
+                } else if let Some(l) = line {
+                    if *l == 0 {
+                        return Err(CliError::Usage("--line is 1-based".to_owned()));
+                    }
+                    json!({
+                        "start": { "line": l, "column": 0 },
+                        "end": { "line": l, "column": 0 },
+                    })
+                } else {
+                    return Err(CliError::Usage(
+                        "provide --offset <BYTE>, --line <N>, or --block-ref <REF> for `pica doc insert`"
+                            .to_owned(),
+                    ));
+                };
+                (
+                    "doc_apply_edits",
+                    doc_edits_payload(
+                        path,
+                        *revision,
+                        json!([{ "range": range, "replacement": body }]),
+                        *dry_run,
+                    ),
+                )
+            }
         }
         DocAction::Replace {
             path,
@@ -799,7 +967,6 @@ pub fn run_doc(
             payload,
             dry_run,
         } => {
-            let range_val = build_edit_range(range, "replace")?;
             let body = read_text_payload(
                 payload.text.as_deref(),
                 payload.text_file.as_deref(),
@@ -807,15 +974,28 @@ pub fn run_doc(
                 input,
                 "--text",
             )?;
-            (
-                "doc_apply_edits",
-                doc_edits_payload(
-                    path,
-                    *revision,
-                    json!([{ "range": range_val, "replacement": body }]),
-                    *dry_run,
-                ),
-            )
+            if let Some(br) = &range.block_ref {
+                (
+                    "doc_apply_edits",
+                    doc_block_ref_edits_payload(
+                        path,
+                        *revision,
+                        json!([{ "block_ref": br, "position": "replace", "replacement": body }]),
+                        *dry_run,
+                    ),
+                )
+            } else {
+                let range_val = build_edit_range(range, "replace")?;
+                (
+                    "doc_apply_edits",
+                    doc_edits_payload(
+                        path,
+                        *revision,
+                        json!([{ "range": range_val, "replacement": body }]),
+                        *dry_run,
+                    ),
+                )
+            }
         }
         DocAction::Delete {
             path,
@@ -823,21 +1003,34 @@ pub fn run_doc(
             range,
             dry_run,
         } => {
-            let range_val = build_edit_range(range, "delete")?;
-            (
-                "doc_apply_edits",
-                doc_edits_payload(
-                    path,
-                    *revision,
-                    json!([{ "range": range_val, "replacement": "" }]),
-                    *dry_run,
-                ),
-            )
+            if let Some(br) = &range.block_ref {
+                (
+                    "doc_apply_edits",
+                    doc_block_ref_edits_payload(
+                        path,
+                        *revision,
+                        json!([{ "block_ref": br, "position": "delete" }]),
+                        *dry_run,
+                    ),
+                )
+            } else {
+                let range_val = build_edit_range(range, "delete")?;
+                (
+                    "doc_apply_edits",
+                    doc_edits_payload(
+                        path,
+                        *revision,
+                        json!([{ "range": range_val, "replacement": "" }]),
+                        *dry_run,
+                    ),
+                )
+            }
         }
         DocAction::EditSection {
             path,
             revision,
             section,
+            block_ref,
             op,
             markdown,
             markdown_file,
@@ -851,17 +1044,27 @@ pub fn run_doc(
                 input,
                 "--markdown",
             )?;
-            (
-                "doc_edit_section",
-                JsonArgs::default()
-                    .set("path", path.as_str())
-                    .set("expected_revision", json!(revision))
-                    .set("section_slug", section.as_str())
-                    .set("mode", op.as_str())
-                    .set("markdown", body)
-                    .flag("dry_run", *dry_run)
-                    .build(),
-            )
+            let mut builder = JsonArgs::default()
+                .set("path", path.as_str())
+                .set("mode", op.as_str())
+                .set("markdown", body)
+                .flag("dry_run", *dry_run);
+            if let Some(br) = block_ref {
+                builder = builder.set("block_ref", br.as_str());
+                if let Some(rev) = revision {
+                    builder = builder.set("expected_revision", *rev);
+                }
+            } else if let Some(sec) = section {
+                builder = builder
+                    .set("section_slug", sec.as_str())
+                    .set("expected_revision", json!(revision));
+            } else {
+                return Err(CliError::Usage(
+                    "provide --section <SLUG> or --block-ref <REF> for `pica doc edit-section`"
+                        .to_owned(),
+                ));
+            }
+            ("doc_edit_section", builder.build())
         }
         DocAction::SetFrontmatter {
             path,
@@ -939,7 +1142,13 @@ pub fn run_doc(
         ),
     };
 
-    let (data, _live) = dispatch_live_or_headless(&args.conn, command, payload)?;
+    let (data, _live) = match dispatch_live_or_headless_detailed(&args.conn, command, payload) {
+        Ok(res) => res,
+        Err(ControlDispatchError::StaleRef(stale)) => {
+            return emit_stale_ref(&stale, args.conn.json, output);
+        }
+        Err(ControlDispatchError::Cli(err)) => return Err(err),
+    };
     if args.conn.json {
         write_json_pretty(output, &data)?;
         return Ok(Outcome::Success);
@@ -1000,11 +1209,20 @@ pub fn run_doc(
             if let Some(headings) = data.get("headings").and_then(Value::as_array) {
                 for heading in headings {
                     let level = heading.get("level").and_then(Value::as_u64).unwrap_or(1) as usize;
-                    let title = heading.get("text").and_then(Value::as_str).unwrap_or("");
+                    let title = heading
+                        .get("title")
+                        .or_else(|| heading.get("text"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let slug = heading.get("slug").and_then(Value::as_str).unwrap_or("");
                     let hashes = "#".repeat(level.clamp(1, 6));
-                    writeln!(output, "{hashes} {title}  [{slug}]")
-                        .map_err(|e| CliError::io("writing output", e))?;
+                    if let Some(block_ref) = heading.get("block_ref").and_then(Value::as_str) {
+                        writeln!(output, "{hashes} {title}  [{slug}]  {block_ref}")
+                            .map_err(|e| CliError::io("writing output", e))?;
+                    } else {
+                        writeln!(output, "{hashes} {title}  [{slug}]")
+                            .map_err(|e| CliError::io("writing output", e))?;
+                    }
                 }
             } else {
                 write_json_pretty(output, &data)?;
@@ -1089,10 +1307,13 @@ pub fn run_call(args: &CallArgs, output: &mut dyn Write) -> Result<Outcome, CliE
             .map_err(|err| CliError::Usage(format!("--args-json is not valid JSON: {err}")))?,
         None => json!({}),
     };
-    if args.dry_run
-        && let Some(obj) = payload.as_object_mut()
-    {
-        obj.insert("dry_run".to_owned(), Value::Bool(true));
+    if let Some(obj) = payload.as_object_mut() {
+        if args.dry_run {
+            obj.insert("dry_run".to_owned(), Value::Bool(true));
+        }
+        if args.atomic {
+            obj.insert("atomic".to_owned(), Value::Bool(true));
+        }
     }
     let is_live_only = args.command.starts_with("ui_") || args.command.starts_with("editor_");
     let data = if is_live_only {
@@ -1106,7 +1327,13 @@ pub fn run_call(args: &CallArgs, output: &mut dyn Write) -> Result<Outcome, CliE
         };
         dispatch_live_only(&args.conn, hint, &args.command, payload)?
     } else {
-        dispatch_live_or_headless(&args.conn, &args.command, payload)?.0
+        match dispatch_live_or_headless_detailed(&args.conn, &args.command, payload) {
+            Ok((data, _)) => data,
+            Err(ControlDispatchError::StaleRef(stale)) => {
+                return emit_stale_ref(&stale, true, output);
+            }
+            Err(ControlDispatchError::Cli(err)) => return Err(err),
+        }
     };
     write_json_pretty(output, &data)?;
     Ok(Outcome::Success)
@@ -1128,6 +1355,6 @@ fn build_edit_range(range: &RangeArgs, verb: &str) -> Result<Value, CliError> {
         }));
     }
     Err(CliError::Usage(format!(
-        "provide --start/--end or --start-line/--end-line for `pica doc {verb}`"
+        "provide --start/--end, --start-line/--end-line, or --block-ref <REF> for `pica doc {verb}`"
     )))
 }

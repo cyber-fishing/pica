@@ -560,6 +560,20 @@ impl ProposalStore {
         self.pending.iter().find(|proposal| proposal.id == id)
     }
 
+    /// Removes pending proposals created during an aborted atomic batch.
+    pub(crate) fn discard_pending(&mut self, ids: &[ProposalId]) {
+        let mut changed = false;
+        for &id in ids {
+            if self.remove(id).is_some() {
+                self.history.discard_pending(id);
+                changed = true;
+            }
+        }
+        if changed {
+            self.generation = self.generation.wrapping_add(1);
+        }
+    }
+
     pub(crate) fn remove(&mut self, id: ProposalId) -> Option<PendingAgentProposal> {
         let index = self.pending.iter().position(|proposal| proposal.id == id)?;
         Some(self.pending.remove(index))
