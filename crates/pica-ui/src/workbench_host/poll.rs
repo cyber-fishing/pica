@@ -1299,7 +1299,7 @@ pub(crate) fn poll_all(
             window.sub.sync_panel.is_running() || window.sub.feishu.is_busy(),
             || {
                 if feishu_only {
-                    crate::i18n::tr("feishu.title")
+                    crate::i18n::tr("settings.plugin_feishu")
                 } else {
                     crate::i18n::tr("sync.panel")
                 }
