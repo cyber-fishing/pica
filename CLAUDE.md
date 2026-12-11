@@ -99,12 +99,12 @@ cargo run -p pica-cli -- doc read note.md --multimodal --workspace /path/to/note
 
 ### Benchmarks
 
-Criterion benches exist in `pica-buffer` (`buffer`), `pica-markdown` (`markdown`, `rope_read`), `pica-editor` (`display_map`, `find`, `height`, `presentation`), `pica-workspace` (`workspace`), and `pica-ui` (`layout_and_render`), plus standalone headless memory runner `cargo run --release --locked -p pica-editor --example memory_baseline -- one rich_10_mib`.
+Criterion benches exist in `pica-buffer` (`buffer`), `pica-markdown` (`markdown`, `rope_read`), `pica-editor` (`display_map`, `find`, `presentation`), `pica-workspace` (`workspace`), and `pica-ui` (`layout_and_render`), plus standalone headless memory runner `cargo run --release --locked -p pica-editor --example memory_baseline -- one rich_10_mib`.
 
 ## Non-negotiable architectural invariants
 
 1. **Single text truth (`Rope`) & single-instance sharing**: Immutable CoW `Rope` is the sole runtime and persistent text truth. Atomic disk writes preserve CRLF/LF, BOM, and untouched bytes. `DocumentRegistry` guarantees one `DocumentSession` per canonical file across split panes and windows; committed `Transaction`s broadcast `Vec<TextEdit>` to adjust all attached `PaneState`s.
-2. **Two core coordinate spaces**: Use typed `BufferOffset` (UTF-8 byte offset in `Rope`) and `DisplayOffset` / `DisplayPoint`. Never pass raw `usize` across layers. UTF-16 exists only at the OS IME boundary via `Rope`'s `O(log N)` summary.
+2. **Typed buffer coordinates & lazy projection**: Use typed `BufferOffset` (UTF-8 byte offset in `Rope`) across core and UI layers with lazy per-block `ViewportProjection` folds/runs; never pass raw `usize` across layers. UTF-16 exists only at the OS IME boundary via `Rope`'s `O(log N)` summary.
 3. **One Markdown parser (`pica-markdown`)**: Live preview, Raw Source, Read-Only, structural commands, diagnostics, workspace outline/backlinks/search, Pandoc JSON AST export (`--from=json`), portable Markdown export, and CLI/Agent tools all consume the same incremental lossless Green/Red CST. Never add a second Markdown parser or regex preprocessor.
 4. **Incremental equivalence**: Incremental CST reparse must match a fresh full reparse identically (Green tree, `ReferenceIndex`, `DiagnosticSet`).
 5. **Unclosed fence/math contract**: Container-aware auto-closing pair transactions on input (frozen during IME composition) paired with strict spec parsing + single non-cascading `VMD001`/`VMD002` diagnostic + multi-strategy QuickFix `CodeAction`s.

@@ -1,5 +1,5 @@
-//! An incrementally spliced display map behaves exactly like a fresh one, and
-//! shares the blocks an edit did not touch.
+//! A cached `ViewportProjection` behaves identically to a fresh one across
+//! edits, reveal changes, and lineage rebasing.
 
 // Tests assert with unwrap and expect on purpose; a failure is the point.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use display_map_common::{assert_same_behaviour, offsets};
 use pica_buffer::{BufferOffset, InputEdit, Rope};
-use pica_editor::{DisplayMap, ProjectionPolicy};
+use pica_editor::{ProjectionPolicy, ViewportProjection};
 use pica_markdown::{DialectFlags, SyntaxTree};
 use proptest::prelude::*;
 
@@ -87,12 +87,6 @@ fn step() -> impl Strategy<Value = Step> {
         )
 }
 
-/// A reveal range that is a caret.
-fn caret(at: usize) -> Vec<std::ops::Range<BufferOffset>> {
-    let range = at..at;
-    offsets(&[range])
-}
-
 fn snap(text: &str, at: usize) -> usize {
     let mut at = at.min(text.len());
     while !text.is_char_boundary(at) {
@@ -120,14 +114,14 @@ fn build(
     tree: &SyntaxTree,
     raw: bool,
     reveal: &[std::ops::Range<BufferOffset>],
-    previous: Option<&DisplayMap>,
-) -> DisplayMap {
+    previous: Option<&ViewportProjection>,
+) -> ViewportProjection {
     let policy = if raw {
         ProjectionPolicy::RawSource
     } else {
         ProjectionPolicy::LiveWysiwyg
     };
-    DisplayMap::build(rope, tree, policy, reveal, previous)
+    ViewportProjection::new(rope, tree, policy, reveal, previous)
 }
 
 fn config() -> ProptestConfig {
@@ -152,7 +146,7 @@ proptest! {
         let mut source = initial;
         let mut rope = Rope::from(source.as_str());
         let mut tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-        let mut panes: [Option<DisplayMap>; 2] = [None, None];
+        let mut panes: [Option<ViewportProjection>; 2] = [None, None];
         for step in steps {
             let start = snap(&source, usize::from(step.at) % (source.len() + 1));
             let end = snap(&source, start + usize::from(step.remove));
@@ -203,46 +197,6 @@ fn insert(
             new_end: BufferOffset::new(at + text.len()),
         },
     )
-}
-
-#[test]
-fn a_single_edit_shares_almost_every_block() {
-    let blocks = 2_000;
-    let mut source = long_document(blocks);
-    let mut rope = Rope::from(source.as_str());
-    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-    let at = source.find("粗体1000").unwrap() + "粗体1000".len();
-    let before = caret(at);
-    let first = build(&rope, &tree, false, &before, None);
-    let edited = insert(&mut source, &mut rope, &tree, at, "*x*");
-    let after = caret(at + 3);
-    let chained = build(&rope, &edited, false, &after, Some(&first));
-    let total = edited.top_level_count();
-    let shared = chained.shared_block_count(&first);
-    assert!(shared + 4 >= total && shared < total, "{shared} of {total}");
-    assert_same_behaviour(
-        &chained,
-        &build(&rope, &edited, false, &after, None),
-        source.len(),
-    );
-}
-
-#[test]
-fn a_reveal_only_change_rebuilds_nothing() {
-    let source = long_document(500);
-    let rope = Rope::from(source.as_str());
-    let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-    let at = source.find("粗体100").unwrap() + "粗体".len();
-    let first = build(&rope, &tree, false, &caret(at), None);
-    let far = source.find("粗体400").unwrap() + "粗体".len();
-    let reveal = caret(far);
-    let moved = build(&rope, &tree, false, &reveal, Some(&first));
-    assert_eq!(moved.shared_block_count(&first), tree.top_level_count());
-    assert_same_behaviour(
-        &moved,
-        &build(&rope, &tree, false, &reveal, None),
-        source.len(),
-    );
 }
 
 #[test]

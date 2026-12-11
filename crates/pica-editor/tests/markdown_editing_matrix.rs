@@ -11,7 +11,7 @@ use pica_buffer::{Rope, TextSource};
 use pica_editor::commands::{
     backspace, enter, indent, indent_code_block, insert_text, outdent, soft_enter,
 };
-use pica_editor::{Container, DisplayMap, ListMarker, ProjectionPolicy, present_block};
+use pica_editor::{Container, ListMarker, ProjectionPolicy, ViewportProjection, present_block};
 use pica_markdown::{DialectFlags, SyntaxTree};
 
 #[test]
@@ -153,7 +153,7 @@ fn live_projection_folds_leading_spaces_preserves_delimiters_and_nested_containe
     let shown = |src: &str| -> String {
         let rope = Rope::from(src);
         let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-        let map = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let map = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
         let mut out = String::new();
         for idx in 0..tree.top_level_count() {
             let block = present_block(&rope, &tree, &map, idx).unwrap();
@@ -176,7 +176,7 @@ fn live_projection_folds_leading_spaces_preserves_delimiters_and_nested_containe
     let src = "1) first\n2) second\n";
     let rope = Rope::from(src);
     let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-    let map = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+    let map = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
     let block = present_block(&rope, &tree, &map, 0).unwrap();
     assert!(matches!(
         block.leaves[0].containers.first(),
@@ -198,7 +198,7 @@ fn live_projection_folds_leading_spaces_preserves_delimiters_and_nested_containe
     ] {
         let rope = Rope::from(src);
         let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-        let map = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let map = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
         let block = present_block(&rope, &tree, &map, 0).unwrap();
         assert!(
             matches!(
@@ -213,7 +213,7 @@ fn live_projection_folds_leading_spaces_preserves_delimiters_and_nested_containe
     let nested = "> [!NOTE]\n> > inner quote\n";
     let rope = Rope::from(nested);
     let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-    let map = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+    let map = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
     let block = present_block(&rope, &tree, &map, 0).unwrap();
     assert_eq!(block.leaves[1].containers.len(), 2);
     assert!(matches!(

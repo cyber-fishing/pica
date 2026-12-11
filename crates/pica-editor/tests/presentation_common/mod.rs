@@ -9,8 +9,8 @@ use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, TextSource};
 use pica_editor::{
-    BlockPresentation, Container, DisplayMap, Leaf, LeafKind, ListMarker, ProjectionPolicy, Run,
-    present_block,
+    BlockPresentation, Container, FoldSource, Leaf, LeafKind, ListMarker, ProjectionPolicy, Run,
+    ViewportProjection, present_block,
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
@@ -31,7 +31,7 @@ pub fn parse(text: &str) -> (Rope, SyntaxTree) {
     (rope, tree)
 }
 
-pub fn build_map(rope: &Rope, tree: &SyntaxTree, mode: Mode<'_>) -> DisplayMap {
+pub fn build_map(rope: &Rope, tree: &SyntaxTree, mode: Mode<'_>) -> ViewportProjection {
     let (policy, reveal) = match mode {
         Mode::Live => (ProjectionPolicy::LiveWysiwyg, Vec::new()),
         Mode::Raw => (ProjectionPolicy::RawSource, Vec::new()),
@@ -43,7 +43,7 @@ pub fn build_map(rope: &Rope, tree: &SyntaxTree, mode: Mode<'_>) -> DisplayMap {
                 .collect(),
         ),
     };
-    DisplayMap::build(rope, tree, policy, &reveal, None)
+    ViewportProjection::new(rope, tree, policy, &reveal, None)
 }
 
 /// Presents every top-level block of `text` and renders one line per leaf;
@@ -174,7 +174,7 @@ fn render_run(rope: &Rope, run: &Run) -> String {
 /// whole block, the runs spell the block's text minus the folds minus the
 /// last visible line ending of each leaf.
 #[track_caller]
-pub fn check_tiling(rope: &Rope, map: &DisplayMap, presentation: &BlockPresentation) {
+pub fn check_tiling(rope: &Rope, map: &impl FoldSource, presentation: &BlockPresentation) {
     let mut expected_block = String::new();
     let mut actual_block = String::new();
     let mut at = presentation.range.start;

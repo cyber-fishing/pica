@@ -86,8 +86,8 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 
 ### 3.1 单一文本真相与坐标体系
 - `Rope` 按叶块结构共享存储 UTF-8 字节，并维护字节数、UTF-16 码元数与换行数摘要；Undo/Redo 直接保存 `O(1)` 克隆快照，脏态严格由 `revision != saved_revision` 推导。
-- 严格区分两套强类型坐标：`BufferOffset`（文档 UTF-8 字节偏移）和 `DisplayOffset` / `DisplayPoint`（投影显示坐标），UTF-16 仅在平台 IME 接口边界换算。
-- 同一个规范路径文件在所有分屏窗格与多窗口中只对应一个 `DocumentSession`；每个分屏窗格持有独立 `PaneState`（光标/选区、当前视图模式、查找状态、滚动位置），任意事务提交后自动把 `Vec<TextEdit>` 广播到所有窗格更新偏移。
+- 核心与渲染统一使用强类型 `BufferOffset`（文档 UTF-8 字节偏移）配合按视口懒加载的 `ViewportProjection`（块级折叠与行内 run 投影），禁止跨层传递裸 `usize`；UTF-16 仅在平台 IME 接口边界换算。
+- 同一个规范路径文件在所有分屏窗格与多窗口中只对应一个 `DocumentSession`；每个分屏窗格持有独立 `PaneState`（光标/选区、当前视图模式、IME 组合区间、查找状态），任意事务提交后自动把 `Vec<TextEdit>` 广播到所有窗格更新偏移；虚拟列表行高与滚动锚点由 Rune 与 `pica-ui`（`VirtualHeightTable` / `El::virtual_rows`）直接维护。
 
 ### 3.2 统一无损增量语法前端
 - `pica-markdown` 使用 Span-based 无损 Lexer 与开放容器栈增量块解析器，支持 `DialectFlags` 精确开关（CommonMark 0.31.2 652/652 全通过、GFM、Frontmatter、数学公式、Mermaid、脚注、Callout、上下标、`==高亮==`、词条表、CJK 友好强调）。

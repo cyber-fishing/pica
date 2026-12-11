@@ -41,28 +41,7 @@ pub(super) fn leaves(
     block: RedNode,
 ) -> Vec<Leaf> {
     let (flattener, block_range) = flatten(text, syntax, map, block);
-    flattener.finish(&block_range, &mut |_: &[Leaf]| {
-        std::iter::once(0..usize::MAX).collect()
-    })
-}
-
-/// Returns the leaves of the top-level `block`, in document order, with the
-/// runs of only the leaves `select` picks.
-///
-/// `select` sees every leaf with empty runs and answers with the ranges of
-/// leaf indices to fill in. Leaves outside them keep their range, kind and
-/// containers, so the leaf count and indices do not depend on the selection;
-/// their styling (the inline resolution that dominates the cost of a large
-/// list) is never computed.
-pub(super) fn leaves_selected(
-    text: &Rope,
-    syntax: &SyntaxTree,
-    map: &impl FoldSource,
-    block: RedNode,
-    select: &mut dyn FnMut(&[Leaf]) -> Vec<Range<usize>>,
-) -> Vec<Leaf> {
-    let (flattener, block_range) = flatten(text, syntax, map, block);
-    flattener.finish(&block_range, select)
+    flattener.finish(&block_range)
 }
 
 /// Walks the structure of `block`, recording every leaf without styling it.

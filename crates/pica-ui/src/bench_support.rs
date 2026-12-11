@@ -358,8 +358,6 @@ pub struct PerfBenchReport {
     pub green_bytes_per_source_byte: f64,
     /// Green CST bytes divided by source Unicode scalar values.
     pub green_bytes_per_char: f64,
-    /// Whether the active Rune pane materialized `HeightSumTree` (must be `false`).
-    pub height_tree_initialized: bool,
     /// Cold workbench startup through empty first frame (ms).
     pub cold_start_ms: f64,
     /// Document open + initial parse + first frame time (ms).
@@ -483,7 +481,7 @@ pub fn run_workspace_perf_bench(
 
     let active_id = WorkbenchRead::active_document(&rt.state)
         .ok_or_else(|| "no active document after open".to_owned())?;
-    let (source_bytes, source_chars, top_level_blocks, green_cst_bytes, height_tree_initialized) = {
+    let (source_bytes, source_chars, top_level_blocks, green_cst_bytes) = {
         let doc = rt
             .state
             .workspace
@@ -494,15 +492,11 @@ pub fn run_workspace_perf_bench(
         let source_chars = text.to_string().chars().count();
         let top_level_blocks = doc.syntax().top_level_count();
         let green_cst_bytes = doc.syntax().green_memory_bytes();
-        let any_heights = doc
-            .pane_ids()
-            .any(|pid| doc.pane(pid).is_some_and(|p| p.is_heights_initialized()));
         (
             source_bytes,
             source_chars,
             top_level_blocks,
             green_cst_bytes,
-            any_heights,
         )
     };
 
@@ -612,7 +606,6 @@ pub fn run_workspace_perf_bench(
         } else {
             0.0
         },
-        height_tree_initialized,
         cold_start_ms,
         open_and_first_frame_ms,
         typing: LatencySummary::from_samples(typing_ms),

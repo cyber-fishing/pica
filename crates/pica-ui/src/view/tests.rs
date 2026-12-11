@@ -2799,8 +2799,13 @@ fn issue_489_math_nested_prefix_stripping_paren_inline_bracket_block_and_multi_t
     let src = "行内 \\(a + b\\) 与单行 $$ E = mc^2 $$\n";
     let rope = pica_buffer::Rope::from(src);
     let tree = pica_markdown::SyntaxTree::parse(&rope, pica_markdown::DialectFlags::pica());
-    let map =
-        pica_editor::DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+    let map = pica_editor::ViewportProjection::new(
+        &rope,
+        &tree,
+        ProjectionPolicy::LiveWysiwyg,
+        &[],
+        None,
+    );
     let block = pica_editor::present_block(&rope, &tree, &map, 0).unwrap();
     let spans = inline_math_spans(&rope, &block.leaves[0].runs);
     assert_eq!(
@@ -2824,7 +2829,8 @@ fn issue_489_math_nested_prefix_stripping_paren_inline_bracket_block_and_multi_t
     ] {
         let r = pica_buffer::Rope::from(nested_math);
         let t = pica_markdown::SyntaxTree::parse(&r, pica_markdown::DialectFlags::pica());
-        let m = pica_editor::DisplayMap::build(&r, &t, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let m =
+            pica_editor::ViewportProjection::new(&r, &t, ProjectionPolicy::LiveWysiwyg, &[], None);
         let b = pica_editor::present_block(&r, &t, &m, 0).unwrap();
         let body = block_math_body_text(&r, &b.leaves[0].runs).expect("math body");
         assert!(

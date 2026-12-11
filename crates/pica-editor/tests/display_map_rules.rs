@@ -65,8 +65,8 @@ fn thematic_breaks_fold_the_marker_but_preserve_the_line_ending() {
     ] {
         assert_eq!(shown(source), expected, "source {source:?}");
     }
-    let (_, map) = live("text\n\n---\n", &[]);
-    assert_eq!(fold_kinds(&map), vec![FoldKind::BlockMarker]);
+    let (rope, map) = live("text\n\n---\n", &[]);
+    assert_eq!(fold_kinds(rope.len(), &map), vec![FoldKind::BlockMarker]);
 }
 
 #[test]
@@ -107,8 +107,9 @@ fn fenced_code() {
     assert_eq!(shown("> ```rs\n> code\n> ```\n"), "code\n");
     assert_eq!(shown("```\r\n你好\r\n```\r\n"), "你好\r\n");
     assert_eq!(shown("```\ncode\n```"), "code\n");
+    let (rope, map) = live("```\nx\n```\n", &[]);
     assert!(
-        fold_kinds(&live("```\nx\n```\n", &[]).1)
+        fold_kinds(rope.len(), &map)
             .iter()
             .all(|kind| *kind == FoldKind::CodeFence)
     );
@@ -171,11 +172,11 @@ fn footnote_definitions_keep_their_marker() {
 
 #[test]
 fn folds_are_hidden_and_kinds_match_the_rule() {
-    let (_, map) = live("# h\n\n> *a* [l](u) \\*\n", &[]);
-    let folds = all_folds(&map);
+    let (rope, map) = live("# h\n\n> *a* [l](u) \\*\n", &[]);
+    let folds = all_folds(rope.len(), &map);
     assert!(folds.iter().all(|fold| fold.display_len == 0));
     assert_eq!(
-        fold_kinds(&map),
+        fold_kinds(rope.len(), &map),
         vec![
             FoldKind::BlockMarker,
             FoldKind::BlockMarker,

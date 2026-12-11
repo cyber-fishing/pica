@@ -15,8 +15,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use pica_buffer::{Bias, BufferOffset, Rope};
-use pica_editor::{DisplayMap, ProjectionPolicy};
+use pica_buffer::{BufferOffset, Rope};
+use pica_editor::{FoldSource, ProjectionPolicy, ViewportProjection};
 use pica_markdown::{DialectFlags, InputEdit, SyntaxTree, diagnostics};
 
 const MIB: usize = 1024 * 1024;
@@ -163,7 +163,7 @@ fn run_one(name: &str) -> Result<(), Box<dyn Error>> {
     report(name, source_bytes, "parse", parse_elapsed, 0, &tree)?;
 
     let started = Instant::now();
-    let mut map = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+    let mut map = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
     let projection_elapsed = started.elapsed();
     report(
         name,
@@ -197,7 +197,7 @@ fn run_one(name: &str) -> Result<(), Box<dyn Error>> {
                 new_end: BufferOffset::new(edit_at + replacement.len()),
             },
         );
-        map = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], Some(&map));
+        map = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], Some(&map));
     }
     let edit_elapsed = started.elapsed();
 
@@ -225,17 +225,17 @@ fn run_one(name: &str) -> Result<(), Box<dyn Error>> {
     let incremental_diagnostics = diagnostics(&tree, &rope);
     let full_diagnostics = diagnostics(&full, &rope);
     assert_eq!(incremental_diagnostics, full_diagnostics);
-    let fresh_map = DisplayMap::build(&rope, &full, ProjectionPolicy::LiveWysiwyg, &[], None);
-    assert_eq!(map.fold_count(), fresh_map.fold_count());
-    assert_eq!(map.display_len(), fresh_map.display_len());
-    for offset in [0, rope.len() / 2, rope.len()] {
-        for bias in [Bias::Left, Bias::Right] {
-            assert_eq!(
-                map.to_display(BufferOffset::new(offset), bias),
-                fresh_map.to_display(BufferOffset::new(offset), bias)
-            );
-        }
+    let fresh_map = ViewportProjection::new(&rope, &full, ProjectionPolicy::LiveWysiwyg, &[], None);
+    for offset in [0, edit_at, rope.len() / 2, rope.len()] {
+        let at = BufferOffset::new(offset);
+        assert_eq!(map.fold_at(at), fresh_map.fold_at(at));
     }
+    let window = BufferOffset::new(edit_at.saturating_sub(256))
+        ..BufferOffset::new((edit_at + 256).min(rope.len()));
+    assert_eq!(
+        map.folds_in(&window).collect::<Vec<_>>(),
+        fresh_map.folds_in(&window).collect::<Vec<_>>()
+    );
     Ok(())
 }
 

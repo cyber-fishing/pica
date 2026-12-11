@@ -10,7 +10,6 @@ use pica_buffer::{
 };
 use pica_markdown::{GreenNode, SyntaxTree};
 
-use crate::height::{BlockHeight, HeightEstimator, HeightState};
 use crate::pane::PaneState;
 
 /// How offsets of the old text map to the new text: through the exact edit
@@ -38,8 +37,8 @@ impl Mapping<'_> {
         }
     }
 
-    /// Maps a pane's marked range and scroll anchor, and its selections unless
-    /// `keep_selections` is set (the committing pane takes explicit ones).
+    /// Maps a pane's marked range, and its selections unless `keep_selections`
+    /// is set (the committing pane takes explicit ones).
     pub(crate) fn remap_pane(&self, pane: &mut PaneState, text: &Rope, keep_selections: bool) {
         pane.marked_range = pane.marked_range.take().map(|range| {
             // Text inserted exactly at either edge stays outside the
@@ -48,9 +47,6 @@ impl Mapping<'_> {
             let end = self.offset(range.end, Bias::Left).max(start);
             start..end
         });
-        // Bias::Right keeps a block inserted exactly at the anchor from
-        // becoming the first visible block and pushing the viewed content down.
-        pane.scroll_anchor.offset = self.offset(pane.scroll_anchor.offset, Bias::Right);
         if !keep_selections {
             pane.selections = self.selections(&pane.selections).clip(text);
         }
@@ -95,27 +91,4 @@ pub(crate) fn changed_blocks(old: &SyntaxTree, new: &SyntaxTree) -> (Range<usize
         old_span.start + prefix..old_span.end - suffix,
         new_span.start + prefix..new_span.end - suffix,
     )
-}
-
-/// Estimates fresh heights for the top-level blocks in `blocks`.
-pub(crate) fn estimate_blocks(
-    text: &Rope,
-    syntax: &SyntaxTree,
-    estimator: HeightEstimator,
-    blocks: Range<usize>,
-) -> Vec<BlockHeight> {
-    blocks
-        .filter_map(|index| {
-            let range = syntax.top_level_range(index)?;
-            let len = u32::try_from(BufferOffset::range_len(&range)).unwrap_or(u32::MAX);
-            let first_row = text.offset_to_point(range.start).row;
-            let last_row = text.offset_to_point(range.end).row;
-            Some(BlockHeight {
-                len,
-                height: estimator.estimate(len, last_row.saturating_sub(first_row)),
-                state: HeightState::Estimated,
-                width_epoch: 0,
-            })
-        })
-        .collect()
 }

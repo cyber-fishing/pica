@@ -10,7 +10,7 @@ use pica_markdown::SyntaxTree;
 use super::block::FoldList;
 use super::candidates::BlockCache;
 use super::reveal::RevealSet;
-use super::{DisplayMap, Fold, rules};
+use super::{Fold, rules};
 use crate::ProjectionPolicy;
 
 const MAX_CACHED_BLOCKS: usize = 128;
@@ -25,20 +25,10 @@ pub trait FoldSource {
     fn folds_in<'a>(&'a self, range: &'a Range<BufferOffset>) -> impl Iterator<Item = Fold> + 'a;
 }
 
-impl FoldSource for DisplayMap {
-    fn fold_at(&self, offset: BufferOffset) -> Option<Fold> {
-        DisplayMap::fold_at(self, offset)
-    }
-
-    fn folds_in<'a>(&'a self, range: &'a Range<BufferOffset>) -> impl Iterator<Item = Fold> + 'a {
-        DisplayMap::folds_in(self, range)
-    }
-}
-
 /// A document snapshot that resolves folds only for blocks queried by a view.
 ///
-/// Scroll and hit testing already work in buffer coordinates. Callers that
-/// need exact document-wide display offsets can use [`DisplayMap`].
+/// Scroll, presentation and hit testing all operate in buffer coordinates, so
+/// blocks outside the queried range never pay for inline resolution.
 #[derive(Clone)]
 pub struct ViewportProjection {
     text: Rope,
@@ -289,21 +279,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fold_queries_match_the_whole_map_across_block_boundaries() {
+    fn fold_queries_are_consistent_across_block_boundaries() {
         let text = Rope::from("# *标题🙂*\r\n\r\n> - [link][ref]\r\n\r\n[ref]: /target\r\n");
         let syntax = SyntaxTree::parse(&text, DialectFlags::pica());
         for policy in [ProjectionPolicy::LiveWysiwyg, ProjectionPolicy::RawSource] {
             for reveal in [vec![], vec![BufferOffset::new(3)..BufferOffset::new(13)]] {
                 let viewport = ViewportProjection::new(&text, &syntax, policy, &reveal, None);
-                let eager = DisplayMap::build(&text, &syntax, policy, &reveal, None);
+                let all: Vec<Fold> = viewport
+                    .folds_in(&(BufferOffset::ZERO..text.end()))
+                    .collect();
+                if policy == ProjectionPolicy::RawSource {
+                    assert!(all.is_empty());
+                } else {
+                    assert!(!all.is_empty());
+                }
                 for start in 0..=text.len() {
                     let at = BufferOffset::new(start);
-                    assert_eq!(viewport.fold_at(at), eager.fold_at(at));
+                    let expected_at = all
+                        .iter()
+                        .find(|fold| fold.range.start <= at && at < fold.range.end)
+                        .cloned();
+                    assert_eq!(viewport.fold_at(at), expected_at, "fold_at({start})");
                     for end in [start, (start + 5).min(text.len()), text.len()] {
                         let range = at..BufferOffset::new(end);
+                        let expected_in: Vec<Fold> = all
+                            .iter()
+                            .filter(|fold| {
+                                if range.start == range.end {
+                                    fold.range.start < range.start && range.start < fold.range.end
+                                } else {
+                                    fold.range.end > range.start && fold.range.start < range.end
+                                }
+                            })
+                            .cloned()
+                            .collect();
                         assert_eq!(
                             viewport.folds_in(&range).collect::<Vec<_>>(),
-                            eager.folds_in(&range).collect::<Vec<_>>(),
+                            expected_in,
                             "{range:?}",
                         );
                     }
@@ -312,12 +324,44 @@ mod tests {
         }
     }
 
+    #[test]
+    fn fold_ranges_stop_at_block_boundaries_and_empty_ranges_strictly_contain() {
+        let source = "# 标题🙂\n\nplain 中文🙂\n\nparagraph *tail*\n";
+        let text = Rope::from(source);
+        let syntax = SyntaxTree::parse(&text, DialectFlags::pica());
+        let projection =
+            ViewportProjection::new(&text, &syntax, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let heading_end = source.find("\n\n").expect("heading break");
+        let heading = BufferOffset::ZERO..BufferOffset::new(heading_end);
+        let folds: Vec<_> = projection.folds_in(&heading).collect();
+        assert!(!folds.is_empty());
+        assert!(
+            folds
+                .iter()
+                .all(|fold| fold.range.start < heading.end && fold.range.end > heading.start)
+        );
+
+        let mut iter = projection.folds_in(&heading);
+        while iter.next().is_some() {}
+        assert_eq!(iter.next(), None);
+        assert_eq!(iter.next(), None);
+
+        // "# " is two bytes, so offset 1 is strictly inside its fold; offset 0 is
+        // only its start and must not match an empty range.
+        let inside = BufferOffset::new(1);
+        let containing: Vec<_> = projection.folds_in(&(inside..inside)).collect();
+        assert!(containing.iter().any(|fold| {
+            fold.range.start == BufferOffset::ZERO && fold.range.end == BufferOffset::new(2)
+        }));
+        let at_start = BufferOffset::ZERO;
+        assert_eq!(projection.folds_in(&(at_start..at_start)).count(), 0);
+    }
+
     /// Offscreen blocks must not have their inline content resolved
     /// (`docs/markdown-frontend.zh-CN.md` §5.3). The inline cache of the
     /// syntax tree records every resolution, so its entry count is the
     /// observable: the lazy projection adds one entry per queried block and
-    /// none for the rest, while the eager reference resolves the whole
-    /// document.
+    /// none for the rest.
     #[test]
     fn blocks_outside_the_queried_range_resolve_no_inline_content() {
         const PARAGRAPHS: usize = 200;
@@ -363,22 +407,6 @@ mod tests {
             entries(&syntax),
             2 + paragraphs_in_range,
             "the other paragraphs are still unresolved"
-        );
-
-        // The eager reference resolves every block of the same document.
-        let eager_syntax = SyntaxTree::parse(&text, DialectFlags::pica());
-        let eager = DisplayMap::build(
-            &text,
-            &eager_syntax,
-            ProjectionPolicy::LiveWysiwyg,
-            &[],
-            None,
-        );
-        assert!(eager.fold_count() > folds);
-        assert_eq!(entries(&eager_syntax), PARAGRAPHS);
-        assert!(
-            entries(&eager_syntax) > entries(&syntax),
-            "the eager map resolves blocks the lazy one left alone"
         );
 
         // `RawSource` has no folds and never resolves inline content.
@@ -453,11 +481,11 @@ mod tests {
             &original,
             &projection.cache.lock().expect("cache").blocks[&new_index].block
         ));
-        let eager = DisplayMap::build(&updated_text, &updated_syntax, policy, &[], None);
+        let fresh = ViewportProjection::new(&updated_text, &updated_syntax, policy, &[], None);
         let range = BufferOffset::ZERO..updated_text.end();
         assert_eq!(
             projection.folds_in(&range).collect::<Vec<_>>(),
-            eager.folds_in(&range).collect::<Vec<_>>()
+            fresh.folds_in(&range).collect::<Vec<_>>()
         );
     }
 }

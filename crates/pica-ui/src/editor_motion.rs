@@ -63,7 +63,7 @@ use std::rc::Rc;
 
 use pica_buffer::{Bias, BufferOffset, Revision, Rope, Selection, SelectionSet, TextSource};
 use pica_editor::{
-    Direction, DisplayMap, DocumentSession, FoldSource, PaneId, PaneState, ProjectionPolicy,
+    Direction, DocumentSession, FoldSource, PaneId, PaneState, ProjectionPolicy,
     ViewportProjection, caret_step,
 };
 use pica_workspace::DocumentId;
@@ -176,9 +176,9 @@ pub fn graphemes_from(text: &Rope, from: BufferOffset, to: BufferOffset) -> usiz
 /// and selection reveals exactly as the Rune view paints them. In
 /// `RawSource` this is the identity map.
 #[must_use]
-pub fn projection(document: &DocumentSession, pane: &PaneState) -> DisplayMap {
+pub fn projection(document: &DocumentSession, pane: &PaneState) -> ViewportProjection {
     let reveal = crate::document::effective_reveal_ranges(pane, pane.projection(), None);
-    DisplayMap::build(
+    ViewportProjection::new(
         document.text(),
         document.syntax(),
         pane.projection(),
@@ -2951,8 +2951,8 @@ mod tests {
         (document, pane)
     }
 
-    fn raw_map(document: &DocumentSession) -> DisplayMap {
-        DisplayMap::build(
+    fn raw_map(document: &DocumentSession) -> ViewportProjection {
+        ViewportProjection::new(
             document.text(),
             document.syntax(),
             ProjectionPolicy::RawSource,
@@ -2965,7 +2965,7 @@ mod tests {
         BufferOffset::new(at)
     }
 
-    fn horizontal(text: &Rope, map: &DisplayMap, head: usize, motion: Motion) -> usize {
+    fn horizontal(text: &Rope, map: &ViewportProjection, head: usize, motion: Motion) -> usize {
         horizontal_target(text, map, offset(head), motion)
             .unwrap()
             .get()
@@ -3140,7 +3140,7 @@ mod tests {
         let source = "x **b** y";
         let (document, _) = session(source);
         let text = document.text();
-        let map = DisplayMap::build(
+        let map = ViewportProjection::new(
             text,
             document.syntax(),
             ProjectionPolicy::LiveWysiwyg,

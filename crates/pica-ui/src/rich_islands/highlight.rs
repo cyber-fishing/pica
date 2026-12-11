@@ -1028,7 +1028,7 @@ mod backend {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-    use pica_editor::{DisplayMap, ProjectionPolicy, present_block};
+    use pica_editor::{ProjectionPolicy, ViewportProjection, present_block};
     use pica_markdown::{DialectFlags, SyntaxTree};
 
     use super::*;
@@ -1038,7 +1038,7 @@ mod tests {
         let tree = SyntaxTree::parse(&text, DialectFlags::pica());
         let node = tree.top_level_block(0)?;
         let body = code_body_range(&node)?;
-        let map = DisplayMap::build(&text, &tree, policy, &[], None);
+        let map = ViewportProjection::new(&text, &tree, policy, &[], None);
         let block = present_block(&text, &tree, &map, 0)?;
         CodeSource::from_runs(&text, &body, &block.leaves.first()?.runs)
     }
@@ -1073,7 +1073,7 @@ mod tests {
         let text = Rope::from(md);
         let tree = SyntaxTree::parse(&text, DialectFlags::pica());
         let node = tree.top_level_block(0).expect("blockquote");
-        let map = DisplayMap::build(&text, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let map = ViewportProjection::new(&text, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
         let block = present_block(&text, &tree, &map, 0).expect("presented block");
         let code_leaves: Vec<_> = block
             .leaves

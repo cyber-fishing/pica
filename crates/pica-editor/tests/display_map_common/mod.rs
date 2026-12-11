@@ -7,8 +7,8 @@
 
 use std::ops::Range;
 
-use pica_buffer::{Bias, BufferOffset, Rope};
-use pica_editor::{DisplayMap, DisplayOffset, Fold, FoldKind, ProjectionPolicy};
+use pica_buffer::{BufferOffset, Rope};
+use pica_editor::{Fold, FoldKind, FoldSource, ProjectionPolicy, ViewportProjection};
 use pica_markdown::{DialectFlags, SyntaxTree};
 
 pub fn offsets(ranges: &[Range<usize>]) -> Vec<Range<BufferOffset>> {
@@ -24,10 +24,10 @@ pub fn parse(text: &str) -> (Rope, SyntaxTree) {
     (rope, tree)
 }
 
-/// Builds a live-WYSIWYG map for `text` with the given reveal ranges.
-pub fn live(text: &str, reveal: &[Range<usize>]) -> (Rope, DisplayMap) {
+/// Builds a live-WYSIWYG projection for `text` with the given reveal ranges.
+pub fn live(text: &str, reveal: &[Range<usize>]) -> (Rope, ViewportProjection) {
     let (rope, tree) = parse(text);
-    let map = DisplayMap::build(
+    let map = ViewportProjection::new(
         &rope,
         &tree,
         ProjectionPolicy::LiveWysiwyg,
@@ -39,11 +39,11 @@ pub fn live(text: &str, reveal: &[Range<usize>]) -> (Rope, DisplayMap) {
 
 /// The display text: the buffer text with every fold replaced by
 /// `display_len` `#` characters.
-pub fn display_text(rope: &Rope, map: &DisplayMap) -> String {
+pub fn display_text(rope: &Rope, map: &ViewportProjection) -> String {
     let text = rope.to_string();
     let mut out = String::new();
     let mut at = 0;
-    for fold in all_folds(map) {
+    for fold in all_folds(rope.len(), map) {
         out.push_str(&text[at..fold.range.start.get()]);
         out.push_str(&"#".repeat(fold.display_len));
         at = fold.range.end.get();
@@ -52,8 +52,8 @@ pub fn display_text(rope: &Rope, map: &DisplayMap) -> String {
     out
 }
 
-pub fn all_folds(map: &DisplayMap) -> Vec<Fold> {
-    map.folds_in(&(BufferOffset::ZERO..BufferOffset::new(map.buffer_len())))
+pub fn all_folds(len: usize, map: &impl FoldSource) -> Vec<Fold> {
+    map.folds_in(&(BufferOffset::ZERO..BufferOffset::new(len)))
         .collect()
 }
 
@@ -63,33 +63,17 @@ pub fn shown(text: &str) -> String {
     display_text(&rope, &map)
 }
 
-pub fn fold_kinds(map: &DisplayMap) -> Vec<FoldKind> {
-    all_folds(map).into_iter().map(|f| f.kind).collect()
+pub fn fold_kinds(len: usize, map: &impl FoldSource) -> Vec<FoldKind> {
+    all_folds(len, map).into_iter().map(|f| f.kind).collect()
 }
 
-/// Asserts that `a` and `b` agree on every size, fold and coordinate mapping
-/// (both biases) of a buffer of `len` bytes.
-pub fn assert_same_behaviour(a: &DisplayMap, b: &DisplayMap, len: usize) {
-    assert_eq!(
-        (a.buffer_len(), a.display_len(), a.fold_count()),
-        (b.buffer_len(), b.display_len(), b.fold_count())
-    );
-    assert_eq!(all_folds(a), all_folds(b));
+/// Asserts that `a` and `b` agree on every fold and `fold_at` query across a
+/// buffer of `len` bytes.
+pub fn assert_same_behaviour(a: &ViewportProjection, b: &ViewportProjection, len: usize) {
+    assert_eq!(a.policy(), b.policy());
+    assert_eq!(all_folds(len, a), all_folds(len, b));
     for o in 0..=len {
-        for bias in [Bias::Left, Bias::Right] {
-            let at = BufferOffset::new(o);
-            assert_eq!(
-                a.to_display(at, bias),
-                b.to_display(at, bias),
-                "display {o}"
-            );
-            assert_eq!(a.fold_at(at), b.fold_at(at), "fold_at {o}");
-        }
-    }
-    for d in 0..=a.display_len() {
-        for bias in [Bias::Left, Bias::Right] {
-            let at = DisplayOffset::new(d);
-            assert_eq!(a.to_buffer(at, bias), b.to_buffer(at, bias), "buffer {d}");
-        }
+        let at = BufferOffset::new(o);
+        assert_eq!(a.fold_at(at), b.fold_at(at), "fold_at {o}");
     }
 }

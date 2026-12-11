@@ -7,9 +7,9 @@ mod display_map_common;
 
 use std::ops::Range;
 
-use display_map_common::{assert_same_behaviour, display_text, live, offsets, parse};
-use pica_buffer::{Bias, BufferOffset, InputEdit, Rope};
-use pica_editor::{Direction, DisplayMap, ProjectionPolicy, caret_step};
+use display_map_common::{all_folds, assert_same_behaviour, display_text, live, offsets, parse};
+use pica_buffer::{BufferOffset, InputEdit, Rope};
+use pica_editor::{Direction, FoldSource, ProjectionPolicy, ViewportProjection, caret_step};
 use pica_markdown::{DialectFlags, SyntaxTree};
 
 /// A reveal range; written as a function so a single range in an array
@@ -182,37 +182,28 @@ fn reveal_of_whole_document_shows_the_source_except_container_markers() {
         "# h\n\n*a* [l](u)\n\n```\nc\n```\n\\* x\n"
     );
     // The quote marker, the list marker and the checkbox remain.
-    assert_eq!(live(text, &[span(0, text.len())]).1.fold_count(), 3);
+    let (rope, map) = live(text, &[span(0, text.len())]);
+    assert_eq!(all_folds(rope.len(), &map).len(), 3);
 }
 
 #[test]
 fn raw_source_is_the_identity() {
     let text = "# h\n\n**b** [l](u) `c`\n\n> q\n";
     let (rope, tree) = parse(text);
-    let map = DisplayMap::build(&rope, &tree, ProjectionPolicy::RawSource, &[], None);
+    let map = ViewportProjection::new(&rope, &tree, ProjectionPolicy::RawSource, &[], None);
     assert_eq!(map.policy(), ProjectionPolicy::RawSource);
-    assert_eq!(map.fold_count(), 0);
-    assert_eq!(
-        (map.buffer_len(), map.display_len()),
-        (text.len(), text.len())
-    );
+    assert!(all_folds(rope.len(), &map).is_empty());
     for o in 0..=text.len() {
-        for bias in [Bias::Left, Bias::Right] {
-            let b = BufferOffset::new(o);
-            assert_eq!(map.to_display(b, bias).get(), o);
-            assert_eq!(map.to_buffer(map.to_display(b, bias), bias), b);
-        }
+        assert!(map.fold_at(BufferOffset::new(o)).is_none());
     }
-    assert!(map.fold_at(BufferOffset::new(3)).is_none());
 }
 
 #[test]
 fn mismatched_syntax_falls_back_to_identity() {
     let (_, tree) = parse("**a**\n");
     let rope = Rope::from("**a** and more\n");
-    let map = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
-    assert_eq!(map.fold_count(), 0);
-    assert_eq!(map.display_len(), rope.len());
+    let map = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+    assert!(all_folds(rope.len(), &map).is_empty());
 }
 
 #[test]
@@ -223,13 +214,14 @@ fn reuse_after_reparse_matches_a_fresh_build() {
     let source: String = blocks.concat();
     let rope = Rope::from(source.as_str());
     let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-    let first = DisplayMap::build(
+    let first = ViewportProjection::new(
         &rope,
         &tree,
         ProjectionPolicy::LiveWysiwyg,
         &offsets(&[caret(10)]),
         None,
     );
+    drop(all_folds(rope.len(), &first));
 
     // Insert `*x*` into block 3's paragraph.
     let at = source.find("粗体3**").unwrap() + "粗体3".len();
@@ -245,14 +237,14 @@ fn reuse_after_reparse_matches_a_fresh_build() {
 
     for reveal in [vec![], vec![caret(at)], vec![caret(0), 0..edited.len()]] {
         let reveal = offsets(&reveal);
-        let reused = DisplayMap::build(
+        let reused = ViewportProjection::new(
             &edited_rope,
             &edited_tree,
             ProjectionPolicy::LiveWysiwyg,
             &reveal,
             Some(&first),
         );
-        let fresh = DisplayMap::build(
+        let fresh = ViewportProjection::new(
             &edited_rope,
             &edited_tree,
             ProjectionPolicy::LiveWysiwyg,
@@ -267,7 +259,8 @@ fn reuse_after_reparse_matches_a_fresh_build() {
 fn reuse_across_a_definition_edit_matches_a_fresh_build() {
     let before = "[a] and [b]\n\n[a]: /one\n";
     let (rope, tree) = parse(before);
-    let first = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+    let first = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+    drop(all_folds(rope.len(), &first));
     let after = "[a] and [b]\n\n[a]: /one\n[b]: /two\n";
     let after_rope = Rope::from(after);
     let edit = InputEdit {
@@ -276,14 +269,14 @@ fn reuse_across_a_definition_edit_matches_a_fresh_build() {
         new_end: BufferOffset::new(after.len()),
     };
     let after_tree = tree.reparse(&after_rope, edit);
-    let reused = DisplayMap::build(
+    let reused = ViewportProjection::new(
         &after_rope,
         &after_tree,
         ProjectionPolicy::LiveWysiwyg,
         &[],
         Some(&first),
     );
-    let fresh = DisplayMap::build(
+    let fresh = ViewportProjection::new(
         &after_rope,
         &after_tree,
         ProjectionPolicy::LiveWysiwyg,
@@ -291,7 +284,7 @@ fn reuse_across_a_definition_edit_matches_a_fresh_build() {
         None,
     );
     assert_same_behaviour(&reused, &fresh, after.len());
-    assert_eq!(fresh.fold_count(), 4);
+    assert_eq!(all_folds(after_rope.len(), &fresh).len(), 4);
 }
 
 fn steps(text: &str, from: usize, direction: Direction) -> Vec<usize> {

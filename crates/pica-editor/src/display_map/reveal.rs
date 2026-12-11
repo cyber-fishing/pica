@@ -34,11 +34,6 @@ impl RevealSet {
         Self { spans: merged }
     }
 
-    /// The merged spans, sorted and disjoint.
-    pub(super) fn spans(&self) -> &[Range<usize>] {
-        &self.spans
-    }
-
     /// Returns `true` when some reveal range intersects or touches
     /// `start..end` (inclusive at both ends).
     pub(super) fn touches(&self, start: usize, end: usize) -> bool {

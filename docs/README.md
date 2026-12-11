@@ -47,7 +47,7 @@ pica-ui + pica-desktop（唯一 Rune GPU 桌面宿主）
 
 1. **单一文本真相**：不可变 Copy-on-Write `Rope` 是唯一的运行时与落盘文本真相。同路径文件通过 `DocumentRegistry` 全局共享一个 `DocumentSession`，任何入口的修改都以原子 `Transaction` 广播到全部附加窗格。
 2. **单一语法前端**：全产品共用 `pica-markdown` 一套无损增量 Green/Red CST，同时驱动三模态编辑、源码行号、诊断与 QuickFix、搜索/大纲/双链/词条、统一导出及 CLI 语义工具；严禁引入第二套 Markdown 解析器或正则预处理。
-3. **清晰的两套坐标**：核心层只使用强类型 `BufferOffset`（UTF-8 字节偏移）与 `DisplayOffset` / `DisplayPoint`（投影显示坐标），禁止跨层传递裸 `usize`；UTF-16 仅在系统 IME 边界按 `O(log N)` 摘要换算。
+3. **强类型坐标与懒投影**：核心与渲染统一使用强类型 `BufferOffset`（UTF-8 字节偏移）配合按视口懒加载的 `ViewportProjection`，禁止跨层传递裸 `usize`；UTF-16 仅在系统 IME 边界按 `O(log N)` 摘要换算。
 4. **全程无损与文件安全**：完整保留原始换行、BOM、空白与定界符；通过原子写盘、外部变更监听与三方冲突对比、用户数据目录隔离的本地历史快照与默认开启的 `pica-sync` 本地备份保障文档安全。
 5. **高性能直接渲染与零自旋**：`pica-ui` 直接从 `DocumentSession` 与 CST run 构建 Rune 视图（严禁用 `rune::TextEdit` 镜像文档正文），大文档自动切换 `El::virtual_rows`；富媒体解码、公式与高亮异步执行并在滚动期合并提交；严禁在 `poll()` 中同步调用 `Waker` 引发主线程自旋。
 6. **唯一信息源与按粒度分层**：瞬时单步反馈归屏幕中上方磨砂胶囊，长时间进度与告警归右下角，完整任务溯源归紧凑任务中心（带 `TaskActor` 标注与阅后自动清理）；同一状态不在多处重复堆叠。

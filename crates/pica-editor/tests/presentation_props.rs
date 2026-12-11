@@ -8,7 +8,7 @@ mod presentation_common;
 use std::ops::Range;
 
 use pica_buffer::BufferOffset;
-use pica_editor::{DisplayMap, ProjectionPolicy, present_block};
+use pica_editor::{ProjectionPolicy, ViewportProjection, present_block};
 use presentation_common::{check_same_shape, check_structure, check_tiling, parse};
 use proptest::prelude::*;
 
@@ -131,8 +131,8 @@ proptest! {
     fn runs_tile_the_visible_text(text in document(), fractions in reveals(), raw in any::<bool>()) {
         let (rope, tree) = parse(&text);
         let reveal = reveal_ranges(&text, &fractions);
-        let live = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &reveal, None);
-        let source = DisplayMap::build(&rope, &tree, ProjectionPolicy::RawSource, &reveal, None);
+        let live = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &reveal, None);
+        let source = ViewportProjection::new(&rope, &tree, ProjectionPolicy::RawSource, &reveal, None);
         // The policy under test also picks which presentation is checked
         // first, so a failure names it.
         let maps = if raw { [&source, &live] } else { [&live, &source] };
@@ -171,7 +171,7 @@ fn deep_nesting_does_not_overflow_the_stack() {
     for (index, text) in documents.iter().enumerate() {
         let (rope, tree) = parse(text);
         for policy in [ProjectionPolicy::LiveWysiwyg, ProjectionPolicy::RawSource] {
-            let map = DisplayMap::build(&rope, &tree, policy, &[], None);
+            let map = ViewportProjection::new(&rope, &tree, policy, &[], None);
             for block in 0..tree.top_level_count() {
                 let presentation = present_block(&rope, &tree, &map, block).unwrap();
                 check_tiling(&rope, &map, &presentation);

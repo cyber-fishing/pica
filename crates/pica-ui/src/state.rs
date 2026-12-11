@@ -371,7 +371,7 @@ pub(crate) struct WindowState {
     /// When `style_studio_sidebar_open` is active, whether the main stage displays
     /// the built-in 15-module showcase document (`true`) or the user's open note (`false`).
     pub(crate) style_studio_show_sample_doc: bool,
-    /// Cached derived document snapshots & DisplayMaps keyed by `PaneId` so
+    /// Cached derived document snapshots & `ViewportProjection`s keyed by `PaneId` so
     /// split panes showing the same document each maintain independent cache hits.
     pub(crate) snapshot_cache: RefCell<BTreeMap<PaneId, CachedSnapshot>>,
     /// Number of non-virtualized snapshot cache misses (for regression testing).

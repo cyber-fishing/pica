@@ -8,10 +8,7 @@ use pica_buffer::{
     BufferMetadata, BufferOffset, LineEnding, Revision, Rope, Selection, SelectionSet, TextEdit,
     Timestamp, Transaction, TransactionOrigin, UndoPolicy,
 };
-use pica_editor::{
-    DocumentSession, HeightEstimator, HeightState, PaneId, Pixels, ProjectionPolicy, ScrollAnchor,
-    SessionError,
-};
+use pica_editor::{DocumentSession, PaneId, ProjectionPolicy, SessionError};
 use pica_markdown::{DialectFlags, SyntaxTree};
 use proptest::prelude::*;
 
@@ -48,16 +45,10 @@ fn assert_consistent(session: &DocumentSession) {
     for id in session.pane_ids() {
         let pane = session.pane(id).unwrap();
         pane.selections().check(text).unwrap();
-        assert_eq!(
-            pane.heights().block_count(),
-            session.syntax().top_level_count()
-        );
-        assert_eq!(pane.heights().total_len(), text.len());
         if let Some(range) = pane.marked_range() {
             assert!(range.start <= range.end);
             text.check_range(&range).unwrap();
         }
-        text.check_offset(pane.scroll_anchor().offset).unwrap();
     }
 }
 
@@ -181,18 +172,13 @@ fn bytes_round_trip_keeps_untouched_regions_exact() {
 }
 
 #[test]
-fn single_paragraph_edit_replaces_one_block_and_keeps_measurements() {
+fn single_paragraph_edit_replaces_one_block() {
     let mut s = session(DOC);
     let pane = s.attach_pane();
     let count = s.syntax().top_level_count();
     assert!(count >= 4);
     let target = DOC.find("second").unwrap();
     let index = s.syntax().top_level_index_at(offset(target)).unwrap();
-    for block in 0..count {
-        s.pane_mut(pane)
-            .unwrap()
-            .set_block_measured(block, Pixels::new(100.0 + block as f32), 1);
-    }
 
     let change = s
         .commit(Some(pane), &insert(target + 3, "XYZ"), None, at(0))
@@ -202,17 +188,6 @@ fn single_paragraph_edit_replaces_one_block_and_keeps_measurements() {
     assert_eq!(s.syntax().top_level_count(), count);
     assert!(change.input_edit.is_some());
     assert_eq!(change.origin, TransactionOrigin::User);
-
-    let heights = s.pane(pane).unwrap().heights();
-    for block in 0..count {
-        let entry = heights.get(block).unwrap();
-        if block == index {
-            assert_eq!(entry.state, HeightState::Estimated);
-        } else {
-            assert_eq!(entry.state, HeightState::Measured);
-            assert_eq!(entry.height, Pixels::new(100.0 + block as f32));
-        }
-    }
     assert_consistent(&s);
 }
 
@@ -235,7 +210,6 @@ fn block_ranges_cover_inserted_and_removed_blocks() {
     let change = s.commit(Some(pane), &delete, None, at(1)).unwrap();
     assert_eq!(change.new_blocks.len(), 0);
     assert_eq!(s.syntax().top_level_count(), 0);
-    assert_eq!(s.pane(pane).unwrap().heights().block_count(), 0);
     assert_consistent(&s);
     s.undo(Some(pane)).unwrap();
     assert_consistent(&s);
@@ -253,10 +227,6 @@ fn other_panes_follow_edits_and_the_committing_pane_takes_the_snapshot_selection
     s.pane_mut(b)
         .unwrap()
         .set_marked_range(Some(offset(target + 1)..offset(target + 4)));
-    s.pane_mut(b).unwrap().set_scroll_anchor(ScrollAnchor {
-        offset: offset(target),
-        viewport_offset_y: Pixels::new(-5.0),
-    });
     s.pane_mut(b)
         .unwrap()
         .set_projection(ProjectionPolicy::RawSource);
@@ -277,8 +247,6 @@ fn other_panes_follow_edits_and_the_committing_pane_takes_the_snapshot_selection
         pane_b.marked_range(),
         Some(offset(target + 11)..offset(target + 14))
     );
-    assert_eq!(pane_b.scroll_anchor().offset, offset(target + 10));
-    assert_eq!(pane_b.scroll_anchor().viewport_offset_y, Pixels::new(-5.0));
     assert_eq!(pane_b.projection(), ProjectionPolicy::RawSource);
 
     s.undo(Some(a)).unwrap();
@@ -286,7 +254,6 @@ fn other_panes_follow_edits_and_the_committing_pane_takes_the_snapshot_selection
         s.pane(b).unwrap().selections().primary(),
         Selection::caret(offset(target + 6))
     );
-    assert_eq!(s.pane(b).unwrap().scroll_anchor().offset, offset(target));
     assert_eq!(
         s.pane(a).unwrap().selections().primary(),
         Selection::caret(offset(0))
@@ -315,13 +282,6 @@ fn a_split_clones_view_state_without_aliasing_future_changes() {
     s.pane_mut(left)
         .unwrap()
         .set_projection(ProjectionPolicy::RawSource);
-    s.pane_mut(left).unwrap().set_scroll_anchor(ScrollAnchor {
-        offset: offset(20),
-        viewport_offset_y: Pixels::new(-12.0),
-    });
-    s.pane_mut(left)
-        .unwrap()
-        .set_block_measured(0, Pixels::new(77.0), 4);
 
     let right = s.attach_pane_from(left).unwrap();
     assert_ne!(left, right);
@@ -332,14 +292,6 @@ fn a_split_clones_view_state_without_aliasing_future_changes() {
     assert_eq!(
         s.pane(right).unwrap().selections(),
         s.pane(left).unwrap().selections()
-    );
-    assert_eq!(
-        s.pane(right).unwrap().scroll_anchor(),
-        s.pane(left).unwrap().scroll_anchor()
-    );
-    assert_eq!(
-        s.pane(right).unwrap().heights().get(0).unwrap().height,
-        Pixels::new(77.0)
     );
 
     s.pane_mut(right)
@@ -357,47 +309,6 @@ fn a_split_clones_view_state_without_aliasing_future_changes() {
         ProjectionPolicy::RawSource
     );
     assert_consistent(&s);
-}
-
-#[test]
-fn estimator_change_reestimates_only_unmeasured_blocks() {
-    let mut s = session(DOC);
-    let pane = s.attach_pane();
-    s.pane_mut(pane)
-        .unwrap()
-        .set_block_measured(0, Pixels::new(77.0), 1);
-    let before = s.pane(pane).unwrap().heights().get(1).unwrap().height;
-    s.set_height_estimator(HeightEstimator {
-        line_height: Pixels::new(50.0),
-        ..HeightEstimator::default()
-    });
-    let heights = s.pane(pane).unwrap().heights();
-    assert_eq!(heights.get(0).unwrap().height, Pixels::new(77.0));
-    assert!(heights.get(1).unwrap().height > before);
-    assert_eq!(s.height_estimator().line_height, Pixels::new(50.0));
-    assert_consistent(&s);
-}
-
-#[test]
-fn an_unchanged_estimator_does_not_rebuild_or_restale_heights() {
-    let mut s = session(DOC);
-    let pane = s.attach_pane();
-    let estimator = s.height_estimator();
-    s.pane_mut(pane)
-        .unwrap()
-        .set_block_measured(0, Pixels::new(77.0), 1);
-    s.pane_mut(pane).unwrap().mark_heights_stale_except(2);
-    assert_eq!(
-        s.pane(pane).unwrap().heights().get(0).unwrap().state,
-        HeightState::Stale
-    );
-
-    s.set_height_estimator(estimator);
-
-    let height = s.pane(pane).unwrap().heights().get(0).unwrap();
-    assert_eq!(height.height, Pixels::new(77.0));
-    assert_eq!(height.state, HeightState::Stale);
-    assert_eq!(height.width_epoch, 1);
 }
 
 #[test]
@@ -451,7 +362,6 @@ enum Step {
     Redo(usize),
     Select(usize, usize, usize),
     Mark(usize, usize, usize),
-    Measure(usize, usize, u32),
 }
 
 fn step_strategy() -> impl Strategy<Value = Step> {
@@ -462,7 +372,6 @@ fn step_strategy() -> impl Strategy<Value = Step> {
         1 => (0..4usize).prop_map(Step::Redo),
         2 => (0..3usize, any::<usize>(), any::<usize>()).prop_map(|(p, a, b)| Step::Select(p, a, b)),
         1 => (0..3usize, any::<usize>(), any::<usize>()).prop_map(|(p, a, b)| Step::Mark(p, a, b)),
-        1 => (0..3usize, any::<usize>(), 1..300u32).prop_map(|(p, i, h)| Step::Measure(p, i, h)),
     ]
 }
 
@@ -538,65 +447,11 @@ proptest! {
                 Step::Mark(pane, a, b) => {
                     let (lo, hi) = (bound(a).min(bound(b)), bound(a).max(bound(b)));
                     s.pane_mut(pick(pane)).unwrap().set_marked_range(Some(lo..hi));
-                    s.pane_mut(pick(pane)).unwrap().set_scroll_anchor(ScrollAnchor {
-                        offset: lo,
-                        viewport_offset_y: Pixels::ZERO,
-                    });
-                }
-                Step::Measure(pane, index, height) => {
-                    let count = s.syntax().top_level_count();
-                    if count > 0 {
-                        s.pane_mut(pick(pane)).unwrap()
-                            .set_block_measured(index % count, Pixels::new(height as f32), 1);
-                    }
                 }
             }
             assert_consistent(&s);
         }
     }
-}
-
-#[test]
-fn height_sum_tree_is_lazy_until_queried_and_matches_eager_parity() {
-    let mut s = session(DOC);
-    let lazy_pane = s.attach_pane();
-    let cloned_pane = s.attach_pane_from(lazy_pane).unwrap();
-    assert!(!s.pane(lazy_pane).unwrap().is_heights_initialized());
-    assert!(!s.pane(cloned_pane).unwrap().is_heights_initialized());
-
-    // Commits, estimator changes, undo, and redo must not force height-tree materialization.
-    s.commit(Some(lazy_pane), &insert(0, "前缀 "), None, at(10))
-        .unwrap();
-    s.set_height_estimator(HeightEstimator {
-        line_height: Pixels::new(26.0),
-        ..HeightEstimator::default()
-    });
-    s.undo(Some(lazy_pane)).unwrap();
-    s.redo(Some(lazy_pane)).unwrap();
-    assert!(!s.pane(lazy_pane).unwrap().is_heights_initialized());
-    assert!(!s.pane(cloned_pane).unwrap().is_heights_initialized());
-
-    // Querying `heights()` on one pane materializes it on demand with exact block/len parity,
-    // without forcing the untouched sibling pane to materialize.
-    let lazy_heights = s.pane(lazy_pane).unwrap().heights();
-    assert!(s.pane(lazy_pane).unwrap().is_heights_initialized());
-    assert!(!s.pane(cloned_pane).unwrap().is_heights_initialized());
-    assert_eq!(lazy_heights.block_count(), s.syntax().top_level_count());
-    assert_eq!(lazy_heights.total_len(), s.text().len());
-
-    // Subsequent edits splice the materialized pane while keeping the sibling lazy.
-    s.commit(Some(lazy_pane), &insert(0, "🙂\n\n"), None, at(20))
-        .unwrap();
-    assert!(s.pane(lazy_pane).unwrap().is_heights_initialized());
-    assert!(!s.pane(cloned_pane).unwrap().is_heights_initialized());
-    assert_eq!(
-        s.pane(lazy_pane).unwrap().heights().block_count(),
-        s.syntax().top_level_count()
-    );
-    assert_eq!(
-        s.pane(lazy_pane).unwrap().heights().total_len(),
-        s.text().len()
-    );
 }
 
 #[test]
@@ -621,20 +476,15 @@ fn multi_edit_undo_redo_keeps_secondary_pane_between_disjoint_edits() {
         .unwrap()
         .set_selections(SelectionSet::caret(pane_b_caret));
 
-    // Pane C: reversed selection across "中文 🙂", marked IME range, and scroll anchor.
+    // Pane C: reversed selection across "中文 🙂" and marked IME range.
     let pane_c_sel = Selection::new(offset(after_emoji), offset(middle));
     let pane_c_mark = offset(middle)..offset(middle + "中文".len());
-    let pane_c_anchor = ScrollAnchor {
-        offset: offset(middle),
-        viewport_offset_y: Pixels::new(-14.5),
-    };
     s.pane_mut(pane_c)
         .unwrap()
         .set_selections(SelectionSet::single(pane_c_sel));
     s.pane_mut(pane_c)
         .unwrap()
         .set_marked_range(Some(pane_c_mark.clone()));
-    s.pane_mut(pane_c).unwrap().set_scroll_anchor(pane_c_anchor);
 
     let first_insert = "前🙂\r\n";
     let second_insert = "后中";
@@ -659,13 +509,6 @@ fn multi_edit_undo_redo_keeps_secondary_pane_between_disjoint_edits() {
         s.pane(pane_c).unwrap().marked_range(),
         Some(offset(middle + shift)..offset(middle + "中文".len() + shift))
     );
-    assert_eq!(
-        s.pane(pane_c).unwrap().scroll_anchor(),
-        ScrollAnchor {
-            offset: offset(middle + shift),
-            viewport_offset_y: Pixels::new(-14.5),
-        }
-    );
 
     // Undo in Pane A must restore Pane B and Pane C to their exact original
     // positions instead of snapping them to the end of the covering hull.
@@ -681,7 +524,6 @@ fn multi_edit_undo_redo_keeps_secondary_pane_between_disjoint_edits() {
         s.pane(pane_c).unwrap().marked_range(),
         Some(pane_c_mark.clone())
     );
-    assert_eq!(s.pane(pane_c).unwrap().scroll_anchor(), pane_c_anchor);
 
     // Redo restores the exact shifted offsets again.
     s.redo(Some(pane_a)).unwrap().unwrap();
@@ -697,10 +539,6 @@ fn multi_edit_undo_redo_keeps_secondary_pane_between_disjoint_edits() {
     assert_eq!(
         s.pane(pane_c).unwrap().marked_range(),
         Some(offset(middle + shift)..offset(middle + "中文".len() + shift))
-    );
-    assert_eq!(
-        s.pane(pane_c).unwrap().scroll_anchor().offset,
-        offset(middle + shift)
     );
 
     // Undo once more and type in Pane B at its restored caret: text must land

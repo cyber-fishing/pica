@@ -2,7 +2,7 @@
 //!
 //! Rune elements are semantic projections of [`WorkbenchState`], never editable
 //! document storage. Documents remain strictly backed by `pica-buffer::Rope` +
-//! `pica-markdown` lossless CST + `pica-editor::DocumentSession`/`DisplayMap`.
+//! `pica-markdown` lossless CST + `pica-editor::DocumentSession`/`ViewportProjection`.
 //! Documents above 64 top-level blocks virtualize through `El::virtual_rows`;
 //! Live mode upgrades frontmatter, math, Mermaid, syntax-highlighted code,
 //! interactive 2D tables, callouts, task lists, and local media embeds while

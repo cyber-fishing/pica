@@ -778,9 +778,9 @@ pub(crate) fn snap_restored_offset(
 }
 
 /// Applies a persisted [`pica_settings::TextPosition`] strictly to the pane
-/// attached for `(target_slot, doc_id)`, snapping `anchor`, `head`, and
-/// `scroll_offset` onto legal UTF-8/grapheme/CRLF boundaries and never mutating
-/// any unrelated active tab.
+/// attached for `(target_slot, doc_id)`, snapping `anchor` and `head` onto
+/// legal UTF-8/grapheme/CRLF boundaries and never mutating any unrelated
+/// active tab.
 pub(crate) fn apply_restored_text_position(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -801,7 +801,6 @@ pub(crate) fn apply_restored_text_position(
     };
     let anchor = snap_restored_offset(doc.text(), pos.anchor);
     let head = snap_restored_offset(doc.text(), pos.head);
-    let scroll_offset = snap_restored_offset(doc.text(), pos.scroll_offset);
     let Some(pane) = doc.pane_mut(pane_id) else {
         return false;
     };
@@ -816,10 +815,6 @@ pub(crate) fn apply_restored_text_position(
     pane.set_selections(pica_buffer::SelectionSet::single(
         pica_buffer::Selection::new(anchor, head),
     ));
-    pane.set_scroll_anchor(pica_editor::ScrollAnchor {
-        offset: scroll_offset,
-        viewport_offset_y: pica_editor::Pixels::ZERO,
-    });
     if let Some(window) = state.windows.get_mut(window_key) {
         window.snapshot_cache.borrow_mut().remove(&pane_id);
         if pos.scroll_y.is_finite() && pos.scroll_y >= 0.0 {
@@ -2229,7 +2224,6 @@ mod tests {
             pane_a_after.selections().primary().head,
             BufferOffset::new(5)
         );
-        assert_eq!(pane_a_after.scroll_anchor().offset, BufferOffset::new(2));
         assert!(
             w.editor_scroll_y.get() < 100.0,
             "failed large tab B's scroll_y (999.0) must never leak into A, got {}",
@@ -2573,7 +2567,7 @@ mod tests {
         assert!(doc_g.text().is_grapheme_boundary(sel_g.head));
         assert_eq!(sel_g.head, BufferOffset::ZERO);
 
-        // Verify rich.md snapped both endpoints + scroll_anchor AND preserved backward orientation.
+        // Verify rich.md snapped both endpoints AND preserved backward orientation.
         let r_id = rt
             .state
             .workspace
@@ -2588,11 +2582,6 @@ mod tests {
         let sel_r = pane_r.selections().primary();
         assert!(doc_r.text().is_grapheme_boundary(sel_r.anchor));
         assert!(doc_r.text().is_grapheme_boundary(sel_r.head));
-        assert!(
-            doc_r
-                .text()
-                .is_grapheme_boundary(pane_r.scroll_anchor().offset)
-        );
         assert_eq!(sel_r.head, BufferOffset::new(1)); // snapped before `\r\n`
         assert_eq!(sel_r.anchor, BufferOffset::new("a\r\n👨‍👩‍👧‍👦".len())); // snapped to start of 🇨🇳
         assert!(
@@ -2671,7 +2660,6 @@ mod tests {
             let sel = pane.selections().primary();
             assert!(doc.text().is_grapheme_boundary(sel.anchor));
             assert!(doc.text().is_grapheme_boundary(sel.head));
-            assert!(doc.text().is_grapheme_boundary(pane.scroll_anchor().offset));
             assert_eq!(sel.anchor, BufferOffset::new(expected_anchor));
             assert_eq!(sel.head, BufferOffset::new(expected_head));
         }

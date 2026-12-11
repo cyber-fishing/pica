@@ -46,7 +46,7 @@ Pica 的官方插件位于 `crates/pica-workbench/src/plugins.rs`（共 **16 个
 | C-2 | 逐字节无损保存 | 落盘字节等于 `Rope` 字节，原样保留 CRLF/LF、BOM、未触碰空白与定界符。 |
 | C-3 | 单一语法前端 | 全产品共用 `pica-markdown` 同一棵增量无损 CST，不引入第二套 Markdown 解析器或正则预处理。 |
 | C-4 | 增量与全量等价 | 增量重解析得到的 Green 树、`ReferenceIndex`、`DiagnosticSet` 与全量重解析逐值一致。 |
-| C-5 | 强类型坐标不越层 | 核心只使用 `BufferOffset` 与 `DisplayOffset` / `DisplayPoint`；UTF-16 仅出现在系统 IME 边界。 |
+| C-5 | 强类型坐标不越层 | 核心与渲染统一使用强类型 `BufferOffset` 配合按视口懒加载的 `ViewportProjection` 块级投影；UTF-16 仅出现在系统 IME 边界。 |
 | C-6 | 全操作可撤销 | 所有用户编辑与格式化、本地历史恢复、已打开笔记的媒体链接改写均走 `Transaction` 支持 `Mod+Z`。 |
 | C-7 | 输入与 IME 安全 | 围栏/公式自动配对与成对符号输入在 IME 组合态下完全冻结。 |
 | C-8 | 插件停用零退化 | 停用任一官方插件不改变文本内容、编辑、撤销与保存，增强块平滑回退为可读可编辑的源码。 |

@@ -1704,7 +1704,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use pica_buffer::BufferMetadata;
-    use pica_editor::{DisplayMap, ProjectionPolicy, present_block};
+    use pica_editor::{ProjectionPolicy, ViewportProjection, present_block};
     use pica_markdown::DialectFlags;
     use rune::{Cx, Env, Runtime};
 
@@ -1721,7 +1721,7 @@ mod tests {
     }
 
     fn first_table_model(doc: &DocumentSession) -> TableModel {
-        let map = DisplayMap::build(
+        let map = ViewportProjection::new(
             doc.text(),
             doc.syntax(),
             ProjectionPolicy::LiveWysiwyg,

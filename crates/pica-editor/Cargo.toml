@@ -26,10 +26,6 @@ criterion.workspace = true
 pica-export.workspace = true
 proptest.workspace = true
 
-[[bench]]
-name = "height"
-harness = false
-
 [lints]
 workspace = true
 

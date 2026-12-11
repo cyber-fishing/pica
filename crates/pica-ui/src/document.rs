@@ -69,7 +69,7 @@ impl DocumentSnapshot {
 
 /// Single top-level block byte threshold above which Pica activates its
 /// non-blocking raw safety valve instead of running whole-block Live inline
-/// projection (`DisplayMap` folds + `BlockCache`). Prevents accidental 2+ MB
+/// projection (`ViewportProjection` folds + `BlockCache`). Prevents accidental 2+ MB
 /// minified JSON/base64 pastes from stalling the main thread while keeping
 /// the underlying `Rope` 100% lossless.
 pub const OVERSIZED_BLOCK_BYTES: usize = 64 * 1024;

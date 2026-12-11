@@ -45,14 +45,7 @@ pub(crate) enum Direction {
 /// there.
 #[must_use]
 pub fn indent(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
-    shift(session, pane, Direction::In, false)
-}
-
-/// Handles Tab in Markdown. Outside a list it inserts a literal tab; a
-/// refused structural move leaves the text and selections intact.
-#[must_use]
-pub fn indent_or_insert_tab(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
-    shift(session, pane, Direction::In, true)
+    shift(session, pane, Direction::In)
 }
 
 /// Moves every list item touched by the selections out one nesting level,
@@ -62,7 +55,7 @@ pub fn indent_or_insert_tab(session: &DocumentSession, pane: &PaneState) -> Opti
 /// an IME composition is active, this returns `None`.
 #[must_use]
 pub fn outdent(session: &DocumentSession, pane: &PaneState) -> Option<Transaction> {
-    shift(session, pane, Direction::Out, false)
+    shift(session, pane, Direction::Out)
 }
 
 /// Indents (`shift = false`) or outdents (`shift = true`) lines inside a
@@ -173,20 +166,12 @@ pub fn indent_code_block(
     finish(edits, after, UndoPolicy::Boundary)
 }
 
-fn shift(
-    session: &DocumentSession,
-    pane: &PaneState,
-    direction: Direction,
-    tab_outside_list: bool,
-) -> Option<Transaction> {
+fn shift(session: &DocumentSession, pane: &PaneState, direction: Direction) -> Option<Transaction> {
     if pane.marked_range().is_some() {
         return None;
     }
     let selections = snapped_selections(session, pane);
     let items = touched_items(session, &selections);
-    if items.is_empty() && tab_outside_list {
-        return insert_text(session, pane, "\t");
-    }
     let mut moved: Vec<(RedNode, Option<u64>)> = Vec::new();
     let mut edits: Vec<TextEdit> = Vec::new();
     for item in items {

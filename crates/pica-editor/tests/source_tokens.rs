@@ -4,13 +4,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use pica_buffer::{Rope, TextSource};
-use pica_editor::{DisplayMap, ProjectionPolicy, Run, TokenClass, present_block};
+use pica_editor::{ProjectionPolicy, Run, TokenClass, ViewportProjection, present_block};
 use pica_markdown::{DialectFlags, SyntaxTree};
 
 fn runs(source: &str) -> Vec<Run> {
     let text = Rope::from(source);
     let tree = SyntaxTree::parse(&text, DialectFlags::pica());
-    let map = DisplayMap::build(&text, &tree, ProjectionPolicy::RawSource, &[], None);
+    let map = ViewportProjection::new(&text, &tree, ProjectionPolicy::RawSource, &[], None);
     (0..tree.top_level_count())
         .flat_map(|index| {
             present_block(&text, &tree, &map, index)

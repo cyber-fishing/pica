@@ -41,26 +41,3 @@ pub fn present_block(
     let leaves = flatten::leaves(text, syntax, map, node);
     Some(BlockPresentation { range, leaves })
 }
-
-/// Like [`present_block`], but fills in the runs of only the leaves that
-/// `select` picks.
-///
-/// `select` receives every leaf of the block with empty runs and returns the
-/// ranges of leaf indices to style. The other leaves keep their range, content
-/// range, kind and containers (so indices and extents are exactly those of
-/// [`present_block`]) but have no runs, and the work of styling them, which
-/// dominates for a huge list, is skipped. A leaf that is selected is identical
-/// to the one [`present_block`] returns.
-#[must_use]
-pub fn present_block_selected(
-    text: &Rope,
-    syntax: &SyntaxTree,
-    map: &impl FoldSource,
-    block: usize,
-    select: &mut dyn FnMut(&[Leaf]) -> Vec<std::ops::Range<usize>>,
-) -> Option<BlockPresentation> {
-    let node = syntax.top_level_block(block)?;
-    let range = node.range();
-    let leaves = flatten::leaves_selected(text, syntax, map, node, select);
-    Some(BlockPresentation { range, leaves })
-}

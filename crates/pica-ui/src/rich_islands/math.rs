@@ -2691,7 +2691,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use pica_buffer::Rope;
-    use pica_editor::{DisplayMap, LeafKind, ProjectionPolicy, present_block};
+    use pica_editor::{LeafKind, ProjectionPolicy, ViewportProjection, present_block};
     use pica_markdown::{DialectFlags, SyntaxTree};
     use rune::{Cx, Env, Runtime};
 
@@ -2899,7 +2899,7 @@ mod tests {
         let md = "公式 $\\alpha + \\beta$ 与中文 $$x^2$$ 结束\n\n$$\n\\sum_{i=1}^n i\n$$\n";
         let rope = Rope::from(md);
         let tree = SyntaxTree::parse(&rope, DialectFlags::pica());
-        let map = DisplayMap::build(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
+        let map = ViewportProjection::new(&rope, &tree, ProjectionPolicy::LiveWysiwyg, &[], None);
 
         let para = present_block(&rope, &tree, &map, 0).expect("paragraph");
         let inline = inline_math_spans(&rope, &para.leaves[0].runs);

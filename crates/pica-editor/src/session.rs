@@ -3,8 +3,8 @@
 //! A [`DocumentSession`] owns the text history, the incremental syntax tree
 //! and every attached pane. Because all mutation goes through it, the
 //! multi-pane invariants are enforced in one place: after every commit, undo
-//! or redo each pane's selections are valid, its block heights line up with
-//! the syntax tree, and the syntax tree equals a full parse of the text.
+//! or redo each pane's selections and marked range are valid, and the syntax
+//! tree equals a full parse of the text.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -15,9 +15,8 @@ use pica_buffer::{
 };
 use pica_markdown::{DialectFlags, SyntaxTree};
 
-use crate::height::{BlockHeight, HeightEstimator, HeightState, HeightSumTree};
-use crate::pane::{LazyHeights, PaneId, PaneState};
-use crate::sync::{Mapping, changed_blocks, estimate_blocks};
+use crate::pane::{PaneId, PaneState};
+use crate::sync::{Mapping, changed_blocks};
 
 /// Why a session operation was rejected. The session is left untouched.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -68,7 +67,6 @@ pub struct DocumentSession {
     next_pane: u64,
     tracked: BTreeMap<TrackId, SelectionSet>,
     next_track: u64,
-    estimator: HeightEstimator,
 }
 
 impl DocumentSession {
@@ -84,7 +82,6 @@ impl DocumentSession {
             next_pane: 0,
             tracked: BTreeMap::new(),
             next_track: 0,
-            estimator: HeightEstimator::default(),
         }
     }
 
@@ -160,8 +157,8 @@ impl DocumentSession {
 
     /// Replaces the whole buffer with bytes already decoded from disk while
     /// preserving this session, its panes and its undo history. The replacement
-    /// is one ordinary transaction, so every pane maps its selections, marked
-    /// ranges, scroll anchors and heights through the same edit broadcast.
+    /// is one ordinary transaction, so every pane maps its selections and
+    /// marked ranges through the same edit broadcast.
     /// Afterwards the new revision is the saved revision; undoing the reload
     /// therefore restores the old text as an unsaved edit.
     ///
@@ -226,23 +223,17 @@ impl DocumentSession {
         self.history.redo_depth() > 0
     }
 
-    /// Attaches a new pane with a caret at the start, the default projection
-    /// and a lazily initialized height tree.
+    /// Attaches a new pane with a caret at the start and the default projection.
     pub fn attach_pane(&mut self) -> PaneId {
         let id = PaneId::new(self.next_pane);
         self.next_pane += 1;
-        let heights = LazyHeights::lazy(
-            self.history.text().clone(),
-            self.syntax.clone(),
-            self.estimator,
-        );
-        self.panes.insert(id, PaneState::new(heights));
+        self.panes.insert(id, PaneState::new());
         id
     }
 
-    /// Attaches a new pane cloned from `source`. The persistent height tree and
-    /// selection/projection/scroll values are shared or copied lazily; after
-    /// insertion the two pane states evolve independently.
+    /// Attaches a new pane cloned from `source`. Selection, projection, marked
+    /// range and find state are copied; after insertion the two pane states
+    /// evolve independently.
     pub fn attach_pane_from(&mut self, source: PaneId) -> Option<PaneId> {
         let state = self.panes.get(&source)?.clone();
         let id = PaneId::new(self.next_pane);
@@ -272,62 +263,14 @@ impl DocumentSession {
         self.panes.keys().copied()
     }
 
-    /// Returns the estimator used for blocks that were not measured yet.
-    #[must_use]
-    pub fn height_estimator(&self) -> HeightEstimator {
-        self.estimator
-    }
-
-    /// Replaces the estimator and re-estimates every initialized pane's entries
-    /// that are not [`HeightState::Measured`]. Uninitialized panes record the
-    /// new estimator in `O(1)` without building a height tree.
-    pub fn set_height_estimator(&mut self, estimator: HeightEstimator) {
-        if self.estimator == estimator {
-            return;
-        }
-        self.estimator = estimator;
-        if self.panes.is_empty() {
-            return;
-        }
-        let mut any_initialized = false;
-        for pane in self.panes.values_mut() {
-            if !pane.heights.set_estimator_if_uninitialized(estimator) {
-                any_initialized = true;
-            }
-        }
-        if !any_initialized {
-            return;
-        }
-        let fresh = self.estimate(0..self.syntax.top_level_count());
-        for pane in self.panes.values_mut() {
-            let Some(heights) = pane.heights.get_mut_if_initialized() else {
-                continue;
-            };
-            let rebuilt: Vec<BlockHeight> = heights
-                .iter()
-                .zip(&fresh)
-                .map(|(old, estimate)| match old.state {
-                    HeightState::Measured => old,
-                    HeightState::Estimated | HeightState::Stale => BlockHeight {
-                        height: estimate.height,
-                        state: HeightState::Estimated,
-                        ..old
-                    },
-                })
-                .collect();
-            *heights = HeightSumTree::from_blocks(rebuilt);
-        }
-    }
-
     /// Applies `transaction`, committed by `pane` (`None` for an agent or tool
     /// without a pane).
     ///
     /// Nothing changes when `expected_revision` is `Some` and differs from the
     /// current revision, when `pane` is not attached, or when the transaction
-    /// is invalid. Otherwise the syntax tree is reparsed incrementally, every
-    /// pane's block heights are spliced for the changed blocks, and the other
-    /// panes' selections, marked ranges and scroll anchors are mapped through
-    /// the edits. The committing pane takes the resulting history selection.
+    /// is invalid. Otherwise the syntax tree is reparsed incrementally, and the
+    /// other panes' selections and marked ranges are mapped through the edits.
+    /// The committing pane takes the resulting history selection.
     ///
     /// # Errors
     ///
@@ -449,10 +392,6 @@ impl DocumentSession {
         }
     }
 
-    fn estimate(&self, blocks: Range<usize>) -> Vec<BlockHeight> {
-        estimate_blocks(self.history.text(), &self.syntax, self.estimator, blocks)
-    }
-
     /// Brings the syntax tree and every pane in step with a text change that
     /// the history already applied, and returns the replaced block ranges.
     fn integrate(
@@ -464,24 +403,11 @@ impl DocumentSession {
         let reparsed = self.syntax.reparse(&self.history.text().reader(), hull);
         let (old_blocks, new_blocks) = changed_blocks(&self.syntax, &reparsed);
         self.syntax = reparsed;
-        let any_heights = self
-            .panes
-            .values()
-            .any(|pane| pane.heights.is_initialized());
-        let fresh = any_heights.then(|| self.estimate(new_blocks.clone()));
         let text = self.history.text();
         for selections in self.tracked.values_mut() {
             *selections = mapping.selections(selections).clip(text);
         }
         for (id, pane) in &mut self.panes {
-            if let Some(heights) = pane.heights.get_mut_if_initialized() {
-                if let Some(fresh) = &fresh {
-                    heights.splice(old_blocks.clone(), fresh.iter().copied());
-                }
-            } else {
-                pane.heights
-                    .update_source(text.clone(), self.syntax.clone(), self.estimator);
-            }
             let own = committing
                 .as_ref()
                 .filter(|(committing_id, _)| committing_id == id);
