@@ -15,6 +15,14 @@ fn tab_unknown_chords_and_paste_command_are_not_reported_as_edits() {
         .open_markdown("note.md")
         .into_state();
     let mut tx = Tx::default();
+    // Focused editor consumes Tab in a plain paragraph for focus protection
+    // without mutating text; unfocused editor yields Tab for chrome traversal.
+    assert!(key(&mut state, &KeyEvent::from(Key::Tab), &mut tx));
+    state
+        .windows
+        .get_mut(crate::state::MAIN_WINDOW_KEY)
+        .unwrap()
+        .editor_focused = false;
     assert!(!key(&mut state, &KeyEvent::from(Key::Tab), &mut tx));
     assert!(!key(&mut state, &cmd_key('v'), &mut tx));
     assert!(!key(&mut state, &cmd_key('q'), &mut tx));
@@ -24,6 +32,7 @@ fn tab_unknown_chords_and_paste_command_are_not_reported_as_edits() {
             .as_deref(),
         Some("same")
     );
+    assert!(!state.is_dirty());
 }
 
 #[test]

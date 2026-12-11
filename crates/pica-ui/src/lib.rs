@@ -39,6 +39,8 @@ mod keybindings;
 mod layout_audit;
 mod layout_engine;
 mod local_history;
+#[cfg(test)]
+mod markdown_matrix_tests;
 mod media_import;
 mod menus;
 mod native_export;

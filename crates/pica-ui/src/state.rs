@@ -2395,16 +2395,18 @@ impl WindowViewMut<'_> {
     }
 
     /// Handles `Tab` / `Shift+Tab` structurally (table cell navigation, list
-    /// indent/outdent, and code-block line indent/outdent).
+    /// indent/outdent, and code-block line indent/outdent) while protecting
+    /// focused editor focus.
     ///
-    /// Preserves active IME composition without cancelling it, and consumes
-    /// `Tab`/`Shift+Tab` whenever the caret is inside a list, table, or code
-    /// block (even on clamped no-ops such as the first item of a list or a
-    /// top-level outdent) so Rune focus traversal never steals focus from the
-    /// editor while editing structured blocks. Returns `false` outside tables,
-    /// lists, and code blocks so keyboard focus traversal still works.
+    /// When another non-editor control owns focus (`!editor_focused`), returns
+    /// `false` so Rune's keyboard focus traversal continues to work across chrome
+    /// controls. When the editable editor owns focus (`editor_focused`), preserves
+    /// active IME composition without cancelling it and consumes `Tab`/`Shift+Tab`
+    /// across lists, tables (including `(0, 0)` `Shift+Tab` and delimiter rows),
+    /// code blocks, and ordinary paragraphs so Rune focus traversal never
+    /// accidentally steals focus from the editor while writing.
     pub fn structural_tab(&mut self, shift: bool) -> bool {
-        if self.is_read_only() {
+        if !self.window.editor_focused || self.is_read_only() {
             return false;
         }
         self.window.caret_affinity = None;
@@ -2414,21 +2416,20 @@ impl WindowViewMut<'_> {
         let Some(pane_id) = self.window.active_pane_id(id) else {
             return false;
         };
-        let (is_composing, in_list, in_code) = self
+        let (is_composing, in_table, in_code) = self
             .workspace
             .document(id)
             .and_then(|doc| {
                 let pane = doc.pane(pane_id)?;
                 let composing = pane.marked_range().is_some();
                 let head = pane.selections().primary().range().start;
-                let mut list = false;
+                let mut table = false;
                 let mut code = false;
                 if let Some(top) = doc.syntax().top_level_block_at(head) {
                     let mut cur = top;
                     loop {
                         match cur.kind() {
-                            pica_markdown::SyntaxKind::List
-                            | pica_markdown::SyntaxKind::ListItem => list = true,
+                            pica_markdown::SyntaxKind::Table => table = true,
                             pica_markdown::SyntaxKind::FencedCodeBlock
                             | pica_markdown::SyntaxKind::IndentedCodeBlock => code = true,
                             _ => {}
@@ -2449,7 +2450,7 @@ impl WindowViewMut<'_> {
                         }
                     }
                 }
-                Some((composing, list, code))
+                Some((composing, table, code))
             })
             .unwrap_or((false, false, false));
         if is_composing {
@@ -2472,16 +2473,19 @@ impl WindowViewMut<'_> {
                 return true;
             }
         }
+        if in_table {
+            return true;
+        }
         if in_code {
             let _ = self.edit(|doc, pane| commands::indent_code_block(doc, pane, shift));
             return true;
         }
-        let edited = if shift {
+        let _ = if shift {
             self.edit(commands::outdent)
         } else {
             self.edit(commands::indent)
         };
-        edited || in_list
+        true
     }
 
     /// Formats the active Markdown document as one atomic undo step when the
