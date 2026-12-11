@@ -2105,19 +2105,23 @@ impl FeishuHostState {
             let session = workspace
                 .document_mut(document)
                 .ok_or(LarkError::StalePlan)?;
-            link.keep_remote(session, &store, now_timestamp())
+            let before_rev = session.revision();
+            let record = link.keep_remote(session, &store, now_timestamp())?;
+            Ok::<_, LarkError>((record, session.revision() != before_rev))
         })();
         self.reload_links(workspace);
         match applied {
-            Ok(_) => {
+            Ok((_, mutated)) => {
                 self.mark_remote_state(path, None);
-                vec![
-                    FeishuHostAction::ApplyPulledText {
+                let mut actions = Vec::new();
+                if mutated {
+                    actions.push(FeishuHostAction::ApplyPulledText {
                         path: path.to_string(),
                         text: link.remote_text.clone(),
-                    },
-                    FeishuHostAction::Toast(i18n::tr("feishu_sync.applied")),
-                ]
+                    });
+                }
+                actions.push(FeishuHostAction::Toast(i18n::tr("feishu_sync.applied")));
+                actions
             }
             Err(err) => toast_msg(failure_text(&err)),
         }
@@ -2135,19 +2139,22 @@ impl FeishuHostState {
             let session = workspace
                 .document_mut(document)
                 .ok_or(LarkError::StalePlan)?;
-            pull.apply(session, &store, now_timestamp())
+            let before_rev = session.revision();
+            let record = pull.apply(session, &store, now_timestamp())?;
+            Ok::<_, LarkError>((record, session.revision() != before_rev))
         })();
         self.reload_links(workspace);
         match applied {
-            Ok(_) => {
+            Ok((_, mutated)) => {
                 self.mark_remote_state(path, None);
-                let mut actions = vec![
-                    FeishuHostAction::ApplyPulledText {
+                let mut actions = Vec::new();
+                if mutated {
+                    actions.push(FeishuHostAction::ApplyPulledText {
                         path: path.to_string(),
                         text: pull.result.clone(),
-                    },
-                    FeishuHostAction::Toast(i18n::tr("feishu_sync.applied")),
-                ];
+                    });
+                }
+                actions.push(FeishuHostAction::Toast(i18n::tr("feishu_sync.applied")));
                 if !pull.media.skipped.is_empty() {
                     actions.push(FeishuHostAction::Notice(skipped_media_text(
                         pull.media.skipped.len(),

@@ -527,6 +527,7 @@ pub(super) fn leaf_element(
         String,
     )],
     window_key: Option<&str>,
+    diag_target: (DocumentId, pica_editor::PaneId),
     code_copy: Option<(DocumentId, String, bool)>,
     source_start_line: Option<usize>,
     user_sans_family: Option<&str>,
@@ -905,6 +906,8 @@ pub(super) fn leaf_element(
                         if let Some(w) = s.windows.get_mut(&wkey_cb) {
                             w.sub.quickfix_popover = Some(QuickFixPopover {
                                 anchor_key: anchor_cb.clone(),
+                                doc_id: diag_target.0,
+                                pane_id: diag_target.1,
                                 diagnostic_index: diag_idx,
                             });
                         }

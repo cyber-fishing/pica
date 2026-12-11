@@ -11,13 +11,18 @@ pub(crate) fn open_insert_media_dialog(state: &mut WorkbenchState, window_key: &
             .applied_settings()
             .plugins
             .enabled(plugin_ids::NOTE_MEDIA);
-        let is_md = w
-            .pane
-            .tabs()
-            .active()
-            .and_then(|id| state.workspace.document_path(id))
-            .is_some_and(WorkspacePath::is_markdown);
-        enabled && is_md
+        let editable_md = w.pane.tabs().active().is_some_and(|id| {
+            let is_md = state
+                .workspace
+                .document_path(id)
+                .is_some_and(WorkspacePath::is_markdown);
+            let editable_pane = w
+                .active_pane_id(id)
+                .and_then(|pane_id| state.workspace.document(id)?.pane(pane_id))
+                .is_some_and(|pane| !pane.projection().is_read_only());
+            is_md && editable_pane
+        });
+        enabled && editable_md
     });
     if !can_insert {
         return;
@@ -58,6 +63,42 @@ pub(crate) fn open_insert_media_dialog(state: &mut WorkbenchState, window_key: &
     );
 }
 
+/// Returns all open documents in `window` that are currently locked in read-only mode.
+fn read_only_open_documents(
+    window: &crate::state::WindowState,
+    workspace: &WorkspaceSession,
+) -> BTreeSet<DocumentId> {
+    let mut locked = BTreeSet::new();
+    for (doc_id, _) in workspace.open_documents() {
+        let Some(doc) = workspace.document(doc_id) else {
+            continue;
+        };
+        let is_read_only = if let Some(pid) = window.active_pane_id(doc_id)
+            && let Some(pane) = doc.pane(pid)
+        {
+            pane.projection().is_read_only()
+        } else {
+            let mut any_pane = false;
+            let mut all_reading = true;
+            for dock_pane in window.sub.dock.panes.values() {
+                if let Some(&pid) = dock_pane.editor_panes.get(&doc_id)
+                    && let Some(pane) = doc.pane(pid)
+                {
+                    any_pane = true;
+                    if !pane.projection().is_read_only() {
+                        all_reading = false;
+                    }
+                }
+            }
+            any_pane && all_reading
+        };
+        if is_read_only {
+            locked.insert(doc_id);
+        }
+    }
+    locked
+}
+
 /// Dispatches a [`ProblemsCommand`] and handles resulting [`ProblemsAction`]s.
 pub(crate) fn dispatch_problems_command(
     state: &mut WorkbenchState,
@@ -66,10 +107,14 @@ pub(crate) fn dispatch_problems_command(
     tx: &mut Tx,
 ) {
     let actions = match state.windows.get_mut(window_key) {
-        Some(window) => window
-            .sub
-            .problems
-            .handle_command(command, &mut state.workspace),
+        Some(window) => {
+            let read_only_docs = read_only_open_documents(window, &state.workspace);
+            window.sub.problems.handle_command_with_read_only(
+                command,
+                &mut state.workspace,
+                &read_only_docs,
+            )
+        }
         None => return,
     };
     for action in actions {
@@ -82,7 +127,11 @@ pub(crate) fn dispatch_problems_command(
                     tx.scroll_into_view(crate::view::EDITOR_CARET);
                 }
             }
-            ProblemsAction::AppliedFix { .. } => {}
+            ProblemsAction::AppliedFix { document, .. } => {
+                if let Some(doc_id) = document {
+                    state.notify_document_mutated(window_key, doc_id);
+                }
+            }
             ProblemsAction::Notice(msg) => {
                 if let Some(window) = state.windows.get_mut(window_key) {
                     window.sub.toasts.push_info(msg, tx.clock(), Some(tx));
@@ -312,11 +361,17 @@ pub(crate) fn dispatch_feishu_action(
         }
         FeishuHostAction::ApplyPulledText { path, text } => {
             if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
-                state.route(window_key, |w| {
-                    if let Some(doc_id) = w.active_document()
-                        && let Some(pane_id) = w.window.active_pane_id(doc_id)
-                        && let Some(doc) = w.workspace.document_mut(doc_id)
-                    {
+                let mutated_doc = state
+                    .route(window_key, |w| {
+                        let doc_id = w.active_document()?;
+                        let pane_id = w.window.active_pane_id(doc_id)?;
+                        let doc = w.workspace.document_mut(doc_id)?;
+                        if doc.text() == text.as_str() {
+                            // `FeishuHostState::commit_pull` / `commit_first_link_remote`
+                            // may already have committed `text` to `doc`; avoid a duplicate
+                            // no-op transaction while still notifying if the buffer is dirty.
+                            return doc.is_dirty().then_some(doc_id);
+                        }
                         let end = doc.text().end();
                         let rev = doc.revision();
                         let edit =
@@ -325,15 +380,25 @@ pub(crate) fn dispatch_feishu_action(
                                 text,
                             )])
                             .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
-                        let _ = doc.commit(
-                            Some(pane_id),
-                            &edit,
-                            Some(rev),
-                            crate::state::monotonic_now_timestamp(),
-                        );
-                        doc.break_undo_step();
-                    }
-                });
+                        if doc
+                            .commit(
+                                Some(pane_id),
+                                &edit,
+                                Some(rev),
+                                crate::state::monotonic_now_timestamp(),
+                            )
+                            .is_ok()
+                        {
+                            doc.break_undo_step();
+                            Some(doc_id)
+                        } else {
+                            None
+                        }
+                    })
+                    .flatten();
+                if let Some(doc_id) = mutated_doc {
+                    state.notify_document_mutated(window_key, doc_id);
+                }
             }
         }
         FeishuHostAction::Toast(msg) => {
@@ -876,6 +941,14 @@ pub(super) fn handle_editor_media_import(
         state.windows.get(window_key).and_then(|w| {
             let doc_id = w.pane.tabs().active()?;
             let pane_id = w.active_pane_id(doc_id)?;
+            let pane_editable = state
+                .workspace
+                .document(doc_id)
+                .and_then(|doc| doc.pane(pane_id))
+                .is_some_and(|pane| !pane.projection().is_read_only());
+            if !pane_editable {
+                return None;
+            }
             let doc_path = state.workspace.document_path(doc_id)?.clone();
             let applied = w.settings_panel.applied_settings();
             Some((

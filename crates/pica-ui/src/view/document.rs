@@ -234,6 +234,14 @@ pub(crate) fn document_view(
         .cursor(editor_cursor)
         .focus_ring(0.0, 0.0, Color::TRANSPARENT)
         .on_drop_files(move |state: &mut WorkbenchState, paths, tx| {
+            let target_read_only = state.windows.get(&drop_key).is_some_and(|w| {
+                w.pane_id_for_slot(pane_slot, id)
+                    .and_then(|pid| state.workspace.document(id)?.pane(pid))
+                    .is_some_and(|pane| pane.projection().is_read_only())
+            });
+            if target_read_only {
+                return;
+            }
             if let Some(slot) = pane_slot
                 && let Some(w) = state.windows.get_mut(&drop_key)
                 && w.sub.dock.active_pane != slot
@@ -1241,6 +1249,7 @@ pub(super) fn virtualized_document(
                 state,
                 window_key,
                 id,
+                pane_id,
                 document,
                 pane,
                 is_focused_pane,
@@ -1435,6 +1444,7 @@ pub(super) fn virtualized_document(
                             &wv,
                             &wkey_build,
                             id,
+                            pane_id,
                             doc,
                             pane,
                             is_focused_pane,
@@ -1572,7 +1582,7 @@ pub(super) fn semantic_document(
     scale: f32,
     overlays: &mut Vec<El>,
 ) -> El {
-    let Some((document, pane, _)) = state.document_and_pane_in_slot(pane_slot, id) else {
+    let Some((document, pane, pane_id)) = state.document_and_pane_in_slot(pane_slot, id) else {
         return text("Document unavailable").color(theme.error);
     };
     let shared = SharedDocMeta::build(
@@ -1590,6 +1600,7 @@ pub(super) fn semantic_document(
         state,
         window_key,
         id,
+        pane_id,
         document,
         pane,
         is_focused_pane,

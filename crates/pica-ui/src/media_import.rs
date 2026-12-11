@@ -180,6 +180,13 @@ impl MediaImportHost {
         track: TrackId,
         png_bytes: Vec<u8>,
     ) -> Result<u64, AssetError> {
+        let pane_editable = workspace
+            .document(document)
+            .and_then(|d| d.pane(pane))
+            .is_some_and(|p| !p.projection().is_read_only());
+        if !pane_editable {
+            return Err(AssetError::Cancelled);
+        }
         let store = AssetStore::new(workspace.root(), asset_dir)?;
         let job_id = self.allocate_job();
         let tx = self.tx.clone();
@@ -225,6 +232,13 @@ impl MediaImportHost {
         files: Vec<PathBuf>,
         origin: AssetOrigin,
     ) -> Result<(u64, ImportCancel), AssetError> {
+        let pane_editable = workspace
+            .document(document)
+            .and_then(|d| d.pane(pane))
+            .is_some_and(|p| !p.projection().is_read_only());
+        if !pane_editable {
+            return Err(AssetError::Cancelled);
+        }
         let store = AssetStore::new(workspace.root(), asset_dir)?;
         let job_id = self.allocate_job();
         let cancel = ImportCancel::new();
@@ -341,6 +355,13 @@ pub(crate) fn commit_imported_references(
         document.untrack(track);
         return Ok(false);
     }
+    let pane_editable = document
+        .pane(pane)
+        .is_some_and(|p| !p.projection().is_read_only());
+    if !pane_editable {
+        document.untrack(track);
+        return Ok(false);
+    }
     let Some(tracked) = document.tracked(track).cloned() else {
         document.untrack(track);
         return Err(
@@ -421,5 +442,85 @@ mod tests {
             doc.text().to_string(),
             "前缀 hello world![](assets/pica-abc.png)"
         );
+    }
+
+    #[test]
+    fn issue_438_media_import_host_and_commit_reject_read_only_pane() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("note.md"), "正文 🙂\n").expect("write");
+        let img_path = dir.path().join("pic.png");
+        let tiny_png: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(&img_path, tiny_png).expect("write png");
+
+        let mut ws = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).expect("open");
+        let doc_path = ws.resolve("note.md").expect("path");
+        let doc_id = ws.open_document(&doc_path).expect("open doc");
+        let pane = ws.document_mut(doc_id).expect("doc").attach_pane();
+        ws.document_mut(doc_id)
+            .expect("doc")
+            .pane_mut(pane)
+            .expect("pane")
+            .set_projection(pica_editor::ProjectionPolicy::Reading);
+        let track = ws
+            .document_mut(doc_id)
+            .expect("doc")
+            .track(SelectionSet::single(Selection::caret(BufferOffset::ZERO)));
+
+        let mut host = MediaImportHost::new();
+        assert!(matches!(
+            host.import_files(
+                &ws,
+                doc_id,
+                pane,
+                doc_path.clone(),
+                pica_workspace::MANAGED_MEDIA_DIR,
+                track,
+                vec![img_path],
+                AssetOrigin::FileDrop,
+            ),
+            Err(AssetError::Cancelled)
+        ));
+        assert!(matches!(
+            host.import_png_bytes(
+                &ws,
+                doc_id,
+                pane,
+                doc_path.clone(),
+                pica_workspace::MANAGED_MEDIA_DIR,
+                track,
+                tiny_png.to_vec(),
+            ),
+            Err(AssetError::Cancelled)
+        ));
+        assert!(
+            !dir.path().join(pica_workspace::MANAGED_MEDIA_DIR).exists(),
+            "read-only import launch must never create .pica-assets/"
+        );
+
+        let stored = vec![StoredAsset {
+            path: doc_path,
+            destination: ".pica-assets/images/pica-abc.png".to_owned(),
+            markdown: "![](.pica-assets/images/pica-abc.png)".to_owned(),
+            kind: pica_workspace::AssetKind::Image,
+            dimensions: Some((1, 1)),
+            bytes: 67,
+            reused: false,
+        }];
+        let doc = ws.document_mut(doc_id).expect("doc");
+        let before_rev = doc.revision();
+        let committed =
+            commit_imported_references(doc, pane, track, &stored, Timestamp::from_millis(2))
+                .expect("clean skip");
+        assert!(!committed);
+        assert_eq!(doc.text().to_string(), "正文 🙂\n");
+        assert_eq!(doc.revision(), before_rev);
+        assert!(!doc.can_undo());
+        assert!(doc.tracked(track).is_none());
     }
 }

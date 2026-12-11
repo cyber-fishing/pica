@@ -24,6 +24,10 @@ pub(crate) const AGENT_DECORATION_TTL: Duration = Duration::from_secs(5);
 pub(crate) struct QuickFixPopover {
     /// Element key of the leaf or marker triggering this popover.
     pub anchor_key: String,
+    /// Target document owning the diagnostic when the popover was opened.
+    pub doc_id: pica_workspace::DocumentId,
+    /// Target pane from which the diagnostic badge was opened.
+    pub pane_id: pica_editor::PaneId,
     /// Diagnostic index inside the active document's `DiagnosticSet`.
     pub diagnostic_index: usize,
 }
@@ -240,6 +244,7 @@ pub(crate) fn diagnostic_squiggle(
 pub(crate) fn quickfix_popover_view<S: 'static>(
     anchor_key: &str,
     diagnostic: &Diagnostic,
+    read_only: bool,
     theme: WorkbenchTheme,
     on_apply_fix: impl Fn(&mut S, usize, &mut Tx) + Clone + 'static,
     on_close: impl Fn(&mut S, &mut Tx) + Clone + 'static,
@@ -287,21 +292,38 @@ pub(crate) fn quickfix_popover_view<S: 'static>(
 
     if !diagnostic.fixes.is_empty() {
         card = card.child(el().w_full().h(1.0).fill(theme.rule));
-        for (action_idx, action) in diagnostic.fixes.iter().enumerate() {
-            let apply = on_apply_fix.clone();
-            let title = fix_title(diagnostic, action);
+        if read_only {
             card = card.child(
                 row()
-                    .key(format!("quickfix-action-{action_idx}"))
-                    .role("button")
+                    .key("quickfix-readonly-notice")
                     .w_full()
                     .px(8.0)
                     .py(6.0)
                     .radius(5.0)
-                    .hover_fill(theme.hover)
-                    .on_press_tx(move |state: &mut S, tx| apply(state, action_idx, tx))
-                    .child(text(title).font(theme.ui).color(theme.accent)),
+                    .child(
+                        text(tr("problems.quickfix_read_only"))
+                            .font(theme.detail)
+                            .color(theme.muted)
+                            .wrap_anywhere(),
+                    ),
             );
+        } else {
+            for (action_idx, action) in diagnostic.fixes.iter().enumerate() {
+                let apply = on_apply_fix.clone();
+                let title = fix_title(diagnostic, action);
+                card = card.child(
+                    row()
+                        .key(format!("quickfix-action-{action_idx}"))
+                        .role("button")
+                        .w_full()
+                        .px(8.0)
+                        .py(6.0)
+                        .radius(5.0)
+                        .hover_fill(theme.hover)
+                        .on_press_tx(move |state: &mut S, tx| apply(state, action_idx, tx))
+                        .child(text(title).font(theme.ui).color(theme.accent)),
+                );
+            }
         }
     }
 

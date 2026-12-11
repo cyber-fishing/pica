@@ -1685,6 +1685,7 @@ pub(crate) fn handle_history_action(
                 .is_some_and(|doc| commit_restore(doc, pane_id, live_range, &before));
             if committed {
                 sync_windows_after_inline_review(state, &[doc_id]);
+                state.notify_document_mutated(window_key, doc_id);
             }
         }
         HistoryAction::RestoreFull(snap_id) => {
@@ -1736,6 +1737,7 @@ pub(crate) fn handle_history_action(
             });
             if committed {
                 sync_windows_after_inline_review(state, &[doc_id]);
+                state.notify_document_mutated(window_key, doc_id);
             }
             if let Some(w) = state.windows.get_mut(window_key) {
                 w.sub.history_ui.open = false;

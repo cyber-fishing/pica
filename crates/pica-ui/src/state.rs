@@ -604,6 +604,31 @@ impl WindowHost for WorkbenchState {
     }
 }
 
+impl WorkbenchState {
+    /// Routes unified post-commit mutation notification (`autosave`, `recovery`,
+    /// `problems`, `files_panel`, preview tab promotion, `inline_review`, and
+    /// `table_menu`) for `id` in `window_key`, and keeps secondary windows in sync.
+    pub(crate) fn notify_document_mutated(&mut self, window_key: &str, id: DocumentId) {
+        self.route(window_key, |w| {
+            w.note_document_mutated(id);
+        });
+        for (key, window) in &mut self.windows {
+            if key == window_key {
+                continue;
+            }
+            window
+                .sub
+                .problems
+                .notify_document_changed(Some(id), &self.workspace);
+            window.sub.files_panel.sync_open_documents(&self.workspace);
+            let doc_tab = crate::dock::PaneTab::Document(id);
+            for dock_pane in window.sub.dock.panes.values_mut() {
+                dock_pane.keep_preview(&doc_tab);
+            }
+        }
+    }
+}
+
 /// Common read-only queries used by both single and shared native windows.
 pub(crate) trait WorkbenchRead {
     fn workspace(&self) -> &WorkspaceSession;

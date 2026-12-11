@@ -260,6 +260,7 @@ pub(crate) fn poll_all(
     let mut deferred_publish_actions = Vec::new();
     let mut deferred_res_actions = Vec::new();
     let mut deferred_toasts: Vec<ToastItem> = Vec::new();
+    let mut mutated_docs: Vec<DocumentId> = Vec::new();
     let mut plugin_transition: Option<PluginTransition> = None;
 
     for notice in gh_notices {
@@ -654,6 +655,8 @@ pub(crate) fn poll_all(
                                     // Preserve undo stack AND keep previously clean notes cleanly saved on disk!
                                     if !was_dirty {
                                         let _ = state.workspace.save_document(id);
+                                    } else if !mutated_docs.contains(&id) {
+                                        mutated_docs.push(id);
                                     }
                                 }
                             }
@@ -1553,15 +1556,26 @@ pub(crate) fn poll_all(
         for batch in ready_batches {
             changed = true;
             let ts = crate::state::monotonic_now_timestamp();
-            if let Some(doc) = state.workspace.document_mut(batch.document) {
+            let target_still_active = window.active_document_id() == Some(batch.document)
+                && window.active_pane_id(batch.document) == Some(batch.pane);
+            let target_editable = target_still_active
+                && state
+                    .workspace
+                    .document(batch.document)
+                    .and_then(|d| d.pane(batch.pane))
+                    .is_some_and(|p| !p.projection().is_read_only());
+            if !target_editable {
+                if let Some(doc) = state.workspace.document_mut(batch.document) {
+                    doc.untrack(batch.track);
+                }
+            } else if let Some(doc) = state.workspace.document_mut(batch.document) {
                 match commit_imported_references(doc, batch.pane, batch.track, &batch.stored, ts) {
-                    Ok(_) => {
-                        window
-                            .sub
-                            .problems
-                            .notify_document_changed(Some(batch.document), &state.workspace);
-                        window.sub.files_panel.sync_open_documents(&state.workspace);
+                    Ok(true) => {
+                        if !mutated_docs.contains(&batch.document) {
+                            mutated_docs.push(batch.document);
+                        }
                     }
+                    Ok(false) => {}
                     Err(err) => {
                         deferred_toasts.push(ToastItem {
                             severity: ToastSeverity::Warning,
@@ -1632,6 +1646,10 @@ pub(crate) fn poll_all(
             window.sub.toasts.push(None, toast, now, Some(tx));
             changed = true;
         }
+    }
+
+    for doc_id in mutated_docs {
+        state.notify_document_mutated(window_key, doc_id);
     }
 
     // Drain native menu bar / system tray actions on the main window.
