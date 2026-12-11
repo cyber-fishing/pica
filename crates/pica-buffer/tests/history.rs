@@ -6,8 +6,9 @@
 use std::time::Duration;
 
 use pica_buffer::{
-    BufferOffset, HistoryConfig, InputEdit, Rope, Selection, SelectionSet, TextEdit, Timestamp,
-    Transaction, TransactionError, TransactionOrigin, UndoHistory, UndoPolicy,
+    Bias, BufferOffset, EditSpan, HistoryConfig, InputEdit, Rope, Selection, SelectionSet,
+    TextEdit, Timestamp, Transaction, TransactionError, TransactionOrigin, UndoHistory, UndoPolicy,
+    transform_offset_spans,
 };
 use proptest::prelude::*;
 
@@ -446,4 +447,118 @@ fn breaking_the_step_lets_undo_land_exactly_on_the_captured_text() {
     assert_eq!(history.text().to_string(), "abc");
     assert_eq!(history.revision(), captured);
     assert!(!history.is_dirty(), "undo returns to the written text");
+}
+
+#[test]
+fn multi_edit_undo_and_redo_preserve_exact_disjoint_edit_spans() {
+    let base: String = (0..100).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+    let mut history = history(&base);
+    let tx = Transaction::new(vec![
+        TextEdit::insert(at(10), "x"),
+        TextEdit::insert(at(90), "y"),
+    ]);
+    history
+        .apply(&tx, &SelectionSet::caret(at(0)), ms(0))
+        .unwrap();
+
+    // Undo reports both the covering hull (for incremental reparse) and the
+    // two disjoint inverse spans (for exact coordinate mapping).
+    let undone = history.undo().unwrap();
+    assert_eq!(
+        undone.edit,
+        InputEdit {
+            start: at(10),
+            old_end: at(92),
+            new_end: at(90),
+        }
+    );
+    assert_eq!(
+        undone.edits,
+        &[
+            EditSpan {
+                start: at(10),
+                old_end: at(11),
+                new_len: 0,
+            },
+            EditSpan {
+                start: at(91),
+                old_end: at(92),
+                new_len: 0,
+            },
+        ]
+    );
+    assert_eq!(
+        transform_offset_spans(at(51), Bias::Left, undone.edits),
+        at(50)
+    );
+    assert_eq!(
+        transform_offset_spans(at(51), Bias::Right, undone.edits),
+        at(50)
+    );
+    let undone_edit = undone.edit;
+
+    // Redo restores the exact forward spans so byte 50 maps back to 51.
+    let redone = history.redo().unwrap();
+    assert_eq!(redone.edit, undone_edit.inverse());
+    assert_eq!(
+        redone.edits,
+        &[
+            EditSpan {
+                start: at(10),
+                old_end: at(10),
+                new_len: 1,
+            },
+            EditSpan {
+                start: at(90),
+                old_end: at(90),
+                new_len: 1,
+            },
+        ]
+    );
+    assert_eq!(
+        transform_offset_spans(at(50), Bias::Right, redone.edits),
+        at(51)
+    );
+}
+
+#[test]
+fn coalesced_disjoint_multi_edits_preserve_middle_offsets_on_undo_and_redo() {
+    let base: String = "0123456789".repeat(10);
+    let mut history = history(&base);
+    let first = Transaction::new(vec![
+        TextEdit::insert(at(10), "你"),
+        TextEdit::insert(at(90), "🙂"),
+    ])
+    .with_undo_policy(UndoPolicy::Coalesce);
+    history
+        .apply(&first, &SelectionSet::caret(at(10)), ms(0))
+        .unwrap();
+    // Second coalesced multi-edit appends right after each first edit.
+    let second = Transaction::new(vec![
+        TextEdit::insert(at(13), "好"),
+        TextEdit::insert(at(97), "\r\n"),
+    ])
+    .with_undo_policy(UndoPolicy::Coalesce);
+    history
+        .apply(&second, &SelectionSet::caret(at(13)), ms(100))
+        .unwrap();
+    assert_eq!(history.undo_depth(), 1);
+
+    // Middle byte 50 shifted by +6 ("你好") -> 56; undo restores 50, redo restores 56.
+    let undone = history.undo().unwrap();
+    assert_eq!(undone.edits.len(), 2);
+    assert_eq!(
+        transform_offset_spans(at(56), Bias::Right, undone.edits),
+        at(50)
+    );
+    assert_eq!(
+        transform_offset_spans(at(56), Bias::Left, undone.edits),
+        at(50)
+    );
+    let redone = history.redo().unwrap();
+    assert_eq!(redone.edits.len(), 2);
+    assert_eq!(
+        transform_offset_spans(at(50), Bias::Right, redone.edits),
+        at(56)
+    );
 }

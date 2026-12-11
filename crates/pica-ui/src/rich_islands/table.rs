@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use pica_buffer::{BufferOffset, Revision, Rope, SelectionSet, TextSource, UndoPolicy};
 use pica_editor::{
-    ColumnAlignment, DocumentChange, DocumentSession, Leaf, LeafKind, PaneId, PaneState, Run,
-    RunStyle, SessionError, TableError, TableMove, TableNavPolicy, TableNavigation, TableOp,
-    TableView, table_rewrite,
+    ColumnAlignment, DocumentChange, DocumentSession, Leaf, LeafKind, PaneId, PaneState,
+    ProjectionPolicy, Run, RunStyle, SessionError, TableError, TableMove, TableNavPolicy,
+    TableNavigation, TableOp, TableView, table_rewrite,
 };
 use pica_markdown::SyntaxTree;
 use rune::{
@@ -560,6 +560,10 @@ pub(crate) fn enter_table_cell(
 
 /// Resolves one cell navigation key (`Tab`, `Shift+Tab`, `Up`, `Down`) at `pane`'s
 /// caret via [`TableNavPolicy::resolve`].
+///
+/// Vertical (`Up` / `Down`) 2D table navigation is restricted strictly to editable
+/// [`ProjectionPolicy::LiveWysiwyg`] panes so Raw Source keeps plain visual-line
+/// motion without mutating ragged tables, and read-only panes never mutate.
 pub(crate) fn navigate_table(
     document: &mut DocumentSession,
     pane: PaneId,
@@ -568,8 +572,17 @@ pub(crate) fn navigate_table(
     let Some(pane_state) = document.pane(pane) else {
         return Err(SessionError::UnknownPane(pane));
     };
+    let projection = pane_state.projection();
+    if projection.is_read_only() {
+        return Ok(false);
+    }
+    if matches!(direction, TableNavigation::Above | TableNavigation::Below)
+        && projection != ProjectionPolicy::LiveWysiwyg
+    {
+        return Ok(false);
+    }
     let primary = pane_state.selections().primary();
-    if primary.anchor != primary.head {
+    if pane_state.selections().selections().len() != 1 || primary.anchor != primary.head {
         return Ok(false);
     }
     let Some(target) =
@@ -1973,5 +1986,85 @@ mod tests {
         let table2 = TableView::at(doc.syntax(), table_start).expect("table");
         let head2 = doc.pane(pane).unwrap().selections().primary().head;
         assert_eq!(table2.cell_at(head2), Some((1, 1)));
+    }
+
+    #[test]
+    fn navigate_table_vertical_blocked_in_raw_source_and_reading_while_live_fill_and_undo_work() {
+        let ragged = "| A | B | C |\n| --- | --- | --- |\n| 1 |\n";
+        let mut doc = DocumentSession::new(
+            Rope::from(ragged),
+            BufferMetadata::default(),
+            DialectFlags::pica(),
+        );
+        let pane = doc.attach_pane();
+        let col_c = BufferOffset::new(ragged.find('C').unwrap());
+
+        // RawSource: vertical table navigation is rejected defensively without
+        // mutating text, revision, undo history, or caret offset.
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_projection(ProjectionPolicy::RawSource);
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_selections(SelectionSet::caret(col_c));
+        let rev_before = doc.revision();
+        assert!(!navigate_table(&mut doc, pane, TableNavigation::Below).unwrap());
+        assert_eq!(doc.text().to_string(), ragged);
+        assert_eq!(doc.revision(), rev_before);
+        assert!(!doc.can_undo());
+        assert_eq!(doc.pane(pane).unwrap().selections().primary().head, col_c);
+
+        // Also rejected for Above in RawSource.
+        let body_one = BufferOffset::new(ragged.find('1').unwrap());
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_selections(SelectionSet::caret(body_one));
+        assert!(!navigate_table(&mut doc, pane, TableNavigation::Above).unwrap());
+        assert_eq!(doc.text().to_string(), ragged);
+        assert_eq!(doc.revision(), rev_before);
+        assert!(!doc.can_undo());
+        assert_eq!(
+            doc.pane(pane).unwrap().selections().primary().head,
+            body_one
+        );
+
+        // Reading: every table navigation direction is blocked.
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_projection(ProjectionPolicy::Reading);
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_selections(SelectionSet::caret(col_c));
+        for dir in [
+            TableNavigation::Below,
+            TableNavigation::Above,
+            TableNavigation::Next,
+            TableNavigation::Previous,
+        ] {
+            assert!(!navigate_table(&mut doc, pane, dir).unwrap());
+        }
+        assert_eq!(doc.text().to_string(), ragged);
+        assert_eq!(doc.revision(), rev_before);
+        assert!(!doc.can_undo());
+
+        // LiveWysiwyg: Down from header column 2 fills missing cells in the
+        // ragged body row, and a single undo restores the exact original text.
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_projection(ProjectionPolicy::LiveWysiwyg);
+        doc.pane_mut(pane)
+            .unwrap()
+            .set_selections(SelectionSet::caret(col_c));
+        assert!(navigate_table(&mut doc, pane, TableNavigation::Below).unwrap());
+        assert_ne!(doc.text().to_string(), ragged);
+        assert_ne!(doc.revision(), rev_before);
+        assert!(doc.can_undo());
+        let table = TableView::at(doc.syntax(), BufferOffset::ZERO).expect("table");
+        let landed = doc.pane(pane).unwrap().selections().primary().head;
+        assert_eq!(table.cell_at(landed), Some((1, 2)));
+
+        doc.undo(Some(pane)).unwrap().unwrap();
+        assert_eq!(doc.text().to_string(), ragged);
+        assert_eq!(doc.revision(), rev_before);
     }
 }

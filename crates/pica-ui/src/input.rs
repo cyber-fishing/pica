@@ -9,7 +9,7 @@ use pica_editor::{Direction, commands::InlineFormat};
 use rune::{ClipboardContent, Ime, Key, KeyEvent, Tx};
 
 use crate::editor_motion::Motion;
-use crate::state::{WindowHost, WindowViewMut};
+use crate::state::{WindowHost, WindowViewMut, WorkbenchRead};
 
 /// Routes a key from the focused editor into a Pica editing command.
 ///
@@ -31,14 +31,16 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
     // Unmodified Up/Down navigate table cells when a lone caret is inside a Live 2D table,
     // otherwise move by the wrap layout's visual rows via Rune pick reads.
     if matches!(event.key, Key::Up | Key::Down) && !has_shortcut_modifier {
+        if tx.text_focused() {
+            return false;
+        }
         let up = matches!(event.key, Key::Up);
         if !event.mods.shift {
             let table_handled = state
                 .route(&key, |window| {
-                    if window.is_read_only() {
+                    if window.projection() != Some(pica_editor::ProjectionPolicy::LiveWysiwyg) {
                         return None;
                     }
-                    window.touch_caret(tx.clock());
                     let id = window.active_document()?;
                     let pane_id = window.window.active_pane_id(id)?;
                     let document = window.workspace.document_mut(id)?;
@@ -51,6 +53,7 @@ pub fn key<S: WindowHost>(state: &mut S, event: &KeyEvent, tx: &mut Tx) -> bool 
                         crate::rich_islands::table::navigate_table(document, pane_id, dir),
                         Ok(true)
                     ) {
+                        window.touch_caret(tx.clock());
                         window.note_document_mutated(id);
                         Some(true)
                     } else {
@@ -236,14 +239,11 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         && !event.mods.ctrl
         && matches!(&event.key, Key::Text(t) if t.eq_ignore_ascii_case("f"))
     {
-        let changed = state.format_document();
+        let _ = state.format_document();
         if let Some(flash) = state.window.sub.doc_flash.as_mut() {
             let until = tx.clock() + crate::workbench_host::DOC_FLASH_SECS;
             flash.expires_at = Some(until);
             tx.wake_at(until);
-            if changed {
-                reveal_caret(tx);
-            }
             return true;
         }
         return false;
@@ -801,5 +801,545 @@ mod tests {
             &mut tx
         ));
         assert_eq!(state.document_text(id).as_deref(), Some("[## ~~hello~~]()"));
+    }
+
+    #[test]
+    fn raw_source_up_down_in_regular_and_ragged_table_moves_visually_without_mutating() {
+        let source =
+            "| A | B | C |\n| --- | --- | --- |\n| 1 |\n\n| X | Y |\n| --- | --- |\n| p | q |\n";
+        let (_temp, state) = workspace(source);
+        let mut rt = runtime(state);
+        let doc_id = rt.state.active_document().unwrap();
+
+        // Switch to Raw Source and place caret in column 2 (`C`) of the ragged table.
+        let col_c = pica_buffer::BufferOffset::new(source.find('C').unwrap());
+        rt.update(|s, _| {
+            let _ = s.set_projection(pica_editor::ProjectionPolicy::RawSource);
+            s.select_buffer_range(col_c..col_c, false);
+        });
+        assert_eq!(
+            rt.state.projection(),
+            Some(pica_editor::ProjectionPolicy::RawSource)
+        );
+        rt.frame(1.0 / 60.0);
+
+        let rev_before = rt.state.workspace.document(doc_id).unwrap().revision();
+        let delim_start = source.find("| --- | --- | --- |").unwrap();
+        let delim_end = delim_start + "| --- | --- | --- |".len();
+        let body_start = source.find("| 1 |").unwrap();
+        let body_end = body_start + "| 1 |".len();
+
+        // Down in Raw Source moves to the delimiter source line without filling or mutating.
+        press(&mut rt, KeyEvent::from(Key::Down));
+        assert!(
+            settle(&mut rt, |rt| {
+                let head = rt
+                    .state
+                    .document_and_pane(doc_id)
+                    .unwrap()
+                    .1
+                    .selections()
+                    .primary()
+                    .head
+                    .get();
+                head >= delim_start && head <= delim_end
+            }),
+            "Down in Raw Source must move visually onto the delimiter line"
+        );
+        // Paint one frame so `EDITOR_CARET` layout reflects row 1 before the next visual step.
+        rt.frame(1.0 / 60.0);
+        {
+            let doc = rt.state.workspace.document(doc_id).unwrap();
+            assert_eq!(doc.text().to_string(), source);
+            assert_eq!(doc.revision(), rev_before);
+            assert!(!doc.can_undo());
+            assert!(!rt.state.is_dirty());
+        }
+
+        // Down again moves onto the short body row (`| 1 |`) without mutating.
+        press(&mut rt, KeyEvent::from(Key::Down));
+        let landed_body = settle(&mut rt, |rt| {
+            let head = rt
+                .state
+                .document_and_pane(doc_id)
+                .unwrap()
+                .1
+                .selections()
+                .primary()
+                .head
+                .get();
+            head >= body_start && head <= body_end
+        });
+        let actual_head = rt
+            .state
+            .document_and_pane(doc_id)
+            .unwrap()
+            .1
+            .selections()
+            .primary()
+            .head
+            .get();
+        assert!(
+            landed_body,
+            "Second Down in Raw Source must move visually onto the body line ({body_start}..={body_end}), got {actual_head}; leaf={:?}, caret={:?}",
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("leaf-b0-0"))
+                .map(|e| e.rect),
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some(crate::view::EDITOR_CARET))
+                .map(|e| e.rect),
+        );
+        rt.frame(1.0 / 60.0);
+        {
+            let doc = rt.state.workspace.document(doc_id).unwrap();
+            assert_eq!(doc.text().to_string(), source);
+            assert_eq!(doc.revision(), rev_before);
+            assert!(!doc.can_undo());
+        }
+
+        // Up returns to the delimiter source line without mutating.
+        press(&mut rt, KeyEvent::from(Key::Up));
+        assert!(
+            settle(&mut rt, |rt| {
+                let head = rt
+                    .state
+                    .document_and_pane(doc_id)
+                    .unwrap()
+                    .1
+                    .selections()
+                    .primary()
+                    .head
+                    .get();
+                head >= delim_start && head <= delim_end
+            }),
+            "Up in Raw Source must move visually back onto the delimiter line"
+        );
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.workspace.document(doc_id).unwrap().revision(),
+            rev_before
+        );
+
+        // Regular complete table in Raw Source also moves by visual line (onto delimiter line).
+        let reg_y = pica_buffer::BufferOffset::new(source.find('Y').unwrap());
+        let reg_delim_start = source.find("| --- | --- |\n| p").unwrap();
+        let reg_delim_end = reg_delim_start + "| --- | --- |".len();
+        rt.state.select_buffer_range(reg_y..reg_y, false);
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, KeyEvent::from(Key::Down));
+        assert!(
+            settle(&mut rt, |rt| {
+                let head = rt
+                    .state
+                    .document_and_pane(doc_id)
+                    .unwrap()
+                    .1
+                    .selections()
+                    .primary()
+                    .head
+                    .get();
+                head >= reg_delim_start && head <= reg_delim_end
+            }),
+            "Down in Raw Source regular table must land on delimiter line"
+        );
+        assert_eq!(
+            rt.state.workspace.document(doc_id).unwrap().revision(),
+            rev_before
+        );
+        assert!(!rt.state.workspace.document(doc_id).unwrap().can_undo());
+
+        // Reading mode remains strictly read-only on ragged tables.
+        rt.update(|s, _| {
+            let _ = s.set_projection(pica_editor::ProjectionPolicy::Reading);
+            s.select_buffer_range(col_c..col_c, false);
+        });
+        assert_eq!(
+            rt.state.projection(),
+            Some(pica_editor::ProjectionPolicy::Reading)
+        );
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, KeyEvent::from(Key::Down));
+        assert_eq!(
+            rt.state
+                .workspace
+                .document(doc_id)
+                .unwrap()
+                .text()
+                .to_string(),
+            source
+        );
+        assert_eq!(
+            rt.state.workspace.document(doc_id).unwrap().revision(),
+            rev_before
+        );
+        assert!(!rt.state.workspace.document(doc_id).unwrap().can_undo());
+
+        // Live Preview retains explicit ragged-row Fill + single-step undo, and
+        // other focused Rune text inputs (e.g. Find query) are never hijacked.
+        rt.update(|s, _| {
+            let _ = s.set_projection(pica_editor::ProjectionPolicy::LiveWysiwyg);
+            s.select_buffer_range(col_c..col_c, false);
+        });
+        assert_eq!(
+            rt.state.projection(),
+            Some(pica_editor::ProjectionPolicy::LiveWysiwyg)
+        );
+        rt.frame(1.0 / 60.0);
+
+        // Open Command Palette so another Rune text input holds focus; Down must
+        // navigate the palette without hijacking or mutating the ragged table.
+        rt.update(|s, tx| {
+            s.windows
+                .get_mut(crate::state::MAIN_WINDOW_KEY)
+                .unwrap()
+                .palette
+                .open();
+            tx.focus(crate::commands::QUERY_KEY, false);
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(
+            rt.elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some(crate::commands::QUERY_KEY))
+                .is_some_and(|e| e.focused),
+            "Command palette textbox must hold focus"
+        );
+        press(&mut rt, KeyEvent::from(Key::Down));
+        assert_eq!(
+            rt.state
+                .workspace
+                .document(doc_id)
+                .unwrap()
+                .text()
+                .to_string(),
+            source
+        );
+        assert_eq!(
+            rt.state.workspace.document(doc_id).unwrap().revision(),
+            rev_before
+        );
+        press(&mut rt, KeyEvent::from(Key::Escape));
+        rt.click("editor");
+        rt.frame(1.0 / 60.0);
+
+        press(&mut rt, KeyEvent::from(Key::Down));
+        assert_ne!(
+            rt.state
+                .workspace
+                .document(doc_id)
+                .unwrap()
+                .text()
+                .to_string(),
+            source
+        );
+        assert!(rt.state.workspace.document(doc_id).unwrap().can_undo());
+        press(&mut rt, command('z'));
+        assert_eq!(
+            rt.state
+                .workspace
+                .document(doc_id)
+                .unwrap()
+                .text()
+                .to_string(),
+            source
+        );
+        assert_eq!(
+            rt.state.workspace.document(doc_id).unwrap().revision(),
+            rev_before
+        );
+    }
+
+    fn scroll_down_and_settle(
+        rt: &mut Runtime<crate::state::WorkbenchState>,
+        notches: usize,
+        delta_per_notch: f32,
+    ) -> f32 {
+        let (sx, sy) = rt.find("document-scroll").expect("document-scroll present");
+        for _ in 0..notches {
+            rt.wheel(sx, sy, -delta_per_notch);
+            rt.frame(1.0 / 60.0);
+        }
+        // Let wheel glide and layout settle completely so scroll anchoring holds.
+        for _ in 0..50 {
+            rt.frame(0.1);
+        }
+        rt.state
+            .windows
+            .get(crate::state::MAIN_WINDOW_KEY)
+            .unwrap()
+            .editor_scroll_y
+            .get()
+    }
+
+    fn first_visible_non_blank_block(
+        rt: &Runtime<crate::state::WorkbenchState>,
+        doc_id: pica_workspace::DocumentId,
+    ) -> Option<(String, f32)> {
+        let doc = rt.state.workspace.document(doc_id)?;
+        let elements = rt.elements();
+        let scroll_rect = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("document-scroll"))?
+            .rect;
+        let top = scroll_rect[1];
+        let bottom = scroll_rect[1] + scroll_rect[3];
+        let virtualized = doc.syntax().top_level_count() > 64;
+        let doc_key = format!("{doc_id:?}");
+        let prefix = if virtualized {
+            format!("vrow-{doc_key}-")
+        } else {
+            format!("block-{doc_key}-")
+        };
+        let mut best: Option<(usize, String, f32)> = None;
+        for el in &elements {
+            let Some(key) = el.key.as_deref() else {
+                continue;
+            };
+            let Some(idx_str) = key.strip_prefix(&prefix) else {
+                continue;
+            };
+            let Ok(idx) = idx_str.parse::<usize>() else {
+                continue;
+            };
+            if doc.syntax().top_level_kind(idx) == Some(pica_markdown::SyntaxKind::BlankLines) {
+                continue;
+            }
+            let [_, y, w, h] = el.rect;
+            if w <= 0.0 || h <= 0.0 || y + h <= top + 0.5 || y >= bottom {
+                continue;
+            }
+            let rel_y = y - top;
+            if best.as_ref().is_none_or(|(best_idx, _, _)| idx < *best_idx) {
+                best = Some((idx, key.to_owned(), rel_y));
+            }
+        }
+        best.map(|(_, key, rel_y)| (key, rel_y))
+    }
+
+    fn block_rel_y(rt: &Runtime<crate::state::WorkbenchState>, key: &str) -> Option<f32> {
+        let elements = rt.elements();
+        let scroll_rect = elements
+            .iter()
+            .find(|e| e.key.as_deref() == Some("document-scroll"))?
+            .rect;
+        let el = elements.iter().find(|e| e.key.as_deref() == Some(key))?;
+        Some(el.rect[1] - scroll_rect[1])
+    }
+
+    #[test]
+    fn format_document_all_four_entrypoints_do_not_jump_back_to_offscreen_caret() {
+        let mut body = String::from("# Top Heading\n\n");
+        for i in 0..35 {
+            body.push_str(&format!(
+                "Paragraph {i} with steady prose for scrolling far below the caret.\n\n"
+            ));
+        }
+        body.push_str("|a|b|\n|-|-|\n|long cell|x|\n");
+
+        #[derive(Clone, Copy)]
+        enum Entrypoint {
+            AltShiftF,
+            Toolbar,
+            MenuAction,
+            CommandPalette,
+        }
+
+        for entry in [
+            Entrypoint::AltShiftF,
+            Entrypoint::Toolbar,
+            Entrypoint::MenuAction,
+            Entrypoint::CommandPalette,
+        ] {
+            let (_temp, state) = workspace(&body);
+            let mut rt = runtime(state);
+            rt.update(|s, _| {
+                s.windows
+                    .get_mut(crate::state::MAIN_WINDOW_KEY)
+                    .unwrap()
+                    .settings_panel
+                    .set_plugin_enabled(pica_workbench::plugins::ids::FORMATTER, true);
+            });
+            rt.frame(1.0 / 60.0);
+            let doc_id = rt.state.active_document().unwrap();
+            // Keep caret at byte 0 (top of document, offscreen once scrolled).
+            rt.state.select_buffer_range(
+                pica_buffer::BufferOffset::ZERO..pica_buffer::BufferOffset::ZERO,
+                false,
+            );
+            let before_y = scroll_down_and_settle(&mut rt, 14, 160.0);
+            assert!(
+                before_y > 300.0,
+                "viewport must be scrolled well below the top caret; got {before_y}"
+            );
+            let (anchor_key, anchor_rel_before) =
+                first_visible_non_blank_block(&rt, doc_id).expect("visible non-blank anchor");
+
+            match entry {
+                Entrypoint::AltShiftF => {
+                    press(
+                        &mut rt,
+                        KeyEvent {
+                            key: Key::Text("f".to_owned()),
+                            mods: Mods {
+                                alt: true,
+                                shift: true,
+                                ..Mods::default()
+                            },
+                        },
+                    );
+                }
+                Entrypoint::Toolbar => {
+                    assert!(
+                        rt.find("format-doc-btn").is_some(),
+                        "format toolbar button must exist"
+                    );
+                    rt.click("format-doc-btn");
+                }
+                Entrypoint::MenuAction => {
+                    rt.update(|s, tx| {
+                        crate::workbench_host::dispatch_action_id(
+                            s,
+                            crate::state::MAIN_WINDOW_KEY,
+                            pica_workbench::actions::FORMAT_DOCUMENT_ID,
+                            tx,
+                        );
+                    });
+                    rt.frame(1.0 / 60.0);
+                }
+                Entrypoint::CommandPalette => {
+                    rt.update(|s, tx| {
+                        let _ = crate::commands::execute(
+                            s,
+                            tx,
+                            crate::commands::CommandId::FormatDocument,
+                        );
+                    });
+                    rt.frame(1.0 / 60.0);
+                }
+            }
+            for _ in 0..30 {
+                rt.frame(0.1);
+            }
+
+            let formatted = rt.state.document_text(doc_id).unwrap();
+            assert!(
+                formatted.contains("| a         | b   |")
+                    || formatted.contains("| a         |  b  |")
+                    || formatted.contains("| a         | b"),
+                "table at bottom must have been formatted"
+            );
+            assert!(
+                formatted.contains("| --------- |"),
+                "delimiter row must have been formatted"
+            );
+            let after_y = rt
+                .state
+                .windows
+                .get(crate::state::MAIN_WINDOW_KEY)
+                .unwrap()
+                .editor_scroll_y
+                .get();
+            assert!(
+                (after_y - before_y).abs() < 40.0 && after_y > 250.0,
+                "Format Document must not yank viewport back to offscreen top caret (before={before_y}, after={after_y})"
+            );
+            let anchor_rel_after =
+                block_rel_y(&rt, &anchor_key).expect("anchor block still mounted");
+            assert!(
+                (anchor_rel_after - anchor_rel_before).abs() < 2.0,
+                "visible anchor {anchor_key} drifted from {anchor_rel_before} to {anchor_rel_after}"
+            );
+        }
+    }
+
+    #[test]
+    fn format_document_preserves_first_visible_non_blank_anchor_when_edits_occur_above_viewport() {
+        for (virtualized, block_pairs) in [(false, 22usize), (true, 55usize)] {
+            // Put large collapsible blank runs and unformatted spacing above the viewport.
+            let mut body = String::from("#  Heading  \n\n\n\n\n\n\n");
+            for i in 0..block_pairs {
+                if i < 12 {
+                    body.push_str(&format!(
+                        "Top section {i} with extra trailing spaces   \n\n\n\n\n\n"
+                    ));
+                } else {
+                    body.push_str(&format!(
+                        "Lower section {i} paragraph content staying steady in view.\n\n"
+                    ));
+                }
+            }
+            for policy in [
+                pica_editor::ProjectionPolicy::RawSource,
+                pica_editor::ProjectionPolicy::LiveWysiwyg,
+            ] {
+                let (_temp, state) = workspace(&body);
+                let mut rt = runtime(state);
+                rt.update(|s, _| {
+                    s.windows
+                        .get_mut(crate::state::MAIN_WINDOW_KEY)
+                        .unwrap()
+                        .settings_panel
+                        .set_plugin_enabled(pica_workbench::plugins::ids::FORMATTER, true);
+                });
+                let doc_id = rt.state.active_document().unwrap();
+                let _ = rt.state.set_projection(policy);
+                assert_eq!(rt.state.projection(), Some(policy));
+                rt.state.select_buffer_range(
+                    pica_buffer::BufferOffset::ZERO..pica_buffer::BufferOffset::ZERO,
+                    false,
+                );
+                rt.frame(1.0 / 60.0);
+
+                let block_count = rt
+                    .state
+                    .workspace
+                    .document(doc_id)
+                    .unwrap()
+                    .syntax()
+                    .top_level_count();
+                assert_eq!(
+                    block_count > 64,
+                    virtualized,
+                    "expected virtualized={virtualized}, got block_count={block_count}"
+                );
+
+                // Scroll past the noisy top sections into the steady lower sections.
+                let scroll_before =
+                    scroll_down_and_settle(&mut rt, if virtualized { 20 } else { 12 }, 160.0);
+                assert!(scroll_before > 300.0);
+                let (anchor_key, anchor_rel_before) =
+                    first_visible_non_blank_block(&rt, doc_id).expect("visible non-blank anchor");
+
+                // Trigger Format Document via Alt+Shift+F (edits occur above viewport).
+                press(
+                    &mut rt,
+                    KeyEvent {
+                        key: Key::Text("f".to_owned()),
+                        mods: Mods {
+                            alt: true,
+                            shift: true,
+                            ..Mods::default()
+                        },
+                    },
+                );
+                for _ in 0..30 {
+                    rt.frame(0.1);
+                }
+
+                let text_after = rt.state.document_text(doc_id).unwrap();
+                assert!(
+                    text_after.starts_with("# Heading\n\nTop section 0"),
+                    "format edits above viewport must have collapsed blank runs and heading spacing"
+                );
+                let anchor_rel_after = block_rel_y(&rt, &anchor_key)
+                    .expect("first visible non-blank anchor must remain visible after format");
+                assert!(
+                    (anchor_rel_after - anchor_rel_before).abs() < 2.0,
+                    "virtualized={virtualized}, policy={policy:?}: anchor {anchor_key} shifted from {anchor_rel_before} to {anchor_rel_after}"
+                );
+            }
+        }
     }
 }

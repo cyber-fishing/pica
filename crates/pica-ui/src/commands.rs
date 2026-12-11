@@ -690,7 +690,14 @@ pub fn execute<S: WindowHost>(
                         ignore(window.close(id));
                     }
                 }
-                CommandId::FormatDocument => ignore(window.format_document()),
+                CommandId::FormatDocument => {
+                    let _ = window.format_document();
+                    if let Some(flash) = window.window.sub.doc_flash.as_mut() {
+                        let until = tx.clock() + crate::workbench_host::DOC_FLASH_SECS;
+                        flash.expires_at = Some(until);
+                        tx.wake_at(until);
+                    }
+                }
                 CommandId::ToggleDraft => ignore(window.toggle_frontmatter_draft()),
                 CommandId::ToggleBold => ignore(window.toggle_inline(InlineFormat::Strong)),
                 CommandId::ToggleItalic => ignore(window.toggle_inline(InlineFormat::Emphasis)),

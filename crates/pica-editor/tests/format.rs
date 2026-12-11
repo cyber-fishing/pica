@@ -215,3 +215,132 @@ fn composition_blocks_formatting() {
         .set_marked_range(Some(BufferOffset::new(0)..BufferOffset::new(1)));
     assert!(format_document(&session, session.pane(pane).unwrap()).is_none());
 }
+
+#[test]
+fn table_formatting_emits_fine_grained_edits_and_preserves_carets_and_selections() {
+    // Minimal table: caret immediately after `a` in `|a|b|` stays right after `a`
+    // in `| a   | b   |` instead of jumping to the end of the row.
+    let source = "|a|b|\n|-|-|\n";
+    let (mut s, first) = session(source);
+    let second = s.attach_pane();
+
+    let after_a = BufferOffset::new(2); // `|a▎|b|`
+    s.pane_mut(first)
+        .unwrap()
+        .set_selections(SelectionSet::caret(after_a));
+    // Reversed selection covering `b` (`anchor = 4, head = 3`) in secondary pane.
+    s.pane_mut(second)
+        .unwrap()
+        .set_selections(SelectionSet::single(Selection::new(
+            BufferOffset::new(4),
+            BufferOffset::new(3),
+        )));
+
+    let edits = format_edits(&s);
+    assert!(
+        edits
+            .iter()
+            .all(|e| !(e.range.start < BufferOffset::new(2) && e.range.end > BufferOffset::new(1))),
+        "cell `a` span (1..2) must remain untouched; got {edits:?}"
+    );
+    assert!(
+        edits
+            .iter()
+            .all(|e| !(e.range.start < BufferOffset::new(4) && e.range.end > BufferOffset::new(3))),
+        "cell `b` span (3..4) must remain untouched; got {edits:?}"
+    );
+
+    let tx = format_document(&s, s.pane(first).unwrap()).unwrap();
+    s.commit(Some(first), &tx, None, Timestamp::from_millis(1))
+        .unwrap();
+    let formatted = s.text().to_string();
+    assert_eq!(formatted, "| a   | b   |\n| --- | --- |\n");
+
+    let expected_after_a = BufferOffset::new(formatted.find('a').unwrap() + 1);
+    assert_eq!(
+        s.pane(first).unwrap().selections().primary(),
+        Selection::caret(expected_after_a)
+    );
+    let b_pos = formatted.find('b').unwrap();
+    let second_sel = s.pane(second).unwrap().selections().primary();
+    assert!(
+        second_sel.is_reversed(),
+        "reversed selection direction must survive"
+    );
+    assert_eq!(
+        second_sel.range(),
+        BufferOffset::new(b_pos)..BufferOffset::new(b_pos + 1)
+    );
+
+    // Idempotent second pass produces no edits.
+    assert!(format_document(&s, s.pane(first).unwrap()).is_none());
+
+    // Single-step undo restores original table and caret.
+    s.undo(Some(first)).unwrap().unwrap();
+    assert_eq!(s.text().to_string(), source);
+    assert_eq!(
+        s.pane(first).unwrap().selections().primary(),
+        Selection::caret(after_a)
+    );
+    assert_eq!(
+        s.pane(second).unwrap().selections().primary(),
+        Selection::new(BufferOffset::new(4), BufferOffset::new(3))
+    );
+}
+
+#[test]
+fn table_formatting_handles_deleted_whitespace_unicode_emoji_and_crlf() {
+    let source = "|  中文     |  🙂   |\r\n|---|---|\r\n|👨‍👩‍👧|x|\r\n";
+    let (mut s, first) = session(source);
+    let second = s.attach_pane();
+
+    // Caret strictly inside deleted trailing spaces after `中文` (before `|`).
+    let first_pipe_2 = source.find("|  🙂").unwrap();
+    let in_deleted_ws = BufferOffset::new(first_pipe_2 - 1);
+    s.pane_mut(first)
+        .unwrap()
+        .set_selections(SelectionSet::caret(in_deleted_ws));
+
+    // Forward selection covering ZWJ family emoji in row 2 in secondary pane.
+    let fam_start = source.find("👨‍👩‍👧").unwrap();
+    let fam_end = fam_start + "👨‍👩‍👧".len();
+    s.pane_mut(second)
+        .unwrap()
+        .set_selections(SelectionSet::single(Selection::new(
+            BufferOffset::new(fam_start),
+            BufferOffset::new(fam_end),
+        )));
+
+    let tx = format_document(&s, s.pane(first).unwrap()).unwrap();
+    s.commit(Some(first), &tx, None, Timestamp::from_millis(1))
+        .unwrap();
+    let formatted = s.text().to_string();
+    assert!(
+        formatted.contains("\r\n"),
+        "CRLF line endings must be preserved"
+    );
+    assert!(!formatted.replace("\r\n", "").contains('\n'));
+
+    // Caret in deleted trailing spaces lands at the preserved pipe boundary,
+    // NOT at the end of the row.
+    let row0_end = formatted.find("\r\n").unwrap();
+    let next_pipe = formatted[1..row0_end].find('|').unwrap() + 1;
+    let first_caret = s.pane(first).unwrap().selections().primary().head;
+    assert_eq!(first_caret, BufferOffset::new(next_pipe));
+    assert!(first_caret.get() < row0_end);
+
+    // Secondary pane's ZWJ emoji selection keeps exact text & forward direction.
+    let sec_sel = s.pane(second).unwrap().selections().primary();
+    assert!(!sec_sel.is_reversed());
+    let new_fam_start = formatted.find("👨‍👩‍👧").unwrap();
+    assert_eq!(
+        sec_sel.range(),
+        BufferOffset::new(new_fam_start)..BufferOffset::new(new_fam_start + "👨‍👩‍👧".len())
+    );
+
+    // Idempotent and single-step undo.
+    assert!(format_document(&s, s.pane(first).unwrap()).is_none());
+    s.undo(Some(first)).unwrap().unwrap();
+    assert_eq!(s.text().to_string(), source);
+    assert!(!s.can_undo());
+}

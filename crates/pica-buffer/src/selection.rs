@@ -4,10 +4,10 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
-use crate::anchor::transform_offset;
+use crate::anchor::{transform_offset, transform_offset_spans};
 use crate::bias::Bias;
 use crate::coords::BufferOffset;
-use crate::edit::{InputEdit, TextEdit};
+use crate::edit::{EditSpan, InputEdit, TextEdit};
 use crate::error::RangeError;
 use crate::rope::Rope;
 
@@ -85,6 +85,13 @@ impl Selection {
     #[must_use]
     pub fn transform_input_edit(&self, edit: InputEdit) -> Self {
         self.transform_with(|offset, bias| edit.transform_offset(offset, bias))
+    }
+
+    /// Maps the selection through `spans`, with the same rules as
+    /// [`Selection::transform`].
+    #[must_use]
+    pub fn transform_spans(&self, spans: &[EditSpan]) -> Self {
+        self.transform_with(|offset, bias| transform_offset_spans(offset, bias, spans))
     }
 
     /// Applies the selection mapping rules with `map` resolving each offset
@@ -243,6 +250,13 @@ impl SelectionSet {
     #[must_use]
     pub fn transform_input_edit(&self, edit: InputEdit) -> Self {
         self.map(|selection| selection.transform_input_edit(edit))
+    }
+
+    /// Maps every selection through `spans` (see [`Selection::transform_spans`])
+    /// and re-normalises the set.
+    #[must_use]
+    pub fn transform_spans(&self, spans: &[EditSpan]) -> Self {
+        self.map(|selection| selection.transform_spans(spans))
     }
 
     /// Clamps every selection end to `text` and moves it to a character
