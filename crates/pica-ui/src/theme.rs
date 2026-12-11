@@ -686,15 +686,15 @@ impl WorkbenchTheme {
     }
 }
 
-/// Applies Rune's frosted glass backdrop blur, translucent elevation surface,
-/// crisp border, and soft Gaussian shadow to floating overlays (command palette,
-/// quick open, popovers, dialogs).
+/// Applies Rune's native popover material, elevated tonal surface, crisp
+/// hairline border, and soft Gaussian shadow to floating overlays (command
+/// palette, quick open, popovers, dialogs) without attaching a GPU
+/// `backdrop_blur` copy-src slab that downgrades Metal `framebufferOnly`.
 #[must_use]
 pub(crate) fn frosted_surface(element: El, theme: WorkbenchTheme, radius: f32) -> El {
-    let tint = theme.raised.alpha(if theme.dark { 0.95 } else { 0.97 });
+    let tint = theme.raised.alpha(if theme.dark { 0.96 } else { 0.98 });
     element
         .system_material(rune::SystemMaterial::Popover)
-        .backdrop_blur(20.0)
         .fill(tint)
         .radius(radius)
         .border(1.0, theme.rule.alpha(0.85))

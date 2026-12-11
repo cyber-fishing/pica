@@ -206,8 +206,10 @@ pub fn paste_content<S: WindowHost>(state: &mut S, content: &ClipboardContent, t
 
 fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> bool {
     if event.edit_command() == Some('f') {
-        state.window.find.open();
-        tx.focus(crate::find::QUERY_KEY, false);
+        if !tx.key_repeat() {
+            state.window.find.open();
+            tx.focus(crate::find::QUERY_KEY, false);
+        }
         return true;
     }
     if state.active_document().is_none() || tx.text_focused() {
@@ -219,17 +221,37 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
             'a' => state.select_all(),
             'c' => state.copy_clipboard(tx),
             'x' => state.cut_clipboard(tx),
-            's' => state.start_save_active(tx),
+            's' => {
+                if tx.key_repeat() {
+                    true
+                } else {
+                    state.start_save_active(tx)
+                }
+            }
             'z' if event.mods.shift => state.redo(),
             'z' => state.undo(),
             'y' => state.redo(),
             'b' if !event.mods.shift && !event.mods.alt => {
-                state.toggle_inline(InlineFormat::Strong)
+                if tx.key_repeat() {
+                    true
+                } else {
+                    state.toggle_inline(InlineFormat::Strong)
+                }
             }
             'i' if !event.mods.shift && !event.mods.alt => {
-                state.toggle_inline(InlineFormat::Emphasis)
+                if tx.key_repeat() {
+                    true
+                } else {
+                    state.toggle_inline(InlineFormat::Emphasis)
+                }
             }
-            'e' if !event.mods.shift && !event.mods.alt => state.toggle_inline(InlineFormat::Code),
+            'e' if !event.mods.shift && !event.mods.alt => {
+                if tx.key_repeat() {
+                    true
+                } else {
+                    state.toggle_inline(InlineFormat::Code)
+                }
+            }
             // Native paste remains asynchronous and reaches on_paste / on_paste_content.
             'v' => false,
             _ => false,
@@ -264,15 +286,33 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
     if let Some(command) = chord_char {
         let handled = match command {
             'x' if event.mods.shift && !event.mods.alt => {
-                state.toggle_inline(InlineFormat::Strikethrough)
+                if tx.key_repeat() {
+                    true
+                } else {
+                    state.toggle_inline(InlineFormat::Strikethrough)
+                }
             }
             'h' if event.mods.shift && !event.mods.alt => {
-                state.toggle_inline(InlineFormat::Highlight)
+                if tx.key_repeat() {
+                    true
+                } else {
+                    state.toggle_inline(InlineFormat::Highlight)
+                }
             }
-            'k' if event.mods.shift && !event.mods.alt => state.insert_link_template(),
+            'k' if event.mods.shift && !event.mods.alt => {
+                if tx.key_repeat() {
+                    true
+                } else {
+                    state.insert_link_template()
+                }
+            }
             '0'..='6' if event.mods.alt && !event.mods.shift => {
-                let level = (command as u8).saturating_sub(b'0');
-                state.set_heading_level(level)
+                if tx.key_repeat() {
+                    true
+                } else {
+                    let level = (command as u8).saturating_sub(b'0');
+                    state.set_heading_level(level)
+                }
             }
             _ => false,
         };
@@ -289,6 +329,9 @@ fn key_window(state: &mut WindowViewMut<'_>, event: &KeyEvent, tx: &mut Tx) -> b
         && !event.mods.ctrl
         && matches!(&event.key, Key::Text(t) if t.eq_ignore_ascii_case("f"))
     {
+        if tx.key_repeat() {
+            return true;
+        }
         let _ = state.format_document();
         if let Some(flash) = state.window.sub.doc_flash.as_mut() {
             let until = tx.clock() + crate::workbench_host::DOC_FLASH_SECS;
@@ -1472,5 +1515,36 @@ mod tests {
             },
         );
         assert_eq!(rt.state.document_text(doc_id).as_deref(), Some(src));
+    }
+
+    #[test]
+    fn issue_500_key_repeat_does_not_retrigger_one_shot_formatting_toggles() {
+        let (_temp, state) = workspace("hello");
+        let mut rt = runtime(state);
+        let doc_id = rt.state.active_document().unwrap();
+        rt.update(|s, _| {
+            s.select_buffer_range(
+                pica_buffer::BufferOffset::ZERO..pica_buffer::BufferOffset::new(5),
+                false,
+            );
+        });
+        rt.frame(1.0 / 60.0);
+
+        // Initial Cmd/Ctrl+B toggles bold on.
+        press(&mut rt, command('b'));
+        assert_eq!(rt.state.document_text(doc_id).as_deref(), Some("**hello**"));
+
+        // Key-repeat Cmd/Ctrl+B must be ignored rather than flickering bold off.
+        rt.repeat_key(command('b'));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(
+            rt.state.document_text(doc_id).as_deref(),
+            Some("**hello**"),
+            "repeated Cmd/Ctrl+B must not toggle bold back off"
+        );
+
+        // A fresh non-repeat press toggles bold back off normally.
+        press(&mut rt, command('b'));
+        assert_eq!(rt.state.document_text(doc_id).as_deref(), Some("hello"));
     }
 }

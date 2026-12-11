@@ -170,6 +170,7 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         // ticks for seamless, uninterrupted scrolling without ease-in-out hiccups.
         .wheel_glide(true)
         .wheel_curve(rune::WheelCurve::FastStart)
+        .trim_c_heap_at_rest(true)
         .on_ready(move |_window_handle| {
             first_frame_ready.store(true, std::sync::atomic::Ordering::Release);
             if let Some(age) = rune::process_age() {
@@ -392,7 +393,9 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
         .match_key_event(event, Instant::now());
     match chord_match {
         crate::keybindings::ChordMatch::Matched(action_id) => {
-            dispatch_action_id(state, &key, &action_id, tx);
+            if !tx.key_repeat() {
+                dispatch_action_id(state, &key, &action_id, tx);
+            }
             return true;
         }
         crate::keybindings::ChordMatch::PendingPrefix => {
@@ -430,7 +433,9 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                     && w.sub.unsaved_prompt.is_none()
             })
         {
-            dispatch_menu_command(state, &key, MenuCommand::RenameEntry, tx);
+            if !tx.key_repeat() {
+                dispatch_menu_command(state, &key, MenuCommand::RenameEntry, tx);
+            }
             return true;
         }
     }
@@ -462,6 +467,9 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
     {
         match (command, event.mods.shift) {
             ('p', true) | ('k', false) => {
+                if tx.key_repeat() {
+                    return true;
+                }
                 let Some(palette) = state.palette_mut(&key) else {
                     return false;
                 };
@@ -474,23 +482,33 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 return true;
             }
             ('p', false) => {
-                dispatch_command_effect(state, &key, CommandEffect::QuickOpen, tx);
+                if !tx.key_repeat() {
+                    dispatch_command_effect(state, &key, CommandEffect::QuickOpen, tx);
+                }
                 return true;
             }
             (',', false) => {
-                dispatch_command_effect(state, &key, CommandEffect::Settings, tx);
+                if !tx.key_repeat() {
+                    dispatch_command_effect(state, &key, CommandEffect::Settings, tx);
+                }
                 return true;
             }
             ('n', false) => {
-                dispatch_menu_command(state, &key, MenuCommand::NewFile, tx);
+                if !tx.key_repeat() {
+                    dispatch_menu_command(state, &key, MenuCommand::NewFile, tx);
+                }
                 return true;
             }
             ('o', false) => {
-                dispatch_menu_command(state, &key, MenuCommand::OpenFolder, tx);
+                if !tx.key_repeat() {
+                    dispatch_menu_command(state, &key, MenuCommand::OpenFolder, tx);
+                }
                 return true;
             }
             ('o', true) => {
-                dispatch_menu_command(state, &key, MenuCommand::OpenFile, tx);
+                if !tx.key_repeat() {
+                    dispatch_menu_command(state, &key, MenuCommand::OpenFile, tx);
+                }
                 return true;
             }
             ('s', false) => {
@@ -501,24 +519,34 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                         && !w.sub.export_panel.is_open()
                         && !w.sub.files_panel.has_active_dialog()
                 }) {
-                    dispatch_menu_command(state, &key, MenuCommand::Save, tx);
+                    if !tx.key_repeat() {
+                        dispatch_menu_command(state, &key, MenuCommand::Save, tx);
+                    }
                     return true;
                 }
             }
             ('s', true) => {
-                dispatch_menu_command(state, &key, MenuCommand::SaveAs, tx);
+                if !tx.key_repeat() {
+                    dispatch_menu_command(state, &key, MenuCommand::SaveAs, tx);
+                }
                 return true;
             }
             ('w', false) => {
-                dispatch_menu_command(state, &key, MenuCommand::CloseTab, tx);
+                if !tx.key_repeat() {
+                    dispatch_menu_command(state, &key, MenuCommand::CloseTab, tx);
+                }
                 return true;
             }
             ('w', true) => {
-                dispatch_menu_command(state, &key, MenuCommand::ClosePane, tx);
+                if !tx.key_repeat() {
+                    dispatch_menu_command(state, &key, MenuCommand::ClosePane, tx);
+                }
                 return true;
             }
             ('q', false) => {
-                dispatch_menu_command(state, &key, MenuCommand::Quit, tx);
+                if !tx.key_repeat() {
+                    dispatch_menu_command(state, &key, MenuCommand::Quit, tx);
+                }
                 return true;
             }
             ('f', false) => {
@@ -530,24 +558,34 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                         crate::workbench_host::ActiveSurface::Pdf(_)
                     )
                 }) {
-                    dispatch_command_effect(state, &key, CommandEffect::Find, tx);
+                    if !tx.key_repeat() {
+                        dispatch_command_effect(state, &key, CommandEffect::Find, tx);
+                    }
                     return true;
                 }
             }
             ('b', true) => {
-                dispatch_command_effect(state, &key, CommandEffect::ToggleSidebar, tx);
+                if !tx.key_repeat() {
+                    dispatch_command_effect(state, &key, CommandEffect::ToggleSidebar, tx);
+                }
                 return true;
             }
             ('n', true) => {
-                dispatch_command_effect(state, &key, CommandEffect::ToggleNotifications, tx);
+                if !tx.key_repeat() {
+                    dispatch_command_effect(state, &key, CommandEffect::ToggleNotifications, tx);
+                }
                 return true;
             }
             ('t', true) => {
-                dispatch_command_effect(state, &key, CommandEffect::ReopenClosedTab, tx);
+                if !tx.key_repeat() {
+                    dispatch_command_effect(state, &key, CommandEffect::ReopenClosedTab, tx);
+                }
                 return true;
             }
             ('\\', false) => {
-                dispatch_command_effect(state, &key, CommandEffect::SplitRight, tx);
+                if !tx.key_repeat() {
+                    dispatch_command_effect(state, &key, CommandEffect::SplitRight, tx);
+                }
                 return true;
             }
             ('[', false) => {
@@ -575,7 +613,9 @@ fn command_key_capture(state: &mut WorkbenchState, event: &KeyEvent, tx: &mut Tx
                 return true;
             }
             ('0', false) => {
-                dispatch_menu_command(state, &key, MenuCommand::ZoomReset, tx);
+                if !tx.key_repeat() {
+                    dispatch_menu_command(state, &key, MenuCommand::ZoomReset, tx);
+                }
                 return true;
             }
             (d @ '1'..='9', false) => {

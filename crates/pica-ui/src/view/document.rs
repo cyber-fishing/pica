@@ -1883,6 +1883,15 @@ pub(super) fn virtualized_document(
                             .copied_code_block
                             .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == index);
                     let is_read_only = policy.is_read_only();
+                    let (prev_is_first, prev_mb) =
+                        shared_for_build.sheet.preceding_block_margin_bottom(
+                            doc.syntax(),
+                            doc.text(),
+                            index,
+                            policy,
+                            shared_for_build.frontmatter_card_shown,
+                            shared_for_build.typography.paragraph_spacing.max(0.0),
+                        );
                     let width_bucket = (shared_for_build.avail_width / 16.0).round() as i32;
                     let memo_id = format!("{pfx_build}mblk-{}-{index}", document_key(id));
                     let memo_ver = (
@@ -1915,7 +1924,12 @@ pub(super) fn virtualized_document(
                             shared_for_build.agent_sig,
                             shared_for_build.inline_review_gen,
                         )),
-                        (scale.to_bits(), width_bucket),
+                        (
+                            scale.to_bits(),
+                            width_bucket,
+                            prev_is_first,
+                            prev_mb.to_bits(),
+                        ),
                     );
                     memo(&memo_id, memo_ver, build_row)
                 },
@@ -1975,7 +1989,13 @@ pub(super) fn semantic_document(
     if ctx.frontmatter_card_shown
         && let Some(card) = build_frontmatter_card(document, theme)
     {
-        blocks = blocks.child(card);
+        blocks = blocks.child(
+            col()
+                .key(format!("{key_prefix}document-frontmatter-card"))
+                .w_full()
+                .pb(shared.typography.paragraph_spacing.max(0.0))
+                .child(card),
+        );
     }
 
     let doc_end = document.text().end();
@@ -2105,6 +2125,14 @@ pub(super) fn semantic_document(
                     .copied_code_block
                     .is_some_and(|(doc_id, blk, _)| doc_id == id && blk == block.index);
             let is_read_only = snapshot.policy.is_read_only();
+            let (prev_is_first, prev_mb) = shared.sheet.preceding_block_margin_bottom(
+                document.syntax(),
+                document.text(),
+                block.index,
+                snapshot.policy,
+                shared.frontmatter_card_shown,
+                shared.typography.paragraph_spacing.max(0.0),
+            );
             let width_bucket = (shared.avail_width / 16.0).round() as i32;
             let memo_id = format!("{key_prefix}{}", block_key(id, block.index));
             let memo_ver = (
@@ -2125,7 +2153,12 @@ pub(super) fn semantic_document(
                 diag_count,
                 has_find_overlap.then_some(shared.find_sig),
                 has_agent_overlap.then_some((shared.agent_sig, shared.inline_review_gen)),
-                (scale.to_bits(), width_bucket),
+                (
+                    scale.to_bits(),
+                    width_bucket,
+                    prev_is_first,
+                    prev_mb.to_bits(),
+                ),
             );
             let cur_prev = prev_buf_end;
             memo(&memo_id, memo_ver, || {

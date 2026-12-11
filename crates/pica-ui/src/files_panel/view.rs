@@ -361,7 +361,7 @@ pub(super) fn build_workspace_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>
     hooks: &PanelHooks<S, E, A>,
 ) -> El {
     let theme = config.theme;
-    let frosted_fill = theme.raised.alpha(if theme.dark { 0.90 } else { 0.94 });
+    let menu_fill = theme.raised;
     let ed_trig = hooks.edit.clone();
     let trigger = IconButton::new(&ICON_ELLIPSIS)
         .variant(IconButtonVariant::GhostMuted)
@@ -383,8 +383,7 @@ pub(super) fn build_workspace_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>
         .open(panel.workspace_menu_open)
         .placement(Placement::BottomEnd)
         .min_width(210.0)
-        .backdrop_blur(14.0)
-        .surface_fill(frosted_fill)
+        .surface_fill(menu_fill)
         .on_close(move |s: &mut S| ed_close(s).0.workspace_menu_open = false);
 
     menu = append_create_items(menu, None, hooks);
@@ -1415,7 +1414,7 @@ pub(super) fn build_context_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     hooks: &PanelHooks<S, E, A>,
 ) -> El {
     let theme = config.theme;
-    let frosted_fill = theme.raised.alpha(if theme.dark { 0.90 } else { 0.94 });
+    let menu_fill = theme.raised;
     let ctx = panel.context_menu.clone();
     let point = ctx.as_ref().map(|m| m.point);
     let directory = ctx.as_ref().and_then(|m| m.directory.clone());
@@ -1424,8 +1423,7 @@ pub(super) fn build_context_menu<S: 'static, E: EditHook<S>, A: ActionHook<S>>(
     let mut menu = context_menu(FILES_CONTEXT_MENU_KEY, trigger, point)
         .label(tr("panels.files"))
         .min_width(220.0)
-        .backdrop_blur(14.0)
-        .surface_fill(frosted_fill)
+        .surface_fill(menu_fill)
         .on_close(move |s: &mut S| ed_close(s).0.context_menu = None);
 
     menu = append_create_items(menu, directory.clone(), hooks);

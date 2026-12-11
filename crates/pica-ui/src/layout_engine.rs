@@ -26,6 +26,7 @@
 //!    and `pointer.rs` all consume the same resolved sizes so inline math boxes,
 //!    table cells, hit-testing, and carets stay strictly aligned.
 
+use pica_buffer::TextSource;
 use pica_editor::LeafKind;
 use pica_markdown::{CustomBlockRule, CustomInlineRule, CustomSyntaxRuleSet};
 use pica_settings::{
@@ -265,9 +266,22 @@ pub(crate) struct ResolvedBlockBox {
 
 impl ResolvedBlockBox {
     /// Effective top margin respecting first-block-in-document collapse.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn effective_margin_top(self, is_first: bool) -> f32 {
         if is_first { 0.0 } else { self.margin_top }
+    }
+
+    /// Effective top padding after CSS-style vertical margin collapsing against
+    /// the preceding sibling block's bottom margin:
+    /// `prev_margin_bottom + collapsed_margin_top == max(prev_margin_bottom, self.margin_top)`.
+    #[must_use]
+    pub(crate) fn collapsed_margin_top(self, is_first: bool, prev_margin_bottom: f32) -> f32 {
+        if is_first {
+            0.0
+        } else {
+            (self.margin_top - prev_margin_bottom.max(0.0)).max(0.0)
+        }
     }
 
     /// Minimum outer height of a single-line instance of this block (used by
@@ -867,6 +881,161 @@ impl DocumentStyleSheet {
             + self.paragraph.padding_y * 2.0)
             .max(36.0)
     }
+
+    /// Effective bottom margin emitted by top-level block `block_index` in
+    /// rendered (`LiveWysiwyg` / `Reading`) mode, mirroring `render_semantic_block`
+    /// in O(1) without building the block's element tree.
+    #[must_use]
+    pub(crate) fn effective_top_level_margin_bottom(
+        &self,
+        syntax: &pica_markdown::SyntaxTree,
+        text: &pica_buffer::Rope,
+        block_index: usize,
+        policy: pica_editor::ProjectionPolicy,
+        frontmatter_card_shown: bool,
+    ) -> f32 {
+        use pica_markdown::SyntaxKind;
+        if !policy.is_rendered() {
+            return 0.0;
+        }
+        let Some(kind) = syntax.top_level_kind(block_index) else {
+            return 0.0;
+        };
+        match kind {
+            SyntaxKind::BlankLines => 0.0,
+            SyntaxKind::Frontmatter => {
+                if frontmatter_card_shown {
+                    0.0
+                } else {
+                    self.code_block.margin_bottom
+                }
+            }
+            SyntaxKind::Heading => {
+                let level = heading_level_for_block(syntax, text, block_index);
+                self.heading(level).margin_bottom
+            }
+            SyntaxKind::FencedCodeBlock | SyntaxKind::IndentedCodeBlock | SyntaxKind::HtmlBlock => {
+                self.code_block.margin_bottom
+            }
+            SyntaxKind::Table => self.table.margin_bottom,
+            SyntaxKind::MathBlock => self.math_block.margin_bottom,
+            SyntaxKind::ThematicBreak => self.thematic_break.margin_bottom,
+            SyntaxKind::Callout => self.callout.margin_bottom,
+            SyntaxKind::BlockQuote => {
+                if block_looks_like_callout(syntax, text, block_index) {
+                    self.callout.margin_bottom
+                } else {
+                    self.quote.margin_bottom
+                }
+            }
+            SyntaxKind::Paragraph => {
+                let plain_live_paragraph = !policy.is_read_only()
+                    && !self.paragraph_margin_bottom_explicit
+                    && self.paragraph.background.is_none()
+                    && self.paragraph.border_left == 0.0;
+                if plain_live_paragraph {
+                    0.0
+                } else {
+                    self.paragraph.margin_bottom
+                }
+            }
+            _ => self.paragraph.margin_bottom,
+        }
+    }
+
+    /// Returns `(is_first_visible, prev_margin_bottom)` for CSS-style vertical
+    /// margin collapsing before `block_index`. Skips a single-newline Markdown
+    /// `BlankLines` separator so both `LiveWysiwyg` and `Reading` collapse
+    /// `prev.margin_bottom` with `next.margin_top` identically across standard
+    /// and `virtual_rows` document pipelines, while preserving intentional
+    /// multi-blank-line breaks (`>= 2` newlines).
+    #[must_use]
+    pub(crate) fn preceding_block_margin_bottom(
+        &self,
+        syntax: &pica_markdown::SyntaxTree,
+        text: &pica_buffer::Rope,
+        block_index: usize,
+        policy: pica_editor::ProjectionPolicy,
+        frontmatter_card_shown: bool,
+        frontmatter_gap: f32,
+    ) -> (bool, f32) {
+        use pica_markdown::SyntaxKind;
+        if !policy.is_rendered() || block_index == 0 {
+            return (block_index == 0, 0.0);
+        }
+        let mut prev = block_index - 1;
+        if syntax.top_level_kind(prev) == Some(SyntaxKind::BlankLines) {
+            let newlines = syntax.top_level_range(prev).map_or(0, |r| {
+                text.slice(r)
+                    .as_bytes()
+                    .iter()
+                    .filter(|&&b| b == b'\n')
+                    .count()
+            });
+            if newlines > 1 {
+                return (false, 0.0);
+            }
+            if prev == 0 {
+                return (true, 0.0);
+            }
+            prev -= 1;
+        }
+        if syntax.top_level_kind(prev) == Some(SyntaxKind::Frontmatter) && frontmatter_card_shown {
+            return (false, frontmatter_gap.max(0.0));
+        }
+        let mb = self.effective_top_level_margin_bottom(
+            syntax,
+            text,
+            prev,
+            policy,
+            frontmatter_card_shown,
+        );
+        (false, mb)
+    }
+}
+
+fn heading_level_for_block(
+    syntax: &pica_markdown::SyntaxTree,
+    text: &pica_buffer::Rope,
+    block_index: usize,
+) -> u8 {
+    let Some(range) = syntax.top_level_range(block_index) else {
+        return 1;
+    };
+    let raw = text.slice(range);
+    let trimmed = raw.trim_start_matches(' ');
+    let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        return hashes as u8;
+    }
+    // Setext heading: inspect final non-empty line for `=` (H1) vs `-` (H2).
+    if let Some(last) = raw.lines().rev().find(|l| !l.trim().is_empty()) {
+        let first = last.trim_start().as_bytes().first().copied();
+        if first == Some(b'-') {
+            return 2;
+        }
+    }
+    1
+}
+
+fn block_looks_like_callout(
+    syntax: &pica_markdown::SyntaxTree,
+    text: &pica_buffer::Rope,
+    block_index: usize,
+) -> bool {
+    let Some(range) = syntax.top_level_range(block_index) else {
+        return false;
+    };
+    let raw = text.slice(range);
+    let Some(first_line) = raw.lines().next() else {
+        return false;
+    };
+    let after_gt = first_line
+        .trim_start()
+        .strip_prefix('>')
+        .map(str::trim_start)
+        .unwrap_or("");
+    after_gt.starts_with("[!")
 }
 
 struct InlineDefaults {
@@ -1187,5 +1356,75 @@ mod tests {
         assert!(block_box.padding_y >= 10.0);
         assert!(block_box.top_bar);
         assert!(block_box.accent_bar_color.is_some());
+    }
+
+    #[test]
+    fn css_margin_collapsing_eliminates_double_block_gaps() {
+        let theme = WorkbenchTheme::new(true);
+        let typo = TypographySettings::default();
+        let sheet = DocumentStyleSheet::resolve(theme, &typo, &SyntaxStylesSettings::default());
+        let src = "# Heading 1\n\n## Heading 2\n\n> A quote\n\n```rust\nlet x = 1;\n```\n\n\n### After double blank\n";
+        let rope = pica_buffer::Rope::from(src);
+        let syntax = pica_markdown::SyntaxTree::parse(&rope, pica_markdown::DialectFlags::pica());
+
+        let mut heading2_idx = None;
+        let mut code_idx = None;
+        let mut heading3_idx = None;
+        for i in 0..syntax.top_level_count() {
+            let kind = syntax.top_level_kind(i);
+            if kind == Some(pica_markdown::SyntaxKind::Heading) && i > 0 && heading2_idx.is_none() {
+                heading2_idx = Some(i);
+            } else if kind == Some(pica_markdown::SyntaxKind::FencedCodeBlock) {
+                code_idx = Some(i);
+            } else if kind == Some(pica_markdown::SyntaxKind::Heading) && heading2_idx.is_some() {
+                heading3_idx = Some(i);
+            }
+        }
+        let h2_idx = heading2_idx.expect("H2 block");
+        let c_idx = code_idx.expect("code block");
+        let h3_idx = heading3_idx.expect("H3 block");
+
+        // Block 0 collapses margin_top to 0.
+        assert_eq!(sheet.h1.collapsed_margin_top(true, 0.0), 0.0);
+
+        // H1 -> (single blank) -> H2: prev_mb + collapsed_mt == max(h1.mb, h2.mt) < h1.mb + h2.mt.
+        for policy in [
+            pica_editor::ProjectionPolicy::LiveWysiwyg,
+            pica_editor::ProjectionPolicy::Reading,
+        ] {
+            let (first, prev_mb) =
+                sheet.preceding_block_margin_bottom(&syntax, &rope, h2_idx, policy, false, 0.0);
+            assert!(!first);
+            assert!((prev_mb - sheet.h1.margin_bottom).abs() < 0.01);
+            let mt = sheet.h2.collapsed_margin_top(first, prev_mb);
+            let combined = prev_mb + mt;
+            let expected = sheet.h1.margin_bottom.max(sheet.h2.margin_top);
+            assert!(
+                (combined - expected).abs() < 0.01,
+                "H1->H2 collapsed gap must equal max(mb, mt)={expected}, got {combined}"
+            );
+            assert!(combined < sheet.h1.margin_bottom + sheet.h2.margin_top);
+
+            // Quote -> (single blank) -> CodeBlock collapses cleanly.
+            let (c_first, q_mb) =
+                sheet.preceding_block_margin_bottom(&syntax, &rope, c_idx, policy, false, 0.0);
+            assert!(!c_first);
+            assert!((q_mb - sheet.quote.margin_bottom).abs() < 0.01);
+            let c_mt = sheet.code_block.collapsed_margin_top(c_first, q_mb);
+            assert!(
+                ((q_mb + c_mt) - sheet.quote.margin_bottom.max(sheet.code_block.margin_top)).abs()
+                    < 0.01
+            );
+
+            // Double blank line (\n\n\n) before H3 does NOT collapse against code block's mb.
+            let (h3_first, before_h3_mb) =
+                sheet.preceding_block_margin_bottom(&syntax, &rope, h3_idx, policy, false, 0.0);
+            assert!(!h3_first);
+            assert_eq!(before_h3_mb, 0.0);
+            assert_eq!(
+                sheet.h3.collapsed_margin_top(h3_first, before_h3_mb),
+                sheet.h3.margin_top
+            );
+        }
     }
 }

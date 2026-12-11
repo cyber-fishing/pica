@@ -470,7 +470,6 @@ pub(crate) fn view<S: 'static>(
     let mut body = col()
         .w_full()
         .gap(12.0)
-        .backdrop_blur(14.0)
         .child(summary_row)
         .child(virtual_list);
 

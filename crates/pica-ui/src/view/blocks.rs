@@ -1166,8 +1166,16 @@ pub(super) fn render_semantic_block(
             == Some(pica_markdown::SyntaxKind::Paragraph)
         && ctx.sheet.paragraph.background.is_none()
         && ctx.sheet.paragraph.border_left == 0.0;
+    let (is_first_visible, prev_mb) = ctx.sheet.preceding_block_margin_bottom(
+        ctx.document.syntax(),
+        ctx.document.text(),
+        block.index,
+        ctx.policy,
+        ctx.frontmatter_card_shown,
+        ctx.typography.paragraph_spacing.max(0.0),
+    );
     let mt = if is_live && !collapsed_blank_only && !all_blank_leaves {
-        outer_box.effective_margin_top(block.index == 0)
+        outer_box.collapsed_margin_top(is_first_visible, prev_mb)
     } else {
         0.0
     };

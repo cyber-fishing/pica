@@ -266,6 +266,7 @@ pub fn horizontal_target(
         Motion::WordRight => {
             let mut at = head;
             loop {
+                at = skip_ascii_spaces_right(text, at);
                 let next = text.next_word_boundary(at);
                 if next == at || word_chars_between(text, at, next) {
                     break out_of_fold(map, next, Direction::Right);
@@ -276,6 +277,7 @@ pub fn horizontal_target(
         Motion::WordLeft => {
             let mut at = head;
             loop {
+                at = skip_ascii_spaces_left(text, at);
                 let previous = text.prev_word_boundary(at);
                 if previous == at || word_chars_between(text, previous, at) {
                     break out_of_fold(map, previous, Direction::Left);
@@ -310,6 +312,54 @@ fn out_of_fold(map: &impl FoldSource, offset: BufferOffset, direction: Direction
         },
         _ => offset,
     }
+}
+
+/// Skips a contiguous run of ASCII spaces/tabs forward from `at` in O(run)
+/// without expanding UAX #29 word-boundary context windows over long whitespace runs.
+fn skip_ascii_spaces_right(text: &Rope, mut at: BufferOffset) -> BufferOffset {
+    const CHUNK: usize = 512;
+    let end = text.end();
+    at = text.clip_offset(at, Bias::Left);
+    while at < end {
+        let slice_end = text.clip_offset((at + CHUNK).min(end), Bias::Right);
+        if slice_end <= at {
+            break;
+        }
+        let slice = text.slice(at..slice_end);
+        let bytes = slice.as_bytes();
+        let mut n = 0;
+        while n < bytes.len() && matches!(bytes[n], b' ' | b'\t') {
+            n += 1;
+        }
+        at += n;
+        if n < bytes.len() {
+            break;
+        }
+    }
+    at
+}
+
+/// Skips a contiguous run of ASCII spaces/tabs backward from `at` in O(run).
+fn skip_ascii_spaces_left(text: &Rope, mut at: BufferOffset) -> BufferOffset {
+    const CHUNK: usize = 512;
+    at = text.clip_offset(at, Bias::Right);
+    while at > BufferOffset::ZERO {
+        let slice_start = text.clip_offset(at.saturating_sub(CHUNK), Bias::Left);
+        if slice_start >= at {
+            break;
+        }
+        let slice = text.slice(slice_start..at);
+        let bytes = slice.as_bytes();
+        let mut n = 0;
+        while n < bytes.len() && matches!(bytes[bytes.len() - 1 - n], b' ' | b'\t') {
+            n += 1;
+        }
+        at = at.saturating_sub(n);
+        if n < bytes.len() {
+            break;
+        }
+    }
+    at
 }
 
 /// Whether `from..to` contains an alphanumeric character. Bounded so a long
@@ -4979,6 +5029,65 @@ mod tests {
         assert!(
             back_steps >= 2,
             "expected multi-row upward traversal, got {back_steps}"
+        );
+    }
+
+    #[test]
+    fn issue_500_word_motion_skips_ten_thousand_ascii_spaces_in_milliseconds() {
+        let spaces = " ".repeat(10_000);
+        let ascii_src = format!("alpha{spaces}beta");
+        let (doc, _) = session(&ascii_src);
+        let rope = doc.text();
+        let folds = raw_map(&doc);
+
+        let started = std::time::Instant::now();
+        let right = horizontal_target(rope, &folds, BufferOffset::new(5), Motion::WordRight)
+            .expect("WordRight target");
+        let left = horizontal_target(
+            rope,
+            &folds,
+            BufferOffset::new(5 + 10_000),
+            Motion::WordLeft,
+        )
+        .expect("WordLeft target");
+        let elapsed = started.elapsed();
+
+        assert_eq!(right.get(), ascii_src.len());
+        assert_eq!(left.get(), 0);
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "WordRight/WordLeft over 10,000 ASCII spaces took {elapsed:?}"
+        );
+
+        // Verify UTF-8 multi-byte CJK boundaries remain exact across a long space run.
+        let cjk_src = format!("中文{spaces}测试");
+        let (cjk_doc, _) = session(&cjk_src);
+        let cjk_rope = cjk_doc.text();
+        let cjk_folds = raw_map(&cjk_doc);
+        let mid = "中文".len();
+        let cjk_right = horizontal_target(
+            cjk_rope,
+            &cjk_folds,
+            BufferOffset::new(mid),
+            Motion::WordRight,
+        )
+        .expect("CJK WordRight");
+        assert!(
+            cjk_right.get() > mid + 10_000,
+            "WordRight across spaces must advance into following CJK word, got {}",
+            cjk_right.get()
+        );
+        let cjk_left = horizontal_target(
+            cjk_rope,
+            &cjk_folds,
+            BufferOffset::new(mid + 10_000),
+            Motion::WordLeft,
+        )
+        .expect("CJK WordLeft");
+        assert!(
+            cjk_left.get() < mid,
+            "WordLeft across spaces must step into preceding CJK word, got {}",
+            cjk_left.get()
         );
     }
 }

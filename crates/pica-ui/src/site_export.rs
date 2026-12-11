@@ -921,7 +921,7 @@ pub(crate) fn view<S: 'static>(
         SiteExportPhase::Idle | SiteExportPhase::PickingOutput => {}
         SiteExportPhase::Previewing => {
             let cancel_lens = lens.clone();
-            let body = col().w_full().gap(10.0).backdrop_blur(14.0).child(
+            let body = col().w_full().gap(10.0).child(
                 Progress::new(None)
                     .label(i18n::tr("site_export.checking"))
                     .build(&kit),
@@ -951,11 +951,7 @@ pub(crate) fn view<S: 'static>(
             if let Some(detail) = detail {
                 bar = bar.show_value().value_text(detail);
             }
-            let body = col()
-                .w_full()
-                .gap(10.0)
-                .backdrop_blur(14.0)
-                .child(bar.build(&kit));
+            let body = col().w_full().gap(10.0).child(bar.build(&kit));
             let footer = Button::new(i18n::tr("site_visibility.cancel"))
                 .variant(ButtonVariant::Neutral)
                 .control_size(ControlSize::Regular)
@@ -986,7 +982,6 @@ pub(crate) fn view<S: 'static>(
             let mut body = col()
                 .w_full()
                 .gap(10.0)
-                .backdrop_blur(14.0)
                 .child(
                     text(summary)
                         .font(theme.ui)
@@ -1036,7 +1031,7 @@ pub(crate) fn view<S: 'static>(
         }
         SiteExportPhase::Failed(message) => {
             let close_lens = lens.clone();
-            let body = col().w_full().gap(10.0).backdrop_blur(14.0).child(
+            let body = col().w_full().gap(10.0).child(
                 text(message.clone())
                     .font(theme.detail)
                     .color(theme.error)
@@ -1146,7 +1141,6 @@ fn render_confirm_dialog<S: 'static>(
             stick_bottom: false,
         })
         .gap(10.0)
-        .backdrop_blur(14.0)
         .child(
             text(summary)
                 .font(theme.ui)

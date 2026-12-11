@@ -5336,3 +5336,77 @@ fn audit_full_markdown_syntax_kitchen_sink_light_dark_narrow_and_three_projectio
         audit_runtime(&rt).assert_clean(&format!("{label}-raw"));
     }
 }
+
+#[test]
+fn issue_500_css_margin_collapse_matches_standard_and_virtual_paths_and_zero_backdrop_blur() {
+    let prefix = concat!(
+        "# Heading One\n\n",
+        "## Heading Two\n\n",
+        "> A block quote for margin collapse verification.\n\n",
+        "```rust\nlet x = 42;\n```\n\n",
+        "Closing paragraph.\n",
+    );
+    let mut long_doc = String::from(prefix);
+    for i in 0..75 {
+        long_doc.push_str(&format!("\nVirtual padding paragraph {i}.\n"));
+    }
+
+    let measure_reading_gaps = |src: &str, name: &str| -> (f32, f32, usize) {
+        let (_tmp, state) = make_audit_workspace(&[(name, src)], name, |_| {});
+        let mut rt = boot_strict(state, (1180.0, 820.0), true);
+        rt.update(|s, _| {
+            let _ = s.set_projection(pica_editor::ProjectionPolicy::Reading);
+        });
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        audit_runtime(&rt).assert_clean(name);
+
+        let elems = rt.elements();
+        let blur_count = elems.iter().filter(|e| e.backdrop_blur > 0.0).count();
+        let rect_of = |key: &str| -> [f32; 4] {
+            elems
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("missing element {key} in {name}"))
+                .rect
+        };
+        let h1 = rect_of("leaf-b0-0");
+        let h2 = rect_of("leaf-b2-0");
+        let quote = rect_of("leaf-b4-0");
+        let code = rect_of("leaf-b6-0");
+        let h1_to_h2 = h2[1] - (h1[1] + h1[3]);
+        let quote_to_code = code[1] - (quote[1] + quote[3]);
+        (h1_to_h2, quote_to_code, blur_count)
+    };
+
+    let (std_h1_h2, std_q_c, std_blurs) = measure_reading_gaps(prefix, "short.md");
+    let (virt_h1_h2, virt_q_c, virt_blurs) = measure_reading_gaps(&long_doc, "long.md");
+
+    assert_eq!(
+        std_blurs, 0,
+        "standard workbench scene must carry zero persistent backdrop_blur surfaces"
+    );
+    assert_eq!(
+        virt_blurs, 0,
+        "virtualized workbench scene must carry zero persistent backdrop_blur surfaces"
+    );
+    assert!(
+        (std_h1_h2 - virt_h1_h2).abs() <= 0.5,
+        "H1->H2 collapsed spacing must match across standard ({std_h1_h2}) and virtual ({virt_h1_h2}) paths"
+    );
+    assert!(
+        (std_q_c - virt_q_c).abs() <= 0.5,
+        "Quote->Code collapsed spacing must match across standard ({std_q_c}) and virtual ({virt_q_c}) paths"
+    );
+
+    let sheet = crate::layout_engine::DocumentStyleSheet::resolve(
+        crate::theme::WorkbenchTheme::new(true),
+        &pica_settings::TypographySettings::default(),
+        &pica_settings::SyntaxStylesSettings::default(),
+    );
+    assert!(
+        std_h1_h2 < sheet.h1.margin_bottom + sheet.h2.margin_top - 1.0,
+        "H1->H2 gap ({std_h1_h2}) must be collapsed below uncollapsed sum ({})",
+        sheet.h1.margin_bottom + sheet.h2.margin_top
+    );
+}
