@@ -108,10 +108,22 @@ impl Materializer {
         embedding: Embedding,
         budget: Budget,
     ) -> Result<Self, ExportError> {
-        let base = canonical_directory(document_dir, "document directory")?;
+        Self::temporary_in_workspace(document_dir, document_dir, asset_root, embedding, budget)
+    }
+
+    /// Task-private copies under `asset_root`; relative targets start at
+    /// `document_dir` and must resolve inside `resource_root`.
+    pub(crate) fn temporary_in_workspace(
+        document_dir: &Path,
+        resource_root: &Path,
+        asset_root: &Path,
+        embedding: Embedding,
+        budget: Budget,
+    ) -> Result<Self, ExportError> {
+        let (base, root) = canonical_workspace_dirs(document_dir, resource_root)?;
         Ok(Self {
-            root: base.clone(),
             base,
+            root,
             generated: Some(asset_root.to_path_buf()),
             planned_generated: HashMap::new(),
             store: Store::Temporary {

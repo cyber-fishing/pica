@@ -200,6 +200,8 @@ impl Build<'_> {
                 deny: Some(Arc::new(move |relative| hidden.is_hidden(relative))),
                 shared_assets: Some(shared_assets),
                 custom_syntax: None,
+                workspace_glossary: &[],
+                glossary_mode: crate::ast::GlossaryExportMode::default(),
             },
             self.budget,
             self.writer.as_ref().map(|writer| writer.directory),

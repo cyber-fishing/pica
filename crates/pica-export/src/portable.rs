@@ -29,7 +29,10 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use crate::assets::ExportTheme;
-use crate::ast::{AstOptions, ImagePolicy, MermaidPolicy, PandocDocument, to_pandoc};
+use crate::ast::{
+    AstOptions, GlossaryExportMode, ImagePolicy, MermaidPolicy, PandocDocument,
+    to_pandoc_with_glossary,
+};
 use crate::budget::Budget;
 use crate::environment::ExportEnvironment;
 use crate::error::ExportError;
@@ -342,6 +345,10 @@ pub(crate) struct PortableInput<'a> {
     pub shared_assets: Option<&'a SharedAssets>,
     /// Optional custom syntax rules to degrade before AST generation.
     pub custom_syntax: Option<&'a pica_markdown::CustomSyntaxRuleSet>,
+    /// Optional workspace/global glossary entries merged with document definitions.
+    pub workspace_glossary: &'a [pica_markdown::GlossaryEntry],
+    /// How glossary references are rendered in the exported AST.
+    pub glossary_mode: GlossaryExportMode,
 }
 
 /// The AST of a portable export with its resources already in the stage.
@@ -403,14 +410,16 @@ pub(crate) fn prepare_portable(
     } else {
         MermaidPolicy::Code
     };
-    let mut document = to_pandoc(
+    let mut document = to_pandoc_with_glossary(
         tree,
         source,
         &AstOptions {
             mermaid,
             images: ImagePolicy::WorkspaceRelative,
+            glossary_mode: input.glossary_mode,
             ..AstOptions::default()
         },
+        input.workspace_glossary,
     );
     let store =
         PortableStore::new(stage, budget, input.asset_prefix).with_shared(input.shared_assets);
@@ -505,6 +514,8 @@ impl ExportJob {
                 deny: None,
                 shared_assets: None,
                 custom_syntax: Some(&self.custom_syntax),
+                workspace_glossary: &[],
+                glossary_mode: GlossaryExportMode::default(),
             },
             budget,
             Some(stage.path()),

@@ -23,8 +23,8 @@ pub use doc::{
     DocAction, DocArgs, MetadataAction, MetadataArgs, RangeArgs, SectionOpArg, TextPayloadArgs,
 };
 pub use export::{
-    DryRunJsonArgs, ExportArgs, ExportSiteArgs, GlossaryModeArg, PublishSiteArgs, SiteBuildArgs,
-    SiteTheme, TargetFormat,
+    DryRunJsonArgs, ExportArgs, ExportSiteArgs, GlossaryModeArg, LinkPolicyArg, PublishSiteArgs,
+    SiteBuildArgs, SiteTheme, TargetFormat,
 };
 pub use workspace::{
     BackupAction, BackupArgs, CheckArgs, CleanArgs, ConflictPolicyArg, FormatArgs, MediaAction,
@@ -73,8 +73,8 @@ pub enum Command {
     Check(CheckArgs),
     /// Format Markdown with the same CST rules as the desktop editor.
     Format(FormatArgs),
-    /// Export a Markdown file through the Pandoc JSON AST, using the Pandoc and
-    /// Typst installed with Pica (no other copy is ever used).
+    /// Export one or many Markdown notes (single-file or batch mode) through Pica's
+    /// lossless CST and bundled Pandoc/Typst runtime.
     Export(ExportArgs),
     /// Export a workspace as a static website, using the Pandoc installed with
     /// Pica (see `--help` for the output folder rules).

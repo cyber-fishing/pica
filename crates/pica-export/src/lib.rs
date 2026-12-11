@@ -9,6 +9,7 @@
 
 mod assets;
 mod ast;
+pub mod batch;
 mod budget;
 mod emoji;
 mod environment;
@@ -34,6 +35,15 @@ pub use assets::{
 pub use ast::{
     AstOptions, GlossaryExportMode, ImagePolicy, MermaidPolicy, PandocDocument, RawHtmlPolicy,
     to_pandoc, to_pandoc_with_custom_syntax, to_pandoc_with_glossary,
+};
+pub use batch::{
+    BATCH_MANIFEST_FILE, BATCH_MANIFEST_VERSION, BatchExportItem, BatchExportPlan,
+    BatchExportProgress, BatchExportReport, BatchExportRequest, BatchExportSummary,
+    BatchItemStatus, BatchManifest, BatchMediaLayout, BatchOutputLayout, BatchOutputMode,
+    BatchRuntimeCheck, BatchStage, BatchTargetFormat, BatchVisibilityFilter, BatchWarning,
+    BatchWarningKind, FailurePolicy, FlatCollisionPolicy, LinkPolicy, ManifestEntry,
+    SinglePlanRequest, default_batch_jobs, load_workspace_custom_syntax, plan_batch_export,
+    plan_single_export, run_batch_export,
 };
 pub use emoji::{contains_emoji, contains_emoji_chunks};
 pub use environment::{BundledEnvironment, ExportEnvironment, require_ready};

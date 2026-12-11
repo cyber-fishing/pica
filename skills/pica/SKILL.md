@@ -16,7 +16,7 @@ Use the `pica` CLI as the single interface for reading, searching, tagging, lint
    - Pass `--live` to require a live Desktop connection, or `--headless` to force one-shot disk execution.
 2. **Safe writes by default (`--dry-run`, `--json`, optimistic revisions)**:
    - Always pass `--json` in agent workflows so revisions, heading slugs, byte offsets, diff hunks, and error codes are machine-readable.
-   - Every write command (`doc create`, `edit-section`, `edit`, `insert`, `replace`, `delete`, `set-frontmatter`, `fix`, `rename`, `format`, `clean`, `style`, `plugins enable/disable`, `export-site`, `publish-site`, `backup init/run/sync/restore/gc`, `media`, `artifact publish`, `glossary add`, `call`) supports `--dry-run` to return exact diff hunks, file plans, or validation checklists with **zero disk or live-buffer mutation**.
+   - Every write command (`doc create`, `edit-section`, `edit`, `insert`, `replace`, `delete`, `set-frontmatter`, `fix`, `rename`, `format`, `clean`, `style`, `plugins enable/disable`, `export`, `export-site`, `publish-site`, `backup init/run/sync/restore/gc`, `media`, `artifact publish`, `glossary add`, `call`) supports `--dry-run` to return exact diff hunks, file plans, or validation checklists with **zero disk or live-buffer mutation**.
    - Read first (`pica doc read <path> --json` or `pica doc context <path> --json`) to capture the opaque `revision` token, and pass `--revision <REV>` on writes so concurrent human edits return `REVISION_CONFLICT` instead of being clobbered.
    - Default live Desktop write mode is **`inline-review`**: routine edits land in live memory (off disk until kept) with per-block `Keep` / `Undo` controls and a compact Inline Review Bar.
 
@@ -301,13 +301,15 @@ pica plugins list --workspace . --json
 pica plugins enable mermaid --dry-run --json
 pica plugins disable backup_sync --dry-run --json
 
-# Batch lint, lossless format, safe empty-dir cleanup, portable Markdown & multi-format export
+# Batch lint, lossless format, safe empty-dir cleanup, single & batch export (all support --dry-run --json)
 pica check --workspace . --format json
 pica format --workspace . --dry-run --json notes/guide.md
 pica format --workspace . --write --json notes/guide.md
 pica clean --workspace . --dry-run --json
-pica export notes/guide.md --to markdown --portable --assets-dir ./media -o out/guide.md
-pica export notes/guide.md --to pdf -o out/guide.pdf
+pica export notes/guide.md --to markdown --portable --assets-dir media --glossary-mode footnotes -o out/guide --dry-run --json
+pica export notes/guide.md --to pdf -o out/guide.pdf --dry-run --json
+pica export --workspace . --all --to markdown --portable --shared-assets-dir assets --exclude-drafts --incremental --output-dir ../kb-out --dry-run --json
+pica export docs/ notes/guide.md --workspace . --to pdf --jobs 4 --strict --output-dir ../pdf-out --json
 pica export-site --workspace . -o out/site --dry-run --json
 pica publish-site --workspace . --branch gh-pages --dry-run --json
 ```

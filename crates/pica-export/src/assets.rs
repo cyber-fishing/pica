@@ -77,6 +77,12 @@ impl PreparedExport {
         &self.document
     }
 
+    /// Mutable access to the prepared JSON AST for post-preparation AST passes
+    /// such as batch cross-note link rewriting.
+    pub(crate) fn document_mut(&mut self) -> &mut PandocDocument {
+        &mut self.document
+    }
+
     /// Append these to the source directory in `resource_paths`.
     #[must_use]
     pub fn resource_paths(&self) -> &[PathBuf] {
@@ -139,6 +145,9 @@ pub struct PrepareOptions<'a> {
     pub workspace_glossary: &'a [GlossaryEntry],
     /// How glossary references are rendered in the exported AST.
     pub glossary_mode: GlossaryExportMode,
+    /// Optional workspace root sandboxing local media reads (defaults to
+    /// `document_dir` when `None`).
+    pub resource_root: Option<&'a Path>,
 }
 
 /// Converts one CST and materializes all resources Pandoc may read.
@@ -324,6 +333,11 @@ fn prepare_export_core(
     };
     let options = AstOptions {
         mermaid: mermaid_policy,
+        images: if prepare_options.resource_root.is_some() {
+            crate::ast::ImagePolicy::WorkspaceRelative
+        } else {
+            crate::ast::ImagePolicy::LocalOnly
+        },
         glossary_mode: prepare_options.glossary_mode,
         ..AstOptions::default()
     };
@@ -337,18 +351,23 @@ fn prepare_export_core(
         &theme.mermaid(),
         budget,
     )?;
-    let mut images = Materializer::temporary(
-        document_dir,
-        temporary.path(),
-        if source_output {
-            Embedding::LinksOnly
-        } else if matches!(format, ExportFormat::Html | ExportFormat::Epub) {
-            Embedding::Elements
-        } else {
-            Embedding::Copies
-        },
-        budget.clone(),
-    )?;
+    let embedding = if source_output {
+        Embedding::LinksOnly
+    } else if matches!(format, ExportFormat::Html | ExportFormat::Epub) {
+        Embedding::Elements
+    } else {
+        Embedding::Copies
+    };
+    let mut images = match prepare_options.resource_root {
+        Some(resource_root) => Materializer::temporary_in_workspace(
+            document_dir,
+            resource_root,
+            temporary.path(),
+            embedding,
+            budget.clone(),
+        )?,
+        None => Materializer::temporary(document_dir, temporary.path(), embedding, budget.clone())?,
+    };
     rewrite_images(document.as_value_mut(), &mut images)?;
 
     let mut stylesheets = Vec::new();
