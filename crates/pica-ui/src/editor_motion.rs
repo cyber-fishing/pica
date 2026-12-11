@@ -55,6 +55,7 @@
 //! [`WindowViewMut`]: crate::state::WindowViewMut
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -417,17 +418,35 @@ pub fn moved_selection(
         Motion::Up | Motion::Down => {
             let target = vertical_target(text, selection.head, motion == Motion::Up, goal)
                 .unwrap_or(selection.head);
-            snap_to_grapheme(text, target)
+            let mut snapped = snap_to_grapheme(text, target);
+            if let Some((_, marker_end)) = leading_block_marker_bounds(text, map, snapped)
+                && snapped < marker_end
+            {
+                snapped = marker_end;
+            }
+            snapped
         }
         Motion::PageUp(lines) => {
             let target = vertical_steps_target(text, selection.head, true, lines, goal)
                 .unwrap_or(selection.head);
-            snap_to_grapheme(text, target)
+            let mut snapped = snap_to_grapheme(text, target);
+            if let Some((_, marker_end)) = leading_block_marker_bounds(text, map, snapped)
+                && snapped < marker_end
+            {
+                snapped = marker_end;
+            }
+            snapped
         }
         Motion::PageDown(lines) => {
             let target = vertical_steps_target(text, selection.head, false, lines, goal)
                 .unwrap_or(selection.head);
-            snap_to_grapheme(text, target)
+            let mut snapped = snap_to_grapheme(text, target);
+            if let Some((_, marker_end)) = leading_block_marker_bounds(text, map, snapped)
+                && snapped < marker_end
+            {
+                snapped = marker_end;
+            }
+            snapped
         }
         motion => horizontal_target(text, map, selection.head, motion).unwrap_or(selection.head),
     };
@@ -494,6 +513,93 @@ impl VisualGoal {
     }
 }
 
+/// Maximum queued vertical keypresses buffered behind an in-flight visual pick read.
+const MAX_QUEUED_VISUAL_STEPS: usize = 64;
+
+/// One queued vertical key step waiting for the active visual pick read to land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct QueuedVisualStep {
+    pub(crate) up: bool,
+    pub(crate) extend: bool,
+}
+
+/// Coordinates in-flight async visual Up/Down pick reads so rapid consecutive
+/// keypresses queue sequentially on the updated caret instead of racing on the
+/// same `prep.head` and being silently dropped.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct VisualMotionQueue {
+    /// Active flight generation and `(document, pane, projection, revision)` key.
+    in_flight: Option<(u64, DocumentId, PaneId, ProjectionPolicy, Revision)>,
+    next_gen: u64,
+    pending: VecDeque<QueuedVisualStep>,
+}
+
+impl VisualMotionQueue {
+    /// Cancels any active flight and discards pending vertical steps.
+    pub(crate) fn cancel(&mut self) {
+        self.in_flight = None;
+        self.next_gen = self.next_gen.wrapping_add(1);
+        self.pending.clear();
+    }
+
+    fn is_in_flight_for(
+        &self,
+        document: DocumentId,
+        pane: PaneId,
+        projection: ProjectionPolicy,
+        revision: Revision,
+    ) -> bool {
+        matches!(
+            self.in_flight,
+            Some((_, d, p, proj, rev))
+                if d == document && p == pane && proj == projection && rev == revision
+        )
+    }
+
+    fn begin(
+        &mut self,
+        document: DocumentId,
+        pane: PaneId,
+        projection: ProjectionPolicy,
+        revision: Revision,
+    ) -> u64 {
+        self.next_gen = self.next_gen.wrapping_add(1);
+        let flight = self.next_gen;
+        self.in_flight = Some((flight, document, pane, projection, revision));
+        flight
+    }
+
+    fn enqueue(&mut self, up: bool, extend: bool) {
+        if self.pending.len() < MAX_QUEUED_VISUAL_STEPS {
+            self.pending.push_back(QueuedVisualStep { up, extend });
+        }
+    }
+
+    fn finish_and_pop(
+        &mut self,
+        flight_gen: u64,
+        drop_direction: Option<bool>,
+    ) -> Option<QueuedVisualStep> {
+        if !matches!(self.in_flight, Some((g, ..)) if g == flight_gen) {
+            return None;
+        }
+        self.in_flight = None;
+        if let Some(dir) = drop_direction {
+            while self.pending.front().is_some_and(|s| s.up == dir) {
+                self.pending.pop_front();
+            }
+        }
+        self.pending.pop_front()
+    }
+
+    fn abort_if_matching(&mut self, flight_gen: u64) {
+        if matches!(self.in_flight, Some((g, ..)) if g == flight_gen) {
+            self.in_flight = None;
+            self.pending.clear();
+        }
+    }
+}
+
 /// One contiguous non-omitted run slice in a leaf's rendered text, mapping
 /// leaf-local rendered UTF-8 bytes `[rendered_start, rendered_start + len)` to
 /// source `BufferOffset` range `[buffer_start, buffer_start + len)`.
@@ -522,6 +628,8 @@ struct VisualLeaf {
     fallback_buffer: BufferOffset,
     /// Line box height in points from the leaf's active `TextStyle::line_px()`.
     line_px: f32,
+    /// Minimum number of visual rows from explicit hard newlines inside this leaf (`>= 1`).
+    hard_lines: usize,
 }
 
 impl VisualLeaf {
@@ -587,6 +695,8 @@ struct VisualPrep {
     next: Option<VisualLeaf>,
     /// Whether an overscan reveal + re-measure retry has already been attempted.
     retried_mount: bool,
+    /// Generation token linking this flight back to [`VisualMotionQueue`].
+    flight_gen: u64,
 }
 
 /// How the synchronous preparation decided to serve the key.
@@ -739,6 +849,7 @@ fn build_visual_leaf<S: WindowHost>(
     );
     let mut segments = Vec::with_capacity(leaf.runs.len());
     let mut rendered_len = 0usize;
+    let mut hard_newlines = 0usize;
     for run in &leaf.runs {
         if omitted
             .iter()
@@ -747,6 +858,7 @@ fn build_visual_leaf<S: WindowHost>(
             continue;
         }
         let len = run.text.len();
+        hard_newlines += run.text.as_bytes().iter().filter(|&&b| b == b'\n').count();
         segments.push(RenderedSegment {
             rendered_start: rendered_len,
             buffer_start: run.range.start,
@@ -761,6 +873,7 @@ fn build_visual_leaf<S: WindowHost>(
         rendered_len,
         fallback_buffer: leaf.content_range.start,
         line_px,
+        hard_lines: hard_newlines + 1,
     }
 }
 
@@ -786,6 +899,7 @@ fn build_trailing_visual_leaf(
         rendered_len: 0,
         fallback_buffer: text_end,
         line_px: trailing_line_px,
+        hard_lines: 1,
     }
 }
 
@@ -819,19 +933,87 @@ pub(crate) fn visual_key_motion<S: WindowHost>(
         }
         Some(false) => {}
     }
+    let queued = state
+        .route(&key, |window| {
+            let id = window.active_document()?;
+            let pane_id = window.window.active_pane_id(id)?;
+            let (doc, pane) = window.document_and_pane(id)?;
+            if window.window.visual_motion_queue.is_in_flight_for(
+                id,
+                pane_id,
+                pane.projection(),
+                doc.revision(),
+            ) {
+                window.window.visual_motion_queue.enqueue(up, extend);
+                return Some(true);
+            }
+            window.window.visual_motion_queue.cancel();
+            Some(false)
+        })
+        .flatten();
+    match queued {
+        None => return false,
+        Some(true) => return true,
+        Some(false) => {}
+    }
+    start_visual_step(state, &key, up, extend, tx)
+}
+
+fn start_visual_step<S: WindowHost>(
+    state: &mut S,
+    key: &str,
+    up: bool,
+    extend: bool,
+    tx: &mut Tx,
+) -> bool {
+    let flight_gen = state
+        .route(key, |window| {
+            let id = window.active_document()?;
+            let pane_id = window.window.active_pane_id(id)?;
+            let (doc, pane) = window.document_and_pane(id)?;
+            Some(window.window.visual_motion_queue.begin(
+                id,
+                pane_id,
+                pane.projection(),
+                doc.revision(),
+            ))
+        })
+        .flatten();
+    let Some(flight_gen) = flight_gen else {
+        return false;
+    };
     let outcome = {
-        let Some(view) = state.view(Some(&key)) else {
+        let Some(view) = state.view(Some(key)) else {
+            state.route(key, |w| {
+                w.window.visual_motion_queue.abort_if_matching(flight_gen)
+            });
             return false;
         };
-        prepare_visual(state, &view, &key, up, extend)
+        prepare_visual(state, &view, key, up, extend)
     };
     match outcome {
-        VisualOutcome::NoDocument => false,
+        VisualOutcome::NoDocument => {
+            state.route(key, |w| {
+                w.window.visual_motion_queue.abort_if_matching(flight_gen)
+            });
+            false
+        }
         VisualOutcome::Legacy => {
             legacy_visual::<S>(state, up, extend, tx);
+            let next_step = state
+                .route(key, |w| {
+                    w.window
+                        .visual_motion_queue
+                        .finish_and_pop(flight_gen, None)
+                })
+                .flatten();
+            if let Some(step) = next_step {
+                let _ = start_visual_step(state, key, step.up, step.extend, tx);
+            }
             true
         }
-        VisualOutcome::Prepared(prep) => {
+        VisualOutcome::Prepared(mut prep) => {
+            prep.flight_gen = flight_gen;
             queue_geometry::<S>(tx, *prep);
             true
         }
@@ -1019,6 +1201,7 @@ fn prepare_visual<S: WindowHost>(
         previous,
         next,
         retried_mount: false,
+        flight_gen: 0,
     }))
 }
 
@@ -1103,7 +1286,16 @@ fn resolve_geometry<S: WindowHost>(
 ) {
     let key = S::event_key(tx).to_owned();
     let still_valid = state
-        .route(&key, |window| fence_matches(window, &key, prep))
+        .route(&key, |window| {
+            let ok = fence_matches(window, &key, prep);
+            if !ok {
+                window
+                    .window
+                    .visual_motion_queue
+                    .abort_if_matching(prep.flight_gen);
+            }
+            ok
+        })
         .unwrap_or(false);
     if !still_valid {
         return;
@@ -1117,22 +1309,25 @@ fn resolve_geometry<S: WindowHost>(
         fenced_legacy_visual(state, prep, prep.leaf.vrow_key.as_deref(), tx);
         return;
     }
-    let rows = ((leaf[3] / line_px).round() as usize).max(1);
-    // Rows sit on a uniform line grid of height `line_px`, while `caret[3]` is
+    let rows = ((leaf[3] / line_px).round() as usize)
+        .max(prep.leaf.hard_lines)
+        .max(1);
+    let row_h = leaf[3] / (rows as f32);
+    // Rows sit on a uniform line grid of height `row_h`, while `caret[3]` is
     // the visual bar height (`~1.2 * font_size`), so locate the caret row from
-    // the caret's vertical midpoint.
-    let row = ((caret[1] + caret[3] / 2.0 - leaf[1]) / line_px)
+    // the caret's vertical midpoint without cumulative rounding drift.
+    let row = ((caret[1] + caret[3] / 2.0 - leaf[1]) / row_h)
         .floor()
         .clamp(0.0, rows.saturating_sub(1) as f32) as usize;
     let goal_x = prep.goal.unwrap_or(caret[0] + 1.0);
     let probe = if prep.up {
         if row > 0 {
-            probe_row(prep.leaf.clone(), leaf, line_px, goal_x, row - 1)
+            probe_row(prep.leaf.clone(), leaf, row_h, goal_x, row - 1)
         } else {
             cross_probe(prep.previous.clone(), geometry.previous, goal_x, true)
         }
     } else if row + 1 < rows {
-        probe_row(prep.leaf.clone(), leaf, line_px, goal_x, row + 1)
+        probe_row(prep.leaf.clone(), leaf, row_h, goal_x, row + 1)
     } else {
         cross_probe(prep.next.clone(), geometry.next, goal_x, false)
     };
@@ -1171,7 +1366,16 @@ fn dispatch_probe<S: WindowHost>(
                 tx.read_layout(leaf_key, move |state: &mut S, rect, tx| {
                     let key = S::event_key(tx).to_owned();
                     let still_valid = state
-                        .route(&key, |window| fence_matches(window, &key, &retried))
+                        .route(&key, |window| {
+                            let ok = fence_matches(window, &key, &retried);
+                            if !ok {
+                                window
+                                    .window
+                                    .visual_motion_queue
+                                    .abort_if_matching(retried.flight_gen);
+                            }
+                            ok
+                        })
                         .unwrap_or(false);
                     if !still_valid {
                         return;
@@ -1239,18 +1443,29 @@ fn land<S: WindowHost>(
     let key = S::event_key(tx).to_owned();
     let mut landed = false;
     let mut reveal_vrow: Option<String> = None;
+    let mut next_step: Option<QueuedVisualStep> = None;
     state.route(&key, |window| {
         if !fence_matches(window, &key, prep) {
+            window
+                .window
+                .visual_motion_queue
+                .abort_if_matching(prep.flight_gen);
             return;
         }
-        let head = {
-            let Some((document, _)) = window.document_and_pane(prep.fence.document) else {
+        let (head, hit_boundary_dir) = {
+            let Some((document, pane)) = window.document_and_pane(prep.fence.document) else {
+                window
+                    .window
+                    .visual_motion_queue
+                    .abort_if_matching(prep.flight_gen);
                 return;
             };
-            match &target {
+            let text = document.text();
+            let text_end = text.end();
+            let mut resolved = match &target {
                 VisualTarget::Byte(leaf, byte) => {
                     reveal_vrow.clone_from(&leaf.vrow_key);
-                    leaf.rendered_to_buffer(document.text(), *byte)
+                    leaf.rendered_to_buffer(text, *byte)
                 }
                 VisualTarget::Edge => {
                     let block_count = document.syntax().top_level_count();
@@ -1267,15 +1482,40 @@ fn land<S: WindowHost>(
                     if prep.up {
                         BufferOffset::ZERO
                     } else {
-                        document.text().end()
+                        text_end
                     }
                 }
+            };
+            // Monotonicity guard: a probed byte must never stall or move
+            // backwards when not already at the document boundary.
+            let stalled = matches!(&target, VisualTarget::Byte(_, _))
+                && ((prep.up && resolved >= prep.head && prep.head > BufferOffset::ZERO)
+                    || (!prep.up && resolved <= prep.head && prep.head < text_end));
+            if stalled {
+                let fallback_goal = VerticalGoal::at(text, prep.head);
+                if let Some(fallback) = vertical_target(text, prep.head, prep.up, fallback_goal) {
+                    resolved = snap_to_grapheme(text, fallback);
+                }
             }
+            let map = projection(document, pane);
+            if let Some((_, marker_end)) = leading_block_marker_bounds(text, &map, resolved)
+                && resolved < marker_end
+            {
+                resolved = marker_end;
+            }
+            let at_edge = (prep.up && resolved == BufferOffset::ZERO)
+                || (!prep.up && resolved == text_end)
+                || (resolved == prep.head);
+            (resolved, at_edge.then_some(prep.up))
         };
         let Some(selections) = window
             .document_and_pane(prep.fence.document)
             .map(|(_, pane)| pane.selections().clone())
         else {
+            window
+                .window
+                .visual_motion_queue
+                .abort_if_matching(prep.flight_gen);
             return;
         };
         let index = selections.primary_index();
@@ -1309,12 +1549,19 @@ fn land<S: WindowHost>(
             head,
             layout_fingerprint: prep.fence.layout_fingerprint,
         });
+        next_step = window
+            .window
+            .visual_motion_queue
+            .finish_and_pop(prep.flight_gen, hit_boundary_dir);
     });
     if landed {
         if let Some(vrow) = reveal_vrow {
             tx.scroll_into_view_in("document-scroll", vrow);
         }
         tx.scroll_into_view(crate::view::EDITOR_CARET);
+    }
+    if let Some(step) = next_step {
+        let _ = start_visual_step(state, &key, step.up, step.extend, tx);
     }
 }
 
@@ -1343,19 +1590,32 @@ fn fenced_legacy_visual<S: WindowHost>(
 ) {
     let key = S::event_key(tx).to_owned();
     let mut reveal_vrow: Option<Option<String>> = None;
+    let mut next_step: Option<QueuedVisualStep> = None;
     state.route(&key, |window| {
         if !fence_matches(window, &key, prep) {
+            window
+                .window
+                .visual_motion_queue
+                .abort_if_matching(prep.flight_gen);
             return;
         }
-        window.apply_key_motion(if prep.up { Motion::Up } else { Motion::Down }, prep.extend);
+        let moved =
+            window.apply_key_motion(if prep.up { Motion::Up } else { Motion::Down }, prep.extend);
         reveal_vrow =
             Some(active_caret_vrow_key(window).or_else(|| hint_vrow_key.map(str::to_owned)));
+        next_step = window
+            .window
+            .visual_motion_queue
+            .finish_and_pop(prep.flight_gen, (!moved).then_some(prep.up));
     });
     if let Some(vrow_opt) = reveal_vrow {
         if let Some(vrow) = vrow_opt {
             tx.scroll_into_view_in("document-scroll", vrow);
         }
         tx.scroll_into_view(crate::view::EDITOR_CARET);
+    }
+    if let Some(step) = next_step {
+        let _ = start_visual_step(state, &key, step.up, step.extend, tx);
     }
 }
 
@@ -1444,6 +1704,7 @@ impl WindowViewMut<'_> {
             let moved = self.apply_motion_with_goal(motion, extend, None);
             self.window.vertical_goal = None;
             self.window.visual_goal = None;
+            self.window.visual_motion_queue.cancel();
             return moved;
         }
         let Some(id) = self.active_document() else {
@@ -1495,6 +1756,7 @@ impl WindowViewMut<'_> {
     pub fn clear_vertical_goal(&mut self) {
         self.window.vertical_goal = None;
         self.window.visual_goal = None;
+        self.window.visual_motion_queue.cancel();
     }
 
     /// Moves every caret of the active pane by `motion`; with `extend` the
@@ -3460,5 +3722,285 @@ mod tests {
             top_range.start,
             "Shift+Up across overscan boundary must preserve selection anchor"
         );
+    }
+
+    #[test]
+    fn multi_enter_blank_lines_have_monotonic_caret_y_stable_layout_column_memory_and_clicks() {
+        for policy in [ProjectionPolicy::LiveWysiwyg, ProjectionPolicy::RawSource] {
+            // 1. Pressing Enter 4 times at EOF must advance caret Y monotonically on EVERY
+            //    Enter (including Enter #2!), and Up/Down must move strictly monotonically
+            //    with zero direction inversion and zero block height explosion.
+            {
+                let (_tmp, mut state, id) = workspace("alpha");
+                state.set_projection(policy);
+                let mut rt = runtime(state);
+                place(&mut rt, id, 5);
+                let mut enter_ys = vec![element_rect(&rt, crate::view::EDITOR_CARET)[1]];
+                for i in 1..=4 {
+                    press(&mut rt, plain(rune::Key::Enter));
+                    rt.frame(1.0 / 60.0);
+                    rt.frame(1.0 / 60.0);
+                    assert_eq!(primary(&rt, id).head, offset(5 + i));
+                    let y = element_rect(&rt, crate::view::EDITOR_CARET)[1];
+                    let prev_y = *enter_ys.last().unwrap();
+                    assert!(
+                        y > prev_y + 16.0,
+                        "{policy:?}: Enter #{i} must advance caret by a full line (prev_y={prev_y}, y={y})"
+                    );
+                    enter_ys.push(y);
+                }
+
+                // Step Up 4 times: caret Y must strictly DECREASE every press and match enter_ys.
+                let expected_up_heads = [8, 7, 6, 0];
+                let mut prev_y = *enter_ys.last().unwrap();
+                for (step, &expected_head) in expected_up_heads.iter().enumerate() {
+                    press(&mut rt, plain(rune::Key::Up));
+                    assert!(
+                        settle(&mut rt, |r| primary(r, id).head == offset(expected_head)),
+                        "{policy:?}: EOF Up #{} expected head {expected_head}, got {:?}",
+                        step + 1,
+                        primary(&rt, id).head
+                    );
+                    let y = element_rect(&rt, crate::view::EDITOR_CARET)[1];
+                    assert!(
+                        y < prev_y - 16.0,
+                        "{policy:?}: EOF Up #{} must move caret strictly UP (prev_y={prev_y}, y={y})",
+                        step + 1
+                    );
+                    prev_y = y;
+                }
+
+                // Step Down 4 times: caret Y must strictly INCREASE every press back to EOF.
+                let expected_down_heads = [6, 7, 8, 9];
+                for (step, &expected_head) in expected_down_heads.iter().enumerate() {
+                    press(&mut rt, plain(rune::Key::Down));
+                    assert!(
+                        settle(&mut rt, |r| primary(r, id).head == offset(expected_head)),
+                        "{policy:?}: EOF Down #{} expected head {expected_head}, got {:?}",
+                        step + 1,
+                        primary(&rt, id).head
+                    );
+                    let y = element_rect(&rt, crate::view::EDITOR_CARET)[1];
+                    assert!(
+                        y > prev_y + 16.0,
+                        "{policy:?}: EOF Down #{} must move caret strictly DOWN (prev_y={prev_y}, y={y})",
+                        step + 1
+                    );
+                    prev_y = y;
+                }
+            }
+
+            // 2. Mid-document multi-blank (`alpha\n\n\n\nbeta`): zero layout shift on `beta`,
+            //    monotonic Y on every step, and horizontal column memory (`visual_goal`) survives
+            //    crossing all 3 blank lines both Down (`alpha|` -> `beta|`) and Up (`beta|` -> `alpha|`).
+            {
+                let (_tmp, mut state, id) = workspace("alpha\n\n\n\nbeta");
+                state.set_projection(policy);
+                let mut rt = runtime(state);
+                place(&mut rt, id, 5);
+                let b0_y0 = element_rect(&rt, "leaf-b0-0")[1];
+                let b2_y0 = element_rect(&rt, "leaf-b2-0")[1];
+                let mut prev_y = element_rect(&rt, crate::view::EDITOR_CARET)[1];
+
+                for &expected_head in &[6, 7, 8, 13] {
+                    press(&mut rt, plain(rune::Key::Down));
+                    assert!(
+                        settle(&mut rt, |r| primary(r, id).head == offset(expected_head)),
+                        "{policy:?}: MID Down expected head {expected_head}, got {:?}",
+                        primary(&rt, id).head
+                    );
+                    let y = element_rect(&rt, crate::view::EDITOR_CARET)[1];
+                    assert!(
+                        y > prev_y + 16.0,
+                        "{policy:?}: MID Down must move caret strictly DOWN (prev_y={prev_y}, y={y})"
+                    );
+                    assert!(
+                        (element_rect(&rt, "leaf-b0-0")[1] - b0_y0).abs() < 0.5
+                            && (element_rect(&rt, "leaf-b2-0")[1] - b2_y0).abs() < 0.5,
+                        "{policy:?}: crossing blank lines must never bounce surrounding paragraphs"
+                    );
+                    prev_y = y;
+                }
+
+                for &expected_head in &[8, 7, 6, 5] {
+                    press(&mut rt, plain(rune::Key::Up));
+                    assert!(
+                        settle(&mut rt, |r| primary(r, id).head == offset(expected_head)),
+                        "{policy:?}: MID Up expected head {expected_head}, got {:?}",
+                        primary(&rt, id).head
+                    );
+                    let y = element_rect(&rt, crate::view::EDITOR_CARET)[1];
+                    assert!(
+                        y < prev_y - 16.0,
+                        "{policy:?}: MID Up must move caret strictly UP (prev_y={prev_y}, y={y})"
+                    );
+                    assert!(
+                        (element_rect(&rt, "leaf-b2-0")[1] - b2_y0).abs() < 0.5,
+                        "{policy:?}: stepping Up into blank lines must never shift `beta`"
+                    );
+                    prev_y = y;
+                }
+
+                // Typing on a blank line (`head = 7`) must not shift `beta` vertically!
+                place(&mut rt, id, 7);
+                press(&mut rt, plain(rune::Key::Text("mid".to_owned())));
+                rt.frame(1.0 / 60.0);
+                rt.frame(1.0 / 60.0);
+                assert_eq!(
+                    rt.state.document_text(id).as_deref(),
+                    Some("alpha\n\nmid\n\nbeta")
+                );
+                let beta_after_type = rt
+                    .elements()
+                    .into_iter()
+                    .find(|e| e.text.as_deref() == Some("beta"))
+                    .expect("beta leaf after typing")
+                    .rect[1];
+                assert!(
+                    (beta_after_type - b2_y0).abs() < 0.5,
+                    "{policy:?}: typing on a blank line must keep `beta` anchored (before={b2_y0}, after={beta_after_type})"
+                );
+            }
+
+            // 3. Single blank line (`alpha\n\nbeta`): zero paragraph bounce and monotonic Y.
+            {
+                let (_tmp, mut state, id) = workspace("alpha\n\nbeta");
+                state.set_projection(policy);
+                let mut rt = runtime(state);
+                place(&mut rt, id, 5);
+                let b2_y0 = element_rect(&rt, "leaf-b2-0")[1];
+                let y0 = element_rect(&rt, crate::view::EDITOR_CARET)[1];
+
+                press(&mut rt, plain(rune::Key::Down));
+                assert!(settle(&mut rt, |r| primary(r, id).head == offset(6)));
+                let y1 = element_rect(&rt, crate::view::EDITOR_CARET)[1];
+                assert!(y1 > y0 + 16.0);
+                assert!((element_rect(&rt, "leaf-b2-0")[1] - b2_y0).abs() < 0.5);
+
+                press(&mut rt, plain(rune::Key::Down));
+                assert!(settle(&mut rt, |r| primary(r, id).head == offset(11)));
+                let y2 = element_rect(&rt, crate::view::EDITOR_CARET)[1];
+                assert!(y2 > y1 + 16.0);
+                assert!((element_rect(&rt, "leaf-b2-0")[1] - b2_y0).abs() < 0.5);
+            }
+
+            // 4. Clicking directly inside any blank line between `alpha` and `beta` lands there.
+            {
+                let (_tmp, mut state, id) = workspace("alpha\n\n\n\nbeta");
+                state.set_projection(policy);
+                let mut rt = runtime(state);
+                place(&mut rt, id, 0);
+                let b0 = element_rect(&rt, "leaf-b0-0");
+                let b2 = element_rect(&rt, "leaf-b2-0");
+                let mid_y = (b0[1] + b0[3] + b2[1]) * 0.5;
+                rt.pointer_down(b0[0] + 10.0, mid_y);
+                rt.pointer_up(b0[0] + 10.0, mid_y);
+                assert!(
+                    settle(&mut rt, |r| primary(r, id).head == offset(7)),
+                    "{policy:?}: clicking middle blank line must land at offset 7, got {:?}",
+                    primary(&rt, id).head
+                );
+            }
+
+            // 5. CRLF multi-blank (`alpha\r\n\r\n\r\n\r\nbeta`) preserves exact CRLF row starts
+            //    and column memory in both directions.
+            {
+                let (_tmp, mut state, id) = workspace("alpha\r\n\r\n\r\n\r\nbeta");
+                state.set_projection(policy);
+                let mut rt = runtime(state);
+                place(&mut rt, id, 5);
+                for &expected in &[7, 9, 11, 17] {
+                    press(&mut rt, plain(rune::Key::Down));
+                    assert!(
+                        settle(&mut rt, |r| primary(r, id).head == offset(expected)),
+                        "{policy:?}: CRLF Down expected {expected}, got {:?}",
+                        primary(&rt, id).head
+                    );
+                }
+                for &expected in &[11, 9, 7, 5] {
+                    press(&mut rt, plain(rune::Key::Up));
+                    assert!(
+                        settle(&mut rt, |r| primary(r, id).head == offset(expected)),
+                        "{policy:?}: CRLF Up expected {expected}, got {:?}",
+                        primary(&rt, id).head
+                    );
+                }
+            }
+
+            // 6. Blank lines containing spaces (`alpha\n   \n\n  \nbeta`), loose lists,
+            //    and empty blockquote lines all step cleanly without stalling.
+            {
+                let (_tmp, mut state, id) = workspace("alpha\n   \n\n  \nbeta");
+                state.set_projection(policy);
+                let mut rt = runtime(state);
+                place(&mut rt, id, 5);
+                let mut prev = primary(&rt, id).head.get();
+                for step in 1..=4 {
+                    press(&mut rt, plain(rune::Key::Down));
+                    assert!(
+                        settle(&mut rt, |r| primary(r, id).head.get() > prev),
+                        "{policy:?}: whitespace-blank Down #{step} stalled at {prev}"
+                    );
+                    prev = primary(&rt, id).head.get();
+                }
+                assert_eq!(prev, "alpha\n   \n\n  \nbeta".len());
+            }
+
+            // 7. Rapid consecutive Up/Down presses (back-to-back without settling frames)
+            //    must queue sequentially and NEVER drop keypresses, both inside prose and
+            //    across multiple blank lines (and with Shift-selection!).
+            {
+                let (_tmp, mut state, id) = workspace("line1\nline2\nline3\nline4\nline5");
+                state.set_projection(policy);
+                let mut rt = runtime(state);
+                place(&mut rt, id, 3);
+                press(&mut rt, plain(rune::Key::Down));
+                press(&mut rt, plain(rune::Key::Down));
+                press(&mut rt, plain(rune::Key::Down));
+                assert!(
+                    settle(&mut rt, |r| primary(r, id).head == offset(21)),
+                    "{policy:?}: rapid 3x Down must reach line 4 (offset 21), got {:?}",
+                    primary(&rt, id).head
+                );
+
+                // Rapid 3x Up returns cleanly to line 1 (offset 3).
+                press(&mut rt, plain(rune::Key::Up));
+                press(&mut rt, plain(rune::Key::Up));
+                press(&mut rt, plain(rune::Key::Up));
+                assert!(
+                    settle(&mut rt, |r| primary(r, id).head == offset(3)),
+                    "{policy:?}: rapid 3x Up must return to line 1 (offset 3), got {:?}",
+                    primary(&rt, id).head
+                );
+
+                // Rapid 4x Shift+Down across blank lines extends selection cleanly.
+                let (_tmp2, mut state2, id2) = workspace("alpha\n\n\n\nbeta");
+                state2.set_projection(policy);
+                let mut rt2 = runtime(state2);
+                place(&mut rt2, id2, 2);
+                for _ in 0..4 {
+                    press(&mut rt2, shifted(rune::Key::Down));
+                }
+                assert!(
+                    settle(&mut rt2, |r| primary(r, id2).head >= offset(9)),
+                    "{policy:?}: rapid 4x Shift+Down across blank lines must reach `beta`, got {:?}",
+                    primary(&rt2, id2)
+                );
+                assert_eq!(primary(&rt2, id2).anchor, offset(2));
+            }
+        }
+
+        // 8. Read-Only (`Reading`) mode still collapses single BlankLines separators cleanly.
+        {
+            let (_tmp, mut state, _id) = workspace("alpha\n\nbeta");
+            state.set_projection(ProjectionPolicy::Reading);
+            let rt = runtime(state);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.key.as_deref() == Some("blank-sep-b1-0")),
+                "Reading mode must keep compact collapsed BlankLines separator"
+            );
+        }
     }
 }

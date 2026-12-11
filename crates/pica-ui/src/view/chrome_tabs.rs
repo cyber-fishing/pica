@@ -164,12 +164,13 @@ pub(super) fn estimate_virtual_block_height(
     doc: &pica_editor::DocumentSession,
     index: usize,
     avail_width: f32,
+    policy: pica_editor::ProjectionPolicy,
     sheet: &DocumentStyleSheet,
 ) -> f32 {
     use pica_markdown::SyntaxKind;
-    let bytes = doc
-        .syntax()
-        .top_level_range(index)
+    let top_range = doc.syntax().top_level_range(index);
+    let bytes = top_range
+        .as_ref()
         .map_or(0, |r| r.end.get().saturating_sub(r.start.get()));
     let kind = doc.syntax().top_level_kind(index);
     let body_lh = sheet.paragraph.font.line_px();
@@ -179,7 +180,26 @@ pub(super) fn estimate_virtual_block_height(
     // Latin (~0.54*font_size) prose is ~0.46 * font_size.
     let px_per_byte = (sheet.paragraph.font.size * 0.46).max(5.5);
     match kind {
-        Some(SyntaxKind::BlankLines) => 1.0,
+        Some(SyntaxKind::BlankLines) => {
+            let newlines = top_range
+                .map(|r| {
+                    let capped_end = pica_buffer::BufferOffset::new(
+                        r.end.get().min(r.start.get().saturating_add(4096)),
+                    );
+                    doc.text()
+                        .slice(r.start..capped_end)
+                        .as_bytes()
+                        .iter()
+                        .filter(|&&b| b == b'\n')
+                        .count()
+                })
+                .unwrap_or(1);
+            if policy.is_read_only() {
+                (newlines.saturating_sub(1) as f32) * 14.0
+            } else {
+                (newlines.max(1) as f32) * body_lh
+            }
+        }
         Some(SyntaxKind::Heading) => {
             let hb = sheet.h2;
             let lines = ((bytes as f32 * (hb.font.size * 0.46)) / measure)
@@ -203,6 +223,14 @@ pub(super) fn estimate_virtual_block_height(
                 .ceil()
                 .clamp(1.0, 18.0);
             24.0 + lines * body_lh + para_gap
+        }
+        Some(SyntaxKind::Paragraph)
+            if !policy.is_read_only() && !sheet.paragraph_margin_bottom_explicit =>
+        {
+            let lines = ((bytes as f32 * px_per_byte) / measure)
+                .ceil()
+                .clamp(1.0, 24.0);
+            lines * body_lh
         }
         _ => {
             let lines = ((bytes as f32 * px_per_byte) / measure)

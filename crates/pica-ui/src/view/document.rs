@@ -1544,7 +1544,13 @@ pub(super) fn virtualized_document(
     // Key height estimates on structural block count + layout width/theme rather than
     // every text revision so typing inside one paragraph never recomputes O(N) off-screen
     // row estimates; visible rows always re-measure their own actual rendered height.
-    let est_version = (id, block_count, est_width_bucket, shared_meta.theme_epoch);
+    let est_version = (
+        id,
+        block_count,
+        est_width_bucket,
+        shared_meta.theme_epoch,
+        policy,
+    );
     let rows_version = (id, block_count, needs_trailing_caret);
 
     stack.child(
@@ -1568,6 +1574,7 @@ pub(super) fn virtualized_document(
                     doc,
                     index,
                     est_avail_w,
+                    policy,
                     &est_sheet,
                 ))
             })

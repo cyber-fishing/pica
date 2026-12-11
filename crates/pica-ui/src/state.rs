@@ -183,6 +183,9 @@ pub(crate) struct WindowState {
     /// so switching tabs, splits, projections, or typography never reuses an
     /// incompatible x coordinate.
     pub(crate) visual_goal: Option<crate::editor_motion::VisualGoal>,
+    /// Tracks an in-flight 2-frame visual vertical motion and queues rapid
+    /// consecutive `Up`/`Down` presses so key repeats never race or drop.
+    pub(crate) visual_motion_queue: crate::editor_motion::VisualMotionQueue,
     composition: Option<Composition>,
     pub(crate) status: Option<String>,
     pub(crate) notice: Option<String>,
@@ -324,6 +327,7 @@ impl WindowState {
             palette: Palette::default(),
             vertical_goal: None,
             visual_goal: None,
+            visual_motion_queue: crate::editor_motion::VisualMotionQueue::default(),
             composition: None,
             status: None,
             notice: None,

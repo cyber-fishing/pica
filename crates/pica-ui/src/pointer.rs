@@ -94,6 +94,7 @@ pub(crate) fn press<S: WindowHost>(
                 .unwrap_or_default();
             window.window.pointer_anchor = None;
             window.window.pointer_pressing = true;
+            window.window.visual_motion_queue.cancel();
             window.window.pointer_press_gen = window.window.pointer_press_gen.wrapping_add(1);
             window.window.pointer_reveal_frozen = Some(cur_reveal);
             let next_clicks = match window.window.last_pointer_press {

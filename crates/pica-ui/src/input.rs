@@ -1021,7 +1021,9 @@ mod tests {
             rev_before
         );
         press(&mut rt, KeyEvent::from(Key::Escape));
-        rt.click("editor");
+        rt.update(|_, tx| {
+            tx.focus(crate::view::EDITOR_KEY, false);
+        });
         rt.frame(1.0 / 60.0);
 
         press(&mut rt, KeyEvent::from(Key::Down));

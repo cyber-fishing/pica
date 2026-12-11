@@ -307,6 +307,8 @@ pub(crate) struct DocumentStyleSheet {
     pub h4: ResolvedBlockBox,
     /// Standard prose paragraph.
     pub paragraph: ResolvedBlockBox,
+    /// Whether `styles.paragraph.margin_bottom` was explicitly overridden by the user.
+    pub paragraph_margin_bottom_explicit: bool,
     /// Blockquote container (`> ...`).
     pub quote: ResolvedBlockBox,
     /// Callout card container (`> [!NOTE] ...`).
@@ -799,6 +801,7 @@ impl DocumentStyleSheet {
             h3,
             h4,
             paragraph,
+            paragraph_margin_bottom_explicit: styles.paragraph.margin_bottom.is_some(),
             quote,
             callout,
             code_block,

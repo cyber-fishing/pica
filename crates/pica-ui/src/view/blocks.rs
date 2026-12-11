@@ -136,7 +136,7 @@ pub(super) fn render_semantic_block(
     } else {
         0.0
     });
-    let mut collapsed_blank_only = is_live && !block.leaves.is_empty();
+    let mut collapsed_blank_only = ctx.policy.is_read_only() && !block.leaves.is_empty();
     let is_blank_block = ctx.document.syntax().top_level_kind(block.index)
         == Some(pica_markdown::SyntaxKind::BlankLines)
         || (!block.leaves.is_empty()
@@ -298,18 +298,15 @@ pub(super) fn render_semantic_block(
             continue;
         }
 
-        // Collapse unrevealed single BlankLines separators in Live/Reading mode so
-        // `paragraph.margin_bottom` sets a crisp, book-like rhythm instead of adding
-        // a 26px+ empty paragraph chasm between every pair of paragraphs.
-        // Only reveal when the caret is genuinely inside the blank line (`caret_here`)
-        // or a non-empty selection spans across it — never when the caret merely sits
-        // at `leaf.range.end` (column 0 of the following paragraph!).
-        let blank_revealed = !ctx.policy.is_read_only()
-            && (caret_here
-                || ctx.reveal.iter().any(|sel| {
-                    !sel.is_empty() && sel.start < leaf.range.end && sel.end > leaf.range.start
-                }));
-        if is_live && !blank_revealed && matches!(leaf.kind, LeafKind::Blank) {
+        // In Read-Only (`Reading`) mode, collapse single BlankLines separators so
+        // `paragraph.margin_bottom` sets a crisp book rhythm without adding a full
+        // empty line between paragraphs.
+        // In editable `LiveWysiwyg` mode, ALWAYS render `LeafKind::Blank` as its real
+        // `leaf-b{block}-{leaf}` element at exact `N * line_px` height so pressing Enter
+        // multiple times or moving Up/Down across blank lines never collapses/explodes
+        // layout height, never reverses caret motion, keeps `visual_goal` intact, and
+        // leaves every blank line directly clickable.
+        if ctx.policy.is_read_only() && matches!(leaf.kind, LeafKind::Blank) {
             let raw_blank = ctx.document.text().slice(leaf.range.clone());
             let newline_count = raw_blank.as_bytes().iter().filter(|&&b| b == b'\n').count();
             let extra_blank_lines = newline_count.saturating_sub(1);
@@ -1096,8 +1093,8 @@ pub(super) fn render_semantic_block(
         .leaves
         .first()
         .map_or(ctx.sheet.paragraph, |l| ctx.sheet.block_for_leaf(&l.kind));
-    if let Some(kind) = block_callout_kind {
-        let family = CalloutFamily::from_kind(&kind);
+    if let Some(ref kind) = block_callout_kind {
+        let family = CalloutFamily::from_kind(kind);
         let (accent, default_fill) = theme.callout_colors(family);
         let cb = ctx.sheet.callout;
         outer_box = cb;
@@ -1142,12 +1139,22 @@ pub(super) fn render_semantic_block(
             theme,
         );
     }
+    let is_plain_live_paragraph = is_live
+        && !ctx.policy.is_read_only()
+        && !all_blank_leaves
+        && !ctx.sheet.paragraph_margin_bottom_explicit
+        && block_callout_kind.is_none()
+        && !block_is_quote
+        && ctx.document.syntax().top_level_kind(block.index)
+            == Some(pica_markdown::SyntaxKind::Paragraph)
+        && ctx.sheet.paragraph.background.is_none()
+        && ctx.sheet.paragraph.border_left == 0.0;
     let mt = if is_live && !collapsed_blank_only && !all_blank_leaves {
         outer_box.effective_margin_top(block.index == 0)
     } else {
         0.0
     };
-    let mb = if is_live && !collapsed_blank_only && !all_blank_leaves {
+    let mb = if is_live && !collapsed_blank_only && !all_blank_leaves && !is_plain_live_paragraph {
         outer_box.margin_bottom
     } else {
         0.0
