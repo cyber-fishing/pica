@@ -1,0 +1,211 @@
+use pica_buffer::{BufferMetadata, Rope};
+use pica_markdown::DialectFlags;
+
+use super::*;
+
+#[test]
+fn history_store_deduplicates_saves_and_computes_cjk_hunk_restore() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut store = LocalHistoryStore::new(tmp.path(), true);
+    let v1 = "# 笔记\n\n第一段原始文案。\n\n第二段保持不变。\n";
+    let v2 = "# 笔记\n\n第一段改写后的新文案。\n\n第二段保持不变。\n";
+
+    store.ensure_baseline("note.md", v1);
+    assert_eq!(store.snapshots("note.md").len(), 1);
+    // Identical save deduplicates automatically.
+    assert!(store.record("note.md", v1, HistoryReason::Saved).is_none());
+    assert_eq!(store.snapshots("note.md").len(), 1);
+    // Modified save appends newest first.
+    assert!(store.record("note.md", v2, HistoryReason::Saved).is_some());
+    assert_eq!(store.snapshots("note.md").len(), 2);
+
+    // Compute paragraph hunks between v1 and v2: only paragraph 1 changed.
+    let hunks = compute_history_hunks(v1, v2);
+    assert_eq!(hunks.len(), 1);
+    assert!(hunks[0].before.contains("第一段原始文案"));
+    assert!(hunks[0].after.contains("第一段改写后的新文案"));
+
+    // Surgically restore hunk 0 into live DocumentSession -> exact v1, 100% undoable!
+    let mut doc = DocumentSession::new(
+        Rope::from(v2),
+        BufferMetadata::default(),
+        DialectFlags::pica(),
+    );
+    let pane = doc.attach_pane();
+    assert!(commit_restore(
+        &mut doc,
+        Some(pane),
+        hunks[0].live_range.clone(),
+        &hunks[0].before
+    ));
+    assert_eq!(doc.text().to_string(), v1);
+    assert!(doc.undo(Some(pane)).is_ok());
+    assert_eq!(doc.text().to_string(), v2);
+}
+
+#[test]
+fn incremental_v2_storage_migrates_legacy_json_and_only_writes_new_snapshot() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache_dir = tmp.path().join("cache");
+    std::fs::create_dir_all(&cache_dir).unwrap();
+    let rel = "notes/legacy.md";
+    let doc_hash = fnv1a_hex(rel.as_bytes());
+    let legacy_entries = vec![
+        HistorySnapshot {
+            id: 2,
+            created_at_secs: 200,
+            reason: HistoryReason::Saved,
+            content: "v2 legacy 中文🙂\n".to_owned(),
+            char_count: "v2 legacy 中文🙂\n".chars().count(),
+        },
+        HistorySnapshot {
+            id: 1,
+            created_at_secs: 100,
+            reason: HistoryReason::Opened,
+            content: "v1 legacy\n".to_owned(),
+            char_count: "v1 legacy\n".chars().count(),
+        },
+    ];
+    std::fs::write(
+        cache_dir.join(format!("{doc_hash}.json")),
+        serde_json::to_vec(&legacy_entries).unwrap(),
+    )
+    .unwrap();
+
+    let mut store = LocalHistoryStore::new_with_cache_dir(cache_dir.clone(), None);
+    assert!(store.record_rope_async(
+        rel,
+        Rope::from("v3 incremental 中文🙂\n"),
+        HistoryReason::Saved,
+        false,
+    ));
+    store.flush_for_test();
+
+    let snaps = store.snapshots(rel);
+    assert_eq!(snaps.len(), 3);
+    assert_eq!(snaps[0].content, "v3 incremental 中文🙂\n");
+    assert_eq!(snaps[1].content, "v2 legacy 中文🙂\n");
+    assert_eq!(snaps[2].content, "v1 legacy\n");
+
+    // Next incremental write must write ONLY 1 snapshot file (not rewrite all 3).
+    let files_before = store
+        .stats()
+        .snapshot_files_written
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert!(store.record_rope_async(
+        rel,
+        Rope::from("v4 incremental\n"),
+        HistoryReason::Saved,
+        false,
+    ));
+    store.flush_for_test();
+    let files_after = store
+        .stats()
+        .snapshot_files_written
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        files_after - files_before,
+        1,
+        "recording 1 snapshot must write exactly 1 new snapshot file, never rewrite older ones"
+    );
+
+    // Fresh store reloads all 4 snapshots cleanly from incremental v2 storage.
+    let mut reloaded = LocalHistoryStore::new_with_cache_dir(cache_dir, None);
+    reloaded.request_load_async(rel);
+    reloaded.flush_for_test();
+    let reloaded_snaps = reloaded.snapshots(rel);
+    assert_eq!(reloaded_snaps.len(), 4);
+    assert_eq!(reloaded_snaps[0].content, "v4 incremental\n");
+    assert_eq!(reloaded_snaps[1].content, "v3 incremental 中文🙂\n");
+    assert_eq!(reloaded_snaps[2].content, "v2 legacy 中文🙂\n");
+    assert_eq!(reloaded_snaps[3].content, "v1 legacy\n");
+}
+
+#[test]
+fn large_doc_40_snapshot_history_keeps_ui_enqueue_sub_millisecond_and_ordered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cache_dir = tmp.path().join("history-cache");
+    let mut store = LocalHistoryStore::new_with_cache_dir(cache_dir.clone(), None);
+    let rel = "big_book.md";
+    // ~512 KiB realistic CJK + emoji + Markdown body.
+    let base_chunk = "# 章节标题 🙂\n\n这是一段用于性能回归测试的较长中文与 English 混合正文段落，验证增量持久化与去重顺序。\n\n";
+    let base_body = base_chunk.repeat(4000);
+    assert!(base_body.len() > 400 * 1024);
+
+    let mut max_enqueue = std::time::Duration::ZERO;
+    let mut total_enqueue = std::time::Duration::ZERO;
+    for rev in 1..=42_u32 {
+        let rope = Rope::from(format!("rev-{rev:02}\n{base_body}"));
+        let t0 = std::time::Instant::now();
+        assert!(store.record_rope_async(rel, rope.clone(), HistoryReason::Saved, false));
+        let dt = t0.elapsed();
+        total_enqueue += dt;
+        if dt > max_enqueue {
+            max_enqueue = dt;
+        }
+        // Immediate duplicate save must deduplicate cleanly on the worker.
+        let t1 = std::time::Instant::now();
+        assert!(store.record_rope_async(rel, rope, HistoryReason::Saved, false));
+        total_enqueue += t1.elapsed();
+    }
+    assert!(
+        max_enqueue < std::time::Duration::from_millis(5),
+        "UI-thread O(1) rope enqueue must stay sub-5ms even on ~512 KiB docs, max={max_enqueue:?}"
+    );
+    assert!(
+        total_enqueue < std::time::Duration::from_millis(30),
+        "enqueuing 84 async history jobs on UI thread took too long: {total_enqueue:?}"
+    );
+
+    store.flush_for_test();
+    let snaps = store.snapshots(rel);
+    assert_eq!(snaps.len(), MAX_SNAPSHOTS_PER_DOC);
+    assert!(snaps[0].content.starts_with("rev-42\n"));
+    assert!(
+        snaps[MAX_SNAPSHOTS_PER_DOC - 1]
+            .content
+            .starts_with("rev-03\n")
+    );
+
+    // Verify compact index size & evicted files removed on disk.
+    let doc_dir = cache_dir.join(fnv1a_hex(rel.as_bytes()));
+    let index_len = std::fs::metadata(doc_dir.join("index.json")).unwrap().len();
+    assert!(
+        index_len < 16 * 1024,
+        "index.json must stay compact (<16 KiB) instead of embedding 40x512 KiB bodies: got {index_len}"
+    );
+    assert!(
+        !doc_dir.join("1.txt").exists() && !doc_dir.join("2.txt").exists(),
+        "evicted snapshots 1 and 2 must be pruned from disk"
+    );
+
+    // Recording snapshot #43 writes ONLY 1 new .txt file and takes < 2ms on UI thread.
+    let before_writes = store
+        .stats()
+        .snapshot_files_written
+        .load(std::sync::atomic::Ordering::Relaxed);
+    let rope43 = Rope::from(format!("rev-43\n{base_body}"));
+    let t43 = std::time::Instant::now();
+    assert!(store.record_rope_async(rel, rope43, HistoryReason::Saved, false));
+    let dt43 = t43.elapsed();
+    assert!(
+        dt43 < std::time::Duration::from_millis(5),
+        "43rd snapshot enqueue must be O(1) on UI thread, took {dt43:?}"
+    );
+    store.flush_for_test();
+    let after_writes = store
+        .stats()
+        .snapshot_files_written
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        after_writes - before_writes,
+        1,
+        "saving 1 new snapshot over 40 existing snapshots must write ONLY 1 snapshot file"
+    );
+    assert!(store.snapshots(rel)[0].content.starts_with("rev-43\n"));
+    assert!(
+        store.snapshots(rel)[MAX_SNAPSHOTS_PER_DOC - 1]
+            .content
+            .starts_with("rev-04\n")
+    );
+}

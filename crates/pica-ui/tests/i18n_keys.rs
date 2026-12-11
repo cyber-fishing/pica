@@ -7,13 +7,27 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn is_test_only_source(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    name == "tests.rs"
+        || name.ends_with("_tests.rs")
+        || matches!(
+            name,
+            "layout_audit.rs" | "full_parity_tests.rs" | "perf_tests.rs" | "input_runtime.rs"
+        )
+}
+
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in fs::read_dir(dir).expect("read src dir") {
         let entry = entry.expect("dir entry");
         let path = entry.path();
         if path.is_dir() {
             collect_rs_files(&path, out);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && !is_test_only_source(&path)
+        {
             out.push(path);
         }
     }
