@@ -7,6 +7,7 @@
 //! and `pica-editor`'s projections/rewrites — no second Markdown parser and no
 //! `rune::TextEdit` document mirror is ever introduced.
 
+pub(crate) mod async_store;
 pub(crate) mod budget;
 pub(crate) mod frontmatter;
 pub(crate) mod highlight;

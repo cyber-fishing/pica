@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
@@ -43,6 +43,7 @@ static ICON_GITHUB: Icon = Icon {
     body: r#"<path d="M8 1.5a6.5 6.5 0 0 0-2.05 12.67c.32.06.44-.14.44-.31v-1.1c-1.81.39-2.19-.87-2.19-.87-.3-.75-.72-.95-.72-.95-.59-.4.04-.4.04-.4.65.05 1 .67 1 .67.58 1 1.52.71 1.89.54.06-.42.23-.71.41-.87-1.45-.16-2.97-.72-2.97-3.22 0-.71.25-1.29.67-1.75-.07-.16-.29-.83.06-1.72 0 0 .55-.18 1.79.67a6.2 6.2 0 0 1 3.26 0c1.24-.85 1.79-.67 1.79-.67.35.89.13 1.56.06 1.72.42.46.67 1.04.67 1.75 0 2.51-1.52 3.06-2.98 3.22.23.2.44.6.44 1.21v1.8c0 .17.12.37.44.31A6.5 6.5 0 0 0 8 1.5Z" fill="currentColor"/>"#,
 };
 
+use crate::async_slot::{EventChannel, lock_mutex as lock_or_recover};
 use crate::i18n;
 use crate::theme::WorkbenchTheme;
 
@@ -158,12 +159,6 @@ pub(crate) fn askpass_program() -> Option<PathBuf> {
 pub(crate) fn askpass_in(directory: &Path) -> Option<PathBuf> {
     let helper = directory.join(format!("{ASKPASS_HELPER}{}", std::env::consts::EXE_SUFFIX));
     helper.is_file().then_some(helper)
-}
-
-fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 type StoreOpener = Box<dyn Fn() -> (Arc<dyn TokenStore>, bool) + Send + Sync>;
@@ -1711,9 +1706,7 @@ pub(crate) struct GitHubHostState {
     docs_dialog: Option<DocsSiteDialogState>,
     code_copy_btn: CopyButtonState,
     docs_url_copy_btn: CopyButtonState,
-    events_tx: mpsc::Sender<GitHubEvent>,
-    events_rx: mpsc::Receiver<GitHubEvent>,
-    waker: Option<Waker>,
+    events: EventChannel<GitHubEvent>,
     notices: Vec<GitHubNotice>,
     actions: Vec<GitHubHostAction>,
     #[cfg(test)]
@@ -1730,7 +1723,6 @@ impl GitHubHostState {
     /// Creates a host state backed by `service`.
     #[must_use]
     pub(crate) fn new(service: Arc<dyn GitHubService>) -> Self {
-        let (events_tx, events_rx) = mpsc::channel();
         let initial = match service.current() {
             Some(user) => Self::signed_in_variant(service.as_ref(), user),
             None => AccountState::SignedOut,
@@ -1749,9 +1741,7 @@ impl GitHubHostState {
             docs_dialog: None,
             code_copy_btn: CopyButtonState::new(),
             docs_url_copy_btn: CopyButtonState::new(),
-            events_tx,
-            events_rx,
-            waker: None,
+            events: EventChannel::new(),
             notices: Vec::new(),
             actions: Vec::new(),
             #[cfg(test)]
@@ -1769,7 +1759,7 @@ impl GitHubHostState {
 
     /// Registers a Rune window waker so background completions repaint promptly.
     pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.events.install_waker(waker);
     }
 
     /// Controls whether "Publish GitHub docs site…" appears in the account menu.
@@ -1844,16 +1834,13 @@ impl GitHubHostState {
         }
         self.account = AccountState::Restoring;
         let service = Arc::clone(&self.service);
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("github-restore".to_owned(), move || {
+        let _ = self.events.spawn_send("github-restore", move || {
             let result = if startup {
                 service.restore_on_startup()
             } else {
                 service.restore()
             };
-            let _ = tx.send(GitHubEvent::Restored { startup, result });
-            wake(&waker);
+            GitHubEvent::Restored { startup, result }
         });
     }
 
@@ -1885,12 +1872,9 @@ impl GitHubHostState {
             continuation,
         });
         let service = Arc::clone(&self.service);
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("github-device-code".to_owned(), move || {
+        let _ = self.events.spawn_send("github-device-code", move || {
             let result = service.start_device_flow();
-            let _ = tx.send(GitHubEvent::DeviceCodeReady { attempt, result });
-            wake(&waker);
+            GitHubEvent::DeviceCodeReady { attempt, result }
         });
     }
 
@@ -1906,12 +1890,8 @@ impl GitHubHostState {
     pub(crate) fn sign_out(&mut self) {
         self.menu_open = false;
         let service = Arc::clone(&self.service);
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("github-sign-out".to_owned(), move || {
-            let result = service.sign_out();
-            let _ = tx.send(GitHubEvent::SignedOut(result));
-            wake(&waker);
+        let _ = self.events.spawn_send("github-sign-out", move || {
+            GitHubEvent::SignedOut(service.sign_out())
         });
     }
 
@@ -1974,24 +1954,21 @@ impl GitHubHostState {
         dialog.cancel = Some(cancel.clone());
 
         let service = Arc::clone(&self.service);
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
         let request = NewRepo {
             name,
             description: (!desc.is_empty()).then_some(desc),
             private: false,
         };
-        let _ = spawn("github-create-repo".to_owned(), move || {
+        let _ = self.events.spawn_send("github-create-repo", move || {
             let result = match link_only {
                 Some(created) => link_folder(&root, &created.clone_url, replace_origin, &cancel)
                     .map(|()| created),
                 None => create_and_link(service.as_ref(), &root, &request, replace_origin, &cancel),
             };
-            let _ = tx.send(GitHubEvent::CreateRepoFinished {
+            GitHubEvent::CreateRepoFinished {
                 replace_origin,
                 result,
-            });
-            wake(&waker);
+            }
         });
     }
 
@@ -2032,33 +2009,30 @@ impl GitHubHostState {
 
         let service = Arc::clone(&self.service);
         let (builder, publisher) = self.docs_services(&context);
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("github-docs-prepare".to_owned(), move || {
-            let progress_tx = tx.clone();
-            let progress_waker = waker.clone();
-            let result = prepare_docs_site(
-                service,
-                builder,
-                publisher,
-                context.clone(),
-                &cancel,
-                &move |detail, progress| {
-                    let _ = progress_tx.send(GitHubEvent::DocsProgress {
-                        run_id,
-                        detail,
-                        progress,
-                    });
-                    wake(&progress_waker);
-                },
-            );
-            let _ = tx.send(GitHubEvent::DocsPrepared {
-                run_id,
-                context: Box::new(context),
-                result: result.map(Box::new),
+        let _ = self
+            .events
+            .spawn_with_sender("github-docs-prepare", move |sender| {
+                let progress_tx = sender.clone();
+                let result = prepare_docs_site(
+                    service,
+                    builder,
+                    publisher,
+                    context.clone(),
+                    &cancel,
+                    &move |detail, progress| {
+                        let _ = progress_tx.send(GitHubEvent::DocsProgress {
+                            run_id,
+                            detail,
+                            progress,
+                        });
+                    },
+                );
+                let _ = sender.send(GitHubEvent::DocsPrepared {
+                    run_id,
+                    context: Box::new(context),
+                    result: result.map(Box::new),
+                });
             });
-            wake(&waker);
-        });
     }
 
     fn docs_services(
@@ -2104,27 +2078,25 @@ impl GitHubHostState {
         };
         let staged = review.staged;
         let context = staged.context.clone();
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("github-docs-push".to_owned(), move || {
-            let progress_tx = tx.clone();
-            let progress_waker = waker.clone();
-            let result = execute_docs_push_and_pages(&staged, &cancel, &move |detail, progress| {
-                let _ = progress_tx.send(GitHubEvent::DocsProgress {
+        let _ = self
+            .events
+            .spawn_with_sender("github-docs-push", move |sender| {
+                let progress_tx = sender.clone();
+                let result =
+                    execute_docs_push_and_pages(&staged, &cancel, &move |detail, progress| {
+                        let _ = progress_tx.send(GitHubEvent::DocsProgress {
+                            run_id,
+                            detail,
+                            progress,
+                        });
+                    });
+                drop(staged);
+                let _ = sender.send(GitHubEvent::DocsPushed {
                     run_id,
-                    detail,
-                    progress,
+                    context: Box::new(context),
+                    result,
                 });
-                wake(&progress_waker);
             });
-            drop(staged);
-            let _ = tx.send(GitHubEvent::DocsPushed {
-                run_id,
-                context: Box::new(context),
-                result,
-            });
-            wake(&waker);
-        });
     }
 
     /// Retries enabling GitHub Pages after a confirmed push without pushing again.
@@ -2147,9 +2119,7 @@ impl GitHubHostState {
         let cancel = ScanCancel::new();
         dialog.cancel.pages = cancel.clone();
         let service = Arc::clone(&self.service);
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("github-docs-pages".to_owned(), move || {
+        let _ = self.events.spawn_send("github-docs-pages", move || {
             let result = service
                 .ensure_pages(&checkpoint.repository, &cancel)
                 .map(|root| {
@@ -2157,12 +2127,11 @@ impl GitHubHostState {
                     record_github_pages_publish(&checkpoint.context, &url);
                     url
                 });
-            let _ = tx.send(GitHubEvent::DocsPagesRetried {
+            GitHubEvent::DocsPagesRetried {
                 run_id,
                 checkpoint,
                 result,
-            });
-            wake(&waker);
+            }
         });
     }
 
@@ -2201,7 +2170,7 @@ impl GitHubHostState {
         if self.docs_url_copy_btn.poll(now) {
             changed = true;
         }
-        while let Ok(event) = self.events_rx.try_recv() {
+        while let Some(event) = self.events.try_recv() {
             self.apply_event(event);
             changed = true;
         }
@@ -2251,12 +2220,9 @@ impl GitHubHostState {
                         dialog.phase = SignInDialogPhase::WaitingForUser { code, deadline };
                         let cancel = Arc::clone(&dialog.cancel);
                         let service = Arc::clone(&self.service);
-                        let tx = self.events_tx.clone();
-                        let waker = self.waker.clone();
-                        let _ = spawn("github-device-poll".to_owned(), move || {
+                        let _ = self.events.spawn_send("github-device-poll", move || {
                             let result = service.poll_device_flow(cancel);
-                            let _ = tx.send(GitHubEvent::DeviceFlowFinished { attempt, result });
-                            wake(&waker);
+                            GitHubEvent::DeviceFlowFinished { attempt, result }
                         });
                     }
                     Err(AccountError::Cancelled) => {
@@ -3251,12 +3217,6 @@ fn open_site_or_notice(state: &mut GitHubHostState, url: &str, tx: &mut Tx) {
             message: i18n::tr("github.link_refused"),
             action: None,
         });
-    }
-}
-
-fn wake(waker: &Option<Waker>) {
-    if let Some(waker) = waker {
-        waker();
     }
 }
 

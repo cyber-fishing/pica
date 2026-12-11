@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ab_glyph::{Font, FontRef, FontVec, GlyphId, OutlineCurve};
 use pica_buffer::{BufferOffset, Rope, TextSource};
@@ -48,6 +48,10 @@ use rune::color::srgb_encode;
 use rune::{Color, El, Pixels, Waker, col, el, row, task, text};
 use rune_kit::{Badge, BadgeVariant};
 
+use super::async_store::{
+    DeferredQueue, WakerSlot, island_error_shell, island_warning_badge, lock,
+    shrink_capacity_target, unpremultiply_rgba,
+};
 use super::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
 use crate::theme::WorkbenchTheme;
 
@@ -746,28 +750,7 @@ fn rasterize_math_direct_unguarded(
     // Unpremultiply tiny-skia's premultiplied RGBA8 into straight RGBA8 expected by `rune::Pixels`.
     let src = pixmap.data();
     let cost = src.len();
-    let mut straight = vec![0u8; cost];
-    for (s, d) in src
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(straight.as_chunks_mut::<4>().0)
-    {
-        let a = s[3];
-        if a == 0 {
-            continue;
-        }
-        if a == 255 {
-            d.copy_from_slice(s);
-        } else {
-            let a_u32 = u32::from(a);
-            let half = a_u32 / 2;
-            d[0] = ((u32::from(s[0]) * 255 + half) / a_u32).min(255) as u8;
-            d[1] = ((u32::from(s[1]) * 255 + half) / a_u32).min(255) as u8;
-            d[2] = ((u32::from(s[2]) * 255 + half) / a_u32).min(255) as u8;
-            d[3] = a;
-        }
-    }
+    let straight = unpremultiply_rgba(src);
 
     let pixels = Pixels::from_rgba(px_w, px_h, straight);
     Ok(MathRaster {
@@ -1227,13 +1210,11 @@ struct MathInner {
     /// Keys requested as visible by `view()` that are waiting for a UI commit once ready.
     visible_pending: HashSet<MathKey>,
     /// Finished visible formulas awaiting `poll_deferred(true)` promotion.
-    landed_visible: Vec<LandedRaster>,
+    landed_visible: DeferredQueue<LandedRaster>,
     /// Running worker loops currently draining the queues.
     active_workers: usize,
     /// Maximum worker concurrency for this store.
     max_workers: usize,
-    /// Coalesces UI wakes while `landed_visible` is already non-empty.
-    waker_notified: bool,
     /// Theme/typography epoch.
     epoch: u64,
     /// Monotonic generation bumped on epoch change or `clear()` to discard stale jobs.
@@ -1368,20 +1349,19 @@ impl MathInner {
         for key in self.in_flight.drain() {
             self.cache.forget_pending(&key);
         }
-        for item in self.landed_visible.drain(..) {
+        for item in self.landed_visible.drain_all() {
             self.cache.forget_pending(&item.key);
         }
         self.visible_queue.clear();
         self.prefetch_queue.clear();
         self.warmup_queue.clear();
         self.visible_pending.clear();
-        self.waker_notified = false;
     }
 }
 
 struct MathShared {
     inner: Mutex<MathInner>,
-    waker: Arc<Mutex<Option<Waker>>>,
+    waker: WakerSlot,
     budget: BudgetAccount,
     ready_epoch: AtomicU64,
 }
@@ -1424,14 +1404,13 @@ impl MathStore {
                     queued: HashMap::new(),
                     in_flight: HashSet::new(),
                     visible_pending: HashSet::new(),
-                    landed_visible: Vec::new(),
+                    landed_visible: DeferredQueue::new(),
                     active_workers: 0,
                     max_workers,
-                    waker_notified: false,
                     epoch: 0,
                     generation: 1,
                 }),
-                waker: Arc::new(Mutex::new(None)),
+                waker: WakerSlot::new(),
                 budget: budget.register(CacheKind::Math),
                 ready_epoch: AtomicU64::new(0),
             }),
@@ -1473,42 +1452,48 @@ impl MathStore {
 
     /// Installs or replaces the Rune waker provided by `AppSpec::setup`.
     pub(crate) fn install_waker(&self, waker: Waker) {
-        *lock(&self.shared.waker) = Some(waker);
+        self.shared.waker.install(waker);
     }
 
     /// Releases excess queue and scratch-table capacity during Rune window rest
     /// without dropping rendered formula entries.
     pub(crate) fn trim_idle_capacity(&self) {
         let mut inner = lock(&self.shared.inner);
-        let cap_for = |len: usize, floor: usize| (len.saturating_mul(2)).max(floor);
-        let vc = cap_for(inner.visible_queue.len(), 16);
-        if inner.visible_queue.capacity() > vc {
-            inner.visible_queue.shrink_to(vc);
+        if let Some(t) = shrink_capacity_target(
+            inner.visible_queue.len(),
+            inner.visible_queue.capacity(),
+            16,
+        ) {
+            inner.visible_queue.shrink_to(t);
         }
-        let pc = cap_for(inner.prefetch_queue.len(), 16);
-        if inner.prefetch_queue.capacity() > pc {
-            inner.prefetch_queue.shrink_to(pc);
+        if let Some(t) = shrink_capacity_target(
+            inner.prefetch_queue.len(),
+            inner.prefetch_queue.capacity(),
+            16,
+        ) {
+            inner.prefetch_queue.shrink_to(t);
         }
-        let wc = cap_for(inner.warmup_queue.len(), 16);
-        if inner.warmup_queue.capacity() > wc {
-            inner.warmup_queue.shrink_to(wc);
+        if let Some(t) =
+            shrink_capacity_target(inner.warmup_queue.len(), inner.warmup_queue.capacity(), 16)
+        {
+            inner.warmup_queue.shrink_to(t);
         }
-        let qc = cap_for(inner.queued.len(), 16);
-        if inner.queued.capacity() > qc {
-            inner.queued.shrink_to(qc);
+        if let Some(t) = shrink_capacity_target(inner.queued.len(), inner.queued.capacity(), 16) {
+            inner.queued.shrink_to(t);
         }
-        let fc = cap_for(inner.in_flight.len(), 16);
-        if inner.in_flight.capacity() > fc {
-            inner.in_flight.shrink_to(fc);
+        if let Some(t) =
+            shrink_capacity_target(inner.in_flight.len(), inner.in_flight.capacity(), 16)
+        {
+            inner.in_flight.shrink_to(t);
         }
-        let vpc = cap_for(inner.visible_pending.len(), 16);
-        if inner.visible_pending.capacity() > vpc {
-            inner.visible_pending.shrink_to(vpc);
+        if let Some(t) = shrink_capacity_target(
+            inner.visible_pending.len(),
+            inner.visible_pending.capacity(),
+            16,
+        ) {
+            inner.visible_pending.shrink_to(t);
         }
-        let lc = cap_for(inner.landed_visible.len(), 16);
-        if inner.landed_visible.capacity() > lc {
-            inner.landed_visible.shrink_to(lc);
-        }
+        inner.landed_visible.trim_idle_capacity(16);
     }
 
     /// Synchronizes the theme/typography epoch, abandoning stale waiting and in-flight work.
@@ -1720,8 +1705,7 @@ impl MathStore {
         }
         let changed = {
             let mut inner = lock(&self.shared.inner);
-            inner.waker_notified = false;
-            let landed = std::mem::take(&mut inner.landed_visible);
+            let landed = inner.landed_visible.drain_if_allowed(true);
             if landed.is_empty() {
                 false
             } else {
@@ -1859,13 +1843,7 @@ impl MathStore {
             }
             inner.in_flight.remove(&key);
             if inner.visible_pending.contains(&key) {
-                inner.landed_visible.push(LandedRaster { key, outcome });
-                if !inner.waker_notified {
-                    inner.waker_notified = true;
-                    true
-                } else {
-                    false
-                }
+                inner.landed_visible.push(LandedRaster { key, outcome })
             } else {
                 // Off-screen Prefetch/Warmup: silently insert directly into the LRU cache
                 // with zero UI wake and zero view commit.
@@ -1886,20 +1864,9 @@ impl MathStore {
             }
         };
         if should_wake {
-            self.wake();
+            self.shared.waker.wake();
         }
     }
-
-    fn wake(&self) {
-        let waker = lock(&self.shared.waker).clone();
-        if let Some(wake) = waker {
-            wake();
-        }
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Renders a display (`$$ ... $$`) math block element using resolved stylesheet
@@ -2404,40 +2371,35 @@ fn block_math_element_impl(
                 None,
             )),
         Slot::Failed(err) => {
-            let kit = theme.kit();
-            let badge = Badge::new("LaTeX")
-                .variant(BadgeVariant::Warning)
-                .mono()
-                .build(&kit);
-            col()
-                .role("region")
-                .label(format!("Math formula error: {err}"))
-                .w_full()
-                .px(mb.padding_x)
-                .py(mb.padding_y.min(10.0))
-                .gap(6.0)
-                .fill(theme.sunken)
-                .border(1.0, theme.warning.alpha(0.45))
-                .radius(mb.radius)
-                .child(
-                    row().w_full().gap(8.0).items_center().child(badge).child(
-                        text(err.as_ref())
-                            .font(theme.detail)
-                            .color(theme.muted)
-                            .wrap_anywhere()
-                            .shrink(),
-                    ),
-                )
-                .child(
-                    text(if trimmed.is_empty() {
-                        "(empty formula)"
-                    } else {
-                        trimmed
-                    })
-                    .font(theme.source)
-                    .color(theme.ink)
-                    .wrap_anywhere(),
-                )
+            let badge = island_warning_badge("LaTeX", theme);
+            island_error_shell(
+                None,
+                format!("Math formula error: {err}"),
+                theme.warning.alpha(0.45),
+                mb.radius,
+                mb.padding_x,
+                mb.padding_y.min(10.0),
+                theme,
+            )
+            .child(
+                row().w_full().gap(8.0).items_center().child(badge).child(
+                    text(err.as_ref())
+                        .font(theme.detail)
+                        .color(theme.muted)
+                        .wrap_anywhere()
+                        .shrink(),
+                ),
+            )
+            .child(
+                text(if trimmed.is_empty() {
+                    "(empty formula)"
+                } else {
+                    trimmed
+                })
+                .font(theme.source)
+                .color(theme.ink)
+                .wrap_anywhere(),
+            )
         }
     }
 }

@@ -8,20 +8,24 @@
 //! the backend compiles cleanly as a zero-overhead stub returning empty spans.
 
 use std::collections::HashMap;
+#[cfg(test)]
+use std::collections::HashSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 #[cfg(test)]
 use pica_editor::Run;
 use pica_editor::RunStyle;
 use pica_markdown::{RedNode, SyntaxKind};
+use pica_workbench::render_queue::{RenderCache, Slot};
 use pica_workspace::DocumentId;
 use rune::{Waker, task};
 
+use super::async_store::{DeferredQueue, WakerSlot, lock, shrink_capacity_target};
 use crate::theme::CodeScope;
 
 /// Largest fenced code body submitted to Tree-sitter (256 KiB).
@@ -325,84 +329,56 @@ struct HighlightRequest {
     cancel: Arc<AtomicUsize>,
 }
 
-enum Entry {
-    Pending {
-        id: u64,
-        waiters: Vec<(Option<DocumentId>, Revision)>,
-        cancel: Arc<AtomicUsize>,
-        used: u64,
-    },
-    Ready {
-        spans: Arc<[ScopeSpan]>,
-        used: u64,
-    },
-    Failed {
-        #[cfg(all(test, feature = "syntax-highlighting"))]
-        message: Arc<str>,
-        used: u64,
-    },
+struct PendingJob {
+    id: u64,
+    waiters: Vec<(Option<DocumentId>, Revision)>,
+    cancel: Arc<AtomicUsize>,
 }
 
-impl Entry {
-    fn used(&self) -> u64 {
-        match self {
-            Self::Pending { used, .. } | Self::Ready { used, .. } | Self::Failed { used, .. } => {
-                *used
-            }
-        }
-    }
-
-    fn touch(&mut self, used: u64) {
-        match self {
-            Self::Pending { used: at, .. }
-            | Self::Ready { used: at, .. }
-            | Self::Failed { used: at, .. } => *at = used,
-        }
-    }
-
-    fn is_pending(&self) -> bool {
-        matches!(self, Self::Pending { .. })
-    }
-}
-
-#[derive(Default)]
 struct Inner {
-    entries: HashMap<CodeKey, Entry>,
+    cache: RenderCache<CodeKey, Arc<[ScopeSpan]>>,
+    pending: HashMap<CodeKey, PendingJob>,
+    #[cfg(test)]
+    failed_keys: HashSet<CodeKey>,
     owner_revisions: HashMap<DocumentId, Revision>,
-    landed: Vec<(HighlightRequest, Result<Vec<ScopeSpan>, HighlightError>)>,
-    waker: Option<Waker>,
-    clock: u64,
+    landed: DeferredQueue<(HighlightRequest, Result<Vec<ScopeSpan>, HighlightError>)>,
     next_id: u64,
     cancelled: usize,
 }
 
-impl Inner {
-    fn tick(&mut self) -> u64 {
-        self.clock = self.clock.saturating_add(1);
-        self.clock
+impl Default for Inner {
+    fn default() -> Self {
+        Self {
+            cache: RenderCache::new(CACHE_CAPACITY),
+            pending: HashMap::new(),
+            #[cfg(test)]
+            failed_keys: HashSet::new(),
+            owner_revisions: HashMap::new(),
+            landed: DeferredQueue::new(),
+            next_id: 0,
+            cancelled: 0,
+        }
     }
+}
 
+impl Inner {
     fn cancel_matching_waiters(
         &mut self,
         mut remove_waiter: impl FnMut(Option<DocumentId>, Revision) -> bool,
     ) {
         let mut stale = Vec::new();
-        for (key, entry) in &mut self.entries {
-            if let Entry::Pending {
-                waiters, cancel, ..
-            } = entry
-            {
-                let before = waiters.len();
-                waiters.retain(|&(owner, at)| !remove_waiter(owner, at));
-                if before > 0 && waiters.is_empty() {
-                    cancel.store(CANCELLED, Ordering::SeqCst);
-                    stale.push(key.clone());
-                }
+        for (key, job) in &mut self.pending {
+            let before = job.waiters.len();
+            job.waiters.retain(|&(owner, at)| !remove_waiter(owner, at));
+            if before > 0 && job.waiters.is_empty() {
+                job.cancel.store(CANCELLED, Ordering::SeqCst);
+                stale.push(key.clone());
             }
         }
         self.cancelled = self.cancelled.saturating_add(stale.len());
         for key in &stale {
-            self.entries.remove(key);
+            self.pending.remove(key);
+            self.cache.forget_pending(key);
         }
         if !stale.is_empty() {
             self.landed
@@ -417,37 +393,13 @@ impl Inner {
         self.owner_revisions.insert(owner, revision);
         self.cancel_matching_waiters(|o, at| o == Some(owner) && at != revision);
     }
-
-    fn evict(&mut self) {
-        loop {
-            let finished = self
-                .entries
-                .values()
-                .filter(|entry| !entry.is_pending())
-                .count();
-            if finished <= CACHE_CAPACITY {
-                break;
-            }
-            let oldest = self
-                .entries
-                .iter()
-                .filter(|(_, entry)| !entry.is_pending())
-                .min_by_key(|(_, entry)| entry.used())
-                .map(|(key, _)| key.clone());
-            match oldest {
-                Some(key) => {
-                    self.entries.remove(&key);
-                }
-                None => break,
-            }
-        }
-    }
 }
 
 /// Async, content-hash-cached Tree-sitter highlighter shared across Live and Source views.
 #[derive(Clone, Default)]
 pub(crate) struct HighlightStore {
     inner: Arc<Mutex<Inner>>,
+    waker: WakerSlot,
     ready_epoch: Arc<AtomicU64>,
 }
 
@@ -466,7 +418,7 @@ impl HighlightStore {
 
     /// Installs or replaces the Rune waker notified when a background parse lands.
     pub(crate) fn install_waker(&self, waker: Waker) {
-        lock(&self.inner).waker = Some(waker);
+        self.waker.install(waker);
     }
 
     /// Looks up cached scopes for `(source, language)`, spawning one background
@@ -516,35 +468,35 @@ impl HighlightStore {
             if let Some(doc_id) = owner {
                 inner.advance_owner_revision(doc_id, revision);
             }
-            let used = inner.tick();
-            if let Some(entry) = inner.entries.get_mut(&key) {
-                entry.touch(used);
-                let slot = match entry {
-                    Entry::Pending { waiters, .. } => {
-                        if let Some((_, existing_rev)) =
-                            waiters.iter_mut().find(|(o, _)| *o == owner)
-                        {
-                            *existing_rev = revision;
-                        } else {
-                            waiters.push((owner, revision));
+            if let Some(slot) = inner.cache.get(&key) {
+                let out = match slot {
+                    Slot::Pending => {
+                        if let Some(job) = inner.pending.get_mut(&key) {
+                            if let Some((_, existing_rev)) =
+                                job.waiters.iter_mut().find(|(o, _)| *o == owner)
+                            {
+                                *existing_rev = revision;
+                            } else {
+                                job.waiters.push((owner, revision));
+                            }
                         }
                         HighlightSlot::Pending
                     }
-                    Entry::Ready { spans, .. } => HighlightSlot::Ready(Arc::clone(spans)),
-                    Entry::Failed { .. } => HighlightSlot::Failed,
+                    Slot::Ready(spans) => HighlightSlot::Ready(spans),
+                    Slot::Failed(_) => HighlightSlot::Failed,
                 };
-                return Some((key, slot));
+                return Some((key, out));
             }
             inner.next_id = inner.next_id.saturating_add(1);
             let id = inner.next_id;
             let cancel = Arc::new(AtomicUsize::new(0));
-            inner.entries.insert(
+            inner.cache.begin(&key);
+            inner.pending.insert(
                 key.clone(),
-                Entry::Pending {
+                PendingJob {
                     id,
                     waiters: vec![(owner, revision)],
                     cancel: Arc::clone(&cancel),
-                    used,
                 },
             );
             HighlightRequest {
@@ -613,37 +565,30 @@ impl HighlightStore {
             return false;
         }
         let mut inner = lock(&self.inner);
-        let landed = std::mem::take(&mut inner.landed);
+        let landed = inner.landed.drain_if_allowed(true);
         let mut changed = false;
         for (request, outcome) in landed {
-            let current = inner.entries.get(&request.key).is_some_and(|entry| {
-                matches!(
-                    entry,
-                    Entry::Pending { id, cancel, .. }
-                        if *id == request.id && Arc::ptr_eq(cancel, &request.cancel)
-                )
+            let current = inner.pending.get(&request.key).is_some_and(|job| {
+                job.id == request.id && Arc::ptr_eq(&job.cancel, &request.cancel)
             });
             if !current {
                 continue;
             }
-            let used = inner.tick();
-            let entry = match outcome {
-                Ok(spans) => Entry::Ready {
-                    spans: Arc::from(spans),
-                    used,
-                },
-                Err(error) => {
-                    #[cfg(not(all(test, feature = "syntax-highlighting")))]
-                    let _ = error;
-                    Entry::Failed {
-                        #[cfg(all(test, feature = "syntax-highlighting"))]
-                        message: Arc::from(error.to_string()),
-                        used,
-                    }
+            inner.pending.remove(&request.key);
+            match outcome {
+                Ok(spans) => {
+                    inner
+                        .cache
+                        .finish(request.key, Slot::Ready(Arc::from(spans)));
                 }
-            };
-            inner.entries.insert(request.key, entry);
-            inner.evict();
+                Err(error) => {
+                    #[cfg(test)]
+                    inner.failed_keys.insert(request.key.clone());
+                    inner
+                        .cache
+                        .finish(request.key, Slot::Failed(Arc::from(error.to_string())));
+                }
+            }
             changed = true;
         }
         if changed {
@@ -661,15 +606,14 @@ impl HighlightStore {
     /// Cancels every pending job and drops all cached scopes.
     pub(crate) fn clear(&self) {
         let mut inner = lock(&self.inner);
-        let mut cancelled = 0_usize;
-        for entry in inner.entries.values() {
-            if let Entry::Pending { cancel, .. } = entry {
-                cancel.store(CANCELLED, Ordering::SeqCst);
-                cancelled += 1;
-            }
+        for job in inner.pending.values() {
+            job.cancel.store(CANCELLED, Ordering::SeqCst);
         }
-        inner.cancelled = inner.cancelled.saturating_add(cancelled);
-        inner.entries.clear();
+        inner.cancelled = inner.cancelled.saturating_add(inner.pending.len());
+        inner.pending.clear();
+        inner.cache.clear();
+        #[cfg(test)]
+        inner.failed_keys.clear();
         inner.owner_revisions.clear();
         inner.landed.clear();
         self.ready_epoch.fetch_add(1, Ordering::AcqRel);
@@ -679,24 +623,22 @@ impl HighlightStore {
     /// without dropping cached highlight spans.
     pub(crate) fn trim_idle_capacity(&self) {
         let mut inner = lock(&self.inner);
-        let entry_cap = (inner.entries.len().saturating_mul(2)).max(32);
-        if inner.entries.capacity() > entry_cap {
-            inner.entries.shrink_to(entry_cap);
+        if let Some(target) =
+            shrink_capacity_target(inner.pending.len(), inner.pending.capacity(), 16)
+        {
+            inner.pending.shrink_to(target);
         }
-        let landed_cap = (inner.landed.len().saturating_mul(2)).max(16);
-        if inner.landed.capacity() > landed_cap {
-            inner.landed.shrink_to(landed_cap);
-        }
+        inner.landed.trim_idle_capacity(16);
     }
 
     /// Returns the cached failure reason for `key`, if any.
     #[cfg(all(test, feature = "syntax-highlighting"))]
     #[must_use]
     pub(crate) fn failure(&self, key: &CodeKey) -> Option<Arc<str>> {
-        let inner = lock(&self.inner);
-        match inner.entries.get(key)? {
-            Entry::Failed { message, .. } => Some(Arc::clone(message)),
-            _ => None,
+        let mut inner = lock(&self.inner);
+        match inner.cache.get(key)? {
+            Slot::Failed(message) => Some(message),
+            Slot::Pending | Slot::Ready(_) => None,
         }
     }
 
@@ -704,19 +646,26 @@ impl HighlightStore {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn stats(&self) -> HighlightCacheStats {
-        let inner = lock(&self.inner);
+        let mut inner = lock(&self.inner);
+        let pending = inner.pending.len();
+        let failed_keys: Vec<CodeKey> = inner.failed_keys.iter().cloned().collect();
+        let mut failed = 0_usize;
+        for key in &failed_keys {
+            if matches!(inner.cache.get(key), Some(Slot::Failed(_))) {
+                failed += 1;
+            } else {
+                inner.failed_keys.remove(key);
+            }
+        }
+        let ready = inner
+            .cache
+            .len()
+            .saturating_sub(pending)
+            .saturating_sub(failed);
         HighlightCacheStats {
-            pending: inner.entries.values().filter(|e| e.is_pending()).count(),
-            ready: inner
-                .entries
-                .values()
-                .filter(|e| matches!(e, Entry::Ready { .. }))
-                .count(),
-            failed: inner
-                .entries
-                .values()
-                .filter(|e| matches!(e, Entry::Failed { .. }))
-                .count(),
+            pending,
+            ready,
+            failed,
             cancelled: inner.cancelled,
         }
     }
@@ -725,7 +674,7 @@ impl HighlightStore {
     #[must_use]
     pub(crate) fn is_settled(&self) -> bool {
         let inner = lock(&self.inner);
-        inner.landed.is_empty() && !inner.entries.values().any(Entry::is_pending)
+        inner.landed.is_empty() && inner.pending.is_empty()
     }
 
     fn spawn_request(&self, request: HighlightRequest) {
@@ -752,29 +701,20 @@ impl HighlightStore {
         if request.cancel.load(Ordering::Acquire) == CANCELLED {
             return;
         }
-        let waker = {
+        let should_wake = {
             let mut inner = lock(&self.inner);
-            let still_current = inner.entries.get(&request.key).is_some_and(|entry| {
-                matches!(
-                    entry,
-                    Entry::Pending { id, cancel, .. }
-                        if *id == request.id && Arc::ptr_eq(cancel, &request.cancel)
-                )
+            let still_current = inner.pending.get(&request.key).is_some_and(|job| {
+                job.id == request.id && Arc::ptr_eq(&job.cancel, &request.cancel)
             });
             if !still_current {
                 return;
             }
-            inner.landed.push((request, outcome));
-            inner.waker.clone()
+            inner.landed.push((request, outcome))
         };
-        if let Some(wake) = waker {
-            wake();
+        if should_wake {
+            self.waker.wake();
         }
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(feature = "syntax-highlighting")]

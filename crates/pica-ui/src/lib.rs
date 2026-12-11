@@ -7,6 +7,7 @@
 
 mod agent_inline_review;
 mod app_icon;
+mod async_slot;
 #[doc(hidden)]
 pub mod bench_support;
 mod clipboard;

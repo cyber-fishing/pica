@@ -124,6 +124,8 @@ fn wide_mermaid_diagram_mounts_zoom_pan_controls_in_headless_runtime() {
             320.0,
             s.zooms.get("wide-flow"),
             |app: &mut App| app.zooms.get_mut("wide-flow"),
+            None::<fn(&mut App, &mut Tx)>,
+            None::<fn(&mut App, &mut Tx)>,
         )
     }
 

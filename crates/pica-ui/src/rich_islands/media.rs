@@ -33,14 +33,16 @@ use std::io::{Read as _, Seek as _, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use pica_buffer::{BufferOffset, Revision, Rope, TextSource};
 use pica_editor::{
     DocumentSession, Leaf, LeafKind, PaneState, RunStyle, ViewportProjection, present_block,
 };
-use pica_markdown::{RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind};
+use pica_markdown::{
+    HtmlImageTag, RedElement, RedNode, SyntaxKind, SyntaxTree, TokenKind, scan_html_img_tags,
+};
 use pica_media::{
     Command, Container, MAX_AUDIO_BYTES, MAX_RASTER_DIMENSION, MAX_VIDEO_BYTES, MediaKind,
     fit_video, format_clock, fraction_of, key_command, position_at, probe_reader, step_position,
@@ -54,6 +56,7 @@ use rune::{
 };
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Slider};
 
+use super::async_store::{WakerSlot, island_error_shell, island_placeholder_shell, lock};
 use super::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
 use crate::i18n::{tr, tr_fmt};
 use crate::theme::{WorkbenchTheme, focus_color};
@@ -122,6 +125,27 @@ pub(crate) enum ImageSizeSpec {
     Percent(f32),
 }
 
+fn parse_width_value(raw: &str, strict_int_px: bool) -> Option<ImageSizeSpec> {
+    let trimmed = raw.trim();
+    if let Some(pct_str) = trimmed.strip_suffix('%') {
+        return pct_str
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|pct| (10.0..=100.0).contains(pct))
+            .map(ImageSizeSpec::Percent);
+    }
+    let digits = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
+    if strict_int_px && (digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit())) {
+        return None;
+    }
+    digits
+        .parse::<f32>()
+        .ok()
+        .filter(|px| (64.0..=2400.0).contains(px))
+        .map(ImageSizeSpec::Pixels)
+}
+
 /// Parses an optional trailing `|<px>` / `|<px>px` / `|<pct>%` modifier from Markdown
 /// image alt text, returning `(clean_caption, size_spec)`.
 #[must_use]
@@ -129,60 +153,25 @@ pub(crate) fn parse_alt_with_size_spec(raw_alt: &str) -> (&str, Option<ImageSize
     let Some((head, tail)) = raw_alt.rsplit_once('|') else {
         return (raw_alt, None);
     };
-    let trimmed = tail.trim();
-    if let Some(pct_str) = trimmed.strip_suffix('%') {
-        if let Ok(pct) = pct_str.trim().parse::<f32>()
-            && (10.0..=100.0).contains(&pct)
-        {
-            return (head.trim_end(), Some(ImageSizeSpec::Percent(pct)));
-        }
-        return (raw_alt, None);
+    match parse_width_value(tail, true) {
+        Some(spec) => (head.trim_end(), Some(spec)),
+        None => (raw_alt, None),
     }
-    let digits = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
-    if !digits.is_empty()
-        && digits.bytes().all(|b| b.is_ascii_digit())
-        && let Ok(px) = digits.parse::<f32>()
-        && (64.0..=2400.0).contains(&px)
-    {
-        return (head.trim_end(), Some(ImageSizeSpec::Pixels(px)));
-    }
-    (raw_alt, None)
 }
 
 fn parse_html_width_spec(attrs: &str) -> Option<ImageSizeSpec> {
-    if let Some(w) = html_attr_value(attrs, "width") {
-        let trimmed = w.trim();
-        if let Some(pct_str) = trimmed.strip_suffix('%')
-            && let Ok(pct) = pct_str.trim().parse::<f32>()
-            && (10.0..=100.0).contains(&pct)
-        {
-            return Some(ImageSizeSpec::Percent(pct));
-        }
-        let digits = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
-        if let Ok(px) = digits.parse::<f32>()
-            && (64.0..=2400.0).contains(&px)
-        {
-            return Some(ImageSizeSpec::Pixels(px));
-        }
+    if let Some(w) = html_attr_value(attrs, "width")
+        && let Some(spec) = parse_width_value(&w, false)
+    {
+        return Some(spec);
     }
     if let Some(style) = html_attr_value(attrs, "style") {
         for decl in style.split(';') {
             if let Some((k, v)) = decl.split_once(':')
                 && k.trim().eq_ignore_ascii_case("width")
+                && let Some(spec) = parse_width_value(v, false)
             {
-                let trimmed = v.trim();
-                if let Some(pct_str) = trimmed.strip_suffix('%')
-                    && let Ok(pct) = pct_str.trim().parse::<f32>()
-                    && (10.0..=100.0).contains(&pct)
-                {
-                    return Some(ImageSizeSpec::Percent(pct));
-                }
-                let digits = trimmed.strip_suffix("px").unwrap_or(trimmed).trim();
-                if let Ok(px) = digits.parse::<f32>()
-                    && (64.0..=2400.0).contains(&px)
-                {
-                    return Some(ImageSizeSpec::Pixels(px));
-                }
+                return Some(spec);
             }
         }
     }
@@ -281,12 +270,17 @@ pub(crate) fn rewrite_image_source_width(
     ))
 }
 
-fn strip_html_attr(attrs: &str, target: &str) -> String {
+struct HtmlAttrToken<'a> {
+    span: Range<usize>,
+    key: &'a str,
+    value: &'a str,
+}
+
+fn scan_html_attrs(attrs: &str, mut on_attr: impl FnMut(HtmlAttrToken<'_>) -> bool) {
     let bytes = attrs.as_bytes();
-    let mut out = String::with_capacity(attrs.len());
     let mut i = 0;
     while i < bytes.len() {
-        let ws_start = i;
+        let span_start = i;
         while i < bytes.len() && bytes[i].is_ascii_whitespace() {
             i += 1;
         }
@@ -302,8 +296,15 @@ fn strip_html_attr(attrs: &str, target: &str) -> String {
         let key = &attrs[key_start..i];
         if key.is_empty() {
             if i < bytes.len() {
-                out.push(bytes[i] as char);
+                let ch_start = i;
                 i += 1;
+                if !on_attr(HtmlAttrToken {
+                    span: ch_start..i,
+                    key: "",
+                    value: "",
+                }) {
+                    break;
+                }
             }
             continue;
         }
@@ -311,7 +312,7 @@ fn strip_html_attr(attrs: &str, target: &str) -> String {
         while j < bytes.len() && bytes[j].is_ascii_whitespace() {
             j += 1;
         }
-        if j < bytes.len() && bytes[j] == b'=' {
+        let value = if j < bytes.len() && bytes[j] == b'=' {
             j += 1;
             while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                 j += 1;
@@ -319,24 +320,57 @@ fn strip_html_attr(attrs: &str, target: &str) -> String {
             if j < bytes.len() && (bytes[j] == b'"' || bytes[j] == b'\'') {
                 let q = bytes[j];
                 j += 1;
+                let v_start = j;
                 while j < bytes.len() && bytes[j] != q {
                     j += 1;
                 }
+                let v = &attrs[v_start..j];
                 if j < bytes.len() {
                     j += 1;
                 }
+                v
             } else {
+                let v_start = j;
                 while j < bytes.len() && !bytes[j].is_ascii_whitespace() && bytes[j] != b'>' {
                     j += 1;
                 }
+                &attrs[v_start..j]
             }
-        }
-        if !key.eq_ignore_ascii_case(target) {
-            out.push_str(&attrs[ws_start..j]);
-        }
+        } else {
+            ""
+        };
         i = j;
+        if !on_attr(HtmlAttrToken {
+            span: span_start..j,
+            key,
+            value,
+        }) {
+            break;
+        }
     }
+}
+
+fn strip_html_attr(attrs: &str, target: &str) -> String {
+    let mut out = String::with_capacity(attrs.len());
+    scan_html_attrs(attrs, |tok| {
+        if tok.key.is_empty() || !tok.key.eq_ignore_ascii_case(target) {
+            out.push_str(&attrs[tok.span]);
+        }
+        true
+    });
     out
+}
+
+fn html_attr_value(attrs: &str, name: &str) -> Option<String> {
+    let mut found = None;
+    scan_html_attrs(attrs, |tok| {
+        if !tok.key.is_empty() && tok.key.eq_ignore_ascii_case(name) {
+            found = Some(tok.value.trim().to_owned());
+            return false;
+        }
+        true
+    });
+    found
 }
 
 /// One standalone `![alt](destination)` media embed discovered from CST runs.
@@ -419,14 +453,7 @@ pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) 
                 &leaf.kind,
                 &leaf.content_range,
             ) {
-                embeds.push(MediaEmbed {
-                    revision,
-                    destination: item.destination,
-                    alt: item.alt,
-                    size_spec: item.size_spec,
-                    range: leaf.range.clone(),
-                    node_range: item.node_range,
-                });
+                embeds.push(item.into_media_embed(revision, leaf.range.clone()));
             } else {
                 let found = media_embeds_in_cst(
                     document.text(),
@@ -435,16 +462,11 @@ pub(crate) fn detect_media_embeds(document: &DocumentSession, pane: &PaneState) 
                     &leaf.content_range,
                 );
                 if !found.is_empty() {
-                    for item in found {
-                        embeds.push(MediaEmbed {
-                            revision,
-                            destination: item.destination,
-                            alt: item.alt,
-                            size_spec: item.size_spec,
-                            range: leaf.range.clone(),
-                            node_range: item.node_range,
-                        });
-                    }
+                    embeds.extend(
+                        found
+                            .into_iter()
+                            .map(|item| item.into_media_embed(revision, leaf.range.clone())),
+                    );
                 } else if let Some((destination, raw_alt)) = standalone_media(document.text(), leaf)
                 {
                     let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
@@ -481,14 +503,7 @@ pub(crate) fn leaf_media_embeds(
         &leaf.content_range,
     )
     .into_iter()
-    .map(|item| MediaEmbed {
-        revision,
-        destination: item.destination,
-        alt: item.alt,
-        size_spec: item.size_spec,
-        range: leaf.range.clone(),
-        node_range: item.node_range,
-    })
+    .map(|item| item.into_media_embed(revision, leaf.range.clone()))
     .collect();
     (embeds, false)
 }
@@ -498,6 +513,19 @@ pub(crate) struct ExtractedCstEmbed {
     pub(crate) alt: String,
     pub(crate) size_spec: Option<ImageSizeSpec>,
     pub(crate) node_range: Range<BufferOffset>,
+}
+
+impl ExtractedCstEmbed {
+    fn into_media_embed(self, revision: Revision, range: Range<BufferOffset>) -> MediaEmbed {
+        MediaEmbed {
+            revision,
+            destination: self.destination,
+            alt: self.alt,
+            size_spec: self.size_spec,
+            range,
+            node_range: self.node_range,
+        }
+    }
 }
 
 /// Extracts every `SyntaxKind::Image` and `<img src="...">` inside `content_range`,
@@ -530,23 +558,7 @@ fn media_embeds_in_cst(
             extract_inline_embeds(rope, syntax, &inline_content, &mut out);
             out
         }
-        LeafKind::Table => {
-            let Some(table) = find_cst_node_at(syntax, content_range, SyntaxKind::Table) else {
-                return Vec::new();
-            };
-            let mut out = Vec::new();
-            let mut stack: Vec<RedNode> = table.child_nodes().collect();
-            stack.reverse();
-            while let Some(node) = stack.pop() {
-                if node.kind() == SyntaxKind::InlineContent {
-                    extract_inline_embeds(rope, syntax, &node, &mut out);
-                } else {
-                    let children: Vec<RedNode> = node.child_nodes().collect();
-                    stack.extend(children.into_iter().rev());
-                }
-            }
-            out
-        }
+        LeafKind::Table => extract_table_inline_embeds(rope, syntax, content_range, None),
         _ => Vec::new(),
     }
 }
@@ -563,6 +575,17 @@ pub(crate) fn extract_table_cell_embeds(
     if cell_range.start >= cell_range.end || !slice_may_contain_media(rope, cell_range) {
         return Vec::new();
     }
+    let mut out = extract_table_inline_embeds(rope, syntax, table_range, Some(cell_range));
+    out.sort_by_key(|e| e.node_range.start);
+    out
+}
+
+fn extract_table_inline_embeds(
+    rope: &Rope,
+    syntax: &SyntaxTree,
+    table_range: &Range<BufferOffset>,
+    clip_range: Option<&Range<BufferOffset>>,
+) -> Vec<ExtractedCstEmbed> {
     let Some(table) = find_cst_node_at(syntax, table_range, SyntaxKind::Table) else {
         return Vec::new();
     };
@@ -570,26 +593,62 @@ pub(crate) fn extract_table_cell_embeds(
     let mut stack: Vec<RedNode> = table.child_nodes().collect();
     stack.reverse();
     while let Some(node) = stack.pop() {
-        let r = node.range();
-        if r.end <= cell_range.start || r.start >= cell_range.end {
-            continue;
+        if let Some(clip) = clip_range {
+            let r = node.range();
+            if r.end <= clip.start || r.start >= clip.end {
+                continue;
+            }
         }
         if node.kind() == SyntaxKind::InlineContent {
-            let mut cell_embeds = Vec::new();
-            extract_inline_embeds(rope, syntax, &node, &mut cell_embeds);
-            for emb in cell_embeds {
-                if emb.node_range.start >= cell_range.start && emb.node_range.end <= cell_range.end
-                {
-                    out.push(emb);
+            let start_len = out.len();
+            extract_inline_embeds(rope, syntax, &node, &mut out);
+            if let Some(clip) = clip_range {
+                let mut keep_idx = start_len;
+                for idx in start_len..out.len() {
+                    if out[idx].node_range.start >= clip.start
+                        && out[idx].node_range.end <= clip.end
+                    {
+                        out.swap(keep_idx, idx);
+                        keep_idx += 1;
+                    }
                 }
+                out.truncate(keep_idx);
             }
         } else {
             let children: Vec<RedNode> = node.child_nodes().collect();
             stack.extend(children.into_iter().rev());
         }
     }
-    out.sort_by_key(|e| e.node_range.start);
     out
+}
+
+fn extract_cst_image_node(
+    rope: &Rope,
+    syntax: &SyntaxTree,
+    node: &RedNode,
+) -> Option<ExtractedCstEmbed> {
+    let target = pica_markdown::cst::link_target(rope, syntax, node)?;
+    if target.destination.is_empty() {
+        return None;
+    }
+    let raw_alt = node
+        .child_nodes()
+        .find(|n| n.kind() == SyntaxKind::LinkText)
+        .map(|lt| {
+            let s = rope.slice(lt.range()).into_owned();
+            s.strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']'))
+                .unwrap_or(&s)
+                .to_owned()
+        })
+        .unwrap_or_default();
+    let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
+    Some(ExtractedCstEmbed {
+        destination: target.destination,
+        alt: clean_alt.to_owned(),
+        size_spec,
+        node_range: node.range(),
+    })
 }
 
 fn extract_inline_embeds(
@@ -604,27 +663,8 @@ fn extract_inline_embeds(
     while let Some(node) = stack.pop() {
         match node.kind() {
             SyntaxKind::Image => {
-                if let Some(target) = pica_markdown::cst::link_target(rope, syntax, &node)
-                    && !target.destination.is_empty()
-                {
-                    let raw_alt = node
-                        .child_nodes()
-                        .find(|n| n.kind() == SyntaxKind::LinkText)
-                        .map(|lt| {
-                            let s = rope.slice(lt.range()).into_owned();
-                            s.strip_prefix('[')
-                                .and_then(|s| s.strip_suffix(']'))
-                                .unwrap_or(&s)
-                                .to_owned()
-                        })
-                        .unwrap_or_default();
-                    let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
-                    out.push(ExtractedCstEmbed {
-                        destination: target.destination,
-                        alt: clean_alt.to_owned(),
-                        size_spec,
-                        node_range: node.range(),
-                    });
+                if let Some(embed) = extract_cst_image_node(rope, syntax, &node) {
+                    out.push(embed);
                 }
             }
             SyntaxKind::InlineHtml => {
@@ -640,41 +680,36 @@ fn extract_inline_embeds(
     }
 }
 
+fn extracted_embed_from_html_img(
+    raw: &str,
+    tag: HtmlImageTag,
+    node_range: Range<BufferOffset>,
+) -> ExtractedCstEmbed {
+    let tag_slice = &raw[tag.tag_range];
+    let attrs = tag_slice
+        .get(4..tag_slice.len().saturating_sub(1))
+        .unwrap_or("")
+        .trim_end_matches('/');
+    let (clean_alt, alt_spec) = parse_alt_with_size_spec(tag.alt.trim());
+    let size_spec = parse_html_width_spec(attrs).or(alt_spec);
+    ExtractedCstEmbed {
+        destination: tag.src,
+        alt: clean_alt.to_owned(),
+        size_spec,
+        node_range,
+    }
+}
+
 /// Scans an HTML fragment for every `<img ... src="...">` tag in source order.
 fn extract_all_html_imgs(raw: &str, base_offset: BufferOffset) -> Vec<ExtractedCstEmbed> {
-    let mut out = Vec::new();
-    let bytes = raw.as_bytes();
-    let mut i = 0;
-    while i + 4 < bytes.len() {
-        if bytes[i] == b'<'
-            && bytes[i + 1..i + 4].eq_ignore_ascii_case(b"img")
-            && bytes
-                .get(i + 4)
-                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
-            && let Some(rel_end) = find_html_tag_end(&raw[i..])
-        {
-            let attrs = raw[i + 4..i + rel_end].trim_end_matches('/');
-            if let Some(src) = html_attr_value(attrs, "src")
-                && !src.is_empty()
-            {
-                let raw_alt = html_attr_value(attrs, "alt").unwrap_or_default();
-                let (clean_alt, alt_spec) = parse_alt_with_size_spec(&raw_alt);
-                let size_spec = parse_html_width_spec(attrs).or(alt_spec);
-                let start = BufferOffset::new(base_offset.get().saturating_add(i));
-                let end = BufferOffset::new(base_offset.get().saturating_add(i + rel_end + 1));
-                out.push(ExtractedCstEmbed {
-                    destination: src,
-                    alt: clean_alt.to_owned(),
-                    size_spec,
-                    node_range: start..end,
-                });
-            }
-            i += rel_end + 1;
-            continue;
-        }
-        i += 1;
-    }
-    out
+    scan_html_img_tags(raw)
+        .into_iter()
+        .map(|tag| {
+            let start = BufferOffset::new(base_offset.get().saturating_add(tag.tag_range.start));
+            let end = BufferOffset::new(base_offset.get().saturating_add(tag.tag_range.end));
+            extracted_embed_from_html_img(raw, tag, start..end)
+        })
+        .collect()
 }
 
 /// Detects whether a single projected [`crate::document::LeafSnapshot`] is a
@@ -692,40 +727,20 @@ pub(crate) fn standalone_media_from_leaf(
         &leaf.kind,
         &leaf.content_range,
     ) {
-        return Some(MediaEmbed {
-            revision,
-            destination: item.destination,
-            alt: item.alt,
-            size_spec: item.size_spec,
-            range: leaf.range.clone(),
-            node_range: item.node_range,
-        });
+        return Some(item.into_media_embed(revision, leaf.range.clone()));
     }
     if !matches!(leaf.kind, LeafKind::Paragraph) {
         return None;
     }
-    let mut destination: Option<String> = None;
-    let mut raw_alt = String::new();
-    let mut image_runs = 0_usize;
-    for run in &leaf.runs {
-        if run.text.trim().is_empty() {
-            continue;
-        }
-        if run.style.contains(RunStyle::SYNTAX) || !run.style.contains(RunStyle::IMAGE) {
-            return None;
-        }
-        let link = run.link.as_ref()?;
-        match &destination {
-            None => destination = Some(link.destination.clone()),
-            Some(seen) if seen != &link.destination => return None,
-            Some(_) => {}
-        }
-        raw_alt.push_str(&run.text);
-        image_runs += 1;
-    }
-    let destination = destination?;
+    let (destination, raw_alt) = standalone_media_from_runs(leaf.runs.iter().map(|run| {
+        (
+            run.style,
+            run.link.as_ref().map(|link| link.destination.as_str()),
+            std::borrow::Cow::Borrowed(run.text.as_str()),
+        )
+    }))?;
     let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
-    (image_runs > 0 && !destination.is_empty()).then(|| MediaEmbed {
+    Some(MediaEmbed {
         revision,
         destination,
         alt: clean_alt.to_owned(),
@@ -781,28 +796,7 @@ fn standalone_media_in_cst(
                 }
             }
             if let Some(img) = image_node {
-                let target = pica_markdown::cst::link_target(rope, syntax, &img)?;
-                if target.destination.is_empty() {
-                    return None;
-                }
-                let raw_alt = img
-                    .child_nodes()
-                    .find(|n| n.kind() == SyntaxKind::LinkText)
-                    .map(|lt| {
-                        let s = rope.slice(lt.range()).into_owned();
-                        s.strip_prefix('[')
-                            .and_then(|s| s.strip_suffix(']'))
-                            .unwrap_or(&s)
-                            .to_owned()
-                    })
-                    .unwrap_or_default();
-                let (clean_alt, size_spec) = parse_alt_with_size_spec(&raw_alt);
-                return Some(ExtractedCstEmbed {
-                    destination: target.destination,
-                    alt: clean_alt.to_owned(),
-                    size_spec,
-                    node_range: img.range(),
-                });
+                return extract_cst_image_node(rope, syntax, &img);
             }
             if has_html {
                 let raw = rope.slice(content_range.clone()).into_owned();
@@ -866,34 +860,13 @@ fn parse_standalone_html_img(
         }
         s = s[open_end + 1..s.len() - close_pat.len()].trim();
     }
-    let lower = s.to_ascii_lowercase();
-    if !lower.starts_with("<img")
-        || !lower
-            .as_bytes()
-            .get(4)
-            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
-    {
+    // Must be a single `<img ...>` tag covering all of `s` with no trailing sibling HTML/text.
+    let mut tags = scan_html_img_tags(s);
+    if tags.len() != 1 || tags[0].tag_range != (0..s.len()) {
         return None;
     }
-    // Must be a single `<img ...>` tag with no trailing sibling HTML/text.
-    let close = find_html_tag_end(s)?;
-    if close + 1 != s.len() {
-        return None;
-    }
-    let attrs = &s[4..close].trim_end_matches('/');
-    let src = html_attr_value(attrs, "src")?;
-    if src.is_empty() {
-        return None;
-    }
-    let raw_alt = html_attr_value(attrs, "alt").unwrap_or_default();
-    let (clean_alt, alt_spec) = parse_alt_with_size_spec(&raw_alt);
-    let size_spec = parse_html_width_spec(attrs).or(alt_spec);
-    Some(ExtractedCstEmbed {
-        destination: src,
-        alt: clean_alt.to_owned(),
-        size_spec,
-        node_range,
-    })
+    let tag = tags.swap_remove(0);
+    Some(extracted_embed_from_html_img(s, tag, node_range))
 }
 
 fn find_html_tag_end(tag: &str) -> Option<usize> {
@@ -910,79 +883,23 @@ fn find_html_tag_end(tag: &str) -> Option<usize> {
     None
 }
 
-fn html_attr_value(attrs: &str, name: &str) -> Option<String> {
-    let bytes = attrs.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let key_start = i;
-        while i < bytes.len()
-            && !bytes[i].is_ascii_whitespace()
-            && bytes[i] != b'='
-            && bytes[i] != b'>'
-            && bytes[i] != b'/'
-        {
-            i += 1;
-        }
-        let key = &attrs[key_start..i];
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        let val = if i < bytes.len() && bytes[i] == b'=' {
-            i += 1;
-            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
-                let q = bytes[i];
-                i += 1;
-                let v_start = i;
-                while i < bytes.len() && bytes[i] != q {
-                    i += 1;
-                }
-                let v = &attrs[v_start..i];
-                if i < bytes.len() {
-                    i += 1;
-                }
-                v
-            } else {
-                let v_start = i;
-                while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' {
-                    i += 1;
-                }
-                &attrs[v_start..i]
-            }
-        } else {
-            ""
-        };
-        if key.eq_ignore_ascii_case(name) {
-            return Some(val.trim().to_owned());
-        }
-        if key.is_empty() {
-            i += 1;
-        }
-    }
-    None
-}
-
-fn standalone_media(rope: &Rope, leaf: &Leaf) -> Option<(String, String)> {
+fn standalone_media_from_runs<'a>(
+    runs: impl Iterator<Item = (RunStyle, Option<&'a str>, std::borrow::Cow<'a, str>)>,
+) -> Option<(String, String)> {
     let mut destination: Option<String> = None;
     let mut alt = String::new();
     let mut image_runs = 0_usize;
-    for run in &leaf.runs {
-        let slice = rope.slice(run.range.clone());
+    for (style, link_dest, slice) in runs {
         if slice.trim().is_empty() {
             continue;
         }
-        if run.style.contains(RunStyle::SYNTAX) || !run.style.contains(RunStyle::IMAGE) {
+        if style.contains(RunStyle::SYNTAX) || !style.contains(RunStyle::IMAGE) {
             return None;
         }
-        let link = run.link.as_ref()?;
+        let dest = link_dest?;
         match &destination {
-            None => destination = Some(link.destination.clone()),
-            Some(seen) if seen != &link.destination => return None,
+            None => destination = Some(dest.to_owned()),
+            Some(seen) if seen != dest => return None,
             Some(_) => {}
         }
         alt.push_str(&slice);
@@ -990,6 +907,16 @@ fn standalone_media(rope: &Rope, leaf: &Leaf) -> Option<(String, String)> {
     }
     let destination = destination?;
     (image_runs > 0 && !destination.is_empty()).then_some((destination, alt))
+}
+
+fn standalone_media(rope: &Rope, leaf: &Leaf) -> Option<(String, String)> {
+    standalone_media_from_runs(leaf.runs.iter().map(|run| {
+        (
+            run.style,
+            run.link.as_ref().map(|link| link.destination.as_str()),
+            rope.slice(run.range.clone()),
+        )
+    }))
 }
 
 /// Rejects destinations that must never touch the filesystem: remote URLs, schemes,
@@ -1563,7 +1490,7 @@ struct MediaInner {
 struct MediaShared {
     inner: Mutex<MediaInner>,
     image_cache: ImageCache,
-    waker: Arc<Mutex<Option<Waker>>>,
+    waker: WakerSlot,
     proxy_waker: Waker,
     budget: BudgetAccount,
     silent_audio: bool,
@@ -1618,16 +1545,8 @@ impl MediaIslandStore {
         max_decoded_bytes: usize,
         budget: &RichIslandMemoryBudget,
     ) -> Self {
-        let waker_slot: Arc<Mutex<Option<Waker>>> = Arc::new(Mutex::new(None));
-        let proxy_waker: Waker = {
-            let slot = Arc::clone(&waker_slot);
-            Arc::new(move || {
-                let wake = lock(&slot).clone();
-                if let Some(wake) = wake {
-                    wake();
-                }
-            })
-        };
+        let waker = WakerSlot::new();
+        let proxy_waker = waker.proxy_waker();
         Self {
             shared: Arc::new(MediaShared {
                 inner: Mutex::new(MediaInner {
@@ -1642,7 +1561,7 @@ impl MediaIslandStore {
                     pending_commit: false,
                 }),
                 image_cache: ImageCache::new(proxy_waker.clone()),
-                waker: waker_slot,
+                waker,
                 proxy_waker,
                 budget: budget.register(CacheKind::Media),
                 silent_audio,
@@ -1669,37 +1588,7 @@ impl MediaIslandStore {
     pub(crate) fn trim_to_bytes(&self, max_bytes: usize) -> usize {
         let (evicted, remaining) = {
             let mut inner = lock(&self.shared.inner);
-            let mut total_decoded = 0_usize;
-            let mut ready_images: Vec<(u64, MediaKey, usize)> = Vec::new();
-            for (key, entry) in &inner.slots {
-                if let EntryState::ImageReady { cost, .. } = &entry.state {
-                    total_decoded = total_decoded.saturating_add(*cost);
-                    ready_images.push((entry.last_used, key.clone(), *cost));
-                }
-            }
-            let before = total_decoded;
-            if total_decoded > max_bytes {
-                let wanted: BTreeSet<MediaKey> = inner
-                    .wanted
-                    .values()
-                    .flat_map(|keys| keys.iter().cloned())
-                    .collect();
-                ready_images.sort_by_key(|(used, _, _)| *used);
-                for pass in [false, true] {
-                    for (_, key, cost) in &ready_images {
-                        if total_decoded <= max_bytes {
-                            break;
-                        }
-                        if !pass && wanted.contains(key) {
-                            continue;
-                        }
-                        if inner.slots.remove(key).is_some() {
-                            total_decoded = total_decoded.saturating_sub(*cost);
-                        }
-                    }
-                }
-            }
-            (before.saturating_sub(total_decoded), total_decoded)
+            evict_ready_images_to_budget(&mut inner, max_bytes)
         };
         self.shared.budget.set_bytes(remaining);
         evicted
@@ -1707,7 +1596,7 @@ impl MediaIslandStore {
 
     /// Installs or replaces the Rune waker provided by `AppSpec::setup`.
     pub(crate) fn install_waker(&self, waker: Waker) {
-        *lock(&self.shared.waker) = Some(waker);
+        self.shared.waker.install(waker);
     }
 
     /// Synchronizes the media embeds wanted by `window_key` for `document` at `revision`.
@@ -2197,43 +2086,16 @@ impl MediaIslandStore {
 
             // Compute total decoded RGBA bytes AFTER promotions so newly ready batches
             // can never escape the LRU budget and remain permanently resident in RAM.
-            let mut total_decoded = 0_usize;
-            let mut ready_images: Vec<(u64, MediaKey, usize)> = Vec::new();
-            for (key, entry) in &inner.slots {
-                if let EntryState::ImageReady { cost, .. } = &entry.state {
-                    total_decoded = total_decoded.saturating_add(*cost);
-                    ready_images.push((entry.last_used, key.clone(), *cost));
-                }
-            }
             let budget = self
                 .shared
                 .budget
                 .effective_limit(self.shared.max_decoded_bytes);
-            if total_decoded > budget {
-                let wanted: BTreeSet<MediaKey> = inner
-                    .wanted
-                    .values()
-                    .flat_map(|keys| keys.iter().cloned())
-                    .collect();
-                ready_images.sort_by_key(|(used, _, _)| *used);
-                // First evict slots no active window wants; if still over budget, evict oldest.
-                for pass in [false, true] {
-                    for (_, key, cost) in &ready_images {
-                        if total_decoded <= budget {
-                            break;
-                        }
-                        if !pass && wanted.contains(key) {
-                            continue;
-                        }
-                        if inner.slots.remove(key).is_some() {
-                            total_decoded = total_decoded.saturating_sub(*cost);
-                            changed = true;
-                        }
-                    }
-                }
+            let (evicted, remaining) = evict_ready_images_to_budget(&mut inner, budget);
+            if evicted > 0 {
+                changed = true;
             }
             drop(inner);
-            self.shared.budget.set_bytes(total_decoded);
+            self.shared.budget.set_bytes(remaining);
         }
         changed
     }
@@ -2647,8 +2509,41 @@ fn read_bounded_after_seek(file: &mut File, len: u64, limit: u64) -> Result<Arc<
     Ok(bytes.into())
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+/// Evicts oldest ready image slots (preferring un-wanted slots first) until
+/// decoded RGBA bytes are at or below `max_bytes`. Returns `(evicted_bytes, remaining_bytes)`.
+fn evict_ready_images_to_budget(inner: &mut MediaInner, max_bytes: usize) -> (usize, usize) {
+    let mut total_decoded = 0_usize;
+    let mut ready_images: Vec<(u64, MediaKey, usize)> = Vec::new();
+    for (key, entry) in &inner.slots {
+        if let EntryState::ImageReady { cost, .. } = &entry.state {
+            total_decoded = total_decoded.saturating_add(*cost);
+            ready_images.push((entry.last_used, key.clone(), *cost));
+        }
+    }
+    let before = total_decoded;
+    if total_decoded > max_bytes {
+        let wanted: BTreeSet<MediaKey> = inner
+            .wanted
+            .values()
+            .flat_map(|keys| keys.iter().cloned())
+            .collect();
+        ready_images.sort_by_key(|(used, _, _)| *used);
+        // First evict slots no active window wants; if still over budget, evict oldest.
+        for pass in [false, true] {
+            for (_, key, cost) in &ready_images {
+                if total_decoded <= max_bytes {
+                    break;
+                }
+                if !pass && wanted.contains(key) {
+                    continue;
+                }
+                if inner.slots.remove(key).is_some() {
+                    total_decoded = total_decoded.saturating_sub(*cost);
+                }
+            }
+        }
+    }
+    (before.saturating_sub(total_decoded), total_decoded)
 }
 
 /// Stable Rune element key for one media embed destination of `document`.
@@ -2971,24 +2866,23 @@ pub(crate) fn media_island_view_interactive<S: 'static>(
             theme,
             callbacks,
         ),
-        _ => col()
-            .key(key.clone())
-            .role("img")
-            .label(format!("{} {display_name}", tr("media.loading")))
-            .busy(true)
-            .w_full()
-            .min_h(52.0)
-            .center()
-            .fill(theme.sunken)
-            .border(1.0, theme.rule)
-            .radius(6.0)
-            .child(
-                text(format!("{} {display_name}", tr("media.loading")))
-                    .key(format!("{key}-loading"))
-                    .font(theme.detail)
-                    .color(theme.muted)
-                    .a11y_hidden(),
-            ),
+        _ => island_placeholder_shell(
+            Some(key.clone()),
+            "img",
+            format!("{} {display_name}", tr("media.loading")),
+            6.0,
+            theme,
+        )
+        .busy(true)
+        .min_h(52.0)
+        .center()
+        .child(
+            text(format!("{} {display_name}", tr("media.loading")))
+                .key(format!("{key}-loading"))
+                .font(theme.detail)
+                .color(theme.muted)
+                .a11y_hidden(),
+        ),
     }
 }
 
@@ -3199,47 +3093,45 @@ fn media_error_card<S: 'static>(
         .build(&kit)
         .key(format!("{key}-retry"));
 
-    col()
-        .key(key.to_owned())
-        .role("region")
-        .label(format!("Media unavailable: {name}"))
-        .help(message.to_owned())
-        .w_full()
-        .px(12.0)
-        .py(10.0)
-        .gap(6.0)
-        .fill(theme.sunken)
-        .border(1.0, theme.error.alpha(0.4))
-        .radius(6.0)
-        .child(
-            row()
-                .key(format!("{key}-error-header"))
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(
-                    Badge::new(badge_text)
-                        .variant(BadgeVariant::Danger)
-                        .mono()
-                        .build(&kit),
-                )
-                .child(
-                    text(name)
-                        .font(theme.ui)
-                        .color(theme.ink)
-                        .truncate()
-                        .shrink(),
-                )
-                .child(spacer())
-                .child(retry_btn),
-        )
-        .child(
-            text(message)
-                .key(format!("{key}-error-message"))
-                .font(theme.detail)
-                .color(theme.muted)
-                .wrap_anywhere(),
-        )
+    island_error_shell(
+        Some(key.to_owned()),
+        format!("Media unavailable: {name}"),
+        theme.error.alpha(0.4),
+        6.0,
+        12.0,
+        10.0,
+        theme,
+    )
+    .help(message.to_owned())
+    .child(
+        row()
+            .key(format!("{key}-error-header"))
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(
+                Badge::new(badge_text)
+                    .variant(BadgeVariant::Danger)
+                    .mono()
+                    .build(&kit),
+            )
+            .child(
+                text(name)
+                    .font(theme.ui)
+                    .color(theme.ink)
+                    .truncate()
+                    .shrink(),
+            )
+            .child(spacer())
+            .child(retry_btn),
+    )
+    .child(
+        text(message)
+            .key(format!("{key}-error-message"))
+            .font(theme.detail)
+            .color(theme.muted)
+            .wrap_anywhere(),
+    )
 }
 
 fn fit_image_box(size: [u32; 2], max_width: f32, max_height: f32) -> (f32, f32) {

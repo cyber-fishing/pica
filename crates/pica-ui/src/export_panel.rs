@@ -10,9 +10,9 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 #[cfg(test)]
 use std::sync::Mutex;
-use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use pica_buffer::Revision;
@@ -35,6 +35,7 @@ use rune_kit::{
     Progress, SegmentedControl, Select, SelectAppearance, SelectOption, SelectState,
 };
 
+use crate::async_slot::{ProgressTaskSlot, TaskSlot, WakerSlot};
 use crate::i18n;
 use crate::status_chrome::ToastSeverity;
 use crate::text_bounds::BoundedElExt;
@@ -152,21 +153,6 @@ pub(crate) struct PendingOverwrite {
     pub output: PathBuf,
 }
 
-enum WorkerMessage {
-    RuntimeChecked {
-        generation: u64,
-        status: RuntimeStatus,
-    },
-    Stage {
-        generation: u64,
-        stage: ExportStage,
-    },
-    Finished {
-        generation: u64,
-        result: Result<ExportReport, ExportError>,
-    },
-}
-
 /// Per-window state machine and background worker host for single-document Export.
 pub(crate) struct ExportPanel {
     open: bool,
@@ -184,9 +170,9 @@ pub(crate) struct ExportPanel {
     pending_overwrite: Option<PendingOverwrite>,
     emoji: Option<(DocumentId, Revision, bool)>,
     last_report: Option<ExportReport>,
-    tx: mpsc::Sender<WorkerMessage>,
-    rx: mpsc::Receiver<WorkerMessage>,
-    waker: Option<Waker>,
+    waker: WakerSlot,
+    check_task: TaskSlot<(u64, RuntimeStatus)>,
+    run_task: ProgressTaskSlot<(u64, ExportStage), (u64, Result<ExportReport, ExportError>)>,
 }
 
 impl Default for ExportPanel {
@@ -211,7 +197,7 @@ impl ExportPanel {
     /// Creates a closed Export panel backed by an explicit [`ExportEnvironment`].
     #[must_use]
     pub(crate) fn with_environment(environment: Arc<dyn ExportEnvironment>) -> Self {
-        let (tx, rx) = mpsc::channel();
+        let waker = WakerSlot::new();
         Self {
             open: false,
             retired: false,
@@ -228,15 +214,15 @@ impl ExportPanel {
             pending_overwrite: None,
             emoji: None,
             last_report: None,
-            tx,
-            rx,
-            waker: None,
+            check_task: TaskSlot::with_waker(waker.clone()),
+            run_task: ProgressTaskSlot::with_waker(waker.clone()),
+            waker,
         }
     }
 
     /// Installs the Rune [`Waker`] so worker stage/completion messages wake `poll`.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.waker.install(waker);
     }
 
     /// Whether the panel UI is currently open.
@@ -483,26 +469,23 @@ impl ExportPanel {
     /// [`ExportTerminalEvent`] per submitted export run.
     pub(crate) fn poll(&mut self) -> ExportPoll {
         let mut out = ExportPoll::default();
-        while let Ok(message) = self.rx.try_recv() {
-            match message {
-                WorkerMessage::RuntimeChecked { generation, status } => {
-                    if self.state.finish_check(generation, status) {
-                        out.changed = true;
-                    }
-                }
-                WorkerMessage::Stage { generation, stage } => {
-                    if self.state.set_stage(generation, stage) {
-                        out.changed = true;
-                    }
-                }
-                WorkerMessage::Finished { generation, result } => {
-                    if self.state.finish_run(generation, result) {
-                        out.changed = true;
-                        if let Some(event) = self.record_terminal_event() {
-                            out.events.push(event);
-                        }
-                    }
-                }
+        if let Some((generation, status)) = self.check_task.poll()
+            && self.state.finish_check(generation, status)
+        {
+            out.changed = true;
+        }
+        let run_poll = self.run_task.poll();
+        if let Some((generation, stage)) = run_poll.progress
+            && self.state.set_stage(generation, stage)
+        {
+            out.changed = true;
+        }
+        if let Some((generation, result)) = run_poll.finished
+            && self.state.finish_run(generation, result)
+        {
+            out.changed = true;
+            if let Some(event) = self.record_terminal_event() {
+                out.events.push(event);
             }
         }
         out
@@ -523,21 +506,13 @@ impl ExportPanel {
         self.check_started = true;
         let generation = self.state.begin_check();
         let environment = Arc::clone(&self.environment);
-        let tx = self.tx.clone();
-        let waker = self.waker.clone();
-        let spawned = rune::task::spawn("pica-export-runtime-check", move || {
+        let spawned = self.check_task.start("pica-export-runtime-check", move || {
             let status = if force {
                 environment.recheck()
             } else {
                 environment.status()
             };
-            if tx
-                .send(WorkerMessage::RuntimeChecked { generation, status })
-                .is_ok()
-                && let Some(wake) = &waker
-            {
-                wake();
-            }
+            (generation, status)
         });
         if let Err(error) = spawned {
             let _ = self.state.finish_check(
@@ -601,36 +576,22 @@ impl ExportPanel {
             return false;
         };
         let environment = Arc::clone(&self.environment);
-        let tx = self.tx.clone();
-        let waker = self.waker.clone();
-        let spawned = rune::task::spawn("pica-document-export", move || {
-            let stage_tx = tx.clone();
-            let stage_waker = waker.clone();
-            let result = job.run(&*environment, &ready, &cancel, &mut |stage| {
-                if stage_tx
-                    .send(WorkerMessage::Stage { generation, stage })
-                    .is_ok()
-                    && let Some(wake) = &stage_waker
-                {
-                    wake();
-                }
+        let spawned = self
+            .run_task
+            .start("pica-document-export", None, move |progress| {
+                let result = job.run(&*environment, &ready, &cancel, &mut |stage| {
+                    progress.report((generation, stage));
+                });
+                (generation, result)
             });
-            if tx
-                .send(WorkerMessage::Finished { generation, result })
-                .is_ok()
-                && let Some(wake) = &waker
-            {
-                wake();
-            }
-        });
         if let Err(error) = spawned {
-            let _ = self.tx.send(WorkerMessage::Finished {
+            self.run_task.inject_result((
                 generation,
-                result: Err(ExportError::Io {
+                Err(ExportError::Io {
                     context: "starting export worker".to_owned(),
                     source: error,
                 }),
-            });
+            ));
             return false;
         }
         true

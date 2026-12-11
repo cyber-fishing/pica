@@ -599,7 +599,7 @@ pub(super) fn render_semantic_block(
                 .app
                 .islands
                 .mermaid
-                .render_zoomable_card_with_export::<WorkbenchState>(
+                .render_zoomable_card::<WorkbenchState>(
                     &dkey,
                     &code,
                     theme,
@@ -613,7 +613,7 @@ pub(super) fn render_semantic_block(
                             .mermaid_zoom
                             .get_mut_for(doc_id, pane_id, diagram_offset)
                     },
-                    move |s, tx| {
+                    Some(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
                         let k = WorkbenchState::event_key(tx).to_owned();
                         s.route(&k, |w| {
                             if let Some(at) = resolve_block_offset(w, blk_idx, rel_off) {
@@ -621,15 +621,15 @@ pub(super) fn render_semantic_block(
                             }
                         });
                         tx.focus(EDITOR_KEY, false);
-                    },
-                    move |_s, tx| {
+                    }),
+                    Some(move |_s: &mut WorkbenchState, tx: &mut rune::Tx| {
                         crate::native_export::export_subtree_as_png(
                             export_cap_key.clone(),
                             export_name.clone(),
                             export_wkey.clone(),
                             tx,
                         );
-                    },
+                    }),
                 );
             block_element = block_element.child(wrap_containers(
                 block.index,

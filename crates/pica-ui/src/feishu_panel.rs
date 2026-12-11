@@ -14,7 +14,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -44,6 +43,7 @@ use rune_kit::{
     Spinner,
 };
 
+use crate::async_slot::{TaskSlot, WakerSlot};
 use crate::diff_ui::{
     DiffLayoutMode, VirtualDiffFile, VirtualDiffState, diff_mode_toggle, diff_stat_badges,
     virtual_diff_view,
@@ -644,7 +644,6 @@ impl SharedProgress {
 }
 
 struct ActiveJob {
-    id: u64,
     cancel: CancelToken,
     progress: SharedProgress,
 }
@@ -714,11 +713,6 @@ enum WorkerOutcome {
     },
 }
 
-struct WorkerMessage {
-    job_id: u64,
-    result: Result<WorkerOutcome, LarkError>,
-}
-
 /// Manages active Feishu modal state, cancellable background `lark-cli` jobs,
 /// and the per-workspace link status cache.
 pub(crate) struct FeishuHostState {
@@ -729,13 +723,11 @@ pub(crate) struct FeishuHostState {
     parent_edit: TextEdit,
     diff_state: VirtualDiffState,
     active_job: Option<ActiveJob>,
-    next_job_id: u64,
-    sender: Sender<WorkerMessage>,
-    receiver: Receiver<WorkerMessage>,
-    waker: Option<Waker>,
+    waker: WakerSlot,
+    job_task: TaskSlot<Result<WorkerOutcome, LarkError>>,
     pending_action: Option<PendingModalAction>,
     links: HashMap<WorkspacePath, ContentHash>,
-    links_rx: Option<Receiver<Vec<(String, ContentHash)>>>,
+    links_task: TaskSlot<Vec<(String, ContentHash)>>,
     remote_states: HashMap<WorkspacePath, RemoteState>,
     local_cache: RefCell<Option<(DocumentId, Revision, bool)>>,
 }
@@ -758,7 +750,7 @@ impl FeishuHostState {
     /// Creates an idle Feishu host using the user's private data store.
     #[must_use]
     pub(crate) fn new() -> Self {
-        let (sender, receiver) = mpsc::channel();
+        let waker = WakerSlot::new();
         Self {
             store_root: None,
             gate: Arc::new(SyncGate::new()),
@@ -767,13 +759,11 @@ impl FeishuHostState {
             parent_edit: TextEdit::default(),
             diff_state: VirtualDiffState::default(),
             active_job: None,
-            next_job_id: 1,
-            sender,
-            receiver,
-            waker: None,
+            job_task: TaskSlot::with_waker(waker.clone()),
+            links_task: TaskSlot::with_waker(waker.clone()),
+            waker,
             pending_action: None,
             links: HashMap::new(),
-            links_rx: None,
             remote_states: HashMap::new(),
             local_cache: RefCell::new(None),
         }
@@ -789,7 +779,7 @@ impl FeishuHostState {
 
     /// Installs the Rune `Waker` so finished background jobs wake the UI loop.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.waker.install(waker);
     }
 
     /// Tears down modals, cancels running jobs, and clears cached link state
@@ -857,6 +847,7 @@ impl FeishuHostState {
         if let Some(job) = self.active_job.take() {
             job.cancel.cancel();
         }
+        self.job_task.cancel();
         if matches!(self.modal, Some(FeishuModal::Working { .. })) {
             self.modal = None;
         }
@@ -911,12 +902,9 @@ impl FeishuHostState {
     pub(crate) fn reload_links_async(&mut self, workspace: &WorkspaceSession) {
         let store_root = self.store_root.clone();
         let ws_root = workspace.root().to_path_buf();
-        let waker = self.waker.clone();
-        let (tx, rx) = mpsc::channel();
-        self.links_rx = Some(rx);
-        let _ = rune::task::spawn("pica-feishu-links", move || {
+        self.links_task.spawn("pica-feishu-links", move || {
             let links_dir = store_path(store_root.as_deref()).join("links");
-            let pairs = if links_dir.is_dir() {
+            if links_dir.is_dir() {
                 let records = link_store(store_root.as_deref())
                     .and_then(|store| store.list())
                     .unwrap_or_default();
@@ -936,20 +924,15 @@ impl FeishuHostState {
                     .collect()
             } else {
                 Vec::new()
-            };
-            let _ = tx.send(pairs);
-            if let Some(waker) = waker {
-                waker();
             }
         });
     }
 
     /// Drains any completed background [`Self::reload_links_async`] result.
     pub(crate) fn poll_links(&mut self, workspace: &WorkspaceSession) -> bool {
-        let Some(pairs) = self.links_rx.as_ref().and_then(|rx| rx.try_recv().ok()) else {
+        let Some(pairs) = self.links_task.poll() else {
             return false;
         };
-        self.links_rx = None;
         self.links = pairs
             .into_iter()
             .filter_map(|(rel, hash)| Some((workspace.resolve(&rel).ok()?, hash)))
@@ -1732,12 +1715,9 @@ impl FeishuHostState {
             return toast("feishu_sync.err_cli");
         }
         self.cancel_active_job();
-        let job_id = self.next_job_id;
-        self.next_job_id = self.next_job_id.wrapping_add(1).max(1);
         let cancel = CancelToken::new();
         let progress = SharedProgress::default();
         self.active_job = Some(ActiveJob {
-            id: job_id,
             cancel: cancel.clone(),
             progress: progress.clone(),
         });
@@ -1746,17 +1726,9 @@ impl FeishuHostState {
             progress: None,
         });
         let cli = cli_path.to_owned();
-        let sender = self.sender.clone();
-        let waker = self.waker.clone();
-        if rune::task::spawn("pica-feishu-job", move || {
-            let result = work(cli, cancel, progress);
-            if sender.send(WorkerMessage { job_id, result }).is_ok()
-                && let Some(wake) = &waker
-            {
-                wake();
-            }
-        })
-        .is_err()
+        if !self
+            .job_task
+            .spawn("pica-feishu-job", move || work(cli, cancel, progress))
         {
             self.active_job = None;
             self.modal = None;
@@ -1805,19 +1777,12 @@ impl FeishuHostState {
         {
             *progress = Some(latest);
         }
-        while let Ok(message) = self.receiver.try_recv() {
-            if !self
-                .active_job
-                .as_ref()
-                .is_some_and(|j| j.id == message.job_id)
-            {
-                continue;
-            }
+        if let Some(result) = self.job_task.poll() {
             self.active_job = None;
             if matches!(self.modal, Some(FeishuModal::Working { .. })) {
                 self.modal = None;
             }
-            match message.result {
+            match result {
                 Err(LarkError::Cancelled) => {}
                 Err(error) => {
                     self.reload_links(workspace);

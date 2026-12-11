@@ -13,7 +13,6 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use pica_pdf::{
@@ -30,6 +29,7 @@ use rune::{
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, ScrollBar as _, Spinner};
 
+use crate::async_slot::{EventChannel, TaskSlot, WakerSlot};
 use crate::i18n::{tr, tr_fmt};
 use crate::rich_islands::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
 use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
@@ -875,9 +875,7 @@ pub(crate) struct PdfPageCache {
     total_bytes: usize,
     max_bytes: usize,
     budget: Option<BudgetAccount>,
-    tx: Sender<RasterMessage>,
-    rx: Receiver<RasterMessage>,
-    waker: Option<Waker>,
+    rasters: EventChannel<RasterMessage>,
 }
 
 impl Default for PdfPageCache {
@@ -896,7 +894,6 @@ impl PdfPageCache {
     /// Creates a cache with a custom byte budget.
     #[must_use]
     pub(crate) fn with_budget(max_bytes: usize) -> Self {
-        let (tx, rx) = mpsc::channel();
         let noop_waker: Waker = Arc::new(|| {});
         Self {
             image_cache: Arc::new(ImageCache::new(noop_waker)),
@@ -911,9 +908,7 @@ impl PdfPageCache {
             total_bytes: 0,
             max_bytes: max_bytes.max(1),
             budget: None,
-            tx,
-            rx,
-            waker: None,
+            rasters: EventChannel::new(),
         }
     }
 
@@ -928,7 +923,7 @@ impl PdfPageCache {
     /// Installs the Rune runtime waker for both worker notifications and `ImageCache::rgba`.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
         self.image_cache = Arc::new(ImageCache::new(Arc::clone(&waker)));
-        self.waker = Some(waker);
+        self.rasters.install_waker(waker);
     }
 
     /// Current document generation fence.
@@ -1065,39 +1060,36 @@ impl PdfPageCache {
         let image_cache = Arc::clone(&self.image_cache);
         let evict_generation = self.evict_generation;
         let evict_fence = Arc::clone(&self.evict_fence);
-        let tx = self.tx.clone();
-        let waker = self.waker.clone();
-        let spawned = rune::task::spawn("pica-pdf-raster", move || {
-            if evict_fence.load(Ordering::Acquire) != evict_generation {
-                return;
-            }
-            let outcome = match document.render_page(page, scale) {
-                Ok(raster) => {
-                    if evict_fence.load(Ordering::Acquire) != evict_generation {
-                        return;
-                    }
-                    let cost = raster.cost();
-                    let rgba: Arc<[u8]> = match Arc::try_unwrap(raster.pixels) {
-                        Ok(vec) => Arc::from(vec),
-                        Err(shared) => Arc::from(shared.as_slice()),
-                    };
-                    let image = image_cache.rgba(raster.width, raster.height, rgba);
-                    Ok((image, cost))
+        let spawned = self
+            .rasters
+            .spawn_with_sender("pica-pdf-raster", move |sender| {
+                if evict_fence.load(Ordering::Acquire) != evict_generation {
+                    return;
                 }
-                Err(err) => Err(err.to_string()),
-            };
-            if evict_fence.load(Ordering::Acquire) != evict_generation {
-                return;
-            }
-            let _ = tx.send(RasterMessage {
-                key,
-                evict_generation,
-                outcome,
+                let outcome = match document.render_page(page, scale) {
+                    Ok(raster) => {
+                        if evict_fence.load(Ordering::Acquire) != evict_generation {
+                            return;
+                        }
+                        let cost = raster.cost();
+                        let rgba: Arc<[u8]> = match Arc::try_unwrap(raster.pixels) {
+                            Ok(vec) => Arc::from(vec),
+                            Err(shared) => Arc::from(shared.as_slice()),
+                        };
+                        let image = image_cache.rgba(raster.width, raster.height, rgba);
+                        Ok((image, cost))
+                    }
+                    Err(err) => Err(err.to_string()),
+                };
+                if evict_fence.load(Ordering::Acquire) != evict_generation {
+                    return;
+                }
+                let _ = sender.send(RasterMessage {
+                    key,
+                    evict_generation,
+                    outcome,
+                });
             });
-            if let Some(waker) = waker {
-                waker();
-            }
-        });
         if spawned.is_err() {
             self.in_flight.remove(&key);
             return false;
@@ -1120,7 +1112,7 @@ impl PdfPageCache {
     /// Drains finished worker completions into the LRU cache; returns `true` if state changed.
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(msg) = self.rx.try_recv() {
+        while let Some(msg) = self.rasters.try_recv() {
             if self.finish_for_generation(msg.key, msg.evict_generation, msg.outcome) {
                 changed = true;
             }
@@ -1290,11 +1282,6 @@ pub(crate) fn route_pdf_link(target: &LinkTarget) -> PdfLinkRoute {
     }
 }
 
-struct LoadMessage {
-    generation: u64,
-    outcome: Result<Option<PdfDocument>, String>,
-}
-
 struct ExtractMessage {
     generation: u64,
     page: usize,
@@ -1307,12 +1294,10 @@ pub(crate) struct PdfTabState {
     path: WorkspacePath,
     pane_key: Option<String>,
     load_state: PdfLoadState,
-    load_generation: u64,
     load_cancel: Option<Arc<AtomicBool>>,
-    load_tx: Sender<LoadMessage>,
-    load_rx: Receiver<LoadMessage>,
+    waker: WakerSlot,
+    load_task: TaskSlot<Result<Option<PdfDocument>, String>>,
     failed_version: Option<FileVersion>,
-    waker: Option<Waker>,
     layout: ContinuousLayout,
     layout_version: u64,
     current_page: usize,
@@ -1330,8 +1315,7 @@ pub(crate) struct PdfTabState {
     positioned_texts: HashMap<usize, rune::PositionedText>,
     page_links: HashMap<usize, Arc<[PdfLink]>>,
     extract_in_flight: HashSet<usize>,
-    extract_tx: Sender<ExtractMessage>,
-    extract_rx: Receiver<ExtractMessage>,
+    extracts: EventChannel<ExtractMessage>,
     visible_pages: Range<usize>,
     selection: Option<TextSelection>,
     find: PdfFindState,
@@ -1380,27 +1364,25 @@ impl PdfTabState {
         document: Arc<PdfDocument>,
     ) -> Self {
         let mut tab = Self::empty(root, path, PdfLoadState::Ready(document));
-        tab.load_generation = 1;
-        tab.cache.reset_document(1);
+        let generation = tab.load_task.bump_generation();
+        tab.cache.reset_document(generation);
         tab.relayout();
         tab.visible_pages = 0..tab.page_count().min(1);
         tab
     }
 
     fn empty(root: PathBuf, path: WorkspacePath, load_state: PdfLoadState) -> Self {
-        let (load_tx, load_rx) = mpsc::channel();
-        let (extract_tx, extract_rx) = mpsc::channel();
+        let waker = WakerSlot::new();
         Self {
             root,
             path,
             pane_key: None,
             load_state,
-            load_generation: 0,
             load_cancel: None,
-            load_tx,
-            load_rx,
+            load_task: TaskSlot::with_waker(waker.clone()),
+            extracts: EventChannel::with_waker(waker.clone()),
+            waker,
             failed_version: None,
-            waker: None,
             layout: ContinuousLayout::new(&[], 0.0, PAGE_GAP),
             layout_version: 0,
             current_page: 1,
@@ -1418,8 +1400,6 @@ impl PdfTabState {
             positioned_texts: HashMap::new(),
             page_links: HashMap::new(),
             extract_in_flight: HashSet::new(),
-            extract_tx,
-            extract_rx,
             visible_pages: 0..0,
             selection: None,
             find: PdfFindState::new(),
@@ -1517,7 +1497,7 @@ impl PdfTabState {
     pub(crate) fn install_waker(&mut self, waker: Waker) {
         self.cache.install_waker(Arc::clone(&waker));
         self.find.install_waker(Arc::clone(&waker));
-        self.waker = Some(waker);
+        self.waker.install(waker);
     }
 
     /// Marks the tab visible or hidden. Hidden tabs evict decoded page rasters immediately.
@@ -1654,7 +1634,7 @@ impl PdfTabState {
     /// Current document generation counter.
     #[must_use]
     pub(crate) fn doc_generation(&self) -> u64 {
-        self.load_generation
+        self.load_task.generation()
     }
 
     /// Monotonic layout version bumped whenever page heights change.
@@ -1673,28 +1653,17 @@ impl PdfTabState {
         if let Some(prev) = self.load_cancel.take() {
             prev.store(true, Ordering::Relaxed);
         }
-        self.load_generation = self.load_generation.wrapping_add(1);
-        let generation = self.load_generation;
         self.load_state = PdfLoadState::Loading;
         self.notice = None;
-        self.cache.reset_document(generation);
         let cancel = Arc::new(AtomicBool::new(false));
         self.load_cancel = Some(Arc::clone(&cancel));
         let root = self.root.clone();
         let abs = self.abs_path();
-        let tx = self.load_tx.clone();
-        let waker = self.waker.clone();
-        let spawned = rune::task::spawn("pica-pdf-load", move || {
-            let outcome = load_unless_cancelled(&root, &abs, || cancel.load(Ordering::Relaxed))
-                .map_err(|err| err.to_string());
-            let _ = tx.send(LoadMessage {
-                generation,
-                outcome,
-            });
-            if let Some(waker) = waker {
-                waker();
-            }
+        let spawned = self.load_task.start("pica-pdf-load", move || {
+            load_unless_cancelled(&root, &abs, || cancel.load(Ordering::Relaxed))
+                .map_err(|err| err.to_string())
         });
+        self.cache.reset_document(self.load_task.generation());
         if let Err(err) = spawned {
             self.load_cancel = None;
             self.load_state = PdfLoadState::Failed(err.to_string());
@@ -1737,12 +1706,9 @@ impl PdfTabState {
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
 
-        while let Ok(msg) = self.load_rx.try_recv() {
-            if msg.generation != self.load_generation {
-                continue;
-            }
+        if let Some(outcome) = self.load_task.poll() {
             self.load_cancel = None;
-            self.apply_load_outcome(msg.outcome);
+            self.apply_load_outcome(outcome);
             changed = true;
         }
 
@@ -1750,8 +1716,9 @@ impl PdfTabState {
             changed = true;
         }
 
-        while let Ok(msg) = self.extract_rx.try_recv() {
-            if msg.generation != self.load_generation {
+        let current_gen = self.load_task.generation();
+        while let Some(msg) = self.extracts.try_recv() {
+            if msg.generation != current_gen {
                 continue;
             }
             self.extract_in_flight.remove(&msg.page);
@@ -1818,7 +1785,7 @@ impl PdfTabState {
                 let count = doc.page_count();
                 self.load_state = PdfLoadState::Ready(Arc::clone(&doc));
                 self.failed_version = None;
-                self.cache.reset_document(self.load_generation);
+                self.cache.reset_document(self.load_task.generation());
                 self.relayout();
                 if let Some((page, offset)) = self.pending_jump.take() {
                     self.jump_to_page_at(page, offset, None);
@@ -2170,21 +2137,16 @@ impl PdfTabState {
         if !self.extract_in_flight.insert(page) {
             return;
         }
-        let generation = self.load_generation;
-        let tx = self.extract_tx.clone();
-        let waker = self.waker.clone();
-        let spawned = rune::task::spawn("pica-pdf-extract", move || {
+        let generation = self.load_task.generation();
+        let spawned = self.extracts.spawn_send("pica-pdf-extract", move || {
             let outcome = doc
                 .page_links(page)
                 .and_then(|links| doc.page_text(page).map(|text| (text, links)))
                 .map_err(|err| err.to_string());
-            let _ = tx.send(ExtractMessage {
+            ExtractMessage {
                 generation,
                 page,
                 outcome,
-            });
-            if let Some(waker) = waker {
-                waker();
             }
         });
         if spawned.is_err() {

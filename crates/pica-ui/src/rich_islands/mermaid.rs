@@ -9,9 +9,10 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use pica_editor::PaneId;
+use pica_workbench::render_queue::{RenderCache, Slot};
 use pica_workspace::DocumentId;
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg;
@@ -23,6 +24,10 @@ use rune_kit::{
 };
 use rune_mermaid::{DiagramStyle, Hover, MermaidError, try_prepare_drawing};
 
+use super::async_store::{
+    DeferredQueue, WakerSlot, island_error_shell, island_placeholder_shell, island_warning_badge,
+    lock, shrink_capacity_target, unpremultiply_rgba,
+};
 use super::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
 use crate::i18n::tr;
 use crate::theme::WorkbenchTheme;
@@ -140,35 +145,25 @@ struct MermaidRaster {
     cost_bytes: usize,
 }
 
-#[derive(Clone)]
-enum CacheSlot {
-    Ready(Arc<MermaidRaster>),
-    Failed(Arc<str>),
-}
+type MermaidSlot = Slot<Arc<MermaidRaster>>;
 
-impl CacheSlot {
-    #[cfg(test)]
-    fn status(&self) -> MermaidStatus {
-        match self {
-            Self::Ready(raster) => MermaidStatus::Ready {
-                size: raster.size,
-                wide: raster.wide,
-            },
-            Self::Failed(msg) => MermaidStatus::Failed(Arc::clone(msg)),
-        }
-    }
-
-    fn cost_bytes(&self) -> usize {
-        match self {
-            Self::Ready(raster) => raster.cost_bytes,
-            Self::Failed(_) => 0,
-        }
+#[cfg(test)]
+fn slot_status(slot: &MermaidSlot) -> Option<MermaidStatus> {
+    match slot {
+        Slot::Ready(raster) => Some(MermaidStatus::Ready {
+            size: raster.size,
+            wide: raster.wide,
+        }),
+        Slot::Failed(msg) => Some(MermaidStatus::Failed(Arc::clone(msg))),
+        Slot::Pending => None,
     }
 }
 
-struct CacheEntry {
-    slot: CacheSlot,
-    used: u64,
+fn slot_cost_bytes(slot: &MermaidSlot) -> usize {
+    match slot {
+        Slot::Ready(raster) => raster.cost_bytes,
+        Slot::Failed(_) | Slot::Pending => 0,
+    }
 }
 
 struct RenderJob {
@@ -182,79 +177,38 @@ struct RenderJob {
 struct CompletedJob {
     key: MermaidKey,
     generation: u64,
-    slot: CacheSlot,
+    slot: MermaidSlot,
 }
 
 struct MermaidInner {
-    entries: HashMap<MermaidKey, CacheEntry>,
+    cache: RenderCache<MermaidKey, Arc<MermaidRaster>>,
     queued: VecDeque<RenderJob>,
     queued_keys: HashSet<MermaidKey>,
     in_flight: HashSet<(u64, MermaidKey)>,
-    completed: Vec<CompletedJob>,
+    completed: DeferredQueue<CompletedJob>,
     active_workers: usize,
-    waker_notified: bool,
-    clock: u64,
     epoch: u64,
     generation: u64,
-    total_bytes: usize,
 }
 
 impl MermaidInner {
     fn new() -> Self {
         Self {
-            entries: HashMap::new(),
+            cache: RenderCache::with_cost_limit(MAX_CACHE_ENTRIES, MAX_MERMAID_CACHE_BYTES),
             queued: VecDeque::new(),
             queued_keys: HashSet::new(),
             in_flight: HashSet::new(),
-            completed: Vec::new(),
+            completed: DeferredQueue::new(),
             active_workers: 0,
-            waker_notified: false,
-            clock: 0,
             epoch: 0,
             generation: 1,
-            total_bytes: 0,
         }
     }
 
-    fn touch_cached(&mut self, key: &MermaidKey) -> Option<CacheSlot> {
-        self.clock = self.clock.saturating_add(1);
-        let clock = self.clock;
-        let entry = self.entries.get_mut(key)?;
-        entry.used = clock;
-        Some(entry.slot.clone())
-    }
-
-    fn record(&mut self, key: MermaidKey, slot: CacheSlot, max_bytes: usize) {
-        self.clock = self.clock.saturating_add(1);
-        let used = self.clock;
-        let added = slot.cost_bytes();
-        if let Some(prev) = self.entries.insert(key, CacheEntry { slot, used }) {
-            self.total_bytes = self.total_bytes.saturating_sub(prev.slot.cost_bytes());
-        }
-        self.total_bytes = self.total_bytes.saturating_add(added);
-        self.evict_to_limits(MAX_CACHE_ENTRIES, max_bytes);
-    }
-
-    fn evict_to_limits(&mut self, max_entries: usize, max_bytes: usize) -> usize {
-        let mut evicted_bytes = 0_usize;
-        while self.entries.len() > max_entries || self.total_bytes > max_bytes {
-            let oldest = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.used)
-                .map(|(k, _)| k.clone());
-            match oldest {
-                Some(key) => {
-                    if let Some(removed) = self.entries.remove(&key) {
-                        let cost = removed.slot.cost_bytes();
-                        self.total_bytes = self.total_bytes.saturating_sub(cost);
-                        evicted_bytes = evicted_bytes.saturating_add(cost);
-                    }
-                }
-                None => break,
-            }
-        }
-        evicted_bytes
+    fn record(&mut self, key: MermaidKey, slot: MermaidSlot, max_bytes: usize) {
+        let cost = slot_cost_bytes(&slot);
+        self.cache.finish_with_cost(key, slot, cost);
+        self.cache.trim_to_cost(max_bytes);
     }
 
     fn enqueue(&mut self, job: RenderJob) -> usize {
@@ -282,12 +236,10 @@ impl MermaidInner {
 
     fn cancel_all(&mut self) {
         self.generation = self.generation.saturating_add(1);
-        self.entries.clear();
+        self.cache.clear();
         self.queued.clear();
         self.queued_keys.clear();
         self.completed.clear();
-        self.waker_notified = false;
-        self.total_bytes = 0;
     }
 }
 
@@ -516,7 +468,7 @@ pub(crate) fn collect_mermaid_block_offsets(
 
 struct MermaidShared {
     inner: Mutex<MermaidInner>,
-    waker: Arc<Mutex<Option<Waker>>>,
+    waker: WakerSlot,
     budget: BudgetAccount,
     ready_epoch: AtomicU64,
 }
@@ -551,7 +503,7 @@ impl MermaidStore {
         Self {
             shared: Arc::new(MermaidShared {
                 inner: Mutex::new(MermaidInner::new()),
-                waker: Arc::new(Mutex::new(None)),
+                waker: WakerSlot::new(),
                 budget: budget.register(CacheKind::Mermaid),
                 ready_epoch: AtomicU64::new(0),
             }),
@@ -560,7 +512,7 @@ impl MermaidStore {
 
     /// Installs or replaces the Rune host waker provided by `AppSpec::setup`.
     pub(crate) fn install_waker(&self, waker: Waker) {
-        *lock(&self.shared.waker) = Some(waker);
+        self.shared.waker.install(waker);
     }
 
     /// Monotonic counter incremented whenever cached diagrams commit or clear.
@@ -597,34 +549,39 @@ impl MermaidStore {
         self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
-    /// Releases excess cache map capacity during Rune window rest without evicting live entries.
+    /// Releases excess scratch queue capacity during Rune window rest without evicting live entries.
     pub(crate) fn trim_idle_capacity(&self) {
         let mut inner = lock(&self.shared.inner);
-        let floor = (inner.entries.len().saturating_mul(2)).max(16);
-        if inner.entries.capacity() > floor {
-            inner.entries.shrink_to(floor);
+        if let Some(t) = shrink_capacity_target(inner.queued.len(), inner.queued.capacity(), 16) {
+            inner.queued.shrink_to(t);
         }
+        if let Some(t) =
+            shrink_capacity_target(inner.queued_keys.len(), inner.queued_keys.capacity(), 16)
+        {
+            inner.queued_keys.shrink_to(t);
+        }
+        inner.completed.trim_idle_capacity(16);
     }
 
     /// Returns the number of cached (finished) diagram outcomes.
     #[cfg(test)]
     #[must_use]
     pub(crate) fn cached_len(&self) -> usize {
-        lock(&self.shared.inner).entries.len()
+        lock(&self.shared.inner).cache.len()
     }
 
     /// Returns total decoded RGBA bytes currently retained by cached diagrams.
     #[must_use]
     pub(crate) fn resident_bytes(&self) -> usize {
-        lock(&self.shared.inner).total_bytes
+        lock(&self.shared.inner).cache.total_cost()
     }
 
     /// Evicts oldest cached diagrams until resident bytes are at or below `max_bytes`.
     pub(crate) fn trim_to_bytes(&self, max_bytes: usize) -> usize {
         let evicted = {
             let mut inner = lock(&self.shared.inner);
-            let evicted = inner.evict_to_limits(MAX_CACHE_ENTRIES, max_bytes);
-            self.shared.budget.set_bytes(inner.total_bytes);
+            let evicted = inner.cache.trim_to_cost(max_bytes);
+            self.shared.budget.set_bytes(inner.cache.total_cost());
             evicted
         };
         if evicted > 0 {
@@ -660,12 +617,11 @@ impl MermaidStore {
         }
         let changed = {
             let mut inner = lock(&self.shared.inner);
-            inner.waker_notified = false;
-            if inner.completed.is_empty() {
+            let finished = inner.completed.drain_if_allowed(true);
+            if finished.is_empty() {
                 return false;
             }
             let max_bytes = self.shared.budget.effective_limit(MAX_MERMAID_CACHE_BYTES);
-            let finished = std::mem::take(&mut inner.completed);
             let mut any = false;
             for item in finished {
                 if item.generation != inner.generation {
@@ -674,7 +630,7 @@ impl MermaidStore {
                 inner.record(item.key, item.slot, max_bytes);
                 any = true;
             }
-            self.shared.budget.set_bytes(inner.total_bytes);
+            self.shared.budget.set_bytes(inner.cache.total_cost());
             any
         };
         if changed {
@@ -693,15 +649,18 @@ impl MermaidStore {
         theme: WorkbenchTheme,
         max_width: f32,
     ) -> Option<MermaidStatus> {
-        let inner = lock(&self.shared.inner);
+        let mut inner = lock(&self.shared.inner);
         let key = MermaidKey::new(source.trim(), theme, max_width, inner.epoch);
-        if let Some(entry) = inner.entries.get(&key) {
-            return Some(entry.slot.status());
+        if let Some(slot) = inner.cache.get(&key)
+            && let Some(status) = slot_status(&slot)
+        {
+            return Some(status);
         }
         if inner.in_flight.contains(&(inner.generation, key.clone()))
             || inner.queued_keys.contains(&key)
             || inner
                 .completed
+                .items()
                 .iter()
                 .any(|done| done.generation == inner.generation && done.key == key)
         {
@@ -750,58 +709,13 @@ impl MermaidStore {
     /// Renders a Mermaid diagram with interactive `rune_kit::ZoomPan` zoom/pan
     /// controls whenever the diagram is wider than `max_width` (or has already
     /// been manually zoomed), falling back to a direct card otherwise.
-    #[cfg(test)]
+    ///
+    /// Optional `on_edit` enables click-to-edit / Source toggle, and optional
+    /// `on_export_png` mounts an isolated subtree PNG export button targeting
+    /// `format!("{diagram_key}-capture")`.
     #[must_use]
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_zoomable_card<S: 'static>(
-        &self,
-        diagram_key: &str,
-        source: &str,
-        theme: WorkbenchTheme,
-        max_width: f32,
-        zoom: Option<&ZoomPan>,
-        zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
-    ) -> El {
-        self.render_zoomable_card_inner(
-            diagram_key,
-            source,
-            theme,
-            max_width,
-            zoom,
-            zoom_lens,
-            None::<fn(&mut S, &mut Tx)>,
-            None::<fn(&mut S, &mut Tx)>,
-        )
-    }
-
-    /// Renders a Mermaid diagram with click-to-edit and an isolated subtree PNG export button
-    /// (`Tx::capture_subtree` targeting `format!("{diagram_key}-capture")`).
-    #[must_use]
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn render_zoomable_card_with_export<S: 'static>(
-        &self,
-        diagram_key: &str,
-        source: &str,
-        theme: WorkbenchTheme,
-        max_width: f32,
-        zoom: Option<&ZoomPan>,
-        zoom_lens: impl for<'a> Fn(&'a mut S) -> &'a mut ZoomPan + Clone + 'static,
-        on_edit: impl Fn(&mut S, &mut Tx) + Clone + 'static,
-        on_export_png: impl Fn(&mut S, &mut Tx) + Clone + 'static,
-    ) -> El {
-        self.render_zoomable_card_inner(
-            diagram_key,
-            source,
-            theme,
-            max_width,
-            zoom,
-            zoom_lens,
-            Some(on_edit),
-            Some(on_export_png),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_zoomable_card_inner<S: 'static>(
         &self,
         diagram_key: &str,
         source: &str,
@@ -828,40 +742,29 @@ impl MermaidStore {
                         .padding(12.0)
                         .items_center()
                         .child(el().w(w).h(h).pixels(&raster.pixels));
-                    if let Some(export_cb) = on_export_png {
+                    if on_export_png.is_some() {
                         let kit = theme.kit();
-                        let mut header = row()
-                            .key(format!("{diagram_key}-header"))
-                            .w_full()
-                            .px(10.0)
-                            .py(4.0)
-                            .gap(4.0)
-                            .items_center()
-                            .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.5))
-                            .child(
-                                Badge::new("Mermaid")
-                                    .variant(BadgeVariant::Subtle)
-                                    .mono()
-                                    .build(&kit),
-                            )
-                            .child(spacer())
-                            .child(
-                                Button::new(tr("editor.export_png"))
-                                    .variant(ButtonVariant::GhostMuted)
-                                    .control_size(ControlSize::Small)
-                                    .on_press_tx(move |s: &mut S, tx: &mut Tx| export_cb(s, tx))
-                                    .build(&kit)
-                                    .key(format!("{diagram_key}-export-png")),
-                            );
-                        if let Some(edit_cb) = on_edit.clone() {
-                            header = header.child(
-                                Button::new(tr("status.source"))
-                                    .variant(ButtonVariant::GhostMuted)
-                                    .control_size(ControlSize::Small)
-                                    .on_press_tx(move |s: &mut S, tx: &mut Tx| edit_cb(s, tx))
-                                    .build(&kit),
-                            );
-                        }
+                        let header = append_card_actions(
+                            row()
+                                .key(format!("{diagram_key}-header"))
+                                .w_full()
+                                .px(10.0)
+                                .py(4.0)
+                                .gap(4.0)
+                                .items_center()
+                                .border_sides([0.0, 0.0, 1.0, 0.0], theme.rule.alpha(0.5))
+                                .child(
+                                    Badge::new("Mermaid")
+                                        .variant(BadgeVariant::Subtle)
+                                        .mono()
+                                        .build(&kit),
+                                )
+                                .child(spacer()),
+                            diagram_key,
+                            &kit,
+                            on_export_png,
+                            on_edit.clone(),
+                        );
                         let body = attach_edit_press(capture_body, on_edit);
                         return col()
                             .key(diagram_key.to_owned())
@@ -947,21 +850,23 @@ impl MermaidStore {
             if let Some(err_message) = validate_source_bounds(raw, trimmed) {
                 let msg: Arc<str> = Arc::from(err_message);
                 let max_bytes = self.shared.budget.effective_limit(MAX_MERMAID_CACHE_BYTES);
-                inner.record(key, CacheSlot::Failed(Arc::clone(&msg)), max_bytes);
-                self.shared.budget.set_bytes(inner.total_bytes);
+                inner.record(key, Slot::Failed(Arc::clone(&msg)), max_bytes);
+                self.shared.budget.set_bytes(inner.cache.total_cost());
                 return LookupResult::Failed(msg);
             }
 
-            if let Some(slot) = inner.touch_cached(&key) {
-                return match slot {
-                    CacheSlot::Ready(raster) => LookupResult::Ready(raster),
-                    CacheSlot::Failed(msg) => LookupResult::Failed(msg),
-                };
+            if let Some(slot) = inner.cache.get(&key) {
+                match slot {
+                    Slot::Ready(raster) => return LookupResult::Ready(raster),
+                    Slot::Failed(msg) => return LookupResult::Failed(msg),
+                    Slot::Pending => return LookupResult::Pending,
+                }
             }
 
             // If a finished job is already waiting for the next poll commit, avoid re-queuing.
             if inner
                 .completed
+                .items()
                 .iter()
                 .any(|done| done.generation == inner.generation && done.key == key)
             {
@@ -992,23 +897,20 @@ impl MermaidStore {
                     while let Some(job) = inner.queued.pop_back() {
                         inner.queued_keys.remove(&job.key);
                         if job.generation == inner.generation {
-                            inner.completed.push(CompletedJob {
+                            let _ = inner.completed.push(CompletedJob {
                                 key: job.key,
                                 generation: job.generation,
-                                slot: CacheSlot::Failed(Arc::from(
+                                slot: Slot::Failed(Arc::from(
                                     "could not spawn Mermaid render worker",
                                 )),
                             });
                         }
                     }
                 }
-                let should_wake = !inner.completed.is_empty() && !inner.waker_notified;
-                if should_wake {
-                    inner.waker_notified = true;
-                }
+                let should_wake = inner.completed.take_wake_if_pending();
                 drop(inner);
                 if should_wake {
-                    self.notify_waker();
+                    self.shared.waker.wake();
                 }
             }
         }
@@ -1046,28 +948,15 @@ impl MermaidStore {
                         key: job.key,
                         generation: job.generation,
                         slot,
-                    });
-                    if !inner.waker_notified {
-                        inner.waker_notified = true;
-                        true
-                    } else {
-                        false
-                    }
+                    })
                 } else {
                     false
                 }
             };
 
             if should_wake {
-                self.notify_waker();
+                self.shared.waker.wake();
             }
-        }
-    }
-
-    fn notify_waker(&self) {
-        let wake = lock(&self.shared.waker).clone();
-        if let Some(wake) = wake {
-            wake();
         }
     }
 }
@@ -1078,7 +967,7 @@ enum LookupResult {
     Pending,
 }
 
-fn render_diagram_off_thread(job: &RenderJob) -> CacheSlot {
+fn render_diagram_off_thread(job: &RenderJob) -> MermaidSlot {
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let model = try_prepare_drawing(&job.key.source, &job.style, Hover::Off, job.accent)?;
         let svg = model.to_svg_bare();
@@ -1086,11 +975,11 @@ fn render_diagram_off_thread(job: &RenderJob) -> CacheSlot {
     }));
     match outcome {
         Ok(Ok(svg)) => match rasterize_mermaid_svg(&svg, job.style, job.viewport_w) {
-            Ok(raster) => CacheSlot::Ready(Arc::new(raster)),
-            Err(message) => CacheSlot::Failed(Arc::from(message)),
+            Ok(raster) => Slot::Ready(Arc::new(raster)),
+            Err(message) => Slot::Failed(Arc::from(message)),
         },
-        Ok(Err(err)) => CacheSlot::Failed(Arc::from(err.to_string())),
-        Err(_) => CacheSlot::Failed(Arc::from(MermaidError::InternalError.to_string())),
+        Ok(Err(err)) => Slot::Failed(Arc::from(err.to_string())),
+        Err(_) => Slot::Failed(Arc::from(MermaidError::InternalError.to_string())),
     }
 }
 
@@ -1128,26 +1017,7 @@ fn rasterize_mermaid_svg(
     // Unpremultiply tiny-skia premultiplied RGBA8 into straight RGBA8 expected by `rune::Pixels`.
     let src = pixmap.data();
     let cost_bytes = src.len();
-    let mut straight = vec![0_u8; cost_bytes];
-    for (s, d) in src
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(straight.as_chunks_mut::<4>().0.iter_mut())
-    {
-        let a = s[3];
-        if a == 0 {
-            *d = [0, 0, 0, 0];
-        } else if a == 255 {
-            *d = *s;
-        } else {
-            let af = u32::from(a);
-            d[0] = ((u32::from(s[0]) * 255 + af / 2) / af).min(255) as u8;
-            d[1] = ((u32::from(s[1]) * 255 + af / 2) / af).min(255) as u8;
-            d[2] = ((u32::from(s[2]) * 255 + af / 2) / af).min(255) as u8;
-            d[3] = a;
-        }
-    }
+    let straight = unpremultiply_rgba(src);
 
     let pixels = Pixels::from_rgba(px_w, px_h, straight);
     let wide = logical_w > viewport_w + 16.0;
@@ -1179,10 +1049,6 @@ fn fitted_dimensions(size: [f32; 2], viewport_w: f32) -> (f32, f32) {
     } else {
         (w, h)
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn validate_source_bounds(raw: &str, trimmed: &str) -> Option<String> {
@@ -1223,27 +1089,55 @@ fn loading_placeholder_card(diagram_key: &str, trimmed: &str, theme: WorkbenchTh
     let kit = theme.kit();
     let label = diagram_a11y_label(trimmed);
     let status = tr("mermaid.rendering");
-    col()
-        .key(diagram_key.to_owned())
-        .role("status")
-        .label(format!("{label}: {status}"))
-        .w_full()
-        .h(LOADING_PLACEHOLDER_HEIGHT)
-        .px(12.0)
-        .py(10.0)
-        .gap(6.0)
-        .items_center()
-        .justify_center()
-        .fill(theme.sunken)
-        .border(1.0, theme.rule)
-        .radius(8.0)
-        .child(
-            Badge::new("Mermaid")
-                .variant(BadgeVariant::Subtle)
-                .mono()
-                .build(&kit),
-        )
-        .child(text(status).font(theme.detail).color(theme.muted))
+    island_placeholder_shell(
+        Some(diagram_key.to_owned()),
+        "status",
+        format!("{label}: {status}"),
+        8.0,
+        theme,
+    )
+    .h(LOADING_PLACEHOLDER_HEIGHT)
+    .px(12.0)
+    .py(10.0)
+    .gap(6.0)
+    .items_center()
+    .justify_center()
+    .child(
+        Badge::new("Mermaid")
+            .variant(BadgeVariant::Subtle)
+            .mono()
+            .build(&kit),
+    )
+    .child(text(status).font(theme.detail).color(theme.muted))
+}
+
+fn append_card_actions<S: 'static>(
+    mut bar: El,
+    diagram_key: &str,
+    kit: &rune_kit::Kit,
+    on_export_png: Option<impl Fn(&mut S, &mut Tx) + 'static>,
+    on_edit: Option<impl Fn(&mut S, &mut Tx) + 'static>,
+) -> El {
+    if let Some(export_cb) = on_export_png {
+        bar = bar.child(
+            Button::new(tr("editor.export_png"))
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut S, tx: &mut Tx| export_cb(s, tx))
+                .build(kit)
+                .key(format!("{diagram_key}-export-png")),
+        );
+    }
+    if let Some(cb) = on_edit {
+        bar = bar.child(
+            Button::new(tr("status.source"))
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press_tx(move |s: &mut S, tx: &mut Tx| cb(s, tx))
+                .build(kit),
+        );
+    }
+    bar
 }
 
 fn zoom_toolbar<S: 'static>(
@@ -1287,7 +1181,7 @@ fn zoom_toolbar<S: 'static>(
         })
         .build(&kit);
 
-    let mut bar = row()
+    let bar = row()
         .key(format!("{diagram_key}-zoom-bar"))
         .w_full()
         .px(10.0)
@@ -1310,26 +1204,7 @@ fn zoom_toolbar<S: 'static>(
         .child(zoom_out)
         .child(zoom_fit)
         .child(zoom_in);
-    if let Some(export_cb) = on_export_png {
-        bar = bar.child(
-            Button::new(tr("editor.export_png"))
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| export_cb(s, tx))
-                .build(&kit)
-                .key(format!("{diagram_key}-export-png")),
-        );
-    }
-    if let Some(cb) = on_edit {
-        bar = bar.child(
-            Button::new(tr("status.source"))
-                .variant(ButtonVariant::GhostMuted)
-                .control_size(ControlSize::Small)
-                .on_press_tx(move |s: &mut S, tx: &mut Tx| cb(s, tx))
-                .build(&kit),
-        );
-    }
-    bar
+    append_card_actions(bar, diagram_key, &kit, on_export_png, on_edit)
 }
 
 fn error_fallback_card(
@@ -1338,56 +1213,50 @@ fn error_fallback_card(
     error_message: &str,
     theme: WorkbenchTheme,
 ) -> El {
-    let kit = theme.kit();
     let heading = tr("mermaid.render_failed");
-    let badge = Badge::new("Mermaid")
-        .variant(BadgeVariant::Warning)
-        .mono()
-        .build(&kit);
-    col()
-        .key(format!("{diagram_key}-error"))
-        .role("region")
-        .label(format!("{heading}: {error_message}"))
-        .w_full()
-        .px(12.0)
-        .py(10.0)
-        .gap(6.0)
-        .fill(theme.sunken)
-        .border(1.0, theme.warning.alpha(0.45))
-        .radius(6.0)
-        .child(
-            row()
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(badge)
-                .child(text(heading).font(theme.ui).color(theme.ink).a11y_hidden()),
-        )
-        .child(
-            text(error_message)
-                .font(theme.detail)
-                .color(theme.error)
+    let badge = island_warning_badge("Mermaid", theme);
+    island_error_shell(
+        Some(format!("{diagram_key}-error")),
+        format!("{heading}: {error_message}"),
+        theme.warning.alpha(0.45),
+        6.0,
+        12.0,
+        10.0,
+        theme,
+    )
+    .child(
+        row()
+            .w_full()
+            .gap(8.0)
+            .items_center()
+            .child(badge)
+            .child(text(heading).font(theme.ui).color(theme.ink).a11y_hidden()),
+    )
+    .child(
+        text(error_message)
+            .font(theme.detail)
+            .color(theme.error)
+            .wrap_anywhere(),
+    )
+    .child(
+        col()
+            .w_full()
+            .px(8.0)
+            .py(6.0)
+            .fill(theme.paper)
+            .border(1.0, theme.rule)
+            .radius(4.0)
+            .child(
+                text(if source.is_empty() {
+                    "(empty mermaid block)"
+                } else {
+                    source
+                })
+                .font(theme.source)
+                .color(theme.muted)
                 .wrap_anywhere(),
-        )
-        .child(
-            col()
-                .w_full()
-                .px(8.0)
-                .py(6.0)
-                .fill(theme.paper)
-                .border(1.0, theme.rule)
-                .radius(4.0)
-                .child(
-                    text(if source.is_empty() {
-                        "(empty mermaid block)"
-                    } else {
-                        source
-                    })
-                    .font(theme.source)
-                    .color(theme.muted)
-                    .wrap_anywhere(),
-                ),
-        )
+            ),
+    )
 }
 
 #[cfg(test)]

@@ -1182,23 +1182,9 @@ pub(crate) fn table_island_view_with_edit<S: 'static>(
     }
 
     if inline_corner_trigger {
-        let kit = theme.kit();
         let ref_cell = active_cell.unwrap_or((0, 0));
-        let toggle_range = model.range.clone();
-        let on_toggle = Rc::clone(&callbacks.on_toggle_menu);
-        let trigger_btn = Button::new("⋯")
-            .variant(ButtonVariant::GhostMuted)
-            .control_size(ControlSize::Small)
-            .expanded(is_open)
-            .help(tr("table.current_scope"))
-            .on_press_tx(move |s: &mut S, tx: &mut Tx| {
-                on_toggle(s, toggle_range.clone(), ref_cell, tx);
-            })
-            .build(&kit);
-        let trigger = Menu::new(&menu_key)
-            .trigger(trigger_btn)
-            .open(is_open)
-            .build_trigger(&kit);
+        let trigger =
+            build_table_menu_trigger(model, &menu_key, ref_cell, is_open, theme, &callbacks);
         grid = grid.child(
             el().key(format!("{table_key}-corner-ops"))
                 .pin(None, Some(4.0), Some(6.0), None)
@@ -1248,44 +1234,15 @@ pub(crate) fn mount_active_table_menu_overlay<S: 'static>(
     let menu_key = format!("{table_key}-actions");
     let ref_cell = menu_state.active_cell_for(&model.range).unwrap_or((0, 0));
     let preview_op = menu_state.hovered_op_for(&model.range);
-    let kit = theme.kit();
-    let (ref_row, ref_col) = ref_cell;
-    let items = table_action_items(
-        ref_row,
-        ref_col,
-        model.schema_columns,
-        model.alignment(ref_col),
+    mount_table_menu_overlay(
+        model,
+        &menu_key,
+        ref_cell,
+        preview_op,
+        theme,
+        callbacks,
+        overlay_layer,
     );
-    let on_close = Rc::clone(&callbacks.on_close_menu);
-    let mut menu = Menu::new(&menu_key)
-        .label(tr("table.actions"))
-        .open(true)
-        .placement(Placement::BottomEnd)
-        .min_width(256.0)
-        .on_close_tx(move |s: &mut S, tx: &mut Tx| {
-            on_close(s, tx);
-        });
-    for (idx, item) in items.into_iter().enumerate() {
-        if let Some(ref section) = item.section {
-            if idx > 0 {
-                menu = menu.separator();
-            }
-            menu = menu.group_label(section);
-        }
-        let is_previewed = preview_op == Some(&item.op);
-        let row_el = menu_action_row(
-            &menu_key,
-            idx,
-            model.range.clone(),
-            item,
-            is_previewed,
-            &kit,
-            theme,
-            callbacks,
-        );
-        menu = menu.custom(row_el);
-    }
-    menu.build_overlay(&kit, overlay_layer);
 }
 
 fn insert_row_bar(table_key: &str, at: usize, theme: WorkbenchTheme) -> El {
@@ -2097,17 +2054,14 @@ fn build_cell<S: 'static>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn mount_table_menu<S: 'static>(
+fn build_table_menu_trigger<S: 'static>(
     model: &TableModel,
-    table_key: &str,
     menu_key: &str,
     ref_cell: (usize, usize),
     is_open: bool,
-    preview_op: Option<&TableOp>,
     theme: WorkbenchTheme,
     callbacks: &TableCallbacks<S>,
-    overlay_layer: &mut Vec<El>,
-) {
+) -> El {
     let kit = theme.kit();
     let toggle_range = model.range.clone();
     let on_toggle = Rc::clone(&callbacks.on_toggle_menu);
@@ -2121,17 +2075,23 @@ fn mount_table_menu<S: 'static>(
         })
         .build(&kit);
 
-    let trigger_anchor = Menu::new(menu_key)
+    Menu::new(menu_key)
         .trigger(trigger_btn)
         .open(is_open)
         .build_trigger(&kit)
-        .anchored_fit(table_key, Side::Top, Align::End, 4.0);
-    overlay_layer.push(trigger_anchor);
+}
 
-    if !is_open {
-        return;
-    }
-
+#[allow(clippy::too_many_arguments)]
+fn mount_table_menu_overlay<S: 'static>(
+    model: &TableModel,
+    menu_key: &str,
+    ref_cell: (usize, usize),
+    preview_op: Option<&TableOp>,
+    theme: WorkbenchTheme,
+    callbacks: &TableCallbacks<S>,
+    overlay_layer: &mut Vec<El>,
+) {
+    let kit = theme.kit();
     let (ref_row, ref_col) = ref_cell;
     let items = table_action_items(
         ref_row,
@@ -2172,6 +2132,36 @@ fn mount_table_menu<S: 'static>(
     }
 
     menu.build_overlay(&kit, overlay_layer);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mount_table_menu<S: 'static>(
+    model: &TableModel,
+    table_key: &str,
+    menu_key: &str,
+    ref_cell: (usize, usize),
+    is_open: bool,
+    preview_op: Option<&TableOp>,
+    theme: WorkbenchTheme,
+    callbacks: &TableCallbacks<S>,
+    overlay_layer: &mut Vec<El>,
+) {
+    let trigger_anchor =
+        build_table_menu_trigger(model, menu_key, ref_cell, is_open, theme, callbacks)
+            .anchored_fit(table_key, Side::Top, Align::End, 4.0);
+    overlay_layer.push(trigger_anchor);
+
+    if is_open {
+        mount_table_menu_overlay(
+            model,
+            menu_key,
+            ref_cell,
+            preview_op,
+            theme,
+            callbacks,
+            overlay_layer,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[cfg(test)]
@@ -27,6 +27,7 @@ use pica_workspace::{WorkspaceConfig, WorkspaceSession};
 use rune::{El, FileDialogOptions, ScrollSpec, Tx, Waker, col, row, text};
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Kit, Progress};
 
+use crate::async_slot::{ProgressTaskSlot, TaskSlot, WakerSlot};
 use crate::i18n;
 use crate::status_chrome::ToastSeverity;
 use crate::theme::WorkbenchTheme;
@@ -201,21 +202,6 @@ pub(crate) struct SiteExportPoll {
     pub events: Vec<SiteExportTerminalEvent>,
 }
 
-enum WorkerMessage {
-    PreviewFinished {
-        generation: u64,
-        result: Result<SitePreview, ExportError>,
-    },
-    BuildProgress {
-        generation: u64,
-        progress: SiteBuildProgress,
-    },
-    BuildFinished {
-        generation: u64,
-        result: Result<SiteReport, ExportError>,
-    },
-}
-
 /// State machine and background worker host for Static Site Export.
 pub(crate) struct SiteExportFlow {
     phase: SiteExportPhase,
@@ -225,11 +211,10 @@ pub(crate) struct SiteExportFlow {
     environment: Arc<dyn ExportEnvironment>,
     cache_dir: Option<PathBuf>,
     request: Option<Arc<SiteExportRequest>>,
-    generation: u64,
     cancel: Option<CancelToken>,
-    tx: mpsc::Sender<WorkerMessage>,
-    rx: mpsc::Receiver<WorkerMessage>,
-    waker: Option<Waker>,
+    waker: WakerSlot,
+    preview_task: TaskSlot<Result<SitePreview, ExportError>>,
+    build_task: ProgressTaskSlot<SiteBuildProgress, Result<SiteReport, ExportError>>,
     pending_events: Vec<SiteExportTerminalEvent>,
 }
 
@@ -269,7 +254,7 @@ impl SiteExportFlow {
         environment: Arc<dyn ExportEnvironment>,
         cache_dir: Option<PathBuf>,
     ) -> Self {
-        let (tx, rx) = mpsc::channel();
+        let waker = WakerSlot::new();
         Self {
             phase: SiteExportPhase::Idle,
             awaiting_save: false,
@@ -278,18 +263,17 @@ impl SiteExportFlow {
             environment,
             cache_dir,
             request: None,
-            generation: 0,
             cancel: None,
-            tx,
-            rx,
-            waker: None,
+            preview_task: TaskSlot::with_waker(waker.clone()),
+            build_task: ProgressTaskSlot::with_waker(waker.clone()),
+            waker,
             pending_events: Vec::new(),
         }
     }
 
     /// Installs the Rune [`Waker`] so preview/build updates wake `poll`.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.waker.install(waker);
     }
 
     /// Current state-machine phase.
@@ -329,7 +313,8 @@ impl SiteExportFlow {
         self.retired = true;
         self.awaiting_save = false;
         self.awaiting_visibility_refresh = false;
-        self.generation = self.generation.saturating_add(1);
+        self.preview_task.cancel();
+        self.build_task.cancel();
         if let Some(cancel) = self.cancel.take() {
             cancel.cancel();
         }
@@ -470,8 +455,7 @@ impl SiteExportFlow {
         let Some(request) = self.request.clone() else {
             return false;
         };
-        self.generation = self.generation.saturating_add(1);
-        let generation = self.generation;
+        self.preview_task.cancel();
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
         self.phase = SiteExportPhase::Building(SiteBuildProgress::Preparing(SiteProgress {
@@ -481,28 +465,14 @@ impl SiteExportFlow {
 
         let environment = Arc::clone(&self.environment);
         let cache_dir = self.cache_dir.clone();
-        let tx = self.tx.clone();
-        let waker = self.waker.clone();
 
-        let spawned = rune::task::spawn("pica-site-export", move || {
-            let progress_tx = tx.clone();
-            let progress_waker = waker.clone();
-            let result = (|| -> Result<SiteReport, ExportError> {
+        let spawned = self
+            .build_task
+            .start("pica-site-export", None, move |progress| {
                 let status = environment.status();
                 let runtime = require_ready(&status)?;
                 let job = request.build_job(&cancel)?;
-                let mut on_progress = |progress: SiteBuildProgress| {
-                    if progress_tx
-                        .send(WorkerMessage::BuildProgress {
-                            generation,
-                            progress,
-                        })
-                        .is_ok()
-                        && let Some(wake) = &progress_waker
-                    {
-                        wake();
-                    }
-                };
+                let mut on_progress = |p: SiteBuildProgress| progress.report(p);
                 match &cache_dir {
                     Some(cache) => job.run_with_workspace_cache(
                         environment.as_ref(),
@@ -518,25 +488,14 @@ impl SiteExportFlow {
                         &mut on_progress,
                     ),
                 }
-            })();
-            if tx
-                .send(WorkerMessage::BuildFinished { generation, result })
-                .is_ok()
-                && let Some(wake) = &waker
-            {
-                wake();
-            }
-        });
+            });
 
         if let Err(error) = spawned {
             self.cancel = None;
-            let _ = self.tx.send(WorkerMessage::BuildFinished {
-                generation,
-                result: Err(ExportError::Io {
-                    context: "starting site export worker".to_owned(),
-                    source: error,
-                }),
-            });
+            self.build_task.inject_result(Err(ExportError::Io {
+                context: "starting site export worker".to_owned(),
+                source: error,
+            }));
             return false;
         }
         true
@@ -588,77 +547,63 @@ impl SiteExportFlow {
             out.changed = true;
             out.events.append(&mut self.pending_events);
         }
-        while let Ok(message) = self.rx.try_recv() {
-            match message {
-                WorkerMessage::PreviewFinished { generation, result } => {
-                    if generation != self.generation
-                        || self.retired
-                        || !matches!(self.phase, SiteExportPhase::Previewing)
-                    {
-                        continue;
-                    }
-                    self.cancel = None;
-                    out.changed = true;
-                    match result {
-                        Ok(preview) => self.phase = SiteExportPhase::Confirming(preview),
-                        Err(ExportError::Cancelled) => {
-                            self.request = None;
-                            self.phase = SiteExportPhase::Idle;
-                            out.events.push(SiteExportTerminalEvent::Cancelled);
-                        }
-                        Err(error) => {
-                            let message = failure_message(&error);
-                            self.request = None;
-                            self.phase = SiteExportPhase::Failed(message.clone());
-                            out.events.push(SiteExportTerminalEvent::Failed { message });
-                        }
-                    }
+        if let Some(result) = self.preview_task.poll()
+            && !self.retired
+            && matches!(self.phase, SiteExportPhase::Previewing)
+        {
+            self.cancel = None;
+            out.changed = true;
+            match result {
+                Ok(preview) => self.phase = SiteExportPhase::Confirming(preview),
+                Err(ExportError::Cancelled) => {
+                    self.request = None;
+                    self.phase = SiteExportPhase::Idle;
+                    out.events.push(SiteExportTerminalEvent::Cancelled);
                 }
-                WorkerMessage::BuildProgress {
-                    generation,
-                    progress,
-                } => {
-                    if generation == self.generation
-                        && !self.retired
-                        && matches!(self.phase, SiteExportPhase::Building(_))
-                    {
-                        self.phase = SiteExportPhase::Building(progress);
-                        out.changed = true;
-                    }
+                Err(error) => {
+                    let message = failure_message(&error);
+                    self.request = None;
+                    self.phase = SiteExportPhase::Failed(message.clone());
+                    out.events.push(SiteExportTerminalEvent::Failed { message });
                 }
-                WorkerMessage::BuildFinished { generation, result } => {
-                    if generation != self.generation
-                        || self.retired
-                        || !matches!(self.phase, SiteExportPhase::Building(_))
-                    {
-                        continue;
-                    }
-                    self.cancel = None;
-                    out.changed = true;
-                    match result {
-                        Ok(report) => {
-                            let event = SiteExportTerminalEvent::Succeeded {
-                                output: report.output.clone(),
-                                pages: report.pages,
-                                assets: report.assets,
-                                hidden: report.hidden,
-                                issues: report.issues.clone(),
-                            };
-                            self.phase = SiteExportPhase::Done(report);
-                            out.events.push(event);
-                        }
-                        Err(ExportError::Cancelled) => {
-                            self.request = None;
-                            self.phase = SiteExportPhase::Idle;
-                            out.events.push(SiteExportTerminalEvent::Cancelled);
-                        }
-                        Err(error) => {
-                            let message = failure_message(&error);
-                            self.request = None;
-                            self.phase = SiteExportPhase::Failed(message.clone());
-                            out.events.push(SiteExportTerminalEvent::Failed { message });
-                        }
-                    }
+            }
+        }
+        let build = self.build_task.poll();
+        if let Some(progress) = build.progress
+            && !self.retired
+            && matches!(self.phase, SiteExportPhase::Building(_))
+        {
+            self.phase = SiteExportPhase::Building(progress);
+            out.changed = true;
+        }
+        if let Some(result) = build.finished
+            && !self.retired
+            && matches!(self.phase, SiteExportPhase::Building(_))
+        {
+            self.cancel = None;
+            out.changed = true;
+            match result {
+                Ok(report) => {
+                    let event = SiteExportTerminalEvent::Succeeded {
+                        output: report.output.clone(),
+                        pages: report.pages,
+                        assets: report.assets,
+                        hidden: report.hidden,
+                        issues: report.issues.clone(),
+                    };
+                    self.phase = SiteExportPhase::Done(report);
+                    out.events.push(event);
+                }
+                Err(ExportError::Cancelled) => {
+                    self.request = None;
+                    self.phase = SiteExportPhase::Idle;
+                    out.events.push(SiteExportTerminalEvent::Cancelled);
+                }
+                Err(error) => {
+                    let message = failure_message(&error);
+                    self.request = None;
+                    self.phase = SiteExportPhase::Failed(message.clone());
+                    out.events.push(SiteExportTerminalEvent::Failed { message });
                 }
             }
         }
@@ -667,40 +612,24 @@ impl SiteExportFlow {
 
     fn launch_preview(&mut self, request: Arc<SiteExportRequest>) -> bool {
         self.request = Some(Arc::clone(&request));
-        self.generation = self.generation.saturating_add(1);
-        let generation = self.generation;
+        self.build_task.cancel();
         let cancel = CancelToken::new();
         self.cancel = Some(cancel.clone());
         self.phase = SiteExportPhase::Previewing;
 
         let environment = Arc::clone(&self.environment);
-        let tx = self.tx.clone();
-        let waker = self.waker.clone();
-
-        let spawned = rune::task::spawn("pica-site-preview", move || {
-            let result = (|| -> Result<SitePreview, ExportError> {
-                let status = environment.status();
-                require_ready(&status)?;
-                request.build_job(&cancel)?.preview(&cancel)
-            })();
-            if tx
-                .send(WorkerMessage::PreviewFinished { generation, result })
-                .is_ok()
-                && let Some(wake) = &waker
-            {
-                wake();
-            }
+        let spawned = self.preview_task.start("pica-site-preview", move || {
+            let status = environment.status();
+            require_ready(&status)?;
+            request.build_job(&cancel)?.preview(&cancel)
         });
 
         if let Err(error) = spawned {
             self.cancel = None;
-            let _ = self.tx.send(WorkerMessage::PreviewFinished {
-                generation,
-                result: Err(ExportError::Io {
-                    context: "starting site preview worker".to_owned(),
-                    source: error,
-                }),
-            });
+            self.preview_task.inject(Err(ExportError::Io {
+                context: "starting site preview worker".to_owned(),
+                source: error,
+            }));
             return false;
         }
         true

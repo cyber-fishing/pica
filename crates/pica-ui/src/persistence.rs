@@ -20,6 +20,8 @@ use pica_workspace::{
 };
 use rune::Waker;
 
+use crate::async_slot::{EventChannel, TaskSlot};
+
 /// Markdown files at or above this byte size load off the UI thread via [`StagedOpen`].
 pub(crate) const STAGED_OPEN_THRESHOLD_BYTES: u64 = 128 * 1024;
 
@@ -42,9 +44,7 @@ pub(crate) struct SaveCompletion {
 
 /// Non-blocking 3-step atomic save runner (`begin_save` -> worker -> `finish_save`).
 pub(crate) struct SaveFlow {
-    tx: mpsc::Sender<SaveCompletion>,
-    rx: mpsc::Receiver<SaveCompletion>,
-    waker: Option<Waker>,
+    events: EventChannel<SaveCompletion>,
     in_flight: BTreeSet<DocumentId>,
     #[cfg(test)]
     write_delay_ms: Arc<std::sync::atomic::AtomicU64>,
@@ -62,11 +62,8 @@ impl SaveFlow {
     /// Creates an idle save flow.
     #[must_use]
     pub(crate) fn new() -> Self {
-        let (tx, rx) = mpsc::channel();
         Self {
-            tx,
-            rx,
-            waker: None,
+            events: EventChannel::new(),
             in_flight: BTreeSet::new(),
             #[cfg(test)]
             write_delay_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -98,7 +95,7 @@ impl SaveFlow {
 
     /// Attaches the Rune waker so completed disk writes wake `poll`.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.events.install_waker(waker);
     }
 
     /// Whether a non-blocking write is currently in flight for `document`.
@@ -119,13 +116,11 @@ impl SaveFlow {
         let plan = workspace.begin_save(document)?;
         let revision = plan.revision();
         self.in_flight.insert(document);
-        let tx = self.tx.clone();
-        let waker = self.waker.clone();
         #[cfg(test)]
         let delay_ms = self.write_delay_ms.load(Ordering::Relaxed);
         #[cfg(test)]
         let gate = self.write_gate.lock().ok().and_then(|g| g.clone());
-        let _ = rune::task::spawn("pica-save-document", move || {
+        let _ = self.events.spawn_send("pica-save-document", move || {
             #[cfg(test)]
             {
                 if let Some(barrier) = gate {
@@ -136,13 +131,10 @@ impl SaveFlow {
                 }
             }
             let result = plan.write();
-            let _ = tx.send(SaveCompletion {
+            SaveCompletion {
                 document,
                 revision,
                 result,
-            });
-            if let Some(waker) = waker {
-                waker();
             }
         });
         Ok(true)
@@ -154,7 +146,7 @@ impl SaveFlow {
         workspace: &mut WorkspaceSession,
     ) -> Vec<(DocumentId, Result<SaveOutcome, WorkspaceError>)> {
         let mut results = Vec::new();
-        while let Ok(done) = self.rx.try_recv() {
+        while let Some(done) = self.events.try_recv() {
             self.in_flight.remove(&done.document);
             let outcome = match done.result {
                 Ok(receipt) => workspace.finish_save(receipt),
@@ -391,7 +383,7 @@ pub(crate) struct RecoveryController {
     startup_report: Option<RecoveryReport>,
     async_io: bool,
     worker: Option<mpsc::Sender<RecoveryJob>>,
-    scan_rx: Option<mpsc::Receiver<Option<RecoveryReport>>>,
+    scan_task: TaskSlot<Option<RecoveryReport>>,
     scan_started: bool,
     scan_notified: bool,
 }
@@ -413,7 +405,7 @@ impl RecoveryController {
             startup_report: None,
             async_io: false,
             worker: None,
-            scan_rx: None,
+            scan_task: TaskSlot::new(),
             scan_started: true,
             scan_notified: true,
         }
@@ -432,7 +424,7 @@ impl RecoveryController {
             startup_report: report,
             async_io: false,
             worker: None,
-            scan_rx: None,
+            scan_task: TaskSlot::new(),
             scan_started: true,
             scan_notified: false,
         }
@@ -453,7 +445,7 @@ impl RecoveryController {
             startup_report: None,
             async_io: true,
             worker: None,
-            scan_rx: None,
+            scan_task: TaskSlot::new(),
             scan_started: false,
             scan_notified: false,
         }
@@ -468,22 +460,17 @@ impl RecoveryController {
         let Some(dir) = self.dir.clone() else {
             return;
         };
-        let (tx, rx) = mpsc::channel();
-        self.scan_rx = Some(rx);
-        let _ = rune::task::spawn("pica-recovery-scan", move || {
-            let report = RecoveryStore::new(dir).scan().ok();
-            let _ = tx.send(report);
-            waker();
+        self.scan_task.install_waker(waker);
+        self.scan_task.spawn("pica-recovery-scan", move || {
+            RecoveryStore::new(dir).scan().ok()
         });
     }
 
     /// Polls for a completed background recovery scan. Returns `true` when new drafts arrived.
     pub(crate) fn poll_scan(&mut self) -> bool {
-        let received = self.scan_rx.as_ref().and_then(|rx| rx.try_recv().ok());
-        let Some(report) = received else {
+        let Some(report) = self.scan_task.poll() else {
             return false;
         };
-        self.scan_rx = None;
         let has_drafts = report.as_ref().is_some_and(|r| !r.drafts.is_empty());
         self.startup_report = report;
         has_drafts

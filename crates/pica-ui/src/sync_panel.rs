@@ -12,7 +12,7 @@
 //! `.pica-sync.toml`.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, Local};
@@ -22,7 +22,6 @@ use pica_sync::{
     RepoSecrets, RestoreReport, SecretSlot, SnapshotManifest, SyncCredentialStore, SyncEngine,
     SyncRepoConfig, SyncReport, open_backend, sha256_hex,
 };
-use rune::task::spawn;
 use rune::{
     Color, Cursor, El, FileDialogOptions, Icon, TextEdit, TextStyle, Tx, Waker, col, icon, row,
     text,
@@ -30,6 +29,7 @@ use rune::{
 use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, TextInput};
 use secrecy::SecretString;
 
+use crate::async_slot::TaskSlot;
 use crate::i18n::{text as tr_text, tr};
 use crate::theme::WorkbenchTheme;
 
@@ -112,7 +112,6 @@ pub(crate) struct SyncPanelState {
     workspace_root: PathBuf,
     isolated: bool,
     credentials: Arc<dyn SyncCredentialStore>,
-    waker: Option<Waker>,
     visible: bool,
     loaded_once: bool,
     config: Option<SyncRepoConfig>,
@@ -142,7 +141,7 @@ pub(crate) struct SyncPanelState {
 
     // Worker plumbing & feedback.
     busy: Option<SyncOpKind>,
-    rx: Option<mpsc::Receiver<SyncWorkerResult>>,
+    task: TaskSlot<SyncWorkerResult>,
     notice: Option<(bool, String)>,
     pending_actions: Vec<SyncHostAction>,
 }
@@ -180,7 +179,6 @@ impl SyncPanelState {
             workspace_root: workspace_root.to_path_buf(),
             isolated,
             credentials,
-            waker: None,
             visible: false,
             loaded_once: false,
             config: Some(default_cfg),
@@ -206,7 +204,7 @@ impl SyncPanelState {
             auto_backup_interval_mins: DEFAULT_AUTO_BACKUP_INTERVAL_MINS,
             last_auto_backup_at: None,
             busy: None,
-            rx: None,
+            task: TaskSlot::new(),
             notice: None,
             pending_actions: Vec::new(),
         }
@@ -219,7 +217,19 @@ impl SyncPanelState {
 
     /// Installs the Rune [`Waker`] used by worker threads to wake the UI loop.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.task.install_waker(waker);
+    }
+
+    fn spawn_worker(
+        &mut self,
+        op: SyncOpKind,
+        name: &'static str,
+        work: impl FnOnce() -> SyncWorkerResult + Send + 'static,
+    ) {
+        self.busy = Some(op);
+        if !self.task.spawn(name, work) {
+            self.busy = None;
+        }
     }
 
     /// Updates sidebar visibility; triggers a lazy background refresh on first open.
@@ -296,28 +306,16 @@ impl SyncPanelState {
         self.last_auto_backup_at = Some(now);
         let root = self.workspace_root.clone();
         let creds = Arc::clone(&self.credentials);
-        let waker = self.waker.clone();
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        self.busy = Some(SyncOpKind::Backup);
-        if spawn("pica-sync-auto-backup".to_owned(), move || {
+        self.spawn_worker(SyncOpKind::Backup, "pica-sync-auto-backup", move || {
             let outcome = run_quiet_auto_backup_blocking(&root, &cfg, creds.as_ref());
-            let _ = tx.send(SyncWorkerResult::AutoBackedUp(outcome));
-            if let Some(w) = waker {
-                w();
-            }
-        })
-        .is_err()
-        {
-            self.busy = None;
-            self.rx = None;
-        }
+            SyncWorkerResult::AutoBackedUp(outcome)
+        });
     }
 
     /// Cancels tracking of the current operation from the Task Center.
     pub(crate) fn cancel_running(&mut self) {
         self.busy = None;
-        self.rx = None;
+        self.task.cancel();
     }
 
     /// Re-reads `.pica-sync.toml` (or falls back to the default local Documents
@@ -328,15 +326,11 @@ impl SyncPanelState {
             return;
         }
         self.loaded_once = true;
-        self.busy = Some(SyncOpKind::Refresh);
         let root = self.workspace_root.clone();
         let default_cfg = self.default_local_config();
         let creds = Arc::clone(&self.credentials);
-        let waker = self.waker.clone();
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        if spawn("pica-sync-refresh".to_owned(), move || {
-            let result = match SyncRepoConfig::load_from_workspace(&root) {
+        self.spawn_worker(SyncOpKind::Refresh, "pica-sync-refresh", move || {
+            match SyncRepoConfig::load_from_workspace(&root) {
                 Ok(loaded) => {
                     let cfg = loaded.unwrap_or(default_cfg);
                     match load_snapshots_blocking(&root, &cfg, creds.as_ref()) {
@@ -357,37 +351,17 @@ impl SyncPanelState {
                     snapshots: Vec::new(),
                     error: Some(err.to_string()),
                 },
-            };
-            let _ = tx.send(result);
-            if let Some(w) = waker {
-                w();
             }
-        })
-        .is_err()
-        {
-            self.busy = None;
-            self.rx = None;
-        }
+        });
     }
 
     /// Polls background worker completions, returning `(state_changed, host_actions)`.
     pub(crate) fn poll(&mut self) -> (bool, Vec<SyncHostAction>) {
         let mut changed = false;
-        if let Some(rx) = &self.rx {
-            match rx.try_recv() {
-                Ok(result) => {
-                    self.rx = None;
-                    self.busy = None;
-                    self.apply_worker_result(result);
-                    changed = true;
-                }
-                Err(mpsc::TryRecvError::Empty) => {}
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.rx = None;
-                    self.busy = None;
-                    changed = true;
-                }
-            }
+        if let Some(result) = self.task.poll() {
+            self.busy = None;
+            self.apply_worker_result(result);
+            changed = true;
         }
         let actions = std::mem::take(&mut self.pending_actions);
         if !actions.is_empty() {
@@ -737,14 +711,10 @@ impl SyncPanelState {
                 return;
             }
         };
-        self.busy = Some(SyncOpKind::TestConnection);
         self.notice = None;
         let root = self.workspace_root.clone();
         let creds = Arc::clone(&self.credentials);
-        let waker = self.waker.clone();
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        if spawn("pica-sync-test".to_owned(), move || {
+        self.spawn_worker(SyncOpKind::TestConnection, "pica-sync-test", move || {
             let res = (|| -> Result<usize, String> {
                 match &cfg.backend {
                     BackendConfig::S3 { .. } if secrets.s3_secret_key.is_none() => {
@@ -773,16 +743,8 @@ impl SyncPanelState {
                 let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
                 Ok(snaps.len())
             })();
-            let _ = tx.send(SyncWorkerResult::Tested(res));
-            if let Some(w) = waker {
-                w();
-            }
-        })
-        .is_err()
-        {
-            self.busy = None;
-            self.rx = None;
-        }
+            SyncWorkerResult::Tested(res)
+        });
     }
 
     /// Requests a backup (asks host to save dirty documents first).
@@ -834,72 +796,57 @@ impl SyncPanelState {
             PendingSyncOp::Sync => SyncOpKind::Sync,
             PendingSyncOp::Restore(_) => SyncOpKind::Restore,
         };
-        self.busy = Some(op_kind);
         self.notice = None;
         let root = self.workspace_root.clone();
         let creds = Arc::clone(&self.credentials);
-        let waker = self.waker.clone();
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        if spawn("pica-sync-op".to_owned(), move || {
-            let result = match op {
-                PendingSyncOp::Backup => {
-                    let res = (|| -> Result<(BackupReport, Vec<SnapshotManifest>), String> {
-                        if !root.join(CONFIG_FILE_NAME).exists() {
-                            let _ = cfg.save_to_workspace(&root);
-                        }
-                        let secrets = load_required_secrets(&cfg, creds.as_ref())?;
-                        let backend =
-                            open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
-                        let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
-                            .map_err(|e| e.to_string())?;
-                        let report = engine
-                            .backup("Desktop backup", |_| {})
-                            .map_err(|e| e.to_string())?;
-                        let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
-                        Ok((report, snaps))
-                    })();
-                    SyncWorkerResult::BackedUp(res)
-                }
-                PendingSyncOp::Sync => {
-                    let res = (|| -> Result<(SyncReport, Vec<SnapshotManifest>), String> {
-                        let secrets = load_required_secrets(&cfg, creds.as_ref())?;
-                        let backend =
-                            open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
-                        let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
-                            .map_err(|e| e.to_string())?;
-                        let report = engine
-                            .sync(ConflictPolicy::KeepBoth, "Desktop sync", |_| {})
-                            .map_err(|e| e.to_string())?;
-                        let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
-                        Ok((report, snaps))
-                    })();
-                    SyncWorkerResult::Synced(res)
-                }
-                PendingSyncOp::Restore(snapshot_id) => {
-                    let res = (|| -> Result<RestoreReport, String> {
-                        let secrets = load_required_secrets(&cfg, creds.as_ref())?;
-                        let backend =
-                            open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
-                        let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
-                            .map_err(|e| e.to_string())?;
-                        engine
-                            .restore(&snapshot_id, None, |_| {})
-                            .map_err(|e| e.to_string())
-                    })();
-                    SyncWorkerResult::Restored(res)
-                }
-            };
-            let _ = tx.send(result);
-            if let Some(w) = waker {
-                w();
+        self.spawn_worker(op_kind, "pica-sync-op", move || match op {
+            PendingSyncOp::Backup => {
+                let res = (|| -> Result<(BackupReport, Vec<SnapshotManifest>), String> {
+                    if !root.join(CONFIG_FILE_NAME).exists() {
+                        let _ = cfg.save_to_workspace(&root);
+                    }
+                    let secrets = load_required_secrets(&cfg, creds.as_ref())?;
+                    let backend =
+                        open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
+                    let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
+                        .map_err(|e| e.to_string())?;
+                    let report = engine
+                        .backup("Desktop backup", |_| {})
+                        .map_err(|e| e.to_string())?;
+                    let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
+                    Ok((report, snaps))
+                })();
+                SyncWorkerResult::BackedUp(res)
             }
-        })
-        .is_err()
-        {
-            self.busy = None;
-            self.rx = None;
-        }
+            PendingSyncOp::Sync => {
+                let res = (|| -> Result<(SyncReport, Vec<SnapshotManifest>), String> {
+                    let secrets = load_required_secrets(&cfg, creds.as_ref())?;
+                    let backend =
+                        open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
+                    let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
+                        .map_err(|e| e.to_string())?;
+                    let report = engine
+                        .sync(ConflictPolicy::KeepBoth, "Desktop sync", |_| {})
+                        .map_err(|e| e.to_string())?;
+                    let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
+                    Ok((report, snaps))
+                })();
+                SyncWorkerResult::Synced(res)
+            }
+            PendingSyncOp::Restore(snapshot_id) => {
+                let res = (|| -> Result<RestoreReport, String> {
+                    let secrets = load_required_secrets(&cfg, creds.as_ref())?;
+                    let backend =
+                        open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
+                    let engine = SyncEngine::open(&root, &cfg, backend.as_ref(), &secrets)
+                        .map_err(|e| e.to_string())?;
+                    engine
+                        .restore(&snapshot_id, None, |_| {})
+                        .map_err(|e| e.to_string())
+                })();
+                SyncWorkerResult::Restored(res)
+            }
+        });
     }
 
     /// Runs remote garbage collection to prune old snapshots & unreferenced blobs.
@@ -910,14 +857,10 @@ impl SyncPanelState {
         if self.busy.is_some() {
             return;
         }
-        self.busy = Some(SyncOpKind::Gc);
         self.notice = None;
         let root = self.workspace_root.clone();
         let creds = Arc::clone(&self.credentials);
-        let waker = self.waker.clone();
-        let (tx, rx) = mpsc::channel();
-        self.rx = Some(rx);
-        if spawn("pica-sync-gc".to_owned(), move || {
+        self.spawn_worker(SyncOpKind::Gc, "pica-sync-gc", move || {
             let res = (|| -> Result<(GcReport, Vec<SnapshotManifest>), String> {
                 let secrets = load_required_secrets(&cfg, creds.as_ref())?;
                 let backend = open_backend(&cfg.backend, &secrets).map_err(|e| e.to_string())?;
@@ -929,16 +872,8 @@ impl SyncPanelState {
                 let snaps = engine.list_snapshots().map_err(|e| e.to_string())?;
                 Ok((report, snaps))
             })();
-            let _ = tx.send(SyncWorkerResult::GarbageCollected(res));
-            if let Some(w) = waker {
-                w();
-            }
-        })
-        .is_err()
-        {
-            self.busy = None;
-            self.rx = None;
-        }
+            SyncWorkerResult::GarbageCollected(res)
+        });
     }
 }
 

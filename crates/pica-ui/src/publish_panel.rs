@@ -6,7 +6,7 @@
 //! load, and URLs pass [`is_site_link`].
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pica_export::SiteBuildProgress;
@@ -24,6 +24,7 @@ use rune_kit::{
     Dialog, Progress, SegmentedControl, TextInput,
 };
 
+use crate::async_slot::{EventChannel, TaskSlot, WakerSlot, lock_mutex as lock_or_recover};
 use crate::i18n;
 use crate::theme::WorkbenchTheme;
 
@@ -33,18 +34,6 @@ pub(crate) const PUBLISH_WIZARD_DIALOG_KEY: &str = "publish-wizard-dialog";
 pub(crate) const PUBLISH_REMOVE_DIALOG_KEY: &str = "publish-remove-dialog";
 
 const DISCLOSURE_PAGE: usize = 25;
-
-fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-fn wake(waker: &Option<Waker>) {
-    if let Some(waker) = waker {
-        waker();
-    }
-}
 
 /// Safe HTTP(S) check for published site URLs before displaying or opening them.
 pub(crate) use crate::ui_kit::is_site_link;
@@ -244,14 +233,6 @@ enum SidebarLoad {
     Failed(String),
 }
 
-enum SidebarEvent {
-    Loaded(Result<Vec<TargetRow>, String>),
-    Removed {
-        id: TargetId,
-        result: Result<(), String>,
-    },
-}
-
 /// Publish sidebar state with lazy `.pica-publish/state.json` loading and strict target validation.
 pub(crate) struct PublishSidebarState {
     store: StateStore,
@@ -259,9 +240,9 @@ pub(crate) struct PublishSidebarState {
     load: SidebarLoad,
     visible: bool,
     confirm_remove: Option<TargetRow>,
-    events_tx: mpsc::Sender<SidebarEvent>,
-    events_rx: mpsc::Receiver<SidebarEvent>,
-    waker: Option<Waker>,
+    waker: WakerSlot,
+    load_task: TaskSlot<Result<Vec<TargetRow>, String>>,
+    remove_events: EventChannel<(TargetId, Result<(), String>)>,
     actions: Vec<PublishHostAction>,
 }
 
@@ -269,22 +250,22 @@ impl PublishSidebarState {
     /// Creates a hidden Publish sidebar over `root`; state is loaded lazily on first show.
     #[must_use]
     pub(crate) fn new(root: PathBuf, config: WorkspaceConfig, registry: Arc<Registry>) -> Self {
-        let (events_tx, events_rx) = mpsc::channel();
+        let waker = WakerSlot::new();
         Self {
             store: StateStore::new(&root, config),
             registry,
             load: SidebarLoad::Idle,
             visible: false,
             confirm_remove: None,
-            events_tx,
-            events_rx,
-            waker: None,
+            load_task: TaskSlot::with_waker(waker.clone()),
+            remove_events: EventChannel::with_waker(waker.clone()),
+            waker,
             actions: Vec::new(),
         }
     }
 
     pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.waker.install(waker);
     }
 
     /// Updates visibility; triggers lazy load/refresh whenever transitioning hidden -> visible.
@@ -303,10 +284,8 @@ impl PublishSidebarState {
         }
         let store = self.store.clone();
         let registry = Arc::clone(&self.registry);
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("publish-sidebar-load".to_owned(), move || {
-            let result = store
+        self.load_task.spawn("publish-sidebar-load", move || {
+            store
                 .load()
                 .map(|state| {
                     state
@@ -315,9 +294,7 @@ impl PublishSidebarState {
                         .map(|record| TargetRow::of(record, &registry))
                         .collect::<Vec<_>>()
                 })
-                .map_err(|err| err.to_string());
-            let _ = tx.send(SidebarEvent::Loaded(result));
-            wake(&waker);
+                .map_err(|err| err.to_string())
         });
     }
 
@@ -356,13 +333,12 @@ impl PublishSidebarState {
     /// Removes `id` from `.pica-publish/state.json` on a background thread.
     pub(crate) fn remove(&mut self, id: TargetId) {
         let store = self.store.clone();
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("publish-sidebar-remove".to_owned(), move || {
-            let result = store.remove(&id).map_err(|err| err.to_string());
-            let _ = tx.send(SidebarEvent::Removed { id, result });
-            wake(&waker);
-        });
+        let _ = self
+            .remove_events
+            .spawn_send("publish-sidebar-remove", move || {
+                let result = store.remove(&id).map_err(|err| err.to_string());
+                (id, result)
+            });
     }
 
     #[cfg(test)]
@@ -381,18 +357,21 @@ impl PublishSidebarState {
     /// Drains background load/remove replies; returns `true` when state changed.
     pub(crate) fn poll(&mut self) -> bool {
         let mut changed = false;
-        while let Ok(event) = self.events_rx.try_recv() {
+        if let Some(loaded) = self.load_task.poll() {
             changed = true;
-            match event {
-                SidebarEvent::Loaded(Ok(rows)) => self.load = SidebarLoad::Ready(rows),
-                SidebarEvent::Loaded(Err(err)) => self.load = SidebarLoad::Failed(err),
-                SidebarEvent::Removed { id, result } => match result {
-                    Ok(()) => {
-                        self.actions.push(PublishHostAction::TargetRemoved { id });
-                        self.refresh();
-                    }
-                    Err(err) => self.load = SidebarLoad::Failed(err),
-                },
+            match loaded {
+                Ok(rows) => self.load = SidebarLoad::Ready(rows),
+                Err(err) => self.load = SidebarLoad::Failed(err),
+            }
+        }
+        while let Some((id, result)) = self.remove_events.try_recv() {
+            changed = true;
+            match result {
+                Ok(()) => {
+                    self.actions.push(PublishHostAction::TargetRemoved { id });
+                    self.refresh();
+                }
+                Err(err) => self.load = SidebarLoad::Failed(err),
             }
         }
         changed
@@ -849,11 +828,11 @@ pub(crate) enum WizardStep {
 struct SharedProgress {
     step: Mutex<Option<Step>>,
     started: Instant,
-    waker: Option<Waker>,
+    waker: WakerSlot,
 }
 
 impl SharedProgress {
-    fn new(waker: Option<Waker>) -> Arc<Self> {
+    fn new(waker: WakerSlot) -> Arc<Self> {
         Arc::new(Self {
             step: Mutex::new(None),
             started: Instant::now(),
@@ -883,12 +862,11 @@ impl SharedProgress {
 impl ProgressSink for SharedProgress {
     fn report(&self, step: Step) {
         *lock_or_recover(&self.step) = Some(step);
-        wake(&self.waker);
+        self.waker.wake();
     }
 }
 
 struct PendingWork {
-    run_id: u64,
     label_key: &'static str,
     cancel: Cancellation,
     progress: Arc<SharedProgress>,
@@ -897,16 +875,13 @@ struct PendingWork {
 #[allow(clippy::enum_variant_names)]
 enum WizardEvent {
     PreviewFinished {
-        run_id: u64,
         notice: Option<PublishError>,
         result: Result<Box<Preview>, PublishError>,
     },
     PlanFinished {
-        run_id: u64,
         result: Result<Box<PublishPlan>, PublishError>,
     },
     PublishFinished {
-        run_id: u64,
         kind: String,
         result: Result<Box<Receipt>, PublishError>,
     },
@@ -920,16 +895,14 @@ pub(crate) struct PublishWizardState {
     form: Option<SchemaFormState>,
     step: WizardStep,
     remembered: bool,
-    run_id: u64,
     pending: Option<PendingWork>,
     error: Option<PublishError>,
     disclosed: [usize; 4],
     fallback_edit: TextEdit,
     auth_copy_btn: CopyButtonState,
     url_copy_btn: CopyButtonState,
-    events_tx: mpsc::Sender<WizardEvent>,
-    events_rx: mpsc::Receiver<WizardEvent>,
-    waker: Option<Waker>,
+    waker: WakerSlot,
+    work_task: TaskSlot<WizardEvent>,
     actions: Vec<PublishHostAction>,
     notices: Vec<PublishNotice>,
 }
@@ -944,7 +917,7 @@ impl PublishWizardState {
     /// Creates a closed wizard state.
     #[must_use]
     pub(crate) fn new() -> Self {
-        let (events_tx, events_rx) = mpsc::channel();
+        let waker = WakerSlot::new();
         Self {
             service: None,
             open: false,
@@ -952,23 +925,21 @@ impl PublishWizardState {
             form: None,
             step: WizardStep::SelectTarget,
             remembered: false,
-            run_id: 0,
             pending: None,
             error: None,
             disclosed: [0; 4],
             fallback_edit: TextEdit::default(),
             auth_copy_btn: CopyButtonState::new(),
             url_copy_btn: CopyButtonState::new(),
-            events_tx,
-            events_rx,
-            waker: None,
+            work_task: TaskSlot::with_waker(waker.clone()),
+            waker,
             actions: Vec::new(),
             notices: Vec::new(),
         }
     }
 
     pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.waker.install(waker);
     }
 
     #[cfg(test)]
@@ -1062,7 +1033,7 @@ impl PublishWizardState {
     pub(crate) fn cancel_work(&mut self) {
         if let Some(pending) = self.pending.take() {
             pending.cancel.cancel();
-            self.run_id = self.run_id.saturating_add(1);
+            self.work_task.cancel();
         }
     }
 
@@ -1110,19 +1081,12 @@ impl PublishWizardState {
                 return;
             }
         };
-        let (run_id, cancel, progress) = self.begin_pending("site_publish.reading");
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("publish-wizard-preview".to_owned(), move || {
+        let (cancel, progress) = self.begin_pending("site_publish.reading");
+        self.work_task.spawn("publish-wizard-preview", move || {
             let result = service
                 .preview(&kind, &values, &cancel, progress.as_ref())
                 .map(Box::new);
-            let _ = tx.send(WizardEvent::PreviewFinished {
-                run_id,
-                notice,
-                result,
-            });
-            wake(&waker);
+            WizardEvent::PreviewFinished { notice, result }
         });
     }
 
@@ -1141,15 +1105,12 @@ impl PublishWizardState {
                 }
             },
         };
-        let (run_id, cancel, progress) = self.begin_pending("site_publish.comparing");
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("publish-wizard-plan".to_owned(), move || {
+        let (cancel, progress) = self.begin_pending("site_publish.comparing");
+        self.work_task.spawn("publish-wizard-plan", move || {
             let result = service
                 .plan(&kind, &values, &cancel, progress.as_ref())
                 .map(Box::new);
-            let _ = tx.send(WizardEvent::PlanFinished { run_id, result });
-            wake(&waker);
+            WizardEvent::PlanFinished { result }
         });
     }
 
@@ -1175,19 +1136,12 @@ impl PublishWizardState {
             _ => return,
         };
         let kind = plan.kind.to_owned();
-        let (run_id, cancel, progress) = self.begin_pending("site_publish.pushing");
-        let tx = self.events_tx.clone();
-        let waker = self.waker.clone();
-        let _ = spawn("publish-wizard-publish".to_owned(), move || {
+        let (cancel, progress) = self.begin_pending("site_publish.pushing");
+        self.work_task.spawn("publish-wizard-publish", move || {
             let result = service
                 .publish(&plan, &cancel, progress.as_ref())
                 .map(Box::new);
-            let _ = tx.send(WizardEvent::PublishFinished {
-                run_id,
-                kind,
-                result,
-            });
-            wake(&waker);
+            WizardEvent::PublishFinished { kind, result }
         });
     }
 
@@ -1198,23 +1152,17 @@ impl PublishWizardState {
         Ok(form.validate()?)
     }
 
-    fn begin_pending(
-        &mut self,
-        label_key: &'static str,
-    ) -> (u64, Cancellation, Arc<SharedProgress>) {
+    fn begin_pending(&mut self, label_key: &'static str) -> (Cancellation, Arc<SharedProgress>) {
         self.cancel_work();
         self.error = None;
-        self.run_id = self.run_id.saturating_add(1);
-        let run_id = self.run_id;
         let cancel = Cancellation::new();
         let progress = SharedProgress::new(self.waker.clone());
         self.pending = Some(PendingWork {
-            run_id,
             label_key,
             cancel: cancel.clone(),
             progress: Arc::clone(&progress),
         });
-        (run_id, cancel, progress)
+        (cancel, progress)
     }
 
     fn set_step(&mut self, next: WizardStep) {
@@ -1269,7 +1217,7 @@ impl PublishWizardState {
         if self.url_copy_btn.poll(now) {
             changed = true;
         }
-        while let Ok(event) = self.events_rx.try_recv() {
+        if let Some(event) = self.work_task.poll() {
             self.apply_event(event);
             changed = true;
         }
@@ -1282,21 +1230,12 @@ impl PublishWizardState {
     }
 
     fn apply_event(&mut self, event: WizardEvent) {
-        let event_run_id = match &event {
-            WizardEvent::PreviewFinished { run_id, .. }
-            | WizardEvent::PlanFinished { run_id, .. }
-            | WizardEvent::PublishFinished { run_id, .. } => *run_id,
-        };
-        if self
-            .pending
-            .as_ref()
-            .is_none_or(|p| p.run_id != event_run_id)
-        {
+        if self.pending.is_none() {
             return;
         }
         self.pending = None;
         match event {
-            WizardEvent::PreviewFinished { notice, result, .. } => match result {
+            WizardEvent::PreviewFinished { notice, result } => match result {
                 Ok(preview) => {
                     self.disclosed = [0; 4];
                     self.set_step(WizardStep::OfflinePreview(preview));
@@ -1305,7 +1244,7 @@ impl PublishWizardState {
                 Err(PublishError::Cancelled) => {}
                 Err(err) => self.error = Some(err),
             },
-            WizardEvent::PlanFinished { result, .. } => match result {
+            WizardEvent::PlanFinished { result } => match result {
                 Ok(plan) => {
                     self.disclosed = [0; 4];
                     self.error = None;
@@ -1317,7 +1256,7 @@ impl PublishWizardState {
                 Err(PublishError::Cancelled) => {}
                 Err(err) => self.handle_step_error(err),
             },
-            WizardEvent::PublishFinished { kind, result, .. } => match result {
+            WizardEvent::PublishFinished { kind, result } => match result {
                 Ok(receipt) => {
                     self.error = None;
                     if let Some(form) = self.form.as_mut() {

@@ -21,7 +21,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::mpsc::{self, Receiver, Sender};
 
 use pica_export::{ExportRuntime, RuntimeStatus};
 use pica_github::release::UpdateCheck;
@@ -44,6 +43,7 @@ use rune::{
 };
 use rune_kit::{Button, ButtonVariant, ControlSize, ShortcutRecorderState, glyphs};
 
+use crate::async_slot::{TaskSlot, WakerSlot};
 use crate::keybindings::{KeybindingsHost, RebindError, SharedKeybindings, chord_to_rune_shortcut};
 use crate::plugins::PluginTransition;
 use crate::settings_sections::SettingsSection;
@@ -591,12 +591,6 @@ pub(crate) enum FeishuProbeState {
     Done(Result<String, String>),
 }
 
-enum SettingsAsyncMessage {
-    ExportHealth(RuntimeStatus),
-    UpdateCheck(Result<UpdateCheck, String>),
-    FeishuProbe(Result<String, String>),
-}
-
 /// One window's editable settings draft covering all 10 Settings sections.
 ///
 /// The draft starts from the committed settings. A draft edit is validated and
@@ -671,9 +665,10 @@ pub(crate) struct SettingsPanel {
     media_collect_keep_originals: bool,
     media_collect_requested: Option<pica_workspace::CollectDisposition>,
     style_sidebar_requested: bool,
-    async_tx: Sender<SettingsAsyncMessage>,
-    async_rx: Receiver<SettingsAsyncMessage>,
-    waker: Option<Waker>,
+    waker: WakerSlot,
+    export_health_task: TaskSlot<RuntimeStatus>,
+    update_check_task: TaskSlot<Result<UpdateCheck, String>>,
+    feishu_probe_task: TaskSlot<Result<String, String>>,
     last_plugin_transition: Option<PluginTransition>,
     error: Option<String>,
     status: Option<String>,
@@ -742,7 +737,7 @@ impl SettingsPanel {
             let _ = pack_registry.reload(None, None, &committed.plugins);
         }
         let plugin_host = PluginHost::with_builtin_samples(&committed.plugins);
-        let (async_tx, async_rx) = mpsc::channel();
+        let waker = WakerSlot::new();
         let mut panel = Self {
             owner: owner.into(),
             session,
@@ -813,9 +808,10 @@ impl SettingsPanel {
             media_collect_keep_originals: false,
             media_collect_requested: None,
             style_sidebar_requested: false,
-            async_tx,
-            async_rx,
-            waker: None,
+            export_health_task: TaskSlot::with_waker(waker.clone()),
+            update_check_task: TaskSlot::with_waker(waker.clone()),
+            feishu_probe_task: TaskSlot::with_waker(waker.clone()),
+            waker,
             last_plugin_transition: None,
             error: None,
             status: None,
@@ -903,7 +899,7 @@ impl SettingsPanel {
 
     /// Installs the Rune waker for background health, update, and Feishu probes.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
-        self.waker = Some(waker);
+        self.waker.install(waker);
     }
 
     /// Drains background Export health, Update check, and Feishu probe replies,
@@ -917,20 +913,18 @@ impl SettingsPanel {
             self.recorders_generation = kb_gen;
             changed = true;
         }
-        while let Ok(msg) = self.async_rx.try_recv() {
+        if let Some(status) = self.export_health_task.poll() {
+            self.export_health = ExportHealthState::Checked(status);
             changed = true;
-            match msg {
-                SettingsAsyncMessage::ExportHealth(status) => {
-                    self.export_health = ExportHealthState::Checked(status);
-                }
-                SettingsAsyncMessage::UpdateCheck(result) => {
-                    self.update_check = UpdateCheckState::Done(result);
-                }
-                SettingsAsyncMessage::FeishuProbe(result) => {
-                    self.feishu_probe_cancel = None;
-                    self.feishu_probe = FeishuProbeState::Done(result);
-                }
-            }
+        }
+        if let Some(result) = self.update_check_task.poll() {
+            self.update_check = UpdateCheckState::Done(result);
+            changed = true;
+        }
+        if let Some(result) = self.feishu_probe_task.poll() {
+            self.feishu_probe_cancel = None;
+            self.feishu_probe = FeishuProbeState::Done(result);
+            changed = true;
         }
         changed
     }
@@ -1234,15 +1228,10 @@ impl SettingsPanel {
     /// Starts an asynchronous bundled Pandoc/Typst runtime digest check.
     pub(crate) fn start_export_health_check(&mut self) {
         self.export_health = ExportHealthState::Checking;
-        let tx = self.async_tx.clone();
-        let waker = self.waker.clone();
-        let _ = rune::task::spawn("pica-settings-export-health", move || {
-            let status = ExportRuntime::installed().status();
-            let _ = tx.send(SettingsAsyncMessage::ExportHealth(status));
-            if let Some(wake) = waker {
-                wake();
-            }
-        });
+        self.export_health_task
+            .spawn("pica-settings-export-health", || {
+                ExportRuntime::installed().status()
+            });
     }
 
     /// Release update check state.
@@ -1253,15 +1242,10 @@ impl SettingsPanel {
     /// Starts a user-initiated GitHub latest-release check via `pica-github::release`.
     pub(crate) fn start_update_check(&mut self) {
         self.update_check = UpdateCheckState::Checking;
-        let tx = self.async_tx.clone();
-        let waker = self.waker.clone();
-        let _ = rune::task::spawn("pica-settings-update-check", move || {
-            let result = pica_github::release::check_latest().map_err(|err| err.to_string());
-            let _ = tx.send(SettingsAsyncMessage::UpdateCheck(result));
-            if let Some(wake) = waker {
-                wake();
-            }
-        });
+        self.update_check_task
+            .spawn("pica-settings-update-check", || {
+                pica_github::release::check_latest().map_err(|err| err.to_string())
+            });
     }
 
     /// Feishu CLI connection probe state.
@@ -1278,24 +1262,20 @@ impl SettingsPanel {
         self.feishu_probe_cancel = Some(cancel.clone());
         self.feishu_probe = FeishuProbeState::Checking;
         let cli_path = self.feishu_cli_path.text.trim().to_owned();
-        let tx = self.async_tx.clone();
-        let waker = self.waker.clone();
-        let _ = rune::task::spawn("pica-settings-feishu-probe", move || {
-            let mut cli = if cli_path.is_empty() {
-                FeishuMarkdownCli::system()
-            } else {
-                FeishuMarkdownCli::new(cli_path, LarkEnv::from_process())
-            };
-            let result = cli.check_version(&cancel).and_then(|version| {
-                let account = cli.current_account(&cancel)?;
-                Ok(format!("{version} · {}", account.as_str()))
+        self.feishu_probe_task
+            .spawn("pica-settings-feishu-probe", move || {
+                let mut cli = if cli_path.is_empty() {
+                    FeishuMarkdownCli::system()
+                } else {
+                    FeishuMarkdownCli::new(cli_path, LarkEnv::from_process())
+                };
+                cli.check_version(&cancel)
+                    .and_then(|version| {
+                        let account = cli.current_account(&cancel)?;
+                        Ok(format!("{version} · {}", account.as_str()))
+                    })
+                    .map_err(|err| err.to_string())
             });
-            let result = result.map_err(|err| err.to_string());
-            let _ = tx.send(SettingsAsyncMessage::FeishuProbe(result));
-            if let Some(wake) = waker {
-                wake();
-            }
-        });
     }
 
     /// Cancels an in-flight Feishu CLI connection & account probe.
@@ -1303,6 +1283,7 @@ impl SettingsPanel {
         if let Some(cancel) = self.feishu_probe_cancel.take() {
             cancel.cancel();
         }
+        self.feishu_probe_task.cancel();
         self.feishu_probe = FeishuProbeState::Idle;
     }
 
