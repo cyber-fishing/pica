@@ -300,6 +300,35 @@ pub fn snap_to_grapheme(text: &Rope, offset: BufferOffset) -> BufferOffset {
     }
 }
 
+/// Moves `offset` forward to the end of the grapheme cluster it falls in.
+#[must_use]
+pub fn snap_to_grapheme_ceil(text: &Rope, offset: BufferOffset) -> BufferOffset {
+    let clipped = text.clip_offset(offset, Bias::Right);
+    if text.is_grapheme_boundary(clipped) {
+        clipped
+    } else {
+        text.next_grapheme_boundary(clipped)
+    }
+}
+
+/// Snaps `offset` to the nearest extended grapheme cluster boundary in `text`
+/// (preferring the cluster start on ties). Never lands inside a multi-byte
+/// UTF-8 scalar, combining sequence, ZWJ/flag emoji, or between `\r` and `\n`.
+#[must_use]
+pub fn snap_to_nearest_grapheme(text: &Rope, offset: BufferOffset) -> BufferOffset {
+    let clamped = BufferOffset::new(offset.get().min(text.len()));
+    if text.is_grapheme_boundary(clamped) {
+        return clamped;
+    }
+    let floor = snap_to_grapheme(text, clamped);
+    let ceil = snap_to_grapheme_ceil(text, clamped);
+    if clamped.get().saturating_sub(floor.get()) <= ceil.get().saturating_sub(clamped.get()) {
+        floor
+    } else {
+        ceil
+    }
+}
+
 /// The selection one motion produces from `selection`.
 ///
 /// Without `extend`, Left/Right on a non-empty selection collapse to its near

@@ -1037,6 +1037,11 @@ pub(crate) struct StagedOpenOutcome {
 }
 
 /// Cancellable background runner for large Markdown files (≥ 128 KiB) via [`StagedOpen`].
+///
+/// Interactive opens occupy the single latest-wins `active` slot (clicking a new
+/// large file cancels the previous in-flight interactive open), while concurrent
+/// session-restore opens live in `queued` so restoring multiple large tabs across
+/// panes never cancels sibling tabs.
 pub(crate) struct StagedOpenHost {
     next_generation: u64,
     active: Option<(
@@ -1045,6 +1050,14 @@ pub(crate) struct StagedOpenHost {
         Arc<AtomicBool>,
         Option<pica_workbench::tasks::TaskId>,
     )>,
+    queued: BTreeMap<
+        u64,
+        (
+            WorkspacePath,
+            Arc<AtomicBool>,
+            Option<pica_workbench::tasks::TaskId>,
+        ),
+    >,
     tx: mpsc::Sender<StagedOpenOutcome>,
     rx: mpsc::Receiver<StagedOpenOutcome>,
     waker: Option<Waker>,
@@ -1064,6 +1077,7 @@ impl StagedOpenHost {
         Self {
             next_generation: 1,
             active: None,
+            queued: BTreeMap::new(),
             tx,
             rx,
             waker: None,
@@ -1075,24 +1089,80 @@ impl StagedOpenHost {
         self.waker = Some(waker);
     }
 
-    /// Starts loading `staged` off the UI thread, cancelling any previous in-flight open.
-    /// Returns the shared cancellation token so `TaskCenter` can also cancel it.
-    pub(crate) fn start(
+    /// Starts loading `staged` off the UI thread, cancelling any previous in-flight
+    /// interactive open. Returns `(generation, cancel)` so `TaskCenter` can also
+    /// cancel it and `poll` can match its task token.
+    pub(crate) fn start_with_generation(
         &mut self,
         staged: StagedOpen,
         preview: bool,
         task_id: Option<pica_workbench::tasks::TaskId>,
-    ) -> Arc<AtomicBool> {
+    ) -> (u64, Arc<AtomicBool>) {
         self.cancel();
         let generation = self.next_generation;
         self.next_generation = self.next_generation.saturating_add(1);
         let cancel = Arc::new(AtomicBool::new(false));
         let path = staged.path().clone();
         self.active = Some((generation, path.clone(), Arc::clone(&cancel), task_id));
+        self.spawn_worker(
+            staged,
+            generation,
+            path,
+            preview,
+            task_id,
+            Arc::clone(&cancel),
+        );
+        (generation, cancel)
+    }
 
+    /// Starts loading `staged` off the UI thread, cancelling any previous in-flight open.
+    /// Returns the shared cancellation token so `TaskCenter` can also cancel it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn start(
+        &mut self,
+        staged: StagedOpen,
+        preview: bool,
+        task_id: Option<pica_workbench::tasks::TaskId>,
+    ) -> Arc<AtomicBool> {
+        self.start_with_generation(staged, preview, task_id).1
+    }
+
+    /// Starts loading `staged` off the UI thread as an independent queued restore
+    /// request (never cancelling other in-flight queued or interactive opens).
+    pub(crate) fn start_queued(
+        &mut self,
+        staged: StagedOpen,
+        preview: bool,
+        task_id: Option<pica_workbench::tasks::TaskId>,
+    ) -> (u64, Arc<AtomicBool>) {
+        let generation = self.next_generation;
+        self.next_generation = self.next_generation.saturating_add(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let path = staged.path().clone();
+        self.queued
+            .insert(generation, (path.clone(), Arc::clone(&cancel), task_id));
+        self.spawn_worker(
+            staged,
+            generation,
+            path,
+            preview,
+            task_id,
+            Arc::clone(&cancel),
+        );
+        (generation, cancel)
+    }
+
+    fn spawn_worker(
+        &self,
+        staged: StagedOpen,
+        generation: u64,
+        path: WorkspacePath,
+        preview: bool,
+        task_id: Option<pica_workbench::tasks::TaskId>,
+        cancel_worker: Arc<AtomicBool>,
+    ) {
         let tx = self.tx.clone();
         let waker = self.waker.clone();
-        let cancel_worker = Arc::clone(&cancel);
         let _ = rune::task::spawn("pica-staged-open", move || {
             let result = staged.load_unless_cancelled(&cancel_worker);
             let _ = tx.send(StagedOpenOutcome {
@@ -1106,10 +1176,9 @@ impl StagedOpenHost {
                 waker();
             }
         });
-        cancel
     }
 
-    /// Cancels the active staged open, if any.
+    /// Cancels the active interactive staged open, if any.
     pub(crate) fn cancel(&mut self) -> Option<pica_workbench::tasks::TaskId> {
         if let Some((_, _, cancel, task_id)) = self.active.take() {
             cancel.store(true, Ordering::Relaxed);
@@ -1119,18 +1188,36 @@ impl StagedOpenHost {
         }
     }
 
-    /// Cancels if `task_id` matches the active staged open.
-    pub(crate) fn cancel_task(&mut self, target: pica_workbench::tasks::TaskId) -> bool {
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|(_, _, _, id)| *id == Some(target))
-        {
-            let _ = self.cancel();
-            true
-        } else {
-            false
+    /// Cancels the active interactive open AND all queued restore opens.
+    #[allow(dead_code)]
+    pub(crate) fn cancel_all(&mut self) {
+        let _ = self.cancel();
+        for (_, (_, cancel, _)) in std::mem::take(&mut self.queued) {
+            cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Cancels if `task_id` matches the active or any queued staged open,
+    /// returning the cancelled generation ID when matched.
+    pub(crate) fn cancel_task(&mut self, target: pica_workbench::tasks::TaskId) -> Option<u64> {
+        if let Some((gen_id, _, _, id)) = self.active.as_ref()
+            && *id == Some(target)
+        {
+            let gen_id = *gen_id;
+            let _ = self.cancel();
+            return Some(gen_id);
+        }
+        let queued_gen = self
+            .queued
+            .iter()
+            .find_map(|(&gen_id, (_, _, id))| (*id == Some(target)).then_some(gen_id));
+        if let Some(gen_id) = queued_gen
+            && let Some((_, cancel, _)) = self.queued.remove(&gen_id)
+        {
+            cancel.store(true, Ordering::Relaxed);
+            return Some(gen_id);
+        }
+        None
     }
 
     /// Path currently loading off-thread, if any.
@@ -1138,6 +1225,31 @@ impl StagedOpenHost {
     #[must_use]
     pub(crate) fn active_path(&self) -> Option<&WorkspacePath> {
         self.active.as_ref().map(|(_, path, _, _)| path)
+    }
+
+    /// Registers a queued staged open without spawning a worker thread, allowing
+    /// integration tests to deliver completions in any deterministic order.
+    #[cfg(test)]
+    pub(crate) fn register_queued_for_tests(&mut self, path: WorkspacePath) -> u64 {
+        let generation = self.next_generation;
+        self.next_generation = self.next_generation.saturating_add(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.queued.insert(generation, (path, cancel, None));
+        generation
+    }
+
+    /// Injects a completed [`StagedOpenOutcome`] into the drain queue for
+    /// deterministic completion-order testing.
+    #[cfg(test)]
+    pub(crate) fn push_outcome_for_tests(&self, outcome: StagedOpenOutcome) {
+        let _ = self.tx.send(outcome);
+    }
+
+    /// Returns whether any interactive or queued staged open is still pending.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn has_pending(&self) -> bool {
+        self.active.is_some() || !self.queued.is_empty()
     }
 
     /// Drains finished staged-open outcomes, ignoring superseded generations.
@@ -1150,6 +1262,8 @@ impl StagedOpenHost {
                 .is_some_and(|(gen_id, _, _, _)| *gen_id == outcome.generation);
             if matches_active {
                 self.active = None;
+                ready.push(outcome);
+            } else if self.queued.remove(&outcome.generation).is_some() {
                 ready.push(outcome);
             }
         }

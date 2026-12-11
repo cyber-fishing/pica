@@ -225,6 +225,9 @@ pub(super) fn open_workspace_path_inner(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let resolved = state.workspace.resolve(relative)?;
+    if let Some(window) = state.windows.get_mut(window_key) {
+        window.sub.restore_nav_gen = window.sub.restore_nav_gen.wrapping_add(1);
+    }
     let abs = state.workspace.absolute(&resolved);
     if abs.is_dir() {
         open_folder_browser(state, window_key, Some(resolved.as_str()));

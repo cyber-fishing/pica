@@ -777,10 +777,7 @@ pub(super) fn render_semantic_block(
 
         let custom_inline_for_leaf = (is_live
             && !leaf_revealed
-            && matches!(
-                leaf.kind,
-                LeafKind::Paragraph | LeafKind::Heading { .. } | LeafKind::CalloutTitle { .. }
-            )
+            && crate::custom_syntax::leaf_supports_custom_inline(&leaf.kind)
             && !ctx.compiled_custom_syntax.inline_rules().is_empty())
         .then_some((ctx.compiled_custom_syntax, ctx.protected_ranges));
 
@@ -1802,6 +1799,7 @@ pub(super) fn build_active_table_cell(
     {
         content.insert_str(at, text_pre);
         shift_spans_and_strikes(&mut spans, &mut strikes, at, text_pre.len());
+        shift_highlights(&mut highlights, at, text_pre.len());
         spans.push(
             Span::new(at, at + text_pre.len())
                 .color(ctx.theme.preedit)
@@ -1864,18 +1862,7 @@ pub(super) fn leaf_touches_reveal(
     text: &pica_buffer::Rope,
     reveal: &[Range<BufferOffset>],
 ) -> bool {
-    let ends_with_eol = crate::document::range_ends_with_line_ending(text, leaf_range);
-    reveal.iter().any(|sel| {
-        if sel.is_empty() {
-            if ends_with_eol {
-                sel.start >= leaf_range.start && sel.start < leaf_range.end
-            } else {
-                sel.start >= leaf_range.start && sel.start <= leaf_range.end
-            }
-        } else {
-            sel.start < leaf_range.end && sel.end > leaf_range.start
-        }
-    })
+    crate::document::leaf_touches_reveal(leaf_range, text, reveal)
 }
 
 /// Collects all CST `SyntaxKind::FootnoteRef` node ranges inside `leaf_range`
@@ -2404,4 +2391,29 @@ pub(super) fn shift_spans_and_strikes(
         }
     }
     *strikes = shifted_strikes;
+}
+
+/// Shifts rendered text highlight ranges (Find, Agent, diagnostic backgrounds)
+/// around an inline IME preedit inserted at `at` with UTF-8 byte length `len`.
+///
+/// Mirrors [`shift_spans_and_strikes`]: ranges ending at or before `at` stay
+/// unchanged, ranges starting at or after `at` shift right by `len`, and any
+/// range straddling `at` splits cleanly around the preedit so diagnostic
+/// backgrounds stay aligned with diagnostic underlines.
+pub(super) fn shift_highlights(highlights: &mut Vec<(Range<usize>, Color)>, at: usize, len: usize) {
+    if len == 0 || highlights.is_empty() {
+        return;
+    }
+    let mut shifted = Vec::with_capacity(highlights.len() + 1);
+    for (range, color) in highlights.drain(..) {
+        if range.end <= at {
+            shifted.push((range, color));
+        } else if range.start >= at {
+            shifted.push(((range.start + len)..(range.end + len), color));
+        } else {
+            shifted.push((range.start..at, color));
+            shifted.push(((at + len)..(range.end + len), color));
+        }
+    }
+    *highlights = shifted;
 }

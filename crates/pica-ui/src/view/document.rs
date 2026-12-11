@@ -141,14 +141,31 @@ pub(crate) fn document_view(
             .then_some(state.window.pointer_reveal_frozen.as_deref())
             .flatten();
         let reveal = crate::document::effective_reveal_ranges(pane, projection, frozen_reveal);
+        let caret_buffer = pane
+            .marked_range()
+            .as_ref()
+            .map_or(pane.selections().primary().head, |range| range.start);
+        let pointer_gesture_active = is_focused_pane
+            && (state.window.pointer_pressing || state.window.pointer_anchor.is_some());
         {
             let mut cache_map = state.window.snapshot_cache.borrow_mut();
+            let effective_oversized_caret = if pointer_gesture_active {
+                cache_map
+                    .get(&pane_id)
+                    .filter(|c| c.id == id && c.revision == rev && c.policy == projection)
+                    .map_or(Some(caret_buffer), |c| c.oversized_caret)
+            } else {
+                Some(caret_buffer)
+            };
             let cache_hit = cache_map.get(&pane_id).is_some_and(|c| {
                 c.id == id
                     && c.revision == rev
                     && c.policy == projection
                     && c.reveal == reveal
-                    && (is_virtualized || c.snapshot.is_some())
+                    && (is_virtualized
+                        || (c.snapshot.is_some()
+                            && (!c.has_oversized
+                                || c.oversized_caret == effective_oversized_caret)))
             });
             if !cache_hit {
                 let prev_entry = cache_map.get(&pane_id);
@@ -172,7 +189,7 @@ pub(crate) fn document_view(
                     &reveal,
                     prev_viewport.as_ref(),
                 );
-                let primary_caret = pane.selections().primary().head;
+                let primary_caret = effective_oversized_caret.unwrap_or(caret_buffer);
                 let (snap, blocks_rebuilt) = if is_virtualized {
                     (None, 0)
                 } else if let Some(prev) = prev_entry
@@ -214,6 +231,16 @@ pub(crate) fn document_view(
                             .saturating_add(blocks_rebuilt as u64),
                     );
                 }
+                let mut rendered_oversized = std::collections::HashMap::new();
+                let mut has_oversized = false;
+                if let Some(ref s) = snap {
+                    for blk in &s.blocks {
+                        if blk.oversized_bytes.is_some() {
+                            has_oversized = true;
+                            rendered_oversized.insert(blk.index, std::sync::Arc::new(blk.clone()));
+                        }
+                    }
+                }
                 cache_map.insert(
                     pane_id,
                     CachedSnapshot {
@@ -222,9 +249,12 @@ pub(crate) fn document_view(
                         syntax: document.syntax().clone(),
                         policy: projection,
                         reveal,
+                        has_oversized,
+                        oversized_caret: effective_oversized_caret,
                         snapshot: snap,
                         viewport,
                         block_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+                        rendered_oversized: std::cell::RefCell::new(rendered_oversized),
                         doc_meta: std::cell::RefCell::new(prev_doc_meta),
                     },
                 );
@@ -1666,13 +1696,18 @@ pub(super) fn virtualized_document(
                             &top_range,
                         );
 
+                    let is_oversized = top_range.end.get().saturating_sub(top_range.start.get())
+                        > crate::document::OVERSIZED_BLOCK_BYTES;
+                    let pointer_gesture_active = is_focused_pane
+                        && (wv.window.pointer_pressing || wv.window.pointer_anchor.is_some());
                     let build_row = || {
                         let block = {
-                            let is_oversized =
-                                top_range.end.get().saturating_sub(top_range.start.get())
-                                    > crate::document::OVERSIZED_BLOCK_BYTES;
-                            let cached_hit = if is_oversized && caret_in_block {
-                                None
+                            let cached_hit = if is_oversized {
+                                if pointer_gesture_active {
+                                    cached.rendered_oversized.borrow().get(&index).cloned()
+                                } else {
+                                    None
+                                }
                             } else {
                                 cached.block_cache.borrow().get(&index).cloned()
                             };
@@ -1688,7 +1723,12 @@ pub(super) fn virtualized_document(
                                     return col().w_full();
                                 };
                                 let arc = std::sync::Arc::new(projected);
-                                if !is_oversized {
+                                if is_oversized {
+                                    cached
+                                        .rendered_oversized
+                                        .borrow_mut()
+                                        .insert(index, std::sync::Arc::clone(&arc));
+                                } else {
                                     cached.insert_block(index, std::sync::Arc::clone(&arc));
                                 }
                                 arc
@@ -1739,7 +1779,8 @@ pub(super) fn virtualized_document(
                         .custom_blocks
                         .iter()
                         .any(|cb| index >= cb.start_block_index && index <= cb.end_block_index);
-                    if caret_in_block
+                    if is_oversized
+                        || caret_in_block
                         || revealed_in_block
                         || selected_in_block
                         || table_menu_in_block
@@ -1949,7 +1990,8 @@ pub(super) fn semantic_document(
             .iter()
             .any(|cb| block.index >= cb.start_block_index && block.index <= cb.end_block_index);
 
-        let block_el = if caret_in_block
+        let block_el = if block.oversized_bytes.is_some()
+            || caret_in_block
             || revealed_in_block
             || selected_in_block
             || table_menu_in_block
