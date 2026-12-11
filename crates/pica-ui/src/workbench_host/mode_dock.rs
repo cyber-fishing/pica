@@ -908,6 +908,7 @@ pub(super) fn close_document_in_slot(
             }
             if let Some(pid) = removed_pid {
                 window.snapshot_cache.borrow_mut().remove(&pid);
+                window.sub.mermaid_zoom.remove_pane(doc_id, pid);
             }
             if let Some(path) = path {
                 window.sub.dock.closed.push(crate::dock::ClosedTab {
@@ -971,6 +972,7 @@ pub(super) fn close_split_pane_unchecked(
     }
     if let Some(w) = state.windows.get_mut(window_key) {
         if w.sub.dock.close_pane(slot).is_some() {
+            w.sub.remove_pdf_slot(slot);
             sync_active_surface_from_dock(w);
             w.sub.sync_visibility(&mut state.workspace);
         }
@@ -1124,6 +1126,9 @@ pub(crate) fn move_or_split_tab(
             .is_some_and(|w| w.sub.dock.move_tab(tab.clone(), from_slot, dest_slot));
         if moved {
             if let Some(w) = state.windows.get_mut(window_key) {
+                if let PaneTab::Pdf(ref pdf_path) = tab {
+                    w.sub.move_pdf_tab(from_slot, dest_slot, pdf_path);
+                }
                 sync_active_surface_from_dock(w);
                 w.sub.sync_visibility(&mut state.workspace);
             }
@@ -1135,9 +1140,12 @@ pub(crate) fn move_or_split_tab(
     let moved = state
         .windows
         .get_mut(window_key)
-        .is_some_and(|w| w.sub.dock.move_tab(tab, from_slot, to_slot));
+        .is_some_and(|w| w.sub.dock.move_tab(tab.clone(), from_slot, to_slot));
     if moved {
         if let Some(w) = state.windows.get_mut(window_key) {
+            if let PaneTab::Pdf(ref pdf_path) = tab {
+                w.sub.move_pdf_tab(from_slot, to_slot, pdf_path);
+            }
             sync_active_surface_from_dock(w);
             w.sub.sync_visibility(&mut state.workspace);
         }
@@ -1204,16 +1212,16 @@ pub(crate) fn rebase_renamed_path(state: &mut WorkbenchState, from: &str, to: &s
 
     for window in state.windows.values_mut() {
         // 1. Re-key open PDF tabs
-        let pdf_entries: Vec<(WorkspacePath, PdfTabState)> =
+        let pdf_entries: Vec<((crate::dock::PaneSlotId, WorkspacePath), PdfTabState)> =
             std::mem::take(&mut window.sub.pdf_tabs)
                 .into_iter()
                 .collect();
-        for (old_path, mut pdf) in pdf_entries {
+        for ((slot, old_path), mut pdf) in pdf_entries {
             if let Some(next_path) = rewrite(&old_path) {
                 pdf.rebase_path(next_path.clone());
-                window.sub.pdf_tabs.insert(next_path, pdf);
+                window.sub.pdf_tabs.insert((slot, next_path), pdf);
             } else {
-                window.sub.pdf_tabs.insert(old_path, pdf);
+                window.sub.pdf_tabs.insert((slot, old_path), pdf);
             }
         }
 

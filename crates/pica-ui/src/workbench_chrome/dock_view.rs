@@ -444,6 +444,7 @@ pub(super) fn render_dock_pane(
             {
                 w.sub.dock.active_pane = slot;
                 crate::workbench_host::sync_active_surface_from_dock(w);
+                w.sub.sync_visibility(&mut s.workspace);
             } else {
                 tx.live_only();
             }
@@ -518,7 +519,8 @@ pub(super) fn render_surface(
             )
         }
         ActiveSurface::Pdf(path) => {
-            let Some(pdf) = window.sub.pdf_tabs.get(path) else {
+            let slot = pane_slot.unwrap_or(window.sub.dock.active_pane);
+            let Some(pdf) = window.sub.pdf_tab(slot, path) else {
                 return empty_with_drop();
             };
             let p_get = path.clone();
@@ -547,13 +549,13 @@ pub(super) fn render_surface(
                     move |s| {
                         s.windows
                             .get(&k_get)
-                            .and_then(|w| w.sub.pdf_tabs.get(&p_get))
+                            .and_then(|w| w.sub.pdf_tab(slot, &p_get))
                             .unwrap_or_else(|| unreachable!("pdf tab exists"))
                     },
                     move |s| {
                         s.windows
                             .get_mut(&k_mut)
-                            .and_then(|w| w.sub.pdf_tabs.get_mut(&p_mut))
+                            .and_then(|w| w.sub.pdf_tab_mut(slot, &p_mut))
                             .unwrap_or_else(|| unreachable!("pdf tab exists"))
                     },
                     move |s, action, tx| dispatch_pdf_action(s, &k_act, action, tx),

@@ -906,6 +906,13 @@ impl SharedDocMeta {
             (state.window.sub.viewport_width - 42.0 - sidebar_w - inspector_w).max(240.0);
         let pane_w = state.window.sub.dock.slot_width(pane_slot, total_main_w);
         let (_, _, avail_width) = compute_page_column_geometry(pane_w, &typography);
+        let highlight_enabled = crate::plugins::syntax_highlighting_active(plugins);
+        if highlight_enabled {
+            host.app
+                .islands
+                .highlight
+                .advance_owner_revision(id, document.revision());
+        }
         Self {
             typography,
             sheet,
@@ -928,7 +935,7 @@ impl SharedDocMeta {
             frontmatter_card_shown,
             math_enabled: is_live && plugins.enabled(plugin_ids::MATH_PREVIEW),
             mermaid_enabled: is_live && plugins.enabled(plugin_ids::MERMAID),
-            highlight_enabled: crate::plugins::syntax_highlighting_active(plugins),
+            highlight_enabled,
             table_ops_enabled: !is_read_only && plugins.enabled(plugin_ids::TABLE_OPERATIONS),
             avail_width,
             theme_epoch: state.window.sub.theme_epoch,

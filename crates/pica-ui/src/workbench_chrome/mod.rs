@@ -948,20 +948,25 @@ pub(crate) fn status_bar_section(
                 ),
             )
         }),
-        ActiveSurface::Pdf(path) => window.sub.pdf_tabs.get(path).map(|pdf| {
-            let zoom = match pdf.zoom() {
-                crate::pdf_viewer::PdfZoomMode::FitWidth => PdfZoomDisplay::FitWidth,
-                crate::pdf_viewer::PdfZoomMode::FitPage => PdfZoomDisplay::FitPage,
-                crate::pdf_viewer::PdfZoomMode::Custom(scale) => {
-                    PdfZoomDisplay::Percent((scale * 100.0).round().clamp(10.0, 500.0) as u16)
-                }
-            };
-            ActiveTargetStatus::Pdf(PdfStatusInfo {
-                page: pdf.current_page(),
-                page_count: pdf.page_count().max(1),
-                zoom,
-            })
-        }),
+        ActiveSurface::Pdf(path) => {
+            window
+                .sub
+                .pdf_tab(window.sub.dock.active_pane, path)
+                .map(|pdf| {
+                    let zoom = match pdf.zoom() {
+                        crate::pdf_viewer::PdfZoomMode::FitWidth => PdfZoomDisplay::FitWidth,
+                        crate::pdf_viewer::PdfZoomMode::FitPage => PdfZoomDisplay::FitPage,
+                        crate::pdf_viewer::PdfZoomMode::Custom(scale) => PdfZoomDisplay::Percent(
+                            (scale * 100.0).round().clamp(10.0, 500.0) as u16,
+                        ),
+                    };
+                    ActiveTargetStatus::Pdf(PdfStatusInfo {
+                        page: pdf.current_page(),
+                        page_count: pdf.page_count().max(1),
+                        zoom,
+                    })
+                })
+        }
         ActiveSurface::Resource(path) => window
             .sub
             .resource_tabs

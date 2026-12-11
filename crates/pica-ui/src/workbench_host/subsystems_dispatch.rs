@@ -443,23 +443,23 @@ pub(crate) fn dispatch_status_action(
             dispatch_feishu_command(state, window_key, FeishuCommand::Sync, None, tx);
         }
         StatusAction::OpenPdfGoToPage => {
-            if let Some(window) = state.windows.get_mut(window_key)
-                && let ActiveSurface::Pdf(path) = &window.sub.active_surface
-                && let Some(pdf) = window.sub.pdf_tabs.get_mut(path)
-            {
+            let goto_key = state.windows.get_mut(window_key).and_then(|window| {
+                let pdf = window.sub.active_pdf_tab_mut()?;
                 pdf.open_goto(Some(tx));
+                Some(pdf.goto_input_key())
+            });
+            if let Some(key) = goto_key {
+                tx.focus(key, false);
             }
-            tx.focus(crate::pdf_viewer::PDF_GOTO_INPUT_KEY, false);
         }
         StatusAction::CyclePdfZoom => {
-            let mut cycled = false;
-            if let Some(window) = state.windows.get_mut(window_key)
-                && let ActiveSurface::Pdf(path) = &window.sub.active_surface
-                && let Some(pdf) = window.sub.pdf_tabs.get_mut(path)
-            {
+            let cycled = state.windows.get_mut(window_key).is_some_and(|window| {
+                let Some(pdf) = window.sub.active_pdf_tab_mut() else {
+                    return false;
+                };
                 pdf.cycle_zoom(Some(tx));
-                cycled = true;
-            }
+                true
+            });
             if cycled {
                 mark_session_dirty(state, window_key);
             }

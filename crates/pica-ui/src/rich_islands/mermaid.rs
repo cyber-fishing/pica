@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
+use pica_editor::PaneId;
+use pica_workspace::DocumentId;
 use resvg::tiny_skia::{Pixmap, Transform};
 use resvg::usvg;
 use rune::{Color, Cursor, El, Pixels, Tx, Waker, col, el, row, spacer, task, text};
@@ -61,6 +63,9 @@ const LOADING_PLACEHOLDER_HEIGHT: f32 = 120.0;
 
 /// Width quantization bucket (in points) so tiny resize jitters share cache entries.
 const WIDTH_BUCKET_PT: f32 = 16.0;
+
+/// Maximum per-window interactive Mermaid `ZoomPan` viewports retained.
+const MAX_ZOOM_ENTRIES: usize = 128;
 
 /// Process-wide shared system font database for Mermaid SVG text rasterization.
 /// Initialized lazily on the first Mermaid diagram so non-Mermaid sessions pay zero cost.
@@ -182,7 +187,7 @@ struct MermaidInner {
     entries: HashMap<MermaidKey, CacheEntry>,
     queued: VecDeque<RenderJob>,
     queued_keys: HashSet<MermaidKey>,
-    in_flight: HashSet<MermaidKey>,
+    in_flight: HashSet<(u64, MermaidKey)>,
     completed: Vec<CompletedJob>,
     active_workers: usize,
     waker_notified: bool,
@@ -251,7 +256,9 @@ impl MermaidInner {
     }
 
     fn enqueue(&mut self, job: RenderJob) -> usize {
-        if self.in_flight.contains(&job.key) || self.queued_keys.contains(&job.key) {
+        if self.in_flight.contains(&(job.generation, job.key.clone()))
+            || self.queued_keys.contains(&job.key)
+        {
             return 0;
         }
         self.queued_keys.insert(job.key.clone());
@@ -261,7 +268,11 @@ impl MermaidInner {
                 self.queued_keys.remove(&dropped.key);
             }
         }
-        let target = self.queued.len().min(MAX_WORKERS);
+        let target = self
+            .queued
+            .len()
+            .saturating_add(self.in_flight.len())
+            .min(MAX_WORKERS);
         let to_spawn = target.saturating_sub(self.active_workers);
         self.active_workers += to_spawn;
         to_spawn
@@ -278,13 +289,30 @@ impl MermaidInner {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ZoomOwner {
+    doc: DocumentId,
+    pane: PaneId,
+    offset: usize,
+}
+
+struct ZoomEntry {
+    state: ZoomPan,
+    owner: Option<ZoomOwner>,
+    used: u64,
+}
+
 /// Per-window storage of [`ZoomPan`] controllers for wide Mermaid diagrams.
 ///
-/// Kept separate from [`MermaidStore`] so each Rune window owns independent pan/zoom
-/// viewports while sharing the thread-safe asynchronous diagram cache.
+/// Kept separate from [`MermaidStore`] so each Rune window (and each split pane
+/// within a window) owns independent pan/zoom viewports while sharing the
+/// thread-safe asynchronous diagram cache. Entries carry document/pane ownership
+/// so closing documents, detaching split panes, replacing preview tabs, or
+/// editing away diagram offsets prunes unreachable state, bounded by an LRU cap.
 #[derive(Default)]
 pub(crate) struct MermaidZoomMap {
-    states: HashMap<String, ZoomPan>,
+    states: HashMap<String, ZoomEntry>,
+    clock: u64,
 }
 
 impl MermaidZoomMap {
@@ -294,21 +322,200 @@ impl MermaidZoomMap {
         Self::default()
     }
 
+    /// Canonical Rune element and zoom-map key for a Mermaid diagram in `(doc, pane)` at `offset`.
+    #[must_use]
+    pub(crate) fn diagram_key(doc: DocumentId, pane: PaneId, offset: usize) -> String {
+        format!("mermaid-{doc:?}-{pane:?}-{offset}")
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.clock = self.clock.saturating_add(1);
+        self.clock
+    }
+
+    fn evict_if_needed(&mut self, protect_key: &str) {
+        while self.states.len() > MAX_ZOOM_ENTRIES {
+            let oldest = self
+                .states
+                .iter()
+                .filter(|(k, _)| k.as_str() != protect_key)
+                .min_by_key(|(_, entry)| entry.used)
+                .map(|(k, _)| k.clone());
+            match oldest {
+                Some(key) => {
+                    self.states.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+
     /// Reads the [`ZoomPan`] state for `diagram_key`, if one was created.
     #[must_use]
     pub(crate) fn get(&self, diagram_key: &str) -> Option<&ZoomPan> {
-        self.states.get(diagram_key)
+        self.states.get(diagram_key).map(|entry| &entry.state)
     }
 
     /// Returns or initializes the [`ZoomPan`] state for `diagram_key`.
     pub(crate) fn get_mut(&mut self, diagram_key: &str) -> &mut ZoomPan {
-        self.states.entry(diagram_key.to_owned()).or_default()
+        let used = self.tick();
+        if !self.states.contains_key(diagram_key) {
+            self.states.insert(
+                diagram_key.to_owned(),
+                ZoomEntry {
+                    state: ZoomPan::new(),
+                    owner: None,
+                    used,
+                },
+            );
+            self.evict_if_needed(diagram_key);
+        } else if let Some(entry) = self.states.get_mut(diagram_key) {
+            entry.used = used;
+        }
+        &mut self
+            .states
+            .entry(diagram_key.to_owned())
+            .or_insert_with(|| ZoomEntry {
+                state: ZoomPan::new(),
+                owner: None,
+                used,
+            })
+            .state
+    }
+
+    /// Returns or initializes the [`ZoomPan`] state owned by `(doc, pane)` at `offset`.
+    pub(crate) fn get_mut_for(
+        &mut self,
+        doc: DocumentId,
+        pane: PaneId,
+        offset: usize,
+    ) -> &mut ZoomPan {
+        let key = Self::diagram_key(doc, pane, offset);
+        let owner = ZoomOwner { doc, pane, offset };
+        let used = self.tick();
+        if let Some(entry) = self.states.get_mut(&key) {
+            entry.owner = Some(owner);
+            entry.used = used;
+        } else {
+            self.states.insert(
+                key.clone(),
+                ZoomEntry {
+                    state: ZoomPan::new(),
+                    owner: Some(owner),
+                    used,
+                },
+            );
+            self.evict_if_needed(&key);
+        }
+        &mut self
+            .states
+            .entry(key)
+            .or_insert_with(|| ZoomEntry {
+                state: ZoomPan::new(),
+                owner: Some(owner),
+                used,
+            })
+            .state
+    }
+
+    /// Returns `true` when at least one zoom entry is currently owned by `doc`.
+    #[must_use]
+    pub(crate) fn has_document(&self, doc: DocumentId) -> bool {
+        !self.states.is_empty()
+            && self
+                .states
+                .values()
+                .any(|entry| entry.owner.is_some_and(|o| o.doc == doc))
+    }
+
+    /// Removes all zoom viewports owned by `doc` (for example on document close).
+    pub(crate) fn remove_document(&mut self, doc: DocumentId) -> usize {
+        if self.states.is_empty() {
+            return 0;
+        }
+        let before = self.states.len();
+        self.states
+            .retain(|_, entry| entry.owner.is_none_or(|o| o.doc != doc));
+        before.saturating_sub(self.states.len())
+    }
+
+    /// Removes all zoom viewports owned by `(doc, pane)` without disturbing sibling split panes.
+    pub(crate) fn remove_pane(&mut self, doc: DocumentId, pane: PaneId) -> usize {
+        if self.states.is_empty() {
+            return 0;
+        }
+        let before = self.states.len();
+        self.states
+            .retain(|_, entry| entry.owner.is_none_or(|o| o.doc != doc || o.pane != pane));
+        before.saturating_sub(self.states.len())
+    }
+
+    /// Removes zoom viewports for `doc` whose diagram start offset no longer exists in `live_offsets`.
+    pub(crate) fn prune_document_offsets(
+        &mut self,
+        doc: DocumentId,
+        live_offsets: &HashSet<usize>,
+    ) -> usize {
+        if self.states.is_empty() {
+            return 0;
+        }
+        let before = self.states.len();
+        self.states.retain(|_, entry| {
+            entry
+                .owner
+                .is_none_or(|o| o.doc != doc || live_offsets.contains(&o.offset))
+        });
+        before.saturating_sub(self.states.len())
+    }
+
+    /// Number of stored diagram zoom viewports.
+    #[must_use]
+    #[allow(dead_code)]
+    pub(crate) fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    /// Returns `true` when no diagram zoom viewports are retained.
+    #[must_use]
+    #[allow(dead_code)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.states.is_empty()
     }
 
     /// Clears all stored diagram zoom viewports.
     pub(crate) fn clear(&mut self) {
         self.states.clear();
     }
+}
+
+/// Collects the buffer start offsets of every Mermaid `FencedCodeBlock` in `syntax`.
+#[must_use]
+pub(crate) fn collect_mermaid_block_offsets(
+    syntax: &pica_markdown::SyntaxTree,
+    text: &pica_buffer::Rope,
+) -> HashSet<usize> {
+    use pica_buffer::TextSource as _;
+    use pica_markdown::SyntaxKind;
+
+    let mut offsets = HashSet::new();
+    let mut stack = vec![syntax.root()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == SyntaxKind::FencedCodeBlock {
+            if let Some(info) = node
+                .child_nodes()
+                .find(|child| child.kind() == SyntaxKind::InfoString)
+            {
+                let raw = text.slice(info.range());
+                let first_word = raw.split_whitespace().next().unwrap_or("");
+                if is_mermaid_language(first_word) {
+                    offsets.insert(node.range().start.get());
+                }
+            }
+            continue;
+        }
+        stack.extend(node.child_nodes());
+    }
+    offsets
 }
 
 struct MermaidShared {
@@ -373,21 +580,24 @@ impl MermaidStore {
             if inner.epoch != epoch {
                 inner.epoch = epoch;
                 inner.cancel_all();
+                self.shared.budget.set_bytes(0);
                 true
             } else {
                 false
             }
         };
         if changed {
-            self.shared.budget.set_bytes(0);
             self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
         }
     }
 
     /// Drops all cached outcomes and cancels queued work.
     pub(crate) fn clear(&self) {
-        lock(&self.shared.inner).cancel_all();
-        self.shared.budget.set_bytes(0);
+        {
+            let mut inner = lock(&self.shared.inner);
+            inner.cancel_all();
+            self.shared.budget.set_bytes(0);
+        }
         self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -414,12 +624,12 @@ impl MermaidStore {
 
     /// Evicts oldest cached diagrams until resident bytes are at or below `max_bytes`.
     pub(crate) fn trim_to_bytes(&self, max_bytes: usize) -> usize {
-        let (evicted, remaining) = {
+        let evicted = {
             let mut inner = lock(&self.shared.inner);
             let evicted = inner.evict_to_limits(MAX_CACHE_ENTRIES, max_bytes);
-            (evicted, inner.total_bytes)
+            self.shared.budget.set_bytes(inner.total_bytes);
+            evicted
         };
-        self.shared.budget.set_bytes(remaining);
         if evicted > 0 {
             self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
         }
@@ -450,13 +660,13 @@ impl MermaidStore {
         if !allow_commit {
             return false;
         }
-        let max_bytes = self.shared.budget.effective_limit(MAX_MERMAID_CACHE_BYTES);
-        let (changed, total_bytes) = {
+        let changed = {
             let mut inner = lock(&self.shared.inner);
             inner.waker_notified = false;
             if inner.completed.is_empty() {
                 return false;
             }
+            let max_bytes = self.shared.budget.effective_limit(MAX_MERMAID_CACHE_BYTES);
             let finished = std::mem::take(&mut inner.completed);
             let mut any = false;
             for item in finished {
@@ -466,9 +676,9 @@ impl MermaidStore {
                 inner.record(item.key, item.slot, max_bytes);
                 any = true;
             }
-            (any, inner.total_bytes)
+            self.shared.budget.set_bytes(inner.total_bytes);
+            any
         };
-        self.shared.budget.set_bytes(total_bytes);
         if changed {
             self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
         }
@@ -489,7 +699,7 @@ impl MermaidStore {
         if let Some(entry) = inner.entries.get(&key) {
             return Some(entry.slot.status());
         }
-        if inner.in_flight.contains(&key)
+        if inner.in_flight.contains(&(inner.generation, key.clone()))
             || inner.queued_keys.contains(&key)
             || inner
                 .completed
@@ -754,14 +964,15 @@ impl MermaidStore {
         viewport_w: f32,
         style: DiagramStyle,
     ) -> LookupResult {
-        let max_bytes = self.shared.budget.effective_limit(MAX_MERMAID_CACHE_BYTES);
         let to_spawn = {
             let mut inner = lock(&self.shared.inner);
             let key = MermaidKey::new(trimmed, theme, viewport_w, inner.epoch);
 
             if let Some(err_message) = validate_source_bounds(raw, trimmed) {
                 let msg: Arc<str> = Arc::from(err_message);
+                let max_bytes = self.shared.budget.effective_limit(MAX_MERMAID_CACHE_BYTES);
                 inner.record(key, CacheSlot::Failed(Arc::clone(&msg)), max_bytes);
+                self.shared.budget.set_bytes(inner.total_bytes);
                 return LookupResult::Failed(msg);
             }
 
@@ -801,13 +1012,19 @@ impl MermaidStore {
             if task::spawn("pica-mermaid-worker", move || store.worker_loop()).is_err() {
                 let mut inner = lock(&self.shared.inner);
                 inner.active_workers = inner.active_workers.saturating_sub(1);
-                while let Some(job) = inner.queued.pop_back() {
-                    inner.queued_keys.remove(&job.key);
-                    inner.completed.push(CompletedJob {
-                        key: job.key,
-                        generation: job.generation,
-                        slot: CacheSlot::Failed(Arc::from("could not spawn Mermaid render worker")),
-                    });
+                if inner.active_workers == 0 {
+                    while let Some(job) = inner.queued.pop_back() {
+                        inner.queued_keys.remove(&job.key);
+                        if job.generation == inner.generation {
+                            inner.completed.push(CompletedJob {
+                                key: job.key,
+                                generation: job.generation,
+                                slot: CacheSlot::Failed(Arc::from(
+                                    "could not spawn Mermaid render worker",
+                                )),
+                            });
+                        }
+                    }
                 }
                 let should_wake = !inner.completed.is_empty() && !inner.waker_notified;
                 if should_wake {
@@ -833,7 +1050,7 @@ impl MermaidStore {
                         if job.generation != inner.generation {
                             continue;
                         }
-                        inner.in_flight.insert(job.key.clone());
+                        inner.in_flight.insert((job.generation, job.key.clone()));
                         job
                     }
                     None => {
@@ -847,7 +1064,7 @@ impl MermaidStore {
 
             let should_wake = {
                 let mut inner = lock(&self.shared.inner);
-                inner.in_flight.remove(&job.key);
+                inner.in_flight.remove(&(job.generation, job.key.clone()));
                 if job.generation == inner.generation {
                     inner.completed.push(CompletedJob {
                         key: job.key,
@@ -1384,5 +1601,159 @@ mod tests {
         // Background workers complete all diagrams and populate the bounded cache.
         settle_store(&store);
         assert_eq!(store.cached_len(), diagrams.len());
+    }
+
+    #[test]
+    fn clear_while_in_flight_allows_same_key_rerender_to_settle_and_wake() {
+        let budget = RichIslandMemoryBudget::new(16 * 1024 * 1024);
+        let store = MermaidStore::with_budget(&budget);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        store.install_waker({
+            let wakes = Arc::clone(&wakes);
+            Arc::new(move || {
+                wakes.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+
+        let theme = WorkbenchTheme::new(false);
+        let src = "flowchart LR\n  A[Alpha] --> B[Beta] --> C[Gamma]";
+        let viewport_w = sanitize_viewport_width(640.0);
+
+        // Deterministically simulate an active generation-G worker currently in flight for `key`.
+        let stale_gen = {
+            let mut inner = lock(&store.shared.inner);
+            let stale_gen = inner.generation;
+            let key = MermaidKey::new(src.trim(), theme, viewport_w, inner.epoch);
+            inner.in_flight.insert((stale_gen, key));
+            stale_gen
+        };
+
+        // Calling clear() bumps generation to G+1 while leaving old (G, key) in flight.
+        store.clear();
+        assert_eq!(
+            store.cached_status(src, theme, 640.0),
+            None,
+            "stale-generation in-flight job must not falsely report Pending after clear()"
+        );
+
+        // Immediately requesting the exact same source/theme/width must enqueue a G+1 job.
+        let _ = store.render_card("same-key", src, theme, 640.0);
+        assert_eq!(
+            store.cached_status(src, theme, 640.0),
+            Some(MermaidStatus::Pending)
+        );
+
+        // Wait for the real G+1 worker to complete and commit.
+        let start = Instant::now();
+        loop {
+            store.poll();
+            if matches!(
+                store.cached_status(src, theme, 640.0),
+                Some(MermaidStatus::Ready { .. })
+            ) {
+                break;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "same-key rerender after clear() stuck in Pending"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(wakes.load(Ordering::SeqCst) >= 1);
+        assert_eq!(budget.snapshot().mermaid_bytes, store.resident_bytes());
+        assert!(store.resident_bytes() > 0);
+
+        // Simulate the old G worker finally draining and removing its (stale_gen, key) entry.
+        {
+            let mut inner = lock(&store.shared.inner);
+            let key = MermaidKey::new(src.trim(), theme, viewport_w, inner.epoch);
+            assert!(inner.in_flight.remove(&(stale_gen, key)));
+        }
+        assert!(store.is_settled());
+        assert!(matches!(
+            store.cached_status(src, theme, 640.0),
+            Some(MermaidStatus::Ready { .. })
+        ));
+        assert_eq!(budget.snapshot().mermaid_bytes, store.resident_bytes());
+
+        // Real concurrent multi-clear + same-key + changed-theme rerender stress check.
+        let _ = store.render_card("c1", src, theme, 640.0);
+        store.clear();
+        let _ = store.render_card("c2", src, theme, 640.0);
+        store.clear();
+        let dark = WorkbenchTheme::new(true);
+        let _ = store.render_card("c3", src, theme, 640.0);
+        let _ = store.render_card("c4", src, dark, 480.0);
+        settle_store(&store);
+        assert!(matches!(
+            store.cached_status(src, theme, 640.0),
+            Some(MermaidStatus::Ready { .. })
+        ));
+        assert!(matches!(
+            store.cached_status(src, dark, 480.0),
+            Some(MermaidStatus::Ready { .. })
+        ));
+        assert_eq!(budget.snapshot().mermaid_bytes, store.resident_bytes());
+    }
+
+    #[test]
+    fn mermaid_zoom_map_lifecycle_prunes_docs_panes_offsets_and_bounds_capacity() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(dir.path().join("d1.md"), "# D1\n").unwrap();
+        std::fs::write(dir.path().join("d2.md"), "# D2\n").unwrap();
+        let mut ws = pica_workspace::WorkspaceSession::open(
+            dir.path(),
+            pica_workspace::WorkspaceConfig::default(),
+        )
+        .unwrap();
+        let doc1 = ws.open_document(&ws.resolve("d1.md").unwrap()).unwrap();
+        let doc2 = ws.open_document(&ws.resolve("d2.md").unwrap()).unwrap();
+        let pane_a = ws.document_mut(doc1).unwrap().attach_pane();
+        let pane_b = ws.document_mut(doc1).unwrap().attach_pane();
+        let pane_c = ws.document_mut(doc2).unwrap().attach_pane();
+
+        let mut zooms = MermaidZoomMap::new();
+
+        // Same document split across two panes gets independent keys & zoom states.
+        let _ = zooms.get_mut_for(doc1, pane_a, 42);
+        let _ = zooms.get_mut_for(doc1, pane_b, 42);
+        let _ = zooms.get_mut_for(doc2, pane_c, 100);
+        assert_eq!(zooms.len(), 3);
+        let k_a = MermaidZoomMap::diagram_key(doc1, pane_a, 42);
+        let k_b = MermaidZoomMap::diagram_key(doc1, pane_b, 42);
+        assert_ne!(k_a, k_b);
+        assert!(k_a.starts_with("mermaid-"));
+        assert!(zooms.get(&k_a).is_some());
+        assert!(zooms.get(&k_b).is_some());
+
+        // Closing one split pane removes only that pane's entry, preserving sibling & other docs.
+        assert_eq!(zooms.remove_pane(doc1, pane_a), 1);
+        assert!(zooms.get(&k_a).is_none());
+        assert!(zooms.get(&k_b).is_some());
+        assert_eq!(zooms.len(), 2);
+
+        // Closing doc1 removes remaining doc1 state while leaving doc2 untouched.
+        assert_eq!(zooms.remove_document(doc1), 1);
+        assert!(!zooms.has_document(doc1));
+        assert!(zooms.has_document(doc2));
+        assert_eq!(zooms.len(), 1);
+
+        // Offset pruning removes shifted/deleted diagram offsets for doc2.
+        let _ = zooms.get_mut_for(doc2, pane_c, 250);
+        assert_eq!(zooms.len(), 2);
+        let live: HashSet<usize> = [250].into_iter().collect();
+        assert_eq!(zooms.prune_document_offsets(doc2, &live), 1);
+        assert_eq!(zooms.len(), 1);
+        assert!(
+            zooms
+                .get(&MermaidZoomMap::diagram_key(doc2, pane_c, 250))
+                .is_some()
+        );
+
+        // Capacity bound prevents unbounded retention even under synthetic churn.
+        for i in 0..(MAX_ZOOM_ENTRIES + 24) {
+            let _ = zooms.get_mut_for(doc2, pane_c, i + 1000);
+        }
+        assert!(zooms.len() <= MAX_ZOOM_ENTRIES);
     }
 }

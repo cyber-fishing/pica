@@ -329,6 +329,7 @@ pub(super) fn open_workspace_path_inner(
 
     if resolved.is_pdf() && applied.plugins.enabled(plugin_ids::PDF_READER) {
         let root = state.workspace.root().to_path_buf();
+        let pdf_budget = state.app.islands.budget.clone();
         if let Some(window) = state.windows.get_mut(window_key) {
             let tab = PaneTab::Pdf(resolved.clone());
             if reuse_existing_pane
@@ -336,21 +337,31 @@ pub(super) fn open_workspace_path_inner(
             {
                 window.sub.dock.active_pane = existing_slot;
             }
-            let waker = window.sub.waker.clone();
-            let pdf_budget = state.app.islands.budget.clone();
+            let target_slot = window.sub.dock.active_pane;
             window
                 .sub
-                .pdf_tabs
-                .entry(resolved.clone())
-                .or_insert_with(|| {
-                    let mut tab = PdfTabState::open(root, resolved.clone(), waker);
-                    tab.attach_memory_budget(&pdf_budget);
-                    tab
-                });
+                .open_pdf_in_slot(target_slot, root, resolved.clone(), &pdf_budget);
             window.settings_panel.set_open(false);
             window.sub.active_surface = ActiveSurface::Pdf(resolved.clone());
-            if let Some(pane) = window.sub.dock.active_mut() {
-                pane.open_tab(tab, preview, None);
+            let evicted = window
+                .sub
+                .dock
+                .active_mut()
+                .and_then(|pane| pane.open_tab(tab, preview, None));
+            if let Some(PaneTab::Pdf(old_pdf)) = evicted {
+                window.sub.remove_pdf_tab(target_slot, &old_pdf);
+            } else if let Some(PaneTab::Document(old_doc)) = evicted {
+                let evicted_pid = window
+                    .sub
+                    .dock
+                    .panes
+                    .get(&target_slot)
+                    .and_then(|p| p.editor_panes.get(&old_doc).copied());
+                if let Some(pid) = evicted_pid {
+                    window.sub.mermaid_zoom.remove_pane(old_doc, pid);
+                } else {
+                    window.sub.mermaid_zoom.remove_document(old_doc);
+                }
             }
             if !window.sub.navigating_history {
                 window.sub.dock.history.visit(crate::dock::NavPlace::Pdf {
@@ -397,8 +408,26 @@ pub(super) fn open_workspace_path_inner(
         tab.set_media_preview_enabled(media_enabled);
         window.settings_panel.set_open(false);
         window.sub.active_surface = ActiveSurface::Resource(resolved.clone());
-        if let Some(pane) = window.sub.dock.active_mut() {
-            pane.open_tab(res_tab, preview, None);
+        let target_slot = window.sub.dock.active_pane;
+        let evicted = window
+            .sub
+            .dock
+            .active_mut()
+            .and_then(|pane| pane.open_tab(res_tab, preview, None));
+        if let Some(PaneTab::Pdf(old_pdf)) = evicted {
+            window.sub.remove_pdf_tab(target_slot, &old_pdf);
+        } else if let Some(PaneTab::Document(old_doc)) = evicted {
+            let evicted_pid = window
+                .sub
+                .dock
+                .panes
+                .get(&target_slot)
+                .and_then(|p| p.editor_panes.get(&old_doc).copied());
+            if let Some(pid) = evicted_pid {
+                window.sub.mermaid_zoom.remove_pane(old_doc, pid);
+            } else {
+                window.sub.mermaid_zoom.remove_document(old_doc);
+            }
         }
         if !window.sub.navigating_history {
             window
@@ -478,21 +507,13 @@ pub(crate) fn dispatch_command_effect(
     match effect {
         CommandEffect::NewWindow => crate::window::open_workspace_window(state, tx),
         CommandEffect::Find => {
-            let active_pdf =
-                state
-                    .windows
-                    .get(window_key)
-                    .and_then(|w| match &w.sub.active_surface {
-                        ActiveSurface::Pdf(path) => Some(path.clone()),
-                        _ => None,
-                    });
-            if let Some(pdf_path) = active_pdf {
-                if let Some(window) = state.windows.get_mut(window_key)
-                    && let Some(pdf) = window.sub.pdf_tabs.get_mut(&pdf_path)
-                {
-                    pdf.open_find(Some(tx));
-                }
-                tx.focus_when_shown(crate::pdf_viewer::PDF_FIND_INPUT_KEY, false);
+            let find_input_key = state.windows.get_mut(window_key).and_then(|window| {
+                let pdf = window.sub.active_pdf_tab_mut()?;
+                pdf.open_find(Some(tx));
+                Some(pdf.find_input_key())
+            });
+            if let Some(find_key) = find_input_key {
+                tx.focus_when_shown(find_key, false);
             } else {
                 state.route(window_key, |window| window.window.find.open());
                 tx.focus(crate::find::QUERY_KEY, false);
@@ -521,6 +542,7 @@ pub(crate) fn dispatch_command_effect(
                 window.settings_panel.set_open(true);
                 window.sub.active_surface = ActiveSurface::Settings;
                 window.sub.dock.open_singleton(PaneTab::Settings);
+                window.sub.sync_visibility(&mut state.workspace);
             }
             crate::window::sync_launcher_window_size(state, window_key, tx);
         }
@@ -629,14 +651,30 @@ pub(crate) fn dispatch_command_effect(
                     if let Some(tab) = current_tab
                         && !tab.is_singleton()
                     {
-                        if let PaneTab::Document(doc_id) = tab {
-                            let _ = attach_document_in_slot(
-                                state,
-                                window_key,
-                                new_slot,
-                                doc_id,
-                                source_proj,
-                            );
+                        match &tab {
+                            PaneTab::Document(doc_id) => {
+                                let _ = attach_document_in_slot(
+                                    state,
+                                    window_key,
+                                    new_slot,
+                                    *doc_id,
+                                    source_proj,
+                                );
+                            }
+                            PaneTab::Pdf(pdf_path) => {
+                                let root = state.workspace.root().to_path_buf();
+                                let budget = state.app.islands.budget.clone();
+                                if let Some(w) = state.windows.get_mut(window_key) {
+                                    w.sub.split_pdf_to_slot(
+                                        active_slot,
+                                        new_slot,
+                                        root,
+                                        pdf_path.clone(),
+                                        &budget,
+                                    );
+                                }
+                            }
+                            _ => {}
                         }
                         if let Some(w) = state.windows.get_mut(window_key) {
                             if let Some(pane) = w.sub.dock.panes.get_mut(&new_slot) {
@@ -1027,24 +1065,18 @@ pub(crate) fn dispatch_menu_command(
             }
         }
         MenuCommand::ZoomIn | MenuCommand::ZoomOut | MenuCommand::ZoomReset => {
-            let active_pdf =
-                state
-                    .windows
-                    .get(window_key)
-                    .and_then(|w| match &w.sub.active_surface {
-                        ActiveSurface::Pdf(path) => Some(path.clone()),
-                        _ => None,
-                    });
-            if let Some(pdf_path) = active_pdf {
-                if let Some(window) = state.windows.get_mut(window_key)
-                    && let Some(pdf) = window.sub.pdf_tabs.get_mut(&pdf_path)
-                {
-                    match command {
-                        MenuCommand::ZoomIn => pdf.zoom_in(Some(tx)),
-                        MenuCommand::ZoomOut => pdf.zoom_out(Some(tx)),
-                        _ => pdf.set_zoom(crate::pdf_viewer::PdfZoomMode::FitWidth, Some(tx)),
-                    }
+            let handled_pdf = state.windows.get_mut(window_key).is_some_and(|window| {
+                let Some(pdf) = window.sub.active_pdf_tab_mut() else {
+                    return false;
+                };
+                match command {
+                    MenuCommand::ZoomIn => pdf.zoom_in(Some(tx)),
+                    MenuCommand::ZoomOut => pdf.zoom_out(Some(tx)),
+                    _ => pdf.set_zoom(crate::pdf_viewer::PdfZoomMode::FitWidth, Some(tx)),
                 }
+                true
+            });
+            if handled_pdf {
                 mark_session_dirty(state, window_key);
                 return;
             }
@@ -1135,7 +1167,7 @@ pub(super) fn navigate_to_place(
             if open_workspace_path(state, window_key, &path, false, tx).is_ok()
                 && let Ok(rel) = state.workspace.resolve(&path)
                 && let Some(window) = state.windows.get_mut(window_key)
-                && let Some(pdf) = window.sub.pdf_tabs.get_mut(&rel)
+                && let Some(pdf) = window.sub.pdf_tab_mut(window.sub.dock.active_pane, &rel)
             {
                 let _ = pdf.jump_to_page_tx(page, tx);
             }

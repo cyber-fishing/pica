@@ -482,8 +482,9 @@ pub(crate) struct WindowSubsystems {
     pub(crate) files_panel: FilesPanel,
     /// Gallery / List Folder Browser.
     pub(crate) folder_browser: FolderBrowserState,
-    /// Open read-only virtualized PDF tabs keyed by workspace path.
-    pub(crate) pdf_tabs: BTreeMap<WorkspacePath, PdfTabState>,
+    /// Open read-only virtualized PDF tabs keyed by `(pane_slot, workspace_path)` so split
+    /// panes keep independent viewport, page, zoom, Find, scroll, and visibility state.
+    pub(crate) pdf_tabs: BTreeMap<(crate::dock::PaneSlotId, WorkspacePath), PdfTabState>,
     /// Open read-only image / audio / video / binary resource tabs keyed by workspace path.
     pub(crate) resource_tabs: BTreeMap<WorkspacePath, ResourceTabState>,
     /// Workspace Problems & QuickFix page.
@@ -986,6 +987,123 @@ impl WindowSubsystems {
         }
     }
 
+    /// Returns the PDF viewer state for `(slot, path)`, if open in that pane.
+    #[must_use]
+    pub(crate) fn pdf_tab(
+        &self,
+        slot: crate::dock::PaneSlotId,
+        path: &WorkspacePath,
+    ) -> Option<&PdfTabState> {
+        self.pdf_tabs.get(&(slot, path.clone()))
+    }
+
+    /// Returns mutable PDF viewer state for `(slot, path)`, if open in that pane.
+    #[must_use]
+    pub(crate) fn pdf_tab_mut(
+        &mut self,
+        slot: crate::dock::PaneSlotId,
+        path: &WorkspacePath,
+    ) -> Option<&mut PdfTabState> {
+        self.pdf_tabs.get_mut(&(slot, path.clone()))
+    }
+
+    /// Returns mutable PDF viewer state for the focused pane's active PDF tab, if any.
+    #[must_use]
+    pub(crate) fn active_pdf_tab_mut(&mut self) -> Option<&mut PdfTabState> {
+        let path = match &self.active_surface {
+            ActiveSurface::Pdf(path) => path.clone(),
+            _ => return None,
+        };
+        let slot = self.dock.active_pane;
+        self.pdf_tabs.get_mut(&(slot, path))
+    }
+
+    /// Opens or reuses a per-pane PDF viewer in `slot`, sharing the immutable parsed
+    /// [`pica_pdf::PdfDocument`] when another pane already loaded `path`.
+    pub(crate) fn open_pdf_in_slot(
+        &mut self,
+        slot: crate::dock::PaneSlotId,
+        root: PathBuf,
+        path: WorkspacePath,
+        budget: &crate::rich_islands::RichIslandMemoryBudget,
+    ) -> &mut PdfTabState {
+        let key = (slot, path.clone());
+        if !self.pdf_tabs.contains_key(&key) {
+            let waker = self.waker.clone();
+            let existing_source = self
+                .pdf_tabs
+                .iter()
+                .find(|((_, p), pdf)| p == &path && pdf.document().is_some())
+                .map(|(_, pdf)| pdf);
+            let tab = if let Some(source) = existing_source {
+                PdfTabState::fork_for_pane(source, Some(slot.key()), waker, Some(budget))
+            } else {
+                let mut tab = PdfTabState::open(root, path, waker);
+                tab.set_pane_key(Some(slot.key()));
+                tab.attach_memory_budget(budget);
+                tab
+            };
+            self.pdf_tabs.insert(key.clone(), tab);
+        } else if let Some(tab) = self.pdf_tabs.get_mut(&key) {
+            tab.set_pane_key(Some(slot.key()));
+        }
+        self.pdf_tabs
+            .get_mut(&key)
+            .unwrap_or_else(|| unreachable!("pdf tab just inserted"))
+    }
+
+    /// Creates an independent split-pane PDF viewer in `to_slot` forked from `from_slot`'s
+    /// parsed document, page, and zoom while keeping viewport/scroll/Find/cache per-pane.
+    pub(crate) fn split_pdf_to_slot(
+        &mut self,
+        from_slot: crate::dock::PaneSlotId,
+        to_slot: crate::dock::PaneSlotId,
+        root: PathBuf,
+        path: WorkspacePath,
+        budget: &crate::rich_islands::RichIslandMemoryBudget,
+    ) {
+        let waker = self.waker.clone();
+        let tab = if let Some(source) = self.pdf_tabs.get(&(from_slot, path.clone())) {
+            PdfTabState::fork_for_pane(source, Some(to_slot.key()), waker, Some(budget))
+        } else {
+            let mut tab = PdfTabState::open(root, path.clone(), waker);
+            tab.set_pane_key(Some(to_slot.key()));
+            tab.attach_memory_budget(budget);
+            tab
+        };
+        self.pdf_tabs.insert((to_slot, path), tab);
+    }
+
+    /// Moves a PDF viewer tab's per-pane state from `from_slot` to `to_slot`, updating
+    /// its Rune element key prefix.
+    pub(crate) fn move_pdf_tab(
+        &mut self,
+        from_slot: crate::dock::PaneSlotId,
+        to_slot: crate::dock::PaneSlotId,
+        path: &WorkspacePath,
+    ) {
+        if from_slot == to_slot {
+            return;
+        }
+        if let Some(mut pdf) = self.pdf_tabs.remove(&(from_slot, path.clone())) {
+            let dest_key = (to_slot, path.clone());
+            self.pdf_tabs.entry(dest_key).or_insert_with(|| {
+                pdf.set_pane_key(Some(to_slot.key()));
+                pdf
+            });
+        }
+    }
+
+    /// Removes the PDF viewer state belonging exclusively to `(slot, path)`.
+    pub(crate) fn remove_pdf_tab(&mut self, slot: crate::dock::PaneSlotId, path: &WorkspacePath) {
+        self.pdf_tabs.remove(&(slot, path.clone()));
+    }
+
+    /// Removes all PDF viewer states owned by a closed split pane `slot`.
+    pub(crate) fn remove_pdf_slot(&mut self, slot: crate::dock::PaneSlotId) {
+        self.pdf_tabs.retain(|(s, _), _| *s != slot);
+    }
+
     /// Synchronizes visibility gates when switching sidebar tabs or surfaces.
     pub(crate) fn sync_visibility(&mut self, workspace: &mut LiveWorkspace) {
         let folder_visible = self.active_surface == ActiveSurface::FolderBrowser;
@@ -996,8 +1114,16 @@ impl WindowSubsystems {
         self.review.set_visible(review_visible, workspace.mcp_mut());
         let pub_visible = !self.sidebar_collapsed && self.sidebar_tab == SidebarTab::Publish;
         self.publish_sidebar.set_visible(pub_visible);
-        for (path, pdf) in &mut self.pdf_tabs {
-            pdf.set_visible(matches!(&self.active_surface, ActiveSurface::Pdf(p) if p == path));
+        let settings_open = self.active_surface == ActiveSurface::Settings;
+        for ((slot, path), pdf) in &mut self.pdf_tabs {
+            let mounted = !settings_open
+                && self
+                    .dock
+                    .panes
+                    .get(slot)
+                    .and_then(crate::dock::DockPane::active_tab)
+                    .is_some_and(|tab| matches!(tab, PaneTab::Pdf(p) if p == path));
+            pdf.set_visible(mounted);
         }
         for (path, res) in &mut self.resource_tabs {
             res.set_visible(
@@ -1071,6 +1197,9 @@ impl WindowSubsystems {
         }
         if transition.is_disabled(plugin_ids::TABLE_OPERATIONS) {
             self.table_menu.close();
+        }
+        if transition.is_disabled(plugin_ids::MERMAID) {
+            self.mermaid_zoom.clear();
         }
         self.files_panel.sync_from_session(
             workspace,

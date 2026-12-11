@@ -60,7 +60,7 @@ pub(crate) fn follow_document_link(
             if open_workspace_path(state, window_key, path.as_str(), false, tx).is_ok()
                 && let Some(page) = page
                 && let Some(window) = state.windows.get_mut(window_key)
-                && let Some(pdf) = window.sub.pdf_tabs.get_mut(&path)
+                && let Some(pdf) = window.sub.pdf_tab_mut(window.sub.dock.active_pane, &path)
             {
                 let _ = pdf.jump_to_page_tx(page, tx);
             }
@@ -298,10 +298,7 @@ pub(crate) fn close_pane_tab(
                 if let Some(pane) = w.sub.dock.panes.get_mut(&slot) {
                     pane.close_tab(tab);
                 }
-                let still_open = w.sub.dock.panes.values().any(|p| p.contains(tab));
-                if !still_open {
-                    w.sub.pdf_tabs.remove(path);
-                }
+                w.sub.remove_pdf_tab(slot, path);
                 w.sub.dock.closed.push(crate::dock::ClosedTab {
                     pane: slot,
                     target: ClosedTabTarget::Path(path.as_str().to_owned()),
@@ -395,8 +392,26 @@ pub(super) fn finish_attaching_markdown_doc(
     if let Some(window) = state.windows.get_mut(window_key) {
         window.settings_panel.set_open(false);
         window.sub.active_surface = ActiveSurface::Document;
-        if let Some(pane) = window.sub.dock.panes.get_mut(&target_slot) {
-            pane.open_tab(PaneTab::Document(id), preview, None);
+        let evicted = window
+            .sub
+            .dock
+            .panes
+            .get_mut(&target_slot)
+            .and_then(|pane| pane.open_tab(PaneTab::Document(id), preview, None));
+        if let Some(PaneTab::Pdf(old_pdf)) = evicted {
+            window.sub.remove_pdf_tab(target_slot, &old_pdf);
+        } else if let Some(PaneTab::Document(old_doc)) = evicted {
+            let evicted_pid = window
+                .sub
+                .dock
+                .panes
+                .get(&target_slot)
+                .and_then(|p| p.editor_panes.get(&old_doc).copied());
+            if let Some(pid) = evicted_pid {
+                window.sub.mermaid_zoom.remove_pane(old_doc, pid);
+            } else {
+                window.sub.mermaid_zoom.remove_document(old_doc);
+            }
         }
     }
     // Activate `id` inside `window.pane` as well (when already attached in `target_slot`,
@@ -493,7 +508,7 @@ pub(crate) fn capture_session_state(state: &WorkbenchState, window_key: &str) ->
                         text_tab_position(anchor, head, 0, scroll_y, view_mode),
                     )
                 }),
-                PaneTab::Pdf(path) => window.sub.pdf_tabs.get(path).map(|pdf| {
+                PaneTab::Pdf(path) => window.sub.pdf_tab(*slot, path).map(|pdf| {
                     let zoom = match pdf.zoom() {
                         PdfZoomMode::FitWidth => PdfZoom::FitWidth,
                         PdfZoomMode::FitPage => PdfZoom::FitPage,
@@ -1046,7 +1061,7 @@ pub(super) fn restore_session_state_skipping(
                     )
                     .is_ok()
                         && let Some(window) = state.windows.get_mut(window_key)
-                        && let Some(pdf) = window.sub.pdf_tabs.get_mut(&resolved)
+                        && let Some(pdf) = window.sub.pdf_tab_mut(slot, &resolved)
                     {
                         let mode = match pdf_pos.zoom {
                             PdfZoom::FitWidth => PdfZoomMode::FitWidth,
@@ -1186,10 +1201,33 @@ pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &
         match state.workspace.reconcile_with_disk(doc_id) {
             Ok(DiskState::Unchanged) => {}
             Ok(DiskState::Reloaded(_)) => {
+                if let Some(doc) = state.workspace.document(doc_id) {
+                    state
+                        .app
+                        .islands
+                        .highlight
+                        .advance_owner_revision(doc_id, doc.revision());
+                }
+                let live_mermaid = state
+                    .windows
+                    .values()
+                    .any(|w| w.sub.mermaid_zoom.has_document(doc_id))
+                    .then(|| {
+                        state.workspace.document(doc_id).map(|doc| {
+                            crate::rich_islands::mermaid::collect_mermaid_block_offsets(
+                                doc.syntax(),
+                                doc.text(),
+                            )
+                        })
+                    })
+                    .flatten();
                 for window in state.windows.values_mut() {
                     window.snapshot_cache.borrow_mut().clear();
                     window.sub.autosave.clear_conflict(doc_id);
                     window.sub.hidden_conflict_docs.remove(&doc_id);
+                    if let Some(live) = live_mermaid.as_ref() {
+                        window.sub.mermaid_zoom.prune_document_offsets(doc_id, live);
+                    }
                     window
                         .sub
                         .problems
@@ -1246,7 +1284,7 @@ pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &
 
     // Reconcile open PDF and Resource tabs if their underlying files changed on disk.
     for window in state.windows.values_mut() {
-        for (path, pdf) in &mut window.sub.pdf_tabs {
+        for ((_, path), pdf) in &mut window.sub.pdf_tabs {
             let abs = state.workspace.absolute(path);
             let _ = pdf.reload_if_changed(&abs);
         }
@@ -1270,11 +1308,34 @@ pub(crate) fn load_disk_for_conflict(
         .is_some_and(|w| w.sub.recovery.save_backup_now(&state.workspace, doc_id));
     match state.workspace.reload_document_from_disk(doc_id) {
         Ok(_) => {
+            if let Some(doc) = state.workspace.document(doc_id) {
+                state
+                    .app
+                    .islands
+                    .highlight
+                    .advance_owner_revision(doc_id, doc.revision());
+            }
+            let live_mermaid = state
+                .windows
+                .values()
+                .any(|w| w.sub.mermaid_zoom.has_document(doc_id))
+                .then(|| {
+                    state.workspace.document(doc_id).map(|doc| {
+                        crate::rich_islands::mermaid::collect_mermaid_block_offsets(
+                            doc.syntax(),
+                            doc.text(),
+                        )
+                    })
+                })
+                .flatten();
             for window in state.windows.values_mut() {
                 window.snapshot_cache.borrow_mut().clear();
                 window.sub.autosave.clear_conflict(doc_id);
                 window.sub.autosave.clear_failure(doc_id);
                 window.sub.hidden_conflict_docs.remove(&doc_id);
+                if let Some(live) = live_mermaid.as_ref() {
+                    window.sub.mermaid_zoom.prune_document_offsets(doc_id, live);
+                }
                 window
                     .sub
                     .problems
@@ -1902,6 +1963,7 @@ pub(super) fn close_document_cleanly(
     if let Some(Some((Some(path), projection))) = closed_info {
         if state.workspace.document(id).is_none() {
             state.app.islands.remove_document(&path);
+            state.app.islands.highlight.cancel_owner(id);
             state
                 .app
                 .inline_review
@@ -1911,6 +1973,7 @@ pub(super) fn close_document_cleanly(
             }
         }
         if let Some(w) = state.windows.get_mut(window_key) {
+            w.sub.mermaid_zoom.remove_document(id);
             w.sub.autosave.clear_conflict(id);
             w.sub.hidden_conflict_docs.remove(&id);
             for pane in w.sub.dock.panes.values_mut() {

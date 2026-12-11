@@ -449,8 +449,11 @@ pub(super) fn render_semantic_block(
             && is_mermaid_language(lang)
         {
             let code = extract_code_body_text(ctx.document, block.index, leaf);
-            let dkey = format!("mermaid-{:?}-{}", ctx.id, leaf.content_range.start.get());
-            let zkey = dkey.clone();
+            let doc_id = ctx.id;
+            let pane_id = ctx.pane_id;
+            let diagram_offset = leaf.content_range.start.get();
+            let dkey =
+                crate::rich_islands::MermaidZoomMap::diagram_key(doc_id, pane_id, diagram_offset);
             let wkey_z = ctx.window_key.to_owned();
             let current_zoom = ctx.state.window.sub.mermaid_zoom.get(&dkey);
             let blk_idx = block.index;
@@ -479,7 +482,7 @@ pub(super) fn render_semantic_block(
                             .unwrap_or_else(|| unreachable!("window exists"))
                             .sub
                             .mermaid_zoom
-                            .get_mut(&zkey)
+                            .get_mut_for(doc_id, pane_id, diagram_offset)
                     },
                     move |s, tx| {
                         let k = WorkbenchState::event_key(tx).to_owned();
@@ -585,12 +588,12 @@ pub(super) fn render_semantic_block(
             } = &leaf.kind
         {
             extract_fenced_code_source(ctx.document, block.index, leaf).and_then(|src| {
-                let (_, slot) =
-                    ctx.host
-                        .app
-                        .islands
-                        .highlight
-                        .lookup(&src, lang, ctx.document.revision())?;
+                let (_, slot) = ctx.host.app.islands.highlight.lookup_for_owner(
+                    ctx.id,
+                    &src,
+                    lang,
+                    ctx.document.revision(),
+                )?;
                 match slot {
                     HighlightSlot::Ready(scopes) => Some(
                         scopes

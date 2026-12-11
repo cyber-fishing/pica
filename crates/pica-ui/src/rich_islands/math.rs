@@ -1498,12 +1498,13 @@ impl MathStore {
 
     /// Evicts oldest cached math rasters until resident bytes are at or below `max_bytes`.
     pub(crate) fn trim_to_bytes(&self, max_bytes: usize) -> usize {
-        let (evicted, remaining) = {
+        let (evicted, _remaining) = {
             let mut inner = lock(&self.shared.inner);
             let evicted = inner.cache.trim_to_cost(max_bytes);
-            (evicted, inner.cache.total_cost())
+            let remaining = inner.cache.total_cost();
+            self.shared.budget.set_bytes(remaining);
+            (evicted, remaining)
         };
-        self.shared.budget.set_bytes(remaining);
         if evicted > 0 {
             self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
         }
@@ -1635,21 +1636,33 @@ impl MathStore {
             inner.visible_pending.remove(key);
             inner.queued.remove(key);
             let _ = inner.cache.begin(key);
-            match outcome {
+            let (slot, inserted_cost) = match outcome {
                 Ok(raster) => {
                     let cost = raster.cost;
                     let ready = Slot::Ready(raster);
                     inner
                         .cache
                         .finish_with_cost(key.clone(), ready.clone(), cost);
-                    ready
+                    (ready, cost)
                 }
                 Err(msg) => {
                     let failed = Slot::Failed(msg);
                     inner.cache.finish_with_cost(key.clone(), failed.clone(), 0);
-                    failed
+                    (failed, 0)
                 }
-            }
+            };
+            // Respect the shared process memory budget by trimming older cached math
+            // entries, while keeping the just-rasterized active-caret formula resident
+            // (so cross-island enforcement can fairly evict stale entries from other caches).
+            let effective_limit = self
+                .shared
+                .budget
+                .effective_limit(MAX_CACHE_BYTES)
+                .max(inserted_cost.min(MAX_CACHE_BYTES));
+            inner.cache.trim_to_cost(effective_limit);
+            let total_bytes = inner.cache.total_cost();
+            self.shared.budget.set_bytes(total_bytes);
+            slot
         };
         self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
         slot
@@ -1757,13 +1770,12 @@ impl MathStore {
         if !allow_commit {
             return false;
         }
-        let effective_limit = self.shared.budget.effective_limit(MAX_CACHE_BYTES);
-        let (changed, total_bytes) = {
+        let changed = {
             let mut inner = lock(&self.shared.inner);
             inner.waker_notified = false;
             let landed = std::mem::take(&mut inner.landed_visible);
             if landed.is_empty() {
-                (false, None)
+                false
             } else {
                 for item in landed {
                     inner.visible_pending.remove(&item.key);
@@ -1779,13 +1791,13 @@ impl MathStore {
                         }
                     }
                 }
+                let effective_limit = self.shared.budget.effective_limit(MAX_CACHE_BYTES);
                 inner.cache.trim_to_cost(effective_limit);
-                (true, Some(inner.cache.total_cost()))
+                let total_bytes = inner.cache.total_cost();
+                self.shared.budget.set_bytes(total_bytes);
+                true
             }
         };
-        if let Some(bytes) = total_bytes {
-            self.shared.budget.set_bytes(bytes);
-        }
         if changed {
             self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
         }
@@ -1814,8 +1826,8 @@ impl MathStore {
             inner.epoch = inner.epoch.wrapping_add(1);
             inner.cancel_queued_and_stale();
             inner.cache.clear();
+            self.shared.budget.set_bytes(0);
         }
-        self.shared.budget.set_bytes(0);
         self.shared.ready_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -1926,7 +1938,6 @@ impl MathStore {
                 let effective_limit = self.shared.budget.effective_limit(MAX_CACHE_BYTES);
                 inner.cache.trim_to_cost(effective_limit);
                 let total = inner.cache.total_cost();
-                drop(inner);
                 self.shared.budget.set_bytes(total);
                 return;
             }
@@ -2804,5 +2815,111 @@ mod tests {
         for handle in handles {
             assert_eq!(handle.join().unwrap(), main_ptr);
         }
+    }
+
+    #[test]
+    fn immediate_math_raster_accounts_into_shared_budget_and_enforces_fair_eviction() {
+        let budget = RichIslandMemoryBudget::new(16 * 1024 * 1024);
+        let store = MathStore::with_budget(&budget);
+        store.isolate_gate();
+        let theme = WorkbenchTheme::new(false);
+
+        let k1 = MathKey::new("E = mc^2", false, 16.0, theme.ink, 2.0);
+        let k2 = MathKey::new("\\frac{a+b}{c+d}", true, 18.0, theme.ink, 2.0);
+        let k_invalid = MathKey::new("\\definitelyNotATexCmd{", false, 16.0, theme.ink, 2.0);
+
+        // Immediate-only path must record resident bytes into the shared budget immediately
+        // without any async completion or poll_deferred call.
+        assert!(matches!(store.lookup_immediate(&k1), Slot::Ready(_)));
+        let r1 = store.resident_bytes();
+        assert!(r1 > 0);
+        assert_eq!(budget.snapshot().math_bytes, r1);
+        assert!(!store.poll_deferred(true));
+        assert_eq!(budget.snapshot().math_bytes, r1);
+
+        // Repeat lookup must not double-count.
+        assert!(matches!(store.lookup_immediate(&k1), Slot::Ready(_)));
+        assert_eq!(store.resident_bytes(), r1);
+        assert_eq!(budget.snapshot().math_bytes, r1);
+
+        // Failed immediate slot adds zero cost and keeps exact parity.
+        let _ = store.lookup_immediate(&k_invalid);
+        assert_eq!(store.resident_bytes(), r1);
+        assert_eq!(budget.snapshot().math_bytes, r1);
+
+        // Interleaving immediate + async lookup keeps budget invariant across commit, trim, clear.
+        assert!(matches!(store.lookup(&k2), Slot::Pending));
+        settle(&store);
+        assert!(matches!(store.lookup(&k2), Slot::Ready(_)));
+        let r_both = store.resident_bytes();
+        assert!(r_both > r1);
+        assert_eq!(budget.snapshot().math_bytes, r_both);
+
+        let _ = store.trim_to_bytes(r1);
+        assert_eq!(budget.snapshot().math_bytes, store.resident_bytes());
+        assert!(store.resident_bytes() <= r1);
+
+        store.clear();
+        assert_eq!(store.resident_bytes(), 0);
+        assert_eq!(budget.snapshot().math_bytes, 0);
+
+        // Cross-island fair eviction: immediate math pushing combined bytes past hub limit
+        // triggers eviction on next poll without needing any unrelated async math job.
+        let probe_mermaid = crate::rich_islands::MermaidStore::new();
+        let _ = probe_mermaid.render_card("probe", "flowchart LR\n  A --> B", theme, 640.0);
+        let probe_start = Instant::now();
+        while !probe_mermaid.is_settled() {
+            let _ = probe_mermaid.poll();
+            assert!(probe_start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(2));
+        }
+        let _ = probe_mermaid.poll();
+        let one_mermaid_bytes = probe_mermaid.resident_bytes();
+        assert!(one_mermaid_bytes > 0);
+
+        let hub = crate::rich_islands::RichIslandHub::with_budget_for_test(
+            one_mermaid_bytes.saturating_add(1024),
+        );
+        let _ = hub
+            .mermaid
+            .render_card("m1", "flowchart LR\n  A --> B", theme, 640.0);
+        let start = Instant::now();
+        while !hub.mermaid.is_settled() {
+            hub.poll(1.0);
+            assert!(start.elapsed() < Duration::from_secs(10));
+            thread::sleep(Duration::from_millis(2));
+        }
+        hub.poll(1.0);
+        let mermaid_before = hub.mermaid.resident_bytes();
+        assert_eq!(mermaid_before, one_mermaid_bytes);
+
+        // Insert immediate math formulas until combined budget exceeds the ceiling.
+        for i in 0..8 {
+            let k = MathKey::new(
+                &format!("\\sum_{{k=1}}^{{{}}} \\frac{{x^k}}{{k!}} + {i}", i + 10),
+                true,
+                22.0,
+                theme.ink,
+                2.0,
+            );
+            assert!(matches!(hub.math.lookup_immediate(&k), Slot::Ready(_)));
+            assert_eq!(hub.budget.snapshot().math_bytes, hub.math.resident_bytes());
+        }
+        assert!(
+            hub.budget.over_budget_bytes() > 0,
+            "immediate math bytes must visibly push hub over shared budget"
+        );
+        let _ = hub.poll(1.0);
+        assert_eq!(hub.budget.snapshot().math_bytes, hub.math.resident_bytes());
+        assert_eq!(
+            hub.mermaid.resident_bytes(),
+            0,
+            "shared budget enforcement must fairly evict Mermaid when immediate math overflows"
+        );
+        assert!(
+            hub.budget.total_bytes() <= hub.budget.limit_bytes(),
+            "shared budget must stay within ceiling after enforcement: {:?}",
+            hub.budget.snapshot()
+        );
     }
 }

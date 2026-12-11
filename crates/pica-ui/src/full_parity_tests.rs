@@ -2052,7 +2052,12 @@ fn m4_save_failure_retry_notification_files_dirty_and_pdf_zoom_cycle() {
                 tx,
             );
         });
-        let actual = rt.state.windows[MAIN_WINDOW_KEY].sub.pdf_tabs[&pdf_rel].zoom();
+        let active_slot = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+        let actual = rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .pdf_tab(active_slot, &pdf_rel)
+            .expect("pdf tab open in active slot")
+            .zoom();
         assert_eq!(actual, expected);
     }
 }
@@ -2655,4 +2660,535 @@ fn sidebar_click_on_already_open_file_switches_to_existing_tab_and_pane() {
             .contains(&crate::dock::PaneTab::Document(alpha_id)),
         "must not duplicate alpha.md into pane2 when already open in pane1"
     );
+}
+
+#[test]
+fn pdf_split_panes_have_independent_state_unique_keys_visibility_and_session_restore() {
+    let (_temp, state) = make_workspace();
+    let root = state.workspace.root().to_path_buf();
+    fs::create_dir_all(root.join("文档")).unwrap();
+    let pdf_a_bytes = crate::pdf_viewer::tests::build_fixture_pdf(&[
+        ("BT /F1 12 Tf 20 170 Td (Page One Alpha) Tj ET", ""),
+        ("BT /F1 12 Tf 20 170 Td (Page Two Beta) Tj ET", ""),
+        ("BT /F1 12 Tf 20 170 Td (Page Three Gamma) Tj ET", ""),
+    ]);
+    let pdf_b_bytes = crate::pdf_viewer::tests::build_fixture_pdf(&[
+        ("BT /F1 12 Tf 20 170 Td (Ref Page One) Tj ET", ""),
+        ("BT /F1 12 Tf 20 170 Td (Ref Page Two) Tj ET", ""),
+    ]);
+    fs::write(root.join("文档/指南.pdf"), &pdf_a_bytes).unwrap();
+    fs::write(root.join("reference.pdf"), &pdf_b_bytes).unwrap();
+
+    let mut rt = boot(state, (1280.0, 800.0));
+    let cjk_pdf = rt.state.workspace.resolve("文档/指南.pdf").unwrap();
+    let ref_pdf = rt.state.workspace.resolve("reference.pdf").unwrap();
+
+    // 1. Open CJK-path PDF in Pane 1 and wait for async load to complete.
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "文档/指南.pdf", false, tx)
+            .unwrap();
+    });
+    let pane1 = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+    let start = std::time::Instant::now();
+    loop {
+        rt.update(|s, tx| {
+            let _ = crate::workbench_host::poll_all(s, MAIN_WINDOW_KEY, 1.0, tx);
+        });
+        if rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .pdf_tab(pane1, &cjk_pdf)
+            .and_then(|p| p.document())
+            .is_some()
+        {
+            break;
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    // 2. Split Right on the same PDF -> independent per-pane state sharing Arc<PdfDocument>.
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::SplitRight,
+            tx,
+        );
+    });
+    let pane2 = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+    assert_ne!(pane1, pane2);
+    // Let split layout & initial on_layout_tx / on_visible_rows settle for both panes.
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+
+    let (doc1_ptr, doc2_ptr) = {
+        let sub = &rt.state.windows[MAIN_WINDOW_KEY].sub;
+        let p1 = sub.pdf_tab(pane1, &cjk_pdf).expect("pane1 pdf");
+        let p2 = sub.pdf_tab(pane2, &cjk_pdf).expect("pane2 pdf");
+        assert!(
+            p1.is_visible(),
+            "pane1 PDF must remain visible while pane2 is focused"
+        );
+        assert!(p2.is_visible(), "pane2 PDF must be visible");
+        (
+            std::sync::Arc::as_ptr(p1.document().expect("doc1")),
+            std::sync::Arc::as_ptr(p2.document().expect("doc2")),
+        )
+    };
+    assert_eq!(
+        doc1_ptr, doc2_ptr,
+        "same-path PDF split panes must share immutable Arc<PdfDocument>"
+    );
+
+    // Verify zero duplicate PDF Rune keys across both mounted PDF split panes!
+    let pdf_keys: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.key)
+        .filter(|k| k.contains("pdf-"))
+        .collect();
+    let unique: std::collections::HashSet<&str> = pdf_keys.iter().map(String::as_str).collect();
+    assert_eq!(
+        pdf_keys.len(),
+        unique.len(),
+        "split PDF panes must never emit duplicate PDF Rune element keys: {pdf_keys:?}"
+    );
+    assert!(
+        pdf_keys
+            .iter()
+            .any(|k| k == &format!("{}-pdf-viewer", pane1.key()))
+    );
+    assert!(
+        pdf_keys
+            .iter()
+            .any(|k| k == &format!("{}-pdf-viewer", pane2.key()))
+    );
+    assert!(
+        pdf_keys
+            .iter()
+            .any(|k| k == &format!("{}-pdf-viewport", pane1.key()))
+    );
+    assert!(
+        pdf_keys
+            .iter()
+            .any(|k| k == &format!("{}-pdf-viewport", pane2.key()))
+    );
+
+    // 3. Mutate page, zoom, Find, and viewport width in Pane 2; Pane 1 stays completely untouched.
+    let p1_page_before = rt.state.windows[MAIN_WINDOW_KEY]
+        .sub
+        .pdf_tab(pane1, &cjk_pdf)
+        .unwrap()
+        .current_page();
+    let p1_viewport_before = rt.state.windows[MAIN_WINDOW_KEY]
+        .sub
+        .pdf_tab(pane1, &cjk_pdf)
+        .unwrap()
+        .viewport();
+    rt.update(|s, tx| {
+        let p2 = s
+            .windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .pdf_tab_mut(pane2, &cjk_pdf)
+            .expect("pane2 pdf");
+        p2.set_viewport(420.0, 600.0);
+        p2.set_zoom(crate::pdf_viewer::PdfZoomMode::custom(1.5), Some(tx));
+        assert_eq!(p2.jump_to_page_tx(3, tx), Some(3));
+        p2.open_find(Some(tx));
+    });
+    rt.frame(1.0 / 60.0);
+    {
+        let sub = &rt.state.windows[MAIN_WINDOW_KEY].sub;
+        let p1 = sub.pdf_tab(pane1, &cjk_pdf).unwrap();
+        let p2 = sub.pdf_tab(pane2, &cjk_pdf).unwrap();
+        assert_eq!(p1.current_page(), p1_page_before);
+        assert_eq!(p1.viewport(), p1_viewport_before);
+        assert_eq!(p1.zoom(), crate::pdf_viewer::PdfZoomMode::FitWidth);
+        assert!(!p1.find().is_open());
+        assert_eq!(p2.current_page(), 3);
+        assert_eq!(p2.zoom(), crate::pdf_viewer::PdfZoomMode::Custom(1.5));
+        assert!(p2.find().is_open());
+    }
+
+    // 4. Session capture & restore preserves BOTH split panes' independent page & zoom!
+    let captured = crate::workbench_host::capture_session_state(&rt.state, MAIN_WINDOW_KEY);
+    let mut restored_state = WorkbenchState::open_for_tests(&root).unwrap();
+    {
+        let w = restored_state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel
+            .set_plugin_enabled(plugin_ids::PDF_READER, true);
+        assert!(w.settings_panel.save());
+    }
+    let mut rt_restored = boot(restored_state, (1280.0, 800.0));
+    rt_restored.update(|s, tx| {
+        crate::workbench_host::restore_session_state(s, MAIN_WINDOW_KEY, &captured, tx);
+    });
+    let r_slots = rt_restored.state.windows[MAIN_WINDOW_KEY]
+        .sub
+        .dock
+        .pane_order();
+    assert_eq!(
+        r_slots.len(),
+        2,
+        "restored session must recreate both PDF split panes"
+    );
+    let wait_restore = std::time::Instant::now();
+    loop {
+        rt_restored.update(|s, tx| {
+            let _ = crate::workbench_host::poll_all(s, MAIN_WINDOW_KEY, 1.0, tx);
+        });
+        let sub = &rt_restored.state.windows[MAIN_WINDOW_KEY].sub;
+        if sub
+            .pdf_tab(r_slots[0], &cjk_pdf)
+            .and_then(|p| p.document())
+            .is_some()
+            && sub
+                .pdf_tab(r_slots[1], &cjk_pdf)
+                .and_then(|p| p.document())
+                .is_some()
+        {
+            break;
+        }
+        assert!(wait_restore.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    {
+        let sub = &rt_restored.state.windows[MAIN_WINDOW_KEY].sub;
+        let rp1 = sub.pdf_tab(r_slots[0], &cjk_pdf).unwrap();
+        let rp2 = sub.pdf_tab(r_slots[1], &cjk_pdf).unwrap();
+        assert_eq!(rp1.current_page(), p1_page_before);
+        assert_eq!(rp1.zoom(), crate::pdf_viewer::PdfZoomMode::FitWidth);
+        assert_eq!(rp2.current_page(), 3);
+        assert_eq!(rp2.zoom(), crate::pdf_viewer::PdfZoomMode::Custom(1.5));
+    }
+
+    // 5. Different-path split visibility: open reference.pdf in Pane 2; switching focus between
+    //    Pane 1 and Pane 2 must keep BOTH visible PDFs visible; only hiding a tab evicts it!
+    rt.update(|s, tx| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .dock
+            .active_pane = pane2;
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "reference.pdf", false, tx)
+            .unwrap();
+    });
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .pdf_tab(pane1, &cjk_pdf)
+            .unwrap()
+            .is_visible()
+    );
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .pdf_tab(pane2, &ref_pdf)
+            .unwrap()
+            .is_visible()
+    );
+    assert!(
+        !rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .pdf_tab(pane2, &cjk_pdf)
+            .unwrap()
+            .is_visible(),
+        "background tab in pane2 must be hidden while pane1's visible copy stays visible"
+    );
+
+    // Focus toggle between pane1 and pane2 keeps both mounted PDFs visible.
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::FocusNextPane,
+            tx,
+        );
+    });
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .pdf_tab(pane1, &cjk_pdf)
+            .unwrap()
+            .is_visible()
+    );
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .pdf_tab(pane2, &ref_pdf)
+            .unwrap()
+            .is_visible()
+    );
+
+    // Closing Pane 2 removes only Pane 2's PDF states, keeping Pane 1 alive and visible.
+    rt.update(|s, tx| {
+        crate::workbench_host::close_split_pane_guarded(s, MAIN_WINDOW_KEY, pane2, tx);
+    });
+    let sub = &rt.state.windows[MAIN_WINDOW_KEY].sub;
+    assert!(sub.pdf_tab(pane2, &cjk_pdf).is_none());
+    assert!(sub.pdf_tab(pane2, &ref_pdf).is_none());
+    assert!(sub.pdf_tab(pane1, &cjk_pdf).unwrap().is_visible());
+}
+
+#[test]
+fn mermaid_zoom_state_cleans_up_on_close_reopen_split_detach_preview_and_edit() {
+    let temp = TempDir::new().unwrap();
+    let mermaid_doc = "# Diagrams\n\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n";
+    fs::write(temp.path().join("diagram.md"), mermaid_doc).unwrap();
+    fs::write(temp.path().join("other.md"), "# Other\n\nPlain note.\n").unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(temp.path()).unwrap();
+    {
+        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel
+            .set_plugin_enabled(plugin_ids::CODE_HIGHLIGHTING, true);
+        assert!(w.settings_panel.save());
+    }
+    let mut rt = boot(state, (1280.0, 800.0));
+
+    // 1. Open diagram.md, record zoom state, split right, record independent zoom in pane2.
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "diagram.md", false, tx)
+            .unwrap();
+    });
+    let doc_id = rt.state.active_document().unwrap();
+    let pane1_slot = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+    let pane1_id = rt.state.windows[MAIN_WINDOW_KEY]
+        .pane_id_for_slot(Some(pane1_slot), doc_id)
+        .unwrap();
+    let offset = mermaid_doc.find("```mermaid").unwrap();
+
+    rt.update(|s, tx| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .mermaid_zoom
+            .get_mut_for(doc_id, pane1_id, offset)
+            .zoom_by(rune_kit::zoom_pan::ZOOM_STEP, tx);
+    });
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.mermaid_zoom.len(), 1);
+
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::SplitRight,
+            tx,
+        );
+    });
+    let pane2_slot = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+    let pane2_id = rt.state.windows[MAIN_WINDOW_KEY]
+        .pane_id_for_slot(Some(pane2_slot), doc_id)
+        .unwrap();
+    assert_ne!(pane1_id, pane2_id);
+    rt.update(|s, tx| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .mermaid_zoom
+            .get_mut_for(doc_id, pane2_id, offset)
+            .zoom_by(rune_kit::zoom_pan::ZOOM_STEP, tx);
+    });
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.mermaid_zoom.len(), 2);
+
+    // 2. Closing pane2 detaches only pane2_id and keeps pane1_id's zoom intact!
+    rt.update(|s, tx| {
+        crate::workbench_host::close_split_pane_guarded(s, MAIN_WINDOW_KEY, pane2_slot, tx);
+    });
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.mermaid_zoom.len(), 1);
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .mermaid_zoom
+            .get(&crate::rich_islands::MermaidZoomMap::diagram_key(
+                doc_id, pane1_id, offset
+            ))
+            .is_some()
+    );
+
+    // 3. Editing above the Mermaid diagram shifts its offset and prunes the unreachable entry!
+    rt.state.insert_text("prefix\n");
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.mermaid_zoom.len(),
+        0,
+        "editing that shifts diagram offset must prune unreachable zoom state"
+    );
+    // Force-close the now-dirty document so step 4 exercises clean close/reopen cycles.
+    {
+        use crate::state::WindowHost as _;
+        rt.state.route(MAIN_WINDOW_KEY, |w| {
+            let _ = w.force_close(doc_id);
+        });
+    }
+
+    // 4. Close and reopen repeatedly: zero unreachable zoom entries accumulate!
+    for _ in 0..4 {
+        rt.update(|s, tx| {
+            crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "diagram.md", false, tx)
+                .unwrap();
+        });
+        let id = rt.state.active_document().unwrap();
+        let pid = rt.state.windows[MAIN_WINDOW_KEY]
+            .active_pane_id(id)
+            .unwrap();
+        rt.update(|s, tx| {
+            s.windows
+                .get_mut(MAIN_WINDOW_KEY)
+                .unwrap()
+                .sub
+                .mermaid_zoom
+                .get_mut_for(id, pid, offset)
+                .zoom_by(rune_kit::zoom_pan::ZOOM_STEP, tx);
+        });
+        assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.mermaid_zoom.len(), 1);
+        let slot = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+        rt.update(|s, _| {
+            crate::workbench_host::close_pane_tab(
+                s,
+                MAIN_WINDOW_KEY,
+                slot,
+                &crate::dock::PaneTab::Document(id),
+            );
+        });
+        assert_eq!(
+            rt.state.windows[MAIN_WINDOW_KEY].sub.mermaid_zoom.len(),
+            0,
+            "closing document must remove its Mermaid zoom entries"
+        );
+    }
+
+    // 5. Preview tab replacement cleans up the evicted document's zoom entry.
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "diagram.md", true, tx)
+            .unwrap();
+    });
+    let prev_id = rt.state.active_document().unwrap();
+    let prev_pid = rt.state.windows[MAIN_WINDOW_KEY]
+        .active_pane_id(prev_id)
+        .unwrap();
+    rt.update(|s, tx| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .mermaid_zoom
+            .get_mut_for(prev_id, prev_pid, offset)
+            .zoom_by(rune_kit::zoom_pan::ZOOM_STEP, tx);
+    });
+    assert_eq!(rt.state.windows[MAIN_WINDOW_KEY].sub.mermaid_zoom.len(), 1);
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "other.md", true, tx)
+            .unwrap();
+    });
+    assert_eq!(
+        rt.state.windows[MAIN_WINDOW_KEY].sub.mermaid_zoom.len(),
+        0,
+        "replacing a preview tab must clean up evicted document zoom state"
+    );
+}
+
+#[cfg(feature = "syntax-highlighting")]
+#[test]
+fn highlight_owner_cancellation_in_workbench_split_rapid_edits_and_plugin_toggle() {
+    let temp = TempDir::new().unwrap();
+    fs::write(
+        temp.path().join("doc_a.md"),
+        "# A\n\n```rust\n// 中文 😀\r\nfn alpha() -> i32 { 1 }\r\n```\n",
+    )
+    .unwrap();
+    fs::write(
+        temp.path().join("doc_b.md"),
+        "# B\n\n```rust\nfn beta() -> i32 { 2 }\n```\n",
+    )
+    .unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(temp.path()).unwrap();
+    {
+        let w = state.windows.get_mut(MAIN_WINDOW_KEY).unwrap();
+        w.settings_panel
+            .set_plugin_enabled(plugin_ids::CODE_HIGHLIGHTING, true);
+        assert!(w.settings_panel.save());
+    }
+    let mut rt = boot(state, (1280.0, 800.0));
+
+    // Open doc_a in Pane 1 and doc_b in Pane 2 side by side.
+    rt.update(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "doc_a.md", false, tx)
+            .unwrap();
+    });
+    let doc_a = rt.state.active_document().unwrap();
+    rt.update(|s, tx| {
+        crate::workbench_host::dispatch_command_effect(
+            s,
+            MAIN_WINDOW_KEY,
+            crate::commands::CommandEffect::SplitRight,
+            tx,
+        );
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "doc_b.md", false, tx)
+            .unwrap();
+    });
+    let doc_b = rt.state.active_document().unwrap();
+    assert_ne!(doc_a, doc_b);
+
+    // Render frame so both docs schedule highlight jobs; then rapidly edit INSIDE doc_a's
+    // Rust fence (without touching doc_b) so each revision changes the code body.
+    rt.frame(1.0 / 60.0);
+    let pane1 = rt.state.windows[MAIN_WINDOW_KEY].sub.dock.pane_order()[0];
+    rt.update(|s, tx| {
+        crate::workbench_host::activate_pane_tab(
+            s,
+            MAIN_WINDOW_KEY,
+            pane1,
+            &crate::dock::PaneTab::Document(doc_a),
+            tx,
+        );
+    });
+    let fence_pos = rt
+        .state
+        .document_text(doc_a)
+        .unwrap()
+        .find("fn alpha")
+        .unwrap();
+    let fence_off = pica_buffer::BufferOffset::new(fence_pos);
+    {
+        use crate::state::WindowHost as _;
+        rt.state.route(MAIN_WINDOW_KEY, |w| {
+            w.select_buffer_range(fence_off..fence_off, false);
+        });
+    }
+    for i in 0..8 {
+        rt.update(|s, _| {
+            s.insert_text(&format!("// edit_{i} "));
+        });
+        rt.frame(1.0 / 60.0);
+    }
+
+    // Settle highlight store and verify both final doc_a and untouched doc_b are Ready.
+    let settle_start = std::time::Instant::now();
+    while !rt.state.app.islands.highlight.is_settled() {
+        let _ = rt.state.app.islands.highlight.poll();
+        assert!(settle_start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let _ = rt.state.app.islands.highlight.poll();
+    assert!(
+        rt.state.app.islands.highlight.stats().ready >= 2,
+        "both edited doc_a and sibling doc_b must have Ready highlight cache entries, stats={:?}",
+        rt.state.app.islands.highlight.stats()
+    );
+
+    // Toggling code_highlighting plugin off clears highlight cache cleanly.
+    let transition = crate::plugins::PluginTransition {
+        disabled: vec![crate::plugins::ids::CODE_HIGHLIGHTING],
+        clear_syntax_cache: true,
+        ..Default::default()
+    };
+    rt.state.app.islands.apply_plugin_transition(&transition);
+    assert_eq!(rt.state.app.islands.highlight.stats().ready, 0);
+    assert_eq!(rt.state.app.islands.highlight.stats().pending, 0);
 }
