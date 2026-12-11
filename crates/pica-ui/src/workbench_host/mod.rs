@@ -464,6 +464,15 @@ pub(crate) struct PendingTabRestore {
     pub(crate) user_nav_gen: u64,
 }
 
+/// Saved scroll anchor for a document tab so switching tabs and returning
+/// restores the exact viewport position without bounce (`Tx::read_anchor` +
+/// `Tx::scroll_key_to`), falling back to `fallback_y` for short non-virtualized docs.
+#[derive(Clone, Debug)]
+pub(crate) struct SavedDocScroll {
+    pub virtual_anchor: Option<(String, f32)>,
+    pub fallback_y: f32,
+}
+
 /// Per-window full-parity workbench subsystems owned inside [`crate::state::WindowState`].
 pub(crate) struct WindowSubsystems {
     /// Active Activity Bar sidebar tab.
@@ -604,6 +613,12 @@ pub(crate) struct WindowSubsystems {
     pub(crate) last_visible_row_start: usize,
     /// Last observed mounted visible virtual row range (used by pointer gap-snapping).
     pub(crate) last_visible_row_range: Option<std::ops::Range<usize>>,
+    /// Saved per-(pane, document) scroll anchors captured via `Tx::read_anchor`
+    /// right before switching away from a document tab.
+    pub(crate) saved_doc_scroll_anchors: std::collections::HashMap<
+        (crate::dock::PaneSlotId, pica_workspace::DocumentId),
+        SavedDocScroll,
+    >,
     /// Last Rune clock timestamp when a periodic mid-scroll math batch committed.
     pub(crate) last_scroll_commit_at: f64,
     /// Whether deferred post-first-frame startup (`on_app_ready`) has already run.
@@ -859,6 +874,7 @@ impl WindowSubsystems {
             last_math_prefetch: None,
             last_visible_row_start: 0,
             last_visible_row_range: None,
+            saved_doc_scroll_anchors: std::collections::HashMap::new(),
             last_scroll_commit_at: 0.0,
             startup_ready_done: isolated,
             staged_open: StagedOpenHost::new(),

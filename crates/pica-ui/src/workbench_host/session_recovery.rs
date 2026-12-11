@@ -231,6 +231,91 @@ pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowSta
     }
 }
 
+/// Captures the outgoing document's exact virtual scroll anchor via Rune's
+/// `Tx::read_anchor` (plus fallback `scroll_y` for non-virtualized docs)
+/// right before a tab switch unmounts it.
+pub(crate) fn capture_outgoing_doc_scroll(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    outgoing_doc: DocumentId,
+    tx: &mut Tx,
+) {
+    let (is_focused_slot, fallback_y) = {
+        let Some(window) = state.windows.get_mut(window_key) else {
+            return;
+        };
+        let is_focused = window.sub.dock.active_pane == slot;
+        let fallback_y = window
+            .sub
+            .dock
+            .panes
+            .get(&slot)
+            .map_or_else(|| window.editor_scroll_y.get(), |p| p.scroll_y.get());
+        window
+            .sub
+            .saved_doc_scroll_anchors
+            .entry((slot, outgoing_doc))
+            .and_modify(|s| s.fallback_y = fallback_y)
+            .or_insert(SavedDocScroll {
+                virtual_anchor: None,
+                fallback_y,
+            });
+        (is_focused, fallback_y)
+    };
+    let list_key = if is_focused_slot {
+        "document-virtual-blocks".to_owned()
+    } else {
+        format!("pane-{}-document-virtual-blocks", slot.0)
+    };
+    let wkey_cb = window_key.to_owned();
+    tx.read_anchor(list_key, move |s: &mut WorkbenchState, anchor, tx| {
+        if let Some(w) = s.windows.get_mut(&wkey_cb) {
+            w.sub.saved_doc_scroll_anchors.insert(
+                (slot, outgoing_doc),
+                SavedDocScroll {
+                    virtual_anchor: anchor,
+                    fallback_y,
+                },
+            );
+        }
+        tx.live_only();
+    });
+}
+
+/// Restores the incoming document's saved scroll anchor via `Tx::scroll_key_to`
+/// (exact pixel round-trip for virtualized docs) or `Tx::scroll_to_instant`.
+pub(crate) fn restore_incoming_doc_scroll(
+    state: &WorkbenchState,
+    window_key: &str,
+    slot: crate::dock::PaneSlotId,
+    incoming_doc: DocumentId,
+    tx: &mut Tx,
+) {
+    let Some(window) = state.windows.get(window_key) else {
+        return;
+    };
+    let is_focused = window.sub.dock.active_pane == slot;
+    let scroll_key = if is_focused {
+        "document-scroll".to_owned()
+    } else {
+        format!("pane-{}-document-scroll", slot.0)
+    };
+    if let Some(saved) = window
+        .sub
+        .saved_doc_scroll_anchors
+        .get(&(slot, incoming_doc))
+    {
+        if let Some((ref row_key, rel_offset)) = saved.virtual_anchor {
+            tx.scroll_key_to(row_key.clone(), rel_offset);
+        } else {
+            tx.scroll_to_instant(scroll_key, 0.0, saved.fallback_y.max(0.0));
+        }
+    } else {
+        tx.scroll_to_instant(scroll_key, 0.0, 0.0);
+    }
+}
+
 /// Activates a specific `PaneTab` inside `slot` and focuses that split pane.
 pub(crate) fn activate_pane_tab(
     state: &mut WorkbenchState,
@@ -239,6 +324,24 @@ pub(crate) fn activate_pane_tab(
     tab: &PaneTab,
     tx: &mut Tx,
 ) {
+    let outgoing_doc = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.sub.dock.panes.get(&slot))
+        .and_then(|p| p.active_tab())
+        .and_then(|t| match t {
+            PaneTab::Document(id) => Some(*id),
+            _ => None,
+        });
+    let incoming_doc = match tab {
+        PaneTab::Document(id) => Some(*id),
+        _ => None,
+    };
+    if let Some(out_id) = outgoing_doc
+        && incoming_doc != Some(out_id)
+    {
+        capture_outgoing_doc_scroll(state, window_key, slot, out_id, tx);
+    }
     if let Some(window) = state.windows.get_mut(window_key) {
         window.sub.restore_nav_gen = window.sub.restore_nav_gen.wrapping_add(1);
         window.sub.dock.active_pane = slot;
@@ -255,6 +358,11 @@ pub(crate) fn activate_pane_tab(
             .settings_panel
             .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
         window.sub.sync_visibility(&mut state.workspace);
+    }
+    if let Some(in_id) = incoming_doc
+        && outgoing_doc != Some(in_id)
+    {
+        restore_incoming_doc_scroll(state, window_key, slot, in_id, tx);
     }
     if matches!(tab, PaneTab::Document(_)) {
         tx.focus(crate::view::EDITOR_KEY, false);

@@ -586,3 +586,130 @@ function check(m: Metrics): boolean {
         rune::memo::region_warnings()
     );
 }
+
+#[test]
+fn issue_497_virtual_height_table_tight_overscan_and_anchor_tab_restore() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("workspace");
+    fs::create_dir(&root).unwrap();
+    let long_a = build_large_40k_markdown();
+    let short_b = "# Second Tab\n\nShort reference note.\n";
+    fs::write(root.join("long_a.md"), &long_a).unwrap();
+    fs::write(root.join("short_b.md"), short_b).unwrap();
+
+    let mut state = WorkbenchState::open_for_tests(&root).unwrap();
+    let id_a = state.open_markdown("long_a.md").unwrap();
+    let id_b = state.open_markdown("short_b.md").unwrap();
+    {
+        use crate::state::WindowHost as _;
+        let _ = state.route(MAIN_WINDOW_KEY, |w| {
+            w.set_projection(ProjectionPolicy::LiveWysiwyg);
+        });
+    }
+    let slot = state.windows[MAIN_WINDOW_KEY].sub.dock.active_pane;
+    let mut rt = crate::window::app(state).headless_runtime((1280.0, 820.0), Env::new(true, 1.0));
+    rt.set_paint_keep_strict(true);
+    rt.frame(0.0);
+
+    // Switch to long_a.md first.
+    rt.update(|s, tx| {
+        crate::workbench_host::activate_pane_tab(
+            s,
+            MAIN_WINDOW_KEY,
+            slot,
+            &crate::dock::PaneTab::Document(id_a),
+            tx,
+        );
+    });
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+
+    // 1. Tight overscan mounts bounded O(viewport) blocks AND records real heights in VirtualHeightTable.
+    let mounted_blocks = rt
+        .elements()
+        .iter()
+        .filter(|e| !e.exiting && e.key.as_deref().is_some_and(|k| k.starts_with("block-")))
+        .count();
+    assert!(
+        mounted_blocks > 0 && mounted_blocks <= 45,
+        "tightened virtual_overscan(0.6, 0.3) should mount <= 45 blocks, got {mounted_blocks}"
+    );
+    let measured_initial = rt.state.windows[MAIN_WINDOW_KEY]
+        .virtual_height_table
+        .borrow()
+        .measured_count(id_a);
+    assert!(
+        measured_initial >= mounted_blocks.min(8),
+        "on_layout_any must populate VirtualHeightTable with zero view rebuilds (measured={measured_initial}, mounted={mounted_blocks})"
+    );
+    assert!(
+        rt.live_only_warnings().is_empty(),
+        "VirtualHeightTable on_layout_any must not emit live_only warnings: {:?}",
+        rt.live_only_warnings()
+    );
+
+    // 2. Scroll down into the middle of long_a.md and capture its scroll position.
+    let (sx, sy) = rt.find("document-scroll").unwrap();
+    for _ in 0..14 {
+        rt.wheel(sx, sy, -300.0);
+        rt.frame(1.0 / 60.0);
+    }
+    for _ in 0..24 {
+        rt.frame(1.0 / 60.0);
+    }
+    let scroll_before_switch = rt.state.windows[MAIN_WINDOW_KEY].editor_scroll_y.get();
+    assert!(
+        scroll_before_switch > 400.0,
+        "expected long_a.md scrolled deep (> 400px), got {scroll_before_switch}"
+    );
+
+    // 3. Switch to short_b.md (captures long_a.md's anchor via Tx::read_anchor) and verify short_b starts at top.
+    rt.update(|s, tx| {
+        crate::workbench_host::activate_pane_tab(
+            s,
+            MAIN_WINDOW_KEY,
+            slot,
+            &crate::dock::PaneTab::Document(id_b),
+            tx,
+        );
+    });
+    for _ in 0..6 {
+        rt.frame(1.0 / 60.0);
+    }
+    let saved_anchor = rt.state.windows[MAIN_WINDOW_KEY]
+        .sub
+        .saved_doc_scroll_anchors
+        .get(&(slot, id_a))
+        .cloned()
+        .expect("switching away from long_a.md must capture SavedDocScroll");
+    assert!(
+        saved_anchor.virtual_anchor.is_some(),
+        "Tx::read_anchor must capture a virtual row anchor for long_a.md: {saved_anchor:?}"
+    );
+    assert!(
+        rt.state.windows[MAIN_WINDOW_KEY].editor_scroll_y.get() < 5.0,
+        "freshly visited short_b.md must start at top"
+    );
+
+    // 4. Switch back to long_a.md and verify Tx::scroll_key_to restores the exact scroll position.
+    rt.update(|s, tx| {
+        crate::workbench_host::activate_pane_tab(
+            s,
+            MAIN_WINDOW_KEY,
+            slot,
+            &crate::dock::PaneTab::Document(id_a),
+            tx,
+        );
+    });
+    for _ in 0..8 {
+        rt.frame(1.0 / 60.0);
+    }
+    let scroll_after_return = rt.state.windows[MAIN_WINDOW_KEY].editor_scroll_y.get();
+    assert!(
+        (scroll_after_return - scroll_before_switch).abs() < 40.0,
+        "returning to long_a.md must restore anchored scroll position without jumping to top (before={scroll_before_switch}, after={scroll_after_return})"
+    );
+    assert_eq!(rt.paint_keep_mismatches(), 0);
+    assert!(rt.live_only_warnings().is_empty());
+}

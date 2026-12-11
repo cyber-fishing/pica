@@ -1524,9 +1524,17 @@ pub(super) fn virtualized_document(
     let est_avail_w = shared_meta.avail_width;
     let est_sheet = shared_meta.sheet;
     let est_width_bucket = (est_avail_w / 16.0).round() as i32;
+    let height_stamp = crate::state::HeightEnvStamp {
+        block_count,
+        width_bucket: est_width_bucket,
+        theme_epoch: shared_meta.theme_epoch,
+        policy,
+    };
+    let height_table_est = std::rc::Rc::clone(&state.window.virtual_height_table);
+    let height_table_row = std::rc::Rc::clone(&state.window.virtual_height_table);
     // Key height estimates on structural block count + layout width/theme rather than
     // every text revision so typing inside one paragraph never recomputes O(N) off-screen
-    // row estimates; visible rows always re-measure their own actual rendered height.
+    // row estimates; visible rows record their measured rendered heights via `on_layout_any`.
     let est_version = (
         id,
         block_count,
@@ -1542,14 +1550,18 @@ pub(super) fn virtualized_document(
             .w_full()
             .growth(rune::GrowthSpec::default())
             .whole_rows()
-            // 1.5-viewport overscan + 0.85-viewport edge threshold balances silky
-            // continuous scrolling with low layout-node footprint on tight typography.
-            .virtual_overscan(1.5, 0.85)
+            // Calibrated with measured `VirtualHeightTable` feedback: 0.6-viewport
+            // overscan + 0.3-viewport edge threshold keeps continuous wheel scrolling
+            // silky while cutting mounted virtual block count roughly in half.
+            .virtual_overscan(0.6, 0.3)
             .virtual_rows_version(rows_version)
             .virtual_row_estimates_version(est_version)
             .virtual_row_estimates(move |s: &WorkbenchState, index: usize| {
                 if index >= block_count {
                     return Some(est_sheet.paragraph.font.line_px() + 12.0);
+                }
+                if let Some(measured) = height_table_est.borrow().get(id, height_stamp, index) {
+                    return Some(measured);
                 }
                 let wv = s.view(Some(&wkey_est))?;
                 let (doc, _, _) = wv.document_and_pane_in_slot(pane_slot, id)?;
@@ -1750,13 +1762,20 @@ pub(super) fn virtualized_document(
                         // pinned to its relative viewport offset.
                         let is_blank_block = doc.syntax().top_level_kind(index)
                             == Some(pica_markdown::SyntaxKind::BlankLines);
-                        let row_wrapper = col().w_full().child(render_semantic_block(
-                            &ctx,
-                            &block,
-                            prev_buf_end,
-                            &mut dummy_caret,
-                            None,
-                        ));
+                        let tbl = std::rc::Rc::clone(&height_table_row);
+                        let row_wrapper = col()
+                            .w_full()
+                            .on_layout_any(move |rect, tx| {
+                                tbl.borrow_mut().record(id, height_stamp, index, rect[3]);
+                                tx.live_only();
+                            })
+                            .child(render_semantic_block(
+                                &ctx,
+                                &block,
+                                prev_buf_end,
+                                &mut dummy_caret,
+                                None,
+                            ));
                         if is_blank_block {
                             row_wrapper.no_scroll_anchor()
                         } else {

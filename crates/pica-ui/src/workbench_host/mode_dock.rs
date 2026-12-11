@@ -910,6 +910,8 @@ pub(super) fn close_document_in_slot(
                 window.snapshot_cache.borrow_mut().remove(&pid);
                 window.sub.mermaid_zoom.remove_pane(doc_id, pid);
             }
+            window.sub.saved_doc_scroll_anchors.remove(&(slot, doc_id));
+            window.virtual_height_table.borrow_mut().remove_doc(doc_id);
             if let Some(path) = path {
                 window.sub.dock.closed.push(crate::dock::ClosedTab {
                     pane: slot,
@@ -998,7 +1000,20 @@ pub(crate) fn activate_pane_digit(
     digit: u8,
     tx: &mut Tx,
 ) {
+    let before = state.windows.get(window_key).map(|w| {
+        let slot = w.sub.dock.active_pane;
+        let doc = w.sub.dock.active_tab().and_then(|t| match t {
+            PaneTab::Document(id) => Some(*id),
+            _ => None,
+        });
+        (slot, doc)
+    });
     let mut is_doc = false;
+    let mut switched: Option<(
+        crate::dock::PaneSlotId,
+        Option<DocumentId>,
+        Option<DocumentId>,
+    )> = None;
     if let Some(window) = state.windows.get_mut(window_key) {
         let activated = window
             .sub
@@ -1009,6 +1024,25 @@ pub(crate) fn activate_pane_digit(
             sync_active_surface_from_dock(window);
             window.sub.sync_visibility(&mut state.workspace);
             is_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
+            if let Some((slot, out_doc)) = before {
+                let in_doc = window.sub.dock.active_tab().and_then(|t| match t {
+                    PaneTab::Document(id) => Some(*id),
+                    _ => None,
+                });
+                switched = Some((slot, out_doc, in_doc));
+            }
+        }
+    }
+    if let Some((slot, out_doc, in_doc)) = switched {
+        if let Some(out_id) = out_doc
+            && in_doc != Some(out_id)
+        {
+            capture_outgoing_doc_scroll(state, window_key, slot, out_id, tx);
+        }
+        if let Some(in_id) = in_doc
+            && out_doc != Some(in_id)
+        {
+            restore_incoming_doc_scroll(state, window_key, slot, in_id, tx);
         }
     }
     if is_doc {
@@ -1023,7 +1057,20 @@ pub(crate) fn cycle_active_pane_tab(
     delta: isize,
     tx: &mut Tx,
 ) {
+    let before = state.windows.get(window_key).map(|w| {
+        let slot = w.sub.dock.active_pane;
+        let doc = w.sub.dock.active_tab().and_then(|t| match t {
+            PaneTab::Document(id) => Some(*id),
+            _ => None,
+        });
+        (slot, doc)
+    });
     let mut is_doc = false;
+    let mut switched: Option<(
+        crate::dock::PaneSlotId,
+        Option<DocumentId>,
+        Option<DocumentId>,
+    )> = None;
     if let Some(window) = state.windows.get_mut(window_key)
         && let Some(pane) = window.sub.dock.active_mut()
         && pane.cycle_tab(delta).is_some()
@@ -1034,6 +1081,25 @@ pub(crate) fn cycle_active_pane_tab(
             .persist_layout(window.sub.sidebar_width, window.sub.sidebar_collapsed);
         window.sub.sync_visibility(&mut state.workspace);
         is_doc = matches!(window.sub.active_surface, ActiveSurface::Document);
+        if let Some((slot, out_doc)) = before {
+            let in_doc = window.sub.dock.active_tab().and_then(|t| match t {
+                PaneTab::Document(id) => Some(*id),
+                _ => None,
+            });
+            switched = Some((slot, out_doc, in_doc));
+        }
+    }
+    if let Some((slot, out_doc, in_doc)) = switched {
+        if let Some(out_id) = out_doc
+            && in_doc != Some(out_id)
+        {
+            capture_outgoing_doc_scroll(state, window_key, slot, out_id, tx);
+        }
+        if let Some(in_id) = in_doc
+            && out_doc != Some(in_id)
+        {
+            restore_incoming_doc_scroll(state, window_key, slot, in_id, tx);
+        }
     }
     if is_doc {
         tx.focus(crate::view::EDITOR_KEY, false);
