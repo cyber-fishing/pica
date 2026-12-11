@@ -8,7 +8,7 @@ use pica_markdown::DiagnosticSet;
 use pica_workspace::{WorkspaceDiagnosticFile, WorkspaceDiagnosticReport, WorkspacePath};
 use serde_json::{Map, Value, json};
 
-use super::{Tool, ToolContext, ToolKind, object_schema};
+use super::{Tool, ToolContext, ToolKind};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::gate::DocGate;
 use crate::sections::line_of;
@@ -18,21 +18,6 @@ pub(super) struct WorkspaceDiagnostics;
 impl Tool for WorkspaceDiagnostics {
     fn name(&self) -> &'static str {
         "workspace_diagnostics"
-    }
-
-    fn description(&self) -> &'static str {
-        "Scan every listed Markdown file with the same structural, semantic, embedded-language, \
-         resource and configured lint diagnostics as the editor. Open documents use unsaved \
-         in-memory text; other files are read from disk. Returns only files with diagnostics, \
-         exact UTF-8 spans, 1-based lines, all QuickFixes, an opaque revision per file and whether \
-         workspace_apply_safe_fixes can repair it. Read/decode failures and sources changed during \
-         a Live scan are reported separately. Use doc_apply_quickfix for one alternative, \
-         workspace_apply_safe_fixes for stable repairs, and doc_apply_edits or structural tools \
-         for findings without a safe structured fix."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(json!({}), &[])
     }
 
     fn kind(&self) -> ToolKind {

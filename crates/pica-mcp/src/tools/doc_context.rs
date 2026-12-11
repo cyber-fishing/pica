@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::doc_read_multimodal::{
     block_kind_label, extract_images_in_range, extract_multimodal_document, heading_chain_at,
 };
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::sections::{Section, locate, range_json, sections};
 
@@ -35,45 +35,6 @@ struct Args {
 impl Tool for DocContext {
     fn name(&self) -> &'static str {
         "doc_context"
-    }
-
-    fn description(&self) -> &'static str {
-        "Return the active section, surrounding context (adjacent sections and nearby blocks), \
-         and referenced local images in exact CST document reading order. When `path` is omitted \
-         in live mode, targets the desktop editor's currently active document and caret line."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "path": {
-                    "type": "string",
-                    "description": "Workspace-relative Markdown path (optional when live desktop has an active document)."
-                },
-                "section_slug": {
-                    "type": "string",
-                    "description": "Heading slug from doc_outline (mutually exclusive with line)."
-                },
-                "line": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "1-based line number to resolve the enclosing section (mutually exclusive with section_slug)."
-                },
-                "window": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": MAX_WINDOW_BLOCKS,
-                    "default": DEFAULT_WINDOW_BLOCKS,
-                    "description": "Number of top-level blocks to include immediately before and after the active section."
-                },
-                "embed_images": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Base64-encode local in-workspace images inside multimodal segments."
-                },
-            }),
-            &[],
-        )
     }
 
     fn kind(&self) -> ToolKind {

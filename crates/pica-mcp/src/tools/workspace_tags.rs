@@ -10,7 +10,7 @@ use pica_workspace::{WorkspacePath, WorkspaceSession};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::ToolError;
 
 pub(super) struct WorkspaceTags;
@@ -55,29 +55,6 @@ pub(crate) struct WorkspaceTagReport {
 impl Tool for WorkspaceTags {
     fn name(&self) -> &'static str {
         "workspace_tags"
-    }
-
-    fn description(&self) -> &'static str {
-        "Scan every Markdown document in the workspace using Pica's lossless CST (frontmatter \
-         tags plus inline #tags, never matching inside code/math/links/HTML) and return existing \
-         tags ordered by frequency so AI writers reuse canonical workspace tags."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "description": "Optional maximum number of tags to return."
-                },
-                "prefix": {
-                    "type": "string",
-                    "description": "Optional case-insensitive prefix filter (e.g. 'area/')."
-                },
-            }),
-            &[],
-        )
     }
 
     fn kind(&self) -> ToolKind {

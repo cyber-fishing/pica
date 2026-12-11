@@ -6,7 +6,7 @@ mod common;
 
 use common::{Fixture, fixture};
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
-use pica_mcp::{LiveMessage, WriteMode};
+use pica_mcp::WriteMode;
 use serde_json::{Value, json};
 
 const FENCE: &str = "# 标题\r\n\r\n```rust\r\nlet x = 1;\r\n";
@@ -193,109 +193,4 @@ fn workspace_scan_and_batch_fix_never_reach_unlisted_documents() {
     }
     assert_eq!(f.read("ignored.md"), FENCE.as_bytes());
     assert_eq!(f.read(".hidden/private.md"), FENCE.as_bytes());
-}
-
-#[test]
-fn live_background_scan_marks_a_foreground_change_stale() {
-    let mut f = fixture(
-        WriteMode::AutoApply,
-        &[("a.md", FENCE.as_bytes()), ("clean.md", b"# clean\n")],
-    );
-    f.text("a.md");
-    f.text("clean.md");
-    f.server.enable_live();
-    let initialize = json!({
-        "jsonrpc": "2.0",
-        "id": 98,
-        "method": "initialize",
-        "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "live-test" } },
-    })
-    .to_string();
-    let initialized = f.server.handle_live_message(7, &initialize).unwrap();
-    assert!(initialized.contains("protocolVersion"), "{initialized}");
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 99,
-        "method": "tools/call",
-        "params": { "name": "workspace_diagnostics", "arguments": {} },
-    })
-    .to_string();
-    let prepared = f.server.handle_live_message_deferred(7, &request);
-    let LiveMessage::Diagnostics(scan) = prepared else {
-        panic!("workspace diagnostics must leave the foreground for its scan");
-    };
-    let report = scan.run();
-    insert(&mut f, "a.md", FENCE.len(), "changed while scanning\r\n");
-    insert(&mut f, "clean.md", "# clean\n".len(), "\n```\nnow broken\n");
-    let response = f.server.complete_live_diagnostics(report);
-    let response: Value = serde_json::from_str(&response).unwrap();
-    let content = &response["result"]["structuredContent"];
-    assert_eq!(response["result"]["isError"], false, "{response}");
-    assert!(content["files"].as_array().unwrap().is_empty(), "{content}");
-    assert_eq!(content["stale"][0]["path"], "a.md");
-    assert_eq!(content["stale"][0]["code"], "REVISION_CONFLICT");
-    assert!(content["stale"][0]["current_revision"].is_u64());
-    assert_eq!(content["stale"][1]["path"], "clean.md");
-    assert!(content["stale"][1]["current_revision"].is_u64());
-    assert_eq!(content["complete"], false);
-}
-
-#[test]
-fn live_batch_fix_keeps_committed_files_when_stopped_between_files() {
-    use pica_mcp::{LiveAgent, LiveMessage};
-    use pica_workspace::ScanCancel;
-
-    let mut f = fixture(
-        WriteMode::AutoApply,
-        &[("a.md", FENCE.as_bytes()), ("b.md", FENCE.as_bytes())],
-    );
-    let files = requested(&scan(&mut f));
-    f.server.enable_live();
-    f.server
-        .handle_live_message(
-            8,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": { "protocolVersion": "2025-06-18" },
-            })
-            .to_string(),
-        )
-        .unwrap();
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": { "name": "workspace_apply_safe_fixes", "arguments": { "files": files } },
-    });
-    let LiveMessage::Fixes(mut batch) = f
-        .server
-        .handle_live_message_deferred(8, &request.to_string())
-    else {
-        panic!("Live batch fixes must diagnose on a worker");
-    };
-    let cancel = ScanCancel::new();
-    let file = f
-        .server
-        .capture_live_fix(batch.next_file().unwrap())
-        .unwrap();
-    let prepared = file.run(&cancel).unwrap();
-    let result = f
-        .server
-        .complete_live_fix(8, &LiveAgent::Anonymous, prepared);
-    batch.report(result);
-    cancel.cancel();
-    let uncommitted = f
-        .server
-        .capture_live_fix(batch.next_file().unwrap())
-        .unwrap();
-    assert!(uncommitted.run(&cancel).is_none());
-    let response: Value = serde_json::from_str(&batch.complete(true)).unwrap();
-    let result = &response["result"]["structuredContent"];
-    assert_eq!(result["files"].as_array().unwrap().len(), 1);
-    assert_eq!(result["files"][0]["status"], "applied");
-    assert_eq!(result["cancelled"], true);
-    assert_eq!(f.read("a.md"), format!("{FENCE}```\r\n").as_bytes());
-    assert_eq!(f.read("b.md"), FENCE.as_bytes());
 }

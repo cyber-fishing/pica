@@ -4,7 +4,7 @@ use pica_workspace::EntryKind;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::ToolError;
 
 pub(super) struct WorkspaceList;
@@ -18,18 +18,6 @@ struct Args {
 impl Tool for WorkspaceList {
     fn name(&self) -> &'static str {
         "workspace_list"
-    }
-
-    fn description(&self) -> &'static str {
-        "List the immediate children of a workspace directory (the root by default): \
-         directories first, then files."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({ "dir": { "type": "string", "description": "Workspace-relative directory." } }),
-            &[],
-        )
     }
 
     fn kind(&self) -> ToolKind {

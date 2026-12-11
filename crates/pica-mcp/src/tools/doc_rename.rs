@@ -1,9 +1,9 @@
 //! `doc_rename`: move a Markdown file.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use pica_workspace::{RenameReferences, WorkspacePath};
 
 use crate::error::{ErrorCode, ToolError, ToolFailure};
@@ -30,26 +30,6 @@ const fn default_update_links() -> bool {
 impl Tool for DocRename {
     fn name(&self) -> &'static str {
         "doc_rename"
-    }
-
-    fn description(&self) -> &'static str {
-        "Rename or move a Markdown document. By default, also plan exact CST destination updates \
-         for every incoming and moved-document outgoing link. The proposal includes every affected \
-         path and edit. Pass update_links=false to move only the directory entry. If some visible \
-         Markdown files cannot be read, the plan is incomplete and refused unless \
-         allow_incomplete=true."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "from_path": { "type": "string" },
-                "to_path": { "type": "string" },
-                "update_links": { "type": "boolean", "default": true },
-                "allow_incomplete": { "type": "boolean", "default": false },
-            }),
-            &["from_path", "to_path"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

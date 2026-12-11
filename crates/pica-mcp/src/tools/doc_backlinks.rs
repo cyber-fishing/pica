@@ -1,9 +1,9 @@
 //! `doc_backlinks`: the local incoming and outgoing link graph.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::ToolError;
 use crate::views::backlinks_value;
 
@@ -22,15 +22,6 @@ pub(crate) fn parse_path(args: Value) -> Result<String, ToolError> {
 impl Tool for DocBacklinks {
     fn name(&self) -> &'static str {
         "doc_backlinks"
-    }
-
-    fn description(&self) -> &'static str {
-        "List incoming and outgoing workspace-local Markdown links and reference definitions, \
-         including exact byte spans and valid/missing/invalid status, from one immutable index."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(json!({ "path": { "type": "string" } }), &["path"])
     }
 
     fn kind(&self) -> ToolKind {

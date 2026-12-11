@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::workspace_tags::{collect_workspace_tags, extract_document_tags};
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::ToolError;
 
 const DEFAULT_MAX_TAGS: usize = 6;
@@ -30,28 +30,6 @@ struct Args {
 impl Tool for DocMetadataSuggest {
     fn name(&self) -> &'static str {
         "doc_metadata_suggest"
-    }
-
-    fn description(&self) -> &'static str {
-        "Inspect a Markdown document's lossless CST and existing workspace tag taxonomy to \
-         suggest canonical frontmatter fields (`title`, `summary`, `slug`, `tags`) and a \
-         ready-to-apply `suggested_patch` reusing existing workspace tags."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "path": { "type": "string", "description": "Workspace-relative Markdown path." },
-                "max_tags": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": 32,
-                    "default": DEFAULT_MAX_TAGS,
-                    "description": "Maximum number of suggested tags."
-                },
-            }),
-            &["path"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

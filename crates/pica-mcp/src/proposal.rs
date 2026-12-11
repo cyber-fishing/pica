@@ -589,10 +589,6 @@ impl ProposalStore {
         self.history.recent_decisions(count)
     }
 
-    pub(crate) fn records(&self) -> impl Iterator<Item = &ProposalRecord> {
-        self.history.iter()
-    }
-
     /// What is remembered about a proposal, pending or already resolved.
     pub(crate) fn record(&self, id: ProposalId) -> Option<&ProposalRecord> {
         self.history.get(id)

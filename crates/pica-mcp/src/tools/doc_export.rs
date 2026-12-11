@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::gate::{DocGate, Opened};
 use crate::policy;
@@ -55,37 +55,6 @@ enum ExportThemeArg {
 impl Tool for DocExport {
     fn name(&self) -> &'static str {
         "doc_export"
-    }
-
-    fn description(&self) -> &'static str {
-        "Export the current in-memory Markdown through the shared CST to a sandboxed artifact. \
-         Creating a new non-Markdown output is immediate in every mode. Existing outputs require \
-         overwrite=true; read_only refuses replacement, review_required requests human review, \
-         and auto_apply requires expected_output_fingerprint (64 lowercase SHA-256 hex). Pandoc \
-         receives only JSON AST. Remote images are omitted and local assets are contained."
-    }
-
-    fn input_schema(&self) -> Value {
-        let format_names: Vec<_> = ExportFormat::ALL
-            .iter()
-            .map(|format| format.name())
-            .collect();
-        object_schema(
-            json!({
-                "path": { "type": "string" },
-                "format": { "type": "string", "enum": format_names },
-                "output_path": { "type": "string" },
-                "standalone": { "type": "boolean", "default": true },
-                "theme": { "type": "string", "enum": ["light", "dark"], "default": "light" },
-                "overwrite": { "type": "boolean", "default": false },
-                "expected_output_fingerprint": {
-                    "type": "string",
-                    "pattern": "^[0-9a-f]{64}$",
-                    "description": "SHA-256 of the exact existing output bytes; required for auto_apply overwrite"
-                }
-            }),
-            &["path", "format", "output_path"],
-        )
     }
 
     fn kind(&self) -> ToolKind {
@@ -348,10 +317,6 @@ impl PreparedArtifact {
             ));
         }
         self.publish(gate)
-    }
-
-    pub(crate) fn overwrites(&self) -> bool {
-        self.action.expected_output_fingerprint.is_some()
     }
 
     pub(crate) fn publish(self, gate: &mut DocGate<'_>) -> Result<ProposalOutcome, ToolFailure> {

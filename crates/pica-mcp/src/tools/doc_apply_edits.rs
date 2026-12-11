@@ -1,9 +1,9 @@
 //! `doc_apply_edits`: several replacements as one atomic transaction.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::convert::{self, EditArg};
 use crate::error::ToolError;
 use crate::policy;
@@ -22,65 +22,6 @@ struct Args {
 impl Tool for DocApplyEdits {
     fn name(&self) -> &'static str {
         "doc_apply_edits"
-    }
-
-    fn description(&self) -> &'static str {
-        "Replace ranges of a document as one atomic, undoable transaction. Edits are in the \
-         coordinates of the text at expected_revision (from doc_read), may be given in any \
-         order and must not overlap. A range is either {start, end} UTF-8 byte offsets or \
-         {start: {line, column}, end: {line, column}} with a 1-based line and a 0-based UTF-8 \
-         byte column. Fails with REVISION_CONFLICT if the document changed."
-    }
-
-    fn input_schema(&self) -> Value {
-        let point = json!({
-            "type": "object",
-            "properties": {
-                "line": { "type": "integer", "minimum": 1 },
-                "column": { "type": "integer", "minimum": 0 },
-            },
-            "required": ["line", "column"],
-            "additionalProperties": false,
-        });
-        let range = json!({
-            "oneOf": [
-                {
-                    "type": "object",
-                    "properties": {
-                        "start": { "type": "integer", "minimum": 0 },
-                        "end": { "type": "integer", "minimum": 0 },
-                    },
-                    "required": ["start", "end"],
-                    "additionalProperties": false,
-                },
-                {
-                    "type": "object",
-                    "properties": { "start": point, "end": point },
-                    "required": ["start", "end"],
-                    "additionalProperties": false,
-                },
-            ],
-        });
-        object_schema(
-            json!({
-                "path": { "type": "string", "description": "Workspace-relative document path." },
-                "expected_revision": { "type": "integer", "minimum": 0 },
-                "edits": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "range": range,
-                            "replacement": { "type": "string" },
-                        },
-                        "required": ["range", "replacement"],
-                        "additionalProperties": false,
-                    },
-                },
-            }),
-            &["path", "expected_revision", "edits"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

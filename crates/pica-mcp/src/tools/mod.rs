@@ -2,7 +2,7 @@
 //! [`registry`]; the dispatcher never changes.
 
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::gate::DocGate;
@@ -11,14 +11,14 @@ use crate::policy;
 use crate::proposal::ProposalStore;
 use crate::server::WriteMode;
 
-/// The most text one `doc_read` page or `pica://doc/` resource returns.
+/// The most text one `doc_read` page returns.
 pub(crate) const MAX_READ_BYTES: usize = 1 << 20;
 
 mod doc_apply_edits;
 mod doc_apply_lint_fixes;
 mod doc_apply_quickfix;
 mod doc_ast;
-pub(crate) mod doc_backlinks;
+mod doc_backlinks;
 mod doc_context;
 mod doc_create;
 mod doc_diagnostics;
@@ -32,13 +32,11 @@ mod doc_metadata_suggest;
 mod doc_outline;
 mod doc_read;
 pub(crate) mod doc_read_multimodal;
-pub(crate) mod doc_rename;
+mod doc_rename;
 mod doc_update_frontmatter;
 mod editor;
-pub(crate) mod proposal_decide;
 mod proposal_get;
-mod proposal_review;
-pub(crate) mod workspace_apply_safe_fixes;
+mod workspace_apply_safe_fixes;
 mod workspace_diagnostics;
 mod workspace_list;
 mod workspace_search;
@@ -54,8 +52,6 @@ pub(crate) enum ToolKind {
     Write,
     /// May create an artifact immediately; overwriting one has its own policy.
     ArtifactWrite,
-    /// Resolves an existing proposal under the Live Reviewer policy.
-    Approval,
 }
 
 /// What a tool may touch while it runs.
@@ -65,8 +61,6 @@ pub(crate) struct ToolContext<'a> {
     pub(crate) mode: WriteMode,
     pub(crate) client: &'a str,
     pub(crate) owner: ProposalOwner,
-    pub(crate) reviewer: bool,
-    pub(crate) review_reads: &'a mut crate::preview::ReviewReads,
     pub(crate) proposals: &'a mut ProposalStore,
     /// Range-only records of transactions this call actually committed.
     pub(crate) agent_changes: &'a mut Vec<crate::AgentChange>,
@@ -81,22 +75,14 @@ pub(crate) struct ToolContext<'a> {
     pub(crate) dry_run: bool,
 }
 
-/// One MCP tool.
+/// One control-plane semantic command.
 pub(crate) trait Tool {
-    /// The tool name clients call.
+    /// The command name clients call.
     fn name(&self) -> &'static str;
-    /// A description for the model.
-    fn description(&self) -> &'static str;
-    /// The JSON Schema of the arguments; see [`object_schema`].
-    fn input_schema(&self) -> Value;
     /// Whether the tool reads or writes.
     fn kind(&self) -> ToolKind;
     /// Whether only a desktop host may advertise and execute this tool.
     fn live_only(&self) -> bool {
-        false
-    }
-    /// Whether the tool is restricted to an authenticated Live Reviewer.
-    fn reviewer_only(&self) -> bool {
         false
     }
     /// Runs the tool. `args` is the raw `arguments` object.
@@ -133,10 +119,6 @@ pub(crate) fn registry() -> Vec<Box<dyn Tool>> {
         Box::new(editor::EditorGetContext),
         Box::new(editor::EditorReveal),
         Box::new(proposal_get::ProposalGet),
-        Box::new(proposal_review::ProposalList),
-        Box::new(proposal_review::ProposalRead),
-        Box::new(proposal_decide::ProposalAccept),
-        Box::new(proposal_decide::ProposalReject),
     ]
 }
 
@@ -169,8 +151,7 @@ pub(crate) fn run(
     outcome
 }
 
-/// Validates the common payload bound before a read job leaves the foreground.
-pub(crate) fn validate_payload(args: &Value, max_payload_bytes: usize) -> Result<(), ToolError> {
+fn validate_payload(args: &Value, max_payload_bytes: usize) -> Result<(), ToolError> {
     let payload = text_bytes(args);
     if payload > max_payload_bytes {
         return Err(ToolFailure::new(
@@ -180,32 +161,6 @@ pub(crate) fn validate_payload(args: &Value, max_payload_bytes: usize) -> Result
         .into());
     }
     Ok(())
-}
-
-/// Parses the search arguments without touching the disk.
-pub(crate) fn prepare_workspace_search(
-    args: Value,
-) -> Result<pica_workspace::SearchQuery, ToolError> {
-    workspace_search::WorkspaceSearch::query(args)
-}
-
-/// Formats the results of the shared workspace search.
-pub(crate) fn workspace_search_result(results: pica_workspace::SearchResults) -> Value {
-    workspace_search::WorkspaceSearch::result(results)
-}
-
-/// Validates the empty diagnostics argument object before a Live disk scan.
-pub(crate) fn prepare_workspace_diagnostics(args: Value) -> Result<(), ToolError> {
-    workspace_diagnostics::validate_args(args)
-}
-
-/// Executes a completed diagnostics scan through the current foreground gate.
-pub(crate) fn publish_workspace_diagnostics(
-    gate: &mut DocGate<'_>,
-    report: pica_workspace::WorkspaceDiagnosticReport,
-    stale: std::collections::BTreeSet<pica_workspace::WorkspacePath>,
-) -> Result<Value, ToolError> {
-    workspace_diagnostics::publish_report(gate, report, &stale)
 }
 
 /// The total size of all strings in `value`: content, replacements, cell
@@ -219,50 +174,15 @@ fn text_bytes(value: &Value) -> usize {
     }
 }
 
-/// The `tools/list` entry of a tool.
-pub(crate) fn describe(tool: &dyn Tool) -> Value {
-    json!({
-        "name": tool.name(),
-        "description": tool.description(),
-        "inputSchema": tool.input_schema(),
-        "annotations": { "readOnlyHint": tool.kind() == ToolKind::Read },
-    })
-}
-
-/// A closed object schema: `properties` and `required`, nothing else allowed.
-pub(crate) fn object_schema(properties: Value, required: &[&str]) -> Value {
-    json!({
-        "type": "object",
-        "properties": properties,
-        "required": required,
-        "additionalProperties": false,
-    })
-}
-
 /// Deserialises a tool's arguments, mapping failure to invalid params.
 pub(crate) fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, ToolError> {
     serde_json::from_value(args).map_err(|error| ToolError::InvalidParams(error.to_string()))
 }
 
-/// Builds the `tools/call` result. `Err` carries the message of arguments
-/// that violate the schema, which is a JSON-RPC error rather than a result.
-pub(crate) fn call_result(outcome: Result<Value, ToolError>) -> Result<Value, String> {
-    let (structured, is_error) = match outcome {
-        Ok(value) => (value, false),
-        Err(ToolError::Failed(failure)) => (failure.to_value(), true),
-        Err(ToolError::InvalidParams(message)) => return Err(message),
-    };
-    let text = serde_json::to_string_pretty(&structured).unwrap_or_else(|_| structured.to_string());
-    Ok(json!({
-        "content": [{ "type": "text", "text": text }],
-        "structuredContent": structured,
-        "isError": is_error,
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use pica_workspace::{WorkspaceConfig, WorkspaceSession};
+    use serde_json::json;
 
     use super::*;
     use crate::cache::DocumentCache;
@@ -307,8 +227,7 @@ mod tests {
                 "table_index": 0, "op": { "type": "insert_row", "at": 1 } }),
             "editor_get_context" => json!({}),
             "editor_reveal" => json!({"path": "a.md"}),
-            "proposal_get" | "proposal_read" => json!({ "proposal_id": 0 }),
-            "proposal_list" => json!({}),
+            "proposal_get" => json!({ "proposal_id": 0 }),
             other => panic!("no valid arguments for tool {other}; add them to valid_args"),
         }
     }
@@ -353,8 +272,6 @@ mod tests {
             mode,
             client: "test",
             owner: ProposalOwner::default(),
-            reviewer: tool.reviewer_only(),
-            review_reads: &mut crate::preview::ReviewReads::default(),
             proposals: &mut parts.proposals,
             agent_changes: &mut Vec::new(),
             max_payload_bytes: 1 << 20,
@@ -366,13 +283,12 @@ mod tests {
     }
 
     #[test]
-    fn artifact_export_is_not_advertised_as_read_only() {
+    fn artifact_export_has_artifact_write_kind() {
         let export = registry()
             .into_iter()
             .find(|tool| tool.name() == "doc_export")
             .expect("doc_export registration");
         assert_eq!(export.kind(), ToolKind::ArtifactWrite);
-        assert_eq!(describe(&*export)["annotations"]["readOnlyHint"], false);
     }
 
     #[test]
@@ -420,7 +336,7 @@ mod tests {
                 &mut parts,
             );
             // No proposal exists here, so a lookup legitimately finds nothing.
-            let expected_miss = matches!(tool.name(), "proposal_get" | "proposal_read")
+            let expected_miss = tool.name() == "proposal_get"
                 && matches!(&outcome, Err(ToolError::Failed(f)) if f.code == ErrorCode::NotFound);
             assert!(
                 outcome.is_ok() || expected_miss,

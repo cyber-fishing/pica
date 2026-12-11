@@ -19,7 +19,7 @@ pub struct Fixture {
     next_id: u64,
 }
 
-/// The reply of a `tools/call`.
+/// The reply of an `execute_command` call.
 pub struct Reply {
     pub is_error: bool,
     pub content: Value,
@@ -88,23 +88,21 @@ impl Fixture {
         value
     }
 
-    /// Calls a tool; panics on a JSON-RPC error.
+    /// Calls a registered command directly through `execute_command`.
     pub fn tool(&mut self, name: &str, arguments: Value) -> Reply {
-        let response = self.rpc(
-            "tools/call",
-            json!({ "name": name, "arguments": arguments }),
-        );
-        let result = response
-            .get("result")
-            .unwrap_or_else(|| panic!("JSON-RPC error: {response}"));
-        let reply = Reply {
-            is_error: result["isError"].as_bool().unwrap(),
-            content: result["structuredContent"].clone(),
-        };
-        let text: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(text, reply.content, "text and structuredContent agree");
-        reply
+        match self
+            .server
+            .execute_command("test-agent", name, arguments, None)
+        {
+            Ok(content) => Reply {
+                is_error: false,
+                content,
+            },
+            Err(failure) => Reply {
+                is_error: true,
+                content: failure.to_value(),
+            },
+        }
     }
 
     /// Calls a tool that must succeed and returns its result.

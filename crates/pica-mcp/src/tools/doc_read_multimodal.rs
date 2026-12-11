@@ -17,7 +17,7 @@ use pica_workspace::WorkspacePath;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::sections::{Section, locate, range_json, sections};
 
@@ -50,39 +50,6 @@ struct LineRange {
 impl Tool for DocReadMultimodal {
     fn name(&self) -> &'static str {
         "doc_read_multimodal"
-    }
-
-    fn description(&self) -> &'static str {
-        "Read a Markdown document (or one section / line range) as strict document-order \
-         multimodal segments (`text`, `image`, `math`, `table`) derived directly from the \
-         lossless CST. Each segment preserves exact byte ranges and enclosing heading \
-         breadcrumbs; local images are inspected within the workspace sandbox (MIME, pixel \
-         dimensions, byte size) and optionally base64-embedded when `embed_images` is true \
-         (capped at 2 MiB per image / 8 MiB total)."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "path": { "type": "string", "description": "Workspace-relative document path." },
-                "line_range": {
-                    "type": "object",
-                    "properties": {
-                        "start": { "type": "integer", "minimum": 1 },
-                        "end": { "type": "integer", "minimum": 1 },
-                    },
-                    "required": ["start", "end"],
-                    "additionalProperties": false,
-                },
-                "section_slug": { "type": "string", "description": "A slug from doc_outline." },
-                "embed_images": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Base64-encode local in-workspace images (up to 2 MiB each / 8 MiB total).",
-                },
-            }),
-            &["path"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

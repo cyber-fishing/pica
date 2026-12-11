@@ -7,7 +7,7 @@ use pica_buffer::{BufferOffset, Rope, TextSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{MAX_READ_BYTES, Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{MAX_READ_BYTES, Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::sections::locate;
 
@@ -32,41 +32,6 @@ struct LineRange {
 impl Tool for DocRead {
     fn name(&self) -> &'static str {
         "doc_read"
-    }
-
-    fn description(&self) -> &'static str {
-        "Read a document's current text with its revision. Pass the revision back as \
-         expected_revision when editing. line_range is 1-based and inclusive; the end is \
-         clamped to the document and a start past the end returns empty text. The returned \
-         byte range is the slice of the document that text covers. Alternatively pass \
-         section_slug (from doc_outline) to read one heading section; it cannot be combined \
-         with line_range, and an unknown slug fails with SECTION_NOT_FOUND. A response carries at \
-         most 1 MiB of text: when `truncated` is true, call again with byte_offset set to \
-         `next_offset` (same line_range or section_slug) to continue."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "path": { "type": "string", "description": "Workspace-relative document path." },
-                "line_range": {
-                    "type": "object",
-                    "properties": {
-                        "start": { "type": "integer", "minimum": 1 },
-                        "end": { "type": "integer", "minimum": 1 },
-                    },
-                    "required": ["start", "end"],
-                    "additionalProperties": false,
-                },
-                "section_slug": { "type": "string", "description": "A slug from doc_outline." },
-                "byte_offset": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "description": "Resume a truncated read here (the previous next_offset).",
-                },
-            }),
-            &["path"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

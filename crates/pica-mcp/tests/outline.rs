@@ -1,4 +1,4 @@
-//! `doc_outline`, `doc_read` by section and the outline resource.
+//! `doc_outline` and `doc_read` by section.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
@@ -123,12 +123,11 @@ fn doc_read_returns_a_section_and_rejects_conflicting_selectors() {
     );
     assert_eq!(last["text"], "## 你好 🙂 World\n\nend\n");
 
-    let both = f.rpc(
-        "tools/call",
-        json!({ "name": "doc_read", "arguments": {
-            "path": "n.md", "section_slug": "mid", "line_range": { "start": 1, "end": 2 } } }),
+    let both = f.fail(
+        "doc_read",
+        json!({ "path": "n.md", "section_slug": "mid", "line_range": { "start": 1, "end": 2 } }),
     );
-    assert_eq!(both["error"]["code"], -32602, "{both}");
+    assert_eq!(both.code(), "INVALID_ARGUMENT");
 
     let unknown = f.fail(
         "doc_read",
@@ -152,54 +151,4 @@ fn unknown_slug_lists_at_most_fifty_slugs() {
         unknown.content["available_slugs"].as_array().unwrap().len(),
         50
     );
-}
-
-fn read_resource(f: &mut common::Fixture, uri: &str) -> Value {
-    f.rpc("resources/read", json!({ "uri": uri }))
-}
-
-#[test]
-fn outline_resource_matches_the_tool_and_is_listed() {
-    let mut f = fixture(WriteMode::ReadOnly, &[("n.md", DOC.as_bytes())]);
-    let templates = f.rpc("resources/templates/list", json!({}));
-    let listed: Vec<&str> = templates["result"]["resourceTemplates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["uriTemplate"].as_str().unwrap())
-        .collect();
-    assert!(listed.contains(&"pica://doc/{path}/outline"), "{listed:?}");
-
-    let tool = f.ok("doc_outline", json!({ "path": "n.md" }));
-    let response = read_resource(&mut f, "pica://doc/n.md/outline");
-    let content = &response["result"]["contents"][0];
-    assert_eq!(content["mimeType"], "application/json");
-    let from_resource: Value = serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
-    assert_eq!(from_resource, tool);
-}
-
-#[test]
-fn outline_resource_does_not_shadow_a_document_named_outline() {
-    let mut f = fixture(
-        WriteMode::ReadOnly,
-        &[("d.md/outline", b"# literal\n"), ("n.md", b"# H\n")],
-    );
-    // `d.md` is a directory: the URI names the file `d.md/outline`, which is
-    // not Markdown, so the document gate refuses it (it is not an outline).
-    let response = read_resource(&mut f, "pica://doc/d.md/outline");
-    assert_eq!(response["error"]["code"], -32602, "{response}");
-    assert!(response.get("result").is_none(), "{response}");
-    // `n.md` is a Markdown file: the URI is its outline.
-    let response = read_resource(&mut f, "pica://doc/n.md/outline");
-    assert_eq!(
-        response["result"]["contents"][0]["mimeType"],
-        "application/json"
-    );
-    // Neither exists: the name `missing.md/outline` is not Markdown, which
-    // the gate checks before it looks at the file system.
-    let response = read_resource(&mut f, "pica://doc/missing.md/outline");
-    assert_eq!(response["error"]["code"], -32602, "{response}");
-    // A missing Markdown document is an ordinary missing resource.
-    let response = read_resource(&mut f, "pica://doc/missing.md");
-    assert_eq!(response["error"]["code"], -32002, "{response}");
 }

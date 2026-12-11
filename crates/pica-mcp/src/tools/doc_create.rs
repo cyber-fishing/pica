@@ -3,9 +3,9 @@
 
 use pica_buffer::{BufferOffset, TextEdit};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
 use crate::proposal::ProposalAction;
@@ -26,30 +26,6 @@ struct Args {
 impl Tool for DocCreate {
     fn name(&self) -> &'static str {
         "doc_create"
-    }
-
-    fn description(&self) -> &'static str {
-        "Create a Markdown document (.md or .markdown), with missing parent directories. If the \
-         file already exists, overwrite must be true and expected_revision (from doc_read) is \
-         required: the call then replaces the whole text exactly like doc_apply_edits would, \
-         as one undoable transaction, and works on open documents. Without overwrite an \
-         existing file fails with ALREADY_EXISTS. Only files the workspace lists (not hidden \
-         or gitignored) can be created."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "path": { "type": "string", "description": "Workspace-relative Markdown path." },
-                "content": { "type": "string" },
-                "overwrite": { "type": "boolean", "default": false },
-                "expected_revision": {
-                    "type": "integer", "minimum": 0,
-                    "description": "Required when the file exists and overwrite is true."
-                },
-            }),
-            &["path", "content"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

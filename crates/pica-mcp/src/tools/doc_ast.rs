@@ -1,9 +1,9 @@
 //! `doc_ast`: the safe Pandoc JSON AST of the current document.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::ToolError;
 use crate::views::ast_value;
 
@@ -18,15 +18,6 @@ struct Args {
 impl Tool for DocAst {
     fn name(&self) -> &'static str {
         "doc_ast"
-    }
-
-    fn description(&self) -> &'static str {
-        "Return the current in-memory CST converted to a Pandoc JSON AST (API 1.23.1). Raw HTML \
-         is sanitized and only contained local images are retained; no file or network I/O occurs."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(json!({ "path": { "type": "string" } }), &["path"])
     }
 
     fn kind(&self) -> ToolKind {

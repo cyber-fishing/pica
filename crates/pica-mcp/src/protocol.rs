@@ -30,32 +30,21 @@ pub(crate) enum RequestId {
 pub(crate) struct RpcError {
     pub(crate) code: i32,
     pub(crate) message: String,
-    pub(crate) data: Option<Value>,
 }
 
 impl RpcError {
-    /// An error without `data`.
+    /// Creates an error response payload.
     pub(crate) fn new(code: i32, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
-            data: None,
         }
-    }
-
-    /// Adds `data`.
-    pub(crate) fn with_data(mut self, data: Value) -> Self {
-        self.data = Some(data);
-        self
     }
 
     fn to_value(&self) -> Value {
         let mut object = Map::new();
         object.insert("code".to_owned(), json!(self.code));
         object.insert("message".to_owned(), json!(self.message));
-        if let Some(data) = &self.data {
-            object.insert("data".to_owned(), data.clone());
-        }
         Value::Object(object)
     }
 }

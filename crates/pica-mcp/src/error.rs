@@ -155,7 +155,8 @@ impl ToolFailure {
     }
 
     /// The structured content sent to the client.
-    pub(crate) fn to_value(&self) -> Value {
+    #[must_use]
+    pub fn to_value(&self) -> Value {
         let mut object = Map::new();
         object.insert("code".to_owned(), json!(self.code.as_str()));
         object.insert("message".to_owned(), json!(self.message));

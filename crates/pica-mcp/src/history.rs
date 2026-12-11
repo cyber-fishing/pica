@@ -109,26 +109,8 @@ impl ProposalRecord {
         self.owner.matches(owner)
     }
 
-    pub(crate) fn can_be_reviewed_by(&self, reviewer: &ProposalOwner) -> bool {
-        self.owner.can_be_reviewed_by(reviewer)
-    }
-
     pub(crate) fn id(&self) -> ProposalId {
         self.id
-    }
-
-    pub(crate) fn author_principal(&self) -> Option<&str> {
-        self.owner.principal.as_deref()
-    }
-
-    pub(crate) fn state(&self) -> ProposalState {
-        self.state
-    }
-
-    pub(crate) fn touches(&self, path: &pica_workspace::WorkspacePath) -> bool {
-        self.paths
-            .binary_search_by(|entry| entry.as_str().cmp(path.as_str()))
-            .is_ok()
     }
 
     fn decision(&self) -> Option<ReviewDecision> {
@@ -266,10 +248,6 @@ impl ProposalHistory {
         self.records
             .iter_mut()
             .find(|record| record.id == id && record.state == ProposalState::Pending)
-    }
-
-    pub(crate) fn iter(&self) -> impl Iterator<Item = &ProposalRecord> {
-        self.records.iter()
     }
 
     /// The record of `id`, if it is still kept.

@@ -1,9 +1,9 @@
 //! `doc_apply_quickfix`: apply one fix of one diagnostic.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::convert::SpanArg;
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
@@ -24,41 +24,6 @@ struct Args {
 impl Tool for DocApplyQuickfix {
     fn name(&self) -> &'static str {
         "doc_apply_quickfix"
-    }
-
-    fn description(&self) -> &'static str {
-        "Apply a diagnostic's quick fix as one atomic, undoable transaction. Name the diagnostic \
-         by its code and exact span and the fix by its kind, all as listed by doc_diagnostics. \
-         Diagnostics are recomputed at expected_revision; fails with QUICKFIX_NOT_FOUND when no \
-         diagnostic with that code and span offers that kind, and with REVISION_CONFLICT if the \
-         document changed."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "path": { "type": "string", "description": "Workspace-relative document path." },
-                "expected_revision": { "type": "integer", "minimum": 0 },
-                "diagnostic_code": { "type": "string", "examples": ["VMD001"] },
-                "span": {
-                    "type": "object",
-                    "properties": {
-                        "start": { "type": "integer", "minimum": 0 },
-                        "end": { "type": "integer", "minimum": 0 },
-                    },
-                    "required": ["start", "end"],
-                    "additionalProperties": false,
-                },
-                "action_kind": { "type": "string", "examples": ["close_fence_at_end"] },
-            }),
-            &[
-                "path",
-                "expected_revision",
-                "diagnostic_code",
-                "span",
-                "action_kind",
-            ],
-        )
     }
 
     fn kind(&self) -> ToolKind {

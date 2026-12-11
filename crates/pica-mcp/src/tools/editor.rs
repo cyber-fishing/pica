@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::live::RevealRequest;
 use crate::sections::locate;
-use crate::tools::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use crate::tools::{Tool, ToolContext, ToolKind, parse_args};
 
 pub(crate) struct EditorGetContext;
 pub(crate) struct EditorReveal;
@@ -15,15 +15,6 @@ pub(crate) struct EditorReveal;
 impl Tool for EditorGetContext {
     fn name(&self) -> &'static str {
         "editor_get_context"
-    }
-
-    fn description(&self) -> &'static str {
-        "Read the Live desktop's active path, revision, cursor/selection, selected Markdown, \
-         containing heading slug and visible line range. Returns null without an active editor."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(json!({}), &[])
     }
 
     fn kind(&self) -> ToolKind {
@@ -54,22 +45,6 @@ struct RevealArgs {
 impl Tool for EditorReveal {
     fn name(&self) -> &'static str {
         "editor_reveal"
-    }
-
-    fn description(&self) -> &'static str {
-        "Open a Markdown document in the Live desktop and reveal a UTF-8 buffer offset or a \
-         heading slug. The offset and section_slug are mutually exclusive."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "path": {"type": "string"},
-                "section_slug": {"type": "string"},
-                "offset": {"type": "integer", "minimum": 0},
-            }),
-            &["path"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

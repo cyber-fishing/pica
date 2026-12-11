@@ -154,8 +154,7 @@ fn only_the_first_initialize_counts() {
                 "clientInfo": { "name": "host-user", "version": "9" } }),
     );
     assert_eq!(second["error"]["code"], -32600, "{second}");
-    f.ok("doc_create", json!({ "path": "n.md", "content": "x" }));
-    assert_eq!(f.server.proposals().next().unwrap().client, "test-agent");
+    assert_eq!(f.server.client(), "test-agent");
 }
 
 fn read_all(f: &mut common::Fixture, names: &[&str]) {

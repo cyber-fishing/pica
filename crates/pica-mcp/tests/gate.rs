@@ -140,56 +140,6 @@ fn non_markdown_files_are_refused_with_invalid_path() {
 }
 
 #[test]
-fn doc_resources_apply_the_same_gate() {
-    let mut f = fixture(WriteMode::AutoApply, FILES);
-    for uri in [
-        "pica://doc/.git/config",
-        "pica://doc/.env",
-        "pica://doc/secret.md",
-        "pica://doc/build/x.md",
-        "pica://doc/.hidden/h.md",
-        "pica://doc/secret.md/outline",
-        "pica://doc/.git/notes.md/outline",
-    ] {
-        let response = f.rpc("resources/read", json!({ "uri": uri }));
-        assert!(response.get("result").is_none(), "{uri}: {response}");
-        assert!(
-            [-32002, -32602].contains(&response["error"]["code"].as_i64().unwrap()),
-            "{uri}: {response}"
-        );
-    }
-    // The listed one is served, as text and as outline.
-    let ok = f.rpc("resources/read", json!({ "uri": "pica://doc/a.md" }));
-    assert_eq!(ok["result"]["contents"][0]["text"], "# A\n\nneedle\n");
-    let outline = f.rpc(
-        "resources/read",
-        json!({ "uri": "pica://doc/a.md/outline" }),
-    );
-    assert!(
-        outline["result"]["contents"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("\"revision\":1")
-    );
-}
-
-#[test]
-fn the_info_resource_does_not_reveal_unlisted_open_documents() {
-    let mut f = fixture(WriteMode::ReadOnly, FILES);
-    let workspace = f.server.workspace_mut();
-    for name in ["secret.md", "a.md"] {
-        let path = workspace.resolve(name).unwrap();
-        workspace.open_document(&path).unwrap();
-    }
-    let response = f.rpc("resources/read", json!({ "uri": "pica://workspace/info" }));
-    let info: Value =
-        serde_json::from_str(response["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-    let open = info["open_documents"].as_array().unwrap();
-    assert_eq!(open.len(), 1, "{info}");
-    assert_eq!(open[0]["path"], "a.md");
-}
-
-#[test]
 fn workspace_search_never_returns_unlisted_files() {
     let mut f = fixture(WriteMode::ReadOnly, FILES);
     let reply = f.ok("workspace_search", json!({ "query": "needle" }));
@@ -281,11 +231,6 @@ fn an_external_change_under_unsaved_work_is_a_disk_conflict() {
         }
         assert_eq!(f.fail(name, args).code(), "DISK_CONFLICT", "{name}");
     }
-    let resource = f.rpc("resources/read", json!({ "uri": "pica://doc/a.md" }));
-    assert_eq!(
-        resource["error"]["data"]["code"], "DISK_CONFLICT",
-        "{resource}"
-    );
     assert_eq!(f.read("a.md"), b"outside, longer than before\n");
     assert!(
         f.server

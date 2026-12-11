@@ -1,4 +1,4 @@
-//! Frontmatter, AST and backlink tools/resources, including semantic updates.
+//! Frontmatter, AST and backlink tools, including semantic updates.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -8,13 +8,8 @@ use common::fixture;
 use pica_mcp::{ProposalAction, WriteMode};
 use serde_json::{Value, json};
 
-fn resource(f: &mut common::Fixture, uri: &str) -> Value {
-    let response = f.rpc("resources/read", json!({ "uri": uri }));
-    serde_json::from_str(response["result"]["contents"][0]["text"].as_str().unwrap()).unwrap()
-}
-
 #[test]
-fn frontmatter_tool_and_resource_read_closed_yaml_and_toml() {
+fn frontmatter_tool_reads_closed_yaml_and_toml() {
     let yaml = "---\ntitle: 笔记 🙂\ntags: [one, two]\ncustom:\n  answer: 42\n---\n# Body\n";
     let toml = "+++\ntitle = \"TOML\"\ndraft = true\n+++\nbody\n";
     let mut f = fixture(
@@ -26,8 +21,6 @@ fn frontmatter_tool_and_resource_read_closed_yaml_and_toml() {
     assert_eq!(a["frontmatter"]["title"], "笔记 🙂");
     assert_eq!(a["frontmatter"]["tags"], json!(["one", "two"]));
     assert_eq!(a["frontmatter"]["custom"]["answer"], "42");
-    let resource = resource(&mut f, "pica://doc/%E7%AC%94%E8%AE%B0/a.md/frontmatter");
-    assert_eq!(resource, a);
 
     let b = f.ok("doc_frontmatter", json!({ "path": "b.md" }));
     assert_eq!(b["frontmatter"], json!({ "title": "TOML", "draft": true }));
@@ -66,7 +59,6 @@ fn backlinks_include_incoming_outgoing_missing_and_exact_offsets() {
         &a[span["start"].as_u64().unwrap() as usize..span["end"].as_u64().unwrap() as usize],
         "b.md#target"
     );
-    assert_eq!(resource(&mut f, "pica://doc/a.md/backlinks"), links);
 
     let b_links = f.ok("doc_backlinks", json!({ "path": "b.md" }));
     let outgoing = b_links["outgoing"].as_array().unwrap();
@@ -75,7 +67,7 @@ fn backlinks_include_incoming_outgoing_missing_and_exact_offsets() {
 }
 
 #[test]
-fn ast_tool_and_resource_share_the_safe_current_cst_conversion() {
+fn ast_tool_uses_the_safe_current_cst_conversion() {
     let markdown = "---\ntitle: AST\n---\n# 标题\n\n<script>alert(1)</script>\n\n![remote](https://127.0.0.1/x.png) ![local](image.png)\n";
     let mut f = fixture(WriteMode::ReadOnly, &[("a.md", markdown.as_bytes())]);
     let result = f.ok("doc_ast", json!({ "path": "a.md" }));
@@ -86,7 +78,6 @@ fn ast_tool_and_resource_share_the_safe_current_cst_conversion() {
     assert!(!text.contains("<script"), "{text}");
     assert!(!text.contains("127.0.0.1"), "{text}");
     assert!(text.contains("image.png"), "{text}");
-    assert_eq!(resource(&mut f, "pica://doc/a.md/ast"), result);
 }
 
 #[test]
@@ -147,76 +138,4 @@ fn frontmatter_update_creates_a_block_and_honors_review() {
     let pending = f.server.proposals().next().unwrap().id;
     // YAML can represent null, so this second valid proposal remains ordinary.
     assert!(f.server.reject_proposal(pending).is_ok());
-}
-
-#[test]
-fn live_backlinks_uses_the_background_index_and_preserves_request_ids_on_cancel() {
-    use pica_mcp::LiveMessage;
-    use pica_workspace::{ScanCancel, ScanProgress};
-
-    let mut f = fixture(
-        WriteMode::ReadOnly,
-        &[("a.md", b"# A\n"), ("b.md", b"[to A](a.md)\n")],
-    );
-    f.server.enable_live();
-    let initialized = f
-        .server
-        .handle_live_message(
-            1,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": { "protocolVersion": "2025-06-18" },
-            })
-            .to_string(),
-        )
-        .unwrap();
-    assert!(initialized.contains("protocolVersion"));
-
-    let call = json!({
-        "jsonrpc": "2.0",
-        "id": 2,
-        "method": "tools/call",
-        "params": { "name": "doc_backlinks", "arguments": { "path": "a.md" } },
-    });
-    let LiveMessage::Index(index) = f.server.handle_live_message_deferred(1, &call.to_string())
-    else {
-        panic!("Live backlinks must run on the workspace index worker");
-    };
-    let cancel = ScanCancel::new();
-    let result = index.run_cancellable(&cancel, |stage| {
-        if matches!(stage, ScanProgress::Files { done: 1, .. }) {
-            cancel.cancel();
-        }
-    });
-    assert!(cancel.is_cancelled());
-    let stopped: Value = serde_json::from_str(&result.complete(true)).unwrap();
-    assert_eq!(stopped["id"], 2);
-    assert_eq!(stopped["result"]["isError"], true);
-    assert!(stopped.to_string().contains("CANCELLED"));
-    assert!(!stopped.to_string().contains("incoming"));
-
-    let request = json!({
-        "jsonrpc": "2.0",
-        "id": "resource",
-        "method": "resources/read",
-        "params": { "uri": "pica://doc/a.md/backlinks" },
-    });
-    let LiveMessage::Index(index) = f
-        .server
-        .handle_live_message_deferred(1, &request.to_string())
-    else {
-        panic!("backlinks resource must also run on the index worker");
-    };
-    let response: Value = serde_json::from_str(
-        &index
-            .run_cancellable(&ScanCancel::new(), |_| {})
-            .complete(false),
-    )
-    .unwrap();
-    assert_eq!(response["id"], "resource");
-    let links: Value =
-        serde_json::from_str(response["result"]["contents"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(links["incoming"][0]["source"], "b.md");
 }

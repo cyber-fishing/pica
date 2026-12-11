@@ -3,9 +3,9 @@
 use pica_buffer::{BufferOffset, LineEnding, Rope, TextSource};
 use pica_editor::DocumentSession;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
 use crate::revision::RevisionToken;
@@ -36,41 +36,6 @@ struct Args {
 impl Tool for DocEditSection {
     fn name(&self) -> &'static str {
         "doc_edit_section"
-    }
-
-    fn description(&self) -> &'static str {
-        "Edit a heading section as one atomic, undoable transaction. The section is the heading \
-         up to the next heading of the same or a higher level (see doc_outline). Modes: \
-         replace swaps the section body (everything after the heading line, subsections \
-         included) and keeps the heading; append inserts at the end of the section; prepend \
-         inserts right after the heading line; insert_after inserts after the whole section as \
-         a sibling, so markdown should bring its own heading. Normalisation, for every mode: \
-         line endings in markdown become the document's style (that of the heading line, \
-         otherwise the document's dominant one, \\n when it has none); leading and trailing \
-         blank lines of markdown are dropped and the inserted text ends with exactly one line \
-         ending; exactly one blank line separates it from non-blank neighbours before and \
-         after, added only where missing. Blank markdown is allowed only for replace, which \
-         then clears the body. Fails with SECTION_NOT_FOUND for an unknown slug and \
-         REVISION_CONFLICT if the document changed."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "path": { "type": "string", "description": "Workspace-relative document path." },
-                "expected_revision": { "type": "integer", "minimum": 0 },
-                "section_slug": { "type": "string", "description": "A slug from doc_outline." },
-                "mode": { "type": "string", "enum": ["replace", "append", "prepend", "insert_after"] },
-                "markdown": { "type": "string" },
-            }),
-            &[
-                "path",
-                "expected_revision",
-                "section_slug",
-                "mode",
-                "markdown",
-            ],
-        )
     }
 
     fn kind(&self) -> ToolKind {

@@ -1,5 +1,4 @@
-//! Read tools and resources: `doc_read`, `workspace_search`, `workspace_list`,
-//! `pica://` resources.
+//! Read tools: `doc_read`, `workspace_search`, `workspace_list`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
@@ -65,11 +64,11 @@ fn doc_read_clamps_line_ranges() {
     );
     assert_eq!(inverted.code(), "INVALID_ARGUMENT");
 
-    let zero = f.rpc(
-        "tools/call",
-        json!({ "name": "doc_read", "arguments": { "path": "mixed.md", "line_range": { "start": 0, "end": 1 } } }),
+    let zero = f.fail(
+        "doc_read",
+        json!({ "path": "mixed.md", "line_range": { "start": 0, "end": 1 } }),
     );
-    assert_eq!(zero["error"]["code"], -32602);
+    assert_eq!(zero.code(), "INVALID_ARGUMENT");
 }
 
 #[test]
@@ -144,11 +143,8 @@ fn workspace_search_options_limit_and_errors() {
         "INVALID_ARGUMENT"
     );
     for limit in [0, 501] {
-        let response = f.rpc(
-            "tools/call",
-            json!({ "name": "workspace_search", "arguments": { "query": "a", "limit": limit } }),
-        );
-        assert_eq!(response["error"]["code"], -32602, "limit {limit}");
+        let response = f.fail("workspace_search", json!({ "query": "a", "limit": limit }));
+        assert_eq!(response.code(), "INVALID_ARGUMENT", "limit {limit}");
     }
 }
 
@@ -212,122 +208,6 @@ fn workspace_list_lists_children() {
     );
 }
 
-#[test]
-fn resources_list_templates_and_read() {
-    let mut f = fixture(
-        WriteMode::AutoApply,
-        &[
-            ("a.md", b"# A\n"),
-            ("笔记/说明 1.md", "你好\r\n".as_bytes()),
-            ("x.txt", b""),
-        ],
-    );
-    let list = f.rpc("resources/list", json!({}));
-    let uris: Vec<&str> = list["result"]["resources"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| r["uri"].as_str().unwrap())
-        .collect();
-    assert_eq!(uris, ["pica://workspace/info", "pica://workspace/tree"]);
-    for resource in list["result"]["resources"].as_array().unwrap() {
-        assert_eq!(resource["mimeType"], "application/json");
-        assert!(resource["name"].is_string());
-    }
-
-    let templates = f.rpc("resources/templates/list", json!({}));
-    let listed = templates["result"]["resourceTemplates"].as_array().unwrap();
-    let template = listed
-        .iter()
-        .find(|t| t["uriTemplate"] == "pica://doc/{path}")
-        .unwrap();
-    assert_eq!(template["mimeType"], "text/markdown");
-    assert_eq!(listed.len(), 5);
-
-    let tree = f.rpc("resources/read", json!({ "uri": "pica://workspace/tree" }));
-    let content = &tree["result"]["contents"][0];
-    assert_eq!(content["uri"], "pica://workspace/tree");
-    assert_eq!(content["mimeType"], "application/json");
-    let tree: serde_json::Value = serde_json::from_str(content["text"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        tree,
-        json!({ "markdown_files": ["a.md", "笔记/说明 1.md"] })
-    );
-
-    let doc = f.rpc("resources/read", json!({ "uri": "pica://doc/a.md" }));
-    assert_eq!(doc["result"]["contents"][0]["text"], "# A\n");
-    assert_eq!(doc["result"]["contents"][0]["mimeType"], "text/markdown");
-
-    let encoded = f.rpc(
-        "resources/read",
-        json!({ "uri": "pica://doc/%E7%AC%94%E8%AE%B0/%E8%AF%B4%E6%98%8E%201.md" }),
-    );
-    assert_eq!(encoded["result"]["contents"][0]["text"], "你好\r\n");
-    assert_eq!(
-        encoded["result"]["contents"][0]["uri"],
-        "pica://doc/%E7%AC%94%E8%AE%B0/%E8%AF%B4%E6%98%8E%201.md"
-    );
-}
-
-#[test]
-fn info_resource_reflects_mode_and_open_documents() {
-    let mut f = fixture(WriteMode::AutoApply, &[("a.md", b"abc")]);
-    let read_info = |f: &mut common::Fixture| -> serde_json::Value {
-        let response = f.rpc("resources/read", json!({ "uri": "pica://workspace/info" }));
-        serde_json::from_str(response["result"]["contents"][0]["text"].as_str().unwrap()).unwrap()
-    };
-    let info = read_info(&mut f);
-    assert_eq!(info["mode"], "auto_apply");
-    assert_eq!(
-        info["root"],
-        f.server.workspace().root().to_string_lossy().as_ref()
-    );
-    assert_eq!(info["open_documents"], json!([]));
-
-    f.revision("a.md");
-    assert_eq!(
-        read_info(&mut f)["open_documents"],
-        json!([{ "path": "a.md", "revision": 1, "dirty": false }])
-    );
-
-    // The open document is read from memory, not from disk.
-    f.ok(
-        "doc_apply_edits",
-        json!({ "path": "a.md", "expected_revision": 1,
-                "edits": [{ "range": { "start": 3, "end": 3 }, "replacement": "d" }] }),
-    );
-    let doc = f.rpc("resources/read", json!({ "uri": "pica://doc/a.md" }));
-    assert_eq!(doc["result"]["contents"][0]["text"], "abcd");
-    assert_eq!(
-        read_info(&mut f)["open_documents"],
-        json!([{ "path": "a.md", "revision": 2, "dirty": false }])
-    );
-}
-
-#[test]
-fn bad_resource_uris_are_reported() {
-    let mut f = fixture(WriteMode::ReadOnly, &[("a.md", b"x")]);
-    let unknown = f.rpc("resources/read", json!({ "uri": "pica://nothing" }));
-    assert_eq!(unknown["error"]["code"], -32002);
-    assert_eq!(unknown["error"]["message"], "resource not found");
-    assert_eq!(unknown["error"]["data"]["uri"], "pica://nothing");
-
-    let missing = f.rpc("resources/read", json!({ "uri": "pica://doc/missing.md" }));
-    assert_eq!(missing["error"]["code"], -32002);
-    assert_eq!(missing["error"]["data"]["uri"], "pica://doc/missing.md");
-
-    for uri in [
-        "pica://doc/a%2.md",
-        "pica://doc/%zz",
-        "pica://doc/%FF.md",
-        "pica://doc/../x.md",
-    ] {
-        let response = f.rpc("resources/read", json!({ "uri": uri }));
-        assert_eq!(response["error"]["code"], -32602, "{uri}");
-    }
-    assert_eq!(f.rpc("resources/read", json!({}))["error"]["code"], -32602);
-}
-
 /// Roughly 2.5 MiB of multi-byte text, so a page boundary lands inside a
 /// character unless the server backs off to a boundary.
 fn large_document() -> String {
@@ -374,19 +254,4 @@ fn doc_read_rejects_a_byte_offset_inside_a_character_or_range() {
     }
     let small = f.ok("doc_read", json!({ "path": "mixed.md" }));
     assert_eq!(small["truncated"], false);
-}
-
-#[test]
-fn an_oversized_document_resource_is_a_small_error_pointing_at_doc_read() {
-    let text = large_document();
-    let mut f = fixture(WriteMode::ReadOnly, &[("large.md", text.as_bytes())]);
-    let reply = f.rpc("resources/read", json!({ "uri": "pica://doc/large.md" }));
-    assert_eq!(reply["error"]["code"], -32602);
-    assert!(
-        reply["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("doc_read")
-    );
-    assert!(reply["error"]["message"].as_str().unwrap().len() < 200);
 }

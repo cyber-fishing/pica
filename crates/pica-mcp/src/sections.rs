@@ -93,7 +93,7 @@ pub(crate) fn line_of(document: &DocumentSession, offset: BufferOffset) -> u64 {
     u64::from(document.text().offset_to_point(offset).row).saturating_add(1)
 }
 
-/// The payload of `doc_outline` and of `pica://doc/{path}/outline`.
+/// The payload of `doc_outline`.
 pub(crate) fn outline_value(
     path: &str,
     revision: RevisionToken,

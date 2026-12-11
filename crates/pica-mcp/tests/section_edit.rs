@@ -154,11 +154,8 @@ fn failures_are_reported_and_change_nothing() {
     assert_eq!(stale.code(), "REVISION_CONFLICT");
     assert_eq!(stale.content["current_revision"], 2);
     assert_eq!(f.text("n.md"), "# A\n\nold\n\nx\n");
-    let bad_mode = f.rpc(
-        "tools/call",
-        json!({ "name": "doc_edit_section", "arguments": edit_args("a", "explode", "x", 2) }),
-    );
-    assert_eq!(bad_mode["error"]["code"], -32602);
+    let bad_mode = f.fail("doc_edit_section", edit_args("a", "explode", "x", 2));
+    assert_eq!(bad_mode.code(), "INVALID_ARGUMENT");
 }
 
 #[test]

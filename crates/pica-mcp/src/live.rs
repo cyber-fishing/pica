@@ -1,244 +1,21 @@
-//! Live-only editor context and navigation effects. This module is GPUI-free:
-//! the desktop captures plain buffer state and executes the returned reveal.
+//! Live-only editor context, navigation effects, and human-approved background
+//! export jobs. This module is UI-framework-free: the desktop captures plain
+//! buffer state and executes the returned reveal.
 
-use std::collections::BTreeSet;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, SelectionSet, TextSource};
 use pica_markdown::outline;
-use pica_workspace::{
-    DocumentId, ScanCancel, ScanProgress, SearchQuery, WorkspaceDiagnosticReport,
-    WorkspaceDiagnosticsSnapshot, WorkspacePath, WorkspaceSnapshot,
-};
+use pica_workspace::{DocumentId, WorkspacePath};
 use serde_json::{Value, json};
 
-use crate::error::{ErrorCode, ToolError, ToolFailure};
-use crate::gate::Opened;
-use crate::protocol::{INVALID_PARAMS, RequestId, RpcError, SERVER_ERROR};
 use crate::server::McpServer;
-use crate::tools;
 
 mod export;
-mod fixes;
-mod rename;
-pub use export::{ExportApprovalJob, ExportApprovalResult, LiveExport, LiveExportResult};
-pub use fixes::{LiveFixBatch, LiveFixFile, LiveFixJob, LivePreparedFix};
-pub use rename::{LiveRename, LiveRenameResult};
-
-/// A Live message either completed in the shared foreground session or captured
-/// an immutable read job for background execution.
-#[derive(Debug)]
-pub enum LiveMessage {
-    /// A normal JSON-RPC response, or `None` for a notification.
-    Response(Option<String>),
-    /// A disk-scanning workspace search over a stable snapshot.
-    Search(LiveSearch),
-    /// A whole-workspace diagnostics scan whose result must be published
-    /// through the foreground document/revision gate.
-    Diagnostics(LiveDiagnostics),
-    /// A link query that requires building the workspace index.
-    Index(LiveIndex),
-    /// A validated batch of per-document safe fixes.
-    Fixes(LiveFixBatch),
-    /// A file move whose workspace reference plan runs on a worker.
-    Rename(LiveRename),
-    /// An export ready to stage off the foreground.
-    Export(LiveExport),
-}
-
-/// An immutable diagnostics job. Only the background scan runs off the UI
-/// thread; freshness checks and opaque revision tokens are foreground work.
-#[derive(Debug)]
-pub struct LiveDiagnostics {
-    id: RequestId,
-    snapshot: WorkspaceDiagnosticsSnapshot,
-}
-
-impl LiveDiagnostics {
-    pub(crate) fn new(id: RequestId, snapshot: WorkspaceDiagnosticsSnapshot) -> Self {
-        Self { id, snapshot }
-    }
-
-    /// Reads and parses all listed Markdown files without touching shared state.
-    #[must_use]
-    pub fn run(self) -> LiveDiagnosticsReport {
-        self.run_cancellable(&ScanCancel::new(), |_| {})
-    }
-
-    /// Runs the scan and disk verification with cooperative cancellation.
-    #[must_use]
-    pub fn run_cancellable(
-        self,
-        cancel: &ScanCancel,
-        progress: impl FnMut(ScanProgress),
-    ) -> LiveDiagnosticsReport {
-        let report = self.snapshot.scan_with_progress(cancel, progress);
-        let stale = self
-            .snapshot
-            .stale_disk_sources_cancellable(&report, cancel)
-            .into_iter()
-            .collect();
-        LiveDiagnosticsReport {
-            id: self.id,
-            report,
-            stale,
-        }
-    }
-}
-
-/// A completed background scan awaiting foreground revision-token publication.
-#[derive(Debug)]
-pub struct LiveDiagnosticsReport {
-    pub(crate) id: RequestId,
-    pub(crate) report: WorkspaceDiagnosticReport,
-    pub(crate) stale: BTreeSet<WorkspacePath>,
-}
-
-/// A prepared search. Capturing it clones only CoW document state; [`Self::run`]
-/// performs all directory traversal, disk reads, matching and result formatting.
-#[derive(Debug)]
-pub struct LiveSearch {
-    id: RequestId,
-    snapshot: WorkspaceSnapshot,
-    query: SearchQuery,
-}
-
-impl LiveSearch {
-    pub(crate) fn new(id: RequestId, snapshot: WorkspaceSnapshot, query: SearchQuery) -> Self {
-        Self {
-            id,
-            snapshot,
-            query,
-        }
-    }
-
-    /// Runs the immutable job and returns its JSON-RPC response.
-    #[must_use]
-    pub fn run(self) -> String {
-        let result = self.run_cancellable(&ScanCancel::new(), |_| {});
-        result.complete(false)
-    }
-
-    /// Runs the search with cooperative cancellation and file progress.
-    #[must_use]
-    pub fn run_cancellable(
-        self,
-        cancel: &ScanCancel,
-        progress: impl FnMut(ScanProgress),
-    ) -> LiveReadResponse {
-        let result = self
-            .snapshot
-            .search_with_progress(&self.query, cancel, progress);
-        LiveReadResponse {
-            id: self.id,
-            tool: true,
-            result: result
-                .map(tools::workspace_search_result)
-                .map_err(ToolError::from),
-        }
-    }
-}
-
-/// An index operation for a gated document on an immutable workspace.
-#[derive(Debug)]
-pub struct LiveIndex {
-    pub(crate) id: RequestId,
-    pub(crate) snapshot: WorkspaceSnapshot,
-    pub(crate) opened: Opened,
-    pub(crate) resource: Option<String>,
-}
-
-impl LiveIndex {
-    /// Builds the index and prepares the tool or resource response.
-    #[must_use]
-    pub fn run_cancellable(
-        self,
-        cancel: &ScanCancel,
-        progress: impl FnMut(ScanProgress),
-    ) -> LiveReadResponse {
-        let value = self
-            .snapshot
-            .index_cancellable(cancel, progress)
-            .map(|index| {
-                crate::views::backlinks_value(&self.opened.path, self.opened.revision, &index)
-            });
-        let tool = self.resource.is_none();
-        let result = match (self.resource, value) {
-            (Some(uri), Some(value)) => Ok(json!({
-                "contents": [{ "uri": uri, "mimeType": "application/json", "text": value.to_string() }],
-            })),
-            (None, Some(value)) => Ok(value),
-            (_, None) => Err(cancelled()),
-        };
-        LiveReadResponse {
-            id: self.id,
-            tool,
-            result,
-        }
-    }
-}
-
-/// A completed background read retaining the original request ID.
-#[derive(Debug)]
-pub struct LiveReadResponse {
-    id: RequestId,
-    tool: bool,
-    result: Result<Value, ToolError>,
-}
-
-impl LiveReadResponse {
-    /// Whether the worker prepared a successful response.
-    #[must_use]
-    pub fn succeeded(&self) -> bool {
-        self.result.is_ok()
-    }
-
-    /// Encodes the result at the point where the host publishes it.
-    #[must_use]
-    pub fn complete(self, was_cancelled: bool) -> String {
-        if self.tool {
-            return complete_tool(
-                self.id,
-                if was_cancelled {
-                    Err(cancelled())
-                } else {
-                    self.result
-                },
-            );
-        }
-        if let Ok(result) = self.result
-            && !was_cancelled
-        {
-            return crate::protocol::success(&self.id, result);
-        }
-        crate::protocol::failure(
-            Some(&self.id),
-            &RpcError::new(SERVER_ERROR, "task cancelled")
-                .with_data(json!({ "code": ErrorCode::Cancelled.as_str() })),
-        )
-    }
-}
-
-fn cancelled() -> ToolError {
-    ToolFailure::new(ErrorCode::Cancelled, "task cancelled").into()
-}
-
-/// Preserves the exact `tools/call` result/error envelope for deferred tools.
-pub(crate) fn complete_tool(id: RequestId, outcome: Result<Value, ToolError>) -> String {
-    match tools::call_result(outcome) {
-        Ok(result) => crate::protocol::success(&id, result),
-        Err(message) => crate::protocol::failure(
-            Some(&id),
-            &RpcError::new(INVALID_PARAMS, format!("invalid arguments: {message}")),
-        ),
-    }
-}
-
-/// The active-editor resource, available only on a Live desktop.
-pub(crate) const ACTIVE_URI: &str = "pica://editor/active";
+pub use export::{ExportApprovalJob, ExportApprovalResult};
 
 /// A validated navigation request returned to the desktop host. It contains no
-/// GPUI entity and never changes the document or its revision.
+/// UI entity and never changes the document or its revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevealRequest {
     /// The sandboxed document path, already opened through the document gate.
@@ -248,56 +25,8 @@ pub struct RevealRequest {
 }
 
 impl McpServer {
-    pub(crate) fn submit_live_worker_write(
-        &mut self,
-        session: u64,
-        agent: &crate::LiveAgent,
-        prepare: impl FnOnce(
-            &mut crate::gate::DocGate<'_>,
-        ) -> Result<crate::ProposalAction, ToolFailure>,
-    ) -> Result<Value, ToolError> {
-        self.with_live_client(session, |server| {
-            if !server.initialized || agent.is_reviewer() || *agent == crate::LiveAgent::Revoked {
-                return Err(ToolFailure::new(
-                    ErrorCode::WriteForbidden,
-                    "the Live client can no longer write",
-                )
-                .into());
-            }
-            let previous = std::mem::replace(&mut server.live_agent, agent.clone());
-            let outcome =
-                server.with_current_tool_context(|context| crate::policy::submit(context, prepare));
-            server.live_agent = previous;
-            server.tidy();
-            outcome
-        })
-    }
-
-    /// Discards a completed scan after the desktop user cancelled it.
-    #[must_use]
-    pub fn cancel_live_diagnostics(completed: LiveDiagnosticsReport) -> String {
-        complete_tool(completed.id, Err(cancelled()))
-    }
-
-    /// Publishes a background diagnostics scan at current document revisions.
-    /// Stale rows are returned explicitly rather than presented as current.
-    #[must_use]
-    pub fn complete_live_diagnostics(&mut self, completed: LiveDiagnosticsReport) -> String {
-        let outcome = {
-            let mut gate = crate::gate::DocGate {
-                workspace: &mut self.workspace,
-                ledger: &mut self.ledger,
-                cache: &mut self.cache,
-                export: &*self.export,
-            };
-            tools::publish_workspace_diagnostics(&mut gate, completed.report, completed.stale)
-        };
-        self.tidy();
-        complete_tool(completed.id, outcome)
-    }
-
     /// Marks this server as hosted by a desktop. A headless server never calls
-    /// this, so Live-only tools and resources are not advertised there.
+    /// this, so Live-only tools are not exposed there.
     pub fn enable_live(&mut self) {
         self.live = true;
     }

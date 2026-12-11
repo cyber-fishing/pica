@@ -3,9 +3,9 @@
 use pica_editor::{ColumnAlignment, TableOp, TableView, table_rewrite};
 use pica_markdown::{RedNode, SyntaxKind};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
 use crate::revision::RevisionToken;
@@ -77,56 +77,9 @@ struct Args {
     op: OpArg,
 }
 
-fn variant(kind: &str, fields: Value, required: &[&str]) -> Value {
-    let mut properties = json!({ "type": { "const": kind } });
-    if let (Some(target), Some(source)) = (properties.as_object_mut(), fields.as_object()) {
-        target.extend(source.clone());
-    }
-    let mut required_all = vec!["type"];
-    required_all.extend_from_slice(required);
-    object_schema(properties, &required_all)
-}
-
 impl Tool for DocEditTable {
     fn name(&self) -> &'static str {
         "doc_edit_table"
-    }
-
-    fn description(&self) -> &'static str {
-        "Edit one pipe table as one atomic, undoable transaction that touches only the affected \
-         cells. table_index is 0-based over all tables in document order, including tables \
-         inside block quotes and lists. Rows are numbered with the header as row 0; columns \
-         from 0. Ops: set_cell {row, column, text} (text is escaped: | and line breaks are \
-         stored safely), insert_row {at} (1..=rows, the new row becomes row `at`), \
-         delete_row {row} (1..), insert_column {at}, delete_column {column}, set_alignment \
-         {column, alignment: none|left|center|right}. Fails with TABLE_NOT_FOUND (with \
-         table_count), INVALID_TABLE_OP and REVISION_CONFLICT."
-    }
-
-    fn input_schema(&self) -> Value {
-        let index = json!({ "type": "integer", "minimum": 0 });
-        let op = json!({
-            "oneOf": [
-                variant("set_cell", json!({ "row": index, "column": index, "text": { "type": "string" } }), &["row", "column", "text"]),
-                variant("insert_row", json!({ "at": index }), &["at"]),
-                variant("delete_row", json!({ "row": index }), &["row"]),
-                variant("insert_column", json!({ "at": index }), &["at"]),
-                variant("delete_column", json!({ "column": index }), &["column"]),
-                variant("set_alignment", json!({
-                    "column": index,
-                    "alignment": { "type": "string", "enum": ["none", "left", "center", "right"] },
-                }), &["column", "alignment"]),
-            ],
-        });
-        object_schema(
-            json!({
-                "path": { "type": "string", "description": "Workspace-relative document path." },
-                "expected_revision": { "type": "integer", "minimum": 0 },
-                "table_index": index,
-                "op": op,
-            }),
-            &["path", "expected_revision", "table_index", "op"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

@@ -1,4 +1,4 @@
-//! JSON representations shared by MCP tools and resources.
+//! JSON representations for MCP document views.
 
 use pica_editor::DocumentSession;
 use pica_export::{AstOptions, to_pandoc};

@@ -38,31 +38,22 @@ fn read_only_rejects_every_write_tool() {
     let mut f = fixture(WriteMode::ReadOnly, &[("a.md", b"abc")]);
     // Non-read-only tools include doc_export's independent ArtifactWrite. Its
     // target-dependent read_only rules are covered in export.rs; this list checks
-    // the document-write gate while the annotation assertion keeps export visible.
-    let listed = f.rpc("tools/list", json!({}));
-    let mut writers: Vec<&str> = listed["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|tool| tool["annotations"]["readOnlyHint"] == false)
-        .map(|tool| tool["name"].as_str().unwrap())
-        .collect();
-    writers.sort_unstable();
-    assert_eq!(
-        writers,
-        [
-            "doc_apply_edits",
-            "doc_apply_lint_fixes",
-            "doc_apply_quickfix",
-            "doc_create",
-            "doc_edit_section",
-            "doc_edit_table",
-            "doc_export",
-            "doc_rename",
-            "doc_update_frontmatter",
-            "workspace_apply_safe_fixes"
-        ]
-    );
+    // the document-write gate across every registered write command.
+    let available = f.server.available_commands();
+    for writer in [
+        "doc_apply_edits",
+        "doc_apply_lint_fixes",
+        "doc_apply_quickfix",
+        "doc_create",
+        "doc_edit_section",
+        "doc_edit_table",
+        "doc_export",
+        "doc_rename",
+        "doc_update_frontmatter",
+        "workspace_apply_safe_fixes",
+    ] {
+        assert!(available.contains(&writer), "missing command {writer}");
+    }
 
     let mut calls = write_calls();
     calls.push((

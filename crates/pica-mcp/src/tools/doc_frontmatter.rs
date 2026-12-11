@@ -4,7 +4,7 @@ use pica_editor::frontmatter_metadata;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::ToolError;
 
 pub(super) struct DocFrontmatter;
@@ -18,15 +18,6 @@ struct Args {
 impl Tool for DocFrontmatter {
     fn name(&self) -> &'static str {
         "doc_frontmatter"
-    }
-
-    fn description(&self) -> &'static str {
-        "Return the leading closed YAML/TOML frontmatter as structured JSON, with the document's \
-         opaque revision. Missing, unclosed, malformed and non-map frontmatter returns null."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(json!({ "path": { "type": "string" } }), &["path"])
     }
 
     fn kind(&self) -> ToolKind {

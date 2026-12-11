@@ -5,7 +5,7 @@ use pica_workspace::{SearchQuery, SearchResults, WorkspaceSnapshot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::ToolError;
 
 const DEFAULT_LIMIT: u64 = 50;
@@ -74,26 +74,6 @@ impl WorkspaceSearch {
 impl Tool for WorkspaceSearch {
     fn name(&self) -> &'static str {
         "workspace_search"
-    }
-
-    fn description(&self) -> &'static str {
-        "Search every Markdown file in the workspace. Unsaved in-memory edits are searched. \
-         Returns 1-based lines and exact UTF-8 byte ranges."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "query": { "type": "string", "description": "Text or regular expression to find." },
-                "regex": { "type": "boolean", "default": false },
-                "case_sensitive": { "type": "boolean", "default": false },
-                "whole_word": { "type": "boolean", "default": false },
-                "limit": {
-                    "type": "integer", "minimum": 1, "maximum": MAX_LIMIT, "default": DEFAULT_LIMIT
-                },
-            }),
-            &["query"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

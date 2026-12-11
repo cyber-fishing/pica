@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::workspace_diagnostics::file_error;
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
 use crate::revision::RevisionToken;
@@ -34,41 +34,6 @@ pub(crate) struct FileArgs {
 impl Tool for WorkspaceApplySafeFixes {
     fn name(&self) -> &'static str {
         "workspace_apply_safe_fixes"
-    }
-
-    fn description(&self) -> &'static str {
-        "Apply all currently available stable, preferred, non-destructive QuickFixes to each \
-         selected file, using revisions returned by workspace_diagnostics. Every file is reopened, \
-         reconciled with disk, rediagnosed and committed as one independent undoable agent \
-         transaction. Files are never fixed from stale scan edits. In review_required mode each \
-         file gets its own human-review proposal and nothing is applied; auto_apply applies and \
-         saves with agent attribution; read_only refuses the call. One file's failure does not \
-         stop later files: inspect each result's status/code. Run workspace_diagnostics again for \
-         remaining semantic problems, then use doc_apply_quickfix, doc_apply_edits or structural \
-         editing tools. Safe batching deliberately excludes semantic choices such as disabling an \
-         opening fence."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "files": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": MAX_FILES,
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "path": { "type": "string", "description": "Workspace-relative Markdown path." },
-                            "expected_revision": { "type": "integer", "minimum": 0 },
-                        },
-                        "required": ["path", "expected_revision"],
-                        "additionalProperties": false,
-                    },
-                },
-            }),
-            &["files"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

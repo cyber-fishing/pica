@@ -107,8 +107,4 @@ fn listing_and_searching_cannot_leave_the_workspace() {
     }
     let found = f.ok("workspace_search", json!({ "query": "secret" }));
     assert!(found["hits"].as_array().unwrap().is_empty());
-    for uri in ["pica://doc/..%2Foutside.md", "pica://doc/%2E%2E/outside.md"] {
-        let response = f.rpc("resources/read", json!({ "uri": uri }));
-        assert!(response.get("error").is_some(), "{uri}");
-    }
 }

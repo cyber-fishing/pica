@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::doc_read_multimodal::{block_kind_label, extract_images_in_range, heading_chain_at};
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::ToolError;
 use crate::sections::{Section, range_json, sections};
 
@@ -45,30 +45,6 @@ struct ParsedDoc {
 impl Tool for WorkspaceSearchStructured {
     fn name(&self) -> &'static str {
         "workspace_search_structured"
-    }
-
-    fn description(&self) -> &'static str {
-        "Search every Markdown file in the workspace (including unsaved in-memory buffers) \
-         and enrich each match with its enclosing heading breadcrumbs (`heading_path`), \
-         `section_slug`, CST `block_kind`, and `section_images` located in that section."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "query": { "type": "string", "description": "Text or regular expression to find." },
-                "regex": { "type": "boolean", "default": false },
-                "case_sensitive": { "type": "boolean", "default": false },
-                "whole_word": { "type": "boolean", "default": false },
-                "limit": {
-                    "type": "integer",
-                    "minimum": 1,
-                    "maximum": MAX_LIMIT,
-                    "default": DEFAULT_LIMIT,
-                },
-            }),
-            &["query"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

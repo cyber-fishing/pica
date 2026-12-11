@@ -1,6 +1,6 @@
 //! Exact, bounded, non-mutating previews of pending Agent proposals.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 use pica_buffer::{BufferOffset, Rope, TextSource};
@@ -172,56 +172,6 @@ pub struct ProposalPreviewPage {
     pub hunks: Vec<PreviewHunk>,
     /// Opaque hash-bound position for the next page, or `None` at the end.
     pub next_cursor: Option<String>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct ReviewReads(HashMap<(u64, ProposalId), ReadPosition>);
-
-#[derive(Debug)]
-struct ReadPosition {
-    plan_hash: String,
-    next_cursor: Option<String>,
-}
-
-impl ReviewReads {
-    pub(crate) fn observe(
-        &mut self,
-        session: u64,
-        page: &ProposalPreviewPage,
-        cursor: Option<&str>,
-    ) {
-        let key = (session, page.manifest.id);
-        let plan_hash = &page.manifest.plan_hash;
-        if self.is_complete(session, page.manifest.id, plan_hash) {
-            return;
-        }
-        let follows_previous = self.0.get(&key).is_some_and(|position| {
-            position.plan_hash == *plan_hash && position.next_cursor.as_deref() == cursor
-        });
-        if cursor.is_none() || follows_previous {
-            self.0.insert(
-                key,
-                ReadPosition {
-                    plan_hash: plan_hash.clone(),
-                    next_cursor: page.next_cursor.clone(),
-                },
-            );
-        }
-    }
-
-    pub(crate) fn is_complete(&self, session: u64, id: ProposalId, plan_hash: &str) -> bool {
-        self.0.get(&(session, id)).is_some_and(|position| {
-            position.plan_hash == plan_hash && position.next_cursor.is_none()
-        })
-    }
-
-    pub(crate) fn finish(&mut self, id: ProposalId) {
-        self.0.retain(|(_, proposal), _| *proposal != id);
-    }
-
-    pub(crate) fn disconnect(&mut self, session: u64) {
-        self.0.retain(|(owner, _), _| *owner != session);
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

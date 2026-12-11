@@ -128,19 +128,18 @@ fn revisions_increment_and_stale_ones_conflict() {
 }
 
 #[test]
-fn missing_expected_revision_is_invalid_params() {
+fn missing_expected_revision_is_invalid_argument() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", &bom_file())]);
-    let response = f.rpc(
-        "tools/call",
-        json!({ "name": "doc_apply_edits", "arguments": {
-            "path": "n.md", "edits": [{ "range": { "start": 0, "end": 0 }, "replacement": "x" }] } }),
+    let response = f.fail(
+        "doc_apply_edits",
+        json!({ "path": "n.md", "edits": [{ "range": { "start": 0, "end": 0 }, "replacement": "x" }] }),
     );
-    assert_eq!(response["error"]["code"], -32602);
+    assert_eq!(response.code(), "INVALID_ARGUMENT");
     assert_unchanged(&mut f, 1);
 }
 
 #[test]
-fn malformed_edit_arguments_are_invalid_params() {
+fn malformed_edit_arguments_are_invalid_arguments() {
     let mut f = fixture(WriteMode::AutoApply, &[("n.md", &bom_file())]);
     for edits in [
         json!([]),
@@ -151,12 +150,11 @@ fn malformed_edit_arguments_are_invalid_params() {
         json!([{ "range": { "start": 0, "end": 0, "extra": 1 }, "replacement": "" }]),
         json!([{ "range": { "start": 0, "end": 0 }, "replacement": "", "extra": 1 }]),
     ] {
-        let response = f.rpc(
-            "tools/call",
-            json!({ "name": "doc_apply_edits",
-                    "arguments": { "path": "n.md", "expected_revision": 0, "edits": edits } }),
+        let response = f.fail(
+            "doc_apply_edits",
+            json!({ "path": "n.md", "expected_revision": 0, "edits": edits }),
         );
-        assert_eq!(response["error"]["code"], -32602, "{edits}");
+        assert_eq!(response.code(), "INVALID_ARGUMENT", "{edits}");
     }
     assert_unchanged(&mut f, 1);
 }

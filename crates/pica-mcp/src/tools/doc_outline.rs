@@ -1,9 +1,9 @@
 //! `doc_outline`: the headings of a document with slugs and section ranges.
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::ToolError;
 use crate::sections::outline_value;
 
@@ -18,20 +18,6 @@ struct Args {
 impl Tool for DocOutline {
     fn name(&self) -> &'static str {
         "doc_outline"
-    }
-
-    fn description(&self) -> &'static str {
-        "List a document's headings from its syntax tree: level, plain-text title, unique slug, \
-         byte ranges (heading, title, and section_range running to the next heading of the \
-         same or a higher level or the document end), and the 1-based line. Use a slug with \
-         doc_read or doc_edit_section."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({ "path": { "type": "string", "description": "Workspace-relative document path." } }),
-            &["path"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

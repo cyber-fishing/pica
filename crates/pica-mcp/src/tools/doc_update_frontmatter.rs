@@ -2,9 +2,9 @@
 
 use pica_editor::frontmatter_rewrite;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
-use super::{Tool, ToolContext, ToolKind, object_schema, parse_args};
+use super::{Tool, ToolContext, ToolKind, parse_args};
 use crate::error::{ErrorCode, ToolError, ToolFailure};
 use crate::policy;
 use crate::revision::RevisionToken;
@@ -25,24 +25,6 @@ struct Args {
 impl Tool for DocUpdateFrontmatter {
     fn name(&self) -> &'static str {
         "doc_update_frontmatter"
-    }
-
-    fn description(&self) -> &'static str {
-        "Recursively merge frontmatter keys and remove top-level keys through one revision-checked, \
-         undoable transaction. Existing TOML stays TOML; new blocks use YAML. The Markdown body \
-         is not edited, and malformed existing metadata is never discarded."
-    }
-
-    fn input_schema(&self) -> Value {
-        object_schema(
-            json!({
-                "path": { "type": "string" },
-                "expected_revision": { "type": "integer", "minimum": 1 },
-                "patch": { "type": "object", "additionalProperties": true },
-                "remove_keys": { "type": "array", "items": { "type": "string" } }
-            }),
-            &["path", "expected_revision"],
-        )
     }
 
     fn kind(&self) -> ToolKind {

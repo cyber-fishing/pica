@@ -1802,92 +1802,38 @@ mod tests {
     use pica_workspace::{WorkspaceConfig, WorkspaceSession};
     use rune::{Cx, Env, Runtime};
     use rune_kit::diff::LineKind;
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     use super::*;
 
-    fn rpc(server: &mut McpServer, session: u64, request: Value) -> Value {
-        let line = serde_json::to_string(&request).expect("encode request");
-        let reply = server
-            .handle_live_message(session, &line)
-            .expect("json-rpc reply");
-        serde_json::from_str(&reply).expect("decode reply")
-    }
-
-    fn init_agent(server: &mut McpServer, session: u64, client: &str) {
-        let resp = rpc(
-            server,
-            session,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": { "protocolVersion": "2024-11-05", "clientInfo": { "name": client } }
-            }),
-        );
-        assert!(resp.get("error").is_none(), "init failed: {resp}");
-    }
-
-    fn doc_read_revision(server: &mut McpServer, session: u64, path: &str) -> u64 {
-        let resp = rpc(
-            server,
-            session,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": { "name": "doc_read", "arguments": { "path": path } }
-            }),
-        );
-        let payload = resp
-            .pointer("/result/structuredContent")
-            .cloned()
-            .unwrap_or_else(|| {
-                let raw = resp
-                    .pointer("/result/content/0/text")
-                    .and_then(Value::as_str)
-                    .expect("doc_read text");
-                serde_json::from_str(raw).expect("doc_read json")
-            });
+    fn doc_read_revision(server: &mut McpServer, client: &str, path: &str) -> u64 {
+        let payload = server
+            .execute_command(client, "doc_read", json!({ "path": path }), None)
+            .expect("doc_read");
         payload["revision"].as_u64().expect("revision token")
     }
 
     fn propose_edit(
         server: &mut McpServer,
-        session: u64,
+        client: &str,
         path: &str,
         revision: u64,
         start: usize,
         end: usize,
         replacement: &str,
     ) -> ProposalId {
-        let resp = rpc(
-            server,
-            session,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "doc_apply_edits",
-                    "arguments": {
-                        "path": path,
-                        "expected_revision": revision,
-                        "edits": [{ "range": { "start": start, "end": end }, "replacement": replacement }]
-                    }
-                }
-            }),
-        );
-        let payload = resp
-            .pointer("/result/structuredContent")
-            .cloned()
-            .unwrap_or_else(|| {
-                let raw = resp
-                    .pointer("/result/content/0/text")
-                    .and_then(Value::as_str)
-                    .expect("proposal text");
-                serde_json::from_str(raw).expect("proposal json")
-            });
+        let payload = server
+            .execute_command(
+                client,
+                "doc_apply_edits",
+                json!({
+                    "path": path,
+                    "expected_revision": revision,
+                    "edits": [{ "range": { "start": start, "end": end }, "replacement": replacement }]
+                }),
+                None,
+            )
+            .expect("doc_apply_edits");
         ProposalId::new(payload["proposal_id"].as_u64().expect("proposal_id"))
     }
 
@@ -1915,10 +1861,17 @@ mod tests {
     #[test]
     fn sequential_review_gates_acceptance_until_terminal_page_and_preserves_back_navigation() {
         let (_dir, mut server) = setup_server(&[("note.md", "# Title\n\nold\n")]);
-        init_agent(&mut server, 1, "claude-code");
-        let rev = doc_read_revision(&mut server, 1, "note.md");
+        let rev = doc_read_revision(&mut server, "claude-code", "note.md");
         let large_replacement = "中文内容🙂段落\n".repeat(600);
-        let id = propose_edit(&mut server, 1, "note.md", rev, 9, 12, &large_replacement);
+        let id = propose_edit(
+            &mut server,
+            "claude-code",
+            "note.md",
+            rev,
+            9,
+            12,
+            &large_replacement,
+        );
 
         let mut state = ReviewState::new();
         state.set_visible(true, &mut server);
@@ -1961,9 +1914,8 @@ mod tests {
     #[test]
     fn stale_proposal_and_plan_hash_mismatch_are_rejected_while_reject_stays_available() {
         let (_dir, mut server) = setup_server(&[("doc.md", "hello 中文🙂\n")]);
-        init_agent(&mut server, 1, "codex");
-        let rev = doc_read_revision(&mut server, 1, "doc.md");
-        let id = propose_edit(&mut server, 1, "doc.md", rev, 6, 16, "世界👋");
+        let rev = doc_read_revision(&mut server, "codex", "doc.md");
+        let id = propose_edit(&mut server, "codex", "doc.md", rev, 6, 16, "世界👋");
 
         let mut state = ReviewState::new();
         state.set_visible(true, &mut server);
@@ -2006,9 +1958,16 @@ mod tests {
     #[test]
     fn diff_state_hunk_construction_builds_myers_word_highlights_and_supports_mode_switch() {
         let (_dir, mut server) = setup_server(&[("guide.md", "# 标题\n\nhello old world\n")]);
-        init_agent(&mut server, 1, "agent");
-        let rev = doc_read_revision(&mut server, 1, "guide.md");
-        let _id = propose_edit(&mut server, 1, "guide.md", rev, 10, 25, "hello new world");
+        let rev = doc_read_revision(&mut server, "agent", "guide.md");
+        let _id = propose_edit(
+            &mut server,
+            "agent",
+            "guide.md",
+            rev,
+            10,
+            25,
+            "hello new world",
+        );
 
         let mut state = ReviewState::new();
         state.set_visible(true, &mut server);
@@ -2037,11 +1996,18 @@ mod tests {
     #[test]
     fn ready_hunk_reveal_emits_exact_utf8_range_for_cjk_and_emoji() {
         let (_dir, mut server) = setup_server(&[("cjk.md", "前缀 中文🙂 后缀\n")]);
-        init_agent(&mut server, 1, "claude-code");
-        let rev = doc_read_revision(&mut server, 1, "cjk.md");
+        let rev = doc_read_revision(&mut server, "claude-code", "cjk.md");
         let start = "前缀 ".len();
         let end = start + "中文🙂".len();
-        let _id = propose_edit(&mut server, 1, "cjk.md", rev, start, end, "世界👋");
+        let _id = propose_edit(
+            &mut server,
+            "claude-code",
+            "cjk.md",
+            rev,
+            start,
+            end,
+            "世界👋",
+        );
 
         let mut state = ReviewState::new();
         state.set_visible(true, &mut server);
@@ -2059,24 +2025,14 @@ mod tests {
     fn rename_summary_and_notices_report_applied_and_skipped_references() {
         let (_dir, mut server) =
             setup_server(&[("old.md", "# Old\n"), ("ref.md", "See [link](old.md).\n")]);
-        init_agent(&mut server, 1, "claude-code");
-        let resp = rpc(
-            &mut server,
-            1,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 10,
-                "method": "tools/call",
-                "params": {
-                    "name": "doc_rename",
-                    "arguments": { "from_path": "old.md", "to_path": "new.md", "update_links": true }
-                }
-            }),
-        );
-        assert!(
-            resp.get("error").is_none(),
-            "rename proposal failed: {resp}"
-        );
+        server
+            .execute_command(
+                "claude-code",
+                "doc_rename",
+                json!({ "from_path": "old.md", "to_path": "new.md", "update_links": true }),
+                None,
+            )
+            .expect("rename proposal failed");
 
         let mut state = ReviewState::new();
         state.set_visible(true, &mut server);
@@ -2153,21 +2109,14 @@ mod tests {
             release: Mutex::new(release_rx),
         }));
 
-        init_agent(&mut server, 1, "exporter");
-        let resp = rpc(
-            &mut server,
-            1,
-            json!({
-                "jsonrpc": "2.0",
-                "id": 20,
-                "method": "tools/call",
-                "params": {
-                    "name": "doc_export",
-                    "arguments": { "path": "doc.md", "format": "html", "output_path": "out.html", "overwrite": true }
-                }
-            }),
-        );
-        assert!(resp.get("error").is_none(), "doc_export failed: {resp}");
+        server
+            .execute_command(
+                "exporter",
+                "doc_export",
+                json!({ "path": "doc.md", "format": "html", "output_path": "out.html", "overwrite": true }),
+                None,
+            )
+            .expect("doc_export failed");
 
         let mut state = ReviewState::new();
         let wakes = Arc::new(AtomicUsize::new(0));
@@ -2220,9 +2169,8 @@ mod tests {
         }
 
         let (_dir, mut server) = setup_server(&[("doc.md", "# Title\n\nold line\n")]);
-        init_agent(&mut server, 1, "claude-code");
-        let rev = doc_read_revision(&mut server, 1, "doc.md");
-        let _id = propose_edit(&mut server, 1, "doc.md", rev, 9, 17, "new line");
+        let rev = doc_read_revision(&mut server, "claude-code", "doc.md");
+        let _id = propose_edit(&mut server, "claude-code", "doc.md", rev, 9, 17, "new line");
 
         let mut review = ReviewState::new();
         review.set_visible(true, &mut server);

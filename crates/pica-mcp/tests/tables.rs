@@ -188,12 +188,11 @@ fn malformed_operations_are_invalid_params() {
         json!({ "type": "set_alignment", "column": 0, "alignment": "middle" }),
         json!({ "type": "delete_row", "row": -1 }),
     ] {
-        let response = f.rpc(
-            "tools/call",
-            json!({ "name": "doc_edit_table", "arguments": {
-                "path": "n.md", "expected_revision": 0, "table_index": 0, "op": op } }),
+        let response = f.fail(
+            "doc_edit_table",
+            json!({ "path": "n.md", "expected_revision": 0, "table_index": 0, "op": op }),
         );
-        assert_eq!(response["error"]["code"], -32602, "{op}: {response}");
+        assert_eq!(response.code(), "INVALID_ARGUMENT", "{op}");
     }
 }
 

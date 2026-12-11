@@ -1,10 +1,15 @@
-//! Built-in Model Context Protocol server for Pica.
+//! Semantic control-plane engine and minimal MCP protocol foundation for Pica.
 //!
-//! Exposes workspace resources and semantic read/write tools to external agents
-//! over newline-delimited JSON-RPC on stdio. Every write passes one gate that
-//! applies the workspace's [`WriteMode`]. The desktop and registered Live
-//! Reviewers resolve pending proposals through the same commit gate.
-//! See `docs/mcp-server.zh-CN.md` §3–§6. This crate must never depend on `gpui`.
+//! Executes workspace read/write commands through [`McpServer::execute_command`]
+//! over a single canonical `WorkspaceSession` / `Rope` and CST. Every write
+//! passes one gate that enforces [`WriteMode`], optimistic `expected_revision`
+//! checks, and human review proposals ([`ProposalManifest`],
+//! [`ProposalPreviewPage`], [`McpServer::accept_proposal`],
+//! [`McpServer::reject_proposal`]).
+//!
+//! Also preserves the minimal newline-delimited JSON-RPC framing (`stdio`),
+//! protocol parsing, and identity types (`LiveAgent`) used as the base for the
+//! compact MCP facade. This crate must never depend on `gpui` or `rune`.
 
 mod activity;
 mod cache;
@@ -20,7 +25,6 @@ mod policy;
 mod preview;
 mod proposal;
 mod protocol;
-mod resources;
 mod revision;
 mod sections;
 mod server;
@@ -33,11 +37,7 @@ pub use activity::{AgentChange, AgentEditRange};
 pub use error::{ErrorCode, McpError, ToolFailure};
 pub use history::{DecisionActor, ProposalState, ReviewDecision};
 pub use identity::LiveAgent;
-pub use live::{
-    ExportApprovalJob, ExportApprovalResult, LiveDiagnosticsReport, LiveExport, LiveExportResult,
-    LiveFixBatch, LiveFixFile, LiveFixJob, LiveMessage, LivePreparedFix, LiveReadResponse,
-    LiveRename, LiveRenameResult, LiveSearch, RevealRequest,
-};
+pub use live::{ExportApprovalJob, ExportApprovalResult, RevealRequest};
 pub use preview::{PreviewHunk, PreviewStatus, ProposalManifest, ProposalPreviewPage};
 pub use proposal::{
     ExportAction, PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome,
