@@ -3400,7 +3400,9 @@ fn continuous_scroll_progress_and_oversized_block_safety_valve_pass_audit() {
         .len();
     assert_eq!(rope_len, huge_single_block.len());
 
-    // 2. Virtualized long document continuous scroll drives Live reading-progress hairline cleanly.
+    // 2. Virtualized long document continuous scroll advances cleanly without a
+    //    redundant top reading-progress hairline (the right scrollbar is the sole
+    //    scroll-position indicator).
     let mut long_doc = String::from("# 无极滚动测试\n\n");
     for i in 1..=90 {
         long_doc.push_str(&format!(
@@ -3410,11 +3412,14 @@ fn continuous_scroll_progress_and_oversized_block_safety_valve_pass_audit() {
     let (_tmp2, state_long) = make_audit_workspace(&[("long.md", &long_doc)], "long.md", |_| {});
     let mut rt_long = boot_strict(state_long, (1280.0, 820.0), true);
     assert!(
-        rt_long
-            .elements()
-            .iter()
-            .any(|e| !e.exiting && e.key.as_deref() == Some("reading-progress-bar")),
-        "reading-progress-bar must mount on focused document"
+        !rt_long.elements().iter().any(|e| {
+            !e.exiting
+                && matches!(
+                    e.key.as_deref(),
+                    Some("reading-progress-bar" | "reading-progress-track")
+                )
+        }),
+        "redundant top reading-progress hairline must not mount"
     );
     let (sx, sy) = rt_long.find("document-scroll").expect("document-scroll");
     for _ in 0..8 {
@@ -3424,14 +3429,14 @@ fn continuous_scroll_progress_and_oversized_block_safety_valve_pass_audit() {
     for _ in 0..20 {
         rt_long.frame(1.0 / 60.0);
     }
-    let progress_w = rt_long
+    let scroll_y = rt_long
         .state
         .windows
         .get(MAIN_WINDOW_KEY)
-        .map_or(0.0, |w| w.scroll_progress_px.get());
+        .map_or(0.0, |w| w.editor_scroll_y.get());
     assert!(
-        progress_w > 10.0,
-        "continuous scrolling down long document must advance Live reading-progress bar, got {progress_w}"
+        scroll_y > 100.0,
+        "continuous scrolling down long document must advance editor_scroll_y, got {scroll_y}"
     );
     audit_runtime(&rt_long).assert_clean("continuous-scroll-long-doc");
 }

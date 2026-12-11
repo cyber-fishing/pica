@@ -513,7 +513,6 @@ pub(crate) fn document_view(
         .map(|p| p.scroll_rect.clone());
     let active_scroll_cell = is_focused_pane.then(|| state.window.editor_scroll_y.clone());
     let scroll_tick_cell = state.window.scroll_tick.clone();
-    let scroll_progress_live = is_focused_pane.then(|| state.window.scroll_progress_px.clone());
     let doc_key = format!("{key_prefix}document");
     let scroll_key = format!("{key_prefix}document-scroll");
     let scrollbar_key = format!("{key_prefix}document-scrollbar");
@@ -538,14 +537,6 @@ pub(crate) fn document_view(
             scroll_y_cell.set(pos.offset[1]);
             if let Some(ref active_cell) = active_scroll_cell {
                 active_cell.set(pos.offset[1]);
-            }
-            if let Some(ref prog) = scroll_progress_live {
-                let width_px = if pos.max[1] > 1.0 && pos.offset[1] > 0.5 {
-                    (pos.offset[1] / pos.max[1]).clamp(0.0, 1.0) * pos.viewport[0]
-                } else {
-                    0.0
-                };
-                prog.set(width_px);
             }
         })
         .on_layout_tx(move |s: &mut WorkbenchState, rect, tx| {
@@ -586,24 +577,6 @@ pub(crate) fn document_view(
         .grow(1.0)
         .min_h(0.0)
         .fill(theme.paper);
-    if is_focused_pane {
-        // Ultra-thin 2px reading progress hairline driven on GPU via Live<f32>
-        // (width = 0 at top of doc or on short pages; zero view() rebuilds while scrolling).
-        doc_col = doc_col.child(
-            row()
-                .key("reading-progress-track")
-                .w_full()
-                .h(2.0)
-                .shrink_by(0.0)
-                .child(
-                    el().key("reading-progress-bar")
-                        .h(2.0)
-                        .live_width(&state.window.scroll_progress_px)
-                        .fill(theme.accent.alpha(if theme.dark { 0.65 } else { 0.55 }))
-                        .a11y_hidden(),
-                ),
-        );
-    }
     if is_focused_pane && !host.app.inline_review.is_empty() {
         doc_col = doc_col.child(build_inline_review_bar(host, window_key, id, theme));
     }
