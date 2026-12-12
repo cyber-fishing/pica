@@ -190,3 +190,44 @@ fn empty_glossary_has_no_dead_filters_and_escape_returns_to_writing() {
     rt.settle();
     assert!(rt.element(EDITOR_KEY).focused);
 }
+
+#[test]
+fn closing_the_last_resource_clears_the_active_view_and_allows_reopening() {
+    use crate::test_support::{MINIMAL_PDF_BYTES, MINIMAL_PNG_BYTES, cmd_shift_key};
+    use crate::workbench_host::ActiveSurface;
+    for (name, data) in [
+        ("map.png", MINIMAL_PNG_BYTES),
+        ("guide.pdf", MINIMAL_PDF_BYTES),
+    ] {
+        let mut rt = TestWorkbench::new()
+            .enable_all_plugins()
+            .with_file(name, data)
+            .boot_strict((1070., 680.), false);
+        rt.with_tx(|s, tx| {
+            crate::workbench_host::open_workspace_path(
+                s,
+                crate::state::MAIN_WINDOW_KEY,
+                name,
+                false,
+                tx,
+            )
+            .unwrap();
+        });
+        rt.settle();
+        let shown = rt.main_win().sub.active_surface.clone();
+        assert!(matches!(
+            shown,
+            ActiveSurface::Resource(_) | ActiveSurface::Pdf(_)
+        ));
+        rt.press(cmd_key('w'));
+        rt.settle();
+        let sub = &rt.main_win().sub;
+        assert!(sub.dock.active_tab().is_none());
+        assert_eq!(sub.active_surface, ActiveSurface::Document, "{name}");
+        assert!(sub.resource_tabs.is_empty());
+        assert!(sub.pdf_tabs.is_empty());
+        rt.press(cmd_shift_key('t'));
+        rt.settle();
+        assert_eq!(rt.main_win().sub.active_surface, shown);
+    }
+}

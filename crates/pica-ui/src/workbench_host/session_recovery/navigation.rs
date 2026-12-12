@@ -237,6 +237,11 @@ pub(crate) fn cycle_embedded_media_player(
 /// `window.sub.dock`'s active pane & active tab.
 pub(crate) fn sync_active_surface_from_dock(window: &mut crate::state::WindowState) {
     let Some(tab) = window.sub.dock.active_tab().cloned() else {
+        // The last resource tab can disappear without a document to activate.
+        // Return to the empty editor and release the old title and actions.
+        window.settings_panel.set_open(false);
+        window.syntax_studio.open = false;
+        window.sub.active_surface = ActiveSurface::Document;
         return;
     };
     window
@@ -495,11 +500,7 @@ pub(crate) fn close_pane_tab(
                         w.sub.tasks.set_open(false);
                     }
                     w.sub.dock.close_singleton(tab);
-                    if w.sub.dock.active_tab().is_none() {
-                        w.sub.active_surface = ActiveSurface::Document;
-                    } else {
-                        sync_active_surface_from_dock(w);
-                    }
+                    sync_active_surface_from_dock(w);
                 });
             }
         }
