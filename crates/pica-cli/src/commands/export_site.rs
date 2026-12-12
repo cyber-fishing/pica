@@ -21,7 +21,7 @@ use crate::output::{escape_control, write_json_pretty, write_line};
 ///
 /// The workspace-open failure or a page that cannot be read.
 pub(super) fn site_job(build: &SiteBuildArgs, output: PathBuf) -> Result<SiteJob, CliError> {
-    let session = WorkspaceSession::open(&build.workspace, WorkspaceConfig::default())?;
+    let session = WorkspaceSession::open_unwatched(&build.workspace, WorkspaceConfig::default())?;
     let title = build.title.clone().unwrap_or_else(|| {
         session.root().file_name().map_or_else(
             || "Pica".to_owned(),

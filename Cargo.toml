@@ -104,7 +104,7 @@ ratex-parser = "0.1.16"
 ratex-layout = "0.1.16"
 ratex-types = "0.1.16"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
-notify = "8.2"
+notify = "8.2.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 resvg = { version = "0.46", default-features = false }
 

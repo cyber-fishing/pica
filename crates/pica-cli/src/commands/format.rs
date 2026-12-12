@@ -25,7 +25,8 @@ pub fn run(args: &FormatArgs, out: &mut dyn Write) -> Result<Outcome, CliError> 
             "formatting multiple files requires --check, --dry-run, or --write".to_owned(),
         ));
     }
-    let mut workspace = WorkspaceSession::open(&args.workspace, WorkspaceConfig::default())?;
+    let mut workspace =
+        WorkspaceSession::open_unwatched(&args.workspace, WorkspaceConfig::default())?;
     let mut paths = Vec::with_capacity(args.paths.len());
     for arg in &args.paths {
         let input = arg

@@ -43,7 +43,7 @@ struct SearchOut {
 /// Returns the workspace-open failure, an invalid pattern, or an output error.
 pub fn run(args: &SearchArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
     super::plugins::ensure_plugin_allowed("workspace_tools")?;
-    let session = WorkspaceSession::open(&args.workspace, WorkspaceConfig::default())?;
+    let session = WorkspaceSession::open_unwatched(&args.workspace, WorkspaceConfig::default())?;
     let results = session.search(&SearchQuery {
         pattern: args.pattern.clone(),
         options: FindOptions {

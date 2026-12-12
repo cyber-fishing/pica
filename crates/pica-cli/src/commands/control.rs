@@ -244,7 +244,7 @@ fn run_headless_command(
     command: &str,
     mut args: Value,
 ) -> Result<Value, ControlDispatchError> {
-    let session = WorkspaceSession::open(&conn.workspace, WorkspaceConfig::default())
+    let session = WorkspaceSession::open_unwatched(&conn.workspace, WorkspaceConfig::default())
         .map_err(CliError::from)?;
     let mode = conn.mode.map_or(WriteMode::AutoApply, map_mode);
     let config = ServerConfig {

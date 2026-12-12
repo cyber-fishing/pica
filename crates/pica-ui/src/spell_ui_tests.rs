@@ -50,16 +50,17 @@ fn enable_spell_level(rt: &mut TestRuntime, level: SpellCheckLevel) {
 
 fn wait_for_spell_diagnostics(rt: &mut TestRuntime) -> Vec<pica_workbench::SpellDiagnostic> {
     let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(3) {
+    while start.elapsed() < Duration::from_secs(5) {
         poll_workbench(rt);
-        let diags = rt.state.with_window(MAIN_WINDOW_KEY, |w| {
+        let ready = rt.state.with_window(MAIN_WINDOW_KEY, |w| {
             let doc_id = w.active_document_id().unwrap();
             let rev = rt.state.workspace.document(doc_id).unwrap().revision();
-            w.sub.spell.diagnostics_for_doc(doc_id, rev).to_vec()
+            w.sub
+                .spell
+                .has_offline_diagnostics_for_doc(doc_id, rev)
+                .then(|| w.sub.spell.diagnostics_for_doc(doc_id, rev).to_vec())
         });
-        if let Some(list) = diags
-            && !list.is_empty()
-        {
+        if let Some(Some(list)) = ready {
             return list;
         }
         std::thread::sleep(Duration::from_millis(12));

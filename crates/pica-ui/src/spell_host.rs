@@ -207,6 +207,21 @@ impl SpellHost {
         }
     }
 
+    /// Returns `true` once the Layer 2 offline worker has delivered non-empty
+    /// diagnostics for `(doc_id, rev)` (avoiding premature reads when Layer 1
+    /// OS spellcheck returns synchronous partial results on macOS/Windows).
+    #[must_use]
+    #[cfg(test)]
+    pub(crate) fn has_offline_diagnostics_for_doc(
+        &self,
+        doc_id: DocumentId,
+        rev: Revision,
+    ) -> bool {
+        self.active_doc_id == Some(doc_id)
+            && self.active_revision == Some(rev)
+            && !self.offline_diags.is_empty()
+    }
+
     /// Per-block diagnostic signature for `memoized_block_row`. Returns `0` for
     /// blocks without active spell/grammar squiggles so untouched blocks remain
     /// 100% cache-hit.

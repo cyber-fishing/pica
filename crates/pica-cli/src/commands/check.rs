@@ -41,7 +41,8 @@ struct Finding {
 /// skipped; the run then ends with [`Outcome::Skipped`].
 pub fn run(args: &CheckArgs, out: &mut dyn Write) -> Result<Outcome, CliError> {
     super::plugins::ensure_plugin_allowed("markdown_checks")?;
-    let mut session = WorkspaceSession::open(&args.workspace, WorkspaceConfig::default())?;
+    let mut session =
+        WorkspaceSession::open_unwatched(&args.workspace, WorkspaceConfig::default())?;
     let mut paths = if args.paths.is_empty() {
         session.markdown_files()?
     } else {
