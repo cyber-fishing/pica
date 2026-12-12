@@ -203,5 +203,5 @@ python3 scripts/pica-visual-check.py --build
 ---
 
 <div align="center">
-  <sub>隶属 <a href="https://github.com/cyber-fishing"><strong>cyber-fishing</strong></a> —— <em>Vibe coding is the new fishing — a quiet hobby. Cast a clear line, watch the bobber, reel in craft worth keeping.</em></sub>
+  <sub>隶属 <a href="https://github.com/cyber-fishing"><strong>cyber-fishing</strong></a> —— <em>Vibe coding is just cyber fishing. Some catches are gems, some are old boots, some get abandoned halfway — who cares, we're just fishing.</em></sub>
 </div>

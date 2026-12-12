@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+#[cfg(unix)]
 use pica_buffer::TransactionOrigin;
 use pica_workspace::{WorkspaceConfig, WorkspaceError, WorkspacePath, WorkspaceSession};
 

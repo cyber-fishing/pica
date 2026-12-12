@@ -2,6 +2,7 @@
 //! and the single-writer rule. No real network is involved: remotes are local
 //! paths, closed local ports or a stand-in ssh script.
 
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
 mod support;

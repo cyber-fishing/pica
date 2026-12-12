@@ -1,6 +1,7 @@
 //! Root files of a publish plan (the docs overview page) and the list of
 //! Pica sites on the planned branch, against local bare repositories.
 
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
 mod support;

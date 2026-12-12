@@ -436,6 +436,7 @@ fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
@@ -443,6 +444,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    #[cfg(unix)]
     use crate::remote::LarkTransport;
 
     #[test]

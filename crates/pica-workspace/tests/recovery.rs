@@ -37,6 +37,7 @@ fn recovery_preserves_bom_crlf_cjk_emoji_and_one_step_undo_without_touching_disk
         .expect("dirty");
     let store = RecoveryStore::new(dir.path().join("recovery"));
     let stored = store.save(&draft).expect("save draft");
+    assert!(stored.is_file());
     #[cfg(unix)]
     {
         let mode = std::os::unix::fs::PermissionsExt::mode(

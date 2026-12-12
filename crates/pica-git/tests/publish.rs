@@ -2,6 +2,7 @@
 //! publish, incremental publish, nothing to publish, rejection, replacing
 //! history, folders, hostile branches and credentials. No network.
 
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
 mod support;

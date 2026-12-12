@@ -7,14 +7,20 @@
 mod common;
 
 use std::fs;
+#[cfg(unix)]
 use std::thread;
 
 use common::{run, run_with_stdin, s, workspace};
 use pica_cli::Outcome;
+#[cfg(unix)]
 use pica_ipc::{ClientKind, Endpoint, Request, Response, SingleInstance};
+#[cfg(unix)]
 use pica_mcp::{McpServer, ServerConfig, WriteMode};
+#[cfg(unix)]
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
-use serde_json::{Value, json};
+use serde_json::Value;
+#[cfg(unix)]
+use serde_json::json;
 
 #[test]
 fn status_reports_offline_cleanly_when_desktop_is_not_running() {

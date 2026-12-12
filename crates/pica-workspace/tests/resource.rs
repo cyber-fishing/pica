@@ -3,9 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use pica_media::{Container, MediaKind};
+#[cfg(unix)]
+use pica_workspace::MediaProbeError;
 use pica_workspace::{
-    BinaryReason, MAX_RESOURCE_TEXT_BYTES, MediaProbeError, ResourceClass, WorkspaceConfig,
-    WorkspaceSession,
+    BinaryReason, MAX_RESOURCE_TEXT_BYTES, ResourceClass, WorkspaceConfig, WorkspaceSession,
 };
 
 fn wav() -> Vec<u8> {

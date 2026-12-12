@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 /// Every spelling of a path that leads outside the root.
 fn escapes(f: &Fixture) -> Vec<String> {
     let outside = f.root.parent().unwrap().join("outside.md");
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut paths = vec![
         "../outside.md".to_owned(),
         outside.to_string_lossy().into_owned(),

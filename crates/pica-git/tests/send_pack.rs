@@ -4,6 +4,7 @@
 //! publishing on top of it. No network: every remote is a local bare
 //! repository, and the push shim lets a `send-pack` reach nothing else.
 
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
 mod support;

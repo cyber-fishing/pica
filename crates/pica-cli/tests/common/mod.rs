@@ -2,7 +2,9 @@
 
 #![allow(dead_code)] // Each test binary uses a different subset of the helpers.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use clap::Parser;
 use pica_cli::{Cli, CliError, Outcome};

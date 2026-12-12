@@ -6,7 +6,9 @@
 mod common;
 
 use common::fixture;
-use pica_mcp::{ErrorCode, McpError, ProposalOutcome, WriteMode};
+#[cfg(unix)]
+use pica_mcp::ProposalOutcome;
+use pica_mcp::{ErrorCode, McpError, WriteMode};
 use serde_json::json;
 
 fn edit_call(path: &str, revision: u64, at: usize, replacement: &str) -> serde_json::Value {

@@ -528,7 +528,8 @@ mod tests {
         std::fs::create_dir_all(&target).expect("target");
 
         // Store a pasted image inside inbox/.pica-assets/ using AssetStore.
-        let note_wp = sandbox::resolve(&inbox, "2026-12-10-1830.md").expect("wp");
+        let canonical_inbox = std::fs::canonicalize(&inbox).expect("canonical inbox");
+        let note_wp = sandbox::resolve(&canonical_inbox, "2026-12-10-1830.md").expect("wp");
         let inbox_store = AssetStore::new(&inbox, MANAGED_MEDIA_DIR).expect("inbox store");
         let stored = inbox_store
             .import_bytes(&note_wp, TINY_PNG)

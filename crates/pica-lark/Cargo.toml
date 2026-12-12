@@ -16,13 +16,15 @@ test-support = []
 pica-buffer.workspace = true
 pica-editor.workspace = true
 pica-markdown.workspace = true
-rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 similar.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 pica-lark = { path = ".", features = ["test-support"] }

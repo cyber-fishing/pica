@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Fixture, fixture};
+#[cfg(unix)]
 use pica_buffer::BufferOffset;
 use pica_mcp::WriteMode;
 use serde_json::{Value, json};

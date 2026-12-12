@@ -3,6 +3,7 @@
 //! `git push`, so the default gate never builds or runs this file. See
 //! CONTRIBUTING.md.
 
+#![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
 mod support;

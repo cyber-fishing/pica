@@ -993,7 +993,7 @@ fn collect_scattered_media_cleans_legacy_assets_dir_with_svg_and_ds_store_while_
 fn gc_media_vault_protects_gitignored_notes_frontmatter_covers_and_html_srcset() {
     let (root, session, _doc) = workspace();
     let store = AssetStore::new(root.path(), crate::MANAGED_MEDIA_DIR).expect("store");
-    let note_wp = sandbox::resolve(root.path(), "public.md").expect("wp");
+    let note_wp = sandbox::resolve(session.root(), "public.md").expect("wp");
 
     let img_ignored = store
         .import_bytes(&note_wp, &png(3, 3, [10, 20, 30, 255]))

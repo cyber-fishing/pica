@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
+#[cfg(unix)]
 use std::time::Duration;
 
 use pica_buffer::{TextEdit as BufferEdit, Transaction};
@@ -58,6 +59,7 @@ fn seed_link(
     record
 }
 
+#[cfg(unix)]
 fn wait_host(
     host: &mut FeishuHostState,
     ws: &mut WorkspaceSession,
