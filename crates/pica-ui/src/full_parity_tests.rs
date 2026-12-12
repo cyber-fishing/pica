@@ -574,7 +574,13 @@ fn m2_external_disk_reconcile_reloads_clean_and_conflicts_dirty_with_backup() {
     }
 
     rt.click_frame("disk-conflict-compare");
-    assert!(rt.main_win().sub.comparison.is_open() && rt.has_key("comparison-reload-disk"));
+    assert!(rt.main_win().sub.comparison.is_open());
+    assert!(
+        rt.settle_until(3000, 3, |r| crate::test_support::has_live_key(
+            r,
+            "comparison-reload-disk"
+        ))
+    );
 
     rt.click_frame("comparison-reload-disk");
     assert!(!rt.main_win().sub.comparison.is_open());

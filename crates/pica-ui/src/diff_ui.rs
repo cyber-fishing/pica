@@ -15,8 +15,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use rune::{
-    Color, El, GrowthSpec, Latest, ScrollSpec, Span, TextHighlight, TextStyle, Tx, Waker, col, el,
-    row, text,
+    Color, El, GrowthSpec, ScrollSpec, Span, TextHighlight, TextStyle, Tx, Waker, col, el, row,
+    text,
 };
 use rune_kit::{Kit, ScrollBar as _, SegmentedControl};
 use similar::{ChangeTag, TextDiff};
@@ -622,44 +622,8 @@ pub(crate) fn compute_line_diff(
     }
 }
 
-/// Latest-wins off-thread diff worker backed by Rune's `Latest` executor.
-#[derive(Default)]
-pub(crate) struct BackgroundDiffWorker {
-    generation: u64,
-    worker: Latest<(u64, String, ComputedLineDiff)>,
-}
-
-impl BackgroundDiffWorker {
-    /// Installs the UI runtime waker so completed diffs trigger `poll()`.
-    pub(crate) fn set_waker(&mut self, waker: Waker) {
-        self.worker.set_waker(waker);
-    }
-
-    /// Submits a diff job off the UI thread, superseding any older in-flight job.
-    pub(crate) fn request(
-        &mut self,
-        path: String,
-        before: String,
-        after: String,
-        context_lines: usize,
-    ) -> u64 {
-        self.generation = self.generation.saturating_add(1);
-        let gen_id = self.generation;
-        self.worker.request(
-            (gen_id, path, before, after, context_lines),
-            |(g, p, a, b, ctx): (u64, String, String, String, usize)| {
-                (g, p, compute_line_diff(&a, &b, ctx))
-            },
-        );
-        gen_id
-    }
-
-    /// Polls for the latest completed diff matching the active generation.
-    pub(crate) fn take_latest(&mut self) -> Option<(String, ComputedLineDiff)> {
-        let (gen_id, path, diff) = self.worker.take()?;
-        (gen_id == self.generation).then_some((path, diff))
-    }
-}
+mod worker;
+pub(crate) use worker::BackgroundDiffWorker;
 
 /// One diffed file backed by [`ComputedLineDiff`] (100% `Send + Sync`, zero `Rc`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -797,6 +761,9 @@ impl VirtualDiffState {
 
     /// Replaces the displayed diff files while preserving `mode`, `wrap`, and header flags.
     pub(crate) fn set_files(&mut self, files: Vec<VirtualDiffFile>) {
+        // A close or a synchronous replacement supersedes a still-running
+        // diff. Its rows must never leak into the next comparison.
+        self.worker.cancel();
         self.files = files;
         self.rebuild_flat();
     }

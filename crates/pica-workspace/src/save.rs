@@ -13,8 +13,9 @@ use std::path::PathBuf;
 
 use pica_buffer::{BufferMetadata, Revision, Rope};
 
-use crate::atomic::write_atomic;
-use crate::disk::{Fingerprint, file_unchanged};
+use crate::RecoveryBase;
+use crate::atomic::write_atomic_checked;
+use crate::disk::{Fingerprint, open_regular};
 use crate::error::WorkspaceError;
 use crate::registry::{DocumentId, FileId, file_id};
 use crate::sandbox;
@@ -95,12 +96,41 @@ impl SavePlan {
     /// [`WorkspaceError::NotAFile`], [`WorkspaceError::ReadOnly`] or
     /// [`WorkspaceError::Io`]. On failure the file on disk is unchanged.
     pub fn write(self) -> Result<SaveReceipt, WorkspaceError> {
+        let base = self.expected.recovery_base();
+        self.write_if_matches(base)
+    }
+
+    /// Replace the exact disk content a user reviewed in a conflict comparison.
+    /// The receipt still records the open document's original fingerprint so
+    /// a newer edit, reload or retarget cannot be accidentally marked saved.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as the normal save, comparing against the
+    /// reviewed disk version even if the size and mtime have not changed.
+    pub fn write_if_matches(self, reviewed: RecoveryBase) -> Result<SaveReceipt, WorkspaceError> {
         let bytes = self.metadata.encode(&self.text);
         let target = sandbox::save_target(&self.root, &self.canonical)?;
-        if !file_unchanged(&self.expected, &target, &self.shown)? {
-            return Err(WorkspaceError::DiskChanged { path: self.shown });
-        }
-        write_atomic(&target, &bytes)?;
+        write_atomic_checked(&target, &bytes, || {
+            let changed = || WorkspaceError::DiskChanged {
+                path: self.shown.clone(),
+            };
+            if sandbox::save_target(&self.root, &self.canonical)? != target {
+                return Err(changed());
+            }
+            let (file, metadata) = match open_regular(&target, &self.shown) {
+                Err(WorkspaceError::NotFound { .. }) => return Err(changed()),
+                result => result?,
+            };
+            if metadata.len() != reviewed.len
+                || !reviewed
+                    .matches_reader(file)
+                    .map_err(|err| WorkspaceError::from_io(&self.shown, err))?
+            {
+                return Err(changed());
+            }
+            Ok(())
+        })?;
         // The atomic replace gave the file a new inode and modification time.
         let metadata = std::fs::metadata(&target).ok();
         Ok(SaveReceipt {

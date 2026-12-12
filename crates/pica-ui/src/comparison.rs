@@ -6,10 +6,14 @@
 //! Destructive resolutions (`KeepMine`, `ReloadDisk`, `SaveCopy`) are strictly
 //! pinned to the exact `(DocumentId, Revision)` captured when opened.
 
+use crate::async_slot::TaskSlot;
 use pica_buffer::Revision;
-use pica_workspace::DocumentId;
-use rune::{El, Tx, Waker, col, el, row, text};
+use pica_workspace::{DocumentId, FileLister, RecoveryBase, ScanCancel, WorkspacePath};
+mod source;
+use rune::{El, Tx, Waker, col, row, text};
 use rune_kit::{Button, ButtonVariant};
+use source::Loaded;
+pub(crate) use source::Snapshot;
 
 use crate::diff_ui::{
     DiffLayoutMode, VirtualDiffFile, VirtualDiffState, diff_mode_toggle, virtual_diff_view,
@@ -32,9 +36,10 @@ pub(crate) enum ComparisonKind {
         document: DocumentId,
         /// Revision pinned at dialog open time.
         revision: Revision,
+        /// Signature of the bytes shown on the left, populated after reading.
+        disk: Option<RecoveryBase>,
     },
     /// Startup crash-recovery draft differs from disk.
-    #[allow(dead_code)]
     CrashRecovery {
         /// Workspace-relative path of the draft.
         path: String,
@@ -60,7 +65,11 @@ pub(crate) struct ComparisonDialog {
     open: bool,
     kind: Option<ComparisonKind>,
     path_label: String,
-    pages: Vec<VirtualDiffFile>,
+    pages: Option<Loaded>,
+    reader: TaskSlot<Option<Loaded>>,
+    cancel: Option<ScanCancel>,
+    waiting_for_diff: bool,
+    blocked: Option<&'static str>,
     page: usize,
     diff_state: VirtualDiffState,
 }
@@ -79,7 +88,11 @@ impl ComparisonDialog {
             open: false,
             kind: None,
             path_label: String::new(),
-            pages: Vec::new(),
+            pages: None,
+            reader: TaskSlot::new(),
+            cancel: None,
+            waiting_for_diff: false,
+            blocked: None,
             page: 0,
             diff_state: VirtualDiffState::default(),
         }
@@ -87,12 +100,26 @@ impl ComparisonDialog {
 
     /// Attaches the UI runtime waker for background diff jobs.
     pub(crate) fn install_waker(&mut self, waker: Waker) {
+        self.reader.install_waker(waker.clone());
         self.diff_state.set_waker(waker);
     }
 
     /// Polls for any completed background diff update.
     pub(crate) fn poll(&mut self) -> bool {
-        self.diff_state.poll_background()
+        if let Some(loaded) = self.reader.poll() {
+            self.cancel = None;
+            if let Some(loaded) = loaded {
+                self.show(loaded);
+            } else {
+                self.blocked = Some("comparison.unavailable");
+            }
+            return true;
+        }
+        if self.waiting_for_diff && self.diff_state.poll_background() {
+            self.waiting_for_diff = false;
+            return true;
+        }
+        false
     }
 
     /// Whether the dialog is open.
@@ -101,63 +128,77 @@ impl ComparisonDialog {
         self.open
     }
 
-    /// Opens the comparison dialog comparing `disk_text` (Old) vs `mine_text` (New).
+    /// Resolve the disk version once off-thread. Closing or switching a
+    /// comparison invalidates both the pending read and the resulting diff.
     pub(crate) fn open(
         &mut self,
         kind: ComparisonKind,
-        path_label: String,
-        disk_text: &str,
-        mine_text: &str,
+        path: WorkspacePath,
+        lister: FileLister,
+        snapshot: Snapshot,
     ) {
+        self.close();
         self.open = true;
         self.kind = Some(kind);
-        self.path_label = path_label;
+        self.path_label = path.as_str().to_owned();
         self.page = 0;
+        let cancel = ScanCancel::new();
+        self.cancel = Some(cancel.clone());
+        if !self.reader.spawn("pica-compare", move || {
+            Loaded::read(lister, &path, snapshot, &cancel)
+        }) {
+            self.blocked = Some("comparison.unavailable");
+        }
+    }
 
-        if has_pathological_single_line(disk_text) || has_pathological_single_line(mine_text) {
-            let disk_chunks = chunk_chars(disk_text, PAGE_CHAR_LIMIT);
-            let mine_chunks = chunk_chars(mine_text, PAGE_CHAR_LIMIT);
-            let count = disk_chunks.len().max(mine_chunks.len()).max(1);
-            self.pages = (0..count)
-                .map(|i| {
-                    let old = disk_chunks.get(i).map_or("", String::as_str);
-                    let new = mine_chunks.get(i).map_or("", String::as_str);
-                    VirtualDiffFile::from_texts(&self.path_label, old, new, 3)
-                })
-                .collect();
+    fn show(&mut self, loaded: Loaded) {
+        self.blocked = loaded.blocked;
+        if let Some(ComparisonKind::DiskConflict { disk, .. }) = &mut self.kind {
+            *disk = loaded.base;
+        }
+        if loaded.pages.is_some() {
+            self.pages = Some(loaded);
             self.rebuild_page_diff();
-        } else if disk_text.len() + mine_text.len() >= ASYNC_DIFF_THRESHOLD_BYTES {
-            self.pages.clear();
-            self.diff_state.set_files(Vec::new());
+        } else if loaded.left.len() + loaded.right.len() >= ASYNC_DIFF_THRESHOLD_BYTES {
+            self.waiting_for_diff = true;
             self.diff_state.request_background(
                 self.path_label.clone(),
-                disk_text.to_owned(),
-                mine_text.to_owned(),
+                loaded.left,
+                loaded.right,
                 3,
             );
         } else {
-            self.pages = vec![VirtualDiffFile::from_texts(
+            self.diff_state.set_files(vec![VirtualDiffFile::from_texts(
                 &self.path_label,
-                disk_text,
-                mine_text,
+                &loaded.left,
+                &loaded.right,
                 3,
-            )];
-            self.rebuild_page_diff();
+            )]);
         }
+    }
+
+    fn loading(&self) -> bool {
+        self.reader.is_running() || self.waiting_for_diff
     }
 
     /// Closes the dialog.
     pub(crate) fn close(&mut self) {
         self.open = false;
         self.kind = None;
-        self.pages.clear();
+        self.pages = None;
+        self.blocked = None;
+        self.waiting_for_diff = false;
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        self.reader.cancel();
         self.diff_state.set_files(Vec::new());
     }
 
     /// Number of comparison pages.
     #[must_use]
     pub(crate) fn page_count(&self) -> usize {
-        self.pages.len().max(1)
+        self.pages.as_ref().map_or(1, Loaded::page_count)
     }
 
     /// Navigates to page `index` (0-based, clamped).
@@ -175,46 +216,16 @@ impl ComparisonDialog {
     }
 
     fn rebuild_page_diff(&mut self) {
-        let files = self.pages.get(self.page).cloned().into_iter().collect();
-        self.diff_state.set_files(files);
-    }
-}
-
-fn has_pathological_single_line(text: &str) -> bool {
-    text.lines().any(|line| line.len() > 32_768)
-}
-
-/// Splits `text` into bounded character chunks on UTF-8 boundaries, preferring
-/// line boundaries when available.
-#[must_use]
-pub(crate) fn chunk_chars(text: &str, limit: usize) -> Vec<String> {
-    if text.is_empty() {
-        return vec![String::new()];
-    }
-    let limit = limit.max(64);
-    let mut chunks = Vec::new();
-    let mut start = 0_usize;
-    let mut count = 0_usize;
-    let mut last_newline = None;
-    for (idx, ch) in text.char_indices() {
-        if ch == '\n' {
-            last_newline = Some(idx + 1);
-        }
-        count += 1;
-        if count >= limit {
-            let cut = last_newline
-                .filter(|&nl| nl > start)
-                .unwrap_or(idx + ch.len_utf8());
-            chunks.push(text[start..cut].to_owned());
-            start = cut;
-            count = 0;
-            last_newline = None;
+        if let Some(loaded) = self.pages.as_ref() {
+            let (old, new) = loaded.page(self.page);
+            self.diff_state.set_files(vec![VirtualDiffFile::from_texts(
+                &self.path_label,
+                old,
+                new,
+                3,
+            )]);
         }
     }
-    if start < text.len() {
-        chunks.push(text[start..].to_owned());
-    }
-    chunks
 }
 
 /// Mounts the comparison dialog into `overlays` when open.
@@ -310,29 +321,35 @@ pub(crate) fn view<S: 'static>(
             None,
         ));
 
-    let (reload_label, mine_label) = match &kind {
-        ComparisonKind::DiskConflict { .. } => (tr("shell.load_disk"), tr("git.keep_local")),
-        ComparisonKind::CrashRecovery { .. } => (tr("shell.discard"), tr("shell.restore")),
+    let recovery = matches!(kind, ComparisonKind::CrashRecovery { .. });
+    let (reload_label, mine_label) = if recovery {
+        (tr("comparison.discard_draft"), tr("shell.restore"))
+    } else {
+        (tr("shell.load_disk"), tr("comparison.keep_mine"))
     };
-
     let (k_reload, k_copy, k_mine) = (kind.clone(), kind.clone(), kind);
     let (r_reload, r_copy, r_mine) = (on_resolve.clone(), on_resolve.clone(), on_resolve);
 
-    let footer = row()
+    let mut footer = row()
         .w_full()
         .items_center()
         .justify_between()
         .gap(8.0)
         .child(
-            Button::new(tr("shell.save_as"))
-                .variant(ButtonVariant::Outline)
+            Button::new(tr("comparison.save_copy"))
+                .variant(if dialog.blocked.is_some() {
+                    ButtonVariant::Submit
+                } else {
+                    ButtonVariant::Outline
+                })
                 .on_press(move |s: &mut S, tx: &mut Tx| {
                     r_copy(s, ComparisonResolution::SaveCopy(k_copy.clone()), tx);
                 })
                 .build(&kit)
                 .key("comparison-save-copy"),
-        )
-        .child(
+        );
+    if !dialog.loading() && dialog.blocked.is_none() {
+        footer = footer.child(
             row()
                 .items_center()
                 .gap(8.0)
@@ -355,6 +372,29 @@ pub(crate) fn view<S: 'static>(
                         .key("comparison-keep-mine"),
                 ),
         );
+    }
+    let mut body = col().w_full().gap(10.0).child(toolbar);
+    if dialog.loading() {
+        body = body.child(
+            text(tr("comparison.loading"))
+                .key("comparison-loading")
+                .font(theme.detail)
+                .color(theme.muted),
+        );
+    } else {
+        if let Some(reason) = dialog.blocked {
+            body = body.child(
+                text(tr(reason))
+                    .key("comparison-blocked")
+                    .font(theme.detail)
+                    .color(theme.ink)
+                    .wrap_anywhere(),
+            );
+        }
+        if dialog.blocked != Some("comparison.unavailable") {
+            body = body.child(diff_el);
+        }
+    }
 
     mount_dialog(
         "comparison-dialog",
@@ -362,12 +402,7 @@ pub(crate) fn view<S: 'static>(
         None,
         820.0,
         None,
-        col()
-            .w_full()
-            .gap(10.0)
-            .child(toolbar)
-            .child(el().w_full().h(1.0).fill(theme.rule))
-            .child(diff_el),
+        body,
         footer,
         move |s: &mut S| close_mut(s).close(),
         &kit,
@@ -381,21 +416,38 @@ mod tests {
     use crate::diff_ui::{LineDiffKind, VirtualDiffRow};
 
     #[test]
+    fn pages_are_bounded_lossless_and_only_active_diff_is_retained() {
+        let giant = format!("a\n{}🙂", "中".repeat(50_000));
+        let mut dlg = ComparisonDialog::new();
+        dlg.show(Loaded::new(giant.clone(), "new".into(), None, None));
+        let mut joined = String::new();
+        for index in 0..dlg.page_count() {
+            dlg.set_page(index);
+            let (before, _) = dlg.pages.as_ref().expect("pages").page(index);
+            assert!(before.chars().count() <= PAGE_CHAR_LIMIT);
+            joined.push_str(before);
+            assert_eq!(dlg.diff_state.files().len(), 1);
+        }
+        assert_eq!(joined, giant);
+        dlg.close();
+        assert!(dlg.pages.is_none() && dlg.diff_state.files().is_empty());
+    }
+
+    #[test]
     fn chunks_giant_single_line_files_and_builds_virtual_diff() {
         let giant = "你".repeat(PAGE_CHAR_LIMIT * 2 + 123);
-        let chunks = chunk_chars(&giant, PAGE_CHAR_LIMIT);
-        assert_eq!(chunks.len(), 3);
-        assert_eq!(chunks.concat(), giant);
+        let starts = source::page_starts(&giant, PAGE_CHAR_LIMIT);
+        assert_eq!(starts, vec![0, PAGE_CHAR_LIMIT * 3, PAGE_CHAR_LIMIT * 6]);
 
         let mut dlg = ComparisonDialog::new();
-        dlg.open(
-            ComparisonKind::CrashRecovery {
-                path: "note.md".to_owned(),
-            },
-            "note.md".to_owned(),
-            "old line\nkeep",
-            "new line\nkeep",
-        );
+        dlg.open = true;
+        dlg.path_label = "note.md".to_owned();
+        dlg.show(Loaded::new(
+            "old line\nkeep".to_owned(),
+            "new line\nkeep".to_owned(),
+            None,
+            None,
+        ));
         assert!(dlg.is_open());
         assert_eq!(dlg.page_count(), 1);
         dlg.set_mode(DiffLayoutMode::Split);
@@ -411,15 +463,9 @@ mod tests {
             .map(|i| format!("inserted top line {i:02}\n"))
             .collect();
         let mine_large = format!("header\n{inserted_top}{shared_middle}tail: new value\n");
-        dlg.open(
-            ComparisonKind::CrashRecovery {
-                path: "large.md".to_owned(),
-            },
-            "large.md".to_owned(),
-            &disk_large,
-            &mine_large,
-        );
-        let file = dlg.pages.last().expect("diff file");
+        dlg.path_label = "large.md".to_owned();
+        dlg.show(Loaded::new(disk_large, mine_large, None, None));
+        let file = dlg.diff_state.files().last().expect("diff file");
         assert!(
             file.rows().iter().any(|r| matches!(
                 r,

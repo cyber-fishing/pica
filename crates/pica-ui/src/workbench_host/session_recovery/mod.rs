@@ -1,6 +1,8 @@
 //! Markdown link following, session persistence, disk conflict resolution, and crash recovery.
 
 mod attach_capture;
+#[cfg(test)]
+mod conflict_tests;
 mod dirty_guard;
 mod navigation;
 mod reconcile;
@@ -29,6 +31,7 @@ pub(super) use self::navigation::{
     jump_active_document_to_heading, open_heading, projection_from_view_mode,
 };
 #[allow(unused_imports)]
+pub(super) use self::reconcile::load_compared_disk_version;
 pub(crate) use self::reconcile::{
     compare_recovery_draft, confirm_discard_recovery_draft, hide_conflict_banner,
     load_disk_for_conflict, reconcile_open_documents, request_discard_recovery_draft,

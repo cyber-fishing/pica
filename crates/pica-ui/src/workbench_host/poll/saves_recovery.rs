@@ -169,7 +169,17 @@ pub(super) fn poll_saves_recovery_and_media_import(
     deferred: &mut PollDeferred,
 ) -> bool {
     let mut changed = false;
-    for (doc_id, outcome) in ctx.window.sub.save_flow.drain(ctx.workspace) {
+    for (doc_id, reviewed, outcome) in ctx.window.sub.save_flow.drain(ctx.workspace) {
+        if reviewed
+            && matches!(
+                outcome,
+                Err(pica_workspace::WorkspaceError::DiskChanged { .. })
+            )
+            && !ctx.window.sub.comparison.is_open()
+            && ctx.window.active_document_id() == Some(doc_id)
+        {
+            show_disk_comparison(ctx, doc_id);
+        }
         changed = true;
         handle_save_outcome(ctx, doc_id, outcome, now, tx, &mut deferred.toasts);
     }

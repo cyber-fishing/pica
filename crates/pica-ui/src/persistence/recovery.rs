@@ -251,11 +251,14 @@ impl RecoveryController {
     /// Looks up one startup recovery draft by workspace root and relative path.
     #[must_use]
     pub(crate) fn draft_for(&self, workspace_root: &Path, path: &str) -> Option<RecoveryDraft> {
+        self.draft_ref(workspace_root, path).cloned()
+    }
+
+    pub(crate) fn draft_ref(&self, workspace_root: &Path, path: &str) -> Option<&RecoveryDraft> {
         self.startup_report()?
             .drafts
             .iter()
             .find(|d| d.workspace == workspace_root && d.path.as_str() == path)
-            .cloned()
     }
 
     /// Captures and writes an immediate recovery backup of `document` (used before

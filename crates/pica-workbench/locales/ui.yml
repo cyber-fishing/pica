@@ -1696,6 +1696,9 @@ disk:
     zh-CN: "实时文件监听已停止：%{reason}。窗口重新激活时仍会检查文件变化。"
 
 recovery:
+  restored:
+    en: "Draft restored. Save to update the file."
+    zh-CN: "已恢复草稿，保存后才会更新文件。"
   cannot_restore:
     en: "Cannot restore draft: %{error}"
     zh-CN: "无法恢复草稿：%{error}"
@@ -4993,6 +4996,27 @@ callout:
     zh-CN: "注意"
 
 comparison:
+  loading:
+    en: "Comparing versions…"
+    zh-CN: "正在比较版本…"
+  unavailable:
+    en: "The disk version could not be read. Save a copy to keep your changes."
+    zh-CN: "无法读取磁盘版本。可以另存副本，保留你的修改。"
+  unsaved:
+    en: "This note has unsaved changes. Compare them with the draft or save the draft separately."
+    zh-CN: "当前笔记有未保存的修改。可以和草稿比较，或将草稿另存为副本。"
+  draft_diverged:
+    en: "The file has changed since this draft was created. Save a copy to keep both versions."
+    zh-CN: "草稿生成后，磁盘文件有更新。另存副本可以保留两个版本。"
+  keep_mine:
+    en: "Save my version"
+    zh-CN: "保存本地修改"
+  save_copy:
+    en: "Save a copy…"
+    zh-CN: "另存副本…"
+  discard_draft:
+    en: "Discard draft…"
+    zh-CN: "放弃草稿…"
   mode_unified:
     en: "Unified"
     zh-CN: "合并对比"

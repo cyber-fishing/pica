@@ -41,6 +41,28 @@ impl RecoveryBase {
         }
     }
 
+    /// Compare a regular file without holding a second copy of its contents.
+    /// Checking the byte count as well catches truncation or growth during I/O.
+    pub(crate) fn matches_reader(self, mut reader: impl Read) -> std::io::Result<bool> {
+        let mut buffer = [0u8; 32 * 1024];
+        let mut hash = fnv64(&[]);
+        let mut remaining = self.len;
+        loop {
+            let count = match reader.read(&mut buffer) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                result => result?,
+            };
+            if count == 0 {
+                return Ok(remaining == 0 && hash == self.checksum);
+            }
+            let Some(left) = remaining.checked_sub(count as u64) else {
+                return Ok(false);
+            };
+            remaining = left;
+            hash = fnv64_with(hash, &buffer[..count]);
+        }
+    }
+
     /// Whether exact bytes still have the content this draft started from.
     #[must_use]
     pub fn same_content(self, bytes: &[u8]) -> bool {
@@ -74,6 +96,23 @@ pub struct RecoveryDraft {
 }
 
 impl RecoveryDraft {
+    /// Check the content that was decoded into this particular document.
+    /// A stale recovery action cannot replace a different note, local edits,
+    /// or the content of a newer disk revision.
+    #[must_use]
+    pub fn matches_clean_document(&self, session: &WorkspaceSession, id: DocumentId) -> bool {
+        let Some(open) = session.registry.get(id) else {
+            return false;
+        };
+        let loaded = open.fingerprint.recovery_base();
+        self.workspace == session.root()
+            && self.path == open.path
+            && !open.session.is_dirty()
+            && open.session.metadata().has_bom == self.has_bom
+            && loaded.len == self.base.len
+            && loaded.checksum == self.base.checksum
+    }
+
     /// Captures a dirty open document without changing it. Clean documents
     /// return `Ok(None)` and need no draft.
     ///

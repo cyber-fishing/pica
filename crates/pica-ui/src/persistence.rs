@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use pica_buffer::Revision;
 use pica_settings::{
     AppState, AutoSaveMode, FilesSettings, MarkdownViewMode, PaneSession, PdfPosition, PdfZoom,
     RecentEntry, RecentKind, ResourcePosition, SessionState, SettingsError, TabSession,
@@ -38,9 +37,8 @@ pub(crate) const SESSION_DEBOUNCE: Duration = Duration::from_millis(1_500);
 pub(crate) struct SaveCompletion {
     /// Document that was written.
     pub document: DocumentId,
-    /// Revision written by the worker.
-    #[allow(dead_code)]
-    pub revision: Revision,
+    /// This write was explicitly approved against a compared disk version.
+    pub reviewed: bool,
     /// Outcome of `SavePlan::write`.
     pub result: Result<SaveReceipt, WorkspaceError>,
 }
@@ -113,17 +111,27 @@ impl SaveFlow {
         workspace: &mut WorkspaceSession,
         document: DocumentId,
     ) -> Result<bool, WorkspaceError> {
+        self.start_checked(workspace, document, None)
+    }
+
+    /// Keep the editor responsive while resolving a comparison against a
+    /// particular disk snapshot. Normal saves use the last saved version.
+    pub(crate) fn start_checked(
+        &mut self,
+        workspace: &mut WorkspaceSession,
+        document: DocumentId,
+        reviewed: Option<pica_workspace::RecoveryBase>,
+    ) -> Result<bool, WorkspaceError> {
         if self.in_flight.contains(&document) {
             return Ok(false);
         }
         let plan = workspace.begin_save(document)?;
-        let revision = plan.revision();
         self.in_flight.insert(document);
         #[cfg(test)]
         let delay_ms = self.write_delay_ms.load(Ordering::Relaxed);
         #[cfg(test)]
         let gate = self.write_gate.lock().ok().and_then(|g| g.clone());
-        let _ = self.events.spawn_send("pica-save-document", move || {
+        let spawned = self.events.spawn_send("pica-save-document", move || {
             #[cfg(test)]
             {
                 if let Some(barrier) = gate {
@@ -133,13 +141,25 @@ impl SaveFlow {
                     std::thread::sleep(Duration::from_millis(delay_ms));
                 }
             }
-            let result = plan.write();
+            let result = match reviewed {
+                Some(base) => plan.write_if_matches(base),
+                None => plan.write(),
+            };
             SaveCompletion {
                 document,
-                revision,
+                reviewed: reviewed.is_some(),
                 result,
             }
         });
+        if let Err(source) = spawned {
+            self.in_flight.remove(&document);
+            workspace.cancel_save(document);
+            let path = workspace.document_path(document).map_or_else(
+                || workspace.root().to_owned(),
+                |path| workspace.absolute(path),
+            );
+            return Err(WorkspaceError::Io { path, source });
+        }
         Ok(true)
     }
 
@@ -147,7 +167,7 @@ impl SaveFlow {
     pub(crate) fn drain(
         &mut self,
         workspace: &mut WorkspaceSession,
-    ) -> Vec<(DocumentId, Result<SaveOutcome, WorkspaceError>)> {
+    ) -> Vec<(DocumentId, bool, Result<SaveOutcome, WorkspaceError>)> {
         let mut results = Vec::new();
         while let Some(done) = self.events.try_recv() {
             self.in_flight.remove(&done.document);
@@ -158,7 +178,7 @@ impl SaveFlow {
                     Err(error)
                 }
             };
-            results.push((done.document, outcome));
+            results.push((done.document, done.reviewed, outcome));
         }
         results
     }

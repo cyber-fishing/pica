@@ -1,0 +1,189 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::fs;
+
+use super::*;
+use crate::state::MAIN_WINDOW_KEY;
+use crate::test_support::{TestRuntime, TestWorkbench};
+
+fn external_conflict() -> TestRuntime {
+    let wb = TestWorkbench::new()
+        .with_files(&[("note.md", "initial\n")])
+        .open_markdown("note.md");
+    let drafts = wb.root().parent().unwrap().join("recovery");
+    let (temp, mut state, _) = wb.into_state_and_ids();
+    state.windows.get_mut(MAIN_WINDOW_KEY).unwrap().sub.recovery =
+        crate::persistence::RecoveryController::open(drafts);
+    state.insert_text("local ");
+    let mut rt = TestRuntime::boot_app(Some(temp), state, (1200.0, 800.0), false, false);
+    fs::write(rt.root().join("note.md"), "external-v2\n").unwrap();
+    rt.with_tx(|s, tx| reconcile_open_documents(s, MAIN_WINDOW_KEY, tx));
+    assert!(rt.main_win().sub.autosave.is_conflicted(rt.active_doc()));
+    rt.click_frame("disk-conflict-compare");
+    assert!(
+        rt.settle_until(3000, 3, |r| crate::test_support::has_live_key(
+            r,
+            "comparison-keep-mine"
+        ))
+    );
+    rt
+}
+
+#[test]
+fn compared_keep_mine_writes_over_only_the_reviewed_disk_version() {
+    let mut rt = external_conflict();
+    rt.click_frame("comparison-keep-mine");
+    assert!(rt.settle_until(3000, 3, |r| {
+        !r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .save_flow
+            .has_in_flight()
+    }));
+    assert_eq!(
+        fs::read_to_string(rt.root().join("note.md")).unwrap(),
+        "local initial\n"
+    );
+    assert!(!rt.state.document_is_dirty(rt.active_doc()).unwrap());
+    assert!(!rt.main_win().sub.autosave.is_conflicted(rt.active_doc()));
+}
+
+#[test]
+fn compared_keep_mine_and_reload_both_require_a_new_review_if_disk_moves_again() {
+    for key in ["comparison-reload-disk", "comparison-keep-mine"] {
+        let mut rt = external_conflict();
+        let file = rt.root().join("note.md");
+        fs::write(&file, "external-v3\n").unwrap();
+        rt.click_frame(key);
+        assert!(rt.settle_until(3000, 3, |r| {
+            !r.state.windows[MAIN_WINDOW_KEY]
+                .sub
+                .save_flow
+                .has_in_flight()
+        }));
+        assert_eq!(fs::read_to_string(file).unwrap(), "external-v3\n");
+        assert_eq!(rt.active_text(), "local initial\n");
+        assert!(rt.main_win().sub.autosave.is_conflicted(rt.active_doc()));
+        assert!(rt.settle_until(3000, 3, |r| {
+            r.state.windows[MAIN_WINDOW_KEY].sub.comparison.is_open()
+                && crate::test_support::has_live_key(r, "comparison-keep-mine")
+        }));
+    }
+}
+
+fn crash_draft(original: &str, dirty: bool) -> TestRuntime {
+    let mut wb = TestWorkbench::new().with_files(&[("draft.md", original)]);
+    let root = wb.root().to_owned();
+    let location = root.parent().unwrap().join("recovery");
+    {
+        let mut ws = pica_workspace::WorkspaceSession::open(&root, Default::default()).unwrap();
+        let id = ws.open_document(&ws.resolve("draft.md").unwrap()).unwrap();
+        let edit = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::insert(
+            pica_buffer::BufferOffset::ZERO,
+            "未保存的草稿 ",
+        )]);
+        ws.document_mut(id)
+            .unwrap()
+            .commit(None, &edit, None, pica_buffer::Timestamp::from_millis(1))
+            .unwrap();
+        let draft = pica_workspace::RecoveryDraft::capture(&ws, id, 42)
+            .unwrap()
+            .unwrap();
+        pica_workspace::RecoveryStore::new(location.clone())
+            .save(&draft)
+            .unwrap();
+    }
+    if dirty {
+        wb = wb.open_markdown("draft.md");
+    }
+    let (temp, mut state) = wb.into_state();
+    if dirty {
+        state.insert_text("本次会话 ");
+    }
+    state.windows.get_mut(MAIN_WINDOW_KEY).unwrap().sub.recovery =
+        crate::persistence::RecoveryController::open(location);
+    TestRuntime::boot_app(Some(temp), state, (1200.0, 800.0), false, false)
+}
+
+#[test]
+fn recovery_conflict_does_not_replace_live_edits_or_a_diverged_disk_version() {
+    for dirty in [true, false] {
+        let mut rt = crash_draft("base\n", dirty);
+        let expected = if dirty {
+            "本次会话 base\n"
+        } else {
+            fs::write(rt.root().join("draft.md"), "edit\n").unwrap();
+            "edit\n"
+        };
+        rt.click_frame("recovery-restore-0");
+        assert_eq!(rt.active_text(), expected);
+        assert!(
+            rt.settle_until(3000, 3, |r| crate::test_support::has_live_key(
+                r,
+                "comparison-blocked"
+            ))
+        );
+        assert!(rt.has_key("comparison-save-copy"));
+        assert!(!rt.has_key("comparison-keep-mine"));
+        assert!(
+            rt.main_win()
+                .sub
+                .recovery
+                .draft_for(&rt.root(), "draft.md")
+                .is_some()
+        );
+    }
+}
+
+#[test]
+fn recovery_staged_note_restores_an_undoable_edit_and_keeps_disk_unchanged() {
+    let body = "大文档\n\n".repeat(14000);
+    let mut rt = crash_draft(&body, false);
+    rt.click_frame("recovery-restore-0");
+    assert!(rt.settle_until(8000, 3, |r| {
+        !r.state.windows[MAIN_WINDOW_KEY]
+            .sub
+            .staged_open
+            .has_pending()
+    }));
+    assert_eq!(rt.active_text(), format!("未保存的草稿 {body}"));
+    assert_eq!(
+        fs::read_to_string(rt.root().join("draft.md")).unwrap(),
+        body
+    );
+    assert!(!rt.has_key("crash-recovery-banner"));
+    rt.focus_editor();
+    rt.press_cmd('z');
+    assert_eq!(rt.active_text(), body);
+}
+
+#[test]
+fn compared_discard_draft_requires_confirmation_and_load_failure_keeps_a_copy_action() {
+    let mut rt = crash_draft("base\n", false);
+    rt.click_frame("recovery-compare-0");
+    assert!(
+        rt.settle_until(3000, 3, |r| crate::test_support::has_live_key(
+            r,
+            "comparison-reload-disk"
+        ))
+    );
+    rt.click_frame("comparison-reload-disk");
+    assert!(rt.has_key("recovery-discard-confirm"));
+    assert!(
+        rt.main_win()
+            .sub
+            .recovery
+            .draft_for(&rt.root(), "draft.md")
+            .is_some()
+    );
+    let mut missing = crash_draft("base\n", false);
+    fs::remove_file(missing.root().join("draft.md")).unwrap();
+    missing.click_frame("recovery-compare-0");
+    assert!(
+        missing.settle_until(3000, 3, |r| crate::test_support::has_live_key(
+            r,
+            "comparison-blocked"
+        ))
+    );
+    assert!(missing.has_key("comparison-save-copy"));
+    assert!(!missing.has_key("comparison-reload-disk"));
+}

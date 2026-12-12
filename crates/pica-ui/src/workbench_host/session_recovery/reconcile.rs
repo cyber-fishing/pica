@@ -84,6 +84,16 @@ pub(crate) fn load_disk_for_conflict(
     doc_id: DocumentId,
     tx: &mut Tx,
 ) {
+    load_compared_disk_version(state, window_key, doc_id, None, tx);
+}
+
+pub(in crate::workbench_host) fn load_compared_disk_version(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    expected: Option<pica_workspace::RecoveryBase>,
+    tx: &mut Tx,
+) {
     let backed_up = state
         .with_window_ctx(window_key, |ctx| {
             ctx.window
@@ -92,7 +102,13 @@ pub(crate) fn load_disk_for_conflict(
                 .save_backup_now(ctx.workspace, doc_id)
         })
         .unwrap_or(false);
-    match state.workspace.reload_document_from_disk(doc_id) {
+    let result = match expected {
+        Some(base) => state
+            .workspace
+            .reload_document_from_disk_if_matches(doc_id, base),
+        None => state.workspace.reload_document_from_disk(doc_id),
+    };
+    match result {
         Ok(_) => {
             notify_windows_doc_reloaded(state, doc_id, true);
             let msg = if backed_up {
@@ -101,6 +117,9 @@ pub(crate) fn load_disk_for_conflict(
                 crate::i18n::tr("disk.loaded_disk")
             };
             state.toast_info(window_key, msg, tx);
+        }
+        Err(pica_workspace::WorkspaceError::DiskChanged { .. }) => {
+            open_disk_comparison_for(state, window_key, doc_id);
         }
         Err(err) => {
             let msg = crate::i18n::tr_fmt!("shell.load_disk_failed", error => err);
@@ -131,21 +150,21 @@ pub(crate) fn compare_recovery_draft(state: &mut WorkbenchState, window_key: &st
     else {
         return;
     };
-    let disk = state
+    let dirty = state
         .workspace
-        .file_lister()
-        .comparison_bytes(&draft.path)
-        .ok()
-        .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
-        .unwrap_or_default();
-    state.with_window_mut(window_key, |window| {
-        window.sub.comparison.open(
+        .open_documents()
+        .find_map(|(id, p)| (p == &draft.path).then_some(id))
+        .and_then(|id| state.workspace.document(id))
+        .filter(|doc| doc.is_dirty())
+        .map(|doc| doc.text().clone());
+    state.with_window_ctx(window_key, |ctx| {
+        ctx.window.sub.comparison.open(
             ComparisonKind::CrashRecovery {
                 path: rel_path.to_owned(),
             },
-            rel_path.to_owned(),
-            &disk,
-            &draft.content,
+            draft.path.clone(),
+            ctx.workspace.file_lister(),
+            crate::comparison::Snapshot::Recovery { draft, dirty },
         );
     });
 }
@@ -158,33 +177,59 @@ pub(crate) fn restore_recovery_draft(
     rel_path: &str,
     tx: &mut Tx,
 ) {
-    let Some(draft) = state
-        .with_window(window_key, |w| {
-            w.sub.recovery.draft_for(state.workspace.root(), rel_path)
-        })
-        .flatten()
+    let Some(path) = state
+        .windows
+        .get(window_key)
+        .and_then(|w| w.sub.recovery.draft_ref(state.workspace.root(), rel_path))
+        .map(|draft| draft.path.clone())
     else {
         return;
     };
-    let open_res = if draft.path.is_markdown() {
-        open_workspace_path(state, window_key, draft.path.as_str(), false, tx)
+    let opened = if path.is_markdown() {
+        let rel = rel_path.to_owned();
+        open_document_then(
+            state,
+            window_key,
+            rel_path,
+            true,
+            tx,
+            move |state, key, tx| {
+                apply_attached_draft(state, key, &rel, tx);
+            },
+        )
     } else {
-        open_source_text_path(state, window_key, &draft.path, false, tx)
+        open_source_text_path(state, window_key, &path, false, tx).map(|()| {
+            apply_attached_draft(state, window_key, rel_path, tx);
+        })
     };
-    if let Err(err) = open_res {
+    if let Err(err) = opened {
         let msg = crate::i18n::tr_fmt!("recovery.cannot_restore", error => err);
         state.toast_error(window_key, msg, tx);
-        return;
+        compare_recovery_draft(state, window_key, rel_path);
     }
+}
 
-    let Some(doc_id) = state
-        .workspace
-        .open_documents()
-        .find_map(|(id, p)| (p == &draft.path).then_some(id))
+fn apply_attached_draft(state: &mut WorkbenchState, window_key: &str, rel_path: &str, tx: &mut Tx) {
+    // Re-fetch after a staged load. A discard in another window may have
+    // removed the draft, or the attached note may now contain newer edits.
+    let Some(window) = state.windows.get(window_key) else {
+        return;
+    };
+    let Some(doc_id) = window.active_document_id() else {
+        return;
+    };
+    let Some(draft) = window
+        .sub
+        .recovery
+        .draft_ref(state.workspace.root(), rel_path)
     else {
         return;
     };
-
+    if !draft.matches_clean_document(&state.workspace, doc_id) {
+        compare_recovery_draft(state, window_key, rel_path);
+        return;
+    }
+    let content = draft.content.clone();
     let applied = state.route(window_key, |w| {
         let pane_id = w.window.active_pane_id(doc_id);
         let Some(doc) = w.workspace.document_mut(doc_id) else {
@@ -194,7 +239,7 @@ pub(crate) fn restore_recovery_draft(
         let rev = doc.revision();
         let edit = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
             pica_buffer::BufferOffset::ZERO..end,
-            draft.content.clone(),
+            content,
         )])
         .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
         let ok = doc
@@ -215,17 +260,17 @@ pub(crate) fn restore_recovery_draft(
         for window in state.windows.values_mut() {
             window.snapshot_cache.borrow_mut().clear();
             window.sub.autosave.mark_restored_draft(doc_id);
-            window
-                .sub
-                .recovery
-                .dismiss_startup_draft(&root, draft.path.as_str());
+            window.sub.recovery.dismiss_startup_draft(&root, rel_path);
             window
                 .sub
                 .problems
                 .notify_document_changed(Some(doc_id), &state.workspace);
             window.sub.files_panel.sync_open_documents(&state.workspace);
         }
-        state.toast_info(window_key, crate::i18n::tr("shell.restore"), tx);
+        tx.focus(crate::view::EDITOR_KEY, false);
+        state.toast_info(window_key, crate::i18n::tr("recovery.restored"), tx);
+    } else {
+        compare_recovery_draft(state, window_key, rel_path);
     }
 }
 

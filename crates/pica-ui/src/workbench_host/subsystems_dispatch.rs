@@ -766,34 +766,38 @@ pub(crate) fn dispatch_comparison_resolution(
 ) {
     state.with_window_mut(window_key, |w| w.sub.comparison.close());
     match resolution {
-        ComparisonResolution::KeepMine(ComparisonKind::DiskConflict { document, revision }) => {
-            if state.workspace.document(document).map(|d| d.revision()) != Some(revision) {
+        ComparisonResolution::KeepMine(ComparisonKind::DiskConflict {
+            document,
+            revision,
+            disk,
+        }) => {
+            let Some(base) = disk.filter(|_| {
+                state.workspace.document(document).map(|d| d.revision()) == Some(revision)
+            }) else {
                 open_disk_comparison_for(state, window_key, document);
                 return;
-            }
-            match state.workspace.save_document(document) {
-                Ok(_) => {
-                    let rel = state.workspace.document_path(document).cloned();
-                    for window in state.windows.values_mut() {
-                        window.sub.autosave.clear_conflict(document);
-                        window.sub.autosave.clear_failure(document);
-                        window.sub.hidden_conflict_docs.remove(&document);
-                        if let Some(ref rel) = rel {
-                            window.sub.recovery.discard(state.workspace.root(), rel);
-                        }
-                        window.sub.files_panel.sync_open_documents(&state.workspace);
-                    }
-                    state.toast_success(window_key, crate::i18n::tr("save_state.saved"), tx);
-                }
-                Err(err) => state.toast_error(window_key, err.to_string(), tx),
+            };
+            if let Some(Err(err)) = state.with_window_ctx(window_key, |ctx| {
+                ctx.window
+                    .sub
+                    .save_flow
+                    .start_checked(ctx.workspace, document, Some(base))
+            }) {
+                state.toast_error(window_key, err.to_string(), tx);
             }
         }
-        ComparisonResolution::ReloadDisk(ComparisonKind::DiskConflict { document, revision }) => {
-            if state.workspace.document(document).map(|d| d.revision()) != Some(revision) {
+        ComparisonResolution::ReloadDisk(ComparisonKind::DiskConflict {
+            document,
+            revision,
+            disk,
+        }) => {
+            let Some(base) = disk.filter(|_| {
+                state.workspace.document(document).map(|d| d.revision()) == Some(revision)
+            }) else {
                 open_disk_comparison_for(state, window_key, document);
                 return;
-            }
-            load_disk_for_conflict(state, window_key, document, tx);
+            };
+            load_compared_disk_version(state, window_key, document, Some(base), tx);
         }
         ComparisonResolution::SaveCopy(ComparisonKind::DiskConflict { document, .. }) => {
             open_save_as_dialog(state, window_key, Some(document), tx);
@@ -802,16 +806,9 @@ pub(crate) fn dispatch_comparison_resolution(
             restore_recovery_draft(state, window_key, &path, tx);
         }
         ComparisonResolution::ReloadDisk(ComparisonKind::CrashRecovery { path }) => {
-            state.with_window_ctx(window_key, |ctx| {
-                if let Ok(rel) = ctx.workspace.resolve(&path) {
-                    ctx.window.sub.recovery.discard(ctx.workspace.root(), &rel);
-                } else {
-                    ctx.window
-                        .sub
-                        .recovery
-                        .dismiss_startup_draft(ctx.workspace.root(), &path);
-                }
-            });
+            if let Ok(rel) = state.workspace.resolve(&path) {
+                request_discard_recovery_draft(state, window_key, rel);
+            }
         }
         ComparisonResolution::SaveCopy(ComparisonKind::CrashRecovery { path }) => {
             let draft_text = state
@@ -1111,32 +1108,26 @@ pub(crate) fn open_disk_comparison_for(
     window_key: &str,
     doc_id: DocumentId,
 ) {
-    let Some(rel) = state.workspace.document_path(doc_id).cloned() else {
+    state.with_window_ctx(window_key, |ctx| show_disk_comparison(ctx, doc_id));
+}
+
+pub(super) fn show_disk_comparison(ctx: &mut WindowCtx<'_>, doc_id: DocumentId) {
+    let Some(rel) = ctx.workspace.document_path(doc_id).cloned() else {
         return;
     };
-    let Some(doc) = state.workspace.document(doc_id) else {
+    let Some(doc) = ctx.workspace.document(doc_id) else {
         return;
     };
-    let mine = doc.text().to_string();
-    let revision = doc.revision();
-    let disk = state
-        .workspace
-        .file_lister()
-        .comparison_bytes(&rel)
-        .ok()
-        .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
-        .unwrap_or_default();
-    state.with_window_mut(window_key, |window| {
-        window.sub.comparison.open(
-            ComparisonKind::DiskConflict {
-                document: doc_id,
-                revision,
-            },
-            rel.as_str().to_owned(),
-            &disk,
-            &mine,
-        );
-    });
+    ctx.window.sub.comparison.open(
+        ComparisonKind::DiskConflict {
+            document: doc_id,
+            revision: doc.revision(),
+            disk: None,
+        },
+        rel,
+        ctx.workspace.file_lister(),
+        crate::comparison::Snapshot::Editor(doc.text().clone()),
+    );
 }
 
 /// Deferred post-first-frame startup (`App::on_ready`): opens any deferred non-Markdown
