@@ -385,6 +385,9 @@ mod tests {
         let parent = directory.path().join("not-a-directory");
         std::fs::write(&parent, "original bytes").expect("parent file");
         let mut store = SettingsStore::load(parent.join("settings.toml"));
+        // Unix reports `ENOTDIR` on traversing a regular file; Windows reports
+        // `ERROR_PATH_NOT_FOUND` (`NotFound`), which `load` treats as absent.
+        #[cfg(unix)]
         assert_eq!(
             store.notice().map(|notice| notice.kind),
             Some(SettingsNoticeKind::Io)

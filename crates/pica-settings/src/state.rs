@@ -266,18 +266,29 @@ mod tests {
     use super::*;
     use crate::{Rect, WindowMode};
 
-    fn folder(path: &str) -> (PathBuf, RecentKind) {
-        (PathBuf::from(path), RecentKind::Folder)
+    fn abs(rel: &str) -> PathBuf {
+        #[cfg(windows)]
+        {
+            PathBuf::from(format!("C:\\{}", rel.replace('/', "\\")))
+        }
+        #[cfg(not(windows))]
+        {
+            PathBuf::from(format!("/{rel}"))
+        }
+    }
+
+    fn folder(rel: &str) -> (PathBuf, RecentKind) {
+        (abs(rel), RecentKind::Folder)
     }
 
     #[test]
     fn recents_are_newest_first_without_duplicates_and_capped() {
         let mut state = AppState::default();
         for index in 0..(RECENT_LIMIT + 3) {
-            let (path, kind) = folder(&format!("/notes/笔记 {index} 🙂"));
+            let (path, kind) = folder(&format!("notes/笔记 {index} 🙂"));
             state.push_recent(path, kind);
         }
-        let (again, kind) = folder("/notes/笔记 5 🙂");
+        let (again, kind) = folder("notes/笔记 5 🙂");
         state.push_recent(again.clone(), kind);
         assert_eq!(state.recents().len(), RECENT_LIMIT);
         assert_eq!(state.recents()[0].path, again);
@@ -294,9 +305,9 @@ mod tests {
     #[test]
     fn forget_and_clear_remove_entries() {
         let mut state = AppState::default();
-        let (a, kind) = folder("/a");
+        let (a, kind) = folder("a");
         state.push_recent(a.clone(), kind);
-        let (b, kind) = folder("/b");
+        let (b, kind) = folder("b");
         state.push_recent(b, kind);
         state.forget_recent(&a);
         assert_eq!(state.recents().len(), 1);
@@ -309,8 +320,8 @@ mod tests {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("nested/state.toml");
         let mut state = AppState::default();
-        state.push_recent(PathBuf::from("/notes/my docs"), RecentKind::Folder);
-        state.push_recent(PathBuf::from("/notes/日记.md"), RecentKind::File);
+        state.push_recent(abs("notes/my docs"), RecentKind::Folder);
+        state.push_recent(abs("notes/日记.md"), RecentKind::File);
         state.window = Some(WindowFrame {
             rect: Rect {
                 x: 10.0,
@@ -342,7 +353,7 @@ mod tests {
         let newer = "version = 99\nfuture = \"keep\"\n";
         std::fs::write(&path, newer).expect("write");
         let mut state = AppState::load(&path);
-        state.push_recent(PathBuf::from("/notes"), RecentKind::Folder);
+        state.push_recent(abs("notes"), RecentKind::Folder);
         state.save(&path).expect("save is a no-op");
         assert_eq!(std::fs::read_to_string(&path).expect("read"), newer);
     }
@@ -351,9 +362,13 @@ mod tests {
     fn relative_recents_are_dropped_on_load_and_refused_on_push() {
         let directory = tempfile::tempdir().expect("tempdir");
         let path = directory.path().join("state.toml");
+        let abs_dir = abs("abs/日记");
+        let abs_toml = abs_dir.to_string_lossy().replace('\\', "\\\\");
         std::fs::write(
             &path,
-            "version = 1\n[[recents]]\npath = \"relative/笔记\"\nkind = \"folder\"\n\n[[recents]]\npath = \"/abs/日记\"\nkind = \"folder\"\n",
+            format!(
+                "version = 1\n[[recents]]\npath = \"relative/笔记\"\nkind = \"folder\"\n\n[[recents]]\npath = \"{abs_toml}\"\nkind = \"folder\"\n"
+            ),
         )
         .expect("write");
         let mut state = AppState::load(&path);

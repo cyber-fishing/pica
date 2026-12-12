@@ -126,8 +126,15 @@ fn url_and_parent_validation_strictly_rejects_non_feishu_urls() {
 #[test]
 fn cli_path_validation_matches_settings_contract() {
     assert!(validate_cli_path("").is_ok());
-    assert!(validate_cli_path("/usr/local/bin/lark-cli").is_ok());
-    assert!(validate_cli_path("/opt/feishu 飞书/lark-cli").is_ok());
+    #[cfg(windows)]
+    let (valid_ascii, valid_cjk) = (
+        r"C:\Program Files\lark-cli\lark-cli.exe",
+        r"C:\opt\feishu 飞书\lark-cli.exe",
+    );
+    #[cfg(not(windows))]
+    let (valid_ascii, valid_cjk) = ("/usr/local/bin/lark-cli", "/opt/feishu 飞书/lark-cli");
+    assert!(validate_cli_path(valid_ascii).is_ok());
+    assert!(validate_cli_path(valid_cjk).is_ok());
     for bad in [
         "lark-cli",
         "./lark-cli",

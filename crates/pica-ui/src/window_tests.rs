@@ -82,6 +82,12 @@ fn dynamic_windows_share_document_text_but_not_panes_tabs_or_projection() {
     });
 
     runtime.click("editor");
+    // Drain any async hit-test from clicking the editor body, then pin caret at
+    // offset 0 so typing deterministically prepends regardless of click timing.
+    runtime.frame(1.0 / 60.0);
+    runtime.update(|state, _| {
+        let _ = state.select_buffer_range(BufferOffset::new(0)..BufferOffset::new(0), false);
+    });
     runtime.key(Key::Text("主窗口🙂 ".to_owned()).into());
     runtime.frame(1.0 / 60.0);
     assert_eq!(
