@@ -119,8 +119,7 @@ impl fmt::Display for ErrorCode {
     }
 }
 
-/// A tool-level failure: reported to the client as `isError: true`, never as a
-/// JSON-RPC error.
+/// A structured command-level failure returned to CLI and Desktop callers.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("{code}: {message}")]
 pub struct ToolFailure {
@@ -302,9 +301,10 @@ impl From<EditError> for ToolFailure {
 /// What a tool can fail with.
 #[derive(Debug)]
 pub(crate) enum ToolError {
-    /// The arguments do not match the input schema: a JSON-RPC `-32602`.
+    /// The arguments do not match the command's schema (mapped to
+    /// [`ErrorCode::InvalidArgument`]).
     InvalidParams(String),
-    /// The call was understood but failed: an `isError` result.
+    /// The call was understood but failed with a structured [`ToolFailure`].
     Failed(ToolFailure),
 }
 

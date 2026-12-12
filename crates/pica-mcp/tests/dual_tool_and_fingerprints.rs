@@ -1,27 +1,25 @@
-//! Integration tests for #505 Part 1 in `pica-mcp`:
+//! Integration tests for #505 Part 1 in `pica-mcp` (pure CLI-First engine):
 //! - CST self-verifying `block_ref` (`#path~4char`) in `doc_outline`, `doc_read`,
 //!   `doc_apply_edits`, and `doc_edit_section` (exact, auto-tracked move, `STALE_REF`,
 //!   and coexistence with `expected_revision`)
-//! - Compact dual-tool MCP facade (`tools/list`, `tools/call` for `pica`,
-//!   `pica_batch` with `dry_run` + `atomic` rollback, `pica_guide`, and response
-//!   character budget cap)
-//! - `agent_from_env` / `clientInfo` auto attribution
+//! - Direct command execution (`execute_command`), transactional `execute_batch`
+//!   with `dry_run` + `atomic` rollback, on-demand `command_guide`, and response
+//!   character budget cap (40,000 chars default)
+//! - `agent_from_env` / `resolve_client_identity` attribution
 //! - Multi-agent `concurrent_agents` collision alerts across sessions
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 
-use std::io::Cursor;
-
 use common::{fixture, fixture_with};
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
 use pica_mcp::{
-    AGENT_ENV_FINGERPRINTS, DEFAULT_MAX_RESPONSE_CHARS, McpServer, ServerConfig, WriteMode,
-    agent_from_env_lookup,
+    AGENT_ENV_FINGERPRINTS, BatchOperation, DEFAULT_MAX_RESPONSE_CHARS, ErrorCode, McpServer,
+    ServerConfig, WriteMode, agent_from_env_lookup, resolve_client_identity_with,
 };
 use pica_workspace::{WorkspaceConfig, WorkspaceSession};
-use serde_json::{Value, json};
+use serde_json::json;
 
 const SAMPLE_DOC: &str = "\
 # Guide
@@ -246,7 +244,7 @@ fn block_ref_supports_before_after_and_delete_positions() {
 }
 
 #[test]
-fn dual_tool_mcp_list_guide_dry_run_and_40k_response_cap() {
+fn command_guide_dry_run_and_40k_response_cap() {
     let mut f = fixture_with(
         ServerConfig {
             mode: WriteMode::AutoApply,
@@ -267,27 +265,15 @@ fn dual_tool_mcp_list_guide_dry_run_and_40k_response_cap() {
     );
     assert_eq!(DEFAULT_MAX_RESPONSE_CHARS, 40_000);
 
-    // 1. Compact `tools/list` exposes exactly 3 tools with minimal schemas (< 4 KB).
-    let list_resp = f.rpc("tools/list", json!({}));
-    let tools = list_resp["result"]["tools"].as_array().unwrap();
-    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["pica", "pica_batch", "pica_guide"]);
-    assert!(
-        list_resp.to_string().len() < 4096,
-        "tools/list schema must stay compact: {} bytes",
-        list_resp.to_string().len()
-    );
+    // 1. `command_guide` documents every available command on demand.
+    let overview = f.server.command_guide(None).unwrap();
+    assert_eq!(overview["mode"], "auto_apply");
+    assert_eq!(overview["max_response_chars"], 600);
+    assert!(overview["commands"].as_array().unwrap().len() >= 20);
 
-    // 2. `pica_guide` documents every available command on demand.
-    let guide_resp = f.rpc(
-        "tools/call",
-        json!({ "name": "pica_guide", "arguments": { "command": "doc_apply_edits" } }),
-    );
-    assert_eq!(guide_resp["result"]["isError"], false);
-    assert_eq!(
-        guide_resp["result"]["structuredContent"]["supports_block_ref"],
-        true
-    );
+    let edit_guide = f.server.command_guide(Some("doc_apply_edits")).unwrap();
+    assert_eq!(edit_guide["supports_block_ref"], true);
+    assert_eq!(edit_guide["supports_dry_run"], true);
     for cmd in f.server.available_commands() {
         let info = f.server.command_guide(Some(cmd)).unwrap();
         assert_ne!(
@@ -296,71 +282,77 @@ fn dual_tool_mcp_list_guide_dry_run_and_40k_response_cap() {
             "missing guide entry for {cmd}"
         );
     }
+    let unknown_guide = f.server.command_guide(Some("no_such_cmd")).unwrap_err();
+    assert_eq!(unknown_guide.code, ErrorCode::InvalidArgument);
 
-    // 3. `tools/call` -> `pica` with `dry_run: true` previews diff without mutating disk!
-    let outline_call = f.rpc(
-        "tools/call",
-        json!({
-            "name": "pica",
-            "arguments": { "command": "doc_outline", "args": { "path": "doc.md" } }
-        }),
-    );
-    assert_eq!(outline_call["result"]["isError"], false);
+    // 2. Direct `execute_command` with `dry_run: true` previews diff without mutating disk!
     let rev = f.revision("doc.md");
-    let dry_call = f.rpc(
-        "tools/call",
+    let dry_call = f.ok(
+        "doc_edit_section",
         json!({
-            "name": "pica",
-            "arguments": {
-                "command": "doc_edit_section",
-                "args": {
-                    "path": "doc.md",
-                    "expected_revision": rev,
-                    "section_slug": "setup",
-                    "mode": "replace",
-                    "markdown": "Dry-run preview text."
-                },
-                "dry_run": true,
-                "atomic": true
-            }
+            "path": "doc.md",
+            "expected_revision": rev,
+            "section_slug": "setup",
+            "mode": "replace",
+            "markdown": "Dry-run preview text.",
+            "dry_run": true
         }),
     );
-    assert_eq!(dry_call["result"]["isError"], false);
-    assert_eq!(dry_call["result"]["structuredContent"]["dry_run"], true);
-    assert_eq!(dry_call["result"]["structuredContent"]["applied"], false);
+    assert_eq!(dry_call["dry_run"], true);
+    assert_eq!(dry_call["applied"], false);
     assert_eq!(f.text("doc.md"), SAMPLE_DOC);
     assert_eq!(f.read("doc.md"), SAMPLE_DOC.as_bytes());
 
-    // 4. Response budget cap truncates oversized `doc_read` responses cleanly on UTF-8 boundaries.
-    let capped = f.rpc(
-        "tools/call",
-        json!({
-            "name": "pica",
-            "arguments": { "command": "doc_read", "args": { "path": "big.md" } }
-        }),
-    );
-    assert_eq!(capped["result"]["isError"], false);
-    let text = capped["result"]["content"][0]["text"].as_str().unwrap();
+    // 3. Response budget cap truncates oversized `doc_read` and `execute_batch`
+    //    responses cleanly on UTF-8 boundaries.
+    let full_read = f.ok("doc_read", json!({ "path": "big.md" }));
+    let capped = f.server.cap_response(full_read);
+    let capped_text = capped.to_string();
     assert!(
-        text.chars().count() <= 600,
-        "response exceeded 600-char cap: {} chars",
-        text.chars().count()
+        capped_text.chars().count() <= 600,
+        "capped response exceeded 600-char cap: {} chars",
+        capped_text.chars().count()
     );
-    let structured = &capped["result"]["structuredContent"];
-    assert_eq!(structured["truncated"], true);
-    assert_eq!(structured["max_response_chars"], 600);
-    assert!(structured["original_chars"].as_u64().unwrap() > 600);
+    assert_eq!(capped["truncated"], true);
+    assert_eq!(capped["max_response_chars"], 600);
+    assert!(capped["original_chars"].as_u64().unwrap() > 600);
+    assert!(capped["notice"].as_str().unwrap().contains("doc_outline"));
+    assert_eq!(capped["path"], "big.md");
+
+    // `execute_batch` enforces `max_response_chars` automatically.
+    let capped_batch = f
+        .server
+        .execute_batch(
+            "test-agent",
+            vec![BatchOperation {
+                command: "doc_read".to_owned(),
+                args: json!({ "path": "big.md" }),
+            }],
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+    let batch_text = capped_batch.to_string();
     assert!(
-        structured["notice"]
+        batch_text.chars().count() <= 600,
+        "batch response exceeded 600-char cap: {} chars",
+        batch_text.chars().count()
+    );
+    assert_eq!(capped_batch["truncated"], true);
+    assert_eq!(capped_batch["max_response_chars"], 600);
+    assert!(capped_batch["original_chars"].as_u64().unwrap() > 600);
+    assert!(
+        capped_batch["notice"]
             .as_str()
             .unwrap()
             .contains("doc_outline")
     );
-    assert_eq!(structured["path"], "big.md");
+    assert_eq!(capped_batch["status"], "applied");
 }
 
 #[test]
-fn pica_batch_dry_run_and_atomic_rollback_across_auto_apply_and_review_modes() {
+fn execute_batch_dry_run_and_atomic_rollback_across_auto_apply_and_review_modes() {
     // 1. AutoApply mode: op 0 edits `a.md`, op 1 creates `new.md`, op 2 fails on missing file ->
     //    both `a.md` and `new.md` roll back completely!
     let mut f = fixture(WriteMode::AutoApply, &[("a.md", b"# A\n\nOriginal A.\n")]);
@@ -371,60 +363,66 @@ fn pica_batch_dry_run_and_atomic_rollback_across_auto_apply_and_review_modes() {
         .to_owned();
 
     // Dry-run batch previews without mutating anything.
-    let dry = f.rpc(
-        "tools/call",
-        json!({
-            "name": "pica_batch",
-            "arguments": {
-                "dry_run": true,
-                "atomic": true,
-                "operations": [
-                    {
-                        "command": "doc_apply_edits",
-                        "args": { "path": "a.md", "edits": [{ "block_ref": para_ref, "replacement": "Preview A." }] }
-                    },
-                    {
-                        "command": "doc_create",
-                        "args": { "path": "new.md", "content": "# New\n" }
-                    }
-                ]
-            }
-        }),
-    );
-    assert_eq!(dry["result"]["isError"], false);
-    assert_eq!(dry["result"]["structuredContent"]["dry_run"], true);
+    let dry = f
+        .server
+        .execute_batch(
+            "test-agent",
+            vec![
+                BatchOperation {
+                    command: "doc_apply_edits".to_owned(),
+                    args: json!({
+                        "path": "a.md",
+                        "edits": [{ "block_ref": para_ref, "replacement": "Preview A." }]
+                    }),
+                },
+                BatchOperation {
+                    command: "doc_create".to_owned(),
+                    args: json!({ "path": "new.md", "content": "# New\n" }),
+                },
+            ],
+            true,
+            true,
+            None,
+        )
+        .unwrap();
+    assert_eq!(dry["status"], "dry_run");
+    assert_eq!(dry["dry_run"], true);
     assert_eq!(f.text("a.md"), "# A\n\nOriginal A.\n");
     assert!(!f.root.join("new.md").exists());
 
     // Real atomic batch whose 3rd op fails -> ops 0 & 1 roll back cleanly!
-    let failed = f.rpc(
-        "tools/call",
-        json!({
-            "name": "pica_batch",
-            "arguments": {
-                "atomic": true,
-                "operations": [
-                    {
-                        "command": "doc_apply_edits",
-                        "args": { "path": "a.md", "edits": [{ "block_ref": para_ref, "replacement": "Mutated A." }] }
-                    },
-                    {
-                        "command": "doc_create",
-                        "args": { "path": "new.md", "content": "# New\n" }
-                    },
-                    {
-                        "command": "doc_apply_edits",
-                        "args": { "path": "missing.md", "edits": [{ "block_ref": para_ref, "replacement": "Fail." }] }
-                    }
-                ]
-            }
-        }),
-    );
-    assert_eq!(failed["result"]["isError"], true);
-    let err = &failed["result"]["structuredContent"];
-    assert_eq!(err["code"], "NOT_FOUND");
-    assert_eq!(err["failed_index"], 2);
-    assert_eq!(err["rolled_back"], true);
+    let failed = f
+        .server
+        .execute_batch(
+            "test-agent",
+            vec![
+                BatchOperation {
+                    command: "doc_apply_edits".to_owned(),
+                    args: json!({
+                        "path": "a.md",
+                        "edits": [{ "block_ref": para_ref, "replacement": "Mutated A." }]
+                    }),
+                },
+                BatchOperation {
+                    command: "doc_create".to_owned(),
+                    args: json!({ "path": "new.md", "content": "# New\n" }),
+                },
+                BatchOperation {
+                    command: "doc_apply_edits".to_owned(),
+                    args: json!({
+                        "path": "missing.md",
+                        "edits": [{ "block_ref": para_ref, "replacement": "Fail." }]
+                    }),
+                },
+            ],
+            false,
+            true,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(failed.code, ErrorCode::NotFound);
+    assert_eq!(failed.extra["failed_index"], 2);
+    assert_eq!(failed.extra["rolled_back"], true);
     assert_eq!(f.text("a.md"), "# A\n\nOriginal A.\n");
     assert_eq!(f.read("a.md"), b"# A\n\nOriginal A.\n");
     assert!(!f.root.join("new.md").exists());
@@ -435,68 +433,30 @@ fn pica_batch_dry_run_and_atomic_rollback_across_auto_apply_and_review_modes() {
         .as_str()
         .unwrap()
         .to_owned();
-    let rev_fail = rev_f.rpc(
-        "tools/call",
-        json!({
-            "name": "pica_batch",
-            "arguments": {
-                "atomic": true,
-                "operations": [
-                    {
-                        "command": "doc_apply_edits",
-                        "args": { "path": "a.md", "edits": [{ "block_ref": p_ref, "replacement": "Proposed." }] }
-                    },
-                    {
-                        "command": "doc_create",
-                        "args": { "path": "a.md", "content": "already exists -> fail" }
-                    }
-                ]
-            }
-        }),
-    );
-    assert_eq!(rev_fail["result"]["isError"], true);
-    assert_eq!(rev_fail["result"]["structuredContent"]["rolled_back"], true);
+    let rev_fail = rev_f
+        .server
+        .execute_batch(
+            "test-agent",
+            vec![
+                BatchOperation {
+                    command: "doc_apply_edits".to_owned(),
+                    args: json!({
+                        "path": "a.md",
+                        "edits": [{ "block_ref": p_ref, "replacement": "Proposed." }]
+                    }),
+                },
+                BatchOperation {
+                    command: "doc_create".to_owned(),
+                    args: json!({ "path": "a.md", "content": "already exists -> fail" }),
+                },
+            ],
+            false,
+            true,
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(rev_fail.extra["rolled_back"], true);
     assert_eq!(rev_f.server.proposals().count(), 0);
-}
-
-#[test]
-fn stdio_serve_handles_initialize_tools_list_and_tools_call_end_to_end() {
-    let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("note.md"), "# Hello\n\nWorld.\n").unwrap();
-    let workspace = WorkspaceSession::open(dir.path(), WorkspaceConfig::default()).unwrap();
-    let mut server = McpServer::new(
-        workspace,
-        ServerConfig {
-            mode: WriteMode::AutoApply,
-            ..ServerConfig::default()
-        },
-    );
-
-    let input = format!(
-        "{}\n{}\n{}\n",
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": "Claude Code" } } }),
-        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {} }),
-        json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "pica", "arguments": { "command": "doc_outline", "args": { "path": "note.md" } } } }),
-    );
-    let mut out = Vec::new();
-    server
-        .serve(Cursor::new(input.as_bytes()), &mut out)
-        .unwrap();
-    let lines: Vec<Value> = String::from_utf8(out)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
-    assert_eq!(lines.len(), 3);
-    assert_eq!(server.client(), "Claude Code");
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 3);
-    assert_eq!(lines[2]["result"]["isError"], false);
-    assert!(
-        lines[2]["result"]["structuredContent"]["headings"][0]["block_ref"]
-            .as_str()
-            .unwrap()
-            .starts_with("#1~")
-    );
 }
 
 #[test]
@@ -514,6 +474,12 @@ fn multi_agent_collision_alerts_trigger_across_sessions_and_suppress_self_warnin
         assert_eq!(
             agent_from_env_lookup(|k| (k == env_var).then(|| "1".to_owned())),
             Some(expected)
+        );
+        assert_eq!(
+            resolve_client_identity_with(None, "pica-cli", |k| {
+                (k == env_var).then(|| "1".to_owned())
+            }),
+            expected
         );
     }
 
@@ -538,24 +504,6 @@ fn multi_agent_collision_alerts_trigger_across_sessions_and_suppress_self_warnin
             ..ServerConfig::default()
         },
     );
-
-    // Initialize each server with its own agent identity.
-    for (srv, name) in [
-        (&mut server_claude, "Claude Code"),
-        (&mut server_codex, "Codex"),
-    ] {
-        let init = srv
-            .handle_message(
-                &json!({
-                    "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                    "params": { "protocolVersion": "2025-06-18", "clientInfo": { "name": name } }
-                })
-                .to_string(),
-            )
-            .unwrap();
-        let val: Value = serde_json::from_str(&init).unwrap();
-        assert!(val.get("result").is_some());
-    }
 
     // 1. Claude Code edits section "setup" of `shared.md` -> no concurrent_agents warning yet.
     let rev = server_claude
@@ -590,30 +538,17 @@ fn multi_agent_collision_alerts_trigger_across_sessions_and_suppress_self_warnin
         .unwrap();
     assert!(codex_other.get("concurrent_agents").is_none());
 
-    // 3. Codex touches `shared.md` section "setup" via MCP `tools/call` ->
+    // 3. Codex touches `shared.md` section "setup" directly ->
     //    receives structured `concurrent_agents` collision alert naming "Claude Code" with overlap "section"!
-    let codex_resp: Value = serde_json::from_str(
-        &server_codex
-            .handle_message(
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/call",
-                    "params": {
-                        "name": "pica",
-                        "arguments": {
-                            "command": "doc_read",
-                            "args": { "path": "shared.md", "section_slug": "setup" }
-                        }
-                    }
-                })
-                .to_string(),
-            )
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(codex_resp["result"]["isError"], false);
-    let warnings = codex_resp["result"]["structuredContent"]["concurrent_agents"]
+    let codex_resp = server_codex
+        .execute_command(
+            "Codex",
+            "doc_read",
+            json!({ "path": "shared.md", "section_slug": "setup" }),
+            None,
+        )
+        .unwrap();
+    let warnings = codex_resp["concurrent_agents"]
         .as_array()
         .expect("expected concurrent_agents collision warning");
     assert_eq!(warnings.len(), 1);

@@ -1,4 +1,4 @@
-//! Agent identity attribution (`agent_from_env` / MCP `clientInfo`) and
+//! Agent identity attribution (`agent_from_env` / explicit CLI client) and
 //! Live desktop authorization types.
 
 /// Environment variable fingerprints mapped to canonical agent display names,

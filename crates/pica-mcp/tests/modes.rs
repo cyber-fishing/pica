@@ -319,3 +319,33 @@ fn creating_over_an_open_document_needs_overwrite_and_its_revision() {
     f.accept(proposal.id).unwrap();
     assert_eq!(f.read("a.md"), b"x");
 }
+
+#[test]
+fn unknown_commands_and_unknown_arguments_are_invalid_arguments() {
+    let mut f = fixture(WriteMode::AutoApply, &[("a.md", b"x")]);
+    assert_eq!(f.fail("nope", json!({})).code(), "INVALID_ARGUMENT");
+    assert_eq!(
+        f.fail("doc_read", json!({ "path": "a.md", "surprise": 1 }))
+            .code(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(f.fail("doc_read", json!({})).code(), "INVALID_ARGUMENT");
+}
+
+#[test]
+fn no_registered_command_can_accept_or_reject_a_proposal() {
+    let mut f = fixture(WriteMode::ReviewRequired, &[]);
+    for name in f.server.available_commands() {
+        // `proposal_get` is the author's read-only record; it decides nothing.
+        if name == "proposal_get" {
+            continue;
+        }
+        for word in ["proposal", "accept", "reject", "review", "approve"] {
+            assert!(!name.contains(word), "{name}");
+        }
+    }
+    assert_eq!(
+        f.fail("accept_proposal", json!({ "id": 0 })).code(),
+        "INVALID_ARGUMENT"
+    );
+}

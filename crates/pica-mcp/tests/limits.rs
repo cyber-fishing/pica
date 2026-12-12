@@ -1,15 +1,13 @@
-//! Resource limits, the document cache and the lifecycle guard.
+//! Resource limits and the document cache.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Tests fail loudly.
 
 mod common;
 
-use std::io::BufReader;
-
-use common::{fixture, fixture_with};
+use common::fixture_with;
 use pica_buffer::{BufferOffset, TextEdit, Timestamp, Transaction};
-use pica_mcp::{ServerConfig, WriteMode};
-use serde_json::{Value, json};
+use pica_mcp::{DEFAULT_MAX_RESPONSE_CHARS, ServerConfig, WriteMode};
+use serde_json::json;
 
 fn config(mode: WriteMode) -> ServerConfig {
     ServerConfig {
@@ -23,8 +21,8 @@ fn the_defaults_are_the_documented_limits() {
     let defaults = ServerConfig::default();
     assert_eq!(defaults.max_pending_proposals, 256);
     assert_eq!(defaults.max_payload_bytes, 8 << 20);
-    assert_eq!(defaults.max_line_bytes, 32 << 20);
     assert_eq!(defaults.max_cached_documents, 64);
+    assert_eq!(defaults.max_response_chars, DEFAULT_MAX_RESPONSE_CHARS);
 }
 
 #[test]
@@ -88,73 +86,6 @@ fn the_payload_limit_counts_all_text_arguments_of_a_call() {
     assert_eq!(cell.code(), "INVALID_ARGUMENT");
     assert_eq!(f.read("a.md"), before);
     assert!(!f.root.join("n.md").exists());
-}
-
-fn serve(max_line_bytes: usize, input: &[u8], capacity: usize) -> Vec<Value> {
-    let mut f = fixture_with(
-        ServerConfig {
-            max_line_bytes,
-            ..config(WriteMode::ReadOnly)
-        },
-        &[],
-    );
-    let mut output = Vec::new();
-    f.server
-        .serve(BufReader::with_capacity(capacity, input), &mut output)
-        .unwrap();
-    String::from_utf8(output)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
-}
-
-#[test]
-fn an_overlong_line_is_drained_unbuffered_and_answered_with_one_parse_error() {
-    let ping = |id: u32| format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"ping\"}}");
-    let mut input = Vec::new();
-    input.extend(ping(1).bytes());
-    input.push(b'\n');
-    input.extend(std::iter::repeat_n(b'x', 200_000));
-    input.push(b'\n');
-    input.extend(ping(2).bytes());
-    input.push(b'\n');
-    // An overlong last line without a terminator is answered too.
-    input.extend(std::iter::repeat_n(b'y', 5_000));
-    for capacity in [7, 4096] {
-        let replies = serve(256, &input, capacity);
-        assert_eq!(replies.len(), 4, "{replies:?}");
-        assert_eq!(replies[0]["id"], 1);
-        assert_eq!(replies[1]["error"]["code"], -32700);
-        assert_eq!(replies[1]["id"], Value::Null);
-        assert_eq!(replies[2]["id"], 2, "serving continues");
-        assert_eq!(replies[3]["error"]["code"], -32700);
-    }
-}
-
-#[test]
-fn a_line_of_exactly_the_limit_is_served() {
-    let line = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-    let padded = format!("{line}{}\n", " ".repeat(64 - line.len()));
-    assert_eq!(padded.len(), 65, "64 bytes plus the newline");
-    assert_eq!(serve(64, padded.as_bytes(), 16)[0]["id"], 1);
-    let too_long = format!("{line}{}\n", " ".repeat(65 - line.len()));
-    assert_eq!(
-        serve(64, too_long.as_bytes(), 16)[0]["error"]["code"],
-        -32700
-    );
-}
-
-#[test]
-fn only_the_first_initialize_counts() {
-    let mut f = fixture(WriteMode::ReviewRequired, &[]);
-    let second = f.rpc(
-        "initialize",
-        json!({ "protocolVersion": "2025-06-18", "capabilities": {},
-                "clientInfo": { "name": "host-user", "version": "9" } }),
-    );
-    assert_eq!(second["error"]["code"], -32600, "{second}");
-    assert_eq!(f.server.client(), "test-agent");
 }
 
 fn read_all(f: &mut common::Fixture, names: &[&str]) {

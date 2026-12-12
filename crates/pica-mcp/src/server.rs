@@ -1,12 +1,11 @@
-//! The Pica control-plane server: command dispatch, human-in-the-loop review
-//! API, and minimal JSON-RPC stdio framing skeleton.
+//! The Pica semantic command engine: in-process command dispatch and
+//! human-in-the-loop review API.
 
-use std::io::{BufRead, Write};
 use std::sync::Arc;
 
 use pica_export::{BundledEnvironment, ExportEnvironment};
 use pica_workspace::WorkspaceSession;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::cache::DocumentCache;
 use crate::error::McpError;
@@ -16,9 +15,7 @@ use crate::preview::{PreviewStatus, ProposalManifest, ProposalPreviewPage};
 use crate::proposal::{
     PendingAgentProposal, ProposalAction, ProposalId, ProposalOutcome, ProposalStore,
 };
-use crate::protocol::{self, INVALID_PARAMS, Incoming, METHOD_NOT_FOUND, RpcError, SERVER_ERROR};
 use crate::revision::RevisionLedger;
-use crate::stdio::{self, Frame};
 use crate::tools::{self, Tool};
 
 /// Whether and how agent writes take effect (docs §6.1).
@@ -63,7 +60,7 @@ impl WriteMode {
     }
 }
 
-/// Default response size budget for MCP `tools/call` outputs (40,000 chars).
+/// Default response size budget for capped command/batch outputs (40,000 chars).
 pub const DEFAULT_MAX_RESPONSE_CHARS: usize = 40_000;
 
 /// Server configuration.
@@ -78,14 +75,11 @@ pub struct ServerConfig {
     /// arguments such as content, replacements and cell text (default 8 MiB);
     /// more fails with `INVALID_ARGUMENT`.
     pub max_payload_bytes: usize,
-    /// The longest input line `serve` accepts (default 32 MiB); a longer line
-    /// is skipped without being buffered and answered with a parse error.
-    pub max_line_bytes: usize,
     /// How many documents opened by the server may stay open (default 64);
     /// beyond that the least recently used clean ones are closed.
     pub max_cached_documents: usize,
-    /// Maximum characters in one MCP `tools/call` response before truncation
-    /// with a pagination/section guidance notice (default 40,000).
+    /// Maximum characters in one capped command or batch response before
+    /// truncation with a pagination/section guidance notice (default 40,000).
     pub max_response_chars: usize,
     /// Recency window in milliseconds for multi-agent collision detection
     /// (default 5 minutes).
@@ -98,7 +92,6 @@ impl Default for ServerConfig {
             mode: WriteMode::default(),
             max_pending_proposals: 256,
             max_payload_bytes: 8 << 20,
-            max_line_bytes: stdio::DEFAULT_MAX_LINE_BYTES,
             max_cached_documents: 64,
             max_response_chars: DEFAULT_MAX_RESPONSE_CHARS,
             collision_window_ms: crate::activity::DEFAULT_COLLISION_WINDOW_MS,
@@ -106,12 +99,10 @@ impl Default for ServerConfig {
     }
 }
 
-/// A headless control-plane and minimal JSON-RPC server over one workspace.
+/// A headless semantic command engine over one workspace.
 pub struct McpServer {
     pub(crate) workspace: WorkspaceSession,
     pub(crate) config: ServerConfig,
-    pub(crate) initialized: bool,
-    pub(crate) client: String,
     allow_agent_review: bool,
     pub(crate) live: bool,
     pub(crate) editor_context: Option<Value>,
@@ -132,8 +123,6 @@ impl McpServer {
         Self {
             workspace,
             config,
-            initialized: false,
-            client: "unknown".to_owned(),
             allow_agent_review: false,
             live: false,
             editor_context: None,
@@ -161,15 +150,9 @@ impl McpServer {
     }
 
     /// The workspace, mutably: for the desktop host, which attaches panes to
-    /// open documents and edits as the user. Not reachable through MCP.
+    /// open documents and edits as the user.
     pub fn workspace_mut(&mut self) -> &mut WorkspaceSession {
         &mut self.workspace
-    }
-
-    /// The client name fixed by the JSON-RPC `initialize` handshake.
-    #[must_use]
-    pub fn client(&self) -> &str {
-        &self.client
     }
 
     /// The write mode.
@@ -216,50 +199,6 @@ impl McpServer {
                     .into_iter()
                     .filter(|change| change.client().is_some() && !change.edits.is_empty()),
             );
-        }
-    }
-
-    /// Handles one incoming JSON-RPC message (one line). Returns the response
-    /// line, or `None` for notifications.
-    pub fn handle_message(&mut self, line: &str) -> Option<String> {
-        match protocol::parse(line) {
-            Incoming::Notification | Incoming::Ignored => None,
-            Incoming::Invalid { id, error } => Some(protocol::failure(id.as_ref(), &error)),
-            Incoming::Request { id, method, params } => {
-                let response = match self.dispatch(&method, params) {
-                    Ok(result) => protocol::success(&id, result),
-                    Err(error) => protocol::failure(Some(&id), &error),
-                };
-                self.tidy();
-                Some(response)
-            }
-        }
-    }
-
-    /// Reads newline-delimited messages until EOF, writing one response line
-    /// each and flushing. Malformed input is answered, never fatal. A line
-    /// longer than `max_line_bytes` is drained without being buffered and
-    /// answered with one parse error.
-    ///
-    /// # Errors
-    ///
-    /// Returns the first I/O error of `input` or `output`.
-    pub fn serve(
-        &mut self,
-        mut input: impl BufRead,
-        mut output: impl Write,
-    ) -> std::io::Result<()> {
-        let mut reader = stdio::Reader::new(self.config.max_line_bytes);
-        loop {
-            let response = match reader.read(&mut input)? {
-                Frame::Eof => return Ok(()),
-                Frame::Blank => None,
-                Frame::Message(message) => self.handle_message(message),
-                Frame::ParseError(response) => Some(response),
-            };
-            if let Some(response) = response {
-                stdio::write_response(&mut output, &response)?;
-            }
         }
     }
 
@@ -399,28 +338,4 @@ impl McpServer {
         self.tidy();
         result
     }
-
-    fn dispatch(&mut self, method: &str, params: Option<Value>) -> Result<Value, RpcError> {
-        if !self.initialized && !matches!(method, "initialize" | "ping") {
-            return Err(RpcError::new(SERVER_ERROR, "server not initialized"));
-        }
-        match method {
-            "initialize" => self.initialize(params),
-            "ping" => Ok(json!({})),
-            "tools/list" => Ok(self.tools_list()),
-            "tools/call" => self.tools_call(params),
-            _ => Err(RpcError::new(
-                METHOD_NOT_FOUND,
-                format!("method not found: {method}"),
-            )),
-        }
-    }
-}
-
-/// Deserialises request parameters, mapping failure to `-32602`.
-pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
-    params: Option<Value>,
-) -> Result<T, RpcError> {
-    serde_json::from_value(params.unwrap_or_else(|| json!({})))
-        .map_err(|error| RpcError::new(INVALID_PARAMS, format!("invalid params: {error}")))
 }

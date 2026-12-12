@@ -1,4 +1,5 @@
-//! Shared helpers: a server over a temporary workspace and a JSON-RPC client.
+//! Shared helpers: a command engine over a temporary workspace and direct
+//! command execution wrappers.
 
 #![allow(dead_code)] // Each test binary uses a different subset of the helpers.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)] // Test helpers fail loudly.
@@ -16,7 +17,6 @@ pub struct Fixture {
     pub dir: TempDir,
     pub root: PathBuf,
     pub server: McpServer,
-    next_id: u64,
 }
 
 /// The reply of an `execute_command` call.
@@ -58,36 +58,14 @@ pub fn fixture_with(config: ServerConfig, files: &[(&str, &[u8])]) -> Fixture {
         std::fs::write(path, bytes).unwrap();
     }
     let workspace = WorkspaceSession::open(&root, WorkspaceConfig::default()).unwrap();
-    let mut fixture = Fixture {
+    Fixture {
         dir,
         root,
         server: McpServer::new(workspace, config),
-        next_id: 1,
-    };
-    let response = fixture.rpc(
-        "initialize",
-        json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "test-agent", "version": "1" } }),
-    );
-    assert!(response.get("result").is_some(), "{response}");
-    fixture
+    }
 }
 
 impl Fixture {
-    /// Sends a request and returns the parsed response line.
-    pub fn rpc(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        let response = self
-            .server
-            .handle_message(&line.to_string())
-            .expect("a request gets a response");
-        assert!(!response.contains('\n'), "response spans lines: {response}");
-        let value: Value = serde_json::from_str(&response).unwrap();
-        assert_eq!(value["id"], json!(id));
-        value
-    }
-
     /// Calls a registered command directly through `execute_command`.
     pub fn tool(&mut self, name: &str, arguments: Value) -> Reply {
         match self

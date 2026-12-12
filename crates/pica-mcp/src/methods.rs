@@ -1,7 +1,6 @@
-//! Server methods: MCP `initialize`, compact dual-tool facade (`tools/list`,
-//! `tools/call` exposing `pica`, `pica_batch`, and `pica_guide`), response
-//! budgeting, direct control-plane `execute_command`, transactional
-//! `execute_batch`, and multi-agent collision tracking.
+//! Semantic command execution: direct `execute_command`, transactional
+//! `execute_batch` (with `dry_run`, `atomic` rollback, and response budgeting),
+//! on-demand `command_guide`, and multi-agent collision tracking.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -15,49 +14,13 @@ use crate::activity::{AgentTouch, ConcurrentAgentWarning, workspace_touch};
 use crate::clock;
 use crate::error::{ErrorCode, ToolFailure};
 use crate::gate::DocGate;
-use crate::identity::{ProposalOwner, agent_from_env, resolve_client_identity};
+use crate::identity::{ProposalOwner, resolve_client_identity};
 use crate::proposal::ProposalId;
-use crate::protocol::{INVALID_PARAMS, INVALID_REQUEST, RpcError};
-use crate::server::{McpServer, WriteMode, parse_params};
+use crate::server::{McpServer, WriteMode};
 use crate::tools::{self, ToolContext, ToolKind};
 
-/// Protocol versions this server speaks, oldest first.
-const SUPPORTED_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
-/// The version offered when the client's is not supported.
-const LATEST_VERSION: &str = "2025-06-18";
-/// Maximum operations permitted in one `pica_batch` call.
+/// Maximum operations permitted in one `execute_batch` call.
 const MAX_BATCH_OPERATIONS: usize = 64;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct InitializeParams {
-    protocol_version: String,
-    client_info: Option<ClientInfo>,
-}
-
-#[derive(Deserialize)]
-struct ClientInfo {
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct ToolsCallParams {
-    name: String,
-    #[serde(default)]
-    arguments: Option<Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PicaToolArgs {
-    command: String,
-    #[serde(default)]
-    args: Value,
-    #[serde(default)]
-    dry_run: bool,
-    #[serde(default = "default_true")]
-    atomic: bool,
-}
 
 /// One command step inside a `pica_batch` execution.
 #[derive(Clone, Debug, Deserialize)]
@@ -68,27 +31,6 @@ pub struct BatchOperation {
     /// Arguments object passed to `command` (defaults to `{}`).
     #[serde(default)]
     pub args: Value,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PicaBatchArgs {
-    operations: Vec<BatchOperation>,
-    #[serde(default)]
-    dry_run: bool,
-    #[serde(default = "default_true")]
-    atomic: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PicaGuideArgs {
-    #[serde(default)]
-    command: Option<String>,
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 /// Pre-operation snapshot of one file touched during an atomic batch.
@@ -109,149 +51,8 @@ struct RollbackStep {
 }
 
 impl McpServer {
-    pub(crate) fn initialize(&mut self, params: Option<Value>) -> Result<Value, RpcError> {
-        if self.initialized {
-            return Err(RpcError::new(
-                INVALID_REQUEST,
-                "already initialized; the client identity is fixed by the first initialize",
-            ));
-        }
-        let params: InitializeParams = parse_params(params)?;
-        if let Some(info) = params
-            .client_info
-            .filter(|info| !info.name.trim().is_empty())
-        {
-            self.client = info.name.trim().to_owned();
-        } else if let Some(detected) = agent_from_env() {
-            self.client = detected.to_owned();
-        }
-        self.initialized = true;
-        let version = if SUPPORTED_VERSIONS.contains(&params.protocol_version.as_str()) {
-            params.protocol_version.as_str()
-        } else {
-            LATEST_VERSION
-        };
-        Ok(json!({
-            "protocolVersion": version,
-            "capabilities": { "tools": {} },
-            "serverInfo": { "name": "pica", "version": env!("CARGO_PKG_VERSION") },
-        }))
-    }
-
-    /// Compact dual-tool MCP facade (`tools/list`): exposes 3 minimal-schema
-    /// tools (`pica`, `pica_batch`, `pica_guide`) instead of ~30 verbose schemas.
-    #[must_use]
-    pub(crate) fn tools_list(&self) -> Value {
-        json!({
-            "tools": [
-                {
-                    "name": "pica",
-                    "description": "Execute a Pica workspace or document command (CST read/outline/search/edit/section/table/frontmatter/diagnostics/export). Supports self-verifying block_ref (#path~4char), dry_run diff preview, and atomic execution. Call pica_guide for command details.",
-                    "inputSchema": {
-                        "type": "object",
-                        "required": ["command"],
-                        "additionalProperties": false,
-                        "properties": {
-                            "command": { "type": "string", "description": "Control-plane command name (e.g. doc_read, doc_outline, doc_apply_edits, doc_edit_section, workspace_search)." },
-                            "args": { "type": "object", "description": "Command arguments object (defaults to {})." },
-                            "dry_run": { "type": "boolean", "description": "Preview write changes without mutating disk, live buffers, or proposals." },
-                            "atomic": { "type": "boolean", "description": "Single-transaction atomic execution (default true)." }
-                        }
-                    }
-                },
-                {
-                    "name": "pica_batch",
-                    "description": "Execute multiple Pica commands sequentially with dry_run preview and atomic all-or-nothing rollback on failure.",
-                    "inputSchema": {
-                        "type": "object",
-                        "required": ["operations"],
-                        "additionalProperties": false,
-                        "properties": {
-                            "operations": {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": {
-                                    "type": "object",
-                                    "required": ["command"],
-                                    "additionalProperties": false,
-                                    "properties": {
-                                        "command": { "type": "string" },
-                                        "args": { "type": "object" }
-                                    }
-                                }
-                            },
-                            "dry_run": { "type": "boolean", "description": "Preview every operation without mutating workspace state." },
-                            "atomic": { "type": "boolean", "description": "Roll back earlier mutations if any operation fails (default true)." }
-                        }
-                    }
-                },
-                {
-                    "name": "pica_guide",
-                    "description": "On-demand self-documentation of available Pica commands, arguments, block_ref addressing, and dry_run/atomic semantics.",
-                    "inputSchema": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "command": { "type": "string", "description": "Optional command name to inspect in detail." }
-                        }
-                    }
-                }
-            ]
-        })
-    }
-
-    /// Handles MCP `tools/call`, dispatching through `execute_command`,
-    /// `execute_batch`, or `command_guide` and enforcing `max_response_chars`.
-    pub(crate) fn tools_call(&mut self, params: Option<Value>) -> Result<Value, RpcError> {
-        let params: ToolsCallParams = parse_params(params)?;
-        let raw_args = params.arguments.unwrap_or_else(|| json!({}));
-        let client = self.effective_mcp_client();
-        let outcome: Result<Value, ToolFailure> = match params.name.as_str() {
-            "pica" => {
-                let parsed: PicaToolArgs = parse_params(Some(raw_args))?;
-                let _atomic = parsed.atomic;
-                let args = normalize_object_args(parsed.args)?;
-                self.execute_command_with_options(
-                    &client,
-                    &parsed.command,
-                    args,
-                    None,
-                    parsed.dry_run,
-                    None,
-                )
-            }
-            "pica_batch" => {
-                let parsed: PicaBatchArgs = parse_params(Some(raw_args))?;
-                self.execute_batch(
-                    &client,
-                    parsed.operations,
-                    parsed.dry_run,
-                    parsed.atomic,
-                    None,
-                )
-            }
-            "pica_guide" => {
-                let parsed: PicaGuideArgs = parse_params(Some(raw_args))?;
-                self.command_guide(parsed.command.as_deref())
-            }
-            other => {
-                return Err(RpcError::new(
-                    INVALID_PARAMS,
-                    format!("unknown tool {other:?}; use pica, pica_batch, or pica_guide"),
-                ));
-            }
-        };
-
-        let budget = self.config.max_response_chars;
-        Ok(match outcome {
-            Ok(value) => format_tool_result(value, false, budget),
-            Err(failure) => format_tool_result(failure.to_value(), true, budget),
-        })
-    }
-
-    /// Executes a registered control-plane command directly (protocol-free, without
-    /// JSON-RPC/MCP framing or `initialize` handshake) for the `pica` CLI and Live
-    /// desktop control plane.
+    /// Executes a registered control-plane command directly in-process for the
+    /// `pica` CLI, daemon, and Live desktop control plane.
     ///
     /// Preserves all Pica invariants: single canonical `WorkspaceSession` / `Rope`,
     /// `DocGate` optimistic revision validation, `WriteMode` policy enforcement,
@@ -294,7 +95,7 @@ impl McpServer {
             })?;
         let tool_kind = tool.kind();
         let effective_mode = mode_override.unwrap_or(self.config.mode);
-        let effective_client = self.resolve_effective_client(client);
+        let effective_client = Self::resolve_effective_client(client);
         let is_dry_run = dry_run_override
             || arguments
                 .get("dry_run")
@@ -368,8 +169,9 @@ impl McpServer {
         Ok(value)
     }
 
-    /// Executes a sequence of commands with optional `dry_run` preview and
-    /// `atomic` all-or-nothing rollback on failure.
+    /// Executes a sequence of commands with optional `dry_run` preview,
+    /// `atomic` all-or-nothing rollback on failure, and response capping to
+    /// [`ServerConfig::max_response_chars`](crate::ServerConfig::max_response_chars).
     ///
     /// # Errors
     ///
@@ -413,8 +215,7 @@ impl McpServer {
         for (index, op) in operations.into_iter().enumerate() {
             let args = match normalize_object_args(op.args) {
                 Ok(args) => args,
-                Err(rpc_err) => {
-                    let failure = ToolFailure::new(ErrorCode::InvalidArgument, rpc_err.message);
+                Err(failure) => {
                     if atomic {
                         if !dry_run {
                             self.rollback_batch(
@@ -542,10 +343,18 @@ impl McpServer {
                 Value::Array(collected_warnings),
             );
         }
-        Ok(payload)
+        Ok(self.cap_response(payload))
     }
 
-    /// On-demand self-documentation for `pica_guide`.
+    /// Caps a command or batch response to this server's configured
+    /// `max_response_chars` character budget, preserving key metadata and
+    /// attaching pagination/narrowing guidance when truncated.
+    #[must_use]
+    pub fn cap_response(&self, value: Value) -> Value {
+        cap_response_value(value, self.config.max_response_chars)
+    }
+
+    /// On-demand self-documentation of available Pica CLI/control-plane commands.
     ///
     /// # Errors
     ///
@@ -586,7 +395,6 @@ impl McpServer {
         Ok(json!({
             "mode": self.config.mode.as_str(),
             "max_response_chars": self.config.max_response_chars,
-            "tools": ["pica", "pica_batch", "pica_guide"],
             "block_ref": {
                 "format": "#<1-based-path>~<4-char-base32>",
                 "example": "#3~k7f2 or #3.1~k7f2",
@@ -606,23 +414,8 @@ impl McpServer {
             .collect()
     }
 
-    fn effective_mcp_client(&self) -> String {
-        if self.client != "unknown" && !self.client.trim().is_empty() {
-            self.client.clone()
-        } else {
-            resolve_client_identity(None, "unknown")
-        }
-    }
-
-    fn resolve_effective_client(&self, explicit: &str) -> String {
-        let trimmed = explicit.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_owned();
-        }
-        if self.initialized && self.client != "unknown" && !self.client.trim().is_empty() {
-            return self.client.clone();
-        }
-        resolve_client_identity(None, "pica-cli")
+    fn resolve_effective_client(explicit: &str) -> String {
+        resolve_client_identity(Some(explicit), "pica-cli")
     }
 
     fn canonical_doc_path(&self, raw: Option<String>) -> Option<String> {
@@ -759,11 +552,14 @@ impl McpServer {
     }
 }
 
-fn normalize_object_args(args: Value) -> Result<Value, RpcError> {
+fn normalize_object_args(args: Value) -> Result<Value, ToolFailure> {
     match args {
         Value::Null => Ok(json!({})),
         Value::Object(_) => Ok(args),
-        _ => Err(RpcError::new(INVALID_PARAMS, "args must be a JSON object")),
+        _ => Err(ToolFailure::new(
+            ErrorCode::InvalidArgument,
+            "args must be a JSON object",
+        )),
     }
 }
 
@@ -853,22 +649,14 @@ fn attach_concurrent_warnings(result: &mut Value, warnings: Vec<ConcurrentAgentW
     }
 }
 
-/// Wraps a tool result in MCP's `tools/call` shape while enforcing
-/// `max_response_chars` (default 40,000 chars) with pagination guidance.
-fn format_tool_result(value: Value, is_error: bool, max_chars: usize) -> Value {
-    let (text, structured) = cap_response(value, max_chars);
-    json!({
-        "content": [{ "type": "text", "text": text }],
-        "structuredContent": structured,
-        "isError": is_error,
-    })
-}
-
-fn cap_response(value: Value, max_chars: usize) -> (String, Value) {
+/// Caps a JSON response payload to `max_chars` characters, preserving key
+/// metadata fields and returning a valid JSON truncation envelope on UTF-8
+/// character boundaries.
+fn cap_response_value(value: Value, max_chars: usize) -> Value {
     let serialized = value.to_string();
     let original_chars = serialized.chars().count();
     if max_chars == 0 || original_chars <= max_chars {
-        return (serialized, value);
+        return value;
     }
 
     let notice = format!(
@@ -887,6 +675,12 @@ fn cap_response(value: Value, max_chars: usize) -> (String, Value) {
             "total_lines",
             "next_offset",
             "concurrent_agents",
+            "status",
+            "dry_run",
+            "atomic",
+            "all_succeeded",
+            "completed",
+            "total",
         ] {
             if let Some(val) = obj.get(key) {
                 envelope.insert(key.to_owned(), val.clone());
@@ -903,10 +697,9 @@ fn cap_response(value: Value, max_chars: usize) -> (String, Value) {
             let mut candidate = envelope.clone();
             candidate.insert("excerpt".to_owned(), Value::String(excerpt));
             let candidate_val = Value::Object(candidate);
-            let candidate_text = candidate_val.to_string();
-            let actual_len = candidate_text.chars().count();
+            let actual_len = candidate_val.to_string().chars().count();
             if actual_len <= max_chars {
-                return (candidate_text, candidate_val);
+                return candidate_val;
             }
             if preview_chars == 0 {
                 break;
@@ -917,22 +710,15 @@ fn cap_response(value: Value, max_chars: usize) -> (String, Value) {
     }
 
     let fallback_val = Value::Object(envelope);
-    let fallback_text = fallback_val.to_string();
-    if fallback_text.chars().count() <= max_chars {
-        return (fallback_text, fallback_val);
+    if fallback_val.to_string().chars().count() <= max_chars {
+        return fallback_val;
     }
 
-    let minimal = json!({
+    json!({
         "truncated": true,
         "original_chars": original_chars,
         "max_response_chars": max_chars,
-    });
-    let minimal_text = minimal.to_string();
-    if minimal_text.chars().count() <= max_chars {
-        (minimal_text, minimal)
-    } else {
-        (minimal_text.chars().take(max_chars).collect(), minimal)
-    }
+    })
 }
 
 struct CommandDoc {

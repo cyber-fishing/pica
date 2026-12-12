@@ -1,15 +1,18 @@
-//! Semantic control-plane engine and minimal MCP protocol foundation for Pica.
+//! Pure headless CLI and Desktop semantic command engine for Pica.
 //!
-//! Executes workspace read/write commands through [`McpServer::execute_command`]
-//! over a single canonical `WorkspaceSession` / `Rope` and CST. Every write
-//! passes one gate that enforces [`WriteMode`], optimistic `expected_revision`
-//! checks, and human review proposals ([`ProposalManifest`],
+//! Executes workspace read/write commands in-process through
+//! [`McpServer::execute_command`] and transactional [`McpServer::execute_batch`]
+//! over a single canonical `WorkspaceSession` / `Rope` and lossless CST (with no
+//! MCP JSON-RPC or stdio server layer).
+//!
+//! Every write passes one gate that enforces [`WriteMode`], optimistic
+//! `expected_revision` and CST block-fingerprint (`#path~4char` / `STALE_REF`)
+//! checks, multi-agent collision tracking ([`AgentActivityTracker`]), and
+//! human-in-the-loop review proposals ([`ProposalManifest`],
 //! [`ProposalPreviewPage`], [`McpServer::accept_proposal`],
 //! [`McpServer::reject_proposal`]).
 //!
-//! Also preserves the minimal newline-delimited JSON-RPC framing (`stdio`),
-//! protocol parsing, and identity types (`LiveAgent`) used as the base for the
-//! compact MCP facade. This crate must never depend on `gpui` or `rune`.
+//! This crate must never depend on `gpui` or `rune`.
 
 mod activity;
 mod cache;
@@ -24,12 +27,10 @@ mod methods;
 mod policy;
 mod preview;
 mod proposal;
-mod protocol;
 mod revision;
 mod sections;
 mod server;
 mod splice;
-pub mod stdio;
 mod tools;
 mod views;
 
