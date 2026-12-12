@@ -543,12 +543,6 @@ history:
   same_as_current:
     en: "Current"
     zh-CN: "与当前一致"
-  modified:
-    en: "Modified"
-    zh-CN: "已修改"
-  no_changes:
-    en: "No differences between this snapshot and your current draft."
-    zh-CN: "该历史快照与当前正文完全一致。"
   section_index:
     en: "Change #%{n}"
     zh-CN: "改动 #%{n}"
@@ -3305,9 +3299,6 @@ keybindings:
     zh-CN: "将 %{chord} 从「%{names}」改绑到「%{target}」？"
 
 git:
-  keep_local:
-    en: "Keep local"
-    zh-CN: "保留本地"
   cancelled:
     en: "Cancelled"
     zh-CN: "已取消"
