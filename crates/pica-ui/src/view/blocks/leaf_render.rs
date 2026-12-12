@@ -1,0 +1,370 @@
+//! Default text leaf rendering, callout headers, and semantic block wrapper finalization.
+
+#[allow(unused_imports)]
+use super::super::{chrome_tabs::*, document::*, launcher::*, leaves::*, *};
+#[allow(unused_imports)]
+use super::{
+    containers::*, leaf_islands::*, math_wrappers::*, review_media::*, semantic::*, table_code::*,
+};
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_default_leaf(
+    ctx: &BlockRenderCtx<'_>,
+    block: &BlockSnapshot,
+    leaf: &LeafSnapshot,
+    leaf_revealed: bool,
+    block_is_quote: bool,
+    display: LeafDisplay,
+    leaf_diags: &[LeafDiagEntry],
+    overlays: &mut Option<&mut Vec<El>>,
+) -> El {
+    let is_live = ctx.is_live;
+    let (leaf_embeds, is_standalone_media) = if ctx.note_media_enabled {
+        leaf_media_embeds(ctx.document, leaf)
+    } else {
+        (Vec::new(), false)
+    };
+
+    if !leaf_revealed
+        && is_standalone_media
+        && let Some(embed) = leaf_embeds.first()
+    {
+        let media_cbs = make_media_callbacks(ctx);
+        let (card, is_player) = render_media_embed_card(ctx, embed, &media_cbs);
+        return if is_player {
+            card
+        } else {
+            col()
+                .key(format!(
+                    "{}{}",
+                    ctx.key_prefix,
+                    crate::document::indexed_leaf_key(block.index, leaf.index)
+                ))
+                .w_full()
+                .child(card)
+        };
+    }
+
+    let code_copy_info = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
+        let code_body = extract_code_body_text(ctx.document, block.index, leaf);
+        let copied = ctx
+            .state
+            .window
+            .copied_code_block
+            .is_some_and(|(doc_id, blk, _)| doc_id == ctx.id && blk == block.index);
+        Some((ctx.id, code_body, copied))
+    } else {
+        None
+    };
+    let code_lang_picker = if is_live
+        && !ctx.policy.is_read_only()
+        && let LeafKind::CodeBlock { language } = &leaf.kind
+        && is_fenced_code_leaf(ctx.document, block.index, leaf)
+    {
+        let rel_off = leaf
+            .content_range
+            .start
+            .get()
+            .saturating_sub(block.range.start.get());
+        Some((ctx.id, rel_off, language.clone().unwrap_or_default()))
+    } else {
+        None
+    };
+    let code_overlay = if is_live && matches!(leaf.kind, LeafKind::CodeBlock { .. }) {
+        let fold_lookup = ctx
+            .state
+            .window
+            .sub
+            .sidecar
+            .for_document(ctx.id)
+            .and_then(|s| {
+                s.fold_for_range(
+                    &leaf.range,
+                    &[
+                        pica_workspace::FoldBlockKind::FencedCode,
+                        pica_workspace::FoldBlockKind::IndentedCode,
+                    ],
+                )
+            });
+        let code_wrap = fold_lookup
+            .and_then(|f| f.presentation)
+            .and_then(|p| p.code_wrap)
+            .unwrap_or_else(|| {
+                ctx.state
+                    .window
+                    .sub
+                    .ephemeral_code_wrap
+                    .contains(&(ctx.id, block.index))
+            });
+        let folded = fold_lookup
+            .and_then(|f| f.presentation)
+            .and_then(|p| p.folded)
+            .unwrap_or_else(|| {
+                ctx.state
+                    .window
+                    .sub
+                    .ephemeral_folded_code
+                    .contains(&(ctx.id, block.index))
+            });
+        Some(CodeBlockOverlayCtx {
+            doc_id: ctx.id,
+            fold_key: fold_lookup.map(|f| f.fold_key.to_owned()),
+            code_wrap,
+            folded,
+        })
+    } else {
+        None
+    };
+    let source_start_line =
+        (!is_live).then(|| ctx.document.text().offset_to_point(leaf.range.start).row as usize + 1);
+    let mut base = leaf_element(
+        ctx.key_prefix,
+        block.index,
+        block.range.start,
+        leaf,
+        display,
+        ctx.theme,
+        &ctx.sheet,
+        is_live,
+        leaf_revealed,
+        block_is_quote,
+        ctx.caret.clone(),
+        leaf_diags,
+        Some(ctx.wk.as_str()),
+        (ctx.id, ctx.pane_id),
+        code_copy_info,
+        code_lang_picker,
+        code_overlay,
+        source_start_line,
+        ctx.typography.font_family.as_deref(),
+    );
+    if ctx.math_enabled
+        && is_live
+        && leaf_revealed
+        && let Some(ov) = overlays.as_deref_mut()
+    {
+        mount_live_math_edit_previews(ctx, block.index, leaf, ov);
+    }
+    if !leaf_embeds.is_empty() {
+        let media_cbs = make_media_callbacks(ctx);
+        let mut stack = col().w_full().gap(8.0).child(base);
+        for embed in &leaf_embeds {
+            let (card, _) = render_media_embed_card(ctx, embed, &media_cbs);
+            stack = stack.child(card);
+        }
+        base = stack;
+    }
+    base
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_callout_title_row(
+    ctx: &BlockRenderCtx<'_>,
+    block: &BlockSnapshot,
+    leaf: &LeafSnapshot,
+    kind: &str,
+    callout_fold: Option<bool>,
+    callout_fold_key: Option<&str>,
+    callout_is_collapsed: bool,
+    empty_callout_title: bool,
+    rendered_leaf: El,
+) -> El {
+    let theme = ctx.theme;
+    let family = CalloutFamily::from_kind(kind);
+    let (accent, _) = theme.callout_colors(family);
+    let badge = match family {
+        CalloutFamily::Info => "ⓘ",
+        CalloutFamily::Success => "✦",
+        CalloutFamily::Warning => "⚠",
+        CalloutFamily::Danger => "×",
+    };
+    let title_content = if empty_callout_title {
+        let blk_idx = block.index;
+        let rel_off = leaf
+            .content_range
+            .start
+            .get()
+            .saturating_sub(block.range.start.get());
+        text(callout_default_title(kind))
+            .key(format!(
+                "{}{}",
+                ctx.key_prefix,
+                crate::document::indexed_leaf_key(block.index, leaf.index)
+            ))
+            .font(TextStyle::new(theme.body.size, 650.0).lh(theme.body.line_height))
+            .color(accent)
+            .cursor(Cursor::Pointer)
+            .on_press(move |s: &mut WorkbenchState, tx: &mut rune::Tx| {
+                focus_block_offset(s, tx, blk_idx, rel_off);
+            })
+    } else {
+        rendered_leaf
+    };
+    let mut title_row = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .child(text(badge).font(theme.heading_sm).color(accent))
+        .child(el().grow(1.0).min_w(0.0).child(title_content));
+    if callout_fold.is_some() {
+        let doc_id_fold = ctx.id;
+        let blk_idx_fold = block.index;
+        let fk_owned = callout_fold_key.map(str::to_owned);
+        let next_collapsed = !callout_is_collapsed;
+        let chevron = if callout_is_collapsed { "▸" } else { "▾" };
+        let toggle_btn = crate::ui_kit::button_base(
+            format!("{}callout-fold-b{blk_idx_fold}", ctx.key_prefix),
+            if callout_is_collapsed {
+                "Expand callout"
+            } else {
+                "Collapse callout"
+            },
+            theme,
+        )
+        .size(22.0, 22.0)
+        .center()
+        .radius(4.0)
+        .on_press(ctx.wk.on_tx(move |s, k, _| {
+            if !persist_block_overlay(
+                s,
+                k,
+                doc_id_fold,
+                fk_owned.as_deref(),
+                None,
+                Some(next_collapsed),
+            ) {
+                s.with_window_mut(k, |w| {
+                    toggle_doc_block_flag(&mut w.sub.toggled_callouts, doc_id_fold, blk_idx_fold);
+                });
+            }
+        }))
+        .child(
+            text(chevron)
+                .font(theme.label_sm)
+                .color(accent)
+                .a11y_hidden(),
+        );
+        title_row = title_row.child(toggle_btn);
+    }
+    title_row
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finalize_block_wrapper(
+    ctx: &BlockRenderCtx<'_>,
+    block: &BlockSnapshot,
+    root_block_key: String,
+    mut block_element: El,
+    outer: &OutermostBlockContainer,
+    block_level_hunks: &[&crate::agent_inline_review::InlineHunkSnapshot],
+    active_hunk_id: Option<u64>,
+    inline_diff_mode: crate::agent_inline_review::InlineDiffViewMode,
+    collapsed_blank_only: bool,
+    all_blank_leaves: bool,
+    inside_expanded_details: bool,
+    is_blank_block: bool,
+) -> El {
+    let theme = ctx.theme;
+    let is_live = ctx.is_live;
+    let mut outer_box = block
+        .leaves
+        .first()
+        .map_or(ctx.sheet.paragraph, |l| ctx.sheet.block_for_leaf(&l.kind));
+    if let Some(ref kind) = outer.callout_kind {
+        let family = CalloutFamily::from_kind(kind);
+        let (accent, default_fill) = theme.callout_colors(family);
+        let cb = ctx.sheet.callout;
+        outer_box = cb;
+        let fill = cb.background.unwrap_or(default_fill);
+        block_element = col()
+            .w_full()
+            .min_w(0.0)
+            .px(cb.padding_x)
+            .py(cb.padding_y)
+            .radius(cb.radius)
+            .fill(fill)
+            .border_sides([0.0, 0.0, 0.0, cb.border_left.max(3.0)], accent.alpha(0.82))
+            .child(block_element);
+    } else if outer.is_quote {
+        let qb = ctx.sheet.quote;
+        outer_box = qb;
+        let mut q = col()
+            .w_full()
+            .min_w(0.0)
+            .pl(qb.padding_x)
+            .pr(qb.padding_x.min(16.0))
+            .py(qb.padding_y)
+            .radius(qb.radius);
+        if let Some(bg) = qb.background {
+            q = q.fill(bg);
+        } else {
+            q = q.fill(theme.sunken.alpha(if theme.dark { 0.30 } else { 0.38 }));
+        }
+        if qb.border_left > 0.0 {
+            q = q.border_sides([0.0, 0.0, 0.0, qb.border_left], qb.accent_color);
+        }
+        block_element = q.child(block_element);
+    }
+    if !block_level_hunks.is_empty() {
+        let is_active =
+            active_hunk_id.is_some_and(|aid| block_level_hunks.iter().any(|h| h.id == aid));
+        block_element = wrap_block_with_inline_review(
+            block_element,
+            block_level_hunks,
+            is_active,
+            inline_diff_mode,
+            theme,
+        );
+    }
+    let is_plain_live_paragraph = is_live
+        && !ctx.policy.is_read_only()
+        && !all_blank_leaves
+        && !ctx.sheet.paragraph_margin_bottom_explicit
+        && outer.callout_kind.is_none()
+        && !outer.is_quote
+        && ctx.document.syntax().top_level_kind(block.index)
+            == Some(pica_markdown::SyntaxKind::Paragraph)
+        && ctx.sheet.paragraph.background.is_none()
+        && ctx.sheet.paragraph.border_left == 0.0;
+    let (is_first_visible, prev_mb) = ctx.sheet.preceding_block_margin_bottom(
+        ctx.document.syntax(),
+        ctx.document.text(),
+        block.index,
+        ctx.policy,
+        ctx.frontmatter_card_shown,
+        ctx.typography.paragraph_spacing.max(0.0),
+    );
+    let mt = if is_live && !collapsed_blank_only && !all_blank_leaves {
+        outer_box.collapsed_margin_top(is_first_visible, prev_mb)
+    } else {
+        0.0
+    };
+    let mb = if is_live && !collapsed_blank_only && !all_blank_leaves && !is_plain_live_paragraph {
+        outer_box.margin_bottom
+    } else {
+        0.0
+    };
+    if inside_expanded_details {
+        block_element = col()
+            .w_full()
+            .min_w(0.0)
+            .pl(14.0)
+            .border_sides([0.0, 0.0, 0.0, 2.0], theme.rule.alpha(0.6))
+            .child(block_element);
+    }
+    let block_root = if mt > 0.0 || mb > 0.0 || !block_level_hunks.is_empty() {
+        col()
+            .key(root_block_key)
+            .w_full()
+            .pt(mt)
+            .pb(mb)
+            .child(block_element)
+    } else {
+        block_element.key(root_block_key)
+    };
+    if is_blank_block {
+        block_root.no_scroll_anchor()
+    } else {
+        block_root
+    }
+}

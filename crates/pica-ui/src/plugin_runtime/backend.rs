@@ -33,10 +33,10 @@ pub(crate) struct PsychoscriptPluginBackend {
     compiled: Mutex<Option<Arc<CompiledModule>>>,
 }
 
+#[allow(dead_code)]
 impl PsychoscriptPluginBackend {
     /// Registers a dormant PsychoScript background backend without compiling or
     /// booting any VM.
-    #[allow(dead_code)]
     #[must_use]
     pub(crate) fn new(
         manifest: SandboxPluginManifest,
@@ -210,6 +210,7 @@ pub(crate) fn load_plugin_sources(
     Ok(sources)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn map_psychoscript_diag(
     diag: &rune_psychoscript::psychoscript::Diagnostic,
     mem_limit: usize,
@@ -228,6 +229,7 @@ fn map_psychoscript_diag(
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn encode_request_json(request: &PluginRequest, options: &TransactionalExecutionOptions) -> Value {
     match request {
         PluginRequest::RenderFencedBlock { language, body } => json!({
@@ -254,6 +256,7 @@ fn encode_request_json(request: &PluginRequest, options: &TransactionalExecution
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn decode_response_json(
     plugin_id: &str,
     request: &PluginRequest,
@@ -306,6 +309,7 @@ fn decode_response_json(
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn parse_ui_node(value: &Value) -> Option<PluginUiNode> {
     let kind = value.get("type").and_then(Value::as_str)?;
     let tone = match value.get("tone").and_then(Value::as_str) {

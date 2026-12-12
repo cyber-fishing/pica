@@ -1,0 +1,25 @@
+//! Document canvas, inline review bar, projection toggle, and virtualized/memoized block stacks.
+
+mod canvas;
+mod chrome;
+mod popovers;
+mod semantic;
+mod virtualized;
+
+#[allow(unused_imports)]
+pub(super) use self::canvas::can_reuse_doc_meta;
+#[allow(unused_imports)]
+pub(crate) use self::canvas::document_view;
+#[allow(unused_imports)]
+pub(crate) use self::chrome::projection_control;
+#[allow(unused_imports)]
+pub(super) use self::chrome::{build_frontmatter_card, build_inline_review_bar, projection_button};
+#[allow(unused_imports)]
+pub(super) use self::popovers::{
+    make_table_callbacks, open_definition_popover, toggle_definition_popover,
+    trailing_caret_element,
+};
+#[allow(unused_imports)]
+pub(super) use self::semantic::semantic_document;
+#[allow(unused_imports)]
+pub(super) use self::virtualized::virtualized_document;

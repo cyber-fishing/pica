@@ -16,7 +16,6 @@
 //!    state via `saveHotState`/`loadHotState`, retain the last-good VM on
 //!    broken reloads, and surface a non-intrusive error card with Reload/Disable.
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod backend;
 pub(crate) mod bridge;
 mod bridge_ops;

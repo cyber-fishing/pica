@@ -1,0 +1,399 @@
+//! Background host polling (`poll_all`), deferred startup, and non-blocking state sync.
+
+mod panels_tasks;
+mod saves_recovery;
+mod system;
+mod workspace;
+
+#[allow(unused_imports)]
+pub(crate) use self::system::compute_tray_sync_signature;
+
+#[allow(unused_imports)]
+use self::{panels_tasks::*, saves_recovery::*, system::*, workspace::*};
+#[allow(unused_imports)]
+use super::{
+    commands_nav::*, ipc_save::*, mode_dock::*, session_recovery::*, subsystems_dispatch::*, *,
+};
+
+#[derive(Default)]
+pub(super) struct PollDeferred {
+    pub(super) sync_actions: Vec<SyncHostAction>,
+    pub(super) feishu_actions: Vec<FeishuHostAction>,
+    pub(super) publish_actions: Vec<PublishHostAction>,
+    pub(super) res_actions: Vec<ResourceAction>,
+    pub(super) toasts: Vec<ToastItem>,
+    pub(super) mutated_docs: Vec<DocumentId>,
+    pub(super) plugin_transition: Option<PluginTransition>,
+}
+
+pub(super) fn push_simple_toast(
+    toasts: &mut Vec<ToastItem>,
+    severity: ToastSeverity,
+    title: String,
+) {
+    toasts.push(ToastItem {
+        severity,
+        title,
+        description: None,
+        action: None,
+        duration_secs: None,
+    });
+}
+
+pub(super) fn fnv1a_bytes(sig: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *sig ^= u64::from(b);
+        *sig = sig.wrapping_mul(0x0100_0000_01b3);
+    }
+}
+
+pub(super) fn collect_open_doc_texts(workspace: &LiveWorkspace) -> Vec<(WorkspacePath, String)> {
+    workspace
+        .open_documents()
+        .filter_map(|(id, path)| {
+            let doc = workspace.document(id)?;
+            Some((path.clone(), doc.text().to_string()))
+        })
+        .collect()
+}
+
+/// Polls all app-wide and per-window background hosts for `window_key`.
+pub(crate) fn poll_all(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    now: f64,
+    tx: &mut Tx,
+) -> bool {
+    let mut changed = false;
+
+    // 0. Run deferred post-first-frame startup once after Frame 1 (`tx.instant()`).
+    if window_key == crate::state::MAIN_WINDOW_KEY
+        && state
+            .with_window(window_key, |w| !w.sub.startup_ready_done)
+            .unwrap_or(false)
+    {
+        state.with_window_mut(window_key, |w| w.sub.startup_ready_done = true);
+        on_app_ready(state, tx);
+        changed = true;
+    }
+
+    // 1. Poll shared app-level hosts (islands, GitHub, filesystem watcher, IPC/MCP, appearance).
+    let (islands_changed, scale) = poll_islands_and_scroll(state, window_key, now, tx);
+    changed |= islands_changed;
+
+    let mut deferred = PollDeferred::default();
+    let (gh_fs_changed, gh_actions) = poll_github_and_fs(state, window_key, now, tx, &mut deferred);
+    changed |= gh_fs_changed;
+
+    changed |= poll_ipc_and_appearance(state, window_key, tx);
+
+    // 2. Poll window-scoped hosts via a single split-borrowed WindowCtx.
+    if let Some(mut ctx) = state.window_ctx(window_key) {
+        let now_inst = Instant::now();
+        ctx.app.usage_tracker.tick_activity(now_inst, false);
+        changed |= ctx.window.search_host.drain(ctx.workspace);
+        changed |= ctx.window.settings_panel.poll();
+        if let Some(ws_stats) = ctx.window.sub.workspace_stats.poll().cloned() {
+            ctx.app
+                .usage_tracker
+                .record_workspace_scan(ctx.workspace.root(), &ws_stats);
+            changed = true;
+        }
+        if let Some(transition) = ctx.window.settings_panel.take_plugin_transition() {
+            deferred.plugin_transition = Some(transition);
+            changed = true;
+        }
+        let applied = ctx.applied_settings();
+        changed |= poll_desktop_chrome_and_probes(&mut ctx, &applied);
+        ctx.window
+            .sub
+            .folder_browser
+            .set_open_gesture(applied.files.open_gesture);
+
+        let active_id = ctx.active_doc_id();
+        let active_path = active_id
+            .and_then(|id| ctx.workspace.document_path(id))
+            .cloned();
+        let active_rev = active_id
+            .and_then(|id| ctx.workspace.document(id))
+            .map(|doc| doc.revision());
+
+        changed |= poll_active_doc_and_channels(
+            &mut ctx,
+            active_id,
+            active_path.as_ref(),
+            active_rev,
+            now,
+        );
+        changed |= poll_spell_checker(&mut ctx, &applied, active_id, active_path.as_ref());
+        changed |= poll_backup_and_workspace_stats(
+            &mut ctx,
+            &applied,
+            now_inst,
+            active_id,
+            active_path.as_ref(),
+            active_rev,
+            &mut deferred,
+        );
+        changed |= poll_visible_media_and_math(&mut ctx, &applied, scale, active_id, active_rev);
+        changed |= poll_caret_blink_and_surface_sync(
+            &mut ctx,
+            &applied,
+            now,
+            tx,
+            active_id,
+            active_path.as_ref(),
+        );
+        changed |= poll_panels_exports_and_tasks(&mut ctx, &applied, now, tx, &mut deferred);
+        if let Some(modal) = ctx.window.sub.plugin_approval_modal.as_mut() {
+            changed |= modal.poll(now, tx);
+        }
+        if ctx.window.right_inspector_tab == crate::state::RightInspectorTab::PluginPanel
+            && let (Some(doc_id), Some(rel_path), Some(rev)) =
+                (active_id, active_path.as_ref(), active_rev)
+            && ctx.window.sub.last_plugin_panel_doc_sig != Some((doc_id, rev.get()))
+            && let Some(doc) = ctx.workspace.document(doc_id)
+        {
+            let read_only = ctx
+                .window
+                .active_pane_id(doc_id)
+                .and_then(|pid| doc.pane(pid))
+                .is_some_and(|p| p.projection().is_read_only());
+            let snap = crate::plugin_runtime::bridge::PanelSnapshotContext::from_document(
+                rel_path.as_str(),
+                doc,
+                false,
+                read_only,
+                ctx.has_workspace
+                    .then(|| ctx.workspace.root().to_path_buf()),
+            );
+            ctx.window.sub.external_plugins.sync_panel_snapshot(snap);
+            ctx.window.sub.last_plugin_panel_doc_sig = Some((doc_id, rev.get()));
+            changed = true;
+        }
+        changed |= ctx.window.sub.external_plugins.poll(now, tx);
+        changed |= poll_saves_recovery_and_media_import(
+            &mut ctx,
+            &applied,
+            now,
+            now_inst,
+            tx,
+            active_id,
+            &mut deferred,
+        );
+    }
+
+    for doc_id in &deferred.mutated_docs {
+        state.notify_document_mutated(window_key, *doc_id);
+    }
+
+    if let Some(target) = state
+        .with_window_mut(window_key, |w| {
+            w.settings_panel.requests_mut().open_syntax_studio.take()
+        })
+        .flatten()
+    {
+        super::open_syntax_studio(state, window_key, target, Some(tx));
+        changed = true;
+    }
+
+    // 3. Drain tray actions, async staged opens, session restore/flush, plugin transitions & actions.
+    changed |= poll_tray_actions(state, window_key, tx);
+    changed |= poll_staged_opens(state, window_key, now, tx);
+    changed |= poll_session_restore_and_flush(state, window_key, now, tx);
+    apply_deferred_transitions_and_actions(state, window_key, deferred, gh_actions, tx);
+    sync_native_menu(state, window_key);
+    changed
+}
+
+pub(super) fn poll_islands_and_scroll(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    now: f64,
+    tx: &mut Tx,
+) -> (bool, f32) {
+    // Track document scroll motion so background RaTeX math / Tree-sitter highlight
+    // completions coalesce into minimal commits:
+    // - Off-screen prefetch/warmup fills the math cache silently with ZERO commits.
+    // - During continuous scrolling, allow at most one coalesced visible-math batch every
+    //   220ms (~4.5 Hz, well under Rune's 25% scroll-commit budget).
+    // - Once scrolling pauses for 45ms, commit all pending ready islands immediately.
+    const SCROLL_SETTLE_DELAY_SECS: f64 = 0.045;
+    const SCROLL_PERIODIC_COMMIT_SECS: f64 = 0.22;
+    let mut changed = false;
+    let mut scroll_settle_deadline = 0.0_f64;
+    for w in state.windows.values_mut() {
+        let tick = w.scroll_tick.get();
+        if tick != w.last_polled_scroll_tick {
+            w.last_polled_scroll_tick = tick;
+            w.scroll_settle_at = now + SCROLL_SETTLE_DELAY_SECS;
+        }
+        scroll_settle_deadline = scroll_settle_deadline.max(w.scroll_settle_at);
+    }
+    let scroll_settling = now < scroll_settle_deadline;
+    let last_scroll_commit = state
+        .with_window(window_key, |w| w.sub.last_scroll_commit_at)
+        .unwrap_or(0.0);
+    let periodic_math_flush = scroll_settling
+        && state.app.islands.math.has_deferred_ready()
+        && (now - last_scroll_commit) >= SCROLL_PERIODIC_COMMIT_SECS;
+    let allow_island_commit = !scroll_settling || periodic_math_flush;
+
+    let scale = tx.scale().max(1.0);
+    state.with_window_mut(window_key, |w| {
+        if (w.display_scale - scale).abs() > f32::EPSILON {
+            w.display_scale = scale;
+            changed = true;
+        }
+    });
+    let islands_changed = state
+        .app
+        .islands
+        .poll_deferred(scale, now, allow_island_commit);
+    if islands_changed && scroll_settling {
+        state.with_window_mut(window_key, |w| w.sub.last_scroll_commit_at = now);
+    }
+    changed |= islands_changed;
+    if scroll_settling && state.app.islands.has_deferred_work() {
+        let periodic_due = if state.app.islands.math.has_deferred_ready() {
+            last_scroll_commit + SCROLL_PERIODIC_COMMIT_SECS + 0.005
+        } else {
+            f64::INFINITY
+        };
+        tx.wake_at((scroll_settle_deadline + 0.005).min(periodic_due));
+    }
+    if state.app.islands.media.has_active_player() {
+        let any_focused = state.windows.values().any(|w| w.window_focused);
+        let cadence = if any_focused { 1.0 / 30.0 } else { 1.0 / 15.0 };
+        tx.wake_at(now + cadence);
+    }
+    (changed, scale)
+}
+
+pub(super) fn poll_github_and_fs(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    now: f64,
+    tx: &mut Tx,
+    deferred: &mut PollDeferred,
+) -> (bool, Vec<GitHubHostAction>) {
+    let mut changed = state.app.github.poll(now, Some(tx));
+    for notice in state.app.github.take_notices() {
+        push_simple_toast(&mut deferred.toasts, notice.kind, notice.message);
+    }
+    let gh_actions = state.app.github.take_actions();
+
+    let fs_update = state.workspace.poll_file_events();
+    if let Some(reason) = fs_update.degraded {
+        let should_report = state
+            .with_window(window_key, |w| {
+                w.sub.watch_degraded_reported.as_deref() != Some(reason.as_str())
+            })
+            .unwrap_or(false);
+        if should_report {
+            changed = true;
+            let msg = crate::i18n::tr_fmt!("disk.watch_degraded", reason => reason.clone());
+            state.with_window_mut(window_key, |window| {
+                window.sub.watch_degraded_reported = Some(reason);
+                window.sub.notifications.show_global(
+                    pica_workbench::NoticeKind::Watch,
+                    pica_workbench::NoticeSeverity::Warning,
+                    msg.clone(),
+                    msg.clone(),
+                );
+                window.sub.toasts.push_warning(msg, now, Some(tx));
+            });
+        }
+    }
+    if !fs_update.changes.is_none() {
+        changed = true;
+        let glossary_changed = match &fs_update.changes {
+            pica_workspace::FileChanges::None => false,
+            pica_workspace::FileChanges::Rescan => true,
+            pica_workspace::FileChanges::Paths(paths) => paths
+                .iter()
+                .any(|p| pica_workspace::is_glossary_vault_rel(p.as_str())),
+        };
+        let workspace_syntax_changed = match &fs_update.changes {
+            pica_workspace::FileChanges::None => false,
+            pica_workspace::FileChanges::Rescan => true,
+            pica_workspace::FileChanges::Paths(paths) => paths
+                .iter()
+                .any(|p| p.as_str() == pica_markdown::WORKSPACE_SYNTAX_FILE),
+        };
+        let sidecar_changed = match &fs_update.changes {
+            pica_workspace::FileChanges::None => false,
+            pica_workspace::FileChanges::Rescan => true,
+            pica_workspace::FileChanges::Paths(paths) => paths
+                .iter()
+                .any(|p| pica_workspace::is_sidecar_rel(p.as_str())),
+        };
+        let reloaded_ws_syntax = workspace_syntax_changed
+            .then(|| crate::custom_syntax::load_workspace_custom_syntax(state.workspace.root()));
+        let committed_settings = reloaded_ws_syntax
+            .as_ref()
+            .map(|_| state.settings_session().borrow().settings().clone());
+        let glossary_root = glossary_changed.then(|| state.workspace.root().to_path_buf());
+        let glossary_global = state
+            .with_window(window_key, |w| {
+                w.settings_panel
+                    .applied_settings()
+                    .glossary
+                    .global_dir_path()
+            })
+            .flatten();
+        let prefer_sync_inbox = state.isolated || cfg!(test) || rune::is_headless();
+        let ws_root_for_inbox = state.workspace.root().to_path_buf();
+        for window in state.windows.values_mut() {
+            window
+                .sub
+                .files_panel
+                .refresh_changes(&fs_update.changes, &state.workspace);
+            window
+                .sub
+                .folder_browser
+                .on_file_changes(&state.workspace, &fs_update.changes);
+            if window.sub.session_mode.is_quick_note() {
+                window
+                    .sub
+                    .inbox_panel
+                    .refresh(ws_root_for_inbox.clone(), prefer_sync_inbox);
+            }
+            if let Some(ref root) = glossary_root {
+                window
+                    .sub
+                    .schedule_glossary_reload(root.clone(), glossary_global.clone());
+            }
+            if sidecar_changed && state.has_workspace && window.sub.session_mode.is_workspace() {
+                window.sub.sidecar.mark_disk_dirty();
+            }
+            if let Some(ref rules) = reloaded_ws_syntax
+                && window.sub.workspace_custom_syntax != *rules
+            {
+                window.sub.workspace_custom_syntax = rules.clone();
+                window.snapshot_cache.borrow_mut().clear();
+                window.sub.theme_epoch = window.sub.theme_epoch.saturating_add(1);
+                if let Some(ref committed) = committed_settings
+                    && !window.syntax_studio.is_dirty()
+                {
+                    window.syntax_studio.sync_baselines(committed, rules);
+                }
+            }
+        }
+        reconcile_open_documents(state, window_key, tx);
+        match &fs_update.changes {
+            pica_workspace::FileChanges::None => {}
+            pica_workspace::FileChanges::Rescan => {
+                state.publish_host_event("workspace_rescan", serde_json::json!({}));
+            }
+            pica_workspace::FileChanges::Paths(paths) => {
+                let changed_paths: Vec<&str> = paths.iter().map(|p| p.as_str()).collect();
+                state.publish_host_event(
+                    "file_changed",
+                    serde_json::json!({ "paths": changed_paths }),
+                );
+            }
+        }
+    }
+    (changed, gh_actions)
+}

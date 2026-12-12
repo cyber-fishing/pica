@@ -1,0 +1,511 @@
+//! Spell checker, backup/stats, media consolidation, empty-dir cleanup, and visible island polling.
+
+#[allow(unused_imports)]
+use super::super::{
+    commands_nav::*, ipc_save::*, mode_dock::*, session_recovery::*, subsystems_dispatch::*, *,
+};
+#[allow(unused_imports)]
+use super::{panels_tasks::*, saves_recovery::*, system::*, *};
+
+pub(super) fn poll_spell_checker(
+    ctx: &mut WindowCtx<'_>,
+    applied: &Settings,
+    active_id: Option<DocumentId>,
+    active_path: Option<&WorkspacePath>,
+) -> bool {
+    let mut changed = false;
+    if let Some(word) = ctx
+        .window
+        .settings_panel
+        .requests_mut()
+        .spell_dict_add
+        .take()
+        && matches!(ctx.window.sub.spell.add_user_word(&word), Ok(true))
+    {
+        changed = true;
+    }
+    if let Some(word) = ctx
+        .window
+        .settings_panel
+        .requests_mut()
+        .spell_dict_remove
+        .take()
+        && matches!(ctx.window.sub.spell.remove_user_word(&word), Ok(true))
+    {
+        changed = true;
+    }
+    if ctx.window.settings_panel.is_open() {
+        let words = ctx.window.sub.spell.user_dictionary().list_words();
+        changed |= ctx.window.settings_panel.sync_spell_dict_words(words);
+    }
+
+    let level = applied.editor.spell_check;
+    if !level.is_enabled() {
+        changed |= ctx.window.sub.spell.disable_and_clear();
+        return changed;
+    }
+    let ime_composing = ctx.window.composition_doc().is_some();
+    let is_markdown = active_path.is_none_or(WorkspacePath::is_markdown);
+    let md_id = active_id.filter(|_| is_markdown);
+    let session = md_id.and_then(|id| ctx.workspace.document(id));
+    let visible = ctx.window.sub.last_visible_row_range.clone();
+    let waker = ctx.window.sub.waker.clone();
+    let opts = pica_markdown::SpellRangeOptions::default();
+    changed |= ctx.window.sub.spell.poll_document(
+        level,
+        md_id,
+        session,
+        visible,
+        ime_composing,
+        &opts,
+        waker,
+    );
+    changed
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn poll_backup_and_workspace_stats(
+    ctx: &mut WindowCtx<'_>,
+    applied: &Settings,
+    now_inst: Instant,
+    active_id: Option<DocumentId>,
+    active_path: Option<&WorkspacePath>,
+    active_rev: Option<pica_buffer::Revision>,
+    deferred: &mut PollDeferred,
+) -> bool {
+    let mut changed = false;
+    let backup_plugin_enabled = ctx
+        .window
+        .settings_panel
+        .draft()
+        .plugins
+        .enabled(plugin_ids::BACKUP_SYNC);
+    let backup_settings_visible = backup_plugin_enabled
+        && ctx.window.settings_panel.is_open()
+        && ctx.window.settings_panel.effective_section()
+            == Some(crate::settings_sections::SettingsSection::Backup);
+    ctx.window
+        .sub
+        .sync_panel
+        .set_visible(backup_settings_visible);
+    if ctx.window.sub.session_mode.is_workspace()
+        && applied.plugins.enabled(plugin_ids::BACKUP_SYNC)
+    {
+        ctx.window
+            .sub
+            .sync_panel
+            .tick_auto_backup(now_inst, !ctx.isolated);
+    }
+
+    let stats_visible = ctx.window.settings_panel.is_open()
+        && ctx.window.settings_panel.effective_section()
+            == Some(crate::settings_sections::SettingsSection::Statistics);
+    if std::mem::take(&mut ctx.window.settings_panel.requests_mut().stats_refresh)
+        && ctx.window.sub.session_mode.is_workspace()
+    {
+        ctx.app.usage_tracker.tick_activity(now_inst, true);
+        ctx.window.sub.workspace_stats.refresh();
+        changed = true;
+    }
+    if std::mem::take(&mut ctx.window.settings_panel.requests_mut().media_vault_gc)
+        && ctx.window.sub.session_mode.is_workspace()
+    {
+        let open_docs = collect_open_doc_texts(ctx.workspace);
+        ctx.window.sub.workspace_stats.start_media_gc(
+            pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+            open_docs,
+            0,
+            true,
+        );
+        changed = true;
+    }
+    if std::mem::take(&mut ctx.window.settings_panel.requests_mut().clean_empty_dirs)
+        && ctx.window.sub.session_mode.is_workspace()
+    {
+        ctx.window.sub.workspace_stats.start_clean_empty_dirs();
+        changed = true;
+    }
+    if let Some(disposition) = ctx
+        .window
+        .settings_panel
+        .requests_mut()
+        .media_collect
+        .take()
+        && ctx.window.sub.session_mode.is_workspace()
+    {
+        let open_docs = collect_open_doc_texts(ctx.workspace);
+        ctx.window.sub.workspace_stats.start_media_collect(
+            pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+            open_docs,
+            disposition,
+        );
+        changed = true;
+    }
+
+    changed |= ctx.window.sub.workspace_stats.poll_collect_progress();
+    if let Some(collect_result) = ctx.window.sub.workspace_stats.poll_media_collect() {
+        changed = true;
+        handle_media_collect_result(ctx, collect_result, deferred);
+    }
+    if let Some(final_report) = ctx.window.sub.workspace_stats.poll_finalize_originals() {
+        changed = true;
+        ctx.window.sub.files_panel.refresh(ctx.workspace);
+        ctx.window.sub.folder_browser.refresh(ctx.workspace);
+        ctx.window.sub.workspace_stats.refresh();
+        deferred
+            .toasts
+            .push(media_collect_completion_toast(&final_report));
+    }
+    if let Some(empty_outcome) = ctx.window.sub.workspace_stats.poll_clean_empty_dirs() {
+        changed = true;
+        handle_clean_empty_dirs_result(ctx, empty_outcome, &mut deferred.toasts);
+    }
+    if let Some(gc_outcome) = ctx.window.sub.workspace_stats.poll_media_gc() {
+        changed = true;
+        ctx.window.sub.workspace_stats.refresh();
+        if gc_outcome.notify_user {
+            match gc_outcome.result {
+                Ok(report) if report.removed_files > 0 => {
+                    let msg = crate::i18n::tr_fmt!("media_vault.gc_toast_cleaned", count => report.removed_files, size => crate::usage_stats::format_bytes(report.reclaimed_bytes));
+                    push_simple_toast(&mut deferred.toasts, ToastSeverity::Success, msg);
+                }
+                Ok(_) => push_simple_toast(
+                    &mut deferred.toasts,
+                    ToastSeverity::Info,
+                    crate::i18n::tr("media_vault.gc_toast_none"),
+                ),
+                Err(err) => push_simple_toast(&mut deferred.toasts, ToastSeverity::Error, err),
+            }
+        }
+    }
+    if stats_visible {
+        ctx.window.sub.workspace_stats.ensure_scanned();
+        let active_doc_name = active_path.map(|p| p.file_name().to_owned());
+        let active_doc_stats = active_id
+            .zip(active_rev)
+            .and_then(|(id, rev)| ctx.window.sub.doc_word_stats.peek(id, rev));
+        let snap = ctx.app.usage_tracker.snapshot(
+            ctx.window.sub.workspace_stats.latest().cloned(),
+            ctx.window.sub.workspace_stats.is_scanning(),
+            ctx.window.sub.workspace_stats.is_gc_running(),
+            ctx.window.sub.workspace_stats.is_collect_running(),
+            ctx.window.sub.workspace_stats.is_empty_clean_running(),
+            ctx.window.sub.workspace_stats.collect_progress().cloned(),
+            ctx.window.settings_panel.media_collect_keep_originals(),
+            active_doc_name,
+            active_doc_stats,
+        );
+        changed |= ctx.window.settings_panel.set_usage_insights(snap);
+    }
+    changed
+}
+
+pub(super) fn handle_media_collect_result(
+    ctx: &mut WindowCtx<'_>,
+    collect_result: Result<pica_workspace::MediaCollectReport, String>,
+    deferred: &mut PollDeferred,
+) {
+    let mut report = match collect_result {
+        Ok(report) => report,
+        Err(err) => {
+            push_simple_toast(&mut deferred.toasts, ToastSeverity::Error, err);
+            return;
+        }
+    };
+    let mut conflicted_sources: BTreeSet<String> = BTreeSet::new();
+    let mut conflicted_notes = 0usize;
+    let open_updates = std::mem::take(&mut report.updated_open_notes);
+    for note in open_updates {
+        let doc_id = ctx
+            .workspace
+            .open_documents()
+            .find(|(_, p)| *p == &note.path)
+            .map(|(id, _)| id);
+        let mut applied = false;
+        if let Some(id) = doc_id {
+            let pane_id = ctx.window.active_pane_id(id);
+            let was_dirty = ctx
+                .workspace
+                .document(id)
+                .is_some_and(pica_editor::DocumentSession::is_dirty);
+            let matches_snapshot = ctx
+                .workspace
+                .document(id)
+                .is_some_and(|d| d.text().to_string() == note.expected_original);
+            if matches_snapshot && let Some(doc) = ctx.workspace.document_mut(id) {
+                let end = doc.text().end();
+                let rev = doc.revision();
+                let tx_edit = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
+                    pica_buffer::BufferOffset::ZERO..end,
+                    note.updated_text,
+                )])
+                .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
+                if doc
+                    .commit(
+                        pane_id,
+                        &tx_edit,
+                        Some(rev),
+                        crate::state::monotonic_now_timestamp(),
+                    )
+                    .is_ok()
+                {
+                    doc.break_undo_step();
+                    applied = true;
+                    if !was_dirty {
+                        let _ = ctx.workspace.save_document(id);
+                    } else if !deferred.mutated_docs.contains(&id) {
+                        deferred.mutated_docs.push(id);
+                    }
+                }
+            }
+        }
+        if !applied {
+            conflicted_notes += 1;
+            report.rewritten_notes = report.rewritten_notes.saturating_sub(1);
+            report.rewritten_links = report.rewritten_links.saturating_sub(note.rewritten_links);
+            conflicted_sources.extend(note.source_paths);
+        }
+    }
+    if conflicted_notes > 0 {
+        let warn_msg =
+            crate::i18n::tr_fmt!("media_vault.collect_toast_conflict", count => conflicted_notes);
+        push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, warn_msg);
+    }
+    let ready_originals: Vec<String> = std::mem::take(&mut report.pending_open_originals)
+        .into_iter()
+        .filter(|src| !conflicted_sources.contains(src))
+        .collect();
+    let protected_originals: Vec<String> = conflicted_sources.into_iter().collect();
+    if !ready_originals.is_empty()
+        && report.disposition != pica_workspace::CollectDisposition::KeepOriginals
+    {
+        let disp = report.disposition;
+        ctx.window.sub.workspace_stats.start_finalize_originals(
+            ready_originals,
+            protected_originals,
+            disp,
+            report,
+        );
+    } else {
+        if report.disposition == pica_workspace::CollectDisposition::KeepOriginals {
+            ctx.window.sub.scattered_media_banner_dismissed = true;
+        }
+        ctx.window.sub.files_panel.refresh(ctx.workspace);
+        ctx.window.sub.folder_browser.refresh(ctx.workspace);
+        ctx.window.sub.workspace_stats.refresh();
+        deferred
+            .toasts
+            .push(media_collect_completion_toast(&report));
+    }
+}
+
+pub(super) fn handle_clean_empty_dirs_result(
+    ctx: &mut WindowCtx<'_>,
+    empty_outcome: Result<pica_workspace::EmptyDirsReport, String>,
+    toasts: &mut Vec<ToastItem>,
+) {
+    ctx.window.sub.files_panel.refresh(ctx.workspace);
+    let cur_folder = ctx.window.sub.folder_browser.folder.clone();
+    if !cur_folder.is_empty() && !ctx.workspace.root().join(&cur_folder).is_dir() {
+        let mut surviving = cur_folder.as_str();
+        while !surviving.is_empty() && !ctx.workspace.root().join(surviving).is_dir() {
+            surviving = surviving.rsplit_once('/').map_or("", |(parent, _)| parent);
+        }
+        ctx.window
+            .sub
+            .folder_browser
+            .open_folder(ctx.workspace, surviving);
+    } else {
+        ctx.window.sub.folder_browser.refresh(ctx.workspace);
+    }
+    ctx.window.sub.workspace_stats.refresh();
+    match empty_outcome {
+        Ok(report) if !report.removed_dirs.is_empty() => {
+            let msg = crate::i18n::tr_fmt!("workspace_clean.toast_done", count => report.removed_dirs.len());
+            let description = (!report.warnings.is_empty()).then(|| report.warnings.join(" · "));
+            toasts.push(ToastItem {
+                severity: if report.warnings.is_empty() {
+                    ToastSeverity::Success
+                } else {
+                    ToastSeverity::Warning
+                },
+                title: msg,
+                description,
+                action: None,
+                duration_secs: None,
+            });
+        }
+        Ok(_) => push_simple_toast(
+            toasts,
+            ToastSeverity::Info,
+            crate::i18n::tr("workspace_clean.toast_none"),
+        ),
+        Err(err) => push_simple_toast(toasts, ToastSeverity::Error, err),
+    }
+}
+
+pub(super) fn poll_visible_media_and_math(
+    ctx: &mut WindowCtx<'_>,
+    applied: &Settings,
+    scale: f32,
+    active_id: Option<DocumentId>,
+    active_rev: Option<pica_buffer::Revision>,
+) -> bool {
+    let mut changed = false;
+    let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
+    let math_enabled = applied.plugins.enabled(plugin_ids::MATH_PREVIEW);
+    let doc_surface_visible =
+        crate::workbench_chrome::effective_surface(ctx.window) == ActiveSurface::Document;
+    let mut visible_doc_panes: Vec<(DocumentId, pica_editor::PaneId)> = Vec::new();
+    if doc_surface_visible {
+        for dock_pane in ctx.window.sub.dock.panes.values() {
+            if let Some(PaneTab::Document(doc_id)) = dock_pane.active_tab()
+                && let Some(pane_id) = dock_pane
+                    .editor_panes
+                    .get(doc_id)
+                    .copied()
+                    .or_else(|| ctx.window.active_pane_id(*doc_id))
+                && !visible_doc_panes
+                    .iter()
+                    .any(|&(d, p)| d == *doc_id && p == pane_id)
+            {
+                visible_doc_panes.push((*doc_id, pane_id));
+            }
+        }
+        if let Some(id) = active_id
+            && let Some(pane_id) = ctx.window.active_pane_id(id)
+            && !visible_doc_panes
+                .iter()
+                .any(|&(d, p)| d == id && p == pane_id)
+        {
+            visible_doc_panes.push((id, pane_id));
+        }
+        let visible_pane_ids: BTreeSet<pica_editor::PaneId> =
+            visible_doc_panes.iter().map(|&(_, pid)| pid).collect();
+        if ctx.window.snapshot_cache.borrow().len() > visible_pane_ids.len() {
+            ctx.window
+                .snapshot_cache
+                .borrow_mut()
+                .retain(|pid, _| visible_pane_ids.contains(pid));
+        }
+    }
+
+    if note_media_enabled && doc_surface_visible {
+        let decode_box_pt =
+            crate::rich_islands::decode_box_for_column(applied.typography.max_line_width);
+        let decode_box_bits = decode_box_pt.to_bits();
+        let mut sync_entries = Vec::new();
+        let mut visible_paths = BTreeSet::new();
+        for &(doc_id, pane_id) in &visible_doc_panes {
+            if let Some(doc) = ctx.workspace.document(doc_id)
+                && let Some(pane) = doc.pane(pane_id)
+                && let Some(path) = ctx.workspace.document_path(doc_id)
+            {
+                sync_entries.push((
+                    doc_id,
+                    doc.revision().get(),
+                    pane.projection(),
+                    decode_box_bits,
+                ));
+                visible_paths.insert(path.as_str().to_owned());
+            }
+        }
+        let any_large_doc = visible_doc_panes.iter().any(|&(doc_id, _)| {
+            ctx.workspace
+                .document(doc_id)
+                .is_some_and(|doc| doc.text().len() > 64 * 1024)
+        });
+        let structure_same = ctx.window.sub.last_media_sync.as_ref().is_some_and(|prev| {
+            prev.len() == sync_entries.len()
+                && prev
+                    .iter()
+                    .zip(&sync_entries)
+                    .all(|(a, b)| a.0 == b.0 && a.2 == b.2 && a.3 == b.3)
+        });
+        let revision_debounced = any_large_doc
+            && structure_same
+            && ctx
+                .window
+                .sub
+                .last_media_sync_at
+                .is_some_and(|at| at.elapsed() < Duration::from_millis(400));
+        if ctx.window.sub.last_media_sync.as_ref() != Some(&sync_entries) && !revision_debounced {
+            ctx.window.sub.last_media_sync = Some(sync_entries);
+            ctx.window.sub.last_media_sync_at = Some(Instant::now());
+            changed |= ctx
+                .app
+                .islands
+                .media
+                .retain_window_documents(ctx.window_key, &visible_paths);
+            let mut embeds_by_doc: BTreeMap<DocumentId, Vec<crate::rich_islands::MediaEmbed>> =
+                BTreeMap::new();
+            for &(doc_id, pane_id) in &visible_doc_panes {
+                if let Some(doc) = ctx.workspace.document(doc_id)
+                    && let Some(pane) = doc.pane(pane_id)
+                {
+                    embeds_by_doc
+                        .entry(doc_id)
+                        .or_default()
+                        .extend(crate::rich_islands::media::detect_media_embeds(doc, pane));
+                }
+            }
+            for (doc_id, embeds) in embeds_by_doc {
+                if let Some(doc) = ctx.workspace.document(doc_id)
+                    && let Some(path) = ctx.workspace.document_path(doc_id)
+                {
+                    changed |= ctx.app.islands.media.sync_media(
+                        ctx.window_key,
+                        path.as_str(),
+                        doc.revision(),
+                        &ctx.workspace.media_files(path),
+                        &embeds,
+                        decode_box_pt,
+                    );
+                }
+            }
+        }
+    } else if ctx.window.sub.last_media_sync.take().is_some() {
+        changed |= ctx
+            .app
+            .islands
+            .media
+            .retain_window_documents(ctx.window_key, &BTreeSet::new());
+    }
+
+    if !math_enabled {
+        ctx.window.sub.last_math_warmup = None;
+        ctx.window.sub.last_math_prefetch = None;
+    }
+    if let Some(id) = active_id
+        && active_rev.is_some()
+        && let Some(doc) = ctx.workspace.document(id)
+        && let Some(pane_id) = ctx.window.active_pane_id(id)
+        && let Some(pane) = doc.pane(pane_id)
+        && math_enabled
+        && pane.projection().is_rendered()
+    {
+        let warmup_key = (id, ctx.window.sub.theme_epoch, scale.to_bits());
+        if ctx.window.sub.last_math_warmup != Some(warmup_key) {
+            ctx.window.sub.last_math_warmup = Some(warmup_key);
+            ctx.window.sub.last_math_prefetch = None;
+            let block_count = doc.syntax().top_level_count();
+            if block_count > 0 {
+                let sys_dark = ctx.window.last_system_dark.get();
+                let math_theme = crate::settings_host::theme_for_settings(applied, sys_dark);
+                let math_sheet = crate::settings_host::stylesheet_for_settings(applied, sys_dark);
+                ctx.app.islands.math.schedule_cst_prefetch(
+                    doc.text().clone(),
+                    doc.syntax().clone(),
+                    0..block_count,
+                    math_theme,
+                    math_sheet,
+                    scale,
+                    crate::rich_islands::MathPriority::Warmup,
+                    crate::rich_islands::MAX_WARMUP_SCAN_KEYS,
+                    false,
+                );
+            }
+        }
+    }
+    changed
+}

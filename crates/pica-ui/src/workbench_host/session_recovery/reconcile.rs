@@ -1,0 +1,257 @@
+//! External disk reconciliation, conflict comparison, and crash-recovery draft handling.
+
+#[allow(unused_imports)]
+use super::super::{
+    commands_nav::*, ipc_save::*, mode_dock::*, poll::*, subsystems_dispatch::*, *,
+};
+#[allow(unused_imports)]
+use super::{attach_capture::*, dirty_guard::*, navigation::*, restore::*};
+
+/// Reconciles every open Markdown/text document, PDF tab, and resource tab against disk
+/// after filesystem watcher events or Git operations (checkout / pull / discard).
+pub(crate) fn reconcile_open_documents(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) {
+    let docs: Vec<(DocumentId, WorkspacePath)> = state
+        .workspace
+        .open_documents()
+        .map(|(id, path)| (id, path.clone()))
+        .collect();
+    let now = tx.clock();
+
+    for (doc_id, rel) in docs {
+        if state
+            .windows
+            .values()
+            .any(|w| w.sub.save_flow.is_saving(doc_id))
+        {
+            continue;
+        }
+        match state.workspace.reconcile_with_disk(doc_id) {
+            Ok(DiskState::Unchanged) | Err(_) => {}
+            Ok(DiskState::Reloaded(_)) => {
+                notify_windows_doc_reloaded(state, doc_id, false);
+                let msg = crate::i18n::tr_fmt!("disk.reloaded", name => rel.file_name());
+                state.with_window_mut(window_key, |w| w.sub.toasts.push_info(msg, now, Some(tx)));
+            }
+            Ok(DiskState::Diverged) => {
+                let mut newly_marked = false;
+                for window in state.windows.values_mut() {
+                    if !window.sub.autosave.is_conflicted(doc_id) {
+                        newly_marked = true;
+                    }
+                    window.sub.autosave.mark_conflict(doc_id);
+                    if newly_marked {
+                        window.sub.hidden_conflict_docs.remove(&doc_id);
+                    }
+                }
+                if newly_marked {
+                    let detail = crate::i18n::tr_fmt!("disk.conflict", name => rel.file_name());
+                    let summary = crate::i18n::tr("save_state.conflict");
+                    state.with_window_mut(window_key, |window| {
+                        window
+                            .sub
+                            .notifications
+                            .show_document(pica_workbench::NoticeDraft {
+                                document: Some(doc_id),
+                                kind: pica_workbench::NoticeKind::Conflict,
+                                severity: pica_workbench::NoticeSeverity::Warning,
+                                path: Some(rel.as_str().to_owned()),
+                                summary: summary.clone(),
+                                detail: detail.clone(),
+                            });
+                        window.sub.toasts.push_warning(detail, now, Some(tx));
+                    });
+                }
+            }
+        }
+    }
+
+    for window in state.windows.values_mut() {
+        for ((_, path), pdf) in &mut window.sub.pdf_tabs {
+            let abs = state.workspace.absolute(path);
+            let _ = pdf.reload_if_changed(&abs);
+        }
+        for res in window.sub.resource_tabs.values_mut() {
+            res.refresh();
+        }
+    }
+}
+
+/// Replaces a conflicted document with the version on disk after first preserving the
+/// user's unsaved edits as a crash-recovery backup draft.
+pub(crate) fn load_disk_for_conflict(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+    tx: &mut Tx,
+) {
+    let backed_up = state
+        .with_window_ctx(window_key, |ctx| {
+            ctx.window
+                .sub
+                .recovery
+                .save_backup_now(ctx.workspace, doc_id)
+        })
+        .unwrap_or(false);
+    match state.workspace.reload_document_from_disk(doc_id) {
+        Ok(_) => {
+            notify_windows_doc_reloaded(state, doc_id, true);
+            let msg = if backed_up {
+                crate::i18n::tr("disk.loaded_disk_preserved")
+            } else {
+                crate::i18n::tr("disk.loaded_disk")
+            };
+            state.toast_info(window_key, msg, tx);
+        }
+        Err(err) => {
+            let msg = crate::i18n::tr_fmt!("shell.load_disk_failed", error => err);
+            state.toast_error(window_key, msg, tx);
+        }
+    }
+}
+
+/// Hides the top Disk Conflict banner for `doc_id` in `window_key` (the location bar
+/// still keeps the Compare pill accessible).
+pub(crate) fn hide_conflict_banner(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    doc_id: DocumentId,
+) {
+    state.with_window_mut(window_key, |w| {
+        w.sub.hidden_conflict_docs.insert(doc_id);
+    });
+}
+
+/// Opens the read-only paged diff modal comparing a startup crash-recovery draft against disk.
+pub(crate) fn compare_recovery_draft(state: &mut WorkbenchState, window_key: &str, rel_path: &str) {
+    let Some(draft) = state
+        .with_window(window_key, |w| {
+            w.sub.recovery.draft_for(state.workspace.root(), rel_path)
+        })
+        .flatten()
+    else {
+        return;
+    };
+    let disk = state
+        .workspace
+        .file_lister()
+        .comparison_bytes(&draft.path)
+        .ok()
+        .and_then(|(bytes, _)| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    state.with_window_mut(window_key, |window| {
+        window.sub.comparison.open(
+            ComparisonKind::CrashRecovery {
+                path: rel_path.to_owned(),
+            },
+            rel_path.to_owned(),
+            &disk,
+            &draft.content,
+        );
+    });
+}
+
+/// Restores a startup crash-recovery draft into an undoable dirty buffer without
+/// writing to disk, marking it `restored_unedited` so autosave will not overwrite disk.
+pub(crate) fn restore_recovery_draft(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    rel_path: &str,
+    tx: &mut Tx,
+) {
+    let Some(draft) = state
+        .with_window(window_key, |w| {
+            w.sub.recovery.draft_for(state.workspace.root(), rel_path)
+        })
+        .flatten()
+    else {
+        return;
+    };
+    let open_res = if draft.path.is_markdown() {
+        open_workspace_path(state, window_key, draft.path.as_str(), false, tx)
+    } else {
+        open_source_text_path(state, window_key, &draft.path, false, tx)
+    };
+    if let Err(err) = open_res {
+        let msg = crate::i18n::tr_fmt!("recovery.cannot_restore", error => err);
+        state.toast_error(window_key, msg, tx);
+        return;
+    }
+
+    let Some(doc_id) = state
+        .workspace
+        .open_documents()
+        .find_map(|(id, p)| (p == &draft.path).then_some(id))
+    else {
+        return;
+    };
+
+    let applied = state.route(window_key, |w| {
+        let pane_id = w.window.active_pane_id(doc_id);
+        let Some(doc) = w.workspace.document_mut(doc_id) else {
+            return false;
+        };
+        let end = doc.text().end();
+        let rev = doc.revision();
+        let edit = pica_buffer::Transaction::new(vec![pica_buffer::TextEdit::replace(
+            pica_buffer::BufferOffset::ZERO..end,
+            draft.content.clone(),
+        )])
+        .with_undo_policy(pica_buffer::UndoPolicy::Boundary);
+        let ok = doc
+            .commit(
+                pane_id,
+                &edit,
+                Some(rev),
+                crate::state::monotonic_now_timestamp(),
+            )
+            .is_ok();
+        if ok {
+            doc.break_undo_step();
+        }
+        ok
+    });
+    if applied == Some(true) {
+        let root = state.workspace.root().to_path_buf();
+        for window in state.windows.values_mut() {
+            window.snapshot_cache.borrow_mut().clear();
+            window.sub.autosave.mark_restored_draft(doc_id);
+            window
+                .sub
+                .recovery
+                .dismiss_startup_draft(&root, draft.path.as_str());
+            window
+                .sub
+                .problems
+                .notify_document_changed(Some(doc_id), &state.workspace);
+            window.sub.files_panel.sync_open_documents(&state.workspace);
+        }
+        state.toast_info(window_key, crate::i18n::tr("shell.restore"), tx);
+    }
+}
+
+/// Opens the Discard Recovery Draft confirmation dialog for `draft`.
+pub(crate) fn request_discard_recovery_draft(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    draft: RecoveryDraft,
+) {
+    state.with_window_mut(window_key, |w| w.sub.discard_recovery_confirm = Some(draft));
+}
+
+/// Permanently deletes the confirmed startup recovery draft.
+pub(crate) fn confirm_discard_recovery_draft(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    tx: &mut Tx,
+) {
+    let draft = state
+        .with_window_mut(window_key, |w| w.sub.discard_recovery_confirm.take())
+        .flatten();
+    if let Some(draft) = draft {
+        let root = state.workspace.root().to_path_buf();
+        for window in state.windows.values_mut() {
+            window.sub.recovery.discard(&root, &draft.path);
+        }
+        state.toast_info(window_key, crate::i18n::tr("shell.discard"), tx);
+    }
+}

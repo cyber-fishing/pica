@@ -1,0 +1,55 @@
+//! Markdown link following, session persistence, disk conflict resolution, and crash recovery.
+
+mod attach_capture;
+mod dirty_guard;
+mod navigation;
+mod reconcile;
+mod restore;
+
+#[allow(unused_imports)]
+pub(crate) use self::attach_capture::{
+    capture_session_state, flush_session_async, flush_session_now, mark_session_dirty,
+    schedule_window_frame_save,
+};
+#[allow(unused_imports)]
+pub(super) use self::attach_capture::{
+    finish_attaching_markdown_doc, finish_attaching_restored_markdown_doc,
+};
+#[allow(unused_imports)]
+pub(super) use self::dirty_guard::{close_document_cleanly, execute_pending_dirty_action};
+#[allow(unused_imports)]
+pub(crate) use self::dirty_guard::{request_dirty_guarded_action, resolve_unsaved_prompt};
+#[allow(unused_imports)]
+pub(crate) use self::navigation::{
+    activate_pane_tab, capture_outgoing_doc_scroll, close_pane_tab, cycle_embedded_media_player,
+    follow_document_link, restore_incoming_doc_scroll, sync_active_surface_from_dock,
+};
+#[allow(unused_imports)]
+pub(super) use self::navigation::{jump_active_document_to_heading, projection_from_view_mode};
+#[allow(unused_imports)]
+pub(crate) use self::reconcile::{
+    compare_recovery_draft, confirm_discard_recovery_draft, hide_conflict_banner,
+    load_disk_for_conflict, reconcile_open_documents, request_discard_recovery_draft,
+    restore_recovery_draft,
+};
+#[allow(unused_imports)]
+pub(crate) use self::restore::{
+    apply_restored_text_position, restore_session_state, snap_restored_offset,
+};
+#[allow(unused_imports)]
+pub(super) use self::restore::{report_restore_open_error, restore_session_state_skipping};
+
+#[cfg(test)]
+#[allow(unused_imports)]
+use {
+    self::attach_capture::*,
+    self::dirty_guard::*,
+    self::navigation::*,
+    self::reconcile::*,
+    self::restore::*,
+    super::{commands_nav::*, ipc_save::*, mode_dock::*, poll::*, subsystems_dispatch::*, *},
+};
+
+#[cfg(test)]
+#[path = "../session_recovery_tests.rs"]
+mod tests;

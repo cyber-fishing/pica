@@ -1,0 +1,477 @@
+//! `El::virtual_rows` virtualized document body for large (> 64 blocks) documents.
+
+#[allow(unused_imports)]
+use super::super::{blocks::*, chrome_tabs::*, launcher::*, leaves::*, *};
+#[allow(unused_imports)]
+use super::{canvas::*, chrome::*, popovers::*, semantic::*};
+
+/// Virtualized projection via `El::virtual_rows` for large documents (> 64 top-level blocks).
+/// Uses the exact same `render_semantic_block` pipeline as `semantic_document` so large
+/// documents retain every highlight, container, rich island, and diagnostic while staying O(visible).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(in crate::view) fn virtualized_document(
+    host: &WorkbenchState,
+    state: &WindowView<'_>,
+    window_key: &str,
+    id: DocumentId,
+    pane_slot: Option<crate::dock::PaneSlotId>,
+    pane_id: pica_editor::PaneId,
+    is_focused_pane: bool,
+    key_prefix: &str,
+    policy: ProjectionPolicy,
+    theme: WorkbenchTheme,
+    scale: f32,
+    overlays: &mut Vec<El>,
+) -> El {
+    let Some((document, pane, _)) = state.document_and_pane_in_slot(pane_slot, id) else {
+        return text("Document unavailable").color(theme.error);
+    };
+    let block_count = document.syntax().top_level_count();
+    let revision = document.revision().get();
+    let is_live = policy.is_rendered();
+
+    // Build shared document-level metadata ONCE per frame instead of once per virtual row.
+    let trailing_empty_line = crate::document::has_trailing_empty_line(document.text(), policy);
+    let (shared_meta, needs_trailing_caret, caret_on_trailing) = {
+        let cache = state.window.snapshot_cache.borrow();
+        let cached = cache
+            .get(&pane_id)
+            .unwrap_or_else(|| unreachable!("populated"));
+        let shared = Rc::new(SharedDocMeta::build(
+            host,
+            state,
+            id,
+            pane_slot,
+            document,
+            pane,
+            policy,
+            &cached.reveal,
+        ));
+        let caret_past_blocks = if policy.is_read_only() {
+            false
+        } else if block_count == 0 {
+            true
+        } else {
+            let last_range = document.syntax().top_level_range(block_count - 1);
+            match last_range {
+                Some(r) => {
+                    shared.caret_buffer > r.end
+                        || (shared.caret_buffer == r.end
+                            && (r.end < document.text().end() || trailing_empty_line))
+                }
+                None => true,
+            }
+        };
+        let trailing = (!policy.is_read_only() && block_count == 0)
+            || trailing_empty_line
+            || caret_past_blocks;
+        (shared, trailing, caret_past_blocks)
+    };
+
+    let est_h = shared_meta.sheet.virtual_row_height_estimate();
+    let wk = WinKey::new(window_key);
+    let wk_build = wk.clone();
+    let pfx_key = key_prefix.to_owned();
+    let pfx_build = key_prefix.to_owned();
+    let doc_key_id = document_key(id);
+
+    // Mount open TableMenu popup in top-level overlays for virtualized documents.
+    let can_display_table_menu = host.is_workspace_session(window_key);
+    if is_live
+        && shared_meta.table_ops_enabled
+        && state.window.sub.table_menu.open
+        && let Some(range) = &state.window.sub.table_menu.table_range
+        && let Some(table_view) = TableView::at(document.syntax(), range.start)
+    {
+        let block_idx = document.syntax().top_level_index_at(range.start);
+        let cache = state.window.snapshot_cache.borrow();
+        let runs: Vec<pica_editor::Run> = block_idx
+            .and_then(|idx| {
+                cache
+                    .get(&pane_id)
+                    .and_then(|c| block_snapshot_projected(document, &c.viewport, idx))
+            })
+            .and_then(|b| {
+                b.leaves
+                    .into_iter()
+                    .find(|l| matches!(l.kind, LeafKind::Table))
+            })
+            .map(|l| l.to_editor_runs())
+            .unwrap_or_default();
+        let model = TableModel::from_table(
+            document.text(),
+            document.syntax(),
+            &table_view,
+            &runs,
+            document.revision(),
+        );
+        let pres_ctx = if can_display_table_menu {
+            state
+                .window
+                .sub
+                .sidecar
+                .for_document(id)
+                .and_then(|s| s.table_for_range(&model.range))
+                .map(|lk| TablePresentationContext {
+                    table_key: lk.table_key,
+                    presentation: lk.presentation,
+                    live_resize: state
+                        .window
+                        .sub
+                        .table_resize_preview
+                        .as_ref()
+                        .filter(|(tk, _, _)| tk == lk.table_key)
+                        .map(|(_, c, w)| (*c, *w)),
+                    can_persist: true,
+                })
+        } else {
+            None
+        };
+        let cbs = make_table_callbacks(&wk, id);
+        mount_active_table_menu_overlay(
+            &model,
+            &state.window.sub.table_menu,
+            shared_meta.table_ops_enabled,
+            pres_ctx,
+            theme,
+            &cbs,
+            overlays,
+        );
+    }
+
+    let total_rows = block_count + usize::from(needs_trailing_caret);
+    let mut stack = col()
+        .key(format!("{key_prefix}document-virtual-stack"))
+        .w_full();
+    if shared_meta.frontmatter_card_shown
+        && let Some(card) = build_frontmatter_card(document, theme)
+    {
+        stack = stack.child(
+            col()
+                .key(format!("{key_prefix}document-frontmatter-card"))
+                .no_scroll_anchor()
+                .w_full()
+                .pb(shared_meta.typography.paragraph_spacing.max(0.0))
+                .child(card),
+        );
+    }
+
+    let caret_buffer = pane
+        .marked_range()
+        .as_ref()
+        .map_or(pane.selections().primary().head, |range| range.start);
+    let caret_block_idx = if caret_on_trailing {
+        Some(block_count)
+    } else {
+        document.syntax().top_level_index_at(caret_buffer)
+    };
+    if is_focused_pane
+        && is_live
+        && !policy.is_read_only()
+        && shared_meta.math_enabled
+        && let Some(blk_idx) = caret_block_idx
+        && blk_idx < block_count
+    {
+        let cache = state.window.snapshot_cache.borrow();
+        let blk_and_reveal = cache.get(&pane_id).and_then(|c| {
+            let b = block_snapshot_projected(document, &c.viewport, blk_idx)?;
+            Some((b, c.reveal.clone()))
+        });
+        drop(cache);
+        if let Some((blk, cur_reveal)) = blk_and_reveal {
+            let ctx = BlockRenderCtx::from_shared(
+                host,
+                state,
+                &wk,
+                id,
+                pane_id,
+                document,
+                pane,
+                is_focused_pane,
+                key_prefix,
+                policy,
+                &cur_reveal,
+                theme,
+                scale,
+                &shared_meta,
+            );
+            for leaf in &blk.leaves {
+                if range_touches_reveal(&leaf.range, &cur_reveal) {
+                    mount_live_math_edit_previews(&ctx, blk_idx, leaf, overlays);
+                }
+            }
+        }
+    }
+    let wk_vis = wk.clone();
+    let shared_meta_vis = shared_meta.sheet;
+    let shared_for_build = Rc::clone(&shared_meta);
+    let math_prefetch_enabled = is_live && shared_meta.math_enabled;
+
+    let wk_est = wk.clone();
+    let est_avail_w = shared_meta.avail_width;
+    let est_sheet = shared_meta.sheet;
+    let est_width_bucket = (est_avail_w / 16.0).round() as i32;
+    let height_stamp = crate::state::HeightEnvStamp {
+        block_count,
+        width_bucket: est_width_bucket,
+        theme_epoch: shared_meta.theme_epoch,
+        policy,
+    };
+    let height_table_est = std::rc::Rc::clone(&state.window.virtual_height_table);
+    let height_table_row = std::rc::Rc::clone(&state.window.virtual_height_table);
+    // Key height estimates on structural block count + layout width/theme rather than
+    // every text revision so typing inside one paragraph never recomputes O(N) off-screen
+    // row estimates; visible rows record their measured rendered heights via `on_layout_any`.
+    let est_version = (
+        id,
+        block_count,
+        est_width_bucket,
+        shared_meta.theme_epoch,
+        policy,
+    );
+    let rows_version = (id, block_count, needs_trailing_caret);
+
+    stack.child(
+        col()
+            .key(format!("{key_prefix}document-virtual-blocks"))
+            .w_full()
+            .growth(rune::GrowthSpec::default())
+            .whole_rows()
+            // Calibrated with measured `VirtualHeightTable` feedback: 0.6-viewport
+            // overscan + 0.3-viewport edge threshold keeps continuous wheel scrolling
+            // silky while cutting mounted virtual block count roughly in half.
+            .virtual_overscan(0.6, 0.3)
+            .virtual_rows_version(rows_version)
+            .virtual_row_estimates_version(est_version)
+            .virtual_row_estimates(move |s: &WorkbenchState, index: usize| {
+                if index >= block_count {
+                    return Some(est_sheet.paragraph.font.line_px() + 12.0);
+                }
+                if let Some(measured) = height_table_est.borrow().get(id, height_stamp, index) {
+                    return Some(measured);
+                }
+                let wv = s.view(Some(&wk_est))?;
+                let (doc, _, _) = wv.document_and_pane_in_slot(pane_slot, id)?;
+                Some(estimate_virtual_block_height(
+                    doc,
+                    index,
+                    est_avail_w,
+                    policy,
+                    &est_sheet,
+                ))
+            })
+            .on_visible_rows(move |s: &mut WorkbenchState, range| {
+                if is_focused_pane && let Some(w) = s.windows.get_mut(wk_vis.as_str()) {
+                    w.sub.last_visible_row_range = Some(range.clone());
+                    if let Some(cb) = caret_block_idx
+                        && !range.contains(&cb)
+                    {
+                        w.caret_onscreen.set(false);
+                    }
+                }
+                if math_prefetch_enabled && let Some(w) = s.windows.get_mut(wk_vis.as_str()) {
+                    let prev_start = w.sub.last_visible_row_start;
+                    w.sub.last_visible_row_start = range.start;
+                    let bucket = range.start / 8;
+                    let prefetch_key = (id, revision, bucket);
+                    if w.sub.last_math_prefetch != Some(prefetch_key) {
+                        w.sub.last_math_prefetch = Some(prefetch_key);
+                        if let Some(doc) = s.workspace.document(id) {
+                            let total = doc.syntax().top_level_count();
+                            let scrolling_up = range.start < prev_start;
+                            let ahead_range = if scrolling_up {
+                                range.start.saturating_sub(64).min(total)..range.end.min(total)
+                            } else {
+                                range.start.min(total)..range.end.saturating_add(64).min(total)
+                            };
+                            if ahead_range.start < ahead_range.end {
+                                s.app.islands.math.schedule_cst_prefetch(
+                                    doc.text().clone(),
+                                    doc.syntax().clone(),
+                                    ahead_range,
+                                    theme,
+                                    shared_meta_vis,
+                                    scale,
+                                    crate::rich_islands::MathPriority::Prefetch,
+                                    crate::rich_islands::MAX_VIEWPORT_PREFETCH_KEYS,
+                                    scrolling_up,
+                                );
+                            }
+                        }
+                    }
+                }
+                false
+            })
+            .virtual_rows(
+                total_rows,
+                est_h,
+                move |_: &WorkbenchState, index: usize| {
+                    if index == block_count {
+                        Cow::Owned(format!("{pfx_key}document-trailing-caret-row"))
+                    } else {
+                        Cow::Owned(format!("{pfx_key}vrow-{doc_key_id}-{index}"))
+                    }
+                },
+                move |s: &WorkbenchState, index: usize| {
+                    let Some(wv) = s.view(Some(&wk_build)) else {
+                        return col().w_full();
+                    };
+                    if index == block_count {
+                        let caret = if caret_on_trailing {
+                            CaretDisplay::from_window(is_focused_pane, wv.window, theme)
+                        } else {
+                            CaretDisplay::Hidden
+                        };
+                        let source_line_number = (!is_live).then(|| {
+                            wv.document_and_pane_in_slot(pane_slot, id)
+                                .map_or(1, |(doc, _, _)| {
+                                    doc.text().offset_to_point(doc.text().end()).row as usize + 1
+                                })
+                        });
+                        return col()
+                            .w_full()
+                            .no_scroll_anchor()
+                            .child(trailing_caret_element(
+                                &pfx_build,
+                                if is_focused_pane && caret_on_trailing {
+                                    wv.composition_text()
+                                } else {
+                                    None
+                                },
+                                caret,
+                                policy,
+                                theme,
+                                &shared_for_build.sheet,
+                                source_line_number,
+                            ));
+                    }
+                    let Some((doc, pane, pid)) = wv.document_and_pane_in_slot(pane_slot, id) else {
+                        return col().w_full();
+                    };
+                    let cache = wv.window.snapshot_cache.borrow();
+                    let Some(cached) = cache
+                        .get(&pid)
+                        .filter(|c| c.id == id && c.revision == revision)
+                    else {
+                        return col().w_full();
+                    };
+                    let Some(top_range) = doc.syntax().top_level_range(index) else {
+                        return col().w_full();
+                    };
+                    let prev_buf_end = if index == 0 {
+                        BufferOffset::ZERO
+                    } else {
+                        doc.syntax()
+                            .top_level_range(index - 1)
+                            .map_or(BufferOffset::ZERO, |r| r.end)
+                    };
+                    let is_final_block = index + 1 == block_count && !trailing_empty_line;
+                    let caret_in_block = caret_block_idx == Some(index)
+                        || (!caret_on_trailing
+                            && shared_for_build.caret_buffer >= prev_buf_end
+                            && (shared_for_build.caret_buffer < top_range.end
+                                || (is_final_block
+                                    && shared_for_build.caret_buffer == top_range.end)));
+                    let is_oversized = top_range.end.get().saturating_sub(top_range.start.get())
+                        > crate::document::OVERSIZED_BLOCK_BYTES;
+                    let pointer_gesture_active = is_focused_pane
+                        && (wv.window.pointer_pressing || wv.window.pointer_anchor.is_some());
+                    let build_row = || {
+                        let block = {
+                            let cached_hit = if is_oversized {
+                                if pointer_gesture_active {
+                                    cached.rendered_oversized.borrow().get(&index).cloned()
+                                } else {
+                                    None
+                                }
+                            } else {
+                                cached.block_cache.borrow().get(&index).cloned()
+                            };
+                            if let Some(hit) = cached_hit {
+                                hit
+                            } else {
+                                let Some(projected) = block_snapshot_projected_for_caret(
+                                    doc,
+                                    &cached.viewport,
+                                    index,
+                                    caret_in_block.then_some(shared_for_build.caret_buffer),
+                                ) else {
+                                    return col().w_full();
+                                };
+                                let arc = std::sync::Arc::new(projected);
+                                if is_oversized {
+                                    cached
+                                        .rendered_oversized
+                                        .borrow_mut()
+                                        .insert(index, std::sync::Arc::clone(&arc));
+                                } else {
+                                    cached.insert_block(index, std::sync::Arc::clone(&arc));
+                                }
+                                arc
+                            }
+                        };
+                        let ctx = BlockRenderCtx::from_shared(
+                            s,
+                            &wv,
+                            &wk_build,
+                            id,
+                            pane_id,
+                            doc,
+                            pane,
+                            is_focused_pane,
+                            &pfx_build,
+                            policy,
+                            &cached.reveal,
+                            theme,
+                            scale,
+                            &shared_for_build,
+                        );
+                        let mut dummy_caret = false;
+                        // Keep a dedicated outer wrapper so `El::virtual_rows` stamps `vrow-*`
+                        // onto the wrapper without overwriting the inner `block-*` element key
+                        // when `mt == 0.0 && mb == 0.0` (e.g. Source mode or collapsed blanks).
+                        // Skip blank-line separators as scroll anchors so edits collapsing
+                        // blank runs above the viewport keep the first visible non-blank block
+                        // pinned to its relative viewport offset.
+                        let is_blank_block = doc.syntax().top_level_kind(index)
+                            == Some(pica_markdown::SyntaxKind::BlankLines);
+                        let tbl = std::rc::Rc::clone(&height_table_row);
+                        let row_wrapper = col()
+                            .w_full()
+                            .on_layout_any(move |rect, tx| {
+                                tbl.borrow_mut().record(id, height_stamp, index, rect[3]);
+                                tx.live_only();
+                            })
+                            .child(render_semantic_block(
+                                &ctx,
+                                &block,
+                                prev_buf_end,
+                                &mut dummy_caret,
+                                None,
+                            ));
+                        if is_blank_block {
+                            row_wrapper.no_scroll_anchor()
+                        } else {
+                            row_wrapper
+                        }
+                    };
+
+                    memoized_block_row(
+                        wv.window,
+                        doc,
+                        id,
+                        index,
+                        &top_range,
+                        policy,
+                        &cached.reveal,
+                        &shared_for_build,
+                        scale,
+                        is_oversized,
+                        caret_in_block,
+                        || format!("{pfx_build}mblk-{}-{index}", document_key(id)),
+                        |_| build_row(),
+                    )
+                },
+            ),
+    )
+}
