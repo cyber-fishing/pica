@@ -129,7 +129,6 @@ pub(super) struct FetchJob {
     pub(super) key: MediaKey,
     pub(super) media: MediaFiles,
     pub(super) generation: u64,
-    pub(super) store: MediaIslandStore,
     pub(super) waker: Waker,
     pub(super) silent_audio: bool,
 }
@@ -396,7 +395,6 @@ impl MediaIslandStore {
                     key,
                     media: media.clone(),
                     generation,
-                    store: self.clone(),
                     waker: self.shared.proxy_waker.clone(),
                     silent_audio: self.shared.silent_audio,
                 });
@@ -477,7 +475,6 @@ impl MediaIslandStore {
                 key,
                 media: media.clone(),
                 generation,
-                store: self.clone(),
                 waker: self.shared.proxy_waker.clone(),
                 silent_audio: self.shared.silent_audio,
             });

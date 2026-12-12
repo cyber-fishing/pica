@@ -205,6 +205,7 @@ pub(in crate::view) fn virtualized_document(
     let wk_vis = wk.clone();
     let shared_meta_vis = shared_meta.sheet;
     let shared_for_build = Rc::clone(&shared_meta);
+    let media_enabled = shared_meta.note_media_enabled;
     let math_prefetch_enabled = is_live && shared_meta.math_enabled;
 
     let wk_est = wk.clone();
@@ -261,6 +262,15 @@ pub(in crate::view) fn virtualized_document(
                 ))
             })
             .on_visible_rows(move |s: &mut WorkbenchState, range| {
+                // Only the next poll needs this range. Rebuilding the current frame
+                // here would lay out the same rows twice before any media arrives.
+                if let Some(w) = s.windows.get_mut(wk_vis.as_str())
+                    && w.sub.media_viewports.observe(id, pane_id, range.clone())
+                    && media_enabled
+                    && let Some(wake) = &w.sub.waker
+                {
+                    wake();
+                }
                 if is_focused_pane && let Some(w) = s.windows.get_mut(wk_vis.as_str()) {
                     w.sub.last_visible_row_range = Some(range.clone());
                     if let Some(cb) = caret_block_idx

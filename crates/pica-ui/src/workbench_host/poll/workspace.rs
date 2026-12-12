@@ -353,6 +353,8 @@ pub(super) fn poll_visible_media_and_math(
     scale: f32,
     active_id: Option<DocumentId>,
     active_rev: Option<pica_buffer::Revision>,
+    now: f64,
+    tx: &mut Tx,
 ) -> bool {
     let mut changed = false;
     let note_media_enabled = applied.plugins.enabled(plugin_ids::NOTE_MEDIA);
@@ -396,6 +398,7 @@ pub(super) fn poll_visible_media_and_math(
         }
     }
 
+    ctx.window.sub.media_viewports.retain(&visible_doc_panes);
     if note_media_enabled && doc_surface_visible {
         let decode_box_pt =
             crate::rich_islands::decode_box_for_column(applied.typography.max_line_width);
@@ -407,16 +410,22 @@ pub(super) fn poll_visible_media_and_math(
                 && let Some(pane) = doc.pane(pane_id)
                 && let Some(path) = ctx.workspace.document_path(doc_id)
             {
-                sync_entries.push((
-                    doc_id,
-                    doc.revision().get(),
-                    if preview {
+                sync_entries.push(crate::rich_islands::media::MediaRequest {
+                    doc: doc_id,
+                    pane: pane_id,
+                    revision: doc.revision().get(),
+                    policy: if preview {
                         pica_editor::ProjectionPolicy::Reading
                     } else {
                         pane.projection()
                     },
-                    decode_box_bits,
-                ));
+                    width_bits: decode_box_bits,
+                    rows: ctx.window.sub.media_viewports.range(
+                        doc_id,
+                        pane_id,
+                        doc.syntax().top_level_count(),
+                    ),
+                });
                 visible_paths.insert(path.as_str().to_owned());
             }
         }
@@ -427,10 +436,7 @@ pub(super) fn poll_visible_media_and_math(
         });
         let structure_same = ctx.window.sub.last_media_sync.as_ref().is_some_and(|prev| {
             prev.len() == sync_entries.len()
-                && prev
-                    .iter()
-                    .zip(&sync_entries)
-                    .all(|(a, b)| a.0 == b.0 && a.2 == b.2 && a.3 == b.3)
+                && prev.iter().zip(&sync_entries).all(|(a, b)| a.same_view(b))
         });
         let revision_debounced = any_large_doc
             && structure_same
@@ -439,46 +445,58 @@ pub(super) fn poll_visible_media_and_math(
                 .sub
                 .last_media_sync_at
                 .is_some_and(|at| at.elapsed() < Duration::from_millis(400));
-        if ctx.window.sub.last_media_sync.as_ref() != Some(&sync_entries) && !revision_debounced {
-            ctx.window.sub.last_media_sync = Some(sync_entries);
+        let needs_sync = ctx.window.sub.last_media_sync.as_ref() != Some(&sync_entries);
+        // Coalesce fast scrolling until the same deadline used by media commits.
+        // Tab and projection changes must still release old slots immediately.
+        let moving = now < ctx.window.scroll_settle_at
+            && ctx.window.sub.last_media_sync.as_ref().is_some_and(|prev| {
+                prev.len() == sync_entries.len()
+                    && prev
+                        .iter()
+                        .zip(&sync_entries)
+                        .all(|(a, b)| a.same_document(b))
+            });
+        if needs_sync && moving {
+            tx.wake_at(ctx.window.scroll_settle_at + 0.005);
+        } else if needs_sync && !revision_debounced {
             ctx.window.sub.last_media_sync_at = Some(Instant::now());
             changed |= ctx
                 .app
                 .islands
                 .media
                 .retain_window_documents(ctx.window_key, &visible_paths);
-            let mut embeds_by_doc: BTreeMap<DocumentId, Vec<crate::rich_islands::MediaEmbed>> =
-                BTreeMap::new();
-            for &(doc_id, pane_id) in &visible_doc_panes {
-                if let Some(doc) = ctx.workspace.document(doc_id)
-                    && let Some(pane) = doc.pane(pane_id)
-                {
-                    embeds_by_doc.entry(doc_id).or_default().extend(if preview {
-                        crate::rich_islands::media::detect_for_projection(
-                            doc,
-                            pica_editor::ProjectionPolicy::Reading,
-                        )
-                    } else {
-                        crate::rich_islands::media::detect_media_embeds(doc, pane)
-                    });
+            let mut by_doc = BTreeMap::<DocumentId, Vec<_>>::new();
+            for request in &sync_entries {
+                let ranges = by_doc.entry(request.doc).or_default();
+                if request.policy.is_rendered() {
+                    ranges.push((request.policy, request.rows.clone()));
                 }
             }
-            for (doc_id, embeds) in embeds_by_doc {
+            ctx.window.sub.last_media_sync = Some(sync_entries);
+            for (doc_id, ranges) in by_doc {
                 if let Some(doc) = ctx.workspace.document(doc_id)
                     && let Some(path) = ctx.workspace.document_path(doc_id)
                 {
+                    let embeds = ctx.window.sub.media_viewports.sync_document(
+                        doc_id,
+                        doc,
+                        path.as_str(),
+                        &ctx.app.islands.media,
+                        &ranges,
+                    );
                     changed |= ctx.app.islands.media.sync_media(
                         ctx.window_key,
                         path.as_str(),
                         doc.revision(),
                         &ctx.workspace.media_files(path),
-                        &embeds,
+                        embeds,
                         decode_box_pt,
                     );
                 }
             }
         }
     } else if ctx.window.sub.last_media_sync.take().is_some() {
+        ctx.window.sub.media_viewports.retain(&[]);
         changed |= ctx
             .app
             .islands

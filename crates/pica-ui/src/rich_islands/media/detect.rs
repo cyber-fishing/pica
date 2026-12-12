@@ -71,6 +71,14 @@ pub(crate) fn detect_for_projection(
     document: &DocumentSession,
     policy: pica_editor::ProjectionPolicy,
 ) -> Vec<MediaEmbed> {
+    detect_in_range(document, policy, 0..document.syntax().top_level_count())
+}
+
+pub(super) fn detect_in_range(
+    document: &DocumentSession,
+    policy: pica_editor::ProjectionPolicy,
+    rows: Range<usize>,
+) -> Vec<MediaEmbed> {
     if !policy.is_rendered() {
         return Vec::new();
     }
@@ -78,7 +86,7 @@ pub(crate) fn detect_for_projection(
     let mut projection: Option<ViewportProjection> = None;
 
     let mut embeds = Vec::new();
-    for index in 0..document.syntax().top_level_count() {
+    for index in rows {
         let Some(top_range) = document.syntax().top_level_range(index) else {
             continue;
         };

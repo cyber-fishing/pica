@@ -31,6 +31,8 @@ mod size_attr;
 mod store;
 mod store_poll;
 mod view;
+mod viewport;
+pub(crate) use viewport::{MediaRequest, MediaViewports};
 
 use pica_media::MAX_RASTER_DIMENSION;
 
@@ -140,3 +142,6 @@ use {
 #[cfg(test)]
 #[path = "../media_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod viewport_tests;

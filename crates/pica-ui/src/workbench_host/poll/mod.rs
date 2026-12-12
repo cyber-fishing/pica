@@ -135,7 +135,8 @@ pub(crate) fn poll_all(
             active_rev,
             &mut deferred,
         );
-        changed |= poll_visible_media_and_math(&mut ctx, &applied, scale, active_id, active_rev);
+        changed |=
+            poll_visible_media_and_math(&mut ctx, &applied, scale, active_id, active_rev, now, tx);
         changed |= poll_caret_blink_and_surface_sync(
             &mut ctx,
             &applied,

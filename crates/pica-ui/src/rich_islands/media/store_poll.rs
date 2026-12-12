@@ -43,6 +43,7 @@ impl MediaIslandStore {
         let mut cleared_upgrades: Vec<MediaKey> = Vec::new();
         let mut decode_candidates: Vec<(u64, MediaKey, bool)> = Vec::new();
         let mut svg_jobs: Vec<SvgRasterJob> = Vec::new();
+        let mut fetch_jobs = Vec::new();
         let mut in_flight_decodes = 0_usize;
         {
             let mut inner = lock(&self.shared.inner);
@@ -271,8 +272,12 @@ impl MediaIslandStore {
             if evicted > 0 {
                 changed = true;
             }
+            drain_queued_fetches(&mut inner, &mut fetch_jobs);
             drop(inner);
             self.shared.budget.set_bytes(remaining);
+        }
+        for job in fetch_jobs {
+            self.spawn(job);
         }
         for job in svg_jobs {
             self.spawn_svg_raster(job);
@@ -478,15 +483,16 @@ impl MediaIslandStore {
     }
 
     pub(super) fn spawn(&self, job: FetchJob) {
-        let on_err = job.store.clone();
+        // Only running jobs own the store. Its waiting queue must not own itself.
+        let store = self.clone();
         let key = job.key.clone();
         let generation = job.generation;
         let work = move || {
             let outcome = fetch_and_probe(&job);
-            job.store.land(&job.key, job.generation, outcome);
+            store.land(&job.key, job.generation, outcome);
         };
         if task::spawn("pica-media-island", work).is_err() {
-            on_err.land(
+            self.land(
                 &key,
                 generation,
                 FetchedOutcome::Failed {

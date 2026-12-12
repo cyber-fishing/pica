@@ -16,7 +16,22 @@ use super::store::*;
 use super::*;
 
 pub(super) fn drain_queued_fetches(inner: &mut MediaInner, out: &mut Vec<FetchJob>) {
-    while inner.in_flight_fetches < MAX_IN_FLIGHT_FETCHES {
+    if inner.queued_fetches.is_empty() {
+        return;
+    }
+    // Count encoded images waiting for a decoder as occupied read slots.
+    // Otherwise each completed read starts the next file even while the UI
+    // defers decoding during scroll. A file can be up to 16 MiB.
+    let staged = inner
+        .slots
+        .values()
+        .filter(|entry| {
+            matches!(entry.state, EntryState::FetchedImage { .. })
+                || matches!(entry.upgrade, Some(UpgradeState::FetchedImage { .. }))
+        })
+        .take(MAX_IN_FLIGHT_FETCHES)
+        .count();
+    while inner.in_flight_fetches + staged < MAX_IN_FLIGHT_FETCHES {
         let Some(job) = inner.queued_fetches.pop_front() else {
             break;
         };

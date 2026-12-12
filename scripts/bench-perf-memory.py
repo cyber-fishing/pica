@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Reproducible performance & memory benchmark suite for Pica vs. quiet-md (Issue #419).
 
-Generates 4 fixed deterministic Markdown corpora (+ a 4-tab realistic workspace):
+Generates 5 fixed deterministic Markdown corpora (+ a 4-tab realistic workspace):
   1. 100k_plain.md            (~100k chars plain/structured Markdown)
   2. 1m_long.md               (~1M chars, 549 chapters — matches quiet-md's published scale)
   3. multi_table_math.md      (40 GFM tables + 120 LaTeX math formulas + 12 Mermaid diagrams)
   4. multi_image.md           (illustrated note referencing 6 synthetic 1920x1080 HD PNGs)
-  5. multi_tab_workspace      (4 normal illustrated notes opened together, then closed)
+  5. album.md                 (80 distinct HD PNGs across 1,122 blocks)
+  6. multi_tab_workspace      (4 normal illustrated notes opened together, then closed)
 
 Runs each scenario in a fresh release process via `pica-ui --example perf_memory_bench`
 plus `pica-editor --example memory_baseline` for Green CST byte metrics, and emits
@@ -195,15 +196,15 @@ def build_multi_image(assets_dir: Path) -> str:
     return "".join(parts)
 
 
-def build_normal_illustrated_note(index: int) -> str:
+def build_normal_illustrated_note(index: int, *, sections: int = 10, image: int | None = None) -> str:
     """Generates a realistic ~8k-char illustrated note for the multi-tab workspace test."""
-    img_idx = ((index - 1) % 6) + 1
+    img_idx = image if image is not None else ((index - 1) % 6) + 1
     body = [
         f"# 常规图文笔记 #{index}\n\n",
         f"这是常规工作区第 {index} 篇笔记，包含标题、正文、代码、表格、行内公式 $E_{index} = mc^2$ 与配图。\n\n",
         f"![工作区配图 {index}](assets/hd_sample_{img_idx}.png)\n\n",
     ]
-    for sec in range(1, 11):
+    for sec in range(1, sections + 1):
         body.append(f"## 小节 {index}.{sec}\n\n")
         body.append(
             "常规图文笔记模拟日常知识库使用：打开 3–5 篇笔记并在标签间切换，验证物理内存"
@@ -215,6 +216,16 @@ def build_normal_illustrated_note(index: int) -> str:
                 f"| 笔记 | #{index} | 正常大小 |\n| 公式 | $x^2 + y^2 = r^2$ | 共享字体 |\n\n"
             )
     return "".join(body)
+
+
+def build_album(assets_dir: Path) -> str:
+    """Stress virtualized image loading with distinct files beyond the decoded cache budget."""
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    parts = ["# 实验记录\n\n"]
+    for index in range(1, 81):
+        make_synthetic_png(assets_dir / f"hd_sample_{index}.png", 1920, 1080, seed=index)
+        parts.append(build_normal_illustrated_note(index, sections=2, image=index))
+    return "".join(parts)
 
 
 def fmt_mib(byte_val: int | None) -> str:
@@ -371,13 +382,22 @@ def main() -> int:
         ]
 
         scenarios: dict[str, Any] = {}
-        for label, files in scenarios_spec:
+
+        def run_scenario(label: str, files: list[str]) -> None:
             print(f"[bench] Running scenario '{label}' ({', '.join(files)})...", file=sys.stderr)
             out = run_cmd(
                 [str(ui_bench_bin), str(ws), "--close-wait", str(args.close_wait), *files],
                 env=env,
             )
             scenarios[label] = json.loads(out.strip().splitlines()[-1])
+
+        for label, files in scenarios_spec:
+            run_scenario(label, files)
+
+        # Generate the large asset set after the historical workspace scenarios
+        # so its file list does not affect their startup or RSS measurements.
+        (ws / "album.md").write_text(build_album(ws / "assets"), encoding="utf-8")
+        run_scenario("album", ["album.md"])
 
         cst_rows: list[dict[str, Any]] = []
         for corpus in ("rich_10_mib", "500_tables", "dense_cjk_emoji", "single_block_edits"):
