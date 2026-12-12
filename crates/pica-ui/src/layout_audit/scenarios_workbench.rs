@@ -1695,6 +1695,7 @@ fn audit_settings_unified_items_bilingual_narrow_and_long_text() {
 fn audit_quick_note_inbox_bilingual_cjk_themes_narrow_and_blocked_handoff() {
     let inbox = TempDir::new().unwrap();
     let target_ws = TempDir::new().unwrap();
+    let extra_workspaces: Vec<_> = (0..5).map(|_| TempDir::new().unwrap()).collect();
     fs::write(target_ws.path().join("README.md"), "# Vault\n").unwrap();
     fs::write(
         inbox.path().join("2026-06-01-090000.md"),
@@ -1744,6 +1745,20 @@ fn audit_quick_note_inbox_bilingual_cjk_themes_narrow_and_blocked_handoff() {
             (640.0, 480.0),
             "quick-note-inbox-en-dark-narrow-640x480",
         ),
+        (
+            crate::i18n::ENGLISH,
+            "en",
+            false,
+            crate::window::NOTEBOOK_MIN_SIZE,
+            "quick-note-inbox-en-light-minimum",
+        ),
+        (
+            crate::i18n::SIMPLIFIED_CHINESE,
+            "zh",
+            true,
+            crate::window::NOTEBOOK_MIN_SIZE,
+            "quick-note-inbox-zh-dark-minimum",
+        ),
     ] {
         let _guard = crate::i18n::with_test_locale(locale);
         let mut rt = TestRuntime::from_state_strict(
@@ -1756,27 +1771,78 @@ fn audit_quick_note_inbox_bilingual_cjk_themes_narrow_and_blocked_handoff() {
         rt.settle();
         audit_runtime(&rt).assert_clean(label);
 
-        if size == crate::window::NOTEBOOK_DEFAULT_SIZE {
-            // Also audit Move-to-Workspace modal with concrete preflight blocking issues visible.
-            rt.with_tx(|s, tx| {
+        // Include a scrollable list of destinations and a rejected preflight.
+        rt.with_tx(|s, tx| {
+            for extra in &extra_workspaces {
                 s.windows
                     .get_mut(MAIN_WINDOW_KEY)
                     .unwrap()
                     .sub
                     .session_persistence
                     .record_recent(
-                        target_ws.path().to_path_buf(),
+                        extra.path().to_path_buf(),
                         pica_settings::RecentKind::Folder,
                     );
-                crate::workbench_host::open_move_to_workspace_modal(s, MAIN_WINDOW_KEY, tx);
-            });
-            rt.settle();
-            rt.click_settle("move-ws-confirm");
-            assert!(rt.has_key("move-ws-blocking-list"));
-            audit_runtime(&rt).assert_clean(&format!(
-                "quick-note-move-modal-blocked-{locale_tag}-{}",
-                if dark { "dark" } else { "light" }
-            ));
-        }
+            }
+            s.windows
+                .get_mut(MAIN_WINDOW_KEY)
+                .unwrap()
+                .sub
+                .session_persistence
+                .record_recent(
+                    target_ws.path().to_path_buf(),
+                    pica_settings::RecentKind::Folder,
+                );
+            crate::workbench_host::open_move_to_workspace_modal(s, MAIN_WINDOW_KEY, tx);
+        });
+        rt.settle();
+        let check_visible = |rt: &TestRuntime| {
+            for key in [
+                "move-to-workspace-modal",
+                "move-ws-confirm",
+                "move-ws-cancel",
+            ] {
+                let [x, y, width, height] = rt.element_rect(key);
+                assert!(
+                    x >= -0.5
+                        && y >= -0.5
+                        && width >= 32.
+                        && height >= 24.
+                        && x + width <= size.0 + 0.5
+                        && y + height <= size.1 + 0.5,
+                    "{label} {key} {x} {y} {width} {height}"
+                );
+            }
+        };
+        check_visible(&rt);
+        assert!(!rt.has_key("move-ws-choice-1"));
+        rt.click_settle("move-ws-current");
+        assert!(rt.has_key("move-ws-choice-5"));
+        assert!(!rt.has_key("move-ws-confirm"));
+        audit_runtime(&rt).assert_clean(&format!("move-folders-{label}"));
+        rt.press_key(rune::Key::Escape);
+        rt.settle();
+        assert!(rt.has_key("move-ws-current"));
+        rt.click_settle("move-ws-current");
+        rt.click_settle("move-ws-choice-1");
+        assert_ne!(
+            rt.state.windows[MAIN_WINDOW_KEY]
+                .sub
+                .move_to_workspace_modal
+                .as_ref()
+                .unwrap()
+                .target_workspace
+                .as_deref(),
+            Some(target_ws.path())
+        );
+        check_visible(&rt);
+        rt.click_settle("move-ws-confirm");
+        assert!(rt.has_key("move-ws-blocking-list"));
+        check_visible(&rt);
+        audit_runtime(&rt).assert_clean(&format!(
+            "quick-note-move-modal-blocked-{locale_tag}-{label}"
+        ));
+        rt.click_settle("move-ws-cancel");
+        assert!(!rt.has_key("move-to-workspace-modal"));
     }
 }

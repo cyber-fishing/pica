@@ -37,6 +37,12 @@ pub(super) fn overlay_key(
     if sub.history_ui.open || sub.move_to_workspace_modal.is_some() || sub.glossary_browser.open {
         if event.key == Key::Escape {
             let w = state.windows.get_mut(key)?;
+            if let Some(modal) = &mut w.sub.move_to_workspace_modal
+                && std::mem::take(&mut modal.choosing_target)
+            {
+                tx.focus_when_shown("move-ws-current", false);
+                return Some(true);
+            }
             if !std::mem::take(&mut w.sub.history_ui.open)
                 && !std::mem::take(&mut w.sub.glossary_browser.open)
             {

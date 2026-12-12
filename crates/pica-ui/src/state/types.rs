@@ -395,6 +395,24 @@ pub(crate) struct WindowState {
 }
 
 impl WindowState {
+    /// The native window can survive a complete workspace/launcher rebuild.
+    /// Layout only fires for a changed rectangle, so keep the last measurement
+    /// when the new content starts in that same rectangle.
+    pub(crate) fn update_viewport(&mut self, width: f32, height: f32) -> bool {
+        let width_changed = (self.sub.viewport_width - width).abs() > 0.5;
+        let height_changed = (self.sub.viewport_height - height).abs() > 0.5;
+        if self.sub.viewport_width >= 720.0 && width < 720.0 {
+            if self.sub.session_mode.is_quick_note() {
+                self.sub.inbox_sidebar_collapsed = true;
+            } else if !self.search_open {
+                self.sub.sidebar_collapsed = true;
+            }
+        }
+        self.sub.viewport_width = width;
+        self.sub.viewport_height = height;
+        width_changed || (height_changed && self.sub.move_to_workspace_modal.is_some())
+    }
+
     pub(super) fn new(
         workspace: &WorkspaceSession,
         key: &str,

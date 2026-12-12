@@ -144,6 +144,9 @@ impl WorkbenchState {
                 mode.clone(),
             )?;
             next_win.window_size_profile = prev_profile;
+            if let Some(previous) = self.windows.get(&key) {
+                next_win.update_viewport(previous.sub.viewport_width, previous.sub.viewport_height);
+            }
             configure(&mut next_win, auxiliary);
             if next_win.sub.session_persistence.app_state.window.is_none() {
                 next_win.sub.session_persistence.app_state.window = prev_wb_frame;

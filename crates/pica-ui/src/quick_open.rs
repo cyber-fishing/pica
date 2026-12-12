@@ -11,6 +11,7 @@ use pica_workspace::{MarkdownSummary, ScanCancel, WorkspacePath, WorkspaceSessio
 
 mod index;
 use crate::async_slot::EventChannel;
+pub(crate) use index::note_prefix;
 use index::{Matches, NoteIndex, Query};
 use rune::{
     El, InputMode, Key, KeyEvent, Latest, ScrollSpec, Span, TextEdit, Tx, Waker, col, el, rich,

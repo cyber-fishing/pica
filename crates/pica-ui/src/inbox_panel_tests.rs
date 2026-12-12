@@ -529,22 +529,39 @@ fn handoff_guards_preflight_blocking_autosuffix_recovery_cleanup_and_cleanup_war
         .session_persistence
         .record_recent(target_ws.path().to_path_buf(), RecentKind::Folder);
     rt.with_tx(|s, tx| crate::workbench_host::open_move_to_workspace_modal(s, MAIN_WINDOW_KEY, tx));
-    let fake_job = rt
-        .main_win_mut()
-        .sub
-        .media_import
-        .register_in_flight_for_tests(doc_id);
-    rt.step();
+    // Synthetic work must invalidate the view just like a real import event.
+    let mut fake_job = 0;
+    rt.with_tx(|s, _| {
+        fake_job = s
+            .windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .media_import
+            .register_in_flight_for_tests(doc_id);
+    });
+    assert_eq!(rt.main_win().active_document_id(), Some(doc_id));
+    assert!(rt.main_win().sub.media_import.has_pending_for(doc_id));
     assert!(rt.has_key("move-ws-media-in-flight"));
     rt.click_frame("move-ws-confirm");
     assert!(rt.has_key("move-to-workspace-modal"));
     assert!(!target_ws.path().join("会议纪要-2.md").exists());
 
     // 2. Clear in-flight media -> preflight detects missing-photo.png and refuses BEFORE disk mutation.
-    rt.main_win_mut()
-        .sub
-        .media_import
-        .clear_in_flight_for_tests(fake_job);
+    let source_path = rt
+        .state
+        .workspace
+        .absolute(rt.state.workspace.document_path(doc_id).unwrap());
+    let before = fs::read(&source_path).unwrap();
+    rt.with_tx(|s, _| {
+        s.windows
+            .get_mut(MAIN_WINDOW_KEY)
+            .unwrap()
+            .sub
+            .media_import
+            .clear_in_flight_for_tests(fake_job);
+    });
+    assert!(!rt.has_key("move-ws-media-in-flight"));
     rt.click_frame("move-ws-confirm");
     assert!(rt.has_key("move-to-workspace-modal"));
     assert!(rt.has_key("move-ws-blocking-list"));
@@ -559,6 +576,8 @@ fn handoff_guards_preflight_blocking_autosuffix_recovery_cleanup_and_cleanup_war
     );
     assert!(!target_ws.path().join("会议纪要-2.md").exists());
 
+    assert_eq!(fs::read(&source_path).unwrap(), before);
+    assert!(rt.state.document_is_dirty(doc_id).unwrap());
     // 3. Fix missing image, record a crash-recovery draft, and confirm handoff with AutoSuffix.
     rt.state.route(MAIN_WINDOW_KEY, |w| {
         let len = w.document_text(doc_id).unwrap().len();

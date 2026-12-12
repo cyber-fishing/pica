@@ -28,6 +28,18 @@ pub(super) struct NoteIndex {
     cache: Mutex<Entries>,
 }
 
+pub(crate) fn note_prefix(text: &Rope) -> String {
+    let mut head = String::with_capacity(text.len().min(HEADER_BYTES));
+    for chunk in text.chunks() {
+        let end = chunk.floor_char_boundary(HEADER_BYTES - head.len());
+        head.push_str(&chunk[..end]);
+        if end < chunk.len() || head.len() == HEADER_BYTES {
+            break;
+        }
+    }
+    head
+}
+
 impl NoteIndex {
     pub(super) fn new(workspace: &WorkspaceSession) -> Self {
         let open = workspace
@@ -49,15 +61,7 @@ impl NoteIndex {
             return None;
         }
         let prefix = if let Some(text) = self.open.get(path) {
-            let mut head = String::with_capacity(text.len().min(HEADER_BYTES));
-            for chunk in text.chunks() {
-                let end = chunk.floor_char_boundary(HEADER_BYTES - head.len());
-                head.push_str(&chunk[..end]);
-                if end < chunk.len() || head.len() == HEADER_BYTES {
-                    break;
-                }
-            }
-            head
+            note_prefix(text)
         } else {
             self.lister.markdown_prefix(path).ok()?
         };

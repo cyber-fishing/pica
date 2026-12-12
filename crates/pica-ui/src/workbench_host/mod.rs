@@ -418,24 +418,6 @@ impl WindowSessionMode {
     }
 }
 
-/// Modal state for migrating a Quick Note or Single File (with all referenced
-/// media rewritten losslessly) into a chosen Workspace.
-#[derive(Clone, Debug)]
-pub(crate) struct MoveToWorkspaceModal {
-    /// Target workspace directory currently selected.
-    pub(crate) target_workspace: Option<PathBuf>,
-    /// Optional workspace-relative subfolder (e.g. `notes/reading`).
-    pub(crate) subfolder: rune::TextEdit,
-    /// Target Markdown filename (auto-suggested from H1 heading).
-    pub(crate) filename: rune::TextEdit,
-    /// Whether to switch the window to the target workspace after migrating.
-    pub(crate) open_target: bool,
-    /// Inline validation or I/O error message, if any.
-    pub(crate) error: Option<String>,
-    /// Preflight blocking issues returned by `plan_note_handoff` before any mutation.
-    pub(crate) blocking_issues: Vec<String>,
-}
-
 /// One cached sibling entry shown in the Document Location breadcrumb popover.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LocationSiblingEntry {
@@ -916,6 +898,9 @@ pub(crate) struct WindowSubsystems {
     pub(crate) open_submenu: Option<String>,
     /// Latest measured window viewport width (for compact chrome breakpoints).
     pub(crate) viewport_width: f32,
+    /// Actual content height, including maximized and transient windows which
+    /// never update the persisted window frame.
+    pub(crate) viewport_height: f32,
     /// Theme epoch counter for invalidating math/mermaid caches on dark/font changes.
     pub(crate) theme_epoch: u64,
     /// Remembered theme/typography/style fingerprint for theme-epoch detection.
@@ -1231,6 +1216,7 @@ impl WindowSubsystems {
             mermaid_zoom: MermaidZoomMap::new(),
             open_menu: None,
             open_submenu: None,
+            viewport_height: crate::window::NOTEBOOK_DEFAULT_SIZE.1,
             viewport_width: if is_workspace {
                 1200.0
             } else {

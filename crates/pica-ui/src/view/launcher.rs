@@ -1116,6 +1116,7 @@ fn record_launcher_layout(
 ) {
     if let Some(w) = state.windows.get_mut(window_key) {
         w.last_window_size = Some([rect[2].round(), rect[3].round()]);
+        w.sub.viewport_height = rect[3];
         if (w.sub.viewport_width - rect[2]).abs() <= 0.5 {
             tx.live_only();
         } else {

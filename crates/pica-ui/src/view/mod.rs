@@ -457,19 +457,8 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
                     rect[3],
                     tx.window_maximized(),
                 );
-                if (w.sub.viewport_width - rect[2]).abs() <= 0.5 {
+                if !w.update_viewport(rect[2], rect[3]) {
                     tx.live_only();
-                } else {
-                    let was_compact = w.sub.viewport_width < 720.0;
-                    let now_compact = rect[2] < 720.0;
-                    w.sub.viewport_width = rect[2];
-                    if now_compact && !was_compact {
-                        if w.sub.session_mode.is_quick_note() {
-                            w.sub.inbox_sidebar_collapsed = true;
-                        } else if !w.search_open {
-                            w.sub.sidebar_collapsed = true;
-                        }
-                    }
                 }
             }
         }))

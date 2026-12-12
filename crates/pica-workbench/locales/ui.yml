@@ -1402,24 +1402,51 @@ shell:
   moved_to_workspace_cleanup_warning:
     en: "Created %{workspace}/%{path}, but cleaning up the original note failed: %{warning}"
     zh-CN: "已创建 %{workspace}/%{path}，但清理原笔记失败：%{warning}"
+  move_note_changed:
+    en: "The active note changed. Reopen Move from the note you want to move."
+    zh-CN: "当前笔记已切换，请从要移动的笔记重新打开。"
+  move_same_workspace:
+    en: "Choose a different workspace."
+    zh-CN: "请选择另一个工作区。"
+  move_disk_changed:
+    en: "The file changed on disk. Compare the versions before moving."
+    zh-CN: "磁盘文件有更新，请先比较版本，再移动笔记。"
+  move_missing_file:
+    en: "File not found"
+    zh-CN: "找不到文件"
+  move_outside:
+    en: "Outside the source workspace"
+    zh-CN: "位于原工作区之外"
+  move_not_file:
+    en: "Expected a file"
+    zh-CN: "请链接到文件"
+  move_invalid_asset:
+    en: "Check the file format, size and destination"
+    zh-CN: "请检查文件格式、大小和目标位置"
+  move_unreadable:
+    en: "Check read permissions"
+    zh-CN: "请检查读取权限"
+  move_peer_note:
+    en: "A link to another note would break"
+    zh-CN: "移动后将无法链接到这篇笔记"
   move_modal_media_in_flight:
-    en: "Wait for pending media import to finish inserting before moving this note."
-    zh-CN: "当前有媒体导入尚未写入正文，请等待完成后再移入 Workspace。"
+    en: "Waiting for media to finish importing…"
+    zh-CN: "正在导入媒体，完成后即可移动。"
   move_modal_save_in_flight:
-    en: "Wait for the current save to finish before moving this note."
-    zh-CN: "当前文档正在保存中，请等待保存完成后再移入 Workspace。"
+    en: "Waiting for the note to finish saving…"
+    zh-CN: "正在保存笔记，完成后即可移动。"
   move_modal_blocked_summary:
-    en: "Cannot move note yet — %{count} preflight issue(s) must be resolved first:"
-    zh-CN: "暂无法移入笔记，请先处理以下 %{count} 项预检问题："
+    en: "Check these references before moving (%{count})"
+    zh-CN: "请先检查以下 %{count} 处引用"
   move_modal_title:
-    en: "Move Note to Workspace"
-    zh-CN: "将笔记移入 Workspace"
+    en: "Move to workspace"
+    zh-CN: "移入工作区"
   move_modal_subtitle:
-    en: "Moves the note and migrates any referenced media into the target workspace's managed vault."
-    zh-CN: "自动将正文与引用的媒体资源同步迁移到目标工作区的统一媒体库，并无损更新链接。"
+    en: "Moves this note and its attachments together and updates their links."
+    zh-CN: "笔记与附件一起移动，文中的链接会自动更新。"
   move_modal_target_workspace:
-    en: "Target Workspace"
-    zh-CN: "目标 Workspace"
+    en: "Destination"
+    zh-CN: "目标工作区"
   move_modal_choose_workspace:
     en: "Choose another folder…"
     zh-CN: "选择其他文件夹…"
@@ -1427,20 +1454,26 @@ shell:
     en: "Subfolder (optional)"
     zh-CN: "目标子目录（可选）"
   move_modal_subfolder_placeholder:
-    en: "e.g. notes/reading (leave blank for root)"
-    zh-CN: "例如 notes/reading（留空则放在根目录）"
+    en: "e.g. notes/reading"
+    zh-CN: "例如 notes/reading"
   move_modal_filename:
     en: "File name"
     zh-CN: "文件名"
+  move_back_note:
+    en: "Back to note"
+    zh-CN: "返回笔记"
+  move_retry:
+    en: "Retry move"
+    zh-CN: "重试移入"
   move_modal_confirm:
     en: "Move Note"
     zh-CN: "确认移入"
   move_modal_no_workspace:
     en: "Choose a target workspace first."
-    zh-CN: "请先选择目标 Workspace。"
+    zh-CN: "请选择目标工作区。"
   move_modal_open_target:
     en: "Switch to target workspace after moving"
-    zh-CN: "移入后切换到目标 Workspace"
+    zh-CN: "移入后打开这篇笔记"
   location_siblings_empty:
     en: "No sibling items"
     zh-CN: "没有同级项目"
