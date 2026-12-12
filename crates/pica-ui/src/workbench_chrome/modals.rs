@@ -54,10 +54,20 @@ pub(crate) fn recovery_banner_view(
 
     for (idx, draft) in drafts.into_iter().enumerate() {
         let rel = draft.path.as_str().to_owned();
-        let meta = crate::i18n::tr_fmt!("recovery.draft_metadata", updated => draft.updated_at_ms, base_bytes => draft.base.len, checksum => format!("{:016x}", draft.base.checksum), bytes => draft.content.len());
+        let updated = i64::try_from(draft.updated_at_ms)
+            .ok()
+            .and_then(chrono::DateTime::from_timestamp_millis)
+            .map(|at| {
+                at.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|| "—".to_owned());
+        let meta = crate::i18n::tr_fmt!("recovery.draft_metadata",
+            updated => updated, bytes => crate::usage_stats::format_bytes(draft.content.len() as u64));
         let rel_cmp = rel.clone();
         let rel_res = rel.clone();
-        let draft_dis = draft.clone();
+        let draft_dis = draft.path.clone();
 
         draft_list = draft_list.child(
             row()
@@ -467,32 +477,15 @@ pub(crate) fn scattered_media_banner_view(
         .workspace_stats
         .latest()
         .and_then(|s| s.scattered_media.as_ref())
-        .filter(|p| p.has_cleanup_work())
+        .filter(|p| !p.is_empty())
     else {
         return el().key("scattered-media-banner-empty");
     };
 
     let wk = WinKey::new(window_key);
     let kit = theme.kit();
-    let running = window_view.window.sub.workspace_stats.is_collect_running();
     let progress = window_view.window.sub.workspace_stats.collect_progress();
-    let summary = if plan.total_files == 0 && !plan.legacy_asset_dirs.is_empty() {
-        let sample = plan
-            .legacy_asset_dirs
-            .iter()
-            .take(3)
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(", ");
-        crate::i18n::tr_fmt!("media_vault.scattered_banner_legacy_dirs", dirs => plan.legacy_asset_dirs.len(), sample => sample.clone())
-    } else {
-        crate::i18n::tr_fmt!("media_vault.scattered_banner_text", files => plan.total_files, size => crate::usage_stats::format_bytes(plan.total_bytes), notes => plan.affected_notes.len())
-    };
-    let collect_label = if running {
-        tr("media_vault.collect_running")
-    } else {
-        tr("media_vault.scattered_banner_collect")
-    };
+    let summary = crate::i18n::tr_fmt!("media_vault.scattered_banner_text", files => plan.total_files, size => crate::usage_stats::format_bytes(plan.total_bytes), notes => plan.affected_notes.len());
 
     let mut container = col()
         .key("scattered-media-banner")
@@ -535,23 +528,8 @@ pub(crate) fn scattered_media_banner_view(
                         .gap(6.0)
                         .items_center()
                         .child(
-                            Button::new(collect_label)
-                                .variant(ButtonVariant::Submit)
-                                .control_size(rune_kit::ControlSize::Small)
-                                .disabled(running)
-                                .on_press(wk.on_state(|s, k| {
-                                    crate::workbench_host::start_media_collection(
-                                        s,
-                                        k,
-                                        pica_workspace::CollectDisposition::TrashOriginals,
-                                    );
-                                }))
-                                .build(&kit)
-                                .key("scattered-media-collect-btn"),
-                        )
-                        .child(
                             Button::new(tr("media_vault.scattered_banner_details"))
-                                .variant(ButtonVariant::Ghost)
+                                .variant(ButtonVariant::Submit)
                                 .control_size(rune_kit::ControlSize::Small)
                                 .on_press(wk.on_tx(|s, k, tx| {
                                     crate::workbench_host::open_statistics_section(s, k, tx);

@@ -7,13 +7,13 @@ use super::{editor_popovers::*, tab_menus::*, *};
 use crate::state::WinKey;
 
 pub(super) fn mount_discard_recovery_dialog(
-    draft: &pica_workspace::RecoveryDraft,
+    draft: &pica_workspace::WorkspacePath,
     wk: &WinKey,
     theme: WorkbenchTheme,
     overlays: &mut Vec<El>,
 ) {
     let kit = theme.kit();
-    let body = crate::i18n::tr_fmt!("recovery.discard_confirm", path => draft.path.as_str());
+    let body = crate::i18n::tr_fmt!("recovery.discard_confirm", path => draft.as_str());
     let footer = row()
         .w_full()
         .justify_end()

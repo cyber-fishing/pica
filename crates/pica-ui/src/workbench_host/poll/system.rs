@@ -268,10 +268,15 @@ pub(super) fn poll_active_doc_and_channels(
     active_rev: Option<pica_buffer::Revision>,
     now: f64,
 ) -> bool {
-    let mut changed =
-        ctx.window
-            .search_host
-            .schedule_outline(ctx.workspace, active_path, active_rev);
+    // The active revision may change on every keystroke. Only request a
+    // heading index while the outline is visible, and cancel it on tab change.
+    let show_outline = ctx.window.right_inspector_tab == crate::state::RightInspectorTab::Outline
+        && crate::workbench_chrome::outline_inspector_visible(ctx.window);
+    let mut changed = ctx.window.search_host.schedule_outline(
+        ctx.workspace,
+        active_path.filter(|_| show_outline),
+        active_rev,
+    );
 
     let prev_sidecar_doc = ctx.window.sub.sidecar.active().map(|a| a.doc_id);
     let sidecar_target = if ctx.has_workspace && ctx.window.sub.session_mode.is_workspace() {

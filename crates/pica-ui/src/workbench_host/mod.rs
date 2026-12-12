@@ -20,9 +20,7 @@ use pica_workbench::tasks::{
     Completion, Phase as TaskPhase, Progress as TaskProgress, Scope as TaskScope, TaskKind,
     TaskToken,
 };
-use pica_workspace::{
-    DiskState, DocumentId, OpenStart, RecoveryDraft, WorkspacePath, WorkspaceSession,
-};
+use pica_workspace::{DiskState, DocumentId, OpenStart, WorkspacePath, WorkspaceSession};
 use rune::{Tx, Waker};
 
 use crate::commands::CommandEffect;
@@ -976,7 +974,7 @@ pub(crate) struct WindowSubsystems {
     /// Active Save / Don't Save / Cancel modal prompt.
     pub(crate) unsaved_prompt: Option<UnsavedPrompt>,
     /// Active crash-recovery draft awaiting Discard confirmation.
-    pub(crate) discard_recovery_confirm: Option<RecoveryDraft>,
+    pub(crate) discard_recovery_confirm: Option<WorkspacePath>,
     /// Documents whose top Disk Conflict banner was explicitly hidden by the user.
     pub(crate) hidden_conflict_docs: BTreeSet<DocumentId>,
     /// Last watcher degradation reason surfaced to Notification Center / Toast.

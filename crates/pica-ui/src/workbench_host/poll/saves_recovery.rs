@@ -184,6 +184,22 @@ pub(super) fn poll_saves_recovery_and_media_import(
         let _ = ctx.window.sub.save_flow.start(ctx.workspace, doc_id);
     }
     changed |= ctx.window.sub.recovery.poll_scan();
+    if ctx.window.sub.pending_session_restore_rx.is_none()
+        && ctx.window.sub.recovery.startup_report().is_some()
+        && ctx.window.sub.workspace_stats.take_startup_gc()
+        && ctx
+            .window
+            .sub
+            .recovery
+            .can_clean_media(ctx.workspace.root())
+    {
+        ctx.window.sub.workspace_stats.start_media_gc(
+            pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+            media_document_snapshots(ctx.workspace, true),
+            pica_workspace::DEFAULT_AUTO_GC_GRACE_SECS,
+            false,
+        );
+    }
     if ctx.has_workspace
         && ctx
             .window

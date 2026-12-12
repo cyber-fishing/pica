@@ -534,20 +534,12 @@ fn audit_scattered_media_banner_settings_card_and_undoable_consolidation() {
     .with_file("images/hero.png", sample_png)
     .boot_strict((1280.0, 820.0), true);
     let ws_root = rt.root();
-    rt.with_tx(|s, _| {
-        s.windows
-            .get_mut(MAIN_WINDOW_KEY)
-            .unwrap()
-            .sub
-            .workspace_stats
-            .refresh()
-    });
-
+    assert!(!rt.main_win().sub.workspace_stats.is_scanning());
+    assert!(rt.main_win().sub.workspace_stats.latest().is_none());
     rt.open_navigation();
     assert!(rt.settle_until(8_000, 10, |r| has_live_key(r, "scattered-media-banner")));
     for key in [
         "scattered-media-banner",
-        "scattered-media-collect-btn",
         "scattered-media-details-btn",
         "scattered-media-dismiss-btn",
     ] {
@@ -564,6 +556,9 @@ fn audit_scattered_media_banner_settings_card_and_undoable_consolidation() {
     rt.set_theme(ThemeSetting::Light);
     audit_runtime(&rt).assert_clean("media-vault-collect-card-light");
 
+    assert!(!ws_root.join(".pica-assets").exists());
+    assert!(rt.main_win().settings_panel.media_collect_keep_originals());
+    rt.click_frame("stats-media-keep-originals-toggle");
     assert!(!rt.main_win().settings_panel.media_collect_keep_originals());
     rt.click_frame("stats-media-keep-originals-toggle");
     assert!(rt.main_win().settings_panel.media_collect_keep_originals());

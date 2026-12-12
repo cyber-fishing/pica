@@ -1160,22 +1160,8 @@ pub(crate) fn on_app_ready(state: &mut WorkbenchState, tx: &mut Tx) {
             } else {
                 ctx.window.sub.feishu.reload_links_async(ctx.workspace);
             }
-            ctx.window.sub.workspace_stats.ensure_scanned();
             if !ctx.isolated {
-                let open_docs: Vec<(WorkspacePath, String)> = ctx
-                    .workspace
-                    .open_documents()
-                    .filter_map(|(id, path)| {
-                        let doc = ctx.workspace.document(id)?;
-                        Some((path.clone(), doc.text().to_string()))
-                    })
-                    .collect();
-                ctx.window.sub.workspace_stats.start_media_gc(
-                    pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
-                    open_docs,
-                    pica_workspace::DEFAULT_AUTO_GC_GRACE_SECS,
-                    false,
-                );
+                ctx.window.sub.workspace_stats.queue_startup_gc();
             }
         });
         schedule_empty_stage_recent_notes(state, key);

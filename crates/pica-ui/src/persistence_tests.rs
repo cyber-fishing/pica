@@ -1,5 +1,6 @@
 use super::*;
 use crate::state::WorkbenchRead as _;
+use pica_workspace::{RecoveryDraft, RecoveryStore};
 
 #[test]
 fn autosave_respects_conflicts_and_ime_composition() {

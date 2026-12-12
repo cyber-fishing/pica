@@ -22,7 +22,7 @@ pub(super) fn maintenance<S: 'static>(
     theme: WorkbenchTheme,
     lens: PanelLens<S>,
 ) -> Option<El> {
-    let scattered = w.scattered_media.as_ref().filter(|p| p.has_cleanup_work());
+    let scattered = w.scattered_media.as_ref().filter(|p| !p.is_empty());
     if w.media_vault.is_none() && scattered.is_none() && w.empty_dirs.is_none() {
         return None;
     }
@@ -260,34 +260,10 @@ fn media_vault_card<S: 'static>(
     }
 
     if let Some(plan) = scattered {
-        let cleanup_only = plan.total_files == 0;
-        let (collect_summary, breakdown) = if cleanup_only {
-            let dirs_sample = plan
-                .legacy_asset_dirs
-                .iter()
-                .take(3)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            (
-                tr_fmt!("media_vault.collect_summary_legacy_dirs", dirs => plan.legacy_asset_dirs.len(), files => plan.unreferenced_asset_files),
-                tr_fmt!("media_vault.collect_breakdown_legacy_dirs", dirs => dirs_sample.clone(), files => plan.unreferenced_asset_files),
-            )
-        } else {
-            (
-                tr_fmt!("media_vault.collect_summary", files => plan.total_files, notes => plan.affected_notes.len(), size => format_bytes(plan.total_bytes)),
-                tr_fmt!("media_vault.collect_breakdown", images => plan.images, audio => plan.audio, video => plan.video),
-            )
-        };
-        let mode_label = if cleanup_only {
-            tr("media_vault.collect_trash_leftovers")
-        } else {
-            tr("media_vault.collect_trash_originals")
-        };
+        let collect_summary = tr_fmt!("media_vault.collect_summary", files => plan.total_files, notes => plan.affected_notes.len(), size => format_bytes(plan.total_bytes));
+        let breakdown = tr_fmt!("media_vault.collect_breakdown", images => plan.images, audio => plan.audio, video => plan.video);
         let btn_label = if collect_running {
             tr("media_vault.collect_running")
-        } else if cleanup_only {
-            tr("media_vault.collect_cleanup")
         } else {
             tr("media_vault.collect_button")
         };
@@ -298,11 +274,7 @@ fn media_vault_card<S: 'static>(
             .py(10.0)
             .gap(8.0)
             .child(section_header(
-                if cleanup_only {
-                    tr("media_vault.collect_cleanup")
-                } else {
-                    tr("media_vault.collect_title")
-                },
+                tr("media_vault.collect_title"),
                 Some(
                     text(collect_summary)
                         .font(theme.mono_xs)
@@ -318,6 +290,16 @@ fn media_vault_card<S: 'static>(
                     .color(theme.muted)
                     .wrap_anywhere(),
             );
+        if !keep_originals {
+            collect_box = collect_box.child(
+                text(tr("media_vault.collect_undo_limit"))
+                    .w_full()
+                    .min_w(0.0)
+                    .wrap_anywhere()
+                    .font(theme.detail)
+                    .color(theme.muted),
+            );
+        }
         if let Some(progress) = collect_progress {
             collect_box = collect_box.child(collect_progress_bar(progress, theme));
         }
@@ -331,7 +313,7 @@ fn media_vault_card<S: 'static>(
                 .flex_wrap()
                 .child(
                     Checkbox::new(!keep_originals)
-                        .label(mode_label)
+                        .label(tr("media_vault.collect_trash_originals"))
                         .disabled(collect_running)
                         .on_toggle(on_toggle_keep_originals)
                         .build(kit)
@@ -340,7 +322,7 @@ fn media_vault_card<S: 'static>(
                 .child(
                     Button::new(btn_label)
                         .variant(ButtonVariant::Submit)
-                        .disabled(collect_running || gc_running || (cleanup_only && keep_originals))
+                        .disabled(collect_running || gc_running)
                         .on_press(on_collect_media)
                         .build(kit)
                         .key("stats-media-collect-btn"),

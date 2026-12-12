@@ -1706,8 +1706,8 @@ recovery:
     en: "Permanently delete the recovery draft for %{path}? This cannot be undone."
     zh-CN: "永久删除 %{path} 的恢复草稿？此操作无法撤销。"
   draft_metadata:
-    en: "Captured (Unix ms) %{updated} · base %{base_bytes} bytes (%{checksum}) · draft %{bytes} bytes"
-    zh-CN: "捕获时间（Unix 毫秒）%{updated} · 基础版本 %{base_bytes} 字节（%{checksum}）· 草稿 %{bytes} 字节"
+    en: "Draft from %{updated} · %{bytes}"
+    zh-CN: "%{updated} 的草稿 · %{bytes}"
 
 links:
   no_heading:
@@ -4850,17 +4850,11 @@ media_vault:
     en: "Consolidate scattered media into vault"
     zh-CN: "收纳散落媒体到统一资源库"
   scattered_banner_text:
-    en: "%{files} scattered media files (%{size}) referenced in %{notes} notes can be consolidated into .pica-assets/"
-    zh-CN: "检测到 %{files} 个散落媒体文件（%{size}，涉及 %{notes} 篇笔记），可一键收纳到统一资源库 .pica-assets/"
-  scattered_banner_legacy_dirs:
-    en: "%{dirs} leftover media folders (%{sample}) can be cleaned up now that media is consolidated."
-    zh-CN: "检测到 %{dirs} 个可清理的旧媒体目录（%{sample}），可一键移入回收站并清除空目录。"
-  scattered_banner_collect:
-    en: "Consolidate Now"
-    zh-CN: "一键收纳"
+    en: "%{notes} notes link to %{files} files outside the media library · %{size}"
+    zh-CN: "%{notes} 篇笔记引用了资源库外的 %{files} 个文件 · %{size}"
   scattered_banner_details:
-    en: "Details"
-    zh-CN: "查看详情"
+    en: "Review import"
+    zh-CN: "查看方案"
   scattered_banner_dismiss:
     en: "Not Now"
     zh-CN: "暂不"
@@ -4870,24 +4864,15 @@ media_vault:
   collect_summary:
     en: "%{files} files · %{notes} notes · %{size}"
     zh-CN: "%{files} 个文件 · %{notes} 篇笔记 · %{size}"
-  collect_summary_legacy_dirs:
-    en: "%{dirs} legacy folders · %{files} leftover files"
-    zh-CN: "%{dirs} 个旧目录 · %{files} 个残留文件"
   collect_breakdown:
-    en: "Import %{images} images, %{audio} audio files and %{video} videos into .pica-assets, merge duplicates and update note links. Open notes support Undo."
-    zh-CN: "将 %{images} 张图片、%{audio} 个音频和 %{video} 个视频收纳到 .pica-assets，合并重复文件并更新笔记链接。已打开的笔记可撤销链接修改。"
-  collect_breakdown_legacy_dirs:
-    en: "The old folders (%{dirs}) contain %{files} unreferenced files. Cleanup moves these files to Trash and removes the empty folders."
-    zh-CN: "旧目录（%{dirs}）里有 %{files} 个未引用文件。清理会将这些文件移入回收站，再移除空目录。"
+    en: "Import %{images} images, %{audio} audio files and %{video} videos into .pica-assets, merge duplicates and update links."
+    zh-CN: "将 %{images} 张图片、%{audio} 个音频和 %{video} 个视频收纳到 .pica-assets，合并重复文件并更新笔记链接。"
   collect_trash_originals:
     en: "Move originals to Trash after import"
     zh-CN: "收纳后将原文件移入回收站"
-  collect_trash_leftovers:
-    en: "Move leftover files to Trash"
-    zh-CN: "将残留文件移入回收站"
-  collect_cleanup:
-    en: "Clean up old folders"
-    zh-CN: "清理旧目录"
+  collect_undo_limit:
+    en: "Undo in an open note restores its links only. Recover the original files from Trash to use them."
+    zh-CN: "撤销只能还原当前笔记的链接。要继续使用旧链接，还需从回收站恢复原文件。"
   collect_button:
     en: "Import and update links"
     zh-CN: "收纳并更新链接"
@@ -4898,11 +4883,23 @@ media_vault:
     en: "Consolidated %{files} media files (%{dedup} deduplicated) and rewrote %{links} links across %{notes} notes."
     zh-CN: "已收纳 %{files} 个媒体文件（去重 %{dedup} 个），重写 %{notes} 篇笔记中的 %{links} 处链接。"
   collect_toast_dirs_only:
-    en: "Cleaned %{dirs} legacy media folders (%{files} leftover files moved to Trash)."
-    zh-CN: "已清理 %{dirs} 个旧媒体目录（%{files} 个未引用残留文件已移入回收站）。"
+    en: "Removed %{dirs} empty media folders."
+    zh-CN: "已移除 %{dirs} 个空媒体目录。"
   collect_toast_none:
     en: "No scattered media found outside .pica-assets/."
     zh-CN: "没有发现位于 .pica-assets/ 之外的散落媒体文件。"
+  gc_recovery:
+    en: "There may be links in recovery drafts. Review them before cleaning up media."
+    zh-CN: "恢复草稿中可能还有媒体链接。请先查看草稿，再清理资源。"
+  collect_recovery:
+    en: "Keeping original files to protect links in recovery drafts."
+    zh-CN: "恢复草稿中可能还有链接，本次收纳会保留原文件。"
+  collect_toast_partial:
+    en: "Collected %{files} files. %{count} items need attention."
+    zh-CN: "已收纳 %{files} 个文件，还有 %{count} 项需要检查。"
+  collect_save_failed:
+    en: "Could not save %{note}. Original files kept. %{reason}"
+    zh-CN: "未能保存 %{note}，已保留原文件。%{reason}"
   collect_toast_conflict:
     en: "%{count} open notes changed while consolidating; their links and original files were kept intact."
     zh-CN: "有 %{count} 篇已打开笔记在收纳期间发生修改，已自动跳过并保留原文件以防断链。"

@@ -736,6 +736,16 @@ pub(crate) fn effective_surface(window: &crate::state::WindowState) -> ActiveSur
     }
 }
 
+/// Only the visible file browser should request the media reminder.
+pub(crate) fn can_show_media_reminder(window: &crate::state::WindowState) -> bool {
+    !window.sub.sidebar_collapsed
+        && window.sub.sidebar_tab == SidebarTab::Files
+        && !window.search_open
+        && !window.sub.scattered_media_banner_dismissed
+        && !actions::focused(window)
+        && effective_surface(window) == ActiveSurface::Document
+}
+
 /// Renders the bottom status bar combining `status_chrome::status_bar_view`
 /// (with Task Center + Notification Center popovers) and the preserved
 /// `document-status` / `status-message` notice region.

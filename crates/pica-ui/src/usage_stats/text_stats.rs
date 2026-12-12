@@ -371,6 +371,14 @@ pub(crate) fn scan_workspace_stats(root: &Path) -> WorkspaceStats {
         scan_media_vault(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
     stats.scattered_media =
         plan_media_collection(root, &WorkspaceConfig::default(), MANAGED_MEDIA_DIR, &[]).ok();
+    // The UI uses aggregate counters and a few folder names. Do not retain
+    // per-asset provenance and potentially thousands of backreferences.
+    if let Some(vault) = &mut stats.media_vault {
+        vault.items = Vec::new();
+    }
+    if let Some(plan) = &mut stats.scattered_media {
+        plan.items = Vec::new();
+    }
     stats.empty_dirs = scan_empty_dirs(root).ok();
     stats
 }

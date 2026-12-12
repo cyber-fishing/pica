@@ -111,13 +111,25 @@ pub(super) fn poll_backup_and_workspace_stats(
     if std::mem::take(&mut ctx.window.settings_panel.requests_mut().media_vault_gc)
         && ctx.window.sub.session_mode.is_workspace()
     {
-        let open_docs = collect_open_doc_texts(ctx.workspace);
-        ctx.window.sub.workspace_stats.start_media_gc(
-            pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
-            open_docs,
-            0,
-            true,
-        );
+        if ctx
+            .window
+            .sub
+            .recovery
+            .can_clean_media(ctx.workspace.root())
+        {
+            ctx.window.sub.workspace_stats.start_media_gc(
+                pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
+                media_document_snapshots(ctx.workspace, true),
+                0,
+                true,
+            );
+        } else {
+            push_simple_toast(
+                &mut deferred.toasts,
+                ToastSeverity::Warning,
+                crate::i18n::tr("media_vault.gc_recovery"),
+            );
+        }
         changed = true;
     }
     if std::mem::take(&mut ctx.window.settings_panel.requests_mut().clean_empty_dirs)
@@ -134,7 +146,23 @@ pub(super) fn poll_backup_and_workspace_stats(
         .take()
         && ctx.window.sub.session_mode.is_workspace()
     {
-        let open_docs = collect_open_doc_texts(ctx.workspace);
+        let disposition = if disposition != pica_workspace::CollectDisposition::KeepOriginals
+            && !ctx
+                .window
+                .sub
+                .recovery
+                .can_clean_media(ctx.workspace.root())
+        {
+            push_simple_toast(
+                &mut deferred.toasts,
+                ToastSeverity::Warning,
+                crate::i18n::tr("media_vault.collect_recovery"),
+            );
+            pica_workspace::CollectDisposition::KeepOriginals
+        } else {
+            disposition
+        };
+        let open_docs = media_document_snapshots(ctx.workspace, false);
         ctx.window.sub.workspace_stats.start_media_collect(
             pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
             open_docs,
@@ -163,7 +191,15 @@ pub(super) fn poll_backup_and_workspace_stats(
     }
     if let Some(gc_outcome) = ctx.window.sub.workspace_stats.poll_media_gc() {
         changed = true;
-        ctx.window.sub.workspace_stats.refresh();
+        if gc_outcome.notify_user
+            || gc_outcome
+                .result
+                .as_ref()
+                .is_ok_and(|report| report.removed_files > 0)
+                && ctx.window.sub.workspace_stats.latest().is_some()
+        {
+            ctx.window.sub.workspace_stats.refresh();
+        }
         if gc_outcome.notify_user {
             match gc_outcome.result {
                 Ok(report) if report.removed_files > 0 => {
@@ -179,10 +215,14 @@ pub(super) fn poll_backup_and_workspace_stats(
             }
         }
     }
+    // No startup scan behind a closed sidebar. Statistics and the Files
+    // reminder share a single immutable snapshot once either is visible.
+    if ctx.window.sub.session_mode.is_workspace()
+        && (stats_visible || crate::workbench_chrome::can_show_media_reminder(ctx.window))
+    {
+        ctx.window.sub.workspace_stats.ensure_scanned();
+    }
     if stats_visible {
-        if ctx.window.sub.session_mode.is_workspace() {
-            ctx.window.sub.workspace_stats.ensure_scanned();
-        }
         let active_doc_name = active_path.map(|p| p.file_name().to_owned());
         let active_doc_stats = active_id
             .zip(active_rev)
@@ -234,7 +274,7 @@ pub(super) fn handle_media_collect_result(
             let matches_snapshot = ctx
                 .workspace
                 .document(id)
-                .is_some_and(|d| d.text().to_string() == note.expected_original);
+                .is_some_and(|d| d.text() == note.expected_original.as_str());
             if matches_snapshot && let Some(doc) = ctx.workspace.document_mut(id) {
                 let end = doc.text().end();
                 let rev = doc.revision();
@@ -254,10 +294,20 @@ pub(super) fn handle_media_collect_result(
                 {
                     doc.break_undo_step();
                     applied = true;
-                    if !was_dirty {
-                        let _ = ctx.workspace.save_document(id);
-                    } else if !deferred.mutated_docs.contains(&id) {
-                        deferred.mutated_docs.push(id);
+                    let save_error = if was_dirty {
+                        None
+                    } else {
+                        ctx.workspace.save_document(id).err()
+                    };
+                    if was_dirty || save_error.is_some() {
+                        // The user can still discard this tab. Its last saved links must work.
+                        conflicted_sources.extend(note.source_paths.iter().cloned());
+                        if !deferred.mutated_docs.contains(&id) {
+                            deferred.mutated_docs.push(id);
+                        }
+                    }
+                    if let Some(error) = save_error {
+                        report.warnings.push(crate::i18n::tr_fmt!("media_vault.collect_save_failed", note => note.path.as_str(), reason => error.to_string()));
                     }
                 }
             }
@@ -274,21 +324,16 @@ pub(super) fn handle_media_collect_result(
             crate::i18n::tr_fmt!("media_vault.collect_toast_conflict", count => conflicted_notes);
         push_simple_toast(&mut deferred.toasts, ToastSeverity::Warning, warn_msg);
     }
-    let ready_originals: Vec<String> = std::mem::take(&mut report.pending_open_originals)
-        .into_iter()
-        .filter(|src| !conflicted_sources.contains(src))
-        .collect();
-    let protected_originals: Vec<String> = conflicted_sources.into_iter().collect();
-    if !ready_originals.is_empty()
+    report
+        .pending_open_originals
+        .retain(|src| !conflicted_sources.contains(src));
+    if !report.pending_open_originals.is_empty()
         && report.disposition != pica_workspace::CollectDisposition::KeepOriginals
     {
-        let disp = report.disposition;
-        ctx.window.sub.workspace_stats.start_finalize_originals(
-            ready_originals,
-            protected_originals,
-            disp,
-            report,
-        );
+        ctx.window
+            .sub
+            .workspace_stats
+            .start_finalize_originals(conflicted_sources.into_iter().collect(), report);
     } else {
         if report.disposition == pica_workspace::CollectDisposition::KeepOriginals {
             ctx.window.sub.scattered_media_banner_dismissed = true;

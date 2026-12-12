@@ -622,6 +622,15 @@ fn m2_crash_recovery_banner_compare_restore_and_confirmed_discard() {
             && rt.has_key("recovery-discard-1")
     );
 
+    let metadata = rt
+        .elements()
+        .into_iter()
+        .find_map(|el| el.text.as_ref().filter(|s| s.contains("2023-11-")).cloned());
+    assert!(
+        metadata.is_some(),
+        "Recovery banner shows local capture date and time"
+    );
+    assert!(!rt.main_win().sub.recovery.can_clean_media(&root));
     rt.click_frame("recovery-restore-0");
     let active = rt.active_doc();
     let text = rt.doc_text(active);

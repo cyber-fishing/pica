@@ -23,7 +23,7 @@ pub(crate) fn statistics_section_view<S: 'static>(
     lens: PanelLens<S>,
 ) -> El {
     let snap = panel.usage_insights();
-    let ws = snap.workspace.as_ref().filter(|w| !w.unavailable);
+    let ws = snap.workspace.as_deref().filter(|w| !w.unavailable);
     let scope_lens = Rc::clone(&lens);
     let mut content = col()
         .key("settings-card-statistics")

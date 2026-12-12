@@ -4,14 +4,15 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Local};
 use pica_settings::user_data_dir;
 use pica_workspace::{
     CollectDisposition, CollectProgress, EmptyDirsReport, MediaCollectReport, MediaGcReport,
-    WorkspaceConfig, WorkspacePath, collect_scattered_media_with_progress,
-    finalize_collected_originals_with_protected, gc_media_vault, prune_empty_dirs,
+    WorkspaceConfig, WorkspacePath, collect_scattered_media_with_progress, gc_media_vault,
+    prune_empty_dirs,
 };
 use rune::Waker;
 use serde::{Deserialize, Serialize};
@@ -43,7 +44,9 @@ pub(crate) struct WorkspaceStatsHost {
     collect: ProgressTaskSlot<CollectProgress, Result<MediaCollectReport, String>>,
     finalize: ProgressTaskSlot<CollectProgress, MediaCollectReport>,
     empty_clean: TaskSlot<Result<EmptyDirsReport, String>>,
-    latest: Option<WorkspaceStats>,
+    latest: Option<Arc<WorkspaceStats>>,
+    refresh_queued: bool,
+    auto_gc_pending: bool,
 }
 
 impl WorkspaceStatsHost {
@@ -60,6 +63,8 @@ impl WorkspaceStatsHost {
             empty_clean: TaskSlot::with_waker(waker.clone()),
             waker,
             latest: None,
+            refresh_queued: false,
+            auto_gc_pending: false,
         }
     }
 
@@ -70,9 +75,23 @@ impl WorkspaceStatsHost {
 
     /// Starts an asynchronous scan of the workspace root on Rune's worker pool.
     pub(crate) fn refresh(&mut self) {
+        // A new receiver would abandon the old reply but not stop its expensive scan.
+        if self.scan.is_running() {
+            self.refresh_queued = true;
+            return;
+        }
         let root = self.root.clone();
         self.scan
             .spawn("pica-workspace-stats", move || scan_workspace_stats(&root));
+    }
+
+    /// Wait for recovery and session restore before considering startup cleanup.
+    pub(crate) fn queue_startup_gc(&mut self) {
+        self.auto_gc_pending = true;
+    }
+
+    pub(crate) fn take_startup_gc(&mut self) -> bool {
+        std::mem::take(&mut self.auto_gc_pending)
     }
 
     /// Starts an off-thread orphan media GC job against `vault_dir` while protecting
@@ -80,12 +99,21 @@ impl WorkspaceStatsHost {
     pub(crate) fn start_media_gc(
         &mut self,
         vault_dir: String,
-        open_documents: Vec<(WorkspacePath, String)>,
+        open_documents: Vec<(WorkspacePath, pica_buffer::Rope)>,
         min_age_secs: u64,
         notify_user: bool,
     ) {
         let root = self.root.clone();
         let _ = self.gc.start_if_idle("pica-media-vault-gc", move || {
+            if !notify_user
+                && !pica_workspace::media_gc_due(&root, &vault_dir, min_age_secs).unwrap_or(false)
+            {
+                return MediaGcOutcome {
+                    notify_user,
+                    result: Ok(MediaGcReport::default()),
+                };
+            }
+            let open_documents = materialize_documents(open_documents);
             let result = gc_media_vault(
                 &root,
                 &WorkspaceConfig::default(),
@@ -119,7 +147,7 @@ impl WorkspaceStatsHost {
     pub(crate) fn start_media_collect(
         &mut self,
         vault_dir: String,
-        open_documents: Vec<(WorkspacePath, String)>,
+        open_documents: Vec<(WorkspacePath, pica_buffer::Rope)>,
         disposition: CollectDisposition,
     ) {
         if self.is_collect_running() {
@@ -133,6 +161,7 @@ impl WorkspaceStatsHost {
                 total_notes: 0,
             }),
             move |reporter| {
+                let open_documents = materialize_documents(open_documents);
                 collect_scattered_media_with_progress(
                     &root,
                     &WorkspaceConfig::default(),
@@ -171,13 +200,11 @@ impl WorkspaceStatsHost {
     /// once every referencing open editor buffer has committed cleanly.
     pub(crate) fn start_finalize_originals(
         &mut self,
-        source_rel_paths: Vec<String>,
         protected_rel_paths: Vec<String>,
-        disposition: CollectDisposition,
         mut report: MediaCollectReport,
     ) {
         let root = self.root.clone();
-        let total_files = source_rel_paths.len();
+        let total_files = report.pending_open_originals.len();
         let _ = self.finalize.start(
             "pica-media-collect-finalize",
             Some(CollectProgress::Cleaning {
@@ -185,16 +212,7 @@ impl WorkspaceStatsHost {
                 total_files,
             }),
             move |_reporter| {
-                let (cleaned, removed_dirs, warnings) = finalize_collected_originals_with_protected(
-                    &root,
-                    &source_rel_paths,
-                    &protected_rel_paths,
-                    &[],
-                    disposition,
-                );
-                report.cleaned_originals = report.cleaned_originals.saturating_add(cleaned);
-                report.removed_empty_dirs = report.removed_empty_dirs.saturating_add(removed_dirs);
-                report.warnings.extend(warnings);
+                report.finalize_pending(&root, &protected_rel_paths);
                 report
             },
         );
@@ -242,8 +260,11 @@ impl WorkspaceStatsHost {
     /// Drains completed scans and returns `Some(&WorkspaceStats)` when a fresh scan landed.
     pub(crate) fn poll(&mut self) -> Option<&WorkspaceStats> {
         if let Some(stats) = self.scan.poll() {
-            self.latest = Some(stats);
-            self.latest.as_ref()
+            self.latest = Some(Arc::new(stats));
+            if std::mem::take(&mut self.refresh_queued) {
+                self.refresh();
+            }
+            self.latest.as_deref()
         } else {
             None
         }
@@ -257,9 +278,17 @@ impl WorkspaceStatsHost {
 
     /// Most recently completed workspace snapshot, if any.
     #[must_use]
-    pub(crate) const fn latest(&self) -> Option<&WorkspaceStats> {
+    pub(crate) const fn latest(&self) -> Option<&Arc<WorkspaceStats>> {
         self.latest.as_ref()
     }
+}
+
+fn materialize_documents(
+    docs: Vec<(WorkspacePath, pica_buffer::Rope)>,
+) -> Vec<(WorkspacePath, String)> {
+    docs.into_iter()
+        .map(|(path, text)| (path, text.to_string()))
+        .collect()
 }
 
 /// One calendar day's local usage summary.
@@ -331,7 +360,7 @@ pub(crate) struct UsageInsightsSnapshot {
     pub today_opens: u32,
     pub today_active_seconds: u64,
     pub last_7_days: Vec<DailyChartBar>,
-    pub workspace: Option<WorkspaceStats>,
+    pub workspace: Option<Arc<WorkspaceStats>>,
     pub workspace_scanning: bool,
     pub media_gc_running: bool,
     pub media_collect_running: bool,
@@ -451,7 +480,7 @@ impl AppUsageTracker {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn snapshot(
         &self,
-        workspace: Option<WorkspaceStats>,
+        workspace: Option<Arc<WorkspaceStats>>,
         workspace_scanning: bool,
         media_gc_running: bool,
         media_collect_running: bool,

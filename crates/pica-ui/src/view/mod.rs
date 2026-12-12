@@ -379,19 +379,15 @@ pub(crate) fn view(state: &WorkbenchState, cx: &mut Cx<WorkbenchState>) -> El {
     let recovery_banner =
         crate::workbench_chrome::recovery_banner_view(state, &window_view, &window_key, theme);
     let show_find = active_surface == ActiveSurface::Document;
-    let scattered_media_banner = (show_find
-        && !window.search_open
-        && !window.sub.sidebar_collapsed
-        && window.sub.sidebar_tab == SidebarTab::Files
-        && !crate::workbench_chrome::actions::focused(window))
-    .then(|| {
-        crate::workbench_chrome::scattered_media_banner_view(
-            &window_view,
-            &window_key,
-            &active_surface,
-            theme,
-        )
-    });
+    let scattered_media_banner =
+        crate::workbench_chrome::can_show_media_reminder(window).then(|| {
+            crate::workbench_chrome::scattered_media_banner_view(
+                &window_view,
+                &window_key,
+                &active_surface,
+                theme,
+            )
+        });
     let find_bar = if show_find {
         el().key("find-bar-slot")
             .w_full()

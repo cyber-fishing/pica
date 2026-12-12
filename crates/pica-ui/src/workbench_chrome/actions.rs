@@ -594,8 +594,19 @@ mod tests {
             rt.press_key(Key::Escape);
             assert!(!rt.has_key("workbench-menubar"));
         }
+        assert!(rt.main_win().search_host.outline().path().is_none());
         rt.click_settle("desk-outline");
+        assert!(rt.settle_until(2_000, 5, |r| {
+            matches!(
+                r.state.windows[crate::state::MAIN_WINDOW_KEY]
+                    .search_host
+                    .outline()
+                    .phase(),
+                crate::workspace_search::OutlinePhase::Ready
+            )
+        }));
         rt.click_settle("inspector-tab-actions");
+        assert!(rt.main_win().search_host.outline().path().is_none());
         rt.click_settle("desk-close");
         assert!(!rt.has_key("actions-panel"));
         rt.press(cmd_shift_key('p'));

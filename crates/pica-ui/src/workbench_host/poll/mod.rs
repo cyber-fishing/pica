@@ -47,12 +47,15 @@ pub(super) fn fnv1a_bytes(sig: &mut u64, bytes: &[u8]) {
     }
 }
 
-pub(super) fn collect_open_doc_texts(workspace: &LiveWorkspace) -> Vec<(WorkspacePath, String)> {
+pub(super) fn media_document_snapshots(
+    workspace: &LiveWorkspace,
+    dirty_only: bool,
+) -> Vec<(WorkspacePath, pica_buffer::Rope)> {
     workspace
         .open_documents()
         .filter_map(|(id, path)| {
             let doc = workspace.document(id)?;
-            Some((path.clone(), doc.text().to_string()))
+            (!dirty_only || doc.is_dirty()).then(|| (path.clone(), doc.text().clone()))
         })
         .collect()
 }
@@ -93,10 +96,10 @@ pub(crate) fn poll_all(
         ctx.app.usage_tracker.tick_activity(now_inst, false);
         changed |= ctx.window.search_host.drain(ctx.workspace);
         changed |= ctx.window.settings_panel.poll();
-        if let Some(ws_stats) = ctx.window.sub.workspace_stats.poll().cloned() {
+        if let Some(ws_stats) = ctx.window.sub.workspace_stats.poll() {
             ctx.app
                 .usage_tracker
-                .record_workspace_scan(ctx.workspace.root(), &ws_stats);
+                .record_workspace_scan(ctx.workspace.root(), ws_stats);
             changed = true;
         }
         if let Some(transition) = ctx.window.settings_panel.take_plugin_transition() {

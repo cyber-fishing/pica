@@ -233,7 +233,7 @@ pub(crate) fn restore_recovery_draft(
 pub(crate) fn request_discard_recovery_draft(
     state: &mut WorkbenchState,
     window_key: &str,
-    draft: RecoveryDraft,
+    draft: WorkspacePath,
 ) {
     state.with_window_mut(window_key, |w| w.sub.discard_recovery_confirm = Some(draft));
 }
@@ -250,7 +250,7 @@ pub(crate) fn confirm_discard_recovery_draft(
     if let Some(draft) = draft {
         let root = state.workspace.root().to_path_buf();
         for window in state.windows.values_mut() {
-            window.sub.recovery.discard(&root, &draft.path);
+            window.sub.recovery.discard(&root, &draft);
         }
         state.toast_info(window_key, crate::i18n::tr("shell.discard"), tx);
     }

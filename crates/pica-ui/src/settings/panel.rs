@@ -140,7 +140,7 @@ impl SettingsPanel {
             feishu_probe_cancel: None,
             last_publish_summary: None,
             usage_insights: crate::usage_stats::UsageInsightsSnapshot::default(),
-            media_collect_keep_originals: false,
+            media_collect_keep_originals: true,
             spell_dict_words: Vec::new(),
             requests: SettingsHostRequests::default(),
             export_health_task: TaskSlot::with_waker(waker.clone()),

@@ -1612,36 +1612,13 @@ pub(crate) fn open_backup_section(state: &mut WorkbenchState, window_key: &str, 
     });
 }
 
-/// Starts off-thread scattered-media consolidation into `.pica-assets/{images,audio,video}/`,
-/// snapshotting open editor buffers so their rewrites apply through undoable transactions.
-pub(crate) fn start_media_collection(
-    state: &mut WorkbenchState,
-    window_key: &str,
-    disposition: pica_workspace::CollectDisposition,
-) {
-    let open_docs: Vec<(WorkspacePath, String)> = state
-        .workspace
-        .open_documents()
-        .filter_map(|(id, path)| {
-            let doc = state.workspace.document(id)?;
-            Some((path.clone(), doc.text().to_string()))
-        })
-        .collect();
-    state.with_window_mut(window_key, |window| {
-        window.sub.workspace_stats.start_media_collect(
-            pica_workspace::MANAGED_MEDIA_DIR.to_owned(),
-            open_docs,
-            disposition,
-        );
-    });
-}
-
 pub(super) fn media_collect_completion_toast(
     report: &pica_workspace::MediaCollectReport,
 ) -> ToastItem {
     if report.collected_files == 0
         && report.removed_empty_dirs == 0
         && report.cleaned_originals == 0
+        && report.warnings.is_empty()
     {
         return ToastItem {
             severity: ToastSeverity::Info,
@@ -1651,12 +1628,14 @@ pub(super) fn media_collect_completion_toast(
             duration_secs: None,
         };
     }
-    let msg = if report.collected_files == 0 {
-        crate::i18n::tr_fmt!("media_vault.collect_toast_dirs_only", dirs => report.removed_empty_dirs, files => report.cleaned_originals)
+    let msg = if !report.warnings.is_empty() {
+        crate::i18n::tr_fmt!("media_vault.collect_toast_partial", files => report.collected_files, count => report.warnings.len())
+    } else if report.collected_files == 0 {
+        crate::i18n::tr_fmt!("media_vault.collect_toast_dirs_only", dirs => report.removed_empty_dirs)
     } else {
         crate::i18n::tr_fmt!("media_vault.collect_toast_done", files => report.collected_files, dedup => report.deduplicated_files, notes => report.rewritten_notes, links => report.rewritten_links)
     };
-    let description = (!report.warnings.is_empty()).then(|| report.warnings.join(" · "));
+    let description = report.warnings.first().cloned();
     ToastItem {
         severity: if report.warnings.is_empty() {
             ToastSeverity::Success
