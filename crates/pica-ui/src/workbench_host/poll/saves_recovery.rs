@@ -194,6 +194,14 @@ pub(super) fn poll_saves_recovery_and_media_import(
         let _ = ctx.window.sub.save_flow.start(ctx.workspace, doc_id);
     }
     changed |= ctx.window.sub.recovery.poll_scan();
+    if let Some(error) = ctx.window.sub.recovery.take_failure() {
+        push_simple_toast(
+            &mut deferred.toasts,
+            ToastSeverity::Warning,
+            crate::i18n::tr_fmt!("recovery.failed", error => error),
+        );
+        changed = true;
+    }
     if ctx.window.sub.pending_session_restore_rx.is_none()
         && ctx.window.sub.recovery.startup_report().is_some()
         && ctx.window.sub.workspace_stats.take_startup_gc()

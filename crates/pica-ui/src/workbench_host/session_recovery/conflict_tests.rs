@@ -187,3 +187,50 @@ fn compared_discard_draft_requires_confirmation_and_load_failure_keeps_a_copy_ac
     assert!(missing.has_key("comparison-save-copy"));
     assert!(!missing.has_key("comparison-reload-disk"));
 }
+
+#[test]
+fn recovery_keeps_unresolved_draft_across_new_session_writes_and_saves() {
+    let mut rt = crash_draft("base\n", true);
+    let root = rt.root();
+    let dir = root.parent().unwrap().join("recovery");
+    let id = rt.active_doc();
+    let rel = rt.state.workspace.resolve("draft.md").unwrap();
+    rt.with_tx(|s, _| {
+        let recovery = &mut s.windows.get_mut(MAIN_WINDOW_KEY).unwrap().sub.recovery;
+        assert!(recovery.save_backup_now(&s.workspace, id));
+    });
+    let store = pica_workspace::RecoveryStore::new(dir.clone());
+    let latest = crate::persistence::RecoveryController::open(dir);
+    let report = store.scan_index().unwrap();
+    assert_eq!(report.drafts.len(), 2);
+    assert_eq!(latest.drafts_for_workspace(&root).len(), 1);
+    assert_eq!(
+        latest.draft_for(&root, "draft.md").unwrap().content,
+        "本次会话 base\n"
+    );
+    let recovery = &mut rt.main_win_mut().sub.recovery;
+    recovery.discard(&root, &rel);
+    assert_eq!(store.scan_index().unwrap().drafts.len(), 1);
+    assert_eq!(
+        recovery.draft_for(&root, "draft.md").unwrap().content,
+        "未保存的草稿 base\n"
+    );
+    assert!(!recovery.can_clean_media(&root));
+    let entry = recovery.draft_ref(&root, "draft.md").unwrap().clone();
+    assert!(recovery.discard_startup_draft(&entry));
+    recovery.forget_entry(&entry);
+    assert!(recovery.can_clean_media(&root));
+}
+
+#[test]
+fn recovery_discard_does_not_delete_a_newer_draft() {
+    let mut rt = crash_draft("base\n", false);
+    rt.click_frame("recovery-discard-0");
+    let store = pica_workspace::RecoveryStore::new(rt.root().parent().unwrap().join("recovery"));
+    let mut newer = store.scan().unwrap().drafts.remove(0);
+    newer.content.push_str("新版本");
+    store.save(&newer).unwrap();
+    rt.click_frame("recovery-discard-confirm");
+    assert_eq!(store.scan().unwrap().drafts, [newer]);
+    assert!(rt.has_key("crash-recovery-banner"));
+}

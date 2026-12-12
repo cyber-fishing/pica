@@ -233,3 +233,70 @@ fn restoration_refuses_a_disk_file_of_a_different_length_before_reading_it() {
         Err(RecoveryError::BaseChanged)
     ));
 }
+
+#[test]
+fn immutable_recovery_snapshot_survives_edits_and_streams_exact_json() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (mut ws, _) = dirty_draft(dir.path(), "a.md");
+    let id = ws.open_documents().next().expect("open").0;
+    let body = "一条\\路径 \"引号\" 🌊\t\r\n".repeat(8192);
+    replace(&mut ws, id, &body);
+    let snapshot = pica_workspace::RecoverySnapshot::capture(&ws, id, 77)
+        .expect("snapshot")
+        .expect("dirty");
+    let expected = RecoveryDraft::capture(&ws, id, 77)
+        .expect("draft")
+        .expect("dirty");
+    replace(&mut ws, id, "a subsequent edit");
+    let root = dir.path().join("drafts");
+    let path = RecoveryStore::new(root.clone())
+        .save_snapshot(&snapshot)
+        .expect("write");
+    let bytes = std::fs::read(&path).expect("read");
+    assert_eq!(serde_json::to_vec(&expected).expect("encode"), bytes);
+    let exact = RecoveryStore::new(root.clone()).with_limits(1, bytes.len());
+    exact.save_snapshot(&snapshot).expect("exact fit");
+    assert_eq!(
+        exact.load(ws.root(), &expected.path).expect("decode"),
+        expected
+    );
+    let short = RecoveryStore::new(root).with_limits(1, bytes.len() - 1);
+    assert!(matches!(
+        short.save_snapshot(&snapshot),
+        Err(RecoveryError::TooLarge { .. })
+    ));
+    assert_eq!(
+        std::fs::read(&path).expect("previous draft preserved"),
+        bytes
+    );
+}
+
+#[test]
+fn startup_index_keeps_independent_versions_and_rejects_replaced_files() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let (_ws, old) = dirty_draft(dir.path(), "中文.md");
+    let store = RecoveryStore::new(dir.path().join("drafts")).with_limits(2, 8192);
+    store.save(&old).expect("startup version");
+    let mut latest = old.clone();
+    latest.content = "修改后的笔记".to_owned();
+    latest.updated_at_ms += 1;
+    store.in_slot(1).save(&latest).expect("new version");
+    assert!(matches!(
+        store.in_slot(2).save(&latest),
+        Err(RecoveryError::TooMany { .. })
+    ));
+    let report = store.scan_index().expect("scan");
+    assert!(report.warnings.is_empty());
+    assert_eq!(report.drafts.len(), 2);
+    assert_eq!(report.drafts[1].bytes, latest.content.len());
+    assert_eq!(store.load_entry(&report.drafts[0]).expect("first"), old);
+    assert_eq!(store.load_entry(&report.drafts[1]).expect("second"), latest);
+    latest.content = "又一次新的更改".to_owned();
+    store.in_slot(1).save(&latest).expect("replacement");
+    assert!(store.load_entry(&report.drafts[1]).is_err());
+    store
+        .in_slot(1)
+        .discard(&old.workspace, &old.path)
+        .expect("clean");
+    assert_eq!(store.scan().expect("scan").drafts, [old]);
+}

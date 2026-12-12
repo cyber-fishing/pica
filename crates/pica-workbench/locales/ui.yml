@@ -1696,6 +1696,15 @@ disk:
     zh-CN: "实时文件监听已停止：%{reason}。窗口重新激活时仍会检查文件变化。"
 
 recovery:
+  changed:
+    en: "The draft changed or is unavailable. No content was replaced."
+    zh-CN: "草稿有更新或暂时无法读取，已保留现有内容。"
+  discarded:
+    en: "Draft discarded."
+    zh-CN: "已放弃草稿。"
+  failed:
+    en: "Recovery could not update the draft. Save the note manually. %{error}"
+    zh-CN: "无法更新恢复草稿，请手动保存笔记。%{error}"
   restored:
     en: "Draft restored. Save to update the file."
     zh-CN: "已恢复草稿，保存后才会更新文件。"

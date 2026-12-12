@@ -64,7 +64,7 @@ pub(crate) fn recovery_banner_view(
             })
             .unwrap_or_else(|| "—".to_owned());
         let meta = crate::i18n::tr_fmt!("recovery.draft_metadata",
-            updated => updated, bytes => crate::usage_stats::format_bytes(draft.content.len() as u64));
+            updated => updated, bytes => crate::usage_stats::format_bytes(draft.bytes as u64));
         let rel_cmp = rel.clone();
         let rel_res = rel.clone();
         let draft_dis = draft.path.clone();

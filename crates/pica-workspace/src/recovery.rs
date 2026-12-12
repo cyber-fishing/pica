@@ -1,12 +1,17 @@
 //! Versioned local crash drafts. Drafts are recovery input, never a second
 //! runtime source of truth, and restoring one never writes the document file.
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use pica_buffer::{BufferOffset, Revision, TextEdit, TextSource, Timestamp, Transaction};
+use pica_buffer::{BufferOffset, Revision, Rope, TextEdit, Timestamp, Transaction};
+
+mod index;
+mod write;
+pub use index::{RecoveryEntry, RecoveryIndex};
 use serde::{Deserialize, Serialize};
+pub use write::RecoverySnapshot;
 
 use crate::{DocumentId, WorkspaceError, WorkspacePath, WorkspaceSession};
 
@@ -73,7 +78,7 @@ impl RecoveryBase {
 /// One recoverable dirty document, encoded as exact UTF-8 Rope text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RecoveryDraft {
+pub struct RecoveryDraft<Content = String> {
     /// Recovery schema version.
     pub version: u32,
     /// Canonical workspace root when the draft was captured.
@@ -92,7 +97,7 @@ pub struct RecoveryDraft {
     /// Capture time in milliseconds since the Unix epoch.
     pub updated_at_ms: u64,
     /// Exact Rope body, including CRLF, CJK, emoji and all Markdown bytes.
-    pub content: String,
+    pub content: Content,
 }
 
 impl RecoveryDraft {
@@ -124,6 +129,15 @@ impl RecoveryDraft {
         id: DocumentId,
         updated_at_ms: u64,
     ) -> Result<Option<Self>, WorkspaceError> {
+        Self::capture_with(session, id, updated_at_ms, Rope::to_string)
+    }
+
+    fn capture_with<T>(
+        session: &WorkspaceSession,
+        id: DocumentId,
+        updated_at_ms: u64,
+        content: impl FnOnce(&Rope) -> T,
+    ) -> Result<Option<RecoveryDraft<T>>, WorkspaceError> {
         let open = session
             .registry
             .get(id)
@@ -131,8 +145,7 @@ impl RecoveryDraft {
         if !open.session.is_dirty() {
             return Ok(None);
         }
-        let text = open.session.text();
-        Ok(Some(Self {
+        Ok(Some(RecoveryDraft {
             version: RECOVERY_VERSION,
             workspace: session.root().to_path_buf(),
             path: open.path.clone(),
@@ -141,7 +154,7 @@ impl RecoveryDraft {
             revision: open.session.revision(),
             saved_revision: open.session.saved_revision(),
             updated_at_ms,
-            content: text.slice(BufferOffset::ZERO..text.end()).into_owned(),
+            content: content(open.session.text()),
         }))
     }
 }
@@ -214,6 +227,7 @@ pub enum RecoveryError {
 #[derive(Clone, Debug)]
 pub struct RecoveryStore {
     root: PathBuf,
+    slot: u32,
     max_drafts: usize,
     max_draft_bytes: usize,
 }
@@ -224,6 +238,7 @@ impl RecoveryStore {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            slot: 0,
             max_drafts: DEFAULT_MAX_DRAFTS,
             max_draft_bytes: DEFAULT_MAX_DRAFT_BYTES,
         }
@@ -244,28 +259,11 @@ impl RecoveryStore {
     /// Returns validation, bounds, or I/O errors. An existing valid draft is
     /// untouched when writing the replacement fails.
     pub fn save(&self, draft: &RecoveryDraft) -> Result<PathBuf, RecoveryError> {
-        validate(draft)?;
-        prepare_private_directory(&self.root)?;
-        if draft.content.len() > self.max_draft_bytes {
-            return Err(RecoveryError::TooLarge {
-                limit: self.max_draft_bytes,
-            });
-        }
-        let path = self.path_for(&draft.workspace, &draft.path);
-        if !path.exists() && self.is_full()? {
-            return Err(RecoveryError::TooMany {
-                limit: self.max_drafts,
-            });
-        }
-        let bytes =
-            serde_json::to_vec(draft).map_err(|error| RecoveryError::Corrupt(error.to_string()))?;
-        if bytes.len() > self.max_draft_bytes {
-            return Err(RecoveryError::TooLarge {
-                limit: self.max_draft_bytes,
-            });
-        }
-        write_private_atomic(&path, &bytes)?;
-        Ok(path)
+        self.save_content(
+            draft,
+            draft.content.len(),
+            draft.content.starts_with('\u{feff}'),
+        )
     }
 
     /// Whether the store already holds `max_drafts` draft files. Only names are
@@ -334,51 +332,11 @@ impl RecoveryStore {
         &self,
         cancel: &crate::ScanCancel,
     ) -> Result<RecoveryReport, RecoveryError> {
-        if cancel.is_cancelled() {
-            return Err(WorkspaceError::Cancelled.into());
-        }
-        prepare_private_directory(&self.root)?;
         let mut report = RecoveryReport::default();
-        let entries = std::fs::read_dir(&self.root).map_err(|source| RecoveryError::Io {
-            path: self.root.clone(),
-            source,
-        })?;
-        for entry in entries {
-            if cancel.is_cancelled() {
-                return Err(WorkspaceError::Cancelled.into());
-            }
-            let entry = entry.map_err(|source| RecoveryError::Io {
-                path: self.root.clone(),
-                source,
-            })?;
-            let path = entry.path();
-            if !is_draft_file(&path) {
-                continue;
-            }
-            match read_bounded(&path, self.max_draft_bytes)
-                .and_then(|bytes| {
-                    serde_json::from_slice::<RecoveryDraft>(&bytes)
-                        .map_err(|error| RecoveryError::Corrupt(error.to_string()))
-                })
-                .and_then(|draft| {
-                    validate(&draft)?;
-                    if self.path_for(&draft.workspace, &draft.path) != path {
-                        return Err(RecoveryError::Corrupt(
-                            "draft identity does not match its file name".to_owned(),
-                        ));
-                    }
-                    Ok(draft)
-                }) {
-                Ok(draft) => report.drafts.push(draft),
-                Err(error) => report.warnings.push(RecoveryWarning {
-                    path,
-                    reason: error.to_string(),
-                }),
-            }
-        }
+        report.warnings = self.scan_each(cancel, |draft, _, _| report.drafts.push(draft))?;
         report
             .drafts
-            .sort_by_key(|draft| (draft.updated_at_ms, draft.path.as_str().to_owned()));
+            .sort_by(|a, b| (a.updated_at_ms, &a.path).cmp(&(b.updated_at_ms, &b.path)));
         Ok(report)
     }
 
@@ -426,33 +384,18 @@ impl RecoveryStore {
             path: real.clone(),
             source,
         };
-        let on_disk = std::fs::metadata(&real).map_err(io)?.len();
-        if on_disk != draft.base.len {
-            return Err(RecoveryError::BaseChanged);
-        }
-        let mut bytes = Vec::new();
-        std::fs::File::open(&real)
-            .and_then(|file| {
-                file.take(draft.base.len.saturating_add(1))
-                    .read_to_end(&mut bytes)
-            })
-            .map_err(io)?;
-        if !draft.base.same_content(&bytes) {
+        let (file, metadata) = crate::disk::open_regular(&real, &real)?;
+        if metadata.len() != draft.base.len || !draft.base.matches_reader(file).map_err(io)? {
             return Err(RecoveryError::BaseChanged);
         }
         let id = session.open_document(&draft.path)?;
+        if !draft.matches_clean_document(session, id) {
+            return Err(RecoveryError::BaseChanged);
+        }
         let document = session
             .document_mut(id)
             .ok_or(WorkspaceError::UnknownDocument(id))?;
-        if document.metadata().has_bom != draft.has_bom {
-            return Err(RecoveryError::BaseChanged);
-        }
-        if document
-            .text()
-            .slice(BufferOffset::ZERO..document.text().end())
-            .into_owned()
-            == draft.content
-        {
+        if document.text() == draft.content.as_str() {
             return Ok(id);
         }
         let edit = TextEdit::replace(
@@ -482,7 +425,12 @@ impl RecoveryStore {
         let second = fnv64_with(0x84222325cbf29ce4, path.as_str().as_bytes());
         let second = fnv64_with(second, &[0]);
         let second = fnv64_with(second, workspace.to_string_lossy().as_bytes());
-        self.root.join(format!("{first:016x}{second:016x}.json"))
+        let stem = format!("{first:016x}{second:016x}");
+        if self.slot == 0 {
+            self.root.join(format!("{stem}.json"))
+        } else {
+            self.root.join(format!("{stem}.{}.json", self.slot))
+        }
     }
 }
 
@@ -500,11 +448,17 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, RecoveryError> {
     };
     let too_large = || RecoveryError::TooLarge { limit };
     let wide_limit = u64::try_from(limit).unwrap_or(u64::MAX);
+    let meta = std::fs::symlink_metadata(path).map_err(io)?;
+    if !meta.is_file() {
+        return Err(RecoveryError::Corrupt(
+            "expected a regular draft file".to_owned(),
+        ));
+    }
     let file = std::fs::File::open(path).map_err(io)?;
     if file.metadata().map_err(io)?.len() > wide_limit {
         return Err(too_large());
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(meta.len().min(wide_limit) as usize);
     file.take(wide_limit.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(io)?;
@@ -515,6 +469,13 @@ fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>, RecoveryError> {
 }
 
 fn validate(draft: &RecoveryDraft) -> Result<(), RecoveryError> {
+    validate_metadata(draft, draft.content.starts_with('\u{feff}'))
+}
+
+fn validate_metadata<T>(
+    draft: &RecoveryDraft<T>,
+    starts_with_bom: bool,
+) -> Result<(), RecoveryError> {
     if draft.version != RECOVERY_VERSION {
         return Err(RecoveryError::UnsupportedVersion(draft.version));
     }
@@ -533,7 +494,7 @@ fn validate(draft: &RecoveryDraft) -> Result<(), RecoveryError> {
             "document path must contain only normal relative components".to_owned(),
         ));
     }
-    if draft.has_bom && draft.content.starts_with('\u{feff}') {
+    if draft.has_bom && starts_with_bom {
         return Err(RecoveryError::Corrupt(
             "the Rope body must not duplicate its BOM".to_owned(),
         ));
@@ -561,37 +522,6 @@ fn prepare_private_directory(root: &Path) -> Result<(), RecoveryError> {
             },
         )?;
     }
-    Ok(())
-}
-
-fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<(), RecoveryError> {
-    let directory = path.parent().ok_or_else(|| {
-        RecoveryError::Corrupt("recovery file has no parent directory".to_owned())
-    })?;
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(".draft-").suffix(".tmp");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o600));
-    }
-    let mut temp = builder
-        .tempfile_in(directory)
-        .map_err(|source| RecoveryError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    temp.write_all(bytes)
-        .and_then(|()| temp.as_file().sync_all())
-        .map_err(|source| RecoveryError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    temp.persist(path).map_err(|error| RecoveryError::Io {
-        path: path.to_path_buf(),
-        source: error.error,
-    })?;
-    crate::atomic::sync_directory(directory);
     Ok(())
 }
 

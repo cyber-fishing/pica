@@ -977,7 +977,7 @@ pub(crate) struct WindowSubsystems {
     /// Active Save / Don't Save / Cancel modal prompt.
     pub(crate) unsaved_prompt: Option<UnsavedPrompt>,
     /// Active crash-recovery draft awaiting Discard confirmation.
-    pub(crate) discard_recovery_confirm: Option<WorkspacePath>,
+    pub(crate) discard_recovery_confirm: Option<pica_workspace::RecoveryEntry>,
     /// Documents whose top Disk Conflict banner was explicitly hidden by the user.
     pub(crate) hidden_conflict_docs: BTreeSet<DocumentId>,
     /// Last watcher degradation reason surfaced to Notification Center / Toast.

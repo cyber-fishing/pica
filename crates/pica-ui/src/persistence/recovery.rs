@@ -3,28 +3,27 @@
 use super::RECOVERY_DEBOUNCE;
 use crate::async_slot::TaskSlot;
 use pica_workspace::{
-    DocumentId, RecoveryDraft, RecoveryReport, RecoveryStore, WorkspacePath, WorkspaceSession,
+    DocumentId, RecoveryDraft, RecoveryEntry, RecoveryIndex, RecoverySnapshot, RecoveryStore,
+    WorkspacePath, WorkspaceSession,
 };
 use rune::Waker;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::time::Instant;
-
-enum RecoveryJob {
-    Save(RecoveryDraft),
-    Discard(PathBuf, WorkspacePath),
-}
+mod writer;
+use writer::{Job, Writer};
 
 /// Debounced crash-recovery draft controller backed by [`RecoveryStore`].
 pub(crate) struct RecoveryController {
     dir: Option<PathBuf>,
     store: Option<RecoveryStore>,
     pending: BTreeMap<DocumentId, Instant>,
-    startup_report: Option<RecoveryReport>,
+    startup_report: Option<RecoveryIndex>,
     async_io: bool,
-    worker: Option<mpsc::Sender<RecoveryJob>>,
-    scan_task: TaskSlot<Option<RecoveryReport>>,
+    worker: Writer,
+    live_slots: BTreeMap<(PathBuf, WorkspacePath), u32>,
+    last_failure: Option<String>,
+    scan_task: TaskSlot<Option<RecoveryIndex>>,
     scan_started: bool,
     scan_notified: bool,
 }
@@ -45,7 +44,9 @@ impl RecoveryController {
             pending: BTreeMap::new(),
             startup_report: None,
             async_io: false,
-            worker: None,
+            worker: Writer::default(),
+            live_slots: BTreeMap::new(),
+            last_failure: None,
             scan_task: TaskSlot::new(),
             scan_started: true,
             scan_notified: true,
@@ -57,14 +58,16 @@ impl RecoveryController {
     #[must_use]
     pub(crate) fn open(dir: PathBuf) -> Self {
         let store = RecoveryStore::new(dir.clone());
-        let report = store.scan().ok();
+        let report = store.scan_index().ok();
         Self {
             dir: Some(dir),
             store: Some(store),
             pending: BTreeMap::new(),
             startup_report: report,
             async_io: false,
-            worker: None,
+            worker: Writer::default(),
+            live_slots: BTreeMap::new(),
+            last_failure: None,
             scan_task: TaskSlot::new(),
             scan_started: true,
             scan_notified: false,
@@ -75,7 +78,7 @@ impl RecoveryController {
     ///
     /// Call [`Self::start_async_scan`] once the Rune [`Waker`] is installed and drain
     /// results from [`Self::poll_scan`]. Subsequent draft saves and discards run in
-    /// strict FIFO order on a dedicated serial background worker thread.
+    /// order on a serial worker, coalescing superseded edits.
     #[must_use]
     pub(crate) fn open_deferred(dir: PathBuf) -> Self {
         let store = RecoveryStore::new(dir.clone());
@@ -85,7 +88,9 @@ impl RecoveryController {
             pending: BTreeMap::new(),
             startup_report: None,
             async_io: true,
-            worker: None,
+            worker: Writer::default(),
+            live_slots: BTreeMap::new(),
+            last_failure: None,
             scan_task: TaskSlot::new(),
             scan_started: false,
             scan_notified: false,
@@ -101,9 +106,10 @@ impl RecoveryController {
         let Some(dir) = self.dir.clone() else {
             return;
         };
+        self.worker.install_waker(waker.clone());
         self.scan_task.install_waker(waker);
         self.scan_task.spawn("pica-recovery-scan", move || {
-            RecoveryStore::new(dir).scan().ok()
+            RecoveryStore::new(dir).scan_index().ok()
         });
     }
 
@@ -127,38 +133,40 @@ impl RecoveryController {
         true
     }
 
-    fn enqueue_job(&mut self, job: RecoveryJob) {
-        let Some(dir) = self.dir.clone() else {
-            return;
-        };
-        if self.worker.is_none() {
-            let (tx, rx) = mpsc::channel::<RecoveryJob>();
-            let _ = rune::task::spawn("pica-recovery-io", move || {
-                let store = RecoveryStore::new(dir);
-                while let Ok(item) = rx.recv() {
-                    match item {
-                        RecoveryJob::Save(draft) => {
-                            let _ = store.save(&draft);
-                        }
-                        RecoveryJob::Discard(root, path) => {
-                            let _ = store.discard(&root, &path);
-                        }
-                    }
-                }
-            });
-            self.worker = Some(tx);
-        }
-        if let Some(tx) = &self.worker {
-            let _ = tx.send(job);
-        }
+    /// A completed empty scan is distinct from a failed or unfinished scan.
+    #[must_use]
+    pub(crate) fn startup_report(&self) -> Option<&RecoveryIndex> {
+        self.startup_report.as_ref()
     }
 
-    /// Returns any non-empty startup recovery report awaiting user review.
-    #[must_use]
-    pub(crate) fn startup_report(&self) -> Option<&RecoveryReport> {
-        self.startup_report
-            .as_ref()
-            .filter(|report| !report.drafts.is_empty())
+    pub(crate) fn take_failure(&mut self) -> Option<String> {
+        while let Some(error) = self.worker.take_error() {
+            if self.last_failure.as_ref() != Some(&error) {
+                self.last_failure = Some(error.clone());
+                return Some(error);
+            }
+        }
+        None
+    }
+
+    fn slot_for(&mut self, root: &Path, path: &WorkspacePath) -> Option<(RecoveryStore, u32)> {
+        let store = self.store.as_ref()?;
+        let report = self.startup_report.as_ref()?;
+        let slot = *self
+            .live_slots
+            .entry((root.to_owned(), path.clone()))
+            .or_insert_with(|| {
+                let mut slot = 0;
+                while report
+                    .drafts
+                    .iter()
+                    .any(|e| e.slot == slot && e.workspace == root && e.path == *path)
+                {
+                    slot += 1;
+                }
+                slot
+            });
+        Some((store.in_slot(slot), slot))
     }
 
     /// Schedules a debounced recovery snapshot after an edit.
@@ -184,7 +192,7 @@ impl RecoveryController {
 
     /// Flushes due recovery snapshots onto background workers without blocking the UI thread.
     pub(crate) fn flush_due(&mut self, workspace: &WorkspaceSession, now: Instant) -> usize {
-        if self.store.is_none() || self.dir.is_none() {
+        if self.store.is_none() || self.startup_report.is_none() {
             return 0;
         }
         let due: Vec<DocumentId> = self
@@ -202,24 +210,13 @@ impl RecoveryController {
                 continue;
             };
             if !doc.is_dirty() {
-                if self.async_io {
-                    self.enqueue_job(RecoveryJob::Discard(workspace.root().to_path_buf(), rel));
-                } else if let Some(store) = &self.store {
-                    let _ = store.discard(workspace.root(), &rel);
-                }
+                self.discard(workspace.root(), &rel);
                 continue;
             }
-            let updated_at_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-            if let Ok(Some(draft)) = RecoveryDraft::capture(workspace, id, updated_at_ms) {
-                if self.async_io {
-                    self.enqueue_job(RecoveryJob::Save(draft));
-                } else if let Some(root) = self.dir.clone() {
-                    let _ = rune::task::spawn("pica-recovery-write", move || {
-                        let _ = RecoveryStore::new(root).save(&draft);
-                    });
-                }
+            if let Ok(Some(snapshot)) = RecoverySnapshot::capture(workspace, id, updated_at_ms())
+                && let Some((store, slot)) = self.slot_for(workspace.root(), &rel)
+            {
+                self.worker.submit(store, slot, Job::Save(snapshot));
                 flushed += 1;
             }
         }
@@ -235,30 +232,45 @@ impl RecoveryController {
             })
     }
 
-    /// Borrow draft metadata when rendering the recovery list.
+    /// Present the newest draft of each note. Older independent versions
+    /// become visible when the current one has been resolved.
     #[must_use]
-    pub(crate) fn drafts_for_workspace(&self, workspace_root: &Path) -> Vec<&RecoveryDraft> {
+    pub(crate) fn drafts_for_workspace(&self, workspace_root: &Path) -> Vec<&RecoveryEntry> {
         let Some(report) = self.startup_report() else {
             return Vec::new();
         };
-        report
+        let mut seen = std::collections::HashSet::new();
+        let mut entries = report
             .drafts
             .iter()
-            .filter(|d| d.workspace == workspace_root)
-            .collect()
+            .rev()
+            .filter(|d| d.workspace == workspace_root && seen.insert(&d.path))
+            .collect::<Vec<_>>();
+        entries.reverse();
+        entries
     }
 
-    /// Looks up one startup recovery draft by workspace root and relative path.
-    #[must_use]
-    pub(crate) fn draft_for(&self, workspace_root: &Path, path: &str) -> Option<RecoveryDraft> {
-        self.draft_ref(workspace_root, path).cloned()
+    pub(crate) fn draft_for(&self, root: &Path, path: &str) -> Option<RecoveryDraft> {
+        self.store
+            .as_ref()?
+            .load_entry(self.draft_ref(root, path)?)
+            .ok()
     }
 
-    pub(crate) fn draft_ref(&self, workspace_root: &Path, path: &str) -> Option<&RecoveryDraft> {
+    pub(crate) fn draft_ref(&self, root: &Path, path: &str) -> Option<&RecoveryEntry> {
         self.startup_report()?
             .drafts
             .iter()
-            .find(|d| d.workspace == workspace_root && d.path.as_str() == path)
+            .rev()
+            .find(|d| d.workspace == root && d.path.as_str() == path)
+    }
+
+    pub(crate) fn draft_source(
+        &self,
+        root: &Path,
+        path: &str,
+    ) -> Option<(RecoveryStore, RecoveryEntry)> {
+        Some((self.store.clone()?, self.draft_ref(root, path)?.clone()))
     }
 
     /// Captures and writes an immediate recovery backup of `document` (used before
@@ -272,42 +284,67 @@ impl RecoveryController {
         // subsequent clean-buffer poll never discards the conflict backup we
         // are deliberately preserving here.
         self.pending.remove(&document);
-        let Some(store) = &self.store else {
+        let Ok(Some(snapshot)) = RecoverySnapshot::capture(workspace, document, updated_at_ms())
+        else {
             return false;
         };
-        let updated_at_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        matches!(
-            RecoveryDraft::capture(workspace, document, updated_at_ms),
-            Ok(Some(draft)) if store.save(&draft).is_ok()
-        )
+        let Some((store, slot)) = self.slot_for(workspace.root(), snapshot.identity().1) else {
+            return false;
+        };
+        self.worker
+            .write_now(&store, slot, Job::Save(snapshot))
+            .is_ok()
     }
 
-    /// Discards the recovery draft for `path` after a clean save or user discard.
-    pub(crate) fn discard(&mut self, workspace_root: &Path, path: &WorkspacePath) {
-        if let Some(report) = &mut self.startup_report {
-            report
-                .drafts
-                .retain(|draft| draft.workspace != workspace_root || draft.path != *path);
-        }
+    /// Clean only the version produced by this session, never a startup draft
+    /// the user has not resolved yet.
+    pub(crate) fn discard(&mut self, root: &Path, path: &WorkspacePath) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let Some(slot) = self.live_slots.remove(&(root.to_owned(), path.clone())) else {
+            return;
+        };
+        let store = store.in_slot(slot);
+        let job = Job::Discard(root.to_owned(), path.clone());
         if self.async_io {
-            self.enqueue_job(RecoveryJob::Discard(
-                workspace_root.to_path_buf(),
-                path.clone(),
-            ));
-        } else if let Some(store) = &self.store {
-            let _ = store.discard(workspace_root, path);
+            self.worker.submit(store, slot, job);
+        } else {
+            let _ = self.worker.write_now(&store, slot, job);
         }
     }
 
-    /// Removes `path` from the active startup banner without deleting on-disk storage
-    /// (used right after restoring into a dirty buffer; saved/discarded later).
-    pub(crate) fn dismiss_startup_draft(&mut self, workspace_root: &Path, path: &str) {
-        if let Some(report) = &mut self.startup_report {
-            report
-                .drafts
-                .retain(|draft| draft.workspace != workspace_root || draft.path.as_str() != path);
+    /// Delete only the startup version the confirmation dialog referred to.
+    pub(crate) fn discard_startup_draft(&mut self, entry: &RecoveryEntry) -> bool {
+        let Some(store) = self.store.as_ref() else {
+            return false;
+        };
+        self.draft_ref(&entry.workspace, entry.path.as_str()) == Some(entry)
+            && store.load_entry(entry).is_ok()
+            && store
+                .in_slot(entry.slot)
+                .discard(&entry.workspace, &entry.path)
+                .is_ok()
+    }
+
+    pub(crate) fn forget_entry(&mut self, entry: &RecoveryEntry) {
+        if let Some(report) = self.startup_report.as_mut() {
+            report.drafts.retain(|d| d != entry);
         }
     }
+
+    /// Keep the restored snapshot until the document is saved or discarded.
+    pub(crate) fn dismiss_startup_draft(&mut self, root: &Path, path: &str) {
+        if let Some(entry) = self.draft_ref(root, path).cloned() {
+            self.forget_entry(&entry);
+            self.live_slots
+                .insert((entry.workspace, entry.path), entry.slot);
+        }
+    }
+}
+
+fn updated_at_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }

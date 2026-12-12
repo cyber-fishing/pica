@@ -538,7 +538,7 @@ pub(crate) fn mount_overlays(
 
     // 10c. Discard Recovery Draft, Unsaved Changes & Plugin Permission Approval (`DecisionCard`)
     if let Some(draft) = window.sub.discard_recovery_confirm.as_ref() {
-        mount_discard_recovery_dialog(draft, &wk, theme, overlays);
+        mount_discard_recovery_dialog(&draft.path, &wk, theme, overlays);
     }
     if let Some(prompt) = window.sub.unsaved_prompt.clone() {
         mount_unsaved_prompt_dialog(state, &prompt, &wk, theme, overlays);

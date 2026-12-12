@@ -100,8 +100,8 @@ pub use media_files::MediaFiles;
 pub use path::{WorkspacePath, markdown_name_parts};
 pub use publish_state::{MAX_PUBLISH_STATE_BYTES, PUBLISH_STATE_DIR, PUBLISH_STATE_FILE};
 pub use recovery::{
-    RECOVERY_VERSION, RecoveryBase, RecoveryDraft, RecoveryError, RecoveryReport, RecoveryStore,
-    RecoveryWarning,
+    RECOVERY_VERSION, RecoveryBase, RecoveryDraft, RecoveryEntry, RecoveryError, RecoveryIndex,
+    RecoveryReport, RecoverySnapshot, RecoveryStore, RecoveryWarning,
 };
 pub use rename::{ReferenceResult, ReferenceUpdate, RenameReferences, RenameReport};
 pub use resource::{

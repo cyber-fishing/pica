@@ -2,14 +2,17 @@
 //! bytes is the version the user actually saw, even if disk changes again.
 
 use pica_buffer::Rope;
-use pica_workspace::{FileLister, RecoveryBase, RecoveryDraft, ScanCancel, WorkspacePath};
+use pica_workspace::{
+    FileLister, RecoveryBase, RecoveryEntry, RecoveryStore, ScanCancel, WorkspacePath,
+};
 
 use super::PAGE_CHAR_LIMIT;
 
 pub(crate) enum Snapshot {
     Editor(Rope),
     Recovery {
-        draft: RecoveryDraft,
+        store: RecoveryStore,
+        draft: RecoveryEntry,
         dirty: Option<Rope>,
     },
 }
@@ -30,13 +33,14 @@ impl Loaded {
         cancel: &ScanCancel,
     ) -> Option<Self> {
         if let Snapshot::Recovery {
+            store,
             draft,
             dirty: Some(current),
         } = snapshot
         {
             return Some(Self::new(
                 current.to_string(),
-                draft.content,
+                store.load_entry(&draft).ok()?.content,
                 None,
                 Some("comparison.unsaved"),
             ));
@@ -51,7 +55,8 @@ impl Loaded {
         }
         let (mine, blocked) = match snapshot {
             Snapshot::Editor(text) => (text.to_string(), None),
-            Snapshot::Recovery { draft, .. } => {
+            Snapshot::Recovery { store, draft, .. } => {
+                let draft = store.load_entry(&draft).ok()?;
                 let changed = base.len != draft.base.len || base.checksum != draft.base.checksum;
                 (
                     draft.content,

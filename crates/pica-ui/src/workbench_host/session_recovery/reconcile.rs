@@ -142,9 +142,11 @@ pub(crate) fn hide_conflict_banner(
 
 /// Opens the read-only paged diff modal comparing a startup crash-recovery draft against disk.
 pub(crate) fn compare_recovery_draft(state: &mut WorkbenchState, window_key: &str, rel_path: &str) {
-    let Some(draft) = state
+    let Some((store, draft)) = state
         .with_window(window_key, |w| {
-            w.sub.recovery.draft_for(state.workspace.root(), rel_path)
+            w.sub
+                .recovery
+                .draft_source(state.workspace.root(), rel_path)
         })
         .flatten()
     else {
@@ -164,7 +166,11 @@ pub(crate) fn compare_recovery_draft(state: &mut WorkbenchState, window_key: &st
             },
             draft.path.clone(),
             ctx.workspace.file_lister(),
-            crate::comparison::Snapshot::Recovery { draft, dirty },
+            crate::comparison::Snapshot::Recovery {
+                store,
+                draft,
+                dirty,
+            },
         );
     });
 }
@@ -221,15 +227,16 @@ fn apply_attached_draft(state: &mut WorkbenchState, window_key: &str, rel_path: 
     let Some(draft) = window
         .sub
         .recovery
-        .draft_ref(state.workspace.root(), rel_path)
+        .draft_for(state.workspace.root(), rel_path)
     else {
+        state.toast_error(window_key, crate::i18n::tr("recovery.changed"), tx);
         return;
     };
     if !draft.matches_clean_document(&state.workspace, doc_id) {
         compare_recovery_draft(state, window_key, rel_path);
         return;
     }
-    let content = draft.content.clone();
+    let content = draft.content;
     let applied = state.route(window_key, |w| {
         let pane_id = w.window.active_pane_id(doc_id);
         let Some(doc) = w.workspace.document_mut(doc_id) else {
@@ -280,7 +287,14 @@ pub(crate) fn request_discard_recovery_draft(
     window_key: &str,
     draft: WorkspacePath,
 ) {
-    state.with_window_mut(window_key, |w| w.sub.discard_recovery_confirm = Some(draft));
+    state.with_window_ctx(window_key, |ctx| {
+        ctx.window.sub.discard_recovery_confirm = ctx
+            .window
+            .sub
+            .recovery
+            .draft_ref(ctx.workspace.root(), draft.as_str())
+            .cloned();
+    });
 }
 
 /// Permanently deletes the confirmed startup recovery draft.
@@ -293,10 +307,18 @@ pub(crate) fn confirm_discard_recovery_draft(
         .with_window_mut(window_key, |w| w.sub.discard_recovery_confirm.take())
         .flatten();
     if let Some(draft) = draft {
-        let root = state.workspace.root().to_path_buf();
-        for window in state.windows.values_mut() {
-            window.sub.recovery.discard(&root, &draft);
+        if draft.workspace != state.workspace.root()
+            || !state
+                .windows
+                .get_mut(window_key)
+                .is_some_and(|w| w.sub.recovery.discard_startup_draft(&draft))
+        {
+            state.toast_error(window_key, crate::i18n::tr("recovery.changed"), tx);
+            return;
         }
-        state.toast_info(window_key, crate::i18n::tr("shell.discard"), tx);
+        for window in state.windows.values_mut() {
+            window.sub.recovery.forget_entry(&draft);
+        }
+        state.toast_info(window_key, crate::i18n::tr("recovery.discarded"), tx);
     }
 }
