@@ -18,8 +18,7 @@ use pica_workspace::{
     AnchorMatch, BlockPresentation, CellMerge, CommentStatus, CommentThread, DocumentId,
     DocumentPresentationRecord, FoldBlockKind, NewCommentInput, NewReplyInput, PresentationIndex,
     PruneStalePresentationReport, ResolvedCommentThread, ResolvedDocumentPresentation,
-    SidecarError, SidecarStore, SidecarWorkspaceMode, TablePresentation, relocate_selector,
-    sha1_hex,
+    SidecarError, SidecarStore, SidecarWorkspaceMode, TablePresentation, sha1_hex,
 };
 use rune::Waker;
 
@@ -121,12 +120,7 @@ impl ActiveDocSidecar {
     fn refresh(&mut self, doc: &DocumentSession) {
         self.index.update(doc.syntax(), &doc.text().reader());
         self.resolved.presentation = self.index.resolve(&self.raw_presentation);
-        if !self.resolved.comments.is_empty() {
-            let text = doc.text().to_string();
-            for item in &mut self.resolved.comments {
-                item.anchor = relocate_selector(&text, &item.thread.selector);
-            }
-        }
+        ResolvedCommentThread::relocate_all(&mut self.resolved.comments, doc.text());
         (self.tables_sig, self.blocks_sig, self.comments_sig) =
             hash_sidecar_sigs(&self.resolved.presentation, &self.resolved.comments);
         self.revision = doc.revision();

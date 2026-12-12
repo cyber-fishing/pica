@@ -1,13 +1,16 @@
 //! Deterministic 3-tier W3C `TextQuoteSelector` anchor relocation algorithm:
 //! 1. Exact match (disambiguated by `prefix` / `suffix` when repeated);
 //! 2. Context-assisted fuzzy relocation (prefix/suffix bracketing, single-anchor
-//!    refinement, or bounded seed-guided similarity search via `similar`);
+//!    refinement, or bounded seed-guided character similarity search);
 //! 3. [`AnchorMatch::Orphaned`] fallback preserving thread data safely.
 
 use std::collections::HashSet;
 use std::ops::Range;
 
-use similar::TextDiff;
+use pica_buffer::{BufferOffset, Rope, TextSource};
+mod similarity;
+use crate::sidecar::ResolvedCommentThread;
+use similarity::{QuoteContext, QuotePattern};
 
 use crate::sidecar::comments::{AnchorMatch, SELECTOR_CONTEXT_CHARS, TextQuoteSelector};
 
@@ -17,7 +20,7 @@ const MIN_FUZZY_SCORE: f32 = 0.58;
 const MIN_UNBRACKETED_EXACT_SIM: f32 = 0.60;
 /// Minimum quote similarity required when both prefix and suffix bracket the edit.
 const MIN_BRACKETED_EXACT_SIM: f32 = 0.45;
-/// Maximum character count for fine-grained character diffing before line fallback.
+/// Largest quote for which we refine every possible end of a candidate span.
 const MAX_CHAR_DIFF_LEN: usize = 512;
 /// Cap on seed candidate positions evaluated during unanchored fuzzy search.
 const MAX_SEED_CANDIDATES: usize = 64;
@@ -32,34 +35,135 @@ pub fn relocate_selector(doc_text: &str, selector: &TextQuoteSelector) -> Anchor
         return AnchorMatch::Orphaned;
     }
 
-    // Tier 1: Exact match (disambiguated by prefix/suffix when repeated).
-    let exact_hits: Vec<Range<usize>> = doc_text
-        .match_indices(&selector.exact)
-        .map(|(start, matched)| start..start + matched.len())
-        .collect();
-    if let [single] = exact_hits.as_slice() {
-        return AnchorMatch::Exact {
-            range: single.clone(),
-        };
+    if let Some(range) = contextual_match(doc_text, selector) {
+        return AnchorMatch::Exact { range };
     }
-    if !exact_hits.is_empty() {
-        let mut best_range: Option<Range<usize>> = None;
-        let mut best_score = -1.0_f32;
-        for range in exact_hits {
-            let score = context_match_score(doc_text, &range, &selector.prefix, &selector.suffix);
-            if score > best_score {
-                best_score = score;
-                best_range = Some(range);
+    relocate_after_context_miss(doc_text, selector)
+}
+
+/// Searching for the entire quote with both flanks at once also handles
+/// overlapping matches. A perfect score can never be beaten by another hit.
+fn contextual_match(
+    source: &(impl TextSource + ?Sized),
+    selector: &TextQuoteSelector,
+) -> Option<Range<usize>> {
+    let TextQuoteSelector {
+        prefix,
+        exact,
+        suffix,
+        ..
+    } = selector;
+    let size = prefix
+        .len()
+        .checked_add(exact.len())?
+        .checked_add(suffix.len())?;
+    if exact.is_empty() || size > source.len() {
+        return None;
+    }
+    if prefix.is_empty() && suffix.is_empty() {
+        let start = source.find_literal(exact)?.get();
+        return Some(start..start + exact.len());
+    }
+    // Keep scratch space bounded for whole-chapter selections. A large
+    // quote can still match via the regular exact search below.
+    if size > 64 * 1024 {
+        return None;
+    }
+    let mut pattern = String::with_capacity(size);
+    pattern.push_str(prefix);
+    pattern.push_str(exact);
+    pattern.push_str(suffix);
+    let start = source.find_literal(&pattern)?.get() + prefix.len();
+    Some(start..start + exact.len())
+}
+
+/// An unchanged quote can usually be checked against just a few neighbouring
+/// rope chunks. Always verify both flanks before reusing an old position.
+fn still_matches(text: &Rope, selector: &TextQuoteSelector, at: usize) -> bool {
+    if selector.exact.is_empty() {
+        return false;
+    }
+    let Some(mut pos) = at.checked_sub(selector.prefix.len()) else {
+        return false;
+    };
+    for part in [&selector.prefix, &selector.exact, &selector.suffix] {
+        let Some(end) = pos.checked_add(part.len()) else {
+            return false;
+        };
+        let range = BufferOffset::new(pos)..BufferOffset::new(end);
+        if text.check_range(&range).is_err() {
+            return false;
+        }
+        let mut rest = part.as_str();
+        for chunk in text.chunks_in_range(range) {
+            let Some(tail) = rest.strip_prefix(chunk) else {
+                return false;
+            };
+            rest = tail;
+        }
+        if !rest.is_empty() {
+            return false;
+        }
+        pos = end;
+    }
+    true
+}
+
+impl ResolvedCommentThread {
+    /// Refreshes anchors after an edit. Once positions and complete context
+    /// have been tried directly on the rope, only a changed quote or context
+    /// requires a flat snapshot, shared across the remaining slow searches.
+    pub fn relocate_all(threads: &mut [Self], text: &Rope) {
+        let mut snapshot = None;
+        for item in threads {
+            let selector = &item.thread.selector;
+            if let AnchorMatch::Exact { range } = &item.anchor
+                && range.len() == selector.exact.len()
+                && still_matches(text, selector, range.start)
+            {
+                continue;
+            }
+            item.anchor = if text.is_empty() || selector.exact.is_empty() {
+                AnchorMatch::Orphaned
+            } else if let Some(range) = contextual_match(text, selector) {
+                AnchorMatch::Exact { range }
+            } else {
+                let doc = snapshot.get_or_insert_with(|| text.to_string());
+                relocate_after_context_miss(doc, selector)
+            };
+        }
+    }
+}
+
+fn relocate_after_context_miss(doc_text: &str, selector: &TextQuoteSelector) -> AnchorMatch {
+    let mut hits = doc_text
+        .match_indices(&selector.exact)
+        .map(|(at, matched)| at..at + matched.len())
+        .peekable();
+    if let Some(mut best) = hits.next() {
+        if hits.peek().is_some() {
+            let context = QuoteContext::new(selector);
+            let mut best_score = context.score(doc_text, &best);
+            for range in hits {
+                let score = context.score(doc_text, &range);
+                if score > best_score {
+                    best_score = score;
+                    best = range;
+                    if score >= 1.0 {
+                        break;
+                    }
+                }
             }
         }
-        if let Some(range) = best_range {
-            return AnchorMatch::Exact { range };
-        }
+        return AnchorMatch::Exact { range: best };
     }
 
     // Tier 2: Context-assisted fuzzy relocation.
     if let Some((range, score)) = fuzzy_relocate(doc_text, selector) {
-        return AnchorMatch::Fuzzy { range, score };
+        return AnchorMatch::Fuzzy {
+            range,
+            score: score.min(0.999),
+        };
     }
 
     // Tier 3: Orphaned fallback.
@@ -69,103 +173,153 @@ pub fn relocate_selector(doc_text: &str, selector: &TextQuoteSelector) -> Anchor
 fn fuzzy_relocate(doc_text: &str, selector: &TextQuoteSelector) -> Option<(Range<usize>, f32)> {
     let exact = &selector.exact;
     let exact_chars = exact.chars().count();
-    let max_span_bytes = exact.len().saturating_mul(3).max(exact.len() + 128);
-
-    let mut best: Option<(Range<usize>, f32)> = None;
-
-    // 2a. Prefix + suffix anchor bracketing.
+    let mut search = Search {
+        text: doc_text,
+        context: (!selector.prefix.is_empty() || !selector.suffix.is_empty())
+            .then(|| QuoteContext::new(selector)),
+        best: None,
+    };
     let prefix_ends = find_prefix_anchor_ends(doc_text, &selector.prefix);
     let suffix_starts = find_suffix_anchor_starts(doc_text, &selector.suffix);
-    if !prefix_ends.is_empty() && !suffix_starts.is_empty() {
-        for &p_end in &prefix_ends {
-            for &s_start in &suffix_starts {
-                if s_start > p_end
-                    && s_start - p_end <= max_span_bytes
-                    && let Some(candidate) = doc_text.get(p_end..s_start)
-                {
-                    let sim = text_similarity(exact, candidate);
-                    consider_fuzzy_candidate(
-                        doc_text,
-                        selector,
-                        p_end..s_start,
-                        sim,
-                        true,
-                        &mut best,
-                    );
-                }
+    if exact_chars > MAX_CHAR_DIFF_LEN {
+        search.long_quote(selector, exact_chars, prefix_ends, suffix_starts);
+        return search.best;
+    }
+
+    // 2a. Prefix + suffix anchor bracketing.
+    let pattern = QuotePattern::new(exact.chars());
+    let max_span_bytes = (exact.len() * 3).max(exact.len() + 128);
+    for &p_end in &prefix_ends {
+        for &s_start in &suffix_starts {
+            if s_start > p_end && s_start - p_end <= max_span_bytes {
+                let sim = pattern.score(doc_text[p_end..s_start].chars());
+                search.consider(p_end..s_start, sim, true);
             }
         }
     }
 
-    // 2b. Single-anchor local refinement (prefix-only or suffix-only).
-    for &p_end in prefix_ends.iter().take(16) {
-        if let Some((range, sim)) = best_span_from_prefix(doc_text, p_end, exact, exact_chars) {
-            consider_fuzzy_candidate(doc_text, selector, range, sim, false, &mut best);
+    // 2b. Single-anchor refinement. The reversed pattern lets us score
+    // every possible start before a suffix with one backwards pass.
+    for &start in prefix_ends.iter().take(16) {
+        if let Some((bytes, sim)) = best_length(doc_text[start..].chars(), &pattern, false) {
+            search.consider(start..start + bytes, sim, false);
         }
     }
-    for &s_start in suffix_starts.iter().take(16) {
-        if let Some((range, sim)) = best_span_before_suffix(doc_text, s_start, exact, exact_chars) {
-            consider_fuzzy_candidate(doc_text, selector, range, sim, false, &mut best);
+    if !suffix_starts.is_empty() {
+        let reversed = QuotePattern::new(exact.chars().rev());
+        for &end in suffix_starts.iter().take(16) {
+            if let Some((bytes, sim)) = best_length(doc_text[..end].chars().rev(), &reversed, true)
+            {
+                search.consider(end - bytes..end, sim, false);
+            }
         }
     }
 
     // 2c. Seed-guided bounded search when surrounding context also changed.
-    if best.is_none() {
+    if search.best.is_none() {
         for approx_start in collect_seed_positions(doc_text, exact, exact_chars) {
-            if let Some((range, sim)) =
-                refine_around_position(doc_text, approx_start, exact, exact_chars)
-            {
-                consider_fuzzy_candidate(doc_text, selector, range, sim, false, &mut best);
+            if let Some((range, sim)) = refine_around_position(doc_text, approx_start, &pattern) {
+                search.consider(range, sim, false);
             }
         }
     }
-
-    best
+    search.best
 }
 
-fn consider_fuzzy_candidate(
-    doc_text: &str,
-    selector: &TextQuoteSelector,
-    range: Range<usize>,
-    exact_sim: f32,
-    bracketed: bool,
-    best: &mut Option<(Range<usize>, f32)>,
-) {
-    if range.is_empty()
-        || range.end > doc_text.len()
-        || !doc_text.is_char_boundary(range.start)
-        || !doc_text.is_char_boundary(range.end)
-    {
-        return;
-    }
-    let min_exact = if bracketed {
-        MIN_BRACKETED_EXACT_SIM
-    } else {
-        MIN_UNBRACKETED_EXACT_SIM
-    };
-    if exact_sim < min_exact {
-        return;
-    }
-    let combined = combined_fuzzy_score(
-        doc_text,
-        &range,
-        exact_sim,
-        &selector.prefix,
-        &selector.suffix,
-    );
-    if combined < MIN_FUZZY_SCORE {
-        return;
-    }
-    let replace = match best {
-        None => true,
-        Some((best_range, best_score)) => {
-            combined > *best_score + f32::EPSILON
-                || ((combined - *best_score).abs() <= f32::EPSILON
-                    && (range.start, range.end) < (best_range.start, best_range.end))
+struct Search<'a> {
+    text: &'a str,
+    context: Option<QuoteContext>,
+    best: Option<(Range<usize>, f32)>,
+}
+
+impl Search<'_> {
+    fn consider(&mut self, range: Range<usize>, exact_sim: f32, bracketed: bool) {
+        let min_exact = if bracketed {
+            MIN_BRACKETED_EXACT_SIM
+        } else {
+            MIN_UNBRACKETED_EXACT_SIM
+        };
+        if range.is_empty() || exact_sim < min_exact {
+            return;
         }
-    };
-    if replace {
-        *best = Some((range, combined.min(0.999)));
+        let combined = self.context.as_ref().map_or(exact_sim, |context| {
+            0.75 * exact_sim + 0.25 * context.score(self.text, &range)
+        });
+        if combined < MIN_FUZZY_SCORE {
+            return;
+        }
+        if self.best.as_ref().is_none_or(|(prev, score)| {
+            combined > *score + f32::EPSILON
+                || ((combined - *score).abs() <= f32::EPSILON
+                    && (range.start, range.end) < (prev.start, prev.end))
+        }) {
+            self.best = Some((range, combined));
+        }
+    }
+
+    // Never build a byte offset for every character in a chapter and
+    // compare all possible spans. Use the surrounding anchors and the
+    // two ends of the quote, then check a bounded number of close spans.
+    // Matching the common prefix and non-overlapping suffix gives a
+    // conservative lower bound on similarity after an interior edit.
+    fn long_quote(
+        &mut self,
+        selector: &TextQuoteSelector,
+        len: usize,
+        mut starts: Vec<usize>,
+        mut ends: Vec<usize>,
+    ) {
+        let exact = &selector.exact;
+        if selector.prefix.is_empty() {
+            starts.push(0);
+        }
+        if selector.suffix.is_empty() {
+            ends.push(self.text.len());
+        }
+        let strong_starts = starts.len();
+        let strong_ends = ends.len();
+        let head = cap_suffix_chars(exact, SELECTOR_CONTEXT_CHARS);
+        let tail = cap_prefix_chars(exact, SELECTOR_CONTEXT_CHARS);
+        starts.extend(self.text.match_indices(&head).take(16).map(|(i, _)| i));
+        ends.extend(
+            self.text
+                .rmatch_indices(&tail)
+                .take(16)
+                .map(|(i, s)| i + s.len()),
+        );
+        let mut spans = Vec::new();
+        for (i, start) in starts.into_iter().enumerate() {
+            for (j, &end) in ends.iter().enumerate() {
+                if end > start && end - start <= exact.len().saturating_mul(3) {
+                    let weak = usize::from(i >= strong_starts) + usize::from(j >= strong_ends);
+                    spans.push((weak, exact.len().abs_diff(end - start), start, end));
+                }
+            }
+        }
+        spans.sort_unstable();
+        let mut seen = HashSet::new();
+        for (_, _, start, end) in spans
+            .into_iter()
+            .filter(|&(_, _, s, e)| seen.insert((s, e)))
+            .take(8)
+        {
+            let candidate = &self.text[start..end];
+            let n = candidate.chars().count();
+            let head = exact
+                .chars()
+                .zip(candidate.chars())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let tail = exact
+                .chars()
+                .rev()
+                .zip(candidate.chars().rev())
+                .take(len.min(n) - head)
+                .take_while(|(a, b)| a == b)
+                .count();
+            let sim = 2.0 * (head + tail) as f32 / (len + n) as f32;
+            self.consider(start..end, sim, false);
+        }
     }
 }
 
@@ -205,55 +359,19 @@ fn find_suffix_anchor_starts(doc_text: &str, suffix: &str) -> Vec<usize> {
     Vec::new()
 }
 
-fn best_span_from_prefix(
-    doc_text: &str,
-    p_end: usize,
-    exact: &str,
-    exact_chars: usize,
-) -> Option<(Range<usize>, f32)> {
-    let tail = doc_text.get(p_end..)?;
-    let max_chars = exact_chars.saturating_mul(2).saturating_add(16);
-    let char_bounds = collect_char_bounds(tail, max_chars);
-    if char_bounds.len() < 2 {
-        return None;
-    }
-    let min_end = (exact_chars / 2).max(1).min(char_bounds.len() - 1);
-    let mut best: Option<(Range<usize>, f32)> = None;
-    for &end_byte in &char_bounds[min_end..] {
-        if end_byte == 0 {
-            continue;
-        }
-        let candidate = tail.get(..end_byte)?;
-        let sim = text_similarity(exact, candidate);
-        if best.as_ref().is_none_or(|(_, s)| sim > *s) {
-            best = Some((p_end..p_end + end_byte, sim));
-        }
-    }
-    best
-}
-
-fn best_span_before_suffix(
-    doc_text: &str,
-    s_start: usize,
-    exact: &str,
-    exact_chars: usize,
-) -> Option<(Range<usize>, f32)> {
-    let head = doc_text.get(..s_start)?;
-    let max_chars = exact_chars.saturating_mul(2).saturating_add(16);
-    let window_start = back_n_chars(head, max_chars);
-    let window = head.get(window_start..)?;
-    let char_bounds = collect_char_bounds(window, max_chars + 1);
-    let total_chars = char_bounds.len().saturating_sub(1);
-    if total_chars == 0 {
-        return None;
-    }
-    let min_len = (exact_chars / 2).max(1).min(total_chars);
-    let mut best: Option<(Range<usize>, f32)> = None;
-    for &start_byte in &char_bounds[..=total_chars.saturating_sub(min_len)] {
-        let candidate = window.get(start_byte..)?;
-        let sim = text_similarity(exact, candidate);
-        if best.as_ref().is_none_or(|(_, s)| sim > *s) {
-            best = Some((window_start + start_byte..s_start, sim));
+fn best_length(
+    chars: impl Iterator<Item = char> + Clone,
+    pattern: &QuotePattern,
+    reversed: bool,
+) -> Option<(usize, f32)> {
+    let window = chars.take(2 * pattern.len + 16);
+    let min_len = (pattern.len / 2).max(1).min(window.clone().count());
+    let mut bytes = 0;
+    let mut best = None;
+    for (i, (c, score)) in window.clone().zip(pattern.scores(window)).enumerate() {
+        bytes += c.len_utf8();
+        if i + 1 >= min_len && best.is_none_or(|(_, s)| score > s || (reversed && score == s)) {
+            best = Some((bytes, score));
         }
     }
     best
@@ -301,9 +419,9 @@ fn collect_seed_positions(doc_text: &str, exact: &str, exact_chars: usize) -> Ve
 fn refine_around_position(
     doc_text: &str,
     approx_start: usize,
-    exact: &str,
-    exact_chars: usize,
+    pattern: &QuotePattern,
 ) -> Option<(Range<usize>, f32)> {
+    let exact_chars = pattern.len;
     let lead_chars = (exact_chars / 2).clamp(4, 24);
     let window_start = back_n_chars(doc_text.get(..approx_start)?, lead_chars);
     let max_window_chars = exact_chars
@@ -321,11 +439,11 @@ fn refine_around_position(
     let nominal = exact_chars.clamp(min_len, max_len);
     let mut best_start_idx = 0_usize;
     let mut best_sim = -1.0_f32;
-    let coarse_step = if total_chars > 96 { 2 } else { 1 };
+    let coarse_step = total_chars.div_ceil(96).max(1);
     let mut s = 0;
     while s + nominal <= total_chars {
         let slice = tail.get(bounds[s]..bounds[s + nominal])?;
-        let sim = text_similarity(exact, slice);
+        let sim = pattern.score(slice.chars());
         if sim > best_sim {
             best_sim = sim;
             best_start_idx = s;
@@ -336,19 +454,16 @@ fn refine_around_position(
         return None;
     }
 
-    let s_lo = best_start_idx.saturating_sub(6);
-    let s_hi = (best_start_idx + 6).min(total_chars.saturating_sub(1));
+    let radius = coarse_step.max(6);
+    let s_lo = best_start_idx.saturating_sub(radius);
+    let s_hi = (best_start_idx + radius).min(total_chars.saturating_sub(1));
     let mut best: Option<(Range<usize>, f32)> = None;
     for start_idx in s_lo..=s_hi {
         let e_lo = (start_idx + min_len).min(total_chars);
         let e_hi = (start_idx + max_len).min(total_chars);
-        for end_idx in e_lo..=e_hi {
-            if end_idx <= start_idx {
-                continue;
-            }
-            let slice = tail.get(bounds[start_idx]..bounds[end_idx])?;
-            let sim = text_similarity(exact, slice);
-            if best.as_ref().is_none_or(|(_, prev)| sim > *prev) {
+        let window = &tail[bounds[start_idx]..bounds[e_hi]];
+        for (end_idx, sim) in (start_idx + 1..=e_hi).zip(pattern.scores(window.chars())) {
+            if end_idx >= e_lo && best.as_ref().is_none_or(|(_, prev)| sim > *prev) {
                 best = Some((
                     window_start + bounds[start_idx]..window_start + bounds[end_idx],
                     sim,
@@ -357,57 +472,6 @@ fn refine_around_position(
         }
     }
     best
-}
-
-fn context_match_score(doc_text: &str, range: &Range<usize>, prefix: &str, suffix: &str) -> f32 {
-    let before = doc_text.get(..range.start).unwrap_or("");
-    let after = doc_text.get(range.end..).unwrap_or("");
-    let p_score = if prefix.is_empty() {
-        None
-    } else {
-        let actual_prefix = cap_prefix_chars(before, prefix.chars().count());
-        Some(text_similarity(prefix, &actual_prefix))
-    };
-    let s_score = if suffix.is_empty() {
-        None
-    } else {
-        let actual_suffix = cap_suffix_chars(after, suffix.chars().count());
-        Some(text_similarity(suffix, &actual_suffix))
-    };
-    match (p_score, s_score) {
-        (Some(p), Some(s)) => 0.5 * p + 0.5 * s,
-        (Some(p), None) => p,
-        (None, Some(s)) => s,
-        (None, None) => 0.0,
-    }
-}
-
-fn combined_fuzzy_score(
-    doc_text: &str,
-    range: &Range<usize>,
-    exact_sim: f32,
-    prefix: &str,
-    suffix: &str,
-) -> f32 {
-    if prefix.is_empty() && suffix.is_empty() {
-        return exact_sim;
-    }
-    let ctx = context_match_score(doc_text, range, prefix, suffix);
-    0.75 * exact_sim + 0.25 * ctx
-}
-
-fn text_similarity(a: &str, b: &str) -> f32 {
-    if a == b {
-        return 1.0;
-    }
-    if a.is_empty() || b.is_empty() {
-        return 0.0;
-    }
-    if a.chars().count() <= MAX_CHAR_DIFF_LEN && b.chars().count() <= MAX_CHAR_DIFF_LEN {
-        TextDiff::from_chars(a, b).ratio()
-    } else {
-        TextDiff::from_lines(a, b).ratio()
-    }
 }
 
 /// Returns the last `max_chars` Unicode scalar characters of `text`.
@@ -459,64 +523,4 @@ fn snap_to_char_boundary_floor(text: &str, mut byte_idx: usize) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use super::*;
-
-    #[test]
-    fn selector_caps_cjk_and_emoji_context_at_32_chars() {
-        let before = "这是一段非常非常长的前导上下文内容用来验证三十二字符截断边界🙂🚀";
-        let quote = "核心批注目标";
-        let after = "后续说明文字同样超过三十二个Unicode字符以确保不会切坏UTF8边界✨🎉";
-        let doc = format!("{before}{quote}{after}");
-        let start = before.len();
-        let end = start + quote.len();
-
-        let sel = TextQuoteSelector::from_range(&doc, start..end, Some("p[0]".into())).unwrap();
-        assert_eq!(sel.exact, quote);
-        assert_eq!(sel.prefix.chars().count(), SELECTOR_CONTEXT_CHARS);
-        assert_eq!(sel.suffix.chars().count(), SELECTOR_CONTEXT_CHARS);
-        assert_eq!(
-            relocate_selector(&doc, &sel),
-            AnchorMatch::Exact { range: start..end }
-        );
-    }
-
-    #[test]
-    fn disambiguates_repeated_exact_matches_using_prefix_and_suffix() {
-        let doc = "Alpha TODO first item.\nBeta TODO second item.\nGamma TODO third item.\n";
-        let second_start = doc.find("Beta TODO").unwrap() + "Beta ".len();
-        let second_end = second_start + "TODO".len();
-        let sel = TextQuoteSelector::from_range(doc, second_start..second_end, None).unwrap();
-
-        let shifted = format!("# Inserted header\n\n{doc}");
-        let expected_start = shifted.find("Beta TODO").unwrap() + "Beta ".len();
-        assert_eq!(
-            relocate_selector(&shifted, &sel),
-            AnchorMatch::Exact {
-                range: expected_start..expected_start + "TODO".len()
-            }
-        );
-    }
-
-    #[test]
-    fn relocates_minor_edits_fuzzily_and_marks_deleted_quotes_orphaned() {
-        let orig = "Intro text before the target sentence. The quick brown fox jumps over the lazy dog. Trailing context here.";
-        let start = orig.find("The quick brown fox").unwrap();
-        let end = start + "The quick brown fox".len();
-        let sel = TextQuoteSelector::from_range(orig, start..end, None).unwrap();
-
-        let edited = "Intro text before the target sentence. The quick red fox jumps over the lazy dog. Trailing context here.";
-        match relocate_selector(edited, &sel) {
-            AnchorMatch::Fuzzy { range, score } => {
-                assert_eq!(&edited[range], "The quick red fox");
-                assert!(score >= MIN_FUZZY_SCORE);
-            }
-            other => panic!("expected Fuzzy match, got {other:?}"),
-        }
-
-        let rewritten = "Completely unrelated document about Rust compilers and syntax trees.";
-        assert_eq!(relocate_selector(rewritten, &sel), AnchorMatch::Orphaned);
-    }
-}
+mod tests;

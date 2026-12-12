@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 
+use pica_buffer::{Bias, BufferOffset, Rope, TextSource as _};
 use serde::{Deserialize, Serialize};
 
 use crate::sidecar::hlc::{HlcStamp, LwwValue, sha1_hex};
@@ -60,6 +61,35 @@ impl TextQuoteSelector {
             exact,
             prefix: cap_prefix_chars(before, SELECTOR_CONTEXT_CHARS),
             suffix: cap_suffix_chars(after, SELECTOR_CONTEXT_CHARS),
+            block_path,
+        })
+    }
+
+    /// Captures the selected text and at most 32 Unicode scalars of context on
+    /// either side. Reads only that part of the editor's rope.
+    #[must_use]
+    pub fn from_rope(
+        text: &Rope,
+        range: Range<BufferOffset>,
+        block_path: Option<String>,
+    ) -> Option<Self> {
+        if range.is_empty() {
+            return None;
+        }
+        text.check_range(&range).ok()?;
+        const LOOKAROUND: usize = 4 * SELECTOR_CONTEXT_CHARS;
+        let start = text.clip_offset(
+            BufferOffset::new(range.start.get().saturating_sub(LOOKAROUND)),
+            Bias::Left,
+        );
+        let end = text.clip_offset(
+            BufferOffset::new(range.end.get().saturating_add(LOOKAROUND).min(text.len())),
+            Bias::Right,
+        );
+        Some(Self {
+            prefix: cap_prefix_chars(&text.slice(start..range.start), SELECTOR_CONTEXT_CHARS),
+            suffix: cap_suffix_chars(&text.slice(range.end..end), SELECTOR_CONTEXT_CHARS),
+            exact: text.slice(range).into_owned(),
             block_path,
         })
     }

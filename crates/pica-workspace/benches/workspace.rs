@@ -121,5 +121,33 @@ fn presentation(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, workspace, presentation);
+fn comment_anchors(c: &mut Criterion) {
+    use pica_workspace::{TextQuoteSelector, relocate_selector};
+
+    let text = (0..16384)
+        .map(|i| format!("section {i:08} TODO fix one value 第{i} 段内容。\n"))
+        .collect::<String>();
+    let start = text.rfind("TODO").unwrap();
+    let selector = TextQuoteSelector::from_range(&text, start..start + 4, None).unwrap();
+    let changed = text.replace("value 第", "value 改");
+    let mut group = c.benchmark_group("comment_anchor");
+    group.bench_function("repeated_quote", |b| {
+        b.iter(|| relocate_selector(&text, &selector))
+    });
+    group.bench_function("changed_context", |b| {
+        b.iter(|| relocate_selector(&changed, &selector))
+    });
+    let flank = "界".repeat(32);
+    let original = format!("{flank}{}{flank}", "天".repeat(256));
+    let edited = original.replacen(&"天".repeat(131), &format!("{}海", "天".repeat(130)), 1);
+    let selector =
+        TextQuoteSelector::from_range(&original, flank.len()..original.len() - flank.len(), None)
+            .unwrap();
+    group.bench_function("edited_quote", |b| {
+        b.iter(|| relocate_selector(&edited, &selector))
+    });
+    group.finish();
+}
+
+criterion_group!(benches, workspace, presentation, comment_anchors);
 criterion_main!(benches);
