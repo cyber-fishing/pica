@@ -1309,3 +1309,70 @@ fn f6_and_shift_f6_cycle_exact_mounted_player_keys_including_duplicates_in_live_
         player_b.stop();
     }
 }
+
+#[test]
+fn svg_embed_rasterizes_with_system_fonts_tracks_budget_and_upgrades_on_resize() {
+    const LABELED_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="120" viewBox="0 0 320 120">
+  <rect width="320" height="120" fill="white"/>
+  <rect x="12" y="16" width="296" height="88" rx="8" fill="#ffffff" stroke="#333333" stroke-width="2"/>
+  <text x="160" y="68" text-anchor="middle" font-size="22" fill="#111111" font-family="system-ui, -apple-system, 'PingFang SC', sans-serif">Core Architecture</text>
+</svg>"##;
+
+    let (_temp, _session, media) = workspace(&[("assets/arch.svg", LABELED_SVG)]);
+    let (doc_small, pane_small) = doc_at_end("![arch|25%](assets/arch.svg)\n");
+    let embeds_small = detect_media_embeds(&doc_small, doc_small.pane(pane_small).unwrap());
+    assert_eq!(embeds_small.len(), 1);
+
+    let store = MediaIslandStore::new_silent_for_test();
+    assert!(store.sync_media(
+        "main",
+        "note.md",
+        doc_small.revision(),
+        &media,
+        &embeds_small,
+        800.0,
+    ));
+    settle(&store);
+
+    let Some(MediaSlot::ImageReady {
+        size: small_size, ..
+    }) = store.snapshot("note.md", "assets/arch.svg")
+    else {
+        panic!("expected 25% SVG embed to reach ImageReady");
+    };
+    assert_eq!(small_size[0], 200);
+    assert!(
+        store.total_decoded_bytes() > 0,
+        "SVG decoded RGBA bytes must be accounted in MediaIslandStore budget"
+    );
+
+    // Switching to 100% triggers a sharper background SVG re-rasterization while keeping
+    // the previous ready image mounted with zero placeholder flash.
+    let (doc_full, pane_full) = doc_at_end("![arch|100%](assets/arch.svg)\n");
+    let embeds_full = detect_media_embeds(&doc_full, doc_full.pane(pane_full).unwrap());
+    assert!(store.sync_media(
+        "main",
+        "note.md",
+        doc_full.revision(),
+        &media,
+        &embeds_full,
+        800.0,
+    ));
+    assert!(
+        matches!(
+            store.snapshot("note.md", "assets/arch.svg"),
+            Some(MediaSlot::ImageReady { .. })
+        ),
+        "upgrading SVG width must keep previous image mounted without placeholder flash"
+    );
+    settle(&store);
+
+    let Some(MediaSlot::ImageReady {
+        size: full_size, ..
+    }) = store.snapshot("note.md", "assets/arch.svg")
+    else {
+        panic!("expected 100% SVG embed to upgrade to ImageReady");
+    };
+    assert_eq!(full_size[0], 800);
+    assert!(full_size[0] > small_size[0]);
+}

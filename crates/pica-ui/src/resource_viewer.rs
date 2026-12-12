@@ -32,8 +32,8 @@ use pica_workspace::{
 use rune::{
     AudioClip, AudioClipError, AudioClipPlayer, AudioOutputError, AudioOutputSpec,
     AudioOutputState, Cursor, El, GesturePhase, Icon, Image, ImageCache, Key, KeyEvent, Latest,
-    MediaKey, Player, PlayerState, SampleFormat, SurfaceFit, Tx, Waker, WheelEvent, col, el, icon,
-    row, spacer, text,
+    MediaKey, Pixels, Player, PlayerState, SampleFormat, SurfaceFit, Tx, Waker, WheelEvent, col,
+    el, icon, row, spacer, text,
 };
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant,
@@ -41,6 +41,9 @@ use rune_kit::{
 };
 
 use crate::i18n::{tr, tr_fmt};
+use crate::rich_islands::svg_raster::{
+    MAX_RASTER_SIDE as SVG_MAX_RASTER_SIDE, RasterizedSvg, rasterize_svg_file,
+};
 use crate::theme::{WorkbenchTheme, focus_color, frosted_surface};
 
 /// Root element key for the standalone resource viewer pane.
@@ -378,6 +381,23 @@ struct AudioOpenOutcome {
     result: Result<AudioClip, AudioClipError>,
 }
 
+struct SvgRenderOutcome {
+    generation: u64,
+    result: Result<RasterizedSvg, String>,
+}
+
+enum SvgImageState {
+    Idle,
+    Loading,
+    Ready {
+        pixels: Pixels,
+        #[cfg(test)]
+        pixel_size: [u32; 2],
+        intrinsic_size: [f32; 2],
+    },
+    Failed(String),
+}
+
 /// Pane-local state for one standalone read-only workspace resource tab.
 pub(crate) struct ResourceTabState {
     workspace_root: PathBuf,
@@ -417,6 +437,9 @@ pub(crate) struct ResourceTabState {
     /// Content-addressed Rune image cache, dropped whenever the tab is hidden.
     pub(crate) image_cache: Option<ImageCache>,
     decoded_image: Option<Image>,
+    /// System-font-backed off-thread SVG rasterization state, evicted when hidden.
+    svg_image: SvgImageState,
+    svg_requested_px: u32,
     /// Tracks whether `poll()` already signaled a repaint once `decoded_image` settled.
     image_ready_reported: bool,
     /// Runtime waker forwarded to async workers, image decodes, and media players.
@@ -425,6 +448,7 @@ pub(crate) struct ResourceTabState {
     last_poll_tick: f64,
     classify_worker: Latest<ClassifyOutcome>,
     audio_worker: Latest<AudioOpenOutcome>,
+    svg_worker: Latest<SvgRenderOutcome>,
     pending_actions: Vec<ResourceAction>,
     prefer_silent_audio: bool,
 }
@@ -537,12 +561,15 @@ impl ResourceTabState {
             audio_clip_error: None,
             image_cache: None,
             decoded_image: None,
+            svg_image: SvgImageState::Idle,
+            svg_requested_px: 0,
             image_ready_reported: false,
             waker: None,
             last_media_clock: -1.0,
             last_poll_tick: 0.0,
             classify_worker: Latest::default(),
             audio_worker: Latest::default(),
+            svg_worker: Latest::default(),
             pending_actions: Vec::new(),
             prefer_silent_audio: false,
         }
@@ -552,6 +579,7 @@ impl ResourceTabState {
     pub(crate) fn install_waker(&mut self, waker: Waker) {
         self.classify_worker.set_waker(waker.clone());
         self.audio_worker.set_waker(waker.clone());
+        self.svg_worker.set_waker(waker.clone());
         if let Some(player) = &self.player {
             player.set_waker(waker.clone());
         }
@@ -559,6 +587,12 @@ impl ResourceTabState {
             clip.set_waker(waker.clone());
         }
         self.waker = Some(waker);
+    }
+
+    fn is_svg(&self) -> bool {
+        self.probe
+            .as_ref()
+            .is_some_and(|p| p.container == Container::Svg)
     }
 
     #[cfg(test)]
@@ -569,7 +603,24 @@ impl ResourceTabState {
     #[cfg(test)]
     #[must_use]
     pub(crate) fn has_loaded_image(&self) -> bool {
-        self.image_cache.is_some() && self.decoded_image.is_some()
+        if self.is_svg() {
+            !matches!(self.svg_image, SvgImageState::Idle)
+        } else {
+            self.image_cache.is_some() && self.decoded_image.is_some()
+        }
+    }
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn svg_pixel_size(&self) -> Option<[u32; 2]> {
+        match &self.svg_image {
+            SvgImageState::Ready { pixel_size, .. } => Some(*pixel_size),
+            _ => None,
+        }
+    }
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn svg_raster_px(&self) -> Option<u32> {
+        matches!(self.svg_image, SvgImageState::Ready { .. }).then_some(self.svg_requested_px)
     }
     #[must_use]
     pub(crate) fn has_active_player(&self) -> bool {
@@ -582,6 +633,7 @@ impl ResourceTabState {
         matches!(self.kind, ResourceKind::Loading)
             || self.classify_worker.is_pending()
             || self.audio_worker.is_pending()
+            || self.svg_worker.is_pending()
     }
 
     #[must_use]
@@ -607,6 +659,7 @@ impl ResourceTabState {
     pub(crate) fn set_viewport_size(&mut self, size: [f32; 2]) {
         if size[0].is_finite() && size[1].is_finite() && size[0] > 1.0 && size[1] > 1.0 {
             self.viewport_size = size;
+            self.request_svg_raster(false);
         }
     }
 
@@ -630,11 +683,23 @@ impl ResourceTabState {
         match &self.kind {
             ResourceKind::Loading => Some("media.loading"),
             ResourceKind::Unsupported(reason) => Some(reason.locale_key()),
-            ResourceKind::Image => match &self.decoded_image {
-                Some(img) if img.error().is_some() => Some("resource.image_failed"),
-                Some(img) if img.is_ready() => None,
-                _ => Some("resource.image_loading"),
-            },
+            ResourceKind::Image => {
+                if self.is_svg() {
+                    match &self.svg_image {
+                        SvgImageState::Failed(_) => Some("resource.image_failed"),
+                        SvgImageState::Ready { .. } => None,
+                        SvgImageState::Idle | SvgImageState::Loading => {
+                            Some("resource.image_loading")
+                        }
+                    }
+                } else {
+                    match &self.decoded_image {
+                        Some(img) if img.error().is_some() => Some("resource.image_failed"),
+                        Some(img) if img.is_ready() => None,
+                        _ => Some("resource.image_loading"),
+                    }
+                }
+            }
             ResourceKind::Audio | ResourceKind::Video => match self.media_snapshot().state {
                 MediaPlaybackState::Loading => Some("media.loading"),
                 MediaPlaybackState::Failed(failure) => Some(failure.locale_key()),
@@ -803,6 +868,11 @@ impl ResourceTabState {
             tx.instant();
             changed = true;
         }
+        if let Some(outcome) = self.svg_worker.take() {
+            self.apply_svg_render(outcome);
+            tx.instant();
+            changed = true;
+        }
         if !self.image_ready_reported
             && let Some(img) = &self.decoded_image
             && (img.is_ready() || img.error().is_some())
@@ -893,6 +963,7 @@ impl ResourceTabState {
         self.stage_zoom.zoom_by(ZOOM_STEP, tx);
         self.image_zoom.zoom_in(tx);
         self.zoom_factor = (self.zoom_factor * ZOOM_STEP).clamp(MIN_ZOOM, MAX_ZOOM);
+        self.request_svg_raster(false);
     }
 
     /// Zooms the image out by one step (`1 / 1.25×`).
@@ -916,15 +987,18 @@ impl ResourceTabState {
 
     #[must_use]
     pub(crate) fn image_zoom_percent(&self) -> u32 {
-        let natural = self
-            .decoded_image
-            .as_ref()
-            .and_then(image_natural_size)
-            .unwrap_or(self.viewport_size);
-        let is_svg = self
-            .probe
-            .as_ref()
-            .is_some_and(|p| p.container == Container::Svg);
+        let is_svg = self.is_svg();
+        let natural = if is_svg {
+            match &self.svg_image {
+                SvgImageState::Ready { intrinsic_size, .. } => *intrinsic_size,
+                _ => self.viewport_size,
+            }
+        } else {
+            self.decoded_image
+                .as_ref()
+                .and_then(image_natural_size)
+                .unwrap_or(self.viewport_size)
+        };
         let fit = (if is_svg { f32::INFINITY } else { 1.0 })
             .min((self.viewport_size[0] - 48.0).max(1.0) / natural[0].max(1.0))
             .min((self.viewport_size[1] - 48.0).max(1.0) / natural[1].max(1.0));
@@ -1386,6 +1460,13 @@ impl ResourceTabState {
         if !self.visible || self.kind != ResourceKind::Image {
             return;
         }
+        if self.is_svg() {
+            self.decoded_image = None;
+            self.image_cache = None;
+            self.image_ready_reported = false;
+            self.request_svg_raster(true);
+            return;
+        }
         let waker = self
             .waker
             .clone()
@@ -1398,10 +1479,77 @@ impl ResourceTabState {
         self.image_ready_reported = false;
     }
 
+    fn request_svg_raster(&mut self, force: bool) {
+        if !self.visible || self.kind != ResourceKind::Image || !self.is_svg() {
+            return;
+        }
+        let base_pt = SVG_RASTER_TARGET_PT
+            .max(self.viewport_size[0])
+            .max(self.viewport_size[1]);
+        let zoom = self.zoom_factor.clamp(1.0, MAX_ZOOM);
+        let scale = self.scale_factor.clamp(1.0, 4.0);
+        let target_pt = (base_pt * zoom).clamp(SVG_RASTER_TARGET_PT, SVG_MAX_RASTER_SIDE as f32);
+        let desired_px = (target_pt * scale)
+            .ceil()
+            .clamp(64.0, SVG_MAX_RASTER_SIDE as f32) as u32;
+        if !force {
+            let threshold = self
+                .svg_requested_px
+                .saturating_add(self.svg_requested_px / 4);
+            if self.svg_requested_px >= SVG_MAX_RASTER_SIDE || desired_px <= threshold {
+                return;
+            }
+        }
+        self.svg_requested_px = desired_px;
+        if !matches!(self.svg_image, SvgImageState::Ready { .. }) {
+            self.svg_image = SvgImageState::Loading;
+        }
+        let input = (self.generation, self.abs_path.clone(), target_pt, scale);
+        self.svg_worker
+            .request(input, |(generation, path, target_pt, scale)| {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    rasterize_svg_file(&path, target_pt, scale)
+                }))
+                .unwrap_or_else(|_| Err("SVG rasterizer panicked".to_owned()));
+                SvgRenderOutcome { generation, result }
+            });
+    }
+
+    fn apply_svg_render(&mut self, outcome: SvgRenderOutcome) {
+        if outcome.generation != self.generation
+            || !self.visible
+            || self.kind != ResourceKind::Image
+            || !self.is_svg()
+        {
+            return;
+        }
+        match outcome.result {
+            Ok(raster) => {
+                let pixel_size = raster.pixel_size;
+                let intrinsic_size = raster.intrinsic_size;
+                let pixels = Pixels::from_rgba(pixel_size[0], pixel_size[1], raster.rgba);
+                self.svg_image = SvgImageState::Ready {
+                    pixels,
+                    #[cfg(test)]
+                    pixel_size,
+                    intrinsic_size,
+                };
+            }
+            Err(err) => {
+                if !matches!(self.svg_image, SvgImageState::Ready { .. }) {
+                    self.svg_image = SvgImageState::Failed(err);
+                }
+            }
+        }
+    }
+
     fn release_image(&mut self) {
         self.decoded_image = None;
         self.image_ready_reported = false;
         self.image_cache = None;
+        self.svg_worker.cancel();
+        self.svg_image = SvgImageState::Idle;
+        self.svg_requested_px = 0;
         self.image_swipe = None;
     }
 
@@ -1664,6 +1812,13 @@ fn header_bar<S: 'static>(
         );
     }
     let dims = match &state.kind {
+        ResourceKind::Image if state.is_svg() => match &state.svg_image {
+            SvgImageState::Ready { intrinsic_size, .. } => Some((
+                intrinsic_size[0].round().max(1.0) as u32,
+                intrinsic_size[1].round().max(1.0) as u32,
+            )),
+            _ => None,
+        },
         ResourceKind::Image => state
             .decoded_image
             .as_ref()
@@ -1813,32 +1968,53 @@ fn image_body<S: 'static>(
     lens: &StateLens<S>,
     on_action: &ActionCallback<S>,
 ) -> El {
-    let Some(img) = &state.decoded_image else {
-        return loading_body(theme, kit, tr("resource.image_loading"));
-    };
-    if let Some(error) = img.error() {
-        return failure_card(
-            state,
-            &ResourceFailure::ImageDecode(error.to_string()),
-            theme,
-            kit,
-            lens,
-            on_action,
-        );
-    }
-    let Some(natural) = image_natural_size(img) else {
-        return loading_body(theme, kit, tr("resource.image_loading"));
+    let is_svg = state.is_svg();
+    let (natural, pixels_ref) = if is_svg {
+        match &state.svg_image {
+            SvgImageState::Failed(error) => {
+                return failure_card(
+                    state,
+                    &ResourceFailure::ImageDecode(error.clone()),
+                    theme,
+                    kit,
+                    lens,
+                    on_action,
+                );
+            }
+            SvgImageState::Ready {
+                pixels,
+                intrinsic_size,
+                ..
+            } => (*intrinsic_size, pixels),
+            SvgImageState::Idle | SvgImageState::Loading => {
+                return loading_body(theme, kit, tr("resource.image_loading"));
+            }
+        }
+    } else {
+        let Some(img) = &state.decoded_image else {
+            return loading_body(theme, kit, tr("resource.image_loading"));
+        };
+        if let Some(error) = img.error() {
+            return failure_card(
+                state,
+                &ResourceFailure::ImageDecode(error.to_string()),
+                theme,
+                kit,
+                lens,
+                on_action,
+            );
+        }
+        let Some(natural) = image_natural_size(img) else {
+            return loading_body(theme, kit, tr("resource.image_loading"));
+        };
+        (natural, img.pixels())
     };
 
     let pixels_el = el()
         .key("resource-image-pixels")
         .role("img")
         .label(state.path.file_name().to_owned())
-        .pixels(img.pixels());
-    let is_svg = state
-        .probe
-        .as_ref()
-        .is_some_and(|p| p.container == Container::Svg);
+        .pixels(pixels_ref);
     let stage_lens = Rc::clone(lens);
     let stage = Stage::new(
         move |s: &mut S| &mut stage_lens(s).stage_zoom,

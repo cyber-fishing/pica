@@ -14,6 +14,7 @@ pub(crate) mod highlight;
 pub(crate) mod math;
 pub(crate) mod media;
 pub(crate) mod mermaid;
+pub(crate) mod svg_raster;
 pub(crate) mod table;
 
 #[cfg(test)]

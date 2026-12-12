@@ -37,7 +37,7 @@ ratex-font-loader.workspace = true
 ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-types.workspace = true
-resvg.workspace = true
+resvg = { workspace = true, features = ["text", "system-fonts"] }
 rune.workspace = true
 rune-highlights = { workspace = true, optional = true }
 rune-kit.workspace = true

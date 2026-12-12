@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use pica_editor::PaneId;
 use pica_workbench::render_queue::{RenderCache, Slot};
@@ -29,6 +29,7 @@ use super::async_store::{
     lock, shrink_capacity_target, unpremultiply_rgba,
 };
 use super::budget::{BudgetAccount, CacheKind, RichIslandMemoryBudget};
+use super::svg_raster::svg_parse_options;
 use crate::i18n::tr;
 use crate::theme::WorkbenchTheme;
 
@@ -71,18 +72,6 @@ const WIDTH_BUCKET_PT: f32 = 16.0;
 
 /// Maximum per-window interactive Mermaid `ZoomPan` viewports retained.
 const MAX_ZOOM_ENTRIES: usize = 128;
-
-/// Process-wide shared system font database for Mermaid SVG text rasterization.
-/// Initialized lazily on the first Mermaid diagram so non-Mermaid sessions pay zero cost.
-static MERMAID_FONTDB: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-
-fn shared_mermaid_fontdb() -> Arc<usvg::fontdb::Database> {
-    Arc::clone(MERMAID_FONTDB.get_or_init(|| {
-        let mut db = usvg::fontdb::Database::new();
-        db.load_system_fonts();
-        Arc::new(db)
-    }))
-}
 
 /// Returns `true` when a fenced code block info string selects Mermaid.
 #[must_use]
@@ -988,10 +977,7 @@ fn rasterize_mermaid_svg(
     style: DiagramStyle,
     viewport_w: f32,
 ) -> Result<MermaidRaster, String> {
-    let opt = usvg::Options {
-        fontdb: shared_mermaid_fontdb(),
-        ..Default::default()
-    };
+    let opt = svg_parse_options();
     let tree =
         usvg::Tree::from_str(svg, &opt).map_err(|err| format!("parse Mermaid SVG: {err}"))?;
     let logical_w = tree.size().width().max(1.0);

@@ -765,3 +765,83 @@ fn poll_reports_change_when_decoded_image_becomes_ready() {
         "subsequent idle polls must not request redundant repaints"
     );
 }
+
+#[test]
+fn svg_resource_viewer_rasterizes_with_system_fonts_evicts_on_hide_and_sharpens_on_zoom() {
+    const LABELED_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="320" height="160" viewBox="0 0 320 160">
+  <rect width="320" height="160" fill="white"/>
+  <text x="20" y="90" font-size="26" fill="#111111" font-family="system-ui, sans-serif">Viewer Diagram</text>
+</svg>"##;
+
+    let (dir, session) = open_workspace();
+    fs::write(dir.path().join("arch.svg"), LABELED_SVG).unwrap();
+    let svg_path = session.resolve("arch.svg").unwrap();
+
+    let mut tab = ResourceTabState::open(
+        session.root().to_path_buf(),
+        *session.config(),
+        svg_path,
+        true,
+        true,
+    );
+    wait_for_idle(&mut tab);
+    assert_eq!(tab.kind(), &ResourceKind::Image);
+    assert_eq!(tab.status_locale_key(), None);
+    assert!(tab.has_loaded_image());
+    assert!(
+        tab.image_cache.is_none(),
+        "SVG resource preview must use system-font svg_raster rather than empty-fontdb ImageCache"
+    );
+    let initial_px = tab.svg_pixel_size().expect("initial SVG pixels ready");
+    let initial_target = tab.svg_raster_px().expect("initial SVG target");
+    assert!(initial_px[0] >= 1024);
+
+    // Zooming in past the 25% sharpening threshold triggers an off-thread higher-resolution raster.
+    let mut tx = Tx::default();
+    tab.zoom_in(&mut tx);
+    tab.zoom_in(&mut tx);
+    wait_for_idle(&mut tab);
+    let zoomed_px = tab.svg_pixel_size().expect("zoomed SVG pixels ready");
+    let zoomed_target = tab.svg_raster_px().expect("zoomed SVG target");
+    assert!(
+        zoomed_target > initial_target && zoomed_px[0] > initial_px[0],
+        "expected zoom-in to re-rasterize SVG sharper ({initial_px:?} -> {zoomed_px:?})"
+    );
+
+    // Headless Rune runtime renders the SVG pixels element inside the image stage.
+    struct Host {
+        tab: ResourceTabState,
+    }
+    let mut spec = AppSpec::new(
+        "ResourceViewerSvgTest",
+        (900.0, 620.0),
+        || unreachable!("App::init installs host state"),
+        |host: &Host, cx: &mut Cx<Host>| {
+            view(
+                &host.tab,
+                WorkbenchTheme::new(cx.system_dark()),
+                |s: &mut Host| &mut s.tab,
+                |_s: &mut Host, _action, _| {},
+            )
+        },
+    );
+    spec.setup = Some(|host: &mut Host, waker| host.tab.install_waker(waker));
+    spec.poll = Some(|host: &mut Host, now, tx| host.tab.poll(now, tx));
+
+    let mut rt = App::new(spec)
+        .init(move || Host { tab })
+        .headless_runtime((900.0, 620.0), Env::new(false, 1.0));
+    rt.frame(0.0);
+    let elements = rt.elements();
+    assert!(
+        elements
+            .iter()
+            .any(|e| e.key.as_deref() == Some("resource-image-pixels")),
+        "expected SVG resource viewer to mount resource-image-pixels"
+    );
+
+    // Hiding the tab evicts the rasterized SVG pixels cleanly.
+    rt.state.tab.set_visible(false);
+    assert!(!rt.state.tab.has_loaded_image());
+    assert_eq!(rt.state.tab.svg_pixel_size(), None);
+}
