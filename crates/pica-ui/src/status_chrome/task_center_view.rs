@@ -76,7 +76,7 @@ pub(super) fn live_task_progress_card_view<S: 'static>(
     } else {
         theme.accent
     };
-    let bar_track = progress_bar_track(frac.unwrap_or(0.35), bar_fill, theme);
+    let bar_track = frac.map(|f| progress_bar_track(f, bar_fill, theme));
     let meta_row = progress_meta_row(summary, frac, theme);
 
     let card_inner = col()
@@ -95,7 +95,7 @@ pub(super) fn live_task_progress_card_view<S: 'static>(
             open_cb(s, StatusAction::ToggleTaskCenter, tx);
         })
         .child(header)
-        .child(bar_track)
+        .children(bar_track)
         .child(meta_row);
 
     frosted_surface(card_inner, theme, 9.0)

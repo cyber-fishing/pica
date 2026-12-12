@@ -302,6 +302,9 @@ where
                         .key(SEARCH_STATUS_KEY)
                         .role("status")
                         .label(summary)
+                        .min_w(0.0)
+                        .shrink()
+                        .wrap_anywhere()
                         .font(palette.detail)
                         .color(if failed { palette.error } else { palette.muted }),
                 ),
@@ -392,6 +395,13 @@ fn result_row<S: 'static>(
                 );
             }
             let location = crate::i18n::tr_fmt!("search.line_location", path => path.as_str(), line => line.saturating_add(1));
+            let number = line.saturating_add(1);
+            let detail = match path.as_str().rsplit_once('/') {
+                Some((dir, _)) => {
+                    crate::i18n::tr_fmt!("search.row_location", line => number, path => dir)
+                }
+                None => crate::i18n::tr_fmt!("search.row_line", line => number),
+            };
             row()
                 .key(search_hit_key(path, range))
                 .role("option")
@@ -424,7 +434,7 @@ fn result_row<S: 'static>(
                                 .a11y_hidden(),
                         )
                         .child(
-                            text(crate::i18n::tr_fmt!("search.row_location", line => line.saturating_add(1), path => path.as_str()))
+                            text(detail)
                                 .font(palette.detail)
                                 .color(palette.muted)
                                 .truncate()

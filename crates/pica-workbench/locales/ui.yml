@@ -656,6 +656,9 @@ search:
   source_hits:
     en: "%{path} · %{count} matches"
     zh-CN: "%{path} · %{count} 处匹配"
+  row_line:
+    en: "Line %{line}"
+    zh-CN: "第 %{line} 行"
   row_location:
     en: "Line %{line} · %{path}"
     zh-CN: "第 %{line} 行 · %{path}"
