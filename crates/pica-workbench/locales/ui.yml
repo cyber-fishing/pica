@@ -1601,6 +1601,12 @@ settings:
   show_tray_icon_description:
     en: "Keep a lightweight Pica icon in the system menu bar to summon Quick Notes or jump straight into a workspace."
     zh-CN: "在系统菜单栏显示轻量 Pica 图标，随时唤起随手记或一键进入常用工作区。"
+  keep_running_in_background:
+    en: "Keep host running when window closes"
+    zh-CN: "关闭窗口后保持单宿主后台常驻"
+  keep_running_in_background_description:
+    en: "Keep the shared workspace index, local HTTP/SSE service, and CLI/MCP host warm when the last window closes, hiding the macOS Dock icon until reopened."
+    zh-CN: "关闭最后一个窗口时隐藏 macOS 菜单栏/Dock 图标并保留常驻索引与本地 HTTP/SSE 服务，CLI/MCP 保持热响应，再次唤起秒开窗口。"
   section_export:
     en: "Export"
     zh-CN: "导出"

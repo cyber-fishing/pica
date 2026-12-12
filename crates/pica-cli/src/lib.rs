@@ -37,6 +37,7 @@ pub fn run(
     input: &mut dyn BufRead,
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
+    enforce_cli_profile_guard(cli)?;
     match &cli.command {
         Command::Status(args) => commands::control::run_status(args, output),
         Command::Daemon(args) => commands::daemon::run(args, output),
@@ -61,5 +62,125 @@ pub fn run(
         Command::Backup(args) => commands::backup::run(args, output),
         Command::Media(args) => commands::media::run(args, output),
         Command::Clean(args) => commands::clean::run(args, output),
+    }
+}
+
+fn guard_target(path: &std::path::Path) -> Result<(), CliError> {
+    pica_settings::check_profile_guard(&pica_settings::ProfileGuardConfig::from_env_for_target(
+        path,
+    ))?;
+    Ok(())
+}
+
+fn guard_optional_config_dir(config_dir: Option<&std::path::Path>) -> Result<(), CliError> {
+    match config_dir {
+        Some(dir) => guard_target(dir),
+        None => {
+            pica_settings::check_profile_guard(&pica_settings::ProfileGuardConfig::from_env())?;
+            Ok(())
+        }
+    }
+}
+
+/// Enforces the Debug / headless / automation profile safety guard before any
+/// CLI command touches default real user configuration or data directories.
+fn enforce_cli_profile_guard(cli: &Cli) -> Result<(), CliError> {
+    match &cli.command {
+        Command::Style(args) => guard_optional_config_dir(args.settings.config_dir.as_deref()),
+        Command::Plugins(args) => {
+            guard_optional_config_dir(args.settings.config_dir.as_deref())?;
+            if let PluginsAction::List {
+                workspace: Some(ws),
+            } = &args.action
+            {
+                guard_target(ws)?;
+            }
+            Ok(())
+        }
+        Command::Prompt(args) => {
+            guard_optional_config_dir(args.config_dir.as_deref())?;
+            if let PromptAction::Show {
+                workspace: Some(ws),
+                ..
+            } = &args.action
+            {
+                guard_target(ws)?;
+            }
+            Ok(())
+        }
+        Command::PublishSite(args) => {
+            guard_optional_config_dir(args.cache_dir.as_deref())?;
+            guard_target(&args.build.workspace)
+        }
+        Command::Daemon(args) => {
+            if let Some(ref ipc_dir) = args.ipc_dir {
+                guard_target(ipc_dir)?;
+            }
+            let ws = match &args.action {
+                DaemonAction::Start { workspace }
+                | DaemonAction::Status { workspace }
+                | DaemonAction::Serve { workspace } => workspace.as_deref(),
+                DaemonAction::Stop => None,
+            };
+            if let Some(dir) = ws {
+                guard_target(dir)?;
+            }
+            let has_env_ipc = std::env::var_os("PICA_IPC_DIR").is_some_and(|v| !v.is_empty());
+            if args.ipc_dir.is_none() && ws.is_none() && !has_env_ipc {
+                pica_settings::check_profile_guard(&pica_settings::ProfileGuardConfig::from_env())?;
+            }
+            Ok(())
+        }
+        Command::Artifact(args) => {
+            if let Some(ref cfg) = args.config_dir {
+                guard_target(cfg)?;
+            }
+            guard_target(&args.conn.workspace)
+        }
+        Command::Status(args) => guard_target(&args.workspace),
+        Command::Watch(args) => guard_target(&args.workspace),
+        Command::Open(args) => guard_target(&args.path),
+        Command::Ui(args) => guard_target(&args.conn.workspace),
+        Command::Doc(args) => guard_target(&args.conn.workspace),
+        Command::Proposal(args) => guard_target(&args.conn.workspace),
+        Command::Call(args) => guard_target(&args.conn.workspace),
+        Command::Glossary(args) => {
+            let ws = match &args.action {
+                GlossaryAction::List(sub) => &sub.common.workspace,
+                GlossaryAction::Search(sub) => &sub.common.workspace,
+                GlossaryAction::Lookup(sub) => &sub.common.workspace,
+                GlossaryAction::Add(sub) => &sub.common.workspace,
+                GlossaryAction::Check(sub) => &sub.common.workspace,
+            };
+            guard_target(ws)
+        }
+        Command::Comment(args) => {
+            if let Some(ref ws) = args.workspace {
+                guard_target(ws)?;
+            }
+            Ok(())
+        }
+        Command::Check(args) => guard_target(&args.workspace),
+        Command::Format(args) => guard_target(&args.workspace),
+        Command::Export(args) => {
+            if let Some(ref ws) = args.workspace {
+                guard_target(ws)?;
+            }
+            for input in &args.inputs {
+                guard_target(input)?;
+            }
+            if let Some(ref out) = args.output {
+                guard_target(out)?;
+            }
+            if let Some(ref out_dir) = args.output_dir {
+                guard_target(out_dir)?;
+            }
+            Ok(())
+        }
+        Command::ExportSite(args) => guard_target(&args.build.workspace),
+        Command::Search(args) => guard_target(&args.workspace),
+        Command::Backup(args) => guard_target(&args.workspace),
+        Command::Media(args) => guard_target(&args.workspace),
+        Command::Clean(args) => guard_target(&args.workspace),
     }
 }

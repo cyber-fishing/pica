@@ -1476,6 +1476,12 @@ impl SettingsPanel {
         self.preview_draft()
     }
 
+    /// Toggles keeping the single desktop host alive in the background after closing the last window.
+    pub(crate) fn set_keep_running_in_background(&mut self, enabled: bool) -> bool {
+        self.draft.general.keep_running_in_background = enabled;
+        self.preview_draft()
+    }
+
     /// Selects a theme choice and validates the whole draft as a preview.
     pub(crate) fn set_theme(&mut self, theme: ThemeSetting) -> bool {
         self.draft.appearance.theme = theme;

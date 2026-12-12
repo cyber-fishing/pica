@@ -397,10 +397,11 @@ fn dispatch_live_or_headless_detailed(
             None,
         ) {
             Ok(status)
-                if status
-                    .get("workspace")
-                    .and_then(Value::as_str)
-                    .is_some_and(|live_ws| canonical_dir(Path::new(live_ws)) == ws) =>
+                if status.get("host_mode").and_then(Value::as_str) != Some("serve")
+                    && status
+                        .get("workspace")
+                        .and_then(Value::as_str)
+                        .is_some_and(|live_ws| canonical_dir(Path::new(live_ws)) == ws) =>
             {
                 return Err(ControlDispatchError::Cli(CliError::Usage(format!(
                     "`{command}` against a live desktop requires --revision <REV> from `pica doc read --json`"

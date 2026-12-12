@@ -5,11 +5,25 @@ use std::process::ExitCode;
 
 use pica_settings::SettingsStore;
 
-/// Opens `settings.toml` from `config_dir`, or the user's default config location.
+/// Opens `settings.toml` from `config_dir`, or the user's default config location
+/// (falling back to in-memory defaults when a guarded debug/automated session did
+/// not isolate or opt into real user profile access).
 pub(crate) fn open_settings_store(config_dir: Option<&Path>) -> SettingsStore {
     match config_dir {
         Some(dir) => SettingsStore::load(dir.join("settings.toml")),
-        None => SettingsStore::user(),
+        None => open_user_settings_if_allowed(),
+    }
+}
+
+/// Loads `SettingsStore::user()` only when the profile safety guard permits
+/// reading the default user profile; otherwise returns an isolated in-memory
+/// default store so workspace-scoped commands in debug/automated sessions never
+/// silently depend on real user settings.
+pub(crate) fn open_user_settings_if_allowed() -> SettingsStore {
+    if pica_settings::check_profile_guard(&pica_settings::ProfileGuardConfig::from_env()).is_ok() {
+        SettingsStore::user()
+    } else {
+        SettingsStore::in_memory()
     }
 }
 

@@ -321,6 +321,18 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     let perf_gate = perf_monitor.gate();
     let first_frame_ready = std::sync::Arc::clone(&state.app.first_frame_ready);
     let app_handle_slot = std::rc::Rc::clone(&state.app.app_handle);
+    let ipc_handle_slot = state
+        .app
+        .single_instance
+        .as_ref()
+        .and_then(crate::ipc_mcp_host::SingleInstanceHost::app_handle_slot);
+    let start_background =
+        state.app.host_mode == crate::workbench_host::DesktopHostMode::Background;
+    let enable_keep_running = state.should_keep_running_on_close();
+    if start_background {
+        state.app.main_window_visible = false;
+        state.app.dock_icon_visible = false;
+    }
     let keybindings = state.app.keybindings.borrow().clone();
     let initial_snapshot = crate::workbench_host::build_menu_snapshot(&state, MAIN_WINDOW_KEY);
     state.app.last_menu_signature = Some(crate::workbench_host::menu_snapshot_signature(
@@ -377,7 +389,14 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
         .on_open_files(handle_open_files)
         .on_open_url(handle_open_url)
         .on_close_request(close_request)
+        .on_close(primary_window_closed)
+        .on_reopen(reopen_request)
         .on_quit_request_with_reason(quit_request);
+    if start_background {
+        app = app.windowless().keep_running().accessory();
+    } else if enable_keep_running {
+        app = app.keep_running();
+    }
     if register_global_hotkey {
         app = app.global_shortcut_named(
             "alt+shift+n",
@@ -396,7 +415,13 @@ pub(crate) fn app(mut state: WorkbenchState) -> App<WorkbenchState> {
     ) {
         app = app.menu_item(item);
     }
-    *app_handle_slot.borrow_mut() = Some(app.handle());
+    let handle = app.handle();
+    if let Some(slot) = ipc_handle_slot
+        && let Ok(mut guard) = slot.lock()
+    {
+        *guard = Some(handle.clone());
+    }
+    *app_handle_slot.borrow_mut() = Some(handle);
     app
 }
 
@@ -404,7 +429,7 @@ fn handle_global_quick_note(state: &mut WorkbenchState, tx: &mut Tx) {
     let key = MAIN_WINDOW_KEY;
     crate::workbench_host::start_quick_note(state, key, tx);
     restore_normal_notebook_window(state, key, tx);
-    tx.focus_window(key);
+    state.ensure_primary_window_visible(tx);
 }
 
 fn handle_open_files(state: &mut WorkbenchState, paths: &[std::path::PathBuf], tx: &mut Tx) {
@@ -412,6 +437,7 @@ fn handle_open_files(state: &mut WorkbenchState, paths: &[std::path::PathBuf], t
     for path in paths {
         crate::workbench_host::open_recent_path(state, &key, path, tx);
     }
+    state.ensure_primary_window_visible(tx);
     tx.focus_window(&key);
 }
 
@@ -419,7 +445,67 @@ fn handle_open_url(state: &mut WorkbenchState, url: &str, tx: &mut Tx) {
     let key = WorkbenchState::event_key(tx).to_owned();
     if let Some(path) = parse_file_url_or_path(url) {
         crate::workbench_host::open_recent_path(state, &key, &path, tx);
+        state.ensure_primary_window_visible(tx);
         tx.focus_window(&key);
+    }
+}
+
+/// Runs when the primary window closes (including hiding under `App::keep_running`).
+///
+/// When background keep-alive or tray icon mode is active and the application is
+/// not quitting, hides the macOS Dock icon once no windows remain visible and
+/// keeps the single host (shared workspace, IPC, HTTP/SSE) warm for instant reopen.
+pub(crate) fn primary_window_closed(state: &mut WorkbenchState, tx: &mut Tx) {
+    crate::workbench_host::flush_session_now(state, MAIN_WINDOW_KEY);
+    if rune::quitting() {
+        return;
+    }
+    if state.should_keep_running_on_close() {
+        state.app.main_window_visible = false;
+        let has_secondary_window = state.windows.keys().any(|k| k != MAIN_WINDOW_KEY);
+        if !has_secondary_window {
+            state.set_dock_icon_visible(false);
+        }
+        state.publish_host_event(
+            "window_state",
+            serde_json::json!({
+                "visible": false,
+                "kept_alive": true,
+                "dock_icon_visible": state.app.dock_icon_visible,
+            }),
+        );
+    } else {
+        tx.quit();
+    }
+}
+
+/// Runs on `App::on_reopen` (macOS Dock/Finder/Spotlight reopen, Linux/Windows
+/// single-instance activation, or headless reopen scripts).
+///
+/// Explicitly restores the macOS Dock icon and re-opens the primary window even
+/// when idling in accessory (`set_dock_icon(false)`) mode, returning `true` to
+/// override Rune's accessory-mode skip.
+pub(crate) fn reopen_request(
+    state: &mut WorkbenchState,
+    has_visible_windows: bool,
+    tx: &mut Tx,
+) -> bool {
+    state.app.reopen_count = state.app.reopen_count.saturating_add(1);
+    if !has_visible_windows || !state.app.main_window_visible {
+        state.ensure_primary_window_visible(tx);
+        state.publish_host_event(
+            "window_state",
+            serde_json::json!({
+                "visible": true,
+                "reopened": true,
+                "dock_icon_visible": state.app.dock_icon_visible,
+                "reopen_count": state.app.reopen_count,
+            }),
+        );
+        true
+    } else {
+        tx.focus_window(MAIN_WINDOW_KEY);
+        false
     }
 }
 
@@ -1008,6 +1094,13 @@ fn close_window(state: &mut WorkbenchState, tx: &mut Tx) {
     let key = WorkbenchState::event_key(tx).to_owned();
     crate::workbench_host::flush_session_now(state, &key);
     state.remove_window(&key);
+    if !rune::quitting()
+        && !state.app.main_window_visible
+        && state.should_keep_running_on_close()
+        && state.windows.keys().all(|k| k == MAIN_WINDOW_KEY)
+    {
+        state.set_dock_icon_visible(false);
+    }
 }
 
 fn quit_request(state: &mut WorkbenchState, reason: QuitReason, tx: &mut Tx) -> QuitResponse {

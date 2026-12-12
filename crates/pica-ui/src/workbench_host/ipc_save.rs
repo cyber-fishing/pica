@@ -222,6 +222,16 @@ pub(crate) fn drain_live_workspace_effects(
             }
         }
         tx.wake_at(now_clock + 5.05);
+        let changed_paths: Vec<String> =
+            changes.iter().map(|c| c.path.as_str().to_owned()).collect();
+        state.publish_host_event(
+            "review_updated",
+            serde_json::json!({
+                "paths": changed_paths,
+                "inline_changes": state.app.inline_review.total_count(),
+                "pending_proposals": state.workspace.mcp().proposals().count(),
+            }),
+        );
     }
 
     state.with_window_ctx(window_key, |ctx| {
@@ -321,8 +331,82 @@ pub(super) fn canonical_path_lossy(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Returns `true` when `command` is a strictly read-only status/inspection
+/// probe that can execute from `&WorkbenchState` inside
+/// `AppHandle::update_if(|s, _| { ...; false })` with **zero extra UI redraws**.
+#[must_use]
+pub(crate) fn is_zero_redraw_probe_command(command: &str) -> bool {
+    matches!(
+        command,
+        "ui_status" | "daemon_status" | "ui_audit" | "ui_changes_list" | "daemon_events"
+    )
+}
+
+/// Computes a redacted read-only status snapshot purely from `&WorkbenchState`
+/// without mutating UI state or triggering any redraw.
+#[must_use]
+pub(crate) fn read_only_status_snapshot(
+    state: &WorkbenchState,
+    window_key: &str,
+) -> serde_json::Value {
+    let raw = cli_ui_status_value(state, window_key);
+    pica_ipc::redact_sensitive_json(&raw)
+}
+
+/// Executes a strictly read-only probe command from `&WorkbenchState` (zero redraws).
+pub(crate) fn handle_zero_redraw_probe(
+    state: &WorkbenchState,
+    window_key: &str,
+    workspace_hint: Option<&Path>,
+    command: &str,
+    args: &serde_json::Value,
+) -> CliResult {
+    if command == "ui_changes_list" {
+        verify_workspace_alignment(state, workspace_hint)?;
+    }
+    let result = match command {
+        "ui_status" | "daemon_status" => Ok(cli_ui_status_value(state, window_key)),
+        "ui_audit" => cli_ui_audit(state, window_key),
+        "ui_changes_list" => cli_ui_changes_list(state, window_key),
+        "daemon_events" => Ok(cli_daemon_events(state, args)),
+        other => Err(cli_err(
+            "unsupported_probe",
+            format!("command `{other}` is not a read-only probe"),
+        )),
+    };
+    result.map(|val| pica_ipc::redact_sensitive_json(&val))
+}
+
+fn verify_workspace_alignment(
+    state: &WorkbenchState,
+    workspace_hint: Option<&Path>,
+) -> Result<(), (String, String)> {
+    if !state.has_workspace {
+        return Err(cli_err(
+            "no_workspace",
+            "Pica desktop has no workspace open",
+        ));
+    }
+    if let Some(hint) = workspace_hint {
+        let active_root = canonical_path_lossy(state.workspace.root());
+        let requested = canonical_path_lossy(hint);
+        if requested != active_root {
+            return Err(cli_err(
+                "workspace_mismatch",
+                format!(
+                    "desktop workspace is {}, requested {}",
+                    active_root.display(),
+                    requested.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Dispatches a live CLI control-plane command against the running desktop's
 /// canonical [`LiveWorkspace`] and Rune window chrome.
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_cli_command(
     state: &mut WorkbenchState,
@@ -334,54 +418,161 @@ pub(crate) fn handle_cli_command(
     mode: Option<&str>,
     tx: &mut Tx,
 ) -> CliResult {
+    handle_cli_command_tracked(
+        state,
+        window_key,
+        workspace_hint,
+        command,
+        args,
+        client,
+        mode,
+        tx,
+    )
+    .0
+}
+
+/// Like [`handle_cli_command`], returning `(result, ui_mutated)` so read-only
+/// probes return `false` to `AppHandle::update_if` / `poll` and trigger zero
+/// extra UI redraws.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_cli_command_tracked(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    workspace_hint: Option<&Path>,
+    command: &str,
+    args: serde_json::Value,
+    client: Option<&str>,
+    mode: Option<&str>,
+    tx: &mut Tx,
+) -> (CliResult, bool) {
+    if is_zero_redraw_probe_command(command) {
+        return (
+            handle_zero_redraw_probe(state, window_key, workspace_hint, command, &args),
+            false,
+        );
+    }
+
+    // Lifecycle & workspace-agnostic control commands.
+    match command {
+        "daemon_stop" | "ui_quit" | "shutdown" | "stop" => {
+            flush_session_now(state, window_key);
+            tx.quit();
+            return (
+                Ok(serde_json::json!({
+                    "stopped": true,
+                    "pid": std::process::id(),
+                    "host_mode": state.app.host_mode.as_str(),
+                })),
+                false,
+            );
+        }
+        "daemon_warm" => {
+            return cli_daemon_warm(state, window_key, workspace_hint, tx);
+        }
+        _ => {}
+    }
+
     // Verify workspace alignment unless inspecting status/audit, reloading settings, or opening/focusing.
     if !matches!(
         command,
-        "ui_status" | "ui_open" | "ui_focus" | "ui_audit" | "ui_reload_settings"
-    ) {
-        if !state.has_workspace {
-            return Err(cli_err(
-                "no_workspace",
-                "Pica desktop has no workspace open",
-            ));
-        }
-        if let Some(hint) = workspace_hint {
-            let active_root = canonical_path_lossy(state.workspace.root());
-            let requested = canonical_path_lossy(hint);
-            if requested != active_root {
-                return Err(cli_err(
+        "ui_status"
+            | "daemon_status"
+            | "daemon_events"
+            | "ui_open"
+            | "ui_focus"
+            | "ui_audit"
+            | "ui_reload_settings"
+    ) && let Err(err) = verify_workspace_alignment(state, workspace_hint)
+    {
+        return (Err(err), false);
+    }
+
+    let (result, ui_mutated) = match command {
+        "ui_open" => (
+            cli_ui_open(state, window_key, workspace_hint, &args, tx),
+            true,
+        ),
+        "ui_focus" => (cli_ui_focus(state, window_key, &args, tx), true),
+        "ui_save" => (cli_ui_save(state, window_key, &args), true),
+        "ui_close_tab" => (cli_ui_close_tab(state, window_key, &args), true),
+        "ui_projection" => (cli_ui_projection(state, window_key, &args), true),
+        "ui_reload_settings" => (cli_ui_reload_settings(state, &args, tx), true),
+        "ui_changes_keep" => (cli_ui_changes_apply(state, &args, true), true),
+        "ui_changes_revert" => (cli_ui_changes_apply(state, &args, false), true),
+        "ui_proposal_list" => (cli_ui_proposal_list(state), false),
+        "ui_proposal_show" => (cli_ui_proposal_show(state, &args), false),
+        "ui_proposal_accept" => (cli_ui_proposal_accept(state, window_key, &args, tx), true),
+        "ui_proposal_reject" => (cli_ui_proposal_reject(state, window_key, &args, tx), true),
+        other => cli_mcp_command_tracked(state, window_key, other, args, client, mode, tx),
+    };
+    (
+        result.map(|val| pica_ipc::redact_sensitive_json(&val)),
+        ui_mutated,
+    )
+}
+
+fn cli_daemon_events(state: &WorkbenchState, args: &serde_json::Value) -> serde_json::Value {
+    let since = args
+        .get("since")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let events: Vec<serde_json::Value> = state
+        .app
+        .desktop_events
+        .iter()
+        .filter(|(seq, _)| *seq > since)
+        .map(|(_, payload)| payload.clone())
+        .collect();
+    serde_json::json!({
+        "events": events,
+        "latest_seq": state.app.latest_event_seq,
+    })
+}
+
+fn cli_daemon_warm(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    workspace_hint: Option<&Path>,
+    tx: &mut Tx,
+) -> (CliResult, bool) {
+    let Some(target) = workspace_hint else {
+        return (
+            Err(cli_err(
+                "invalid_argument",
+                "daemon_warm requires a workspace path",
+            )),
+            false,
+        );
+    };
+    let mut mutated = false;
+    if !state.has_workspace {
+        open_recent_path(state, window_key, target, tx);
+        mutated = true;
+    } else {
+        let active_root = canonical_path_lossy(state.workspace.root());
+        let requested = canonical_path_lossy(target);
+        if requested != active_root {
+            return (
+                Err(cli_err(
                     "workspace_mismatch",
                     format!(
                         "desktop workspace is {}, requested {}",
                         active_root.display(),
                         requested.display()
                     ),
-                ));
-            }
+                )),
+                false,
+            );
         }
     }
-
-    match command {
-        "ui_status" => cli_ui_status(state, window_key),
-        "ui_open" => cli_ui_open(state, window_key, workspace_hint, &args, tx),
-        "ui_focus" => cli_ui_focus(state, window_key, &args, tx),
-        "ui_save" => cli_ui_save(state, window_key, &args),
-        "ui_close_tab" => cli_ui_close_tab(state, window_key, &args),
-        "ui_projection" => cli_ui_projection(state, window_key, &args),
-        "ui_reload_settings" => cli_ui_reload_settings(state, &args, tx),
-        "ui_audit" => cli_ui_audit(state, window_key),
-        "ui_changes_list" => cli_ui_changes_list(state, window_key),
-        "ui_changes_keep" => cli_ui_changes_apply(state, &args, true),
-        "ui_changes_revert" => cli_ui_changes_apply(state, &args, false),
-        "ui_proposal_list" => cli_ui_proposal_list(state),
-        "ui_proposal_show" => cli_ui_proposal_show(state, &args),
-        "ui_proposal_accept" => cli_ui_proposal_accept(state, window_key, &args, tx),
-        "ui_proposal_reject" => cli_ui_proposal_reject(state, window_key, &args, tx),
-        other => cli_mcp_command(state, window_key, other, args, client, mode, tx),
+    let mut status = read_only_status_snapshot(state, window_key);
+    if let Some(obj) = status.as_object_mut() {
+        obj.insert("warmed".to_owned(), serde_json::Value::Bool(true));
     }
+    (Ok(status), mutated)
 }
 
-fn cli_ui_status(state: &WorkbenchState, window_key: &str) -> CliResult {
+fn cli_ui_status_value(state: &WorkbenchState, window_key: &str) -> serde_json::Value {
     let active_root = state
         .has_workspace
         .then(|| state.workspace.root().display().to_string());
@@ -420,6 +611,11 @@ fn cli_ui_status(state: &WorkbenchState, window_key: &str) -> CliResult {
     };
     let mut commands = vec![
         "ui_status",
+        "daemon_status",
+        "daemon_warm",
+        "daemon_events",
+        "daemon_stop",
+        "ui_quit",
         "ui_audit",
         "ui_reload_settings",
         "ui_changes_list",
@@ -436,10 +632,42 @@ fn cli_ui_status(state: &WorkbenchState, window_key: &str) -> CliResult {
         "ui_proposal_reject",
     ];
     commands.extend(state.workspace.mcp().available_commands());
-    Ok(serde_json::json!({
+    let workspaces: Vec<String> = active_root.iter().cloned().collect();
+    let cached_documents = state.workspace.open_documents().count();
+    let http_port = state
+        .app
+        .single_instance
+        .as_ref()
+        .and_then(SingleInstanceHost::http_port);
+    let http_discovery = state
+        .app
+        .single_instance
+        .as_ref()
+        .and_then(SingleInstanceHost::http_discovery_path)
+        .map(|p| p.display().to_string());
+    let ipc_dir = state
+        .app
+        .single_instance
+        .as_ref()
+        .and_then(SingleInstanceHost::ipc_dir)
+        .map(|p| p.display().to_string());
+    serde_json::json!({
         "live": true,
+        "running": true,
+        "shared_desktop_host": true,
+        "host_mode": state.app.host_mode.as_str(),
+        "window_visible": state.app.main_window_visible,
+        "dock_icon_visible": state.app.dock_icon_visible,
+        "keep_running_on_close": state.should_keep_running_on_close(),
+        "pid": std::process::id(),
+        "uptime_secs": state.app.started_at.elapsed().as_secs(),
+        "ipc_dir": ipc_dir,
+        "http_port": http_port,
+        "http_discovery": http_discovery,
         "has_workspace": state.has_workspace,
         "workspace": active_root,
+        "workspaces": workspaces,
+        "cached_documents": cached_documents,
         "active_surface": active_surface,
         "active_document": active_doc_path,
         "active_document_dirty": active_doc_dirty,
@@ -450,7 +678,7 @@ fn cli_ui_status(state: &WorkbenchState, window_key: &str) -> CliResult {
         "write_mode": write_mode,
         "agent_read_only": write_mode == "read-only",
         "commands": commands,
-    }))
+    })
 }
 
 fn cli_ui_open(
@@ -480,6 +708,7 @@ fn cli_ui_open(
             "relative path requires an open workspace or --workspace",
         ));
     }
+    state.ensure_primary_window_visible(tx);
     tx.focus_window(window_key);
     if let Some(toast_msg) = opt_str(args, "toast").filter(|s| !s.trim().is_empty()) {
         state.toast_success(window_key, toast_msg.trim().to_owned(), tx);
@@ -507,6 +736,7 @@ fn cli_ui_focus(
         open_workspace_path(state, window_key, rel, false, tx)
             .map_err(|err| cli_err("open_failed", err.to_string()))?;
     }
+    state.ensure_primary_window_visible(tx);
     tx.focus_window(window_key);
     Ok(serde_json::json!({ "focused": true }))
 }
@@ -549,6 +779,12 @@ fn cli_ui_save(
     }
     for window in state.windows.values_mut() {
         window.sub.files_panel.sync_open_documents(&state.workspace);
+    }
+    if !saved_paths.is_empty() {
+        state.publish_host_event(
+            "document_saved",
+            serde_json::json!({ "paths": saved_paths }),
+        );
     }
     Ok(serde_json::json!({ "saved": saved_paths }))
 }
@@ -916,6 +1152,16 @@ fn cli_ui_changes_apply(
         inline_review_revert_all(state).map_err(|err| cli_err("revert_failed", err))?
     };
     let field = if keep { "kept" } else { "reverted" };
+    if count > 0 {
+        state.publish_host_event(
+            "review_updated",
+            serde_json::json!({
+                "action": field,
+                "count": count,
+                "remaining": state.app.inline_review.total_count(),
+            }),
+        );
+    }
     Ok(serde_json::json!({
         field: count,
         "remaining": state.app.inline_review.total_count(),
@@ -983,6 +1229,13 @@ fn cli_ui_proposal_accept(
         .accept_proposal(proposal_id, &plan_hash)
         .map_err(|err| cli_err("proposal_error", err.to_string()))?;
     drain_live_workspace_effects(state, window_key, tx);
+    state.publish_host_event(
+        "proposal_accepted",
+        serde_json::json!({
+            "proposal_id": id,
+            "pending_proposals": state.workspace.mcp().proposals().count(),
+        }),
+    );
     Ok(serde_json::json!({
         "accepted": id,
         "outcome": serialize_proposal_outcome(&outcome),
@@ -1002,6 +1255,13 @@ fn cli_ui_proposal_reject(
         .reject_proposal(ProposalId::new(id))
         .map_err(|err| cli_err("proposal_error", err.to_string()))?;
     drain_live_workspace_effects(state, window_key, tx);
+    state.publish_host_event(
+        "proposal_rejected",
+        serde_json::json!({
+            "proposal_id": id,
+            "pending_proposals": state.workspace.mcp().proposals().count(),
+        }),
+    );
     Ok(serde_json::json!({ "rejected": id }))
 }
 
@@ -1023,7 +1283,7 @@ fn is_mutating_mcp_command(command: &str) -> bool {
     )
 }
 
-fn cli_mcp_command(
+fn cli_mcp_command_tracked(
     state: &mut WorkbenchState,
     window_key: &str,
     command: &str,
@@ -1031,28 +1291,37 @@ fn cli_mcp_command(
     client: Option<&str>,
     mode: Option<&str>,
     tx: &mut Tx,
-) -> CliResult {
+) -> (CliResult, bool) {
     sync_live_editor_context(state, window_key);
     let mode_override = match mode {
-        Some(raw) => Some(parse_write_mode_override(raw).ok_or_else(|| {
-            cli_err(
-                "invalid_mode",
-                format!(
-                    "unknown write mode `{raw}` (expected read-only, inline-review, review-required, or auto-apply)"
-                ),
-            )
-        })?),
+        Some(raw) => match parse_write_mode_override(raw) {
+            Some(parsed) => Some(parsed),
+            None => {
+                return (
+                    Err(cli_err(
+                        "invalid_mode",
+                        format!(
+                            "unknown write mode `{raw}` (expected read-only, inline-review, review-required, or auto-apply)"
+                        ),
+                    )),
+                    false,
+                );
+            }
+        },
         None => None,
     };
     let agent_read_only =
         state.applied_settings(window_key).mcp.write_mode == pica_settings::McpWriteMode::ReadOnly;
     if agent_read_only && is_mutating_mcp_command(command) && !opt_bool(&args, "dry_run") {
-        return Err(cli_err(
-            "write_forbidden",
-            format!(
-                "Agent Read-Only Safety Lock is enabled: mutating command `{command}` is blocked"
-            ),
-        ));
+        return (
+            Err(cli_err(
+                "write_forbidden",
+                format!(
+                    "Agent Read-Only Safety Lock is enabled: mutating command `{command}` is blocked"
+                ),
+            )),
+            false,
+        );
     }
     let effective_override = if agent_read_only {
         Some(pica_mcp::WriteMode::ReadOnly)
@@ -1060,13 +1329,28 @@ fn cli_mcp_command(
         mode_override
     };
     let caller = client.unwrap_or("pica-cli");
+    let before_proposals = state.workspace.mcp().proposals().count();
     let outcome =
         state
             .workspace
             .mcp_mut()
             .execute_command(caller, command, args, effective_override);
-    drain_live_workspace_effects(state, window_key, tx);
-    outcome.map_err(|failure| (failure.code.as_str().to_owned(), failure.message))
+    let ui_mutated = drain_live_workspace_effects(state, window_key, tx);
+    let after_proposals = state.workspace.mcp().proposals().count();
+    let proposals_changed = after_proposals != before_proposals;
+    if proposals_changed {
+        state.publish_host_event(
+            "review_updated",
+            serde_json::json!({
+                "pending_proposals": after_proposals,
+                "inline_changes": state.app.inline_review.total_count(),
+            }),
+        );
+    }
+    (
+        outcome.map_err(|failure| (failure.code.as_str().to_owned(), failure.message)),
+        ui_mutated || proposals_changed,
+    )
 }
 
 pub(super) fn sync_windows_after_inline_review(state: &mut WorkbenchState, touched: &[DocumentId]) {

@@ -17,7 +17,11 @@ use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use pica_ipc::{ClientKind, Endpoint, IpcClient, IpcError, Request, Response, SingleInstance};
+use pica_ipc::{
+    ClientKind, Endpoint, EventBroadcaster, HttpHandler, HttpRpcRequest, HttpServerConfig,
+    IpcClient, IpcError, LocalHttpServer, Request, Response, SingleInstance, SseEvent, TokenScope,
+    redact_sensitive_json, required_scope_for_command,
+};
 use pica_mcp::{McpServer, ParsedSearchDoc, ServerConfig, WriteMode, search_structured_in_memory};
 use pica_workspace::{
     DiskState, FileChanges, WorkspaceConfig, WorkspaceIndex, WorkspacePath, WorkspaceSession,
@@ -85,15 +89,86 @@ pub fn run(args: &DaemonArgs, output: &mut dyn Write) -> Result<Outcome, CliErro
     }
 }
 
+fn probe_desktop_host_status(desktop_ep: &Endpoint, workspace: Option<PathBuf>) -> Option<Value> {
+    if !desktop_ep.is_primary_running() {
+        return None;
+    }
+    let raw = IpcClient::command(
+        desktop_ep,
+        workspace,
+        "daemon_status",
+        json!({}),
+        Some("pica-cli".to_owned()),
+        None,
+    )
+    .or_else(|_| {
+        IpcClient::command(
+            desktop_ep,
+            None,
+            "ui_status",
+            json!({}),
+            Some("pica-cli".to_owned()),
+            None,
+        )
+    })
+    .ok()?;
+    let mut sanitized = redact_sensitive_json(&raw);
+    if let Some(obj) = sanitized.as_object_mut() {
+        obj.entry("running".to_owned()).or_insert(Value::Bool(true));
+        obj.insert("shared_desktop_host".to_owned(), Value::Bool(true));
+    }
+    Some(sanitized)
+}
+
 fn run_start(
     args: &DaemonArgs,
     workspace: Option<&Path>,
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
-    let endpoint = resolve_daemon_endpoint(args.ipc_dir.as_deref())?;
+    let desktop_ep = resolve_base_endpoint(args.ipc_dir.as_deref())?;
+    let endpoint = desktop_ep.daemon();
     let ws = workspace.map(canonical_dir);
 
-    // If daemon is already running, optionally warm the requested workspace and return idempotently.
+    // Single-host convergence: if the primary desktop host (GUI, --background,
+    // or --serve) is already running, attach to it directly instead of spawning
+    // a duplicate daemon process and duplicate file watcher.
+    if let Some(mut status) = probe_desktop_host_status(&desktop_ep, ws.clone()) {
+        if let Some(ref ws_path) = ws
+            && let Ok(warm) = IpcClient::command(
+                &desktop_ep,
+                Some(ws_path.clone()),
+                "daemon_warm",
+                json!({}),
+                Some("pica-cli".to_owned()),
+                None,
+            )
+        {
+            status = redact_sensitive_json(&warm);
+        }
+        if let Some(obj) = status.as_object_mut() {
+            obj.insert("running".to_owned(), Value::Bool(true));
+            obj.insert("started".to_owned(), Value::Bool(false));
+            obj.insert("already_running".to_owned(), Value::Bool(true));
+            obj.insert("shared_desktop_host".to_owned(), Value::Bool(true));
+        }
+        if args.json {
+            write_json_pretty(output, &status)?;
+        } else {
+            let pid = status.get("pid").and_then(Value::as_u64).unwrap_or(0);
+            let mode = status
+                .get("host_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("desktop");
+            writeln!(
+                output,
+                "daemon: already running via shared desktop host (pid {pid}, mode={mode})"
+            )
+            .map_err(|e| CliError::io("writing output", e))?;
+        }
+        return Ok(Outcome::Success);
+    }
+
+    // If standalone daemon is already running, optionally warm the requested workspace and return idempotently.
     if let Ok(mut status) = IpcClient::command(
         &endpoint,
         None,
@@ -114,10 +189,11 @@ fn run_start(
         {
             status = warm;
         }
-        let mut payload = status;
+        let mut payload = redact_sensitive_json(&status);
         if let Some(obj) = payload.as_object_mut() {
             obj.insert("started".to_owned(), Value::Bool(false));
             obj.insert("already_running".to_owned(), Value::Bool(true));
+            obj.insert("shared_desktop_host".to_owned(), Value::Bool(false));
         }
         if args.json {
             write_json_pretty(output, &payload)?;
@@ -207,8 +283,41 @@ fn run_status(
     workspace: Option<&Path>,
     output: &mut dyn Write,
 ) -> Result<Outcome, CliError> {
-    let endpoint = resolve_daemon_endpoint(args.ipc_dir.as_deref())?;
+    let desktop_ep = resolve_base_endpoint(args.ipc_dir.as_deref())?;
+    let endpoint = desktop_ep.daemon();
     let ws = workspace.map(canonical_dir);
+
+    if let Some(data) = probe_desktop_host_status(&desktop_ep, ws.clone()) {
+        if args.json {
+            write_json_pretty(output, &data)?;
+        } else {
+            let pid = data.get("pid").and_then(Value::as_u64).unwrap_or(0);
+            let uptime = data.get("uptime_secs").and_then(Value::as_u64).unwrap_or(0);
+            let mode = data
+                .get("host_mode")
+                .and_then(Value::as_str)
+                .unwrap_or("desktop");
+            let docs = data
+                .get("cached_documents")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            writeln!(
+                output,
+                "daemon: running via shared desktop host (pid {pid}, mode={mode}, uptime={uptime}s, cached_documents={docs})"
+            )
+            .map_err(|e| CliError::io("writing output", e))?;
+            if let Some(workspaces) = data.get("workspaces").and_then(Value::as_array) {
+                for w in workspaces {
+                    if let Some(s) = w.as_str() {
+                        writeln!(output, "  workspace: {s}")
+                            .map_err(|e| CliError::io("writing output", e))?;
+                    }
+                }
+            }
+        }
+        return Ok(Outcome::Success);
+    }
+
     match IpcClient::command(
         &endpoint,
         ws,
@@ -217,7 +326,11 @@ fn run_status(
         Some("pica-cli".to_owned()),
         None,
     ) {
-        Ok(data) => {
+        Ok(raw) => {
+            let mut data = redact_sensitive_json(&raw);
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert("shared_desktop_host".to_owned(), Value::Bool(false));
+            }
             if args.json {
                 write_json_pretty(output, &data)?;
             } else {
@@ -246,6 +359,7 @@ fn run_status(
         Err(_) => {
             let stopped = json!({
                 "running": false,
+                "shared_desktop_host": false,
                 "ipc_dir": endpoint.directory().display().to_string(),
             });
             if args.json {
@@ -260,7 +374,8 @@ fn run_status(
 }
 
 fn run_stop(args: &DaemonArgs, output: &mut dyn Write) -> Result<Outcome, CliError> {
-    let endpoint = resolve_daemon_endpoint(args.ipc_dir.as_deref())?;
+    let desktop_ep = resolve_base_endpoint(args.ipc_dir.as_deref())?;
+    let endpoint = desktop_ep.daemon();
     match IpcClient::command(
         &endpoint,
         None,
@@ -278,6 +393,7 @@ fn run_stop(args: &DaemonArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
             let payload = json!({
                 "stopped": true,
                 "was_running": true,
+                "shared_desktop_host": false,
                 "pid": pid,
             });
             if args.json {
@@ -289,6 +405,77 @@ fn run_stop(args: &DaemonArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
             Ok(Outcome::Success)
         }
         Err(_) => {
+            // Check whether a headless (`--serve`) or windowless (`--background`)
+            // single-host desktop service is running on `desktop.*`.
+            if let Some(status) = probe_desktop_host_status(&desktop_ep, None) {
+                let host_mode = status
+                    .get("host_mode")
+                    .and_then(Value::as_str)
+                    .unwrap_or("desktop");
+                let window_visible = status
+                    .get("window_visible")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let can_stop = host_mode == "serve"
+                    || (host_mode == "background" && !window_visible)
+                    || !window_visible;
+                if can_stop
+                    && let Ok(stop_data) = IpcClient::command(
+                        &desktop_ep,
+                        None,
+                        "daemon_stop",
+                        json!({}),
+                        Some("pica-cli".to_owned()),
+                        None,
+                    )
+                {
+                    let deadline = Instant::now() + STOP_WAIT;
+                    while desktop_ep.is_primary_running() && Instant::now() < deadline {
+                        thread::sleep(Duration::from_millis(15));
+                    }
+                    let pid = stop_data
+                        .get("pid")
+                        .and_then(Value::as_u64)
+                        .or_else(|| status.get("pid").and_then(Value::as_u64))
+                        .unwrap_or(0);
+                    let payload = json!({
+                        "stopped": true,
+                        "was_running": true,
+                        "shared_desktop_host": true,
+                        "host_mode": host_mode,
+                        "pid": pid,
+                    });
+                    if args.json {
+                        write_json_pretty(output, &payload)?;
+                    } else {
+                        writeln!(
+                            output,
+                            "daemon: stopped shared {host_mode} host (pid {pid})"
+                        )
+                        .map_err(|e| CliError::io("writing output", e))?;
+                    }
+                    return Ok(Outcome::Success);
+                }
+                let pid = status.get("pid").and_then(Value::as_u64).unwrap_or(0);
+                let payload = json!({
+                    "stopped": false,
+                    "was_running": false,
+                    "desktop_host_running": true,
+                    "host_mode": host_mode,
+                    "pid": pid,
+                });
+                if args.json {
+                    write_json_pretty(output, &payload)?;
+                } else {
+                    writeln!(
+                        output,
+                        "daemon: interactive desktop GUI host is active (pid {pid}); quit Pica desktop to stop it"
+                    )
+                    .map_err(|e| CliError::io("writing output", e))?;
+                }
+                return Ok(Outcome::Success);
+            }
+
             let payload = json!({
                 "stopped": false,
                 "was_running": false,
@@ -300,6 +487,110 @@ fn run_stop(args: &DaemonArgs, output: &mut dyn Write) -> Result<Outcome, CliErr
                     .map_err(|e| CliError::io("writing output", e))?;
             }
             Ok(Outcome::Success)
+        }
+    }
+}
+
+struct DaemonHttpHandler {
+    tx: mpsc::Sender<DaemonRequest>,
+    shutdown: Arc<AtomicBool>,
+}
+
+impl DaemonHttpHandler {
+    fn send_and_wait(&self, req: DaemonRequest, reply_rx: &mpsc::Receiver<Response>) -> Response {
+        if self.tx.send(req).is_err() {
+            return Response::Error {
+                code: "shutting_down".to_owned(),
+                message: "daemon is shutting down".to_owned(),
+            };
+        }
+        let deadline = Instant::now() + Duration::from_secs(180);
+        loop {
+            if self.shutdown.load(Ordering::Acquire) {
+                return Response::Error {
+                    code: "shutting_down".to_owned(),
+                    message: "daemon is shutting down".to_owned(),
+                };
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return Response::Error {
+                    code: "timeout".to_owned(),
+                    message: "daemon timed out processing HTTP request".to_owned(),
+                };
+            }
+            let slice = (deadline - now).min(Duration::from_millis(25));
+            match reply_rx.recv_timeout(slice) {
+                Ok(resp) => return resp,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Response::Error {
+                        code: "shutting_down".to_owned(),
+                        message: "daemon disconnected".to_owned(),
+                    };
+                }
+            }
+        }
+    }
+}
+
+impl HttpHandler for DaemonHttpHandler {
+    fn status(&self, scope: TokenScope) -> Value {
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let req = DaemonRequest {
+            workspace: None,
+            command: "daemon_status".to_owned(),
+            args: json!({}),
+            client: "pica-http".to_owned(),
+            mode: Some("read-only".to_owned()),
+            reply_tx,
+        };
+        match self.send_and_wait(req, &reply_rx) {
+            Response::CommandResult { mut data } => {
+                if let Some(obj) = data.as_object_mut() {
+                    obj.insert("scope".to_owned(), json!(scope.as_str()));
+                }
+                redact_sensitive_json(&data)
+            }
+            Response::Error { code, message } => json!({
+                "running": false,
+                "error": { "code": code, "message": message },
+            }),
+            Response::Opened | Response::Ready { .. } => json!({ "running": true }),
+        }
+    }
+
+    fn rpc(&self, scope: TokenScope, request: HttpRpcRequest) -> Result<Value, (String, String)> {
+        let required = required_scope_for_command(&request.command);
+        if !scope.satisfies(required) {
+            return Err((
+                "forbidden".to_owned(),
+                format!(
+                    "scope '{}' cannot invoke '{}' (requires '{}')",
+                    scope.as_str(),
+                    request.command,
+                    required.as_str(),
+                ),
+            ));
+        }
+        let effective_mode = if scope == TokenScope::ReadOnly {
+            Some("read-only".to_owned())
+        } else {
+            request.mode
+        };
+        let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+        let req = DaemonRequest {
+            workspace: request.workspace,
+            command: request.command,
+            args: request.args,
+            client: request.client.unwrap_or_else(|| "pica-http".to_owned()),
+            mode: effective_mode,
+            reply_tx,
+        };
+        match self.send_and_wait(req, &reply_rx) {
+            Response::CommandResult { data } => Ok(redact_sensitive_json(&data)),
+            Response::Error { code, message } => Err((code, message)),
+            Response::Opened | Response::Ready { .. } => Ok(json!({ "opened": true })),
         }
     }
 }
@@ -328,16 +619,44 @@ pub(crate) fn run_serve(
     };
     listener.set_nonblocking(false)?;
 
-    let mut state = DaemonState::new(endpoint.directory().to_path_buf());
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel::<DaemonRequest>();
+
+    let http_server = LocalHttpServer::bind(
+        HttpServerConfig {
+            port: 0,
+            discovery_path: Some(endpoint.http_info_path()),
+            ..HttpServerConfig::default()
+        },
+        DaemonHttpHandler {
+            tx: tx.clone(),
+            shutdown: Arc::clone(&shutdown),
+        },
+    )
+    .ok();
+    let http_port = http_server.as_ref().map(LocalHttpServer::port);
+    let http_discovery = http_server
+        .as_ref()
+        .and_then(LocalHttpServer::discovery_path)
+        .map(Path::to_path_buf);
+    let broadcaster = http_server
+        .as_ref()
+        .map(|s| s.broadcaster().clone())
+        .unwrap_or_default();
+
+    let mut state = DaemonState::new(
+        endpoint.directory().to_path_buf(),
+        http_port,
+        http_discovery,
+        broadcaster,
+    );
     if let Some(ws) = initial_workspace {
         let canonical = canonical_dir(ws);
         let _ = state.get_or_open(&canonical);
     }
 
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = mpsc::channel::<DaemonRequest>();
-
     let shutdown_bg = Arc::clone(&shutdown);
+    let tx_accept = tx.clone();
     let acceptor = thread::Builder::new()
         .name("pica-daemon-accept".to_owned())
         .spawn(move || {
@@ -355,7 +674,7 @@ pub(crate) fn run_serve(
                 if shutdown_bg.load(Ordering::Acquire) {
                     break;
                 }
-                let tx_peer = tx.clone();
+                let tx_peer = tx_accept.clone();
                 let shutdown_peer = Arc::clone(&shutdown_bg);
                 let _ = thread::Builder::new()
                     .name("pica-daemon-peer".to_owned())
@@ -367,29 +686,41 @@ pub(crate) fn run_serve(
         })
         .map_err(|err| CliError::io("spawning daemon acceptor thread", err))?;
 
-    while let Ok(req) = rx.recv() {
-        if req.command == "daemon_stop" {
-            let _ = req.reply_tx.send(Response::CommandResult {
-                data: json!({
-                    "stopped": true,
-                    "pid": std::process::id(),
-                }),
-            });
-            shutdown.store(true, Ordering::Release);
-            endpoint.wake();
-            break;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(150)) {
+            Ok(req) => {
+                if matches!(req.command.as_str(), "daemon_stop" | "shutdown" | "stop") {
+                    let _ = req.reply_tx.send(Response::CommandResult {
+                        data: json!({
+                            "stopped": true,
+                            "pid": std::process::id(),
+                        }),
+                    });
+                    thread::sleep(Duration::from_millis(20));
+                    shutdown.store(true, Ordering::Release);
+                    endpoint.wake();
+                    break;
+                }
+                let response = state.dispatch(
+                    req.workspace.as_deref(),
+                    &req.command,
+                    req.args,
+                    &req.client,
+                    req.mode.as_deref(),
+                );
+                let _ = req.reply_tx.send(response);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                state.sync_all_file_events();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        let response = state.dispatch(
-            req.workspace.as_deref(),
-            &req.command,
-            req.args,
-            &req.client,
-            req.mode.as_deref(),
-        );
-        let _ = req.reply_tx.send(response);
     }
 
     shutdown.store(true, Ordering::Release);
+    if let Some(http) = http_server {
+        http.shutdown();
+    }
     endpoint.wake();
     let _ = acceptor.join();
     Ok(Outcome::Success)
@@ -464,15 +795,33 @@ fn handle_daemon_peer(
 struct DaemonState {
     started_at: Instant,
     ipc_dir: PathBuf,
+    http_port: Option<u16>,
+    http_discovery: Option<PathBuf>,
+    broadcaster: EventBroadcaster,
     workspaces: HashMap<PathBuf, WarmWorkspace>,
 }
 
 impl DaemonState {
-    fn new(ipc_dir: PathBuf) -> Self {
+    fn new(
+        ipc_dir: PathBuf,
+        http_port: Option<u16>,
+        http_discovery: Option<PathBuf>,
+        broadcaster: EventBroadcaster,
+    ) -> Self {
         Self {
             started_at: Instant::now(),
             ipc_dir,
+            http_port,
+            http_discovery,
+            broadcaster,
             workspaces: HashMap::new(),
+        }
+    }
+
+    fn sync_all_file_events(&mut self) {
+        let broadcaster = self.broadcaster.clone();
+        for warm in self.workspaces.values_mut() {
+            warm.sync_file_events(&broadcaster);
         }
     }
 
@@ -484,14 +833,18 @@ impl DaemonState {
             .collect();
         ws_list.sort();
         let cached_documents: usize = self.workspaces.values().map(|w| w.cached_docs.len()).sum();
-        json!({
+        redact_sensitive_json(&json!({
             "running": true,
+            "shared_desktop_host": false,
+            "host_mode": "daemon",
             "pid": std::process::id(),
             "uptime_secs": self.started_at.elapsed().as_secs(),
             "ipc_dir": self.ipc_dir.display().to_string(),
+            "http_port": self.http_port,
+            "http_discovery": self.http_discovery.as_ref().map(|p| p.display().to_string()),
             "workspaces": ws_list,
             "cached_documents": cached_documents,
-        })
+        }))
     }
 
     fn get_or_open(&mut self, workspace: &Path) -> Result<&mut WarmWorkspace, (String, String)> {
@@ -517,11 +870,10 @@ impl DaemonState {
         client: &str,
         mode: Option<&str>,
     ) -> Response {
+        let broadcaster = self.broadcaster.clone();
         match command {
             "daemon_status" => {
-                for warm in self.workspaces.values_mut() {
-                    warm.sync_file_events();
-                }
+                self.sync_all_file_events();
                 Response::CommandResult {
                     data: self.status_json(),
                 }
@@ -535,7 +887,7 @@ impl DaemonState {
                 };
                 match self.get_or_open(ws) {
                     Ok(warm) => {
-                        warm.sync_file_events();
+                        warm.sync_file_events(&broadcaster);
                         let mut status = self.status_json();
                         if let Some(obj) = status.as_object_mut() {
                             obj.insert("warmed".to_owned(), Value::Bool(true));
@@ -555,7 +907,7 @@ impl DaemonState {
                 let since = args.get("since").and_then(Value::as_u64).unwrap_or(0);
                 match self.get_or_open(ws) {
                     Ok(warm) => {
-                        warm.sync_file_events();
+                        warm.sync_file_events(&broadcaster);
                         let events: Vec<Value> = warm
                             .events
                             .iter()
@@ -583,8 +935,8 @@ impl DaemonState {
                     Ok(w) => w,
                     Err((code, message)) => return Response::Error { code, message },
                 };
-                warm.sync_file_events();
-                warm.execute(command, args, client, mode)
+                warm.sync_file_events(&broadcaster);
+                warm.execute(command, args, client, mode, &broadcaster)
             }
         }
     }
@@ -675,11 +1027,12 @@ impl WarmWorkspace {
         self.cached_docs.insert(path.clone(), parsed);
     }
 
-    fn push_event(&mut self, event_name: &str, extra: Value) {
+    fn push_event(&mut self, event_name: &str, extra: Value, broadcaster: &EventBroadcaster) {
         self.latest_seq = self.latest_seq.saturating_add(1);
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0_u64, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let clean_extra = redact_sensitive_json(&extra);
         let mut obj = serde_json::Map::new();
         obj.insert("seq".to_owned(), json!(self.latest_seq));
         obj.insert("event".to_owned(), json!(event_name));
@@ -689,21 +1042,25 @@ impl WarmWorkspace {
             "workspace".to_owned(),
             json!(self.root.display().to_string()),
         );
-        if let Some(map) = extra.as_object() {
+        if let Some(map) = clean_extra.as_object() {
             for (k, v) in map {
                 obj.insert(k.clone(), v.clone());
             }
         }
+        let payload = Value::Object(obj);
         if self.events.len() >= MAX_DAEMON_EVENTS {
             self.events.pop_front();
         }
         self.events.push_back(DaemonEvent {
             seq: self.latest_seq,
-            payload: Value::Object(obj),
+            payload: payload.clone(),
         });
+        if let Ok(sse_ev) = SseEvent::json(event_name, &payload) {
+            let _ = broadcaster.publish(sse_ev.with_id(self.latest_seq.to_string()));
+        }
     }
 
-    fn sync_file_events(&mut self) {
+    fn sync_file_events(&mut self, broadcaster: &EventBroadcaster) {
         let update = self.mcp.workspace_mut().poll_file_events();
         match update.changes {
             FileChanges::None => {}
@@ -711,7 +1068,7 @@ impl WarmWorkspace {
                 let snapshot = self.mcp.workspace().snapshot();
                 self.index = snapshot.index();
                 self.populate_all_docs();
-                self.push_event("workspace_rescan", json!({}));
+                self.push_event("workspace_rescan", json!({}), broadcaster);
             }
             FileChanges::Paths(paths) => {
                 let changes = FileChanges::Paths(paths.clone());
@@ -724,7 +1081,11 @@ impl WarmWorkspace {
                         self.refresh_cached_doc(p);
                     }
                 }
-                self.push_event("file_changed", json!({ "paths": changed_strs }));
+                self.push_event(
+                    "file_changed",
+                    json!({ "paths": changed_strs }),
+                    broadcaster,
+                );
             }
         }
     }
@@ -735,6 +1096,7 @@ impl WarmWorkspace {
         mut args: Value,
         client: &str,
         mode: Option<&str>,
+        broadcaster: &EventBroadcaster,
     ) -> Response {
         // Hot warm-memory fast path for structured search delegating directly to
         // `pica-mcp`'s shared pure search & enrichment implementation.
@@ -814,6 +1176,7 @@ impl WarmWorkspace {
                                 "to": rename_to,
                                 "client": client,
                             }),
+                            broadcaster,
                         );
                     } else if let Some(ref p) = affected_path
                         && let Ok(rel) = self.mcp.workspace().resolve(p)
@@ -831,10 +1194,13 @@ impl WarmWorkspace {
                                 "command": command,
                                 "client": client,
                             }),
+                            broadcaster,
                         );
                     }
                 }
-                Response::CommandResult { data }
+                Response::CommandResult {
+                    data: redact_sensitive_json(&data),
+                }
             }
             Err(failure) => Response::Error {
                 code: failure.code.as_str().to_owned(),

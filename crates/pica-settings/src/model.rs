@@ -328,6 +328,11 @@ pub struct GeneralSettings {
     /// Whether to show Pica's quick-access icon in the OS menu bar / system tray.
     #[serde(default = "default_true")]
     pub show_tray_icon: bool,
+    /// Whether closing the last desktop window keeps the single host running in
+    /// the background (hiding the macOS Dock icon) so CLI/MCP stays warm and
+    /// reopening the UI attaches instantly.
+    #[serde(default)]
+    pub keep_running_in_background: bool,
 }
 
 impl Default for GeneralSettings {
@@ -337,6 +342,7 @@ impl Default for GeneralSettings {
             launch_behavior: LaunchBehavior::default(),
             inbox_directory: String::new(),
             show_tray_icon: true,
+            keep_running_in_background: false,
         }
     }
 }

@@ -2,10 +2,10 @@
 //! multi-pane dock, persistence, IPC/MCP, and plugin lifecycle transitions into
 //! [`crate::state::WorkbenchState`] and [`crate::state::WindowState`].
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pica_github::{Client as GitHubClient, Endpoints as GitHubEndpoints};
 use pica_mcp::{PreviewStatus, ProposalId, ProposalManifest, ProposalOutcome};
@@ -191,7 +191,82 @@ impl WorkbenchState {
             w.sub.toasts.push_error(msg, tx.clock(), Some(tx));
         }
     }
+
+    /// Returns `true` when closing the last desktop window should hide the
+    /// window & macOS Dock icon and keep the single host alive in the background.
+    #[must_use]
+    pub(crate) fn should_keep_running_on_close(&self) -> bool {
+        if self.app.force_keep_running || self.app.host_mode == DesktopHostMode::Background {
+            return true;
+        }
+        if self.isolated {
+            return false;
+        }
+        let session = self.settings.borrow();
+        let general = &session.applied().general;
+        general.keep_running_in_background || general.show_tray_icon
+    }
+
+    /// Updates macOS Dock icon visibility (no-op on other platforms) and
+    /// records the logical state for telemetry and headless lifecycle tests.
+    pub(crate) fn set_dock_icon_visible(&mut self, visible: bool) {
+        self.app.dock_icon_visible = visible;
+        if let Some(handle) = self.app.app_handle.borrow().as_ref() {
+            handle.set_dock_icon(visible);
+        }
+    }
+
+    /// Ensures the primary GUI window is visible, restores the macOS Dock icon
+    /// if hidden in background keep-alive mode, and focuses the main window.
+    pub(crate) fn ensure_primary_window_visible(&mut self, tx: &mut Tx) {
+        let was_hidden = !self.app.main_window_visible;
+        self.app.main_window_visible = true;
+        if !self.app.dock_icon_visible {
+            self.set_dock_icon_visible(true);
+        }
+        if was_hidden && let Some(handle) = self.app.app_handle.borrow().as_ref() {
+            handle.open();
+        }
+        tx.focus_window(crate::state::MAIN_WINDOW_KEY);
+    }
+
+    /// Records a host event in the ring buffer and broadcasts it to all live
+    /// `/v1/events` SSE subscribers after scrubbing sensitive keys.
+    pub(crate) fn publish_host_event(&mut self, event_name: &str, extra: serde_json::Value) {
+        let workspace = self
+            .has_workspace
+            .then(|| self.workspace.root().to_path_buf());
+        self.app
+            .publish_host_event(workspace.as_deref(), event_name, extra);
+    }
 }
+
+/// Startup and lifecycle hosting mode of the Pica single-host process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum DesktopHostMode {
+    /// Normal interactive desktop GUI launch.
+    #[default]
+    Desktop,
+    /// Windowless keep-alive Rune host (`--background`): starts hidden without a
+    /// macOS Dock icon and attaches a GUI window instantly on reopen or IPC.
+    Background,
+    /// Pure headless daemon (`--serve`): never initializes Rune or AppKit.
+    Serve,
+}
+
+impl DesktopHostMode {
+    /// Canonical lowercase mode identifier reported in status payloads.
+    #[must_use]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Background => "background",
+            Self::Serve => "serve",
+        }
+    }
+}
+
+const MAX_DESKTOP_EVENTS: usize = 256;
 
 /// Auto-dismiss duration for the top-of-document action micro-toast (seconds).
 pub(crate) const DOC_FLASH_SECS: f64 = 2.0;
@@ -494,6 +569,22 @@ pub(crate) struct AppSubsystems {
     pub(crate) first_frame_ready: Arc<std::sync::atomic::AtomicBool>,
     /// Keep-alive token for Rune's thread-rest cache reclamation hook.
     pub(crate) _rest_hook_token: Option<Arc<RichIslandHub>>,
+    /// Active single-host launch mode (`Desktop`, `Background`, or `Serve`).
+    pub(crate) host_mode: DesktopHostMode,
+    /// CLI-requested close-window keep-alive (`--background` / `--keep-running`).
+    pub(crate) force_keep_running: bool,
+    /// Whether the primary GUI window is currently shown (false when windowless or hidden).
+    pub(crate) main_window_visible: bool,
+    /// Logical macOS Dock icon visibility (`false` while idling windowless in background).
+    pub(crate) dock_icon_visible: bool,
+    /// Number of `App::on_reopen` events handled by this live host.
+    pub(crate) reopen_count: u64,
+    /// Process/host startup timestamp for status telemetry.
+    pub(crate) started_at: Instant,
+    /// Monotonic sequence number for host events mirrored to SSE & `daemon_events`.
+    pub(crate) latest_event_seq: u64,
+    /// Bounded recent host event ring buffer for `daemon_events`.
+    pub(crate) desktop_events: VecDeque<(u64, serde_json::Value)>,
 }
 
 impl AppSubsystems {
@@ -554,6 +645,60 @@ impl AppSubsystems {
             perf_monitor: crate::perf_monitor::PerfMonitorHandle::from_env(isolated),
             first_frame_ready: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             _rest_hook_token: None,
+            host_mode: DesktopHostMode::Desktop,
+            force_keep_running: false,
+            main_window_visible: true,
+            dock_icon_visible: true,
+            reopen_count: 0,
+            started_at: Instant::now(),
+            latest_event_seq: 0,
+            desktop_events: VecDeque::new(),
+        }
+    }
+
+    /// Appends a sanitized host event to the ring buffer and publishes it on
+    /// `/v1/events` SSE if the local HTTP server is running.
+    pub(crate) fn publish_host_event(
+        &mut self,
+        workspace: Option<&Path>,
+        event_name: &str,
+        extra: serde_json::Value,
+    ) {
+        self.latest_event_seq = self.latest_event_seq.saturating_add(1);
+        let seq = self.latest_event_seq;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0_u64, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let clean_extra = pica_ipc::redact_sensitive_json(&extra);
+        let mut obj = serde_json::Map::new();
+        obj.insert("seq".to_owned(), serde_json::json!(seq));
+        obj.insert("event".to_owned(), serde_json::json!(event_name));
+        obj.insert("source".to_owned(), serde_json::json!("desktop"));
+        obj.insert(
+            "host_mode".to_owned(),
+            serde_json::json!(self.host_mode.as_str()),
+        );
+        obj.insert("timestamp_ms".to_owned(), serde_json::json!(ts));
+        if let Some(ws) = workspace {
+            obj.insert(
+                "workspace".to_owned(),
+                serde_json::json!(ws.display().to_string()),
+            );
+        }
+        if let Some(map) = clean_extra.as_object() {
+            for (k, v) in map {
+                obj.insert(k.clone(), v.clone());
+            }
+        }
+        let payload = serde_json::Value::Object(obj);
+        if self.desktop_events.len() >= MAX_DESKTOP_EVENTS {
+            self.desktop_events.pop_front();
+        }
+        self.desktop_events.push_back((seq, payload.clone()));
+        if let Some(ref ipc) = self.single_instance
+            && let Ok(sse_event) = pica_ipc::SseEvent::json(event_name, &payload)
+        {
+            let _ = ipc.publish_sse_event(sse_event.with_id(seq.to_string()));
         }
     }
 

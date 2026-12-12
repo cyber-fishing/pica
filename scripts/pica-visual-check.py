@@ -370,6 +370,8 @@ def run_capture(
     env["XDG_CONFIG_HOME"] = str(config_dir)
     env["XDG_DATA_HOME"] = str(data_dir)
     env["XDG_CACHE_HOME"] = str(cache_dir)
+    env["PICA_CONFIG_DIR"] = str(config_dir / "pica")
+    env["PICA_DATA_DIR"] = str(data_dir / "pica")
     env["PICA_THEME"] = theme
     env["RUNE_PAINT_KEEP_STRICT"] = "1"
 

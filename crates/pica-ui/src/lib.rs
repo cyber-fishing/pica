@@ -64,6 +64,7 @@ mod review;
 mod review_artifact_tests;
 mod rich_islands;
 mod search_host;
+mod serve_host;
 mod setting_item;
 mod settings;
 mod settings_host;
@@ -71,6 +72,8 @@ mod settings_sections;
 mod sidecar_host;
 #[cfg(test)]
 mod sidecar_ui_tests;
+#[cfg(test)]
+mod single_host_tests;
 mod site_export;
 mod site_visibility;
 mod state;
@@ -94,9 +97,12 @@ mod workspace_search;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: pica-desktop [FOLDER_OR_FILE] [RELATIVE_PATH] [-- TOOLING_ARGS]";
+const USAGE: &str = "Usage: pica-desktop [--serve | --background] [--keep-running] [--ipc-dir DIR] [FOLDER_OR_FILE] [RELATIVE_PATH] [-- TOOLING_ARGS]";
 
 struct Launch {
+    mode: workbench_host::DesktopHostMode,
+    keep_running: bool,
+    ipc_dir: Option<PathBuf>,
     path: Option<PathBuf>,
     file: Option<String>,
     rune_args: Vec<String>,
@@ -114,6 +120,20 @@ enum LaunchTarget {
     },
 }
 
+/// Returns `true` when `args` request an interactive GUI launch that benefits
+/// from asynchronous GPU/shader prewarming (returns `false` for `--help`,
+/// `--serve`, and windowless `--background` launches).
+#[must_use]
+pub fn should_prewarm_gpu(args: &[OsString]) -> bool {
+    let head = match args.iter().position(|a| a == "--") {
+        Some(idx) => &args[..idx],
+        None => args,
+    };
+    !head
+        .iter()
+        .any(|arg| arg == "--help" || arg == "-h" || arg == "--serve" || arg == "--background")
+}
+
 /// Configures Rune's process-wide startup GPU memory policy (`MemoryUsage`)
 /// and starts asynchronous GPU/shader prewarming before the first window opens.
 ///
@@ -124,17 +144,61 @@ pub fn prepare_desktop_startup() {
     rune::prewarm_gpu();
 }
 
+fn enforce_desktop_profile_guard(launch: &Launch) -> Result<(), String> {
+    let mut guard_cfg = pica_settings::ProfileGuardConfig::from_env();
+    if !launch.rune_args.is_empty() {
+        guard_cfg = guard_cfg.with_headless_or_visual_test(true);
+    }
+    pica_settings::check_profile_guard(&guard_cfg).map_err(|err| err.to_string())?;
+    if let Some(ref target) = launch.path {
+        pica_settings::check_profile_guard(&guard_cfg.clone().with_target_dir(target))
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 /// Open the requested workspace (or the Welcome screen when launched with no arguments
 /// and no recent folders) and run the Pica desktop workbench.
 ///
-/// Passing `--help` or `-h` as the only argument prints usage and returns
-/// without opening a window. Workspace, document, and startup failures
-/// are returned as human-readable errors.
+/// Supports single-host service flags:
+/// - `--serve`: pure headless single-host daemon (never initializes AppKit / GUI window).
+/// - `--background`: starts Rune in windowless keep-alive mode, hiding the macOS Dock
+///   icon until reopened or activated over IPC.
+/// - `--keep-running`: opens the GUI normally and keeps the host warm when the last
+///   window closes.
+///
+/// Passing `--help` or `-h` prints usage and returns without opening a window or
+/// touching user profile directories. Workspace, profile-guard, document, and startup
+/// failures are returned as human-readable errors.
 pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> {
     let Some(launch) = parse_args(args)? else {
         eprintln!("{USAGE}");
         return Ok(());
     };
+    enforce_desktop_profile_guard(&launch)?;
+
+    if launch.mode == workbench_host::DesktopHostMode::Serve {
+        if !launch.rune_args.is_empty() {
+            return Err(format!(
+                "--serve runs purely headless without Rune tooling arguments\n{USAGE}"
+            ));
+        }
+        let endpoint = match &launch.ipc_dir {
+            Some(dir) => pica_ipc::Endpoint::new(dir.clone()),
+            None => pica_ipc::Endpoint::user()
+                .map_err(|err| format!("could not resolve single-host IPC directory: {err}"))?,
+        };
+        let initial_ws = launch.path.as_ref().map(|p| {
+            if p.is_file() {
+                p.parent()
+                    .map_or_else(|| p.clone(), std::path::Path::to_path_buf)
+            } else {
+                p.clone()
+            }
+        });
+        return serve_host::run_headless_serve(endpoint, initial_ws.as_deref());
+    }
+
     rune::set_gpu_memory_policy(rune::GpuMemoryPolicy::MemoryUsage);
     let target = resolve_launch_target(&launch)?;
 
@@ -143,7 +207,13 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
     // (avoiding any drop/re-acquire race). If another instance already holds the
     // socket, forward the launch target to it and exit cleanly.
     let single_instance = if launch.rune_args.is_empty() {
-        match ipc_mcp_host::SingleInstanceHost::acquire_user() {
+        let acquire_res = match &launch.ipc_dir {
+            Some(dir) => ipc_mcp_host::SingleInstanceHost::acquire_endpoint(
+                pica_ipc::Endpoint::new(dir.clone()),
+            ),
+            None => ipc_mcp_host::SingleInstanceHost::acquire_user(),
+        };
+        match acquire_res {
             Ok(host) => Some(host),
             Err(endpoint) => {
                 let forward_path = match &target {
@@ -158,6 +228,21 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
                             .map_or_else(|| folder.clone(), |rel| folder.join(rel)),
                     ),
                 };
+                if launch.mode == workbench_host::DesktopHostMode::Background {
+                    // `--background` is idempotent when a single host is already running:
+                    // warm the requested workspace without forcing a GUI window open.
+                    if let Some(ws) = forward_path {
+                        let _ = pica_ipc::IpcClient::command(
+                            &endpoint,
+                            Some(ws),
+                            "daemon_warm",
+                            serde_json::json!({}),
+                            Some("pica-desktop".to_owned()),
+                            None,
+                        );
+                    }
+                    return Ok(());
+                }
                 if ipc_mcp_host::SingleInstanceHost::forward_launch(&endpoint, forward_path) {
                     return Ok(());
                 }
@@ -168,7 +253,7 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
         None
     };
 
-    let state = match target {
+    let mut state = match target {
         LaunchTarget::Welcome => state::WorkbenchState::open_welcome_with_ipc(single_instance)
             .map_err(|error| format!("could not open welcome screen: {error}"))?,
         LaunchTarget::QuickNote => state::WorkbenchState::open_quick_note_with_ipc(single_instance)
@@ -211,6 +296,13 @@ pub fn run_from(args: impl IntoIterator<Item = OsString>) -> Result<(), String> 
             state
         }
     };
+    state.app.host_mode = launch.mode;
+    state.app.force_keep_running =
+        launch.keep_running || launch.mode == workbench_host::DesktopHostMode::Background;
+    if launch.mode == workbench_host::DesktopHostMode::Background {
+        state.app.main_window_visible = false;
+        state.app.dock_icon_visible = false;
+    }
     window::app(state)
         .args(launch.rune_args)
         .try_run()
@@ -322,15 +414,69 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
         .transpose()?
         .unwrap_or_default();
     args.truncate(separator.unwrap_or(args.len()));
-    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
-        return Ok(None);
+
+    let mut serve = false;
+    let mut background = false;
+    let mut keep_running = false;
+    let mut ipc_dir = None;
+    let mut positional: Vec<OsString> = Vec::new();
+    let mut iter = args.into_iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--help" || arg == "-h" {
+            return Ok(None);
+        }
+        if arg == "--serve" {
+            serve = true;
+            continue;
+        }
+        if arg == "--background" {
+            background = true;
+            continue;
+        }
+        if arg == "--keep-running" {
+            keep_running = true;
+            continue;
+        }
+        if arg == "--ipc-dir" {
+            let value = iter
+                .next()
+                .ok_or_else(|| format!("--ipc-dir requires a directory path\n{USAGE}"))?;
+            ipc_dir = Some(PathBuf::from(value));
+            continue;
+        }
+        if let Some(s) = arg.to_str() {
+            if let Some(rest) = s.strip_prefix("--ipc-dir=") {
+                if rest.is_empty() {
+                    return Err(format!("--ipc-dir requires a directory path\n{USAGE}"));
+                }
+                ipc_dir = Some(PathBuf::from(rest));
+                continue;
+            }
+            if s.starts_with("--") {
+                return Err(format!("unknown flag `{s}`\n{USAGE}"));
+            }
+        }
+        positional.push(arg);
     }
-    if args.len() > 2 {
+
+    if serve && background {
+        return Err(format!(
+            "--serve and --background cannot be used together\n{USAGE}"
+        ));
+    }
+    if positional.len() > 2 {
         return Err(format!("too many arguments\n{USAGE}"));
     }
 
-    let path = args.first().map(PathBuf::from);
-    let file = args
+    let mode = if serve {
+        workbench_host::DesktopHostMode::Serve
+    } else if background {
+        workbench_host::DesktopHostMode::Background
+    } else {
+        workbench_host::DesktopHostMode::Desktop
+    };
+    let path = positional.first().map(PathBuf::from);
+    let file = positional
         .get(1)
         .map(|p| {
             p.clone()
@@ -339,6 +485,9 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Option<Launch>
         })
         .transpose()?;
     Ok(Some(Launch {
+        mode,
+        keep_running,
+        ipc_dir,
         path,
         file,
         rune_args,

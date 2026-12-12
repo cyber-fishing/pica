@@ -339,6 +339,19 @@ fn poll_github_and_fs(
             }
         }
         reconcile_open_documents(state, window_key, tx);
+        match &fs_update.changes {
+            pica_workspace::FileChanges::None => {}
+            pica_workspace::FileChanges::Rescan => {
+                state.publish_host_event("workspace_rescan", serde_json::json!({}));
+            }
+            pica_workspace::FileChanges::Paths(paths) => {
+                let changed_paths: Vec<&str> = paths.iter().map(|p| p.as_str()).collect();
+                state.publish_host_event(
+                    "file_changed",
+                    serde_json::json!({ "paths": changed_paths }),
+                );
+            }
+        }
     }
     (changed, gh_actions)
 }
@@ -362,12 +375,15 @@ fn poll_ipc_and_appearance(state: &mut WorkbenchState, window_key: &str, tx: &mu
         .map(SingleInstanceHost::poll)
         .unwrap_or_default();
     for event in ipc_events {
-        changed = true;
         match event {
-            IpcEvent::Activate => tx.focus_window(window_key),
+            IpcEvent::Activate => {
+                state.ensure_primary_window_visible(tx);
+                changed = true;
+            }
             IpcEvent::OpenPath(path) => {
                 open_recent_path(state, window_key, &path, tx);
-                tx.focus_window(window_key);
+                state.ensure_primary_window_visible(tx);
+                changed = true;
             }
             IpcEvent::CliCommand {
                 workspace,
@@ -377,7 +393,7 @@ fn poll_ipc_and_appearance(state: &mut WorkbenchState, window_key: &str, tx: &mu
                 mode,
                 reply_tx,
             } => {
-                let result = handle_cli_command(
+                let (result, ui_mutated) = handle_cli_command_tracked(
                     state,
                     window_key,
                     workspace.as_deref(),
@@ -387,6 +403,7 @@ fn poll_ipc_and_appearance(state: &mut WorkbenchState, window_key: &str, tx: &mu
                     mode.as_deref(),
                     tx,
                 );
+                changed |= ui_mutated;
                 let response = match result {
                     Ok(data) => pica_ipc::Response::CommandResult { data },
                     Err((code, message)) => pica_ipc::Response::Error { code, message },
@@ -1652,6 +1669,11 @@ fn handle_save_outcome(
                         false,
                     );
                 }
+                ctx.app.publish_host_event(
+                    ctx.has_workspace.then(|| ctx.workspace.root()),
+                    "document_saved",
+                    serde_json::json!({ "path": rel.as_str() }),
+                );
             }
         }
         Ok(pica_workspace::SaveOutcome::Superseded) => {
@@ -1868,25 +1890,25 @@ fn poll_tray_actions(state: &mut WorkbenchState, window_key: &str, tx: &mut Tx) 
             crate::tray_host::TrayAction::NewQuickNote => {
                 start_quick_note(state, window_key, tx);
                 crate::window::restore_normal_notebook_window(state, window_key, tx);
-                tx.focus_window(window_key);
+                state.ensure_primary_window_visible(tx);
             }
             crate::tray_host::TrayAction::OpenWorkspace(path) => {
                 open_recent_path(state, window_key, &path, tx);
-                tx.focus_window(window_key);
+                state.ensure_primary_window_visible(tx);
             }
             crate::tray_host::TrayAction::OpenFolderDialog => {
-                tx.focus_window(window_key);
+                state.ensure_primary_window_visible(tx);
                 dispatch_command_effect(state, window_key, CommandEffect::OpenFolder, tx);
             }
             crate::tray_host::TrayAction::OpenFileDialog => {
-                tx.focus_window(window_key);
+                state.ensure_primary_window_visible(tx);
                 dispatch_menu_command(state, window_key, MenuCommand::OpenFile, tx);
             }
             crate::tray_host::TrayAction::OpenLauncher => {
                 show_workspace_launcher(state, window_key, tx);
-                tx.focus_window(window_key);
+                state.ensure_primary_window_visible(tx);
             }
-            crate::tray_host::TrayAction::FocusApp => tx.focus_window(window_key),
+            crate::tray_host::TrayAction::FocusApp => state.ensure_primary_window_visible(tx),
             crate::tray_host::TrayAction::Quit => crate::window::request_workspace_quit(state, tx),
         }
     }

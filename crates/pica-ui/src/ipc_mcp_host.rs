@@ -4,14 +4,20 @@
 
 #[cfg(test)]
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
-use pica_ipc::{ClientKind, Endpoint, IpcClient, Request, Response, SingleInstance};
+use pica_ipc::{
+    ClientKind, Endpoint, HttpHandler, HttpRpcRequest, HttpServerConfig, IpcClient,
+    LocalHttpServer, Request, Response, SingleInstance, SseEvent, TokenScope,
+    redact_sensitive_json, required_scope_for_command,
+};
 use pica_mcp::{McpServer, ServerConfig, WriteMode};
 #[cfg(test)]
 use pica_settings::McpSettings;
@@ -308,15 +314,256 @@ struct RunningIpcWorker {
     shutdown: Arc<AtomicBool>,
     has_queued: Arc<AtomicBool>,
     waker: Arc<Mutex<Option<rune::Waker>>>,
+    app_handle: Arc<Mutex<Option<rune::AppHandle<crate::state::WorkbenchState>>>>,
     rx: Mutex<Receiver<IpcEvent>>,
+    http_server: Option<LocalHttpServer>,
     acceptor: Option<JoinHandle<()>>,
 }
 
-/// Single-instance & CLI control-plane IPC listener (`pica-ipc`).
+#[derive(Clone)]
+struct DesktopRpcBridge {
+    tx: Sender<IpcEvent>,
+    waker: Arc<Mutex<Option<rune::Waker>>>,
+    has_queued: Arc<AtomicBool>,
+    shutdown: Arc<AtomicBool>,
+    app_handle: Arc<Mutex<Option<rune::AppHandle<crate::state::WorkbenchState>>>>,
+}
+
+impl DesktopRpcBridge {
+    fn cloned_app_handle(&self) -> Option<rune::AppHandle<crate::state::WorkbenchState>> {
+        self.app_handle.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    fn probe_status(&self, scope: Option<TokenScope>) -> serde_json::Value {
+        if let Some(handle) = self.cloned_app_handle() {
+            let (reply_tx, reply_rx) = mpsc::sync_channel::<serde_json::Value>(1);
+            handle.update_if(move |state, _tx| {
+                let mut snap = crate::workbench_host::read_only_status_snapshot(
+                    state,
+                    crate::state::MAIN_WINDOW_KEY,
+                );
+                if let Some(scope) = scope
+                    && let Some(obj) = snap.as_object_mut()
+                {
+                    obj.insert("scope".to_owned(), serde_json::json!(scope.as_str()));
+                }
+                let _ = reply_tx.send(redact_sensitive_json(&snap));
+                // Strictly return `false`: probing live UI status triggers ZERO extra redraws.
+                false
+            });
+            if let Some(val) = recv_with_shutdown(&reply_rx, &self.shutdown, Duration::from_secs(5))
+            {
+                return val;
+            }
+        }
+
+        // Fallback when `AppHandle` is not yet registered (e.g. direct non-App unit tests).
+        match self.dispatch_via_poll_channel(
+            None,
+            "ui_status".to_owned(),
+            serde_json::json!({}),
+            Some("pica-http".to_owned()),
+            Some("read-only".to_owned()),
+            Duration::from_secs(5),
+        ) {
+            Response::CommandResult { mut data } => {
+                if let Some(scope) = scope
+                    && let Some(obj) = data.as_object_mut()
+                {
+                    obj.insert("scope".to_owned(), serde_json::json!(scope.as_str()));
+                }
+                redact_sensitive_json(&data)
+            }
+            Response::Error { code, message } => serde_json::json!({
+                "live": false,
+                "error": { "code": code, "message": message },
+            }),
+            Response::Opened | Response::Ready { .. } => serde_json::json!({ "live": true }),
+        }
+    }
+
+    fn dispatch_command(
+        &self,
+        workspace: Option<PathBuf>,
+        command: String,
+        args: serde_json::Value,
+        client: Option<String>,
+        mode: Option<String>,
+        scope: Option<TokenScope>,
+    ) -> Response {
+        if let Some(actual_scope) = scope {
+            let required = required_scope_for_command(&command);
+            if !actual_scope.satisfies(required) {
+                return Response::Error {
+                    code: "forbidden".to_owned(),
+                    message: format!(
+                        "scope '{}' cannot invoke '{}' (requires '{}')",
+                        actual_scope.as_str(),
+                        command,
+                        required.as_str(),
+                    ),
+                };
+            }
+        }
+        let effective_mode = if scope == Some(TokenScope::ReadOnly) {
+            Some("read-only".to_owned())
+        } else {
+            mode
+        };
+
+        if let Some(handle) = self.cloned_app_handle() {
+            let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
+            if crate::workbench_host::is_zero_redraw_probe_command(&command) {
+                handle.update_if(move |state, _tx| {
+                    let result = crate::workbench_host::handle_zero_redraw_probe(
+                        state,
+                        crate::state::MAIN_WINDOW_KEY,
+                        workspace.as_deref(),
+                        &command,
+                        &args,
+                    );
+                    let response = match result {
+                        Ok(data) => Response::CommandResult {
+                            data: redact_sensitive_json(&data),
+                        },
+                        Err((code, message)) => Response::Error { code, message },
+                    };
+                    let _ = reply_tx.send(response);
+                    // Read-only probe: strictly zero view rebuilds and zero extra draws.
+                    false
+                });
+            } else {
+                handle.update_if(move |state, tx| {
+                    let (result, ui_mutated) = crate::workbench_host::handle_cli_command_tracked(
+                        state,
+                        crate::state::MAIN_WINDOW_KEY,
+                        workspace.as_deref(),
+                        &command,
+                        args,
+                        client.as_deref(),
+                        effective_mode.as_deref(),
+                        tx,
+                    );
+                    let response = match result {
+                        Ok(data) => Response::CommandResult {
+                            data: redact_sensitive_json(&data),
+                        },
+                        Err((code, message)) => Response::Error { code, message },
+                    };
+                    let _ = reply_tx.send(response);
+                    ui_mutated
+                });
+            }
+            return recv_with_shutdown(&reply_rx, &self.shutdown, Duration::from_secs(180))
+                .unwrap_or_else(|| Response::Error {
+                    code: "timeout".to_owned(),
+                    message: "desktop UI timed out processing control-plane request".to_owned(),
+                });
+        }
+
+        self.dispatch_via_poll_channel(
+            workspace,
+            command,
+            args,
+            client,
+            effective_mode,
+            Duration::from_secs(180),
+        )
+    }
+
+    fn dispatch_via_poll_channel(
+        &self,
+        workspace: Option<PathBuf>,
+        command: String,
+        args: serde_json::Value,
+        client: Option<String>,
+        mode: Option<String>,
+        timeout: Duration,
+    ) -> Response {
+        let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
+        let sent = notify_ipc_event(
+            &self.tx,
+            &self.waker,
+            &self.has_queued,
+            IpcEvent::CliCommand {
+                workspace,
+                command,
+                args,
+                client,
+                mode,
+                reply_tx,
+            },
+        );
+        if !sent {
+            return Response::Error {
+                code: "shutting_down".to_owned(),
+                message: "desktop host is shutting down".to_owned(),
+            };
+        }
+        recv_with_shutdown(&reply_rx, &self.shutdown, timeout).unwrap_or_else(|| Response::Error {
+            code: "timeout".to_owned(),
+            message: "desktop UI timed out processing IPC request".to_owned(),
+        })
+    }
+}
+
+struct DesktopHttpHandler {
+    bridge: DesktopRpcBridge,
+}
+
+impl HttpHandler for DesktopHttpHandler {
+    fn status(&self, scope: TokenScope) -> serde_json::Value {
+        self.bridge.probe_status(Some(scope))
+    }
+
+    fn rpc(
+        &self,
+        scope: TokenScope,
+        request: HttpRpcRequest,
+    ) -> Result<serde_json::Value, (String, String)> {
+        match self.bridge.dispatch_command(
+            request.workspace,
+            request.command,
+            request.args,
+            request.client.or_else(|| Some("pica-http".to_owned())),
+            request.mode,
+            Some(scope),
+        ) {
+            Response::CommandResult { data } => Ok(redact_sensitive_json(&data)),
+            Response::Error { code, message } => Err((code, message)),
+            Response::Opened | Response::Ready { .. } => Ok(serde_json::json!({ "opened": true })),
+        }
+    }
+}
+
+fn recv_with_shutdown<T>(
+    rx: &mpsc::Receiver<T>,
+    shutdown: &AtomicBool,
+    timeout: Duration,
+) -> Option<T> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if shutdown.load(Ordering::Acquire) {
+            return None;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let slice = (deadline - now).min(Duration::from_millis(25));
+        match rx.recv_timeout(slice) {
+            Ok(val) => return Some(val),
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+}
+
+/// Single-instance & CLI control-plane IPC + local loopback HTTP/SSE listener (`pica-ipc`).
 ///
-/// Runs all socket `accept`, `handshake`, `receive`, and `respond` I/O off the
-/// Rune UI main thread and triggers Rune's [`rune::Waker`] immediately when an
-/// event arrives — even when all windows are unfocused and idle.
+/// Runs all socket `accept`, `handshake`, `receive`, `respond`, and HTTP/SSE I/O
+/// off the Rune UI main thread. Read-only probes dispatch directly through Rune's
+/// `AppHandle::update_if(|s, _| { ...; false })` with zero extra UI redraws.
 pub(crate) struct SingleInstanceHost {
     worker: Option<RunningIpcWorker>,
 }
@@ -333,6 +580,9 @@ impl Drop for SingleInstanceHost {
             return;
         };
         worker.shutdown.store(true, Ordering::Release);
+        if let Some(http) = worker.http_server.take() {
+            http.shutdown();
+        }
         worker.endpoint.wake();
         if let Some(handle) = worker.acceptor.take() {
             let _ = handle.join();
@@ -353,11 +603,31 @@ impl SingleInstanceHost {
         let shutdown = Arc::new(AtomicBool::new(false));
         let has_queued = Arc::new(AtomicBool::new(false));
         let waker: Arc<Mutex<Option<rune::Waker>>> = Arc::new(Mutex::new(None));
+        let app_handle: Arc<Mutex<Option<rune::AppHandle<crate::state::WorkbenchState>>>> =
+            Arc::new(Mutex::new(None));
         let (tx, rx) = mpsc::channel::<IpcEvent>();
 
+        let bridge = DesktopRpcBridge {
+            tx: tx.clone(),
+            waker: Arc::clone(&waker),
+            has_queued: Arc::clone(&has_queued),
+            shutdown: Arc::clone(&shutdown),
+            app_handle: Arc::clone(&app_handle),
+        };
+
+        let http_server = LocalHttpServer::bind(
+            HttpServerConfig {
+                port: 0,
+                discovery_path: Some(endpoint.http_info_path()),
+                ..HttpServerConfig::default()
+            },
+            DesktopHttpHandler {
+                bridge: bridge.clone(),
+            },
+        )
+        .ok();
+
         let shutdown_bg = Arc::clone(&shutdown);
-        let queued_bg = Arc::clone(&has_queued);
-        let waker_bg = Arc::clone(&waker);
         let active_peers = Arc::new(AtomicUsize::new(0));
 
         let acceptor = thread::Builder::new()
@@ -370,7 +640,7 @@ impl SingleInstanceHost {
                             if shutdown_bg.load(Ordering::Acquire) {
                                 break;
                             }
-                            thread::sleep(std::time::Duration::from_millis(20));
+                            thread::sleep(Duration::from_millis(20));
                             continue;
                         }
                     };
@@ -383,21 +653,12 @@ impl SingleInstanceHost {
                         drop(pending);
                         continue;
                     }
-                    let tx_peer = tx.clone();
-                    let waker_peer = Arc::clone(&waker_bg);
-                    let queued_peer = Arc::clone(&queued_bg);
-                    let shutdown_peer = Arc::clone(&shutdown_bg);
+                    let bridge_peer = bridge.clone();
                     let peers_ref = Arc::clone(&active_peers);
                     let _ = thread::Builder::new()
                         .name("pica-ipc-peer".to_owned())
                         .spawn(move || {
-                            handle_ipc_peer(
-                                pending,
-                                &tx_peer,
-                                &waker_peer,
-                                &queued_peer,
-                                &shutdown_peer,
-                            );
+                            handle_ipc_peer(pending, &bridge_peer);
                             peers_ref.fetch_sub(1, Ordering::AcqRel);
                         });
                 }
@@ -412,20 +673,34 @@ impl SingleInstanceHost {
                 shutdown,
                 has_queued,
                 waker,
+                app_handle,
                 rx: Mutex::new(rx),
+                http_server,
                 acceptor,
             }),
         }
     }
 
-    /// Acquires the user single-instance IPC socket, or returns `Err(endpoint)` if
-    /// another desktop instance already holds it.
+    /// Acquires the user single-instance IPC socket (and local HTTP/SSE host),
+    /// or returns `Err(endpoint)` if another primary host already holds it.
     pub(crate) fn acquire_user() -> Result<Self, Endpoint> {
         let Ok(endpoint) = Endpoint::user() else {
             return Ok(Self::disabled());
         };
+        Self::acquire_endpoint(endpoint)
+    }
+
+    /// Acquires an explicit `endpoint` (used by `--ipc-dir` and deterministic tests),
+    /// or returns `Err(endpoint)` if another live host already holds it.
+    pub(crate) fn acquire_endpoint(endpoint: Endpoint) -> Result<Self, Endpoint> {
         match SingleInstance::acquire(endpoint.clone()) {
-            Ok(Some(listener)) => Ok(Self::spawn_from_listener(listener)),
+            Ok(Some(listener)) => {
+                // Single-host convergence: if an idle standalone `pica daemon`
+                // holds `daemon.*` in the same IPC dir, gracefully retire it so
+                // there is never a duplicate watcher or warm cache.
+                stop_standalone_daemon_best_effort(&endpoint);
+                Ok(Self::spawn_from_listener(listener))
+            }
             Ok(None) => Err(endpoint),
             Err(_) => Ok(Self::disabled()),
         }
@@ -451,6 +726,64 @@ impl SingleInstanceHost {
         if wake_now {
             waker();
         }
+    }
+
+    /// Returns the shared `AppHandle` slot so `window::app` can install the
+    /// handle immediately after `App::new` (before moving `WorkbenchState` into `init`).
+    pub(crate) fn app_handle_slot(
+        &self,
+    ) -> Option<Arc<Mutex<Option<rune::AppHandle<crate::state::WorkbenchState>>>>> {
+        self.worker.as_ref().map(|w| Arc::clone(&w.app_handle))
+    }
+
+    /// Clones the bound HTTP server's scoped tokens (for deterministic regression tests).
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn http_tokens(&self) -> Option<pica_ipc::ScopedTokens> {
+        self.worker
+            .as_ref()
+            .and_then(|w| w.http_server.as_ref().map(|s| s.tokens().clone()))
+    }
+
+    /// Bound loopback HTTP/SSE address (`127.0.0.1:<port>`), if running.
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[must_use]
+    pub(crate) fn http_addr(&self) -> Option<SocketAddr> {
+        self.worker
+            .as_ref()
+            .and_then(|w| w.http_server.as_ref().map(LocalHttpServer::addr))
+    }
+
+    /// Bound loopback HTTP/SSE port, if running.
+    #[must_use]
+    pub(crate) fn http_port(&self) -> Option<u16> {
+        self.worker
+            .as_ref()
+            .and_then(|w| w.http_server.as_ref().map(LocalHttpServer::port))
+    }
+
+    /// Path to the `0600` HTTP/SSE discovery JSON file, if running.
+    #[must_use]
+    pub(crate) fn http_discovery_path(&self) -> Option<&Path> {
+        self.worker.as_ref().and_then(|w| {
+            w.http_server
+                .as_ref()
+                .and_then(LocalHttpServer::discovery_path)
+        })
+    }
+
+    /// Directory owning this host's IPC socket and HTTP discovery record.
+    #[must_use]
+    pub(crate) fn ipc_dir(&self) -> Option<&Path> {
+        self.worker.as_ref().map(|w| w.endpoint.directory())
+    }
+
+    /// Publishes one SSE event to all live `/v1/events` subscribers.
+    pub(crate) fn publish_sse_event(&self, event: SseEvent) -> usize {
+        self.worker
+            .as_ref()
+            .and_then(|w| w.http_server.as_ref())
+            .map_or(0, |http| http.publish_event(event))
     }
 
     /// Forwards a secondary CLI launch to the running primary desktop instance.
@@ -482,6 +815,23 @@ impl SingleInstanceHost {
     }
 }
 
+/// Best-effort handoff that stops a redundant standalone `pica daemon` in the
+/// same IPC directory when the primary `desktop` single host takes ownership.
+pub(crate) fn stop_standalone_daemon_best_effort(desktop_endpoint: &Endpoint) {
+    let daemon_ep = desktop_endpoint.daemon();
+    if !daemon_ep.is_primary_running() {
+        return;
+    }
+    let _ = IpcClient::command(
+        &daemon_ep,
+        None,
+        "daemon_stop",
+        serde_json::json!({}),
+        Some("pica-desktop".to_owned()),
+        None,
+    );
+}
+
 fn notify_ipc_event(
     tx: &Sender<IpcEvent>,
     waker: &Mutex<Option<rune::Waker>>,
@@ -500,33 +850,53 @@ fn notify_ipc_event(
     true
 }
 
-fn handle_ipc_peer(
-    pending: pica_ipc::PendingConnection,
-    tx: &Sender<IpcEvent>,
-    waker: &Mutex<Option<rune::Waker>>,
-    has_queued: &AtomicBool,
-    shutdown: &AtomicBool,
-) {
+fn handle_ipc_peer(pending: pica_ipc::PendingConnection, bridge: &DesktopRpcBridge) {
     let Ok(mut conn) = pending.handshake() else {
         return;
     };
     let kind = conn.kind();
     let handshake_ws = conn.workspace().map(Path::to_path_buf);
 
-    while !shutdown.load(Ordering::Acquire) {
+    while !bridge.shutdown.load(Ordering::Acquire) {
         let Ok(Some(req)) = conn.receive() else {
             break;
         };
         match (kind, req) {
             (_, Request::Activate) => {
                 let _ = conn.respond(&Response::Opened);
-                if !notify_ipc_event(tx, waker, has_queued, IpcEvent::Activate) {
+                if let Some(handle) = bridge.cloned_app_handle() {
+                    handle.update_if(|state, tx| {
+                        state.ensure_primary_window_visible(tx);
+                        true
+                    });
+                } else if !notify_ipc_event(
+                    &bridge.tx,
+                    &bridge.waker,
+                    &bridge.has_queued,
+                    IpcEvent::Activate,
+                ) {
                     break;
                 }
             }
             (_, Request::Open { path }) => {
                 let _ = conn.respond(&Response::Opened);
-                if !notify_ipc_event(tx, waker, has_queued, IpcEvent::OpenPath(path)) {
+                if let Some(handle) = bridge.cloned_app_handle() {
+                    handle.update_if(move |state, tx| {
+                        crate::workbench_host::open_recent_path(
+                            state,
+                            crate::state::MAIN_WINDOW_KEY,
+                            &path,
+                            tx,
+                        );
+                        state.ensure_primary_window_visible(tx);
+                        true
+                    });
+                } else if !notify_ipc_event(
+                    &bridge.tx,
+                    &bridge.waker,
+                    &bridge.has_queued,
+                    IpcEvent::OpenPath(path),
+                ) {
                     break;
                 }
             }
@@ -546,36 +916,20 @@ fn handle_ipc_peer(
                     mode,
                 },
             ) => {
-                let (reply_tx, reply_rx) = mpsc::sync_channel::<Response>(1);
-                let sent = notify_ipc_event(
-                    tx,
-                    waker,
-                    has_queued,
-                    IpcEvent::CliCommand {
-                        workspace: workspace.or_else(|| handshake_ws.clone()),
-                        command,
-                        args,
-                        client,
-                        mode,
-                        reply_tx,
-                    },
+                let is_quit = matches!(
+                    command.as_str(),
+                    "daemon_stop" | "ui_quit" | "shutdown" | "stop"
                 );
-                if !sent {
+                let response = bridge.dispatch_command(
+                    workspace.or_else(|| handshake_ws.clone()),
+                    command,
+                    args,
+                    client,
+                    mode,
+                    None,
+                );
+                if conn.respond(&response).is_err() || is_quit {
                     break;
-                }
-                match reply_rx.recv_timeout(std::time::Duration::from_secs(180)) {
-                    Ok(response) => {
-                        if conn.respond(&response).is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => {
-                        let _ = conn.respond(&Response::Error {
-                            code: "timeout".to_owned(),
-                            message: "desktop UI timed out processing IPC request".to_owned(),
-                        });
-                        break;
-                    }
                 }
             }
         }

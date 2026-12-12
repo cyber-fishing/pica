@@ -22,10 +22,9 @@ use pica_markdown::{
     CustomSyntaxRuleSet, DialectFlags, ExportDegradeTarget, GlossaryEntry, SyntaxTree,
     degrade_markdown_for_export,
 };
-use pica_settings::{SettingsStore, user_config_path};
 use pica_workspace::GlossaryVault;
 
-use super::Outcome;
+use super::{Outcome, open_user_settings_if_allowed};
 use crate::cli::{ExportArgs, LinkPolicyArg, SiteTheme, TargetFormat};
 use crate::error::CliError;
 use crate::output::{escape_control, write_json_pretty, write_line};
@@ -111,7 +110,7 @@ fn load_export_context(
     workspace: Option<&Path>,
     fallback_root: &Path,
 ) -> Result<LoadedExportContext, CliError> {
-    let store = SettingsStore::load(user_config_path());
+    let store = open_user_settings_if_allowed();
     let settings = store.settings();
     let global_glossary_dir = settings.glossary.global_dir_path();
     let root = workspace.unwrap_or(fallback_root);

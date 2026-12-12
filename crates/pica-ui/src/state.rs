@@ -1538,7 +1538,12 @@ impl WorkbenchState {
                         .record_recent(file_path.clone(), pica_settings::RecentKind::File);
                 }
             }
-        })
+        })?;
+        self.publish_host_event(
+            "workspace_changed",
+            serde_json::json!({ "has_workspace": true }),
+        );
+        Ok(())
     }
 
     /// Returns the window to the Workspace Launcher (Welcome) screen.
@@ -1561,7 +1566,12 @@ impl WorkbenchState {
                     next_win.sub.pending_startup_session = None;
                 }
             },
-        )
+        )?;
+        self.publish_host_event(
+            "workspace_changed",
+            serde_json::json!({ "has_workspace": false }),
+        );
+        Ok(())
     }
 
     fn rebuild_windows_for_workspace(

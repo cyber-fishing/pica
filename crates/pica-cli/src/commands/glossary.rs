@@ -7,13 +7,12 @@ use std::path::{Path, PathBuf};
 
 use pica_buffer::BufferMetadata;
 use pica_markdown::{DialectFlags, GlossaryIndex, GlossarySource, SyntaxTree, collect_term_refs};
-use pica_settings::{SettingsStore, user_config_path};
 use pica_workspace::{
     GlossaryFilter, GlossaryRecord, GlossaryScope, GlossarySort, GlossaryUpsert, GlossaryVault,
 };
 use serde_json::{Value, json};
 
-use super::Outcome;
+use super::{Outcome, open_user_settings_if_allowed};
 use crate::cli::{
     GlossaryAction, GlossaryAddArgs, GlossaryArgs, GlossaryCheckArgs, GlossaryListArgs,
     GlossaryLookupArgs, GlossarySearchArgs,
@@ -38,7 +37,7 @@ pub fn run(args: &GlossaryArgs, out: &mut dyn Write) -> Result<Outcome, CliError
 
 /// Loads the optional global glossary directory from user `settings.toml`.
 pub(crate) fn configured_global_glossary_dir() -> Option<PathBuf> {
-    SettingsStore::load(user_config_path())
+    open_user_settings_if_allowed()
         .settings()
         .glossary
         .global_dir_path()

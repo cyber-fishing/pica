@@ -15,7 +15,7 @@ use serde_json::json;
 
 use crate::cli::{PluginsAction, PluginsArgs};
 use crate::commands::control::notify_settings_reloaded;
-use crate::commands::{Outcome, open_settings_store};
+use crate::commands::{Outcome, open_settings_store, open_user_settings_if_allowed};
 use crate::error::CliError;
 use crate::output::{write_json_pretty, write_line};
 
@@ -44,7 +44,7 @@ struct PluginEntryOut {
 /// Returns [`CliError::Usage`] with an actionable re-enable instruction when
 /// `plugin_id` is explicitly disabled.
 pub fn ensure_plugin_allowed(plugin_id: &str) -> Result<(), CliError> {
-    let store = SettingsStore::user();
+    let store = open_user_settings_if_allowed();
     if store.settings().plugins.explicit_enabled(plugin_id) == Some(false) {
         return Err(CliError::Usage(format!(
             "plugin '{plugin_id}' is disabled in settings.toml; run `pica plugins enable {plugin_id}` to re-enable it"

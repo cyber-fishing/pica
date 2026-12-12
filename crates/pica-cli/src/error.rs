@@ -26,6 +26,9 @@ pub enum CliError {
     /// Live desktop IPC failed.
     #[error("live desktop IPC: {0}")]
     Ipc(#[from] pica_ipc::IpcError),
+    /// Debug / headless / automation profile safety guard refused real user profile access.
+    #[error("{0}")]
+    ProfileGuard(#[from] pica_settings::ProfileGuardError),
     /// A control-plane or document command returned a structured domain error.
     #[error("{code}: {message}")]
     CommandFailed {

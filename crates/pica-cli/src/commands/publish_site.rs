@@ -179,7 +179,7 @@ pub fn run(
 /// Reads the saved push command from user settings (#222), falling back to
 /// `git push` when the file is absent or unreadable.
 fn saved_push_command() -> PushCommand {
-    match pica_settings::SettingsStore::user()
+    match super::open_user_settings_if_allowed()
         .settings()
         .git
         .push_command

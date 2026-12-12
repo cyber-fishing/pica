@@ -1,7 +1,9 @@
-//! `pica-desktop [FOLDER_OR_FILE] [RELATIVE_PATH] [-- TOOLING_ARGS]`:
+//! `pica-desktop [--serve | --background] [--keep-running] [--ipc-dir DIR] [FOLDER_OR_FILE] [RELATIVE_PATH] [-- TOOLING_ARGS]`:
 //! opens a folder (or a file's folder, or the Welcome screen) in the
-//! Pica desktop workbench. `PICA_THEME=light|dark` overrides the theme at startup,
-//! and `PICA_PERF_MONITOR=1|log` enables Rune's live frame performance monitor.
+//! Pica desktop workbench, or runs the single-host service in `--serve`
+//! (pure headless) or `--background` (windowless keep-alive) mode.
+//! `PICA_THEME=light|dark` overrides the theme at startup, and
+//! `PICA_PERF_MONITOR=1|log` enables Rune's live frame performance monitor.
 
 use std::ffi::OsStr;
 use std::process::ExitCode;
@@ -49,13 +51,17 @@ fn ensure_macos_malloc_large_cache_disabled(is_help: bool) {
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let is_help = args.len() == 1
-        && (args[0].as_os_str() == OsStr::new("--help") || args[0].as_os_str() == OsStr::new("-h"));
+    let is_help = args
+        .iter()
+        .take_while(|a| a.as_os_str() != OsStr::new("--"))
+        .any(|a| a.as_os_str() == OsStr::new("--help") || a.as_os_str() == OsStr::new("-h"));
     #[cfg(target_os = "macos")]
     ensure_macos_malloc_large_cache_disabled(is_help);
-    if !is_help {
+    let _ = is_help;
+    if pica_ui::should_prewarm_gpu(&args) {
         // Configure Rune's GPU suballocation policy and kick off asynchronous
         // GPU/shader prewarming before workspace discovery or AppKit startup.
+        // Skipped for `--help`, pure headless `--serve`, and windowless `--background`.
         pica_ui::prepare_desktop_startup();
     }
     match pica_ui::run_from(args) {

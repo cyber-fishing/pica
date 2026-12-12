@@ -372,11 +372,27 @@ pub(crate) fn general_section<S: 'static>(
         },
     );
 
+    let keep_running_bg = panel.draft().general.keep_running_in_background;
+    let keep_running_lens = Rc::clone(&lens);
+    let keep_running_item = setting_item::boolean_item(
+        SettingItemMeta::new(
+            "settings-keep-running-in-background",
+            tr("settings.keep_running_in_background"),
+        )
+        .description(tr("settings.keep_running_in_background_description")),
+        keep_running_bg,
+        theme,
+        move |host| {
+            keep_running_lens(host).set_keep_running_in_background(!keep_running_bg);
+        },
+    );
+
     section_heading_block(tr("settings.section_general"), theme)
         .child(language_item)
         .child(launch_item)
         .child(inbox_item)
         .child(tray_item)
+        .child(keep_running_item)
 }
 
 /// Builds the Editor section (Default Markdown View).
