@@ -259,7 +259,20 @@ pub(crate) fn open_workspace_path(
     preview: bool,
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
-    open_workspace_path_inner(state, window_key, relative, preview, false, true, tx)
+    open_workspace_path_inner(state, window_key, relative, preview, false, true, true, tx)
+}
+
+/// Opens a workspace path before an immediate in-transaction scroll reveal
+/// (`#heading`, problem diagnostic, review hunk, or IPC reveal) so the caller's
+/// `Tx::scroll_into_view` / `Tx::scroll_center_in` is not overridden by a
+/// same-transaction `Tx::scroll_to_instant(..., 0.0, 0.0)`.
+pub(super) fn open_workspace_path_for_reveal(
+    state: &mut WorkbenchState,
+    window_key: &str,
+    relative: &str,
+    tx: &mut Tx,
+) -> Result<(), WorkbenchError> {
+    open_workspace_path_inner(state, window_key, relative, false, false, true, false, tx)
 }
 
 /// Interactive variant of [`open_workspace_path`] that loads uncached Markdown files
@@ -273,9 +286,19 @@ pub(crate) fn open_workspace_path_interactive(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let prefer_async = !state.isolated && !rune::is_headless();
-    open_workspace_path_inner(state, window_key, relative, preview, prefer_async, true, tx)
+    open_workspace_path_inner(
+        state,
+        window_key,
+        relative,
+        preview,
+        prefer_async,
+        true,
+        true,
+        tx,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn open_workspace_path_inner(
     state: &mut WorkbenchState,
     window_key: &str,
@@ -283,6 +306,7 @@ pub(super) fn open_workspace_path_inner(
     preview: bool,
     prefer_async_markdown: bool,
     reuse_existing_pane: bool,
+    restore_scroll: bool,
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let resolved = state.workspace.resolve(relative)?;
@@ -316,6 +340,7 @@ pub(super) fn open_workspace_path_inner(
                     preview,
                     already_in_window,
                     reuse_existing_pane,
+                    restore_scroll,
                     tx,
                 );
             }
@@ -370,6 +395,7 @@ pub(super) fn open_workspace_path_inner(
                     preview,
                     already_in_window,
                     reuse_existing_pane,
+                    restore_scroll,
                     tx,
                 );
             }
@@ -1357,8 +1383,16 @@ pub(crate) fn dispatch_files_action(
                     .split_pane(active, rune_kit::DockEdge::Right);
             });
             let prefer_async = !state.isolated && !rune::is_headless();
-            let _ =
-                open_workspace_path_inner(state, window_key, &path, false, prefer_async, false, tx);
+            let _ = open_workspace_path_inner(
+                state,
+                window_key,
+                &path,
+                false,
+                prefer_async,
+                false,
+                true,
+                tx,
+            );
         }
         FilesAction::OpenNewWindow(path) => {
             crate::window::open_workspace_window_with_path(state, Some(&path), tx);
@@ -1605,11 +1639,32 @@ pub(crate) fn open_source_text_path(
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let abs = state.workspace.absolute(resolved);
+    let (target_slot, outgoing_doc) = state
+        .with_window(window_key, |window| {
+            let slot = window.sub.dock.active_pane;
+            let outgoing = match window
+                .sub
+                .dock
+                .panes
+                .get(&slot)
+                .and_then(|p| p.active_tab())
+            {
+                Some(PaneTab::Document(out_id)) => Some(*out_id),
+                _ => None,
+            };
+            (slot, outgoing)
+        })
+        .unwrap_or((crate::dock::PaneSlotId(1), None));
     let id = state
         .route(window_key, |window| {
             window.open_text_document(resolved.as_str())
         })
         .ok_or_else(|| WorkbenchError::Host("unknown window".to_owned()))??;
+    if let Some(out_id) = outgoing_doc
+        && out_id != id
+    {
+        capture_outgoing_doc_scroll(state, window_key, target_slot, out_id, tx);
+    }
     state.route(window_key, |window| {
         window.set_projection(pica_editor::ProjectionPolicy::RawSource);
     });
@@ -1651,6 +1706,9 @@ pub(crate) fn open_source_text_path(
         );
         ctx.window.sub.sync_visibility(ctx.workspace);
     });
+    if outgoing_doc != Some(id) {
+        restore_incoming_doc_scroll(state, window_key, target_slot, id, tx);
+    }
     tx.focus(crate::view::EDITOR_KEY, false);
     Ok(())
 }

@@ -2184,3 +2184,252 @@ fn issue_441_titlebar_launcher_button_exposes_clear_bilingual_semantics_and_open
         );
     }
 }
+
+#[test]
+fn issue_525_opening_long_file_from_short_file_stays_at_top() {
+    for is_virtual in [false, true] {
+        for policy in [
+            ProjectionPolicy::LiveWysiwyg,
+            ProjectionPolicy::Reading,
+            ProjectionPolicy::RawSource,
+        ] {
+            let short_a = "---\ntitle: Short A\n---\n\n# Short Doc A\n\nBrief body.\n";
+            let mut long_b = String::from("---\ntitle: Long B\n---\n\n# Top Heading Doc B\n\n");
+            let para_count = if is_virtual { 90 } else { 28 };
+            for i in 0..para_count {
+                long_b.push_str(&format!(
+                    "Paragraph {i}: long body line ensuring document height far exceeds viewport.\n\n"
+                ));
+            }
+            long_b.push_str("## Final Footer B\n");
+
+            let mut rt = TestWorkbench::new()
+                .with_file("short_a.md", short_a)
+                .with_file("long_b.md", &long_b)
+                .open_markdown("short_a.md")
+                .projection(policy)
+                .boot_view((960.0, 560.0), false);
+            rt.settle();
+
+            if !policy.is_read_only() {
+                assert!(
+                    rt.has_key(TRAILING_CARET_KEY),
+                    "short doc with trailing newline should mount {TRAILING_CARET_KEY}"
+                );
+            }
+            assert!(
+                rt.main_win().editor_scroll_y.get().abs() <= 0.5,
+                "initial short doc should start at scroll_y=0"
+            );
+
+            // Open long Doc B while trailing caret & frontmatter of Doc A were visible at top.
+            rt.with_tx(|s, tx| {
+                crate::workbench_host::open_workspace_path(
+                    s,
+                    MAIN_WINDOW_KEY,
+                    "long_b.md",
+                    false,
+                    tx,
+                )
+                .unwrap();
+            });
+            rt.settle();
+
+            if is_virtual {
+                assert!(
+                    rt.has_key("document-virtual-blocks"),
+                    "expected virtualized path for {para_count}-block document"
+                );
+            }
+            let scroll_y = rt.main_win().editor_scroll_y.get();
+            assert!(
+                scroll_y.abs() <= 0.5,
+                "opening long_b.md (virtual={is_virtual}, policy={policy:?}) must stay at top (scroll_y=0), got {scroll_y}"
+            );
+            let vp = rt.element_rect("document-scroll");
+            let top_el = rt
+                .elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.text
+                            .as_deref()
+                            .is_some_and(|t| t.contains("Top Heading Doc B"))
+                })
+                .expect("top heading of newly opened long_b.md must be mounted and visible");
+            assert!(
+                top_el.rect[1] >= vp[1] - 2.0 && top_el.rect[1] < vp[1] + vp[3],
+                "top heading must be inside viewport {vp:?}, got rect {:?}",
+                top_el.rect
+            );
+        }
+    }
+}
+
+#[test]
+fn issue_525_opening_new_file_from_scrolled_doc_resets_scroll_and_restores_outgoing() {
+    let mut doc_a = String::from("# Document A Top\n\n");
+    for i in 0..90 {
+        doc_a.push_str(&format!(
+            "Doc A paragraph {i}: enough lines to scroll deeply down the document.\n\n"
+        ));
+    }
+    let mut doc_b = String::from("# Document B Top\n\n");
+    for i in 0..30 {
+        doc_b.push_str(&format!(
+            "Doc B paragraph {i}: fresh file that must always open at scroll_y = 0.\n\n"
+        ));
+    }
+
+    let mut txt_c = String::from("Plain text line 0\n");
+    for i in 1..40 {
+        txt_c.push_str(&format!("Plain text line {i}\n"));
+    }
+
+    let mut rt = TestWorkbench::new()
+        .with_file("doc_a.md", &doc_a)
+        .with_file("doc_b.md", &doc_b)
+        .with_file("notes.txt", &txt_c)
+        .open_markdown("doc_a.md")
+        .live()
+        .boot_view((960.0, 560.0), false);
+    rt.settle();
+
+    let doc_a_id = rt.active_doc();
+    let slot = rt.main_win().sub.dock.active_pane;
+
+    // Scroll Doc A deeply down (> 800 px).
+    rt.with_tx(|_, tx| {
+        tx.scroll_to_instant("document-scroll", 0.0, 1200.0);
+    });
+    rt.settle();
+    let scrolled_a = rt.main_win().editor_scroll_y.get();
+    assert!(
+        scrolled_a > 800.0,
+        "expected Doc A to scroll past 800px, got {scrolled_a}"
+    );
+
+    // Open brand-new Doc B via open_workspace_path -> must open strictly at scroll_y = 0.0.
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::open_workspace_path(s, MAIN_WINDOW_KEY, "doc_b.md", false, tx)
+            .unwrap();
+    });
+    rt.settle();
+
+    let scroll_b = rt.main_win().editor_scroll_y.get();
+    assert!(
+        scroll_b.abs() <= 0.5,
+        "brand-new Doc B must open at scroll_y=0.0, got {scroll_b}"
+    );
+    let vp = rt.element_rect("document-scroll");
+    let b_top = rt
+        .elements()
+        .into_iter()
+        .find(|e| {
+            !e.exiting
+                && e.text
+                    .as_deref()
+                    .is_some_and(|t| t.contains("Document B Top"))
+        })
+        .expect("Document B Top heading must be visible at top of viewport");
+    assert!(
+        b_top.rect[1] >= vp[1] - 2.0 && b_top.rect[1] < vp[1] + vp[3],
+        "Doc B top heading must sit inside viewport {vp:?}, got {:?}",
+        b_top.rect
+    );
+
+    // Switching back to Doc A restores Doc A's saved scroll position (> 800 px).
+    rt.with_tx(|s, tx| {
+        crate::workbench_host::activate_pane_tab(
+            s,
+            MAIN_WINDOW_KEY,
+            slot,
+            &crate::dock::PaneTab::Document(doc_a_id),
+            tx,
+        );
+    });
+    rt.settle();
+
+    let restored_a = rt.main_win().editor_scroll_y.get();
+    assert!(
+        restored_a > 800.0,
+        "switching back to Doc A must restore saved scroll position (> 800px), got {restored_a}"
+    );
+
+    // Opening a brand-new plain-text source file from scrolled Doc A also resets to scroll_y = 0.0.
+    rt.with_tx(|s, tx| {
+        let txt_path = s.workspace.resolve("notes.txt").unwrap();
+        crate::workbench_host::open_source_text_path(s, MAIN_WINDOW_KEY, &txt_path, false, tx)
+            .unwrap();
+    });
+    rt.settle();
+    let scroll_txt = rt.main_win().editor_scroll_y.get();
+    assert!(
+        scroll_txt.abs() <= 0.5,
+        "newly opened plain-text source file must open at scroll_y=0.0, got {scroll_txt}"
+    );
+}
+
+#[test]
+fn issue_525_following_link_with_heading_fragment_scrolls_to_target_heading() {
+    for is_virtual in [false, true] {
+        let mut target = String::from("# Target Overview\n\n");
+        let filler = if is_virtual { 75 } else { 24 };
+        for i in 0..filler {
+            target.push_str(&format!(
+                "Filler section {i} pushing the target heading well below the first viewport.\n\n"
+            ));
+        }
+        target.push_str("## Deep Target Section\n\nDestination body copy.\n");
+
+        let mut rt = TestWorkbench::new()
+            .with_file(
+                "index.md",
+                "# Index\n\n[Jump](target.md#deep-target-section)\n",
+            )
+            .with_file("target.md", &target)
+            .open_markdown("index.md")
+            .live()
+            .boot_view((960.0, 520.0), false);
+        rt.settle();
+
+        rt.with_tx(|s, tx| {
+            crate::workbench_host::follow_document_link(
+                s,
+                MAIN_WINDOW_KEY,
+                "target.md#deep-target-section",
+                tx,
+            );
+        });
+        rt.settle();
+
+        let id = rt.active_doc();
+        let expected_offset = target.find("## Deep Target Section").unwrap();
+        assert_eq!(
+            rt.caret_head(id),
+            expected_offset,
+            "follow_document_link must move caret to target heading (virtual={is_virtual})"
+        );
+        let scroll_y = rt.main_win().editor_scroll_y.get();
+        assert!(
+            scroll_y > 300.0,
+            "follow_document_link with #heading must scroll down to target heading (virtual={is_virtual}), got {scroll_y}"
+        );
+        let vp = rt.element_rect("document-scroll");
+        let heading_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| {
+                !e.exiting
+                    && e.text
+                        .as_deref()
+                        .is_some_and(|t| t.contains("Deep Target Section"))
+            })
+            .expect("target heading element must be mounted and visible");
+        assert!(
+            heading_el.rect[1] >= vp[1] - 4.0 && heading_el.rect[1] < vp[1] + vp[3],
+            "target heading must lie within viewport {vp:?}, got {:?}",
+            heading_el.rect
+        );
+    }
+}

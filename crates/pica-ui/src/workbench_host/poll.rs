@@ -1967,6 +1967,7 @@ fn poll_staged_opens(state: &mut WorkbenchState, window_key: &str, now: f64, tx:
                             outcome.preview,
                             false,
                             true,
+                            true,
                             tx,
                         )
                     };

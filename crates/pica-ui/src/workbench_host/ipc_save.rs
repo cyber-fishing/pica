@@ -233,7 +233,7 @@ pub(crate) fn drain_live_workspace_effects(
 
     if let Some(req) = reveal {
         changed = true;
-        if open_workspace_path(state, window_key, req.path.as_str(), false, tx).is_ok() {
+        if open_workspace_path_for_reveal(state, window_key, req.path.as_str(), tx).is_ok() {
             state.route(window_key, |w| {
                 w.select_buffer_range(req.offset..req.offset, false);
             });
@@ -1238,7 +1238,7 @@ pub(crate) fn inline_review_navigate(
     else {
         return false;
     };
-    if open_workspace_path(state, window_key, path.as_str(), false, tx).is_ok() {
+    if open_workspace_path_for_reveal(state, window_key, path.as_str(), tx).is_ok() {
         state.route(window_key, |w| {
             w.select_buffer_range(offset..offset, false);
         });

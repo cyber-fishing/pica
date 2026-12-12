@@ -1379,6 +1379,7 @@ pub(crate) fn caret_slot_with_offset(
     let slot = InlineBox::new(0.0, slot_h).align(InlineAlign::TextCenter);
     let bar = el()
         .key(EDITOR_CARET)
+        .no_scroll_anchor()
         .motion(rune::Spring::NONE)
         .size(2.0, caret_h)
         .pin(Some(offset_xy[0]), Some(top_offset), None, None)
@@ -1393,6 +1394,7 @@ pub(crate) fn caret_slot_with_offset(
         .a11y_hidden();
     let wrapper = el()
         .key("editor-caret-slot")
+        .no_scroll_anchor()
         .motion(rune::Spring::NONE)
         .size(0.0, slot_h)
         .child(bar)

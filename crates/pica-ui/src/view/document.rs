@@ -414,6 +414,7 @@ pub(crate) fn document_view(
             let wk_drag = wk.clone();
             let key = format!("{key_prefix}document-margin-drag-{side_key}");
             el().key(key)
+                .no_scroll_anchor()
                 .role("separator")
                 .label(crate::i18n::tr("settings.page_margin"))
                 .preserve_focus_on_press(true)
@@ -1335,6 +1336,7 @@ pub(super) fn trailing_caret_element(
     let has_caret = matches!(caret, CaretDisplay::Visible { .. });
     let mut el = text(preedit.unwrap_or(""))
         .key(format!("{key_prefix}{TRAILING_CARET_KEY}"))
+        .no_scroll_anchor()
         .font(font)
         .color(text_color)
         .w_full()
@@ -1368,6 +1370,7 @@ pub(super) fn trailing_caret_element(
             0.0,
         );
         return row()
+            .no_scroll_anchor()
             .w_full()
             .min_w(0.0)
             .gap(12.0)
@@ -1521,6 +1524,7 @@ pub(super) fn virtualized_document(
         stack = stack.child(
             col()
                 .key(format!("{key_prefix}document-frontmatter-card"))
+                .no_scroll_anchor()
                 .w_full()
                 .pb(shared_meta.typography.paragraph_spacing.max(0.0))
                 .child(card),
@@ -1699,19 +1703,22 @@ pub(super) fn virtualized_document(
                                     doc.text().offset_to_point(doc.text().end()).row as usize + 1
                                 })
                         });
-                        return trailing_caret_element(
-                            &pfx_build,
-                            if is_focused_pane && caret_on_trailing {
-                                wv.composition_text()
-                            } else {
-                                None
-                            },
-                            caret,
-                            policy,
-                            theme,
-                            &shared_for_build.sheet,
-                            source_line_number,
-                        );
+                        return col()
+                            .w_full()
+                            .no_scroll_anchor()
+                            .child(trailing_caret_element(
+                                &pfx_build,
+                                if is_focused_pane && caret_on_trailing {
+                                    wv.composition_text()
+                                } else {
+                                    None
+                                },
+                                caret,
+                                policy,
+                                theme,
+                                &shared_for_build.sheet,
+                                source_line_number,
+                            ));
                     }
                     let Some((doc, pane, pid)) = wv.document_and_pane_in_slot(pane_slot, id) else {
                         return col().w_full();
@@ -2076,6 +2083,7 @@ pub(super) fn semantic_document(
         blocks = blocks.child(
             col()
                 .key(format!("{key_prefix}document-frontmatter-card"))
+                .no_scroll_anchor()
                 .w_full()
                 .pb(shared.typography.paragraph_spacing.max(0.0))
                 .child(card),

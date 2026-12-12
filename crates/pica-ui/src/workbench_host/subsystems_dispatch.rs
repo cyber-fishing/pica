@@ -115,7 +115,7 @@ pub(crate) fn dispatch_problems_command(
     for action in actions {
         match action {
             ProblemsAction::RevealRange { path, range } => {
-                if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
+                if open_workspace_path_for_reveal(state, window_key, &path, tx).is_ok() {
                     state.route(window_key, |w| {
                         w.select_buffer_range(range, false);
                     });
@@ -155,7 +155,7 @@ pub(crate) fn dispatch_review_command(
                 path,
                 range,
             } => {
-                if open_workspace_path(state, window_key, &path, false, tx).is_ok() {
+                if open_workspace_path_for_reveal(state, window_key, &path, tx).is_ok() {
                     state.route(window_key, |w| {
                         w.select_buffer_range(range.clone(), false);
                         if let Some(id) = w.active_document()

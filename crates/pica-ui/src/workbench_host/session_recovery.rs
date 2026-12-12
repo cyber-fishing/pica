@@ -58,13 +58,27 @@ pub(crate) fn follow_document_link(
             let _ = tx.open_url(&url);
         }
         LinkAction::JumpToFragment(fragment) => {
-            jump_active_document_to_heading(state, window_key, &fragment, tx);
+            let _ = jump_active_document_to_heading(state, window_key, &fragment, tx);
         }
         LinkAction::OpenDocument { path, fragment } => {
-            if open_workspace_path(state, window_key, path.as_str(), false, tx).is_ok()
-                && let Some(fragment) = fragment
-            {
-                jump_active_document_to_heading(state, window_key, &fragment, tx);
+            if let Some(fragment) = fragment {
+                if open_workspace_path_for_reveal(state, window_key, path.as_str(), tx).is_ok()
+                    && !jump_active_document_to_heading(state, window_key, &fragment, tx)
+                    && let Some((slot, doc_id)) = state
+                        .with_window(window_key, |w| {
+                            let slot = w.sub.dock.active_pane;
+                            let id = match w.sub.dock.panes.get(&slot)?.active_tab()? {
+                                PaneTab::Document(id) => *id,
+                                _ => return None,
+                            };
+                            Some((slot, id))
+                        })
+                        .flatten()
+                {
+                    restore_incoming_doc_scroll(state, window_key, slot, doc_id, tx);
+                }
+            } else {
+                let _ = open_workspace_path(state, window_key, path.as_str(), false, tx);
             }
         }
         LinkAction::OpenPdf { path, page } => {
@@ -117,24 +131,35 @@ pub(super) fn jump_active_document_to_heading(
     window_key: &str,
     fragment: &str,
     tx: &mut Tx,
-) {
-    let target_offset = state
-        .active_doc_id(window_key)
-        .and_then(|id| state.workspace.document(id))
-        .and_then(|doc| {
-            let outline = pica_markdown::outline(doc.syntax(), doc.text());
-            pica_workbench::links::heading_for_fragment(&outline, fragment)
-                .map(|item| item.range.start)
-        });
-    if let Some(offset) = target_offset {
+) -> bool {
+    let target = state.active_doc_id(window_key).and_then(|id| {
+        let doc = state.workspace.document(id)?;
+        let outline = pica_markdown::outline(doc.syntax(), doc.text());
+        let offset = pica_workbench::links::heading_for_fragment(&outline, fragment)?
+            .range
+            .start;
+        let block_count = doc.syntax().top_level_count();
+        let vrow_key = doc
+            .syntax()
+            .top_level_index_at(offset)
+            .and_then(|blk| crate::view::virtual_row_key(id, blk, block_count));
+        Some((offset, vrow_key))
+    });
+    if let Some((offset, vrow_key)) = target {
         state.route(window_key, |w| {
             w.select_buffer_range(offset..offset, false);
         });
         tx.focus(crate::view::EDITOR_KEY, false);
-        tx.scroll_into_view(crate::view::EDITOR_CARET);
+        if let Some(row_key) = vrow_key {
+            tx.scroll_key_to(row_key, 24.0);
+        } else {
+            tx.scroll_into_view(crate::view::EDITOR_CARET);
+        }
+        true
     } else {
         let msg = crate::i18n::tr_fmt!("links.no_heading", fragment => fragment);
         state.toast_warning(window_key, msg, tx);
+        false
     }
 }
 
@@ -285,8 +310,26 @@ pub(crate) fn capture_outgoing_doc_scroll(
     });
 }
 
+/// Sets cached `scroll_y` cells for `slot` (and `window.editor_scroll_y` when
+/// `slot` is the focused pane) to `y`.
+fn set_slot_scroll_cells(
+    window: &crate::state::WindowState,
+    slot: crate::dock::PaneSlotId,
+    y: f32,
+) {
+    let clamped = if y.is_finite() { y.max(0.0) } else { 0.0 };
+    if let Some(dock_pane) = window.sub.dock.panes.get(&slot) {
+        dock_pane.scroll_y.set(clamped);
+    }
+    if window.sub.dock.active_pane == slot {
+        window.editor_scroll_y.set(clamped);
+    }
+}
+
 /// Restores the incoming document's saved scroll anchor via `Tx::scroll_key_to`
 /// (exact pixel round-trip for virtualized docs) or `Tx::scroll_to_instant`.
+/// When no saved anchor exists for `(slot, incoming_doc)` (such as a newly opened
+/// file), resets both Rune's scroll viewport and cached `scroll_y` cells to `0.0`.
 pub(crate) fn restore_incoming_doc_scroll(
     state: &WorkbenchState,
     window_key: &str,
@@ -307,13 +350,16 @@ pub(crate) fn restore_incoming_doc_scroll(
         .saved_doc_scroll_anchors
         .get(&(slot, incoming_doc))
     {
+        let fallback_y = saved.fallback_y.max(0.0);
         if let Some((ref row_key, rel_offset)) = saved.virtual_anchor {
             tx.scroll_key_to(row_key.clone(), rel_offset);
         } else {
-            tx.scroll_to_instant(scroll_key, 0.0, saved.fallback_y.max(0.0));
+            tx.scroll_to_instant(scroll_key, 0.0, fallback_y);
         }
+        set_slot_scroll_cells(window, slot, fallback_y);
     } else {
         tx.scroll_to_instant(scroll_key, 0.0, 0.0);
+        set_slot_scroll_cells(window, slot, 0.0);
     }
 }
 
@@ -390,6 +436,7 @@ pub(crate) fn close_pane_tab(
             if let Some(Some((Some(path), projection))) = closed_info {
                 state.app.islands.remove_document(&path);
                 state.with_window_mut(window_key, |w| {
+                    w.sub.saved_doc_scroll_anchors.remove(&(slot, id));
                     w.sub.dock.closed.push(crate::dock::ClosedTab {
                         pane: slot,
                         target: ClosedTabTarget::Path(path),
@@ -515,23 +562,40 @@ pub(super) fn finish_attaching_markdown_doc(
     preview: bool,
     already_in_window: bool,
     reuse_existing_pane: bool,
+    restore_scroll: bool,
     tx: &mut Tx,
 ) -> Result<(), WorkbenchError> {
     let abs = state.workspace.absolute(resolved);
     let default_policy = default_markdown_projection(state, window_key, None);
-    let target_slot = state
+    let (target_slot, outgoing_doc) = state
         .with_window_mut(window_key, |window| {
             let tab = PaneTab::Document(id);
-            if reuse_existing_pane
+            let slot = if reuse_existing_pane
                 && let Some(existing_slot) = window.sub.dock.pane_containing(&tab)
             {
                 window.sub.dock.active_pane = existing_slot;
                 existing_slot
             } else {
                 window.sub.dock.active_pane
-            }
+            };
+            let outgoing = match window
+                .sub
+                .dock
+                .panes
+                .get(&slot)
+                .and_then(|p| p.active_tab())
+            {
+                Some(PaneTab::Document(out_id)) => Some(*out_id),
+                _ => None,
+            };
+            (slot, outgoing)
         })
-        .unwrap_or(crate::dock::PaneSlotId(1));
+        .unwrap_or((crate::dock::PaneSlotId(1), None));
+    if let Some(out_id) = outgoing_doc
+        && out_id != id
+    {
+        capture_outgoing_doc_scroll(state, window_key, target_slot, out_id, tx);
+    }
     let _ = attach_document_in_slot(
         state,
         window_key,
@@ -553,6 +617,13 @@ pub(super) fn finish_attaching_markdown_doc(
     // Explicitly switch `window.pane` even when already attached in `target_slot`.
     let _ = state.route(window_key, |w| w.activate(id));
     finalize_attached_markdown_doc(state, window_key, id, resolved, abs, true, true, true, tx);
+    if outgoing_doc != Some(id) {
+        if restore_scroll {
+            restore_incoming_doc_scroll(state, window_key, target_slot, id, tx);
+        } else if let Some(window) = state.windows.get(window_key) {
+            set_slot_scroll_cells(window, target_slot, 0.0);
+        }
+    }
     Ok(())
 }
 
@@ -659,6 +730,32 @@ pub(super) fn finish_attaching_restored_markdown_doc(
         false,
         tx,
     );
+    let restored_y = if position.scroll_y.is_finite() && position.scroll_y > 0.0 {
+        position.scroll_y
+    } else {
+        0.0
+    };
+    if should_focus {
+        if let Some(window) = state.windows.get(window_key) {
+            let scroll_key = if window.sub.dock.active_pane == slot {
+                "document-scroll".to_owned()
+            } else {
+                format!("pane-{}-document-scroll", slot.0)
+            };
+            tx.scroll_to_instant(scroll_key, 0.0, restored_y);
+            set_slot_scroll_cells(window, slot, restored_y);
+        }
+    } else if restored_y > 0.0 {
+        state.with_window_mut(window_key, |window| {
+            window.sub.saved_doc_scroll_anchors.insert(
+                (slot, id),
+                SavedDocScroll {
+                    virtual_anchor: None,
+                    fallback_y: restored_y,
+                },
+            );
+        });
+    }
     Ok(())
 }
 
@@ -1143,12 +1240,12 @@ pub(super) fn restore_session_state_skipping(
                 }
                 ViewPosition::Text(_) => {
                     let _ = open_workspace_path_inner(
-                        state, window_key, &tab.path, false, false, false, tx,
+                        state, window_key, &tab.path, false, false, false, true, tx,
                     );
                 }
                 ViewPosition::Pdf(pdf_pos) => {
                     if open_workspace_path_inner(
-                        state, window_key, &tab.path, false, false, false, tx,
+                        state, window_key, &tab.path, false, false, false, true, tx,
                     )
                     .is_ok()
                     {
@@ -1167,7 +1264,7 @@ pub(super) fn restore_session_state_skipping(
                 }
                 ViewPosition::Resource(res_pos) => {
                     if open_workspace_path_inner(
-                        state, window_key, &tab.path, false, false, false, tx,
+                        state, window_key, &tab.path, false, false, false, true, tx,
                     )
                     .is_ok()
                         && let Some(ms) = res_pos.position_ms()
@@ -2031,6 +2128,10 @@ pub(super) fn close_document_cleanly(
             }
         }
         state.with_window_ctx(window_key, |ctx| {
+            ctx.window
+                .sub
+                .saved_doc_scroll_anchors
+                .retain(|&(_, doc_id), _| doc_id != id);
             ctx.window.sub.mermaid_zoom.remove_document(id);
             ctx.window.sub.autosave.clear_conflict(id);
             ctx.window.sub.hidden_conflict_docs.remove(&id);
